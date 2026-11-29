@@ -18,8 +18,151 @@ use claude_watch_runtime::{
 };
 use serde_json::{json, Value};
 use std::io::Read;
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_VPN_INPUT_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VpnSwitchOutcome {
+    verified_ready: bool,
+    verdict: Option<String>,
+    runtime_state: Option<String>,
+    message: String,
+}
+
+fn evaluate_vpn_switch_status(
+    mode: VpnSourceMode,
+    verdict: Option<&str>,
+    runtime_state: Option<&str>,
+    runtime_error: Option<&str>,
+    selected_node_name: Option<&str>,
+) -> VpnSwitchOutcome {
+    match mode {
+        VpnSourceMode::Managed => {
+            if runtime_state == Some("running") && verdict == Some("matched") {
+                let node_suffix = selected_node_name
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|n| format!("（节点：{n}）"))
+                    .unwrap_or_default();
+                VpnSwitchOutcome {
+                    verified_ready: true,
+                    verdict: verdict.map(str::to_owned),
+                    runtime_state: runtime_state.map(str::to_owned),
+                    message: format!("已启用独立内置 VPN{node_suffix}，端到端连通核验通过"),
+                }
+            } else if runtime_state == Some("error") || runtime_state == Some("core_missing") {
+                let detail = runtime_error
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("独立内置 VPN 启动或连通性核验失败");
+                VpnSwitchOutcome {
+                    verified_ready: false,
+                    verdict: verdict.map(str::to_owned),
+                    runtime_state: runtime_state.map(str::to_owned),
+                    message: format!("{detail}，受控网关保持阻断（未放行）"),
+                }
+            } else {
+                VpnSwitchOutcome {
+                    verified_ready: false,
+                    verdict: verdict.map(str::to_owned),
+                    runtime_state: runtime_state.map(str::to_owned),
+                    message: "已切换至独立内置 VPN，后台正在核验远端节点连通性（核验通过前保持阻断不放行）".into(),
+                }
+            }
+        }
+        VpnSourceMode::External => match verdict {
+            Some("matched") => VpnSwitchOutcome {
+                verified_ready: true,
+                verdict: Some("matched".into()),
+                runtime_state: runtime_state.map(str::to_owned),
+                message: "已切回复用本机外部 VPN，当前 VPN 已启用且匹配预期".into(),
+            },
+            Some("mismatched") => VpnSwitchOutcome {
+                verified_ready: false,
+                verdict: Some("mismatched".into()),
+                runtime_state: runtime_state.map(str::to_owned),
+                message: "已切回复用本机外部 VPN，但当前节点、模式或虚拟网卡偏离预期，受控网关保持阻断（未放行）".into(),
+            },
+            _ => VpnSwitchOutcome {
+                verified_ready: false,
+                verdict: verdict.map(str::to_owned),
+                runtime_state: runtime_state.map(str::to_owned),
+                message: "已切回复用本机外部 VPN，但当前未确认本机 VPN 已启用，受控网关保持阻断（未放行）".into(),
+            },
+        },
+    }
+}
+
+fn await_vpn_switch_verification(
+    storage: &StateStore,
+    mode: VpnSourceMode,
+    expected_mode_name: &str,
+    selected_node_name: Option<&str>,
+    wait_budget: Duration,
+) -> VpnSwitchOutcome {
+    let frame_path = storage
+        .paths
+        .watch()
+        .join(claude_watch_runtime::channel_policy_status::FRAME_PATH);
+    let started_at = native::now();
+    let deadline = Instant::now() + wait_budget;
+
+    let read_current = || -> (Option<String>, Option<String>, Option<String>, bool) {
+        let runtime = managed_vpn::read_runtime_state(storage);
+        let rt_state = Some(runtime.state.clone());
+        let rt_err = runtime.error_message.clone();
+        let frame = storage.read_json(&frame_path, Value::Null).unwrap_or(Value::Null);
+        let captured_at = frame["captured_at"].as_f64().unwrap_or(0.0);
+        let vpn_sup = &frame["vpn_supervision"];
+        let obs_source = vpn_sup["observation"]["source"].as_str().unwrap_or("");
+        let verdict = vpn_sup["vpn_match"]["verdict"].as_str().map(str::to_owned);
+        let fresh_enough = captured_at + 0.05 >= started_at;
+        let matches_mode = if mode == VpnSourceMode::Managed {
+            obs_source == "managed-vpn" || runtime.state == "error" || runtime.state == "core_missing"
+        } else {
+            obs_source != "managed-vpn" && runtime.mode == "external"
+        };
+        let settled = match mode {
+            VpnSourceMode::Managed => {
+                (runtime.state == "running" && verdict.as_deref() == Some("matched") && fresh_enough)
+                    || (matches!(runtime.state.as_str(), "error" | "core_missing")
+                        && runtime.updated_at + 0.05 >= started_at)
+            }
+            VpnSourceMode::External => {
+                fresh_enough
+                    && matches_mode
+                    && matches!(verdict.as_deref(), Some("matched" | "mismatched"))
+            }
+        };
+        let _ = expected_mode_name;
+        (verdict, rt_state, rt_err, settled)
+    };
+
+    if wait_budget.is_zero() {
+        let (verdict, rt_state, rt_err, _) = read_current();
+        return evaluate_vpn_switch_status(
+            mode,
+            verdict.as_deref(),
+            rt_state.as_deref(),
+            rt_err.as_deref(),
+            selected_node_name,
+        );
+    }
+
+    loop {
+        let (verdict, rt_state, rt_err, settled) = read_current();
+        if settled || Instant::now() >= deadline {
+            return evaluate_vpn_switch_status(
+                mode,
+                verdict.as_deref(),
+                rt_state.as_deref(),
+                rt_err.as_deref(),
+                selected_node_name,
+            );
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+}
 
 fn read_stdin_text(limit: usize) -> Result<String> {
     let mut buf = Vec::new();
@@ -87,17 +230,52 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 .value("mode")
                 .ok_or_else(|| CoreError::new("invalid_arguments", "切换模式需要 --mode external|managed"))?;
             let mode = VpnSourceMode::parse(raw_mode)?;
+            let mut selected_node_name: Option<String> = None;
+            if mode == VpnSourceMode::Managed {
+                let _ = managed_vpn::locate_verified_core(&storage)?;
+                let cfg = config_store.load().unwrap_or_default();
+                let selected_id = cfg
+                    .managed_vpn
+                    .as_ref()
+                    .and_then(|m| m.selected_node_id.as_deref())
+                    .ok_or_else(|| {
+                        CoreError::new(
+                            "managed_vpn_node_unselected",
+                            "尚未选定独立内置 VPN 节点；请先导入并选定节点后再启用独立内置 VPN",
+                        )
+                    })?;
+                let node = vault.node_by_id(selected_id)?.ok_or_else(|| {
+                    CoreError::new(
+                        "managed_vpn_node_missing",
+                        "当前选定的独立内置 VPN 节点已不存在，请重新选定节点后再启用",
+                    )
+                })?;
+                selected_node_name = Some(node.name);
+            }
             let saved = config_store.set_vpn_source_mode(mode)?;
             native::notify_channel_update();
+            let wait_budget = if request.flag("no-wait") {
+                Duration::ZERO
+            } else if mode == VpnSourceMode::Managed {
+                Duration::from_millis(5500)
+            } else {
+                Duration::from_millis(1800)
+            };
+            let outcome = await_vpn_switch_verification(
+                &storage,
+                mode,
+                mode.as_str(),
+                selected_node_name.as_deref(),
+                wait_budget,
+            );
             Ok(Some(json!({
                 "status": "ok",
                 "mode": saved.effective_vpn_source_mode().as_str(),
                 "managed_config": saved.managed_vpn,
-                "message": if mode == VpnSourceMode::Managed {
-                    "已切换为独立内置 VPN 模式（不影响本机 VPN 与系统代理）"
-                } else {
-                    "已切换为复用本机外部 VPN 模式"
-                }
+                "verified_ready": outcome.verified_ready,
+                "verdict": outcome.verdict,
+                "runtime_state": outcome.runtime_state,
+                "message": outcome.message,
             })))
         }
         "import" => {
@@ -189,14 +367,42 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 .node_by_id(id)?
                 .ok_or_else(|| CoreError::new("vpn_node_not_found", "未找到指定的内置 VPN 节点"))?;
             let activate = request.value("mode").is_none_or(|m| m != "keep");
+            if activate {
+                let _ = managed_vpn::locate_verified_core(&storage)?;
+            }
             let saved = config_store.select_managed_vpn_node(&node, activate)?;
             native::notify_channel_update();
-            Ok(Some(json!({
-                "status": "ok",
-                "mode": saved.effective_vpn_source_mode().as_str(),
-                "selected_node": node.redacted_summary(None),
-                "message": format!("已选定独立节点「{}」，后台正在切换并核验通道", node.name),
-            })))
+            if activate {
+                let wait_budget = if request.flag("no-wait") {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(5500)
+                };
+                let outcome = await_vpn_switch_verification(
+                    &storage,
+                    VpnSourceMode::Managed,
+                    VpnSourceMode::Managed.as_str(),
+                    Some(&node.name),
+                    wait_budget,
+                );
+                Ok(Some(json!({
+                    "status": "ok",
+                    "mode": saved.effective_vpn_source_mode().as_str(),
+                    "selected_node": node.redacted_summary(None),
+                    "verified_ready": outcome.verified_ready,
+                    "verdict": outcome.verdict,
+                    "runtime_state": outcome.runtime_state,
+                    "message": outcome.message,
+                })))
+            } else {
+                Ok(Some(json!({
+                    "status": "ok",
+                    "mode": saved.effective_vpn_source_mode().as_str(),
+                    "selected_node": node.redacted_summary(None),
+                    "verified_ready": false,
+                    "message": format!("已选定候选节点「{}」，点击「核验并启用独立内置 VPN」即可验证连通并切换", node.name),
+                })))
+            }
         }
         "delete" => {
             request.require_apply()?;
@@ -271,5 +477,106 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             })))
         }
         _ => Err(CoreError::new("invalid_arguments", "未知的 vpn 子命令")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_mode_switch_rejects_unselected_node_without_mutating_config() {
+        let root = std::env::temp_dir().join(format!("cw-vpn-dispatch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths::new(&root).unwrap();
+        let storage = StateStore::new(paths.clone());
+        let store = ConfigStore {
+            storage: storage.clone(),
+        };
+        store.set_vpn_source_mode(VpnSourceMode::External).unwrap();
+
+        let req = Request::parse(&[
+            "vpn".into(),
+            "mode".into(),
+            "--mode".into(),
+            "managed".into(),
+            "--apply".into(),
+            "--no-wait".into(),
+        ])
+        .unwrap();
+        let err = dispatch(&req, paths).unwrap_err();
+        assert!(
+            matches!(
+                err.code.as_str(),
+                "managed_vpn_node_unselected" | "managed_vpn_core_missing"
+            ),
+            "unexpected error code: {}",
+            err.code
+        );
+        assert_eq!(
+            store.load().unwrap().effective_vpn_source_mode(),
+            VpnSourceMode::External,
+            "failed mode switch must never flip config to managed"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vpn_switch_status_never_reports_verified_ready_unless_matched() {
+        let ext_unknown = evaluate_vpn_switch_status(
+            VpnSourceMode::External,
+            Some("unknown"),
+            Some("inactive"),
+            None,
+            None,
+        );
+        assert!(!ext_unknown.verified_ready);
+        assert!(ext_unknown.message.contains("保持阻断"));
+
+        let ext_mismatch = evaluate_vpn_switch_status(
+            VpnSourceMode::External,
+            Some("mismatched"),
+            Some("inactive"),
+            None,
+            None,
+        );
+        assert!(!ext_mismatch.verified_ready);
+
+        let ext_matched = evaluate_vpn_switch_status(
+            VpnSourceMode::External,
+            Some("matched"),
+            Some("inactive"),
+            None,
+            None,
+        );
+        assert!(ext_matched.verified_ready);
+
+        let managed_verifying = evaluate_vpn_switch_status(
+            VpnSourceMode::Managed,
+            Some("unknown"),
+            Some("verifying"),
+            None,
+            Some("Node-A"),
+        );
+        assert!(!managed_verifying.verified_ready);
+
+        let managed_failed = evaluate_vpn_switch_status(
+            VpnSourceMode::Managed,
+            Some("unknown"),
+            Some("error"),
+            Some("远端握手失败"),
+            Some("Node-A"),
+        );
+        assert!(!managed_failed.verified_ready);
+        assert!(managed_failed.message.contains("保持阻断"));
+
+        let managed_ready = evaluate_vpn_switch_status(
+            VpnSourceMode::Managed,
+            Some("matched"),
+            Some("running"),
+            None,
+            Some("Node-A"),
+        );
+        assert!(managed_ready.verified_ready);
     }
 }

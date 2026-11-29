@@ -274,7 +274,7 @@ fn guard_decision_label(phase: &crate::guard_diagnostics::GuardPhase) -> &'stati
         _ => "不可用",
     }
 }
-fn present_event(e: Event) -> Value {
+pub(crate) fn present_event(e: Event) -> Value {
     let (title, mut severity, category) = match e.category.as_str() {
         "traffic-counter" => ("流量采样", "info", "network"),
         "sensitive-open-descriptor" => ("敏感目录文件描述符", "warning", "process"),
@@ -297,10 +297,15 @@ fn present_event(e: Event) -> Value {
         "receipt-diagnostic" => ("检测回执提交", "info", "network"),
         "sampling-state" => ("采样状态变化", "info", "network"),
         "background-evidence" => ("后台保护证据更新", "info", "service"),
+        "vpn-transition" => ("VPN 节点与通道状态变更", "notice", "network"),
+        "gateway-block-summary" => ("受控网关阻断拦截汇总", "notice", "network"),
         _ => ("监控记录", "info", "service"),
     };
     let fields = &e.fields;
     if e.category == "guard-decision" && matches!(fields.status.as_deref(), Some("risk" | "locked")) { severity = "warning"; }
+    if e.category == "vpn-transition" && matches!(fields.status.as_deref(), Some("blocked" | "mismatch" | "unavailable")) {
+        severity = "warning";
+    }
     if e.category == "receipt-diagnostic" && fields.status.as_deref() == Some("rejected") { severity = "warning"; }
     if e.category == "background-evidence" && fields.status.as_deref() == Some("risk") {
         severity = "error";
@@ -350,6 +355,74 @@ fn present_event(e: Event) -> Value {
         if let Some(seq) = diagnostic.command_seq { summary.push(format!("命令序号：{seq}")); }
         if let Some(flow) = &diagnostic.flow_id { summary.push(format!("连接：{flow}")); }
         if let Some(state) = &diagnostic.state { summary.push(format!("执行状态：{state}")); }
+    }
+    if let Some(audit) = &fields.vpn_audit {
+        if let Some(mode) = audit.vpn_mode.as_deref() {
+            let label = if mode == "managed" { "独立内置 VPN" } else { "复用外部 VPN" };
+            summary.push(format!("模式：{label}"));
+        }
+        match (audit.previous_node.as_deref(), audit.current_node.as_deref()) {
+            (Some(prev), Some(curr)) if prev != curr => {
+                summary.push(format!("节点切换：{prev} → {curr}"));
+            }
+            (None, Some(curr)) => {
+                summary.push(format!("当前节点：{curr}"));
+            }
+            (Some(prev), None) => {
+                summary.push(format!("原节点：{prev} → 未确认"));
+            }
+            _ => {}
+        }
+        if let Some(expected) = audit.expected_node.as_deref() {
+            if audit.current_node.as_deref() != Some(expected) {
+                summary.push(format!("预期节点：{expected}"));
+            }
+        }
+        let fmt_ep = |ip: Option<&str>, cc: Option<&str>| -> Option<String> {
+            match (ip, cc) {
+                (Some(ip), Some(cc)) => Some(format!("{ip}[{cc}]")),
+                (Some(ip), None) => Some(ip.to_string()),
+                (None, Some(cc)) => Some(format!("[{cc}]")),
+                (None, None) => None,
+            }
+        };
+        let prev_ep = fmt_ep(audit.previous_ip.as_deref(), audit.previous_country.as_deref());
+        let curr_ep = fmt_ep(audit.current_ip.as_deref(), audit.current_country.as_deref());
+        match (prev_ep, curr_ep) {
+            (Some(prev), Some(curr)) if prev != curr => {
+                summary.push(format!("出口：{prev} → {curr}"));
+            }
+            (_, Some(curr)) => {
+                summary.push(format!("当前出口：{curr}"));
+            }
+            _ => {}
+        }
+        if let Some(action) = audit.gate_action.as_deref() {
+            let action_label = match action {
+                "revoked_preserve_process" => "已锁死受控网关（保留进程窗口）",
+                "permitted" => "已核验恢复放行",
+                "held_blocked" => "保持闭锁阻断",
+                _ => action,
+            };
+            summary.push(format!("处置：{action_label}"));
+        }
+    }
+    if let Some(block_sum) = &fields.gateway_block_summary {
+        summary.push(format!(
+            "封锁窗口 {:.1} 秒 · 累计拦截 {} 次建连请求",
+            block_sum.window_seconds, block_sum.total_blocked
+        ));
+        if !block_sum.targets.is_empty() {
+            let mut pairs: Vec<(&String, &u32)> = block_sum.targets.iter().collect();
+            pairs.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            let top = pairs
+                .into_iter()
+                .take(6)
+                .map(|(host, cnt)| format!("{host} ({cnt}次)"))
+                .collect::<Vec<_>>()
+                .join("、");
+            summary.push(format!("拦截目标：{top}"));
+        }
     }
     if title == "监控记录" {
         summary.push(format!("事件：{}", e.category));
@@ -463,6 +536,14 @@ fn present_event(e: Event) -> Value {
             "identity_unconfirmed" => Some("进程身份未确认"),
             "force_requested" => Some("已向身份核验通过的进程发送强制退出请求"),
             "force_report_unavailable" => Some("进程已退出，强制步骤记录不可确认"),
+            "vpn_expectation_mismatched" => Some("VPN 节点或模式偏离预期"),
+            "vpn_observation_unknown" => Some("VPN 状态未确认或未启用"),
+            "vpn_observation_stale" => Some("VPN 采样已过期"),
+            "vpn_mode_switching" => Some("VPN 模式切换中"),
+            "channel_recovered" => Some("通道核验恢复放行"),
+            "managed_vpn_connectivity_failed" => Some("独立内置 VPN 远端连通失败"),
+            "managed_vpn_verifying" => Some("正在核验独立内置 VPN 远端连通性"),
+            "managed_vpn_node_unselected" => Some("尚未选定独立内置 VPN 节点"),
             _ => None,
         };
         if let Some(reason) = reason {

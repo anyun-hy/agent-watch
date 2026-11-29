@@ -658,10 +658,14 @@ struct SwitcherPage: View {
                     .padding(3)
                     .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
                     Spacer(minLength: 8)
-                    Badge(
-                        text: channelState(policyProduct)?.protectionScopeLabel ?? "通道回执待读取",
-                        color: p.mint
-                    )
+                    if let badge = channelState(policyProduct)?.headerGatewayBadge {
+                        Badge(
+                            text: badge.text,
+                            color: readinessColor(badge.tone)
+                        )
+                    } else {
+                        Badge(text: "通道回执待读取", color: p.secondary)
+                    }
                     PageLink(title: "查看连接路径", p: p) { openNetwork(policyProduct) }
                 }
 
@@ -1045,10 +1049,8 @@ struct SwitcherPage: View {
                     HStack(spacing: 8) {
                         Text("本机外部 VPN 监督预期").font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                         if let syncState = store.policySyncState {
-                            Badge(
-                                text: syncState.labelZh,
-                                color: syncState == .applyFailed ? p.red : syncState == .applied ? p.mint : p.amber
-                            )
+                            let badge = vpnExpectationSyncBadge(syncState: syncState)
+                            Badge(text: badge.text, color: badge.color)
                         }
                     }
                     Text(store.savedVpnExpectationSummary)
@@ -1086,8 +1088,44 @@ struct SwitcherPage: View {
                     .controlSize(.small)
                     .disabled(store.busy)
                 }
+                Toggle("要求虚拟网卡 (TUN) 已启用", isOn: Binding(
+                    get: { store.vpnExpectationDraft.require_tun == true },
+                    set: { store.updateVpnExpectationDraft(requireTun: .some($0)) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
                 Text("仅写入 Watch 本地只读比对基线，不修改外部 VPN / TAG 客户端设置。")
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
+            }
+        }
+    }
+
+    private func readinessColor(_ tone: ChannelReadinessTone) -> Color {
+        switch tone {
+        case .ready: return p.mint
+        case .warning: return p.amber
+        case .blocked: return p.red
+        case .neutral: return p.secondary
+        }
+    }
+
+    private func vpnExpectationSyncBadge(syncState: PolicySyncState) -> (text: String, color: Color) {
+        switch syncState {
+        case .applyFailed:
+            return ("同步失败", p.red)
+        case .pendingApply:
+            return ("核验同步中…", p.amber)
+        case .applied:
+            let match = channelState(.claude)?.vpn_match ?? channelState(.openAI)?.vpn_match
+            switch match?.verdict {
+            case "matched":
+                return ("已启用 · 核验就绪", p.mint)
+            case "mismatched":
+                return ("偏离预期 · 已阻断", p.red)
+            case "unknown", "stale":
+                return ("VPN 未启用/待核验 · 已阻断", p.amber)
+            default:
+                return ("执行器已同步 · 待核验", p.secondary)
             }
         }
     }

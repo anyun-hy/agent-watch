@@ -23,6 +23,13 @@ pub const NON_POLICY_REASONS: &[&str] = &[
     "home_owner_mismatch", "clock_unavailable", "sampling_failed",
     "active", "idle_no_process", "channel_recovered", "local_guard_unverified",
     "vpn_observation_unknown", "vpn_observation_stale", "vpn_refresh_pending",
+    "vpn_expectation_mismatched", "vpn_expectation_matched",
+    "vpn_expectation_unconfigured", "vpn_expectation_invalid",
+    "vpn_expectation_upstream_missing", "vpn_mode_switching",
+    "managed_vpn_node_unselected", "managed_vpn_node_missing",
+    "managed_vpn_starting", "managed_vpn_verifying",
+    "managed_vpn_connectivity_failed", "managed_vpn_unavailable",
+    "managed_vpn_node_switching", "network_context_changed",
     "egress_evidence_expired", "permit_lease_expired", "awaiting_recovery_verification",
     "unmanaged_existing_processes", "process_observation_changed",
     "process_observation_stale", "evidence_vpn_epoch_mismatch",
@@ -64,7 +71,16 @@ mod tests {
         for value in ["active", "rechecking", "pending", "disabled", "pending_verification"] {
             assert_eq!(state(Some(value)), value);
         }
-        for value in ["session_adopted", "session_resumed", "session_ended", "initial_audit_pending"] {
+        for value in [
+            "session_adopted",
+            "session_resumed",
+            "session_ended",
+            "initial_audit_pending",
+            "vpn_expectation_mismatched",
+            "vpn_mode_switching",
+            "managed_vpn_verifying",
+            "managed_vpn_connectivity_failed",
+        ] {
             assert_eq!(reason(Some(value)), value);
         }
     }

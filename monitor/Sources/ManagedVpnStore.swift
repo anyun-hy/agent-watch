@@ -117,6 +117,7 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var probingNodeIDs: Set<String> = []
     @Published private(set) var message: String = ""
+    @Published private(set) var messageIsWarning = false
     @Published private(set) var errorMessage: String?
 
     init(isFixture: Bool = false) {
@@ -148,6 +149,7 @@ final class ManagedVpnStore: ObservableObject {
     func setMode(_ target: ManagedVpnMode) async {
         guard !isFixture else {
             mode = target
+            messageIsWarning = false
             message = target == .managed ? "已切换为独立内置 VPN 模式（示例）" : "已切换为复用本机 VPN 模式（示例）"
             return
         }
@@ -156,7 +158,11 @@ final class ManagedVpnStore: ObservableObject {
         defer { busy = false }
         do {
             let data = try await runCommand(["vpn", "mode", "--mode", target.rawValue, "--apply"])
-            message = extractMessage(from: data) ?? (target == .managed ? "已切换为独立内置 VPN 模式" : "已切换为复用本机 VPN 模式")
+            let ready = extractBool(from: data, key: "verified_ready") ?? false
+            messageIsWarning = !ready
+            message = extractMessage(from: data) ?? (ready
+                ? (target == .managed ? "已启用独立内置 VPN，端到端连通核验通过" : "已切回复用本机外部 VPN，当前 VPN 已核验就绪")
+                : "已切换通道模式，但当前 VPN 尚未确认放行（受控网关保持阻断）")
             await refresh()
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -205,8 +211,18 @@ final class ManagedVpnStore: ObservableObject {
         errorMessage = nil
         defer { busy = false }
         do {
-            let data = try await runCommand(["vpn", "select", "--id", id, "--apply"])
-            message = extractMessage(from: data) ?? "已切换独立节点"
+            let args = mode == .external
+                ? ["vpn", "select", "--id", id, "--mode", "keep", "--apply"]
+                : ["vpn", "select", "--id", id, "--apply"]
+            let data = try await runCommand(args)
+            if mode == .external {
+                messageIsWarning = false
+                message = extractMessage(from: data) ?? "已选定候选节点（点击上方「核验并启用独立内置 VPN」后生效）"
+            } else {
+                let ready = extractBool(from: data, key: "verified_ready") ?? false
+                messageIsWarning = !ready
+                message = extractMessage(from: data) ?? "已切换独立节点"
+            }
             await refresh()
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -324,6 +340,11 @@ final class ManagedVpnStore: ObservableObject {
     private func extractMessage(from data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return obj["message"] as? String
+    }
+
+    private func extractBool(from data: Data, key: String) -> Bool? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj[key] as? Bool
     }
 
     private func extractErrorMessage(_ error: Error) -> String {

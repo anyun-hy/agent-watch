@@ -25,6 +25,9 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
     }
 
     @State private var sourceTab: SourceTab = .custom
+    @State private var viewingMode: ManagedVpnMode = .external
+    @State private var syncedInitialMode = false
+    @State private var pendingEnableMode: ManagedVpnMode?
     @State private var showImportSheet = false
     @State private var showServiceEditor = false
     @State private var serviceURLInput = ""
@@ -35,24 +38,29 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerRow
+            if viewingMode != store.mode {
+                pendingSwitchBanner
+            }
             if let err = store.errorMessage, !err.isEmpty {
                 InlineNotice(title: "独立 VPN 操作提示", detail: err,
                              symbol: "exclamationmark.triangle", tint: p.amber, p: p)
             } else if !store.message.isEmpty {
+                let tint = store.messageIsWarning ? p.amber : p.mint
+                let icon = store.messageIsWarning ? "exclamationmark.shield.fill" : "checkmark.circle.fill"
                 HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: icon)
                         .font(.system(size: 12))
-                        .foregroundStyle(p.mint)
+                        .foregroundStyle(tint)
                     Text(store.message)
                         .font(WatchTypography.caption)
-                        .foregroundStyle(p.secondary)
+                        .foregroundStyle(store.messageIsWarning ? p.text : p.secondary)
                     Spacer()
                 }
                 .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(p.mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            if store.mode == .external {
+            if viewingMode == .external {
                 externalContent
             } else {
                 managedWorkbench
@@ -61,10 +69,46 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
         .padding(12)
         .background(p.elevated.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
-        .task { await store.refresh() }
+        .task {
+            await store.refresh()
+            if !syncedInitialMode {
+                viewingMode = store.mode
+                syncedInitialMode = true
+            }
+        }
+        .onChange(of: store.mode) { _, nextMode in
+            viewingMode = nextMode
+        }
         .sheet(isPresented: $showImportSheet) {
             ManagedVpnImportSheet(store: store, p: p) {
                 showImportSheet = false
+            }
+        }
+        .confirmationDialog(
+            pendingEnableMode == .managed
+                ? "核验并启用独立内置 VPN？"
+                : "切回并核验复用本机外部 VPN？",
+            isPresented: Binding(
+                get: { pendingEnableMode != nil },
+                set: { if !$0 { pendingEnableMode = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingEnableMode {
+                Button(target == .managed ? "确认启用并核验连通性" : "确认切回并核验") {
+                    pendingEnableMode = nil
+                    Task {
+                        await store.setMode(target)
+                        viewingMode = store.mode
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { pendingEnableMode = nil }
+        } message: {
+            if pendingEnableMode == .managed {
+                Text("将启动独立无 TUN 隧道（节点「\(store.selectedNode?.name ?? "")」）并完成远端出口核验；核验通过前受控网关保持阻断不放行。")
+            } else {
+                Text("将停止独立内置 VPN 并切回只读监督本机外部 VPN（如 TAG / Clash）；若外部 VPN 未开启或节点偏离预期，受控网关将继续保持阻断不放行。")
             }
         }
         .confirmationDialog(
@@ -99,26 +143,23 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
                 HStack(spacing: 8) {
                     Text("AI 专属 VPN 通道").font(WatchTypography.section)
                     if store.mode == .managed {
-                        Badge(text: "独立无 TUN · 不影响本机 VPN", color: p.mint)
+                        Badge(text: "当前生效：独立内置 VPN", color: p.mint)
                     } else {
-                        Badge(text: "复用本机外部 VPN", color: p.blue)
+                        Badge(text: "当前生效：复用本机外部 VPN", color: p.blue)
+                    }
+                    if viewingMode != store.mode {
+                        Badge(text: "正在预览未启用模式", color: p.amber)
                     }
                 }
                 Text(store.mode == .managed
                      ? "仅接管受控 AI 流量，不开虚拟网卡、不改系统代理、不绑定固定网卡。"
-                     : "当前只读监督本机外部代理（如 TAG / Clash）；可切换为独立内置 VPN 以彻底隔离日常上网。")
+                     : "当前只读监督本机外部代理（如 TAG / Clash）；点击右侧可预览「独立内置 VPN」，确认后才会切换启用。")
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
             }
 
             Spacer(minLength: 10)
 
-            Picker("VPN 通道模式", selection: Binding(
-                get: { store.mode },
-                set: { next in
-                    guard next != store.mode else { return }
-                    Task { await store.setMode(next) }
-                }
-            )) {
+            Picker("VPN 通道模式视图", selection: $viewingMode) {
                 Text("复用本机 VPN").tag(ManagedVpnMode.external)
                 Text("独立内置 VPN").tag(ManagedVpnMode.managed)
             }
@@ -127,6 +168,45 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
             .frame(width: 240)
             .disabled(store.busy)
         }
+    }
+
+    @ViewBuilder
+    private var pendingSwitchBanner: some View {
+        let isManagedPreview = viewingMode == .managed
+        let canEnableManaged = (store.core?.available == true) && (store.selectedNode != nil)
+        HStack(spacing: 10) {
+            Image(systemName: "slider.horizontal.3")
+                .foregroundStyle(p.amber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isManagedPreview ? "当前仍在使用「复用本机外部 VPN」，独立内置 VPN 尚未启用"
+                                      : "当前仍在使用「独立内置 VPN」，尚未切回复用本机外部 VPN")
+                    .font(WatchTypography.caption.weight(.semibold))
+                Text(isManagedPreview
+                     ? (canEnableManaged
+                        ? "已选定候选节点「\(store.selectedNode?.name ?? "")」；确认启用并核验远端连通后才会切换流量。"
+                        : (store.core?.available == true ? "请先在下方导入并选定一个节点，再确认启用独立内置 VPN。" : "请先安装包含 watch-vpn-core 的完整包后再启用。"))
+                     : "点击右侧按钮切回并实时核验外部 VPN 状态；若外部 VPN 未开启，受控网关将保持阻断不放行。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("返回当前生效视图") {
+                viewingMode = store.mode
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(store.busy)
+
+            Button(isManagedPreview ? "核验并启用独立内置 VPN…" : "切回并核验本机外部 VPN…") {
+                pendingEnableMode = viewingMode
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(store.busy || (isManagedPreview && !canEnableManaged))
+        }
+        .padding(10)
+        .background(p.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.amber.opacity(0.3), lineWidth: 1))
     }
 
     private var managedWorkbench: some View {
@@ -208,6 +288,7 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
         let (label, tint): (String, Color) = {
             switch state {
             case "running": return ("独立隧道运行中", p.mint)
+            case "verifying": return ("正在核验远端连通性…", p.blue)
             case "starting": return ("正在启动独立内核…", p.blue)
             case "core_missing": return ("内核未安装", p.amber)
             case "error": return ("隧道启动异常", p.red)
@@ -432,7 +513,7 @@ struct ManagedVpnPanel<ExternalContent: View>: View {
             .controlSize(.small)
             .disabled(probing)
 
-            Button(isSelected ? "使用中" : "选用") {
+            Button(isSelected ? (store.mode == .managed ? "使用中" : "已选候选") : "选用") {
                 Task { await store.selectNode(id: node.id) }
             }
             .buttonStyle(.borderedProminent)

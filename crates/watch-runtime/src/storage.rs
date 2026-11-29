@@ -142,10 +142,16 @@ impl StateStore {
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    fs::DirBuilder::new()
-                        .mode(0o700)
-                        .create(&current)
-                        .map_err(io_error)?;
+                    match fs::DirBuilder::new().mode(0o700).create(&current) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                            let meta = fs::symlink_metadata(&current).map_err(io_error)?;
+                            if !meta.is_dir() || meta.file_type().is_symlink() {
+                                return Err(CoreError::new("unsafe_path", "受管理目录不是普通目录"));
+                            }
+                        }
+                        Err(err) => return Err(io_error(err)),
+                    }
                 }
                 Err(error) => return Err(io_error(error)),
             }

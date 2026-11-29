@@ -1443,7 +1443,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
         let credentials = resolve_vpn_controller_credentials(&self.storage, &expectation.proxy_mode)?;
         // TAG may run Mihomo as root; supply the kernel listener table so the
         // reader can anchor the controller owner's lifetime across users.
-        let reader = HttpControllerVpnReader::new_live(&expectation.proxy_mode, credentials);
+        let reader = HttpControllerVpnReader::new_live(&expectation.proxy_mode, credentials)
+            .with_live_kernel_tun_probe();
         let snapshot_probe = |timeout| crate::vpn_observer::read_vpn_kernel_snapshot(&self.runner, timeout);
         // The reader records the real start time; slow or stale samples must
         // expire instead of being renewed at the time setup receives them.

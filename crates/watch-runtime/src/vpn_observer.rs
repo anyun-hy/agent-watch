@@ -375,6 +375,8 @@ pub trait VpnSourceReader: Send + Sync {
     ) -> VpnObservation;
 }
 
+pub type KernelTunProbe = std::sync::Arc<dyn Fn(Instant) -> Option<bool> + Send + Sync>;
+
 /// Read-only HTTP controller reader that queries a local Mihomo/Clash controller
 /// (`/configs`, `/proxies`, and optional `/rules`) without touching `/connections`
 /// or modifying any external state.
@@ -388,6 +390,9 @@ pub struct HttpControllerVpnReader {
     /// Preferred cross-user owner lookup, bounded by the remaining sample budget.
     pub listener_owner_probe: Option<ListenerOwnerProbe>,
     pub listener_snapshot_probe: Option<ListenerSnapshotProbe>,
+    /// Optional live kernel `utun` route probe used to cross-verify controller
+    /// `tun.enable == true` against macOS routing tables.
+    pub kernel_tun_probe: Option<KernelTunProbe>,
 }
 
 impl HttpControllerVpnReader {
@@ -406,6 +411,7 @@ impl HttpControllerVpnReader {
             system_proxy_override: None,
             listener_owner_probe: None,
             listener_snapshot_probe: None,
+            kernel_tun_probe: None,
         }
     }
 
@@ -419,7 +425,17 @@ impl HttpControllerVpnReader {
             system_proxy_override: None,
             listener_owner_probe: None,
             listener_snapshot_probe: None,
+            kernel_tun_probe: None,
         }
+    }
+
+    pub fn with_kernel_tun_probe(mut self, probe: KernelTunProbe) -> Self {
+        self.kernel_tun_probe = Some(probe);
+        self
+    }
+
+    pub fn with_live_kernel_tun_probe(self) -> Self {
+        self.with_kernel_tun_probe(std::sync::Arc::new(sample_macos_kernel_tun_active))
     }
 
     pub fn with_listener_owner_probe(mut self, probe: ListenerOwnerProbe) -> Self {
@@ -833,6 +849,42 @@ pub fn parse_scutil_proxy_output(
     ObservedField::Known(true)
 }
 
+fn parse_route_utun_active(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.trim()
+            .strip_prefix("interface:")
+            .is_some_and(|iface| iface.trim().starts_with("utun"))
+    })
+}
+
+/// Read-only macOS kernel routing check for the fake-IP / TUN takeover range
+/// (`198.18.0.1`). Returns `Some(true)` if the route resolves through a `utun*`
+/// interface, `Some(false)` if the command completed without a `utun` interface,
+/// or `None` on command timeout/error (fail-closed).
+pub fn sample_macos_kernel_tun_active(deadline: Instant) -> Option<bool> {
+    let bounded = (Instant::now() + Duration::from_millis(120)).min(deadline);
+    let command = Exec::cmd("/sbin/route")
+        .args(&["-n", "get", "198.18.0.1"])
+        .env("LC_ALL", "C");
+    let text = bounded_proxy_output(command, bounded)?;
+    Some(parse_route_utun_active(&text))
+}
+
+fn reconcile_tun_with_kernel_probe(
+    controller_tun: ObservedField<bool>,
+    probe: Option<&KernelTunProbe>,
+    deadline: Instant,
+) -> ObservedField<bool> {
+    match (controller_tun, probe) {
+        (ObservedField::Known(true), Some(probe)) => match probe(deadline) {
+            Some(true) => ObservedField::Known(true),
+            Some(false) => ObservedField::Known(false),
+            None => ObservedField::Unknown("kernel_tun_unconfirmed".into()),
+        },
+        (other, _) => other,
+    }
+}
+
 fn sample_macos_system_proxy_readonly(
     expected_host: &str,
     expected_port: Option<u16>,
@@ -1016,7 +1068,13 @@ impl HttpControllerVpnReader {
                     tun_enabled: self
                         .tun_override
                         .clone()
-                        .unwrap_or(snap.tun_enabled),
+                        .unwrap_or_else(|| {
+                            reconcile_tun_with_kernel_probe(
+                                snap.tun_enabled,
+                                self.kernel_tun_probe.as_ref(),
+                                deadline,
+                            )
+                        }),
                     system_proxy_enabled,
                     selected_group: snap.selected_group,
                     selected_node: snap.selected_node,
@@ -1172,7 +1230,13 @@ impl HttpControllerVpnReader {
             upstream_endpoint: snap.upstream_endpoint,
             upstream_protocol: snap.upstream_protocol,
             running_mode: ObservedField::Known(snap.running_mode),
-            tun_enabled: self.tun_override.clone().unwrap_or(snap.tun_enabled),
+            tun_enabled: self.tun_override.clone().unwrap_or_else(|| {
+                reconcile_tun_with_kernel_probe(
+                    snap.tun_enabled,
+                    self.kernel_tun_probe.as_ref(),
+                    deadline,
+                )
+            }),
             system_proxy_enabled,
             selected_group: snap.selected_group,
             selected_node: snap.selected_node,
@@ -1489,5 +1553,82 @@ mod tests {
         assert_eq!(kernel_listener_owner(&failed, 9090), None);
         let empty = table("");
         assert_eq!(kernel_listener_owner(&empty, 9090), None);
+    }
+
+    #[test]
+    fn controller_tun_true_with_inactive_kernel_utun_is_mismatched() {
+        use super::*;
+        use claude_watch_core::{
+            tag_config::Credentials,
+            vpn::{compare_vpn, VpnExpectation, VpnMatch},
+        };
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_srv.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0u8; 2048];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let body = if req.contains("GET /proxies") {
+                            r#"{"proxies":{"GLOBAL":{"now":"JP-Node","type":"Selector"},"JP-Node":{"type":"Shadowsocks"}}}"#
+                        } else {
+                            r#"{"mode":"global","mixed-port":7890,"tun":{"enable":true}}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let creds = Credentials::from_parts(&addr.to_string(), String::new()).unwrap();
+        let my_pid = std::process::id();
+        let reader = HttpControllerVpnReader::new_live("tag", creds)
+            .with_source_pid(my_pid)
+            .with_kernel_tun_probe(Arc::new(|_| Some(false)));
+        let reader = HttpControllerVpnReader {
+            system_proxy_override: Some(ObservedField::Known(false)),
+            ..reader
+        };
+
+        let expectation = VpnExpectation {
+            configured: true,
+            proxy_mode: "tag".into(),
+            proxy_url: "http://127.0.0.1:7890".into(),
+            proxy_group: "GLOBAL".into(),
+            running_mode: Some("global".into()),
+            require_tun: Some(true),
+            require_system_proxy: Some(false),
+            expected_node: Some("JP-Node".into()),
+            expected_chain: vec![],
+            expected_rules_digest: None,
+        };
+        let now = crate::native::now();
+        let obs = reader.read_observation(&expectation, false, 1, VpnEpoch::new("boot-utun-test", 1), now);
+        stop.store(true, Ordering::Release);
+        let _ = srv.join();
+
+        assert_eq!(obs.tun_enabled, ObservedField::Known(false));
+        assert!(matches!(compare_vpn(&expectation, &obs, now), VpnMatch::Mismatched { .. }));
     }
 }

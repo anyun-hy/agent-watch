@@ -472,6 +472,18 @@ struct ProcessDispositionReceiptModel: Codable, Equatable, Sendable {
     }
 }
 
+struct VpnMatchWire: Codable, Equatable, Sendable {
+    let verdict: String
+    var reasons: [String]? = nil
+}
+
+enum ChannelReadinessTone: Equatable, Sendable {
+    case ready
+    case warning
+    case blocked
+    case neutral
+}
+
 struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
     var producer_boot_id: String = ""
     let family: String
@@ -507,6 +519,7 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
     var coverage_scope: BackendCoverageScopeModel? = nil
     var unmanaged_member_pids: [UInt32]? = nil
     var sandbox_ready: Bool? = nil
+    var vpn_match: VpnMatchWire? = nil
 
     func processDispositionLabel(now: Double) -> String {
         guard ["close", "force"].contains(process_disposition_action ?? "") else {
@@ -573,6 +586,40 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
 
     var scopedDisplayState: ChannelMonitorDisplayState {
         hasExpiredSubscription || managedMemberCount == 0 || (display_state == .blocked && !isConfirmedFlowBlocked) ? .pendingVerification : display_state
+    }
+
+    /// True gateway readiness badge reflecting actual VPN gate verdict alongside scope.
+    var headerGatewayBadge: (text: String, tone: ChannelReadinessTone) {
+        if hasExpiredSubscription {
+            return ("受控范围与通道状态待核验", .warning)
+        }
+        if managedMemberCount > 0 {
+            if scopedDisplayState == .forwarding && isPermitted {
+                return ("受控通道：已放行", .ready)
+            }
+            if scopedDisplayState == .blocked || scopedDisplayState == .failed {
+                return (protectionScopeLabel, .blocked)
+            }
+            return (protectionScopeLabel, .warning)
+        }
+        if supervisedMemberCount > 0 {
+            return ("已纳入监管 · 保护待核验", .warning)
+        }
+        if hasUnmanagedMembers {
+            return ("发现但未接管", .warning)
+        }
+        switch vpn_match?.verdict {
+        case "matched":
+            return local_proxy_ready
+                ? ("受控网关待命 · VPN 已核验", .ready)
+                : ("受控网关待命 · 本地代理待就绪", .warning)
+        case "mismatched":
+            return ("网关闭锁 · VPN 偏离预期（未放行）", .blocked)
+        case "unknown", "stale":
+            return ("网关闭锁 · VPN 未启用/待核验", .warning)
+        default:
+            return (protectionScopeLabel, .neutral)
+        }
     }
 
     private var hasExpiredSubscription: Bool {

@@ -2,6 +2,15 @@
 
 该摘要根据现有源码和版本发布记录整理。后续版本遵循语义化版本（SemVer）：缺陷修复递增 patch，功能/品牌升级递增 minor，破坏性架构变更递增 major。
 
+## 4.4.4 — 2026-11-29
+
+- **修复 VPN 模式切换未确认即触发、未启用误显放行与连通核验闭环**：
+  - 「保护与设置 → AI 专属 VPN 通道」将模式分段切换改为预览态，新增启用确认横幅与二次确认弹窗；CLI 与后台切换增加前置节点/内核校验及有界就绪等待（`verified_ready`），外部 VPN 监督编辑器开放「要求虚拟网卡 (TUN) 已启用」开关，受控网关状态徽章严格绑定真实 `vpn_match` 裁决。
+  - 外部 VPN 观测器接入 macOS 内核 `utun*` 路由实测覆写；独立内置 VPN 启动后新增 `verifying` 端到端代理出口连通核验，核验通过前保持通道闭锁（Fail-Closed）。
+- **补齐 VPN 节点/出口迁移审计日志、网关阻断目标摘要与并发稳定性**：
+  - 补全 VPN 门禁/切换非策略原因码词表；`ChannelSupervisor` 新增本地结构化 `vpn-transition` 审计事件（记录模式切换、节点切换、预期偏离/恢复及出口 IP/国家变更）。
+  - `LocalTunnelEnforcer` 新增被阻断目标 `host:port` 窗口聚合摘要（`gateway-block-summary`）与高频重复 `ChannelDiagnostics` 写盘节流，`EventStore::export()` 自动剥离本地敏感字段；消除 `StateStore::private_dir` 并发建目录竞态与 `ChannelDiagnostics` 退出刷盘竞态。
+
 ## 4.4.3 — 2026-11-29
 
 - **修复 VPN 双模式切换 `observer_boot_id` 互锁与守护通道假不可用**：

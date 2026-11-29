@@ -74,6 +74,178 @@ impl SamplingDiagnostics {
 
 /// The log schema intentionally has no arbitrary message, argv, URL, account,
 /// credential, cookie, token, controller secret, or process-command field.
+/// Bounded local VPN switch audit fields (`0600` on-disk only; excluded from external exports).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VpnAuditRecord {
+    pub transition: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vpn_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_action: Option<String>,
+}
+
+fn valid_display_node_name(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && value.chars().count() <= 128
+        && !value.chars().any(char::is_control)
+        && !value.contains("://")
+        && !value.contains('=')
+        && !value.contains('@')
+        && !value.contains('?')
+        && !value.contains('&')
+}
+
+fn valid_country_code(value: &str) -> bool {
+    value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+impl VpnAuditRecord {
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(
+            self.transition.as_str(),
+            "mode_switched"
+                | "node_changed"
+                | "mismatch_blocked"
+                | "matched_recovered"
+                | "egress_changed"
+                | "vpn_unavailable"
+        ) {
+            return Err(invalid("VPN 审计切换类型无效"));
+        }
+        if self
+            .vpn_mode
+            .as_deref()
+            .is_some_and(|m| !matches!(m, "external" | "managed"))
+        {
+            return Err(invalid("VPN 模式字段无效"));
+        }
+        for node in [&self.previous_node, &self.current_node, &self.expected_node]
+            .into_iter()
+            .flatten()
+        {
+            if !valid_display_node_name(node) {
+                return Err(invalid("VPN 节点显示名称格式无效或包含敏感片段"));
+            }
+        }
+        for ip in [&self.previous_ip, &self.current_ip].into_iter().flatten() {
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                return Err(invalid("VPN 出口 IP 格式无效"));
+            }
+        }
+        for cc in [&self.previous_country, &self.current_country]
+            .into_iter()
+            .flatten()
+        {
+            if !valid_country_code(cc) {
+                return Err(invalid("VPN 出口国家代码格式无效"));
+            }
+        }
+        if self.gate_action.as_deref().is_some_and(|a| {
+            !matches!(
+                a,
+                "revoked_preserve_process" | "permitted" | "held_blocked"
+            )
+        }) {
+            return Err(invalid("VPN 门禁动作字段无效"));
+        }
+        Ok(())
+    }
+}
+
+/// Sanitize a raw destination `host:port` for bounded local block-window accounting.
+/// Literal IPs are collapsed to `"ip_literal:<port>"` or `"ip_literal"` so raw
+/// target IPs are not stored per connection.
+pub fn normalize_blocked_target_host_port(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("://")
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('@')
+        || trimmed.contains('=')
+        || trimmed.chars().any(char::is_control)
+    {
+        return "other_target".into();
+    }
+    if let Ok(addr) = trimmed.parse::<std::net::SocketAddr>() {
+        return format!("ip_literal:{}", addr.port());
+    }
+    if trimmed.parse::<std::net::IpAddr>().is_ok() {
+        return "ip_literal".into();
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if port.parse::<u16>().is_ok() {
+            if host.trim_matches(|c| c == '[' || c == ']').parse::<std::net::IpAddr>().is_ok() {
+                return format!("ip_literal:{port}");
+            }
+            let cleaned = format!("{}:{port}", host.to_ascii_lowercase());
+            if valid_target_host_port(&cleaned) {
+                return cleaned;
+            }
+            return "other_target".into();
+        }
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if valid_target_host_port(&lowered) {
+        lowered
+    } else {
+        "other_target".into()
+    }
+}
+
+pub fn valid_target_host_port(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+        && !value.contains("://")
+}
+
+/// Aggregated blocked connection summary emitted per block window or recovery (`0600` local only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayBlockSummary {
+    pub window_seconds: f64,
+    pub total_blocked: u32,
+    pub reason_code: String,
+    pub targets: BTreeMap<String, u32>,
+}
+
+impl GatewayBlockSummary {
+    pub fn validate(&self) -> Result<()> {
+        if !self.window_seconds.is_finite()
+            || self.window_seconds < 0.0
+            || self.total_blocked == 0
+            || !valid_label(&self.reason_code, 160)
+            || self.targets.len() > 16
+            || self
+                .targets
+                .iter()
+                .any(|(host, count)| !valid_target_host_port(host) || *count == 0)
+        {
+            return Err(invalid("受控网关阻断汇总字段无效"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EventFields {
@@ -135,6 +307,10 @@ pub struct EventFields {
     pub dns_sampled_at: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webrtc_sampled_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vpn_audit: Option<VpnAuditRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_block_summary: Option<GatewayBlockSummary>,
 }
 impl EventFields {
     fn validate(&self) -> Result<()> {
@@ -182,6 +358,8 @@ impl EventFields {
         if self.reason_counts.as_ref().is_some_and(|m| m.len() > 12 || m.keys().any(|k| !matches!(k.as_str(), "process_exited" | "identity_changed" | "identity_unavailable" | "missing_target_sample" | "fd_inventory_unavailable" | "socket_deadline" | "socket_info_unavailable" | "fd_closed_during_sample" | "fd_list_truncated" | "foreign_socket_pid" | "socket_sample_partial" | "other"))) { return Err(invalid("采样原因无效")); }
         if let Some(value) = &self.guard_diagnostics { value.validate()?; }
         if let Some(value) = &self.channel_diagnostic { value.validate()?; }
+        if let Some(value) = &self.vpn_audit { value.validate()?; }
+        if let Some(value) = &self.gateway_block_summary { value.validate()?; }
         Ok(())
     }
 }
@@ -633,7 +811,18 @@ impl EventStore {
     pub fn export(&self, maximum: usize) -> Result<Value> {
         let maximum = maximum.clamp(1, 400);
         let history = self.history()?;
-        let mut values: Vec<_> = history.events.into_iter().take(maximum).collect();
+        let mut values: Vec<_> = history
+            .events
+            .into_iter()
+            .take(maximum)
+            .map(|mut event| {
+                // Local-only node names, egress IPs, and blocked target domains must
+                // never leave this machine in redacted diagnostic exports.
+                event.fields.vpn_audit = None;
+                event.fields.gateway_block_summary = None;
+                event
+            })
+            .collect();
         values.reverse();
         Ok(json!({"schema":1,"events":values,"bounded":true,"sensitive_fields":"excluded"}))
     }
@@ -863,5 +1052,84 @@ impl EventStore {
             severity: Severity::Warning,
         };
         self.emit(notifier, &alert, at)
+    }
+}
+
+#[cfg(test)]
+mod vpn_audit_tests {
+    use super::*;
+    use crate::{monitor_snapshot::present_event, storage::Paths};
+
+    #[test]
+    fn vpn_transition_and_block_summary_render_locally_but_strip_on_export() {
+        let root = std::env::temp_dir().join(format!("cw-vpn-audit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        let events = EventStore::new(store);
+
+        let mut targets = BTreeMap::new();
+        targets.insert(normalize_blocked_target_host_port("ChatGPT.COM:443"), 10);
+        targets.insert(normalize_blocked_target_host_port("1.2.3.4:443"), 2);
+        assert!(targets.contains_key("chatgpt.com:443"));
+        assert!(targets.contains_key("ip_literal:443"));
+
+        let vpn_ev = events
+            .append(
+                "vpn-transition",
+                EventFields {
+                    operation: Some("channel_supervisor".into()),
+                    action: Some("node_changed".into()),
+                    status: Some("blocked".into()),
+                    code: Some("vpn_expectation_mismatched".into()),
+                    vpn_audit: Some(VpnAuditRecord {
+                        transition: "node_changed".into(),
+                        vpn_mode: Some("external".into()),
+                        previous_node: Some("🇯🇵 日本家宽 11丨3x JP".into()),
+                        current_node: Some("🇺🇸 美国星链 | 10x US".into()),
+                        expected_node: Some("🇯🇵 日本家宽 11丨3x JP".into()),
+                        previous_ip: Some("106.178.135.114".into()),
+                        current_ip: Some("98.97.25.82".into()),
+                        previous_country: Some("JP".into()),
+                        current_country: Some("US".into()),
+                        gate_action: Some("revoked_preserve_process".into()),
+                    }),
+                    ..Default::default()
+                },
+                100.0,
+            )
+            .unwrap();
+        let sum_ev = events
+            .append(
+                "gateway-block-summary",
+                EventFields {
+                    operation: Some("channel_enforcer".into()),
+                    family: Some("openai".into()),
+                    action: Some("block_window_summary".into()),
+                    status: Some("blocked".into()),
+                    code: Some("vpn_expectation_mismatched".into()),
+                    gateway_block_summary: Some(GatewayBlockSummary {
+                        window_seconds: 120.0,
+                        total_blocked: 12,
+                        reason_code: "vpn_expectation_mismatched".into(),
+                        targets,
+                    }),
+                    ..Default::default()
+                },
+                101.0,
+            )
+            .unwrap();
+
+        let rendered_vpn = present_event(vpn_ev);
+        assert!(rendered_vpn["detail"].as_str().unwrap().contains("🇺🇸 美国星链 | 10x US"));
+        assert!(rendered_vpn["detail"].as_str().unwrap().contains("98.97.25.82[US]"));
+        let rendered_sum = present_event(sum_ev);
+        assert!(rendered_sum["detail"].as_str().unwrap().contains("chatgpt.com:443 (10次)"));
+
+        let exported = serde_json::to_string(&events.export(100).unwrap()).unwrap();
+        assert!(!exported.contains("美国星链"));
+        assert!(!exported.contains("98.97.25.82"));
+        assert!(!exported.contains("chatgpt.com"));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

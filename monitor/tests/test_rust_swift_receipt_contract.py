@@ -112,6 +112,8 @@ def production_models() -> str:
         (MODELS, "BackendCoverageScopeModel"),
         (MODELS, "ProcessDispositionTargetModel"),
         (MODELS, "ProcessDispositionReceiptModel"),
+        (MODELS, "VpnMatchWire"),
+        (MODELS, "ChannelReadinessTone"),
         (MODELS, "FamilyChannelMonitorState"),
         (MODELS, "ChannelMonitorSnapshot"),
         (MODELS, "ChannelMonitorSubscriptionStore"),
@@ -310,6 +312,16 @@ struct RustSwiftReceiptContract {
         )
         require(vpnSnap.differences.count == 1 && vpnSnap.differences[0].field == "selected_node", "U01: VpnSupervisionSnapshotModel differences mismatch")
         require(vpnSnap.unknownOrStaleReasons == ["system_proxy_not_sampled"], "U01: VpnSupervisionSnapshotModel unknownOrStaleReasons mismatch")
+
+        // Verify headerGatewayBadge honors real vpn_match verdict and proxy readiness
+        var standby = blockedPending
+        standby.vpn_match = VpnMatchWire(verdict: "mismatched")
+        require(standby.headerGatewayBadge.tone == .blocked, "mismatched vpn_match must project blocked badge")
+        standby.vpn_match = VpnMatchWire(verdict: "unknown")
+        require(standby.headerGatewayBadge.tone == .warning, "unknown vpn_match must project warning badge")
+        standby.vpn_match = VpnMatchWire(verdict: "matched")
+        standby.local_proxy_ready = true
+        require(standby.headerGatewayBadge.tone == .ready, "matched vpn_match with ready proxy must project ready badge")
 
         print("RustSwiftReceiptContract: decoded status nested accounts/audit/service, checkdetail --no-report, service-status, environment, snapshot, and non-null Rust online lookup")
     }

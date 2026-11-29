@@ -204,8 +204,29 @@ impl Health {
 }
 struct Entry { diagnostic: ChannelDiagnostic, at: f64 }
 
+struct DiagnosticsInner {
+    sender: Option<SyncSender<Option<Entry>>>,
+    health: Arc<Health>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Drop for DiagnosticsInner {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Ok(mut guard) = self.worker.lock() {
+            if let Some(handle) = guard.take() {
+                if handle.thread().id() != thread::current().id() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
-pub struct ChannelDiagnostics { sender: SyncSender<Option<Entry>>, health: Arc<Health> }
+pub struct ChannelDiagnostics {
+    inner: Arc<DiagnosticsInner>,
+}
 impl ChannelDiagnostics {
     pub fn new(storage: StateStore) -> Self {
         Self::with_writer(128, storage.clone(), move |diagnostic, at| {
@@ -268,26 +289,38 @@ impl ChannelDiagnostics {
                 if disconnected { break; }
             }
         });
-        if worker.is_err() {
-            health.failed.fetch_add(1, Ordering::Relaxed);
-            health.error(&CoreError::new("diagnostic_writer_unavailable", "诊断线程不可用"));
+        let worker_handle = match worker {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                health.failed.fetch_add(1, Ordering::Relaxed);
+                health.error(&CoreError::new("diagnostic_writer_unavailable", "诊断线程不可用"));
+                None
+            }
+        };
+        Self {
+            inner: Arc::new(DiagnosticsInner {
+                sender: Some(sender),
+                health,
+                worker: Mutex::new(worker_handle),
+            }),
         }
-        Self { sender, health }
     }
     /// Never waits for disk, an available queue slot, or the writer's mutex.
     pub fn record(&self, diagnostic: ChannelDiagnostic, at: f64) {
-        if self.sender.try_send(Some(Entry { diagnostic, at })).is_err() {
-            self.health.dropped.fetch_add(1, Ordering::Relaxed);
-            let _ = self.sender.try_send(None);
+        if self.inner.sender.as_ref().is_none_or(|sender| sender.try_send(Some(Entry { diagnostic, at })).is_err()) {
+            self.inner.health.dropped.fetch_add(1, Ordering::Relaxed);
+            if let Some(sender) = &self.inner.sender {
+                let _ = sender.try_send(None);
+            }
         }
     }
     pub fn persistence_failed(&self, mut diagnostic: ChannelDiagnostic, error: &CoreError, at: f64) {
-        self.health.state_failed.fetch_add(1, Ordering::Relaxed);
-        self.health.error(error);
+        self.inner.health.state_failed.fetch_add(1, Ordering::Relaxed);
+        self.inner.health.error(error);
         diagnostic.failure = Some(DiagnosticFailure::from_error(error));
         self.record(diagnostic, at);
     }
-    pub fn health(&self) -> ChannelLogHealth { self.health.snapshot() }
+    pub fn health(&self) -> ChannelLogHealth { self.inner.health.snapshot() }
     pub fn health_message(&self) -> Option<String> {
         let h = self.health();
         (h.dropped + h.write_failed + h.state_write_failed + h.health_write_failed > 0).then(|| format!(

@@ -906,21 +906,88 @@ fn spawn_vpn_observation_worker(
                         },
                     );
                     match ManagedVpnProcess::start(&core, &node) {
-                        Ok(proc) => {
+                        Ok(mut proc) => {
                             let pid = proc.pid();
                             watcher.set_watched_pids(&[pid]);
                             managed_sample_seq = managed_sample_seq.saturating_add(1);
-                            managed_vpn::write_runtime_state(&storage, &proc.to_runtime_state(now));
-                            let obs = proc.to_observation(
+                            managed_vpn::write_runtime_state(
+                                &storage,
+                                &ManagedVpnRuntimeState {
+                                    schema: 1,
+                                    mode: "managed".into(),
+                                    state: "verifying".into(),
+                                    pid: Some(pid),
+                                    node_id: Some(node.id.clone()),
+                                    node_name: Some(node.name.clone()),
+                                    protocol_label: Some(node.protocol_label()),
+                                    upstream_endpoint: Some(proc.upstream_endpoint()),
+                                    started_at: Some(proc.started_at()),
+                                    updated_at: now,
+                                    ..ManagedVpnRuntimeState::default()
+                                },
+                            );
+                            // Explicitly hold traffic closed while verifying end-to-end
+                            // tunnel connectivity before publishing Matched evidence.
+                            let verifying_obs = managed_vpn::build_managed_error_observation(
+                                "managed_vpn_verifying",
                                 now,
                                 managed_sample_seq,
                                 VpnEpoch::new(managed_boot_id.clone(), managed_epoch_gen),
                             );
-                            send(obs);
-                            managed_proc = Some(proc);
-                            managed_last_obs_at = Some(now);
-                            managed_last_err_code = None;
-                            retry_after = None;
+                            send(verifying_obs);
+                            match proc.verify_tunnel_connectivity() {
+                                Ok((egress_ip, country)) => {
+                                    let verified_at = native::now();
+                                    let _ = vault.record_probe_stats(
+                                        &node.id,
+                                        claude_watch_core::vpn_profile::NodeProbeStats {
+                                            latency_ms: Some(
+                                                ((verified_at - now).max(0.0) * 1000.0) as u64,
+                                            ),
+                                            egress_ip: Some(egress_ip),
+                                            country,
+                                            region: None,
+                                            isp: None,
+                                            checked_at: Some(verified_at),
+                                            error: None,
+                                        },
+                                    );
+                                    managed_sample_seq = managed_sample_seq.saturating_add(1);
+                                    managed_vpn::write_runtime_state(
+                                        &storage,
+                                        &proc.to_runtime_state(verified_at),
+                                    );
+                                    let obs = proc.to_observation(
+                                        verified_at,
+                                        managed_sample_seq,
+                                        VpnEpoch::new(managed_boot_id.clone(), managed_epoch_gen),
+                                    );
+                                    send(obs);
+                                    managed_proc = Some(proc);
+                                    managed_last_obs_at = Some(verified_at);
+                                    managed_last_err_code = None;
+                                    retry_after = None;
+                                }
+                                Err(err) => {
+                                    drop(proc);
+                                    let detail = format!(
+                                        "独立节点「{}」远端握手或出口连通失败，保持阻断未放行（{}）",
+                                        node.name, err.message
+                                    );
+                                    fail_managed(
+                                        "managed_vpn_connectivity_failed",
+                                        &detail,
+                                        "error",
+                                        &mut managed_proc,
+                                        &mut watcher,
+                                        &mut managed_epoch_gen,
+                                        &mut managed_sample_seq,
+                                        &mut managed_last_obs_at,
+                                        &mut managed_last_err_code,
+                                        &mut retry_after,
+                                    );
+                                }
+                            }
                         }
                         Err(err) => {
                             fail_managed(
@@ -972,6 +1039,7 @@ fn spawn_vpn_observation_worker(
                             if let Ok(credentials) = resolve_vpn_controller_credentials(&storage, &expectation.proxy_mode) {
                                 live_reader = Some(
                                     HttpControllerVpnReader::new_live(expectation.proxy_mode.clone(), credentials)
+                                        .with_live_kernel_tun_probe()
                                         .with_listener_snapshot_result(Box::new(|timeout| {
                                             let runner = super::runtime::runner()?;
                                             claude_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
@@ -1056,6 +1124,7 @@ fn spawn_vpn_observation_worker(
                             match resolve_vpn_controller_credentials(&storage, &expectation.proxy_mode) {
                                 Ok(credentials) => {
                                     live_reader = Some(HttpControllerVpnReader::new_live(expectation.proxy_mode.clone(), credentials)
+                                        .with_live_kernel_tun_probe()
                                         .with_listener_snapshot_result(Box::new(|timeout| {
                                             let runner = super::runtime::runner()?;
                                             claude_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
@@ -1185,6 +1254,7 @@ fn spawn_vpn_observation_worker(
                         match resolve_vpn_controller_credentials(&storage, &expectation.proxy_mode) {
                             Ok(credentials) => {
                                 live_reader = Some(HttpControllerVpnReader::new_live(expectation.proxy_mode.clone(), credentials)
+                                    .with_live_kernel_tun_probe()
                                     .with_listener_snapshot_result(Box::new(|timeout| {
                                         let runner = super::runtime::runner()?;
                                         claude_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
@@ -1314,6 +1384,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     let enforcer = Arc::new(LocalTunnelEnforcer::new(boot_id.clone()));
     enforcer.set_clock(native::now)?;
     enforcer.set_diagnostics(diagnostics.clone())?;
+    enforcer.set_event_store(storage.clone())?;
     enforcer.set_strict_peer_verification(activate_local_interception);
 
     let sandbox_registry: Option<Arc<SandboxLaunchRegistry>> = None;

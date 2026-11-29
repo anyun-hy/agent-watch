@@ -319,6 +319,60 @@ impl Drop for FlowCompletion {
     }
 }
 
+struct BlockedWindowAccumulator {
+    started_at: f64,
+    last_diag_logged_at: f64,
+    reason_code: String,
+    total_blocked: u32,
+    diag_logged_count: u32,
+    targets: BTreeMap<String, u32>,
+}
+
+impl BlockedWindowAccumulator {
+    fn new(reason_code: &str, now: f64) -> Self {
+        Self {
+            started_at: now,
+            last_diag_logged_at: now,
+            reason_code: reason_code.to_string(),
+            total_blocked: 0,
+            diag_logged_count: 0,
+            targets: BTreeMap::new(),
+        }
+    }
+
+    fn record_target(&mut self, target_destination: &str) {
+        self.total_blocked = self.total_blocked.saturating_add(1);
+        let key = crate::events::normalize_blocked_target_host_port(target_destination);
+        if let Some(count) = self.targets.get_mut(&key) {
+            *count = count.saturating_add(1);
+        } else if self.targets.len() < 15 {
+            self.targets.insert(key, 1);
+        } else {
+            let overflow = self.targets.entry("other_target".into()).or_insert(0);
+            *overflow = overflow.saturating_add(1);
+        }
+    }
+
+    fn should_emit_diagnostic(&mut self, now: f64) -> bool {
+        if self.diag_logged_count < 3 || now - self.last_diag_logged_at >= 60.0 {
+            self.diag_logged_count = self.diag_logged_count.saturating_add(1);
+            self.last_diag_logged_at = now;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn into_summary(self, now: f64) -> crate::events::GatewayBlockSummary {
+        crate::events::GatewayBlockSummary {
+            window_seconds: (now - self.started_at).max(0.0),
+            total_blocked: self.total_blocked.max(1),
+            reason_code: self.reason_code,
+            targets: self.targets,
+        }
+    }
+}
+
 struct FamilyEnforcerState {
     command: Option<ChannelEnforcementCommand>,
     local_revoke_reason: Option<String>,
@@ -331,6 +385,8 @@ struct FamilyEnforcerState {
     blocked_new_connections: u32,
     last_error_code: Option<String>,
     last_updated_at: f64,
+    block_window: Option<BlockedWindowAccumulator>,
+    last_suppressed_diag_flow_id: Option<String>,
 }
 impl FamilyEnforcerState {
     fn lease_to_check(&self) -> Option<&ChannelEnforcementCommand> {
@@ -362,6 +418,8 @@ impl FamilyEnforcerState {
             blocked_new_connections: 0,
             last_error_code: None,
             last_updated_at: now,
+            block_window: None,
+            last_suppressed_diag_flow_id: None,
         }
     }
 }
@@ -399,6 +457,7 @@ struct EnforcerInner {
     clock: Option<ClockFn>,
     receipt_sink: Option<ReceiptEventSink>,
     diagnostics: Option<crate::channel_diagnostics::ChannelDiagnostics>,
+    event_store: Option<crate::storage::StateStore>,
     socket_attributor: Option<SocketAttributor>,
     context_socket_attributor: Option<ContextSocketAttributor>,
     verified_peer_sockets: BTreeMap<SocketAddr, (String, BoundProcessToken)>,
@@ -452,6 +511,11 @@ impl LocalTunnelEnforcer {
         Ok(())
     }
 
+    pub fn set_event_store(&self, store: crate::storage::StateStore) -> Result<()> {
+        self.lock()?.event_store = Some(store);
+        Ok(())
+    }
+
     /// Creates an enforcer instance.
     ///
     /// Critical invariant: `local_proxy_ready`, `sandbox_ready`, `interception_active`, and
@@ -480,6 +544,7 @@ impl LocalTunnelEnforcer {
                 clock: None,
                 receipt_sink: None,
                 diagnostics: None,
+                event_store: None,
                 socket_attributor: None,
                 context_socket_attributor: None,
                 verified_peer_sockets: BTreeMap::new(),
@@ -2306,6 +2371,31 @@ impl LocalTunnelEnforcer {
         Ok((flow_id, TunnelStream::Unix(client)))
     }
 
+    fn emit_gateway_block_summary(
+        store: Option<&crate::storage::StateStore>,
+        pending: Option<(String, crate::events::GatewayBlockSummary, f64)>,
+    ) {
+        let (Some(store), Some((family, summary, at))) = (store, pending) else {
+            return;
+        };
+        let status = if summary.reason_code == "channel_recovered" {
+            "ok"
+        } else {
+            "blocked"
+        };
+        let fields = crate::events::EventFields {
+            operation: Some("channel_enforcer".into()),
+            family: Some(family),
+            action: Some("block_window_summary".into()),
+            status: Some(status.into()),
+            code: Some(summary.reason_code.clone()),
+            gateway_block_summary: Some(summary),
+            ..Default::default()
+        };
+        let _ = crate::events::EventStore::new(store.clone())
+            .append("gateway-block-summary", fields, at);
+    }
+
     fn connect_supervised_tcp_with_clock(
         &self, family: &str, process: &BoundProcessToken, target_destination: &str,
         handshake_override: Option<bool>, ingress: &TunnelStream, fallback: impl Fn() -> f64,
@@ -2314,18 +2404,25 @@ impl LocalTunnelEnforcer {
         let result = self.connect_supervised_tcp_to_inner(family, process, target_destination, handshake_override, ingress, &fallback, flow_id.clone());
         if let Err(error) = &result {
             if let Ok(guard) = self.lock() {
-                if let Some(logger) = &guard.diagnostics {
-                    use crate::channel_diagnostics::{ChannelDiagnostic, DiagnosticFailure};
-                    let trace = guard.traces.iter().rev().find(|t| t.flow_id == flow_id);
-                    logger.record(ChannelDiagnostic {
-                        component: "channel_enforcer".into(), stage: "connection_failed".into(),
-                        executor_boot_id: Some(guard.boot_id.clone()), family: Some(family.into()),
-                        session_id: trace.and_then(|t| t.session_id.clone()), flow_id: Some(flow_id),
-                        policy_version: trace.map(|t| t.policy_version.clone()),
-                        permit_generation: trace.map(|t| t.permit_generation), command_seq: trace.map(|t| t.command_seq),
-                        pid: Some(process.pid), failure: Some(DiagnosticFailure::from_error(error)),
-                        ..Default::default()
-                    }, guard.execution_now(&fallback));
+                let suppressed = guard
+                    .families
+                    .get(family)
+                    .and_then(|s| s.last_suppressed_diag_flow_id.as_deref())
+                    == Some(flow_id.as_str());
+                if !suppressed {
+                    if let Some(logger) = &guard.diagnostics {
+                        use crate::channel_diagnostics::{ChannelDiagnostic, DiagnosticFailure};
+                        let trace = guard.traces.iter().rev().find(|t| t.flow_id == flow_id);
+                        logger.record(ChannelDiagnostic {
+                            component: "channel_enforcer".into(), stage: "connection_failed".into(),
+                            executor_boot_id: Some(guard.boot_id.clone()), family: Some(family.into()),
+                            session_id: trace.and_then(|t| t.session_id.clone()), flow_id: Some(flow_id),
+                            policy_version: trace.map(|t| t.policy_version.clone()),
+                            permit_generation: trace.map(|t| t.permit_generation), command_seq: trace.map(|t| t.command_seq),
+                            pid: Some(process.pid), failure: Some(DiagnosticFailure::from_error(error)),
+                            ..Default::default()
+                        }, guard.execution_now(&fallback));
+                    }
                 }
             }
         }
@@ -2429,8 +2526,25 @@ impl LocalTunnelEnforcer {
                 } else {
                     reason
                 };
+                let mut flushed_summary = None;
+                let rotate_window = state.block_window.as_ref().is_some_and(|w| {
+                    w.reason_code != block_reason || (now - w.started_at) >= 300.0
+                });
+                if rotate_window {
+                    flushed_summary = state
+                        .block_window
+                        .take()
+                        .map(|w| (family.to_string(), w.into_summary(now), now));
+                }
+                let window = state
+                    .block_window
+                    .get_or_insert_with(|| BlockedWindowAccumulator::new(block_reason, now));
+                window.record_target(target_destination);
+                let emit_diag = window.should_emit_diagnostic(now);
+                state.last_suppressed_diag_flow_id = (!emit_diag).then(|| flow_id.clone());
                 let current_enf_state = state.enforcement_state;
-                Self::push_trace_locked(
+                let event_store = guard.event_store.clone();
+                Self::push_trace_locked_with_diag(
                     &mut guard,
                     flow_id,
                     family.into(),
@@ -2442,9 +2556,12 @@ impl LocalTunnelEnforcer {
                     process.role,
                     ConnectionTracePhase::BlockedOnArrival,
                     current_enf_state,
-                    format!("通道未放行（{block_reason}），保持拦截并拒绝新连接"),
+                    format!("通道未放行（{block_reason}），保持拦截并拒绝连接目标 {target_destination}"),
                     now,
+                    emit_diag,
                 );
+                drop(guard);
+                Self::emit_gateway_block_summary(event_store.as_ref(), flushed_summary);
                 return Err(CoreError::new(
                     "channel_connection_blocked",
                     &format!("受控通道已拦截并拒绝新连接：{block_reason}"),
@@ -2933,13 +3050,48 @@ impl LocalTunnelEnforcer {
         detail: String,
         observed_at: f64,
     ) {
+        Self::push_trace_locked_with_diag(
+            guard,
+            flow_id,
+            family,
+            session_id,
+            policy_version,
+            permit_generation,
+            command_seq,
+            pid,
+            role,
+            phase,
+            enforcement_state,
+            detail,
+            observed_at,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_trace_locked_with_diag(
+        guard: &mut EnforcerInner,
+        flow_id: String,
+        family: String,
+        session_id: Option<String>,
+        policy_version: PolicyVersion,
+        permit_generation: u64,
+        command_seq: u64,
+        pid: u32,
+        role: ProcessRole,
+        phase: ConnectionTracePhase,
+        enforcement_state: ChannelEnforcementState,
+        detail: String,
+        observed_at: f64,
+        emit_diagnostic: bool,
+    ) {
         let seq = guard.next_trace_seq;
         guard.next_trace_seq = guard.next_trace_seq.saturating_add(1);
         if guard.traces.len() >= MAX_TRACE_EVENTS {
             let overflow = guard.traces.len() + 1 - MAX_TRACE_EVENTS;
             guard.traces.drain(0..overflow);
         }
-        if phase != ConnectionTracePhase::BytesForwarded {
+        if emit_diagnostic && phase != ConnectionTracePhase::BytesForwarded {
             if let Some(logger) = &guard.diagnostics {
                 use crate::channel_diagnostics::{ChannelDiagnostic, DiagnosticFailure};
                 // The in-memory detail can contain upstream addresses. Durable
@@ -3071,8 +3223,9 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                 "命令策略版本与许可策略版本不一致，已拒绝",
             ));
         }
-        let receipt = {
+        let (receipt, event_store, flushed_summary) = {
             let mut guard = self.lock()?;
+            let mut flushed_summary = None;
 
             // Validate target executor boot_id (`I04`) at the command receiving boundary!
             if let Some(ref target_boot) = command.target_executor_boot_id {
@@ -3249,6 +3402,10 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                     } else if let Some(state) = guard.families.get_mut(&command.family) {
                         state.enforcement_state = ChannelEnforcementState::Forwarding;
                         state.last_error_code = None;
+                        flushed_summary = state
+                            .block_window
+                            .take()
+                            .map(|w| (command.family.clone(), w.into_summary(now), now));
                     }
                 } else {
                     Self::begin_revoke_locked(&mut guard, &command.family, revocation_reason, now);
@@ -3259,6 +3416,10 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                         if let Some(state) = guard.families.get_mut(&command.family) {
                             state.enforcement_state = ChannelEnforcementState::Forwarding;
                             state.last_error_code = None;
+                            flushed_summary = state
+                                .block_window
+                                .take()
+                                .map(|w| (command.family.clone(), w.into_summary(now), now));
                         }
                     }
                     ChannelPermitState::PendingVerification => {
@@ -3287,8 +3448,11 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                 }
             }
             guard.wake_lease_watchdog();
-            Self::build_receipt_locked(&guard, &command.family, now)?
+            let event_store = guard.event_store.clone();
+            let receipt = Self::build_receipt_locked(&guard, &command.family, now)?;
+            (receipt, event_store, flushed_summary)
         };
+        Self::emit_gateway_block_summary(event_store.as_ref(), flushed_summary);
         // The caller ingests this result inline. Only autonomous executor
         // transitions go through the event sink.
         Ok(receipt)
@@ -4091,5 +4255,85 @@ mod control_rpc_contracts {
         worker.join().unwrap();
         assert!(response.starts_with(b"HTTP/1.1 400"));
         assert!(!String::from_utf8_lossy(&response).contains("executor_boot_id"));
+    }
+
+    #[test]
+    fn blocked_window_throttles_diagnostics_and_summarizes_targets() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let root = std::env::temp_dir().join(format!("cw-block-win-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::storage::StateStore::new(crate::storage::Paths::new(&root).unwrap());
+        let diagnostics = crate::channel_diagnostics::ChannelDiagnostics::new(store.clone());
+
+        let clock_ms = Arc::new(AtomicU64::new(100_000));
+        let clock_read = Arc::clone(&clock_ms);
+        let enforcer = Arc::new(LocalTunnelEnforcer::new("publication-boot"));
+        enforcer.set_diagnostics(diagnostics.clone()).unwrap();
+        enforcer.set_event_store(store.clone()).unwrap();
+        enforcer.set_clock(move || clock_read.load(Ordering::Acquire) as f64 / 1000.0).unwrap();
+        enforcer.activate_interception(100.0).unwrap();
+
+        let mut cmd = publication_command();
+        cmd.permit.state = ChannelPermitState::Revoked;
+        cmd.permit.reason_code = "vpn_expectation_mismatched".into();
+        enforcer.apply_command(&cmd, 100.0).unwrap();
+
+        let proc_token = cmd.allowed_processes[0].clone();
+        // Send 6 rapid retries inside < 60s across two destinations.
+        for i in 0..6 {
+            clock_ms.store(101_000 + i * 2000, Ordering::Release);
+            let target = if i % 2 == 0 { "chatgpt.com:443" } else { "ab.chatgpt.com:443" };
+            let res = enforcer.connect_supervised_tcp_to("claude", &proc_token, target, 101.0);
+            assert!(res.is_err());
+        }
+        // Now recover to Permitted at +15s; block window summary must be emitted.
+        clock_ms.store(115_000, Ordering::Release);
+        cmd.command_seq += 1;
+        cmd.permit.command_seq = cmd.command_seq;
+        cmd.issued_at = 115.0;
+        cmd.permit.issued_at = 115.0;
+        cmd.permit.state = ChannelPermitState::Permitted;
+        cmd.permit.reason_code = "active".into();
+        cmd.permit.valid_until = 200.0;
+        enforcer.apply_command(&cmd, 115.0).unwrap();
+
+        drop(enforcer);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let diag_blocks = loop {
+            let count = crate::events::EventStore::new(store.clone())
+                .history()
+                .map(|h| {
+                    h.events
+                        .iter()
+                        .filter(|e| {
+                            e.category == "channel-diagnostic"
+                                && e.fields.stage.as_deref() == Some("blocked_on_arrival")
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            if count == 3 || Instant::now() >= deadline {
+                break count;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        drop(diagnostics);
+        assert_eq!(diag_blocks, 3, "only first 3 rapid blocks emit individual diagnostic events");
+
+        let history = crate::events::EventStore::new(store.clone()).history().unwrap();
+
+        let summaries: Vec<_> = history
+            .events
+            .iter()
+            .filter(|e| e.category == "gateway-block-summary")
+            .collect();
+        assert_eq!(summaries.len(), 1);
+        let summary = summaries[0].fields.gateway_block_summary.as_ref().unwrap();
+        assert_eq!(summary.total_blocked, 6);
+        assert_eq!(summary.targets.get("chatgpt.com:443").copied(), Some(3));
+        assert_eq!(summary.targets.get("ab.chatgpt.com:443").copied(), Some(3));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

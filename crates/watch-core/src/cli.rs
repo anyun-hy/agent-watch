@@ -91,7 +91,7 @@ impl Request {
                     "service-sync",
                     "service-clear",
                 ],
-                &["apply", "preview"],
+                &["apply", "preview", "no-wait"],
                 &["id", "mode", "provider"],
             ),
             "account" => (

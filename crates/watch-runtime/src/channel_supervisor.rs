@@ -1056,6 +1056,10 @@ pub struct ChannelSupervisor {
     latest_vpn_observation: Option<VpnObservation>,
     latest_vpn_match: Option<VpnMatch>,
     latest_vpn_unavailable_reason: Option<String>,
+    last_audit_vpn_mode: claude_watch_core::vpn_profile::VpnSourceMode,
+    last_audit_node: Option<String>,
+    last_audit_verdict: Option<String>,
+    last_audit_egress: Option<(String, String)>,
     unmanaged_member_pids: BTreeMap<String, Vec<u32>>,
     coverage_scopes: BTreeMap<String, BackendCoverageScope>,
     upstream_endpoint: String,
@@ -1119,6 +1123,7 @@ impl ChannelSupervisor {
             "sup-boot-{}",
             uuid::Uuid::new_v4().simple()
         );
+        let initial_vpn_mode = config.effective_vpn_source_mode();
         Ok(Self {
             storage,
             producer_boot_id,
@@ -1141,6 +1146,10 @@ impl ChannelSupervisor {
             latest_vpn_observation: None,
             latest_vpn_match: None,
             latest_vpn_unavailable_reason: None,
+            last_audit_vpn_mode: initial_vpn_mode,
+            last_audit_node: None,
+            last_audit_verdict: None,
+            last_audit_egress: None,
             unmanaged_member_pids: BTreeMap::new(),
             coverage_scopes: BTreeMap::new(),
             upstream_endpoint,
@@ -1255,6 +1264,128 @@ impl ChannelSupervisor {
                     &CoreError::new(&reason, "VPN 采样无法确认")));
                 logger.record(diagnostic, now);
             }
+        }
+    }
+
+    fn current_fresh_egress_pair(&self, now: f64) -> Option<(String, String)> {
+        self.latest_egress
+            .values()
+            .filter_map(|raw| Egress::fresh(raw, now, session::GUARD_EGRESS_TTL))
+            .max_by(|a, b| a.observed_at.total_cmp(&b.observed_at))
+            .map(|e| (e.ip, e.country))
+    }
+
+    fn maybe_emit_vpn_transition_event(&mut self, now: f64) {
+        let mode = self.config.effective_vpn_source_mode();
+        let mode_str = match mode {
+            claude_watch_core::vpn_profile::VpnSourceMode::Managed => "managed",
+            claude_watch_core::vpn_profile::VpnSourceMode::External => "external",
+        };
+        let obs = self.latest_vpn_observation.as_ref();
+        let current_node = obs
+            .and_then(|o| o.selected_node.known())
+            .filter(|n| !n.trim().is_empty())
+            .cloned();
+        let current_match = self.compute_vpn_match(now);
+        let verdict_tag = current_match.as_ref().map(|m| m.reason_code().to_string());
+        let expected_node = if mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed {
+            self.config
+                .managed_vpn
+                .as_ref()
+                .map(|m| m.selected_node_name.clone())
+                .filter(|s| !s.trim().is_empty())
+        } else {
+            self.config
+                .vpn_expectation
+                .as_ref()
+                .and_then(|e| e.expected_node.clone())
+                .filter(|s| !s.trim().is_empty())
+        };
+        let current_egress = self.current_fresh_egress_pair(now);
+
+        let mode_changed = mode != self.last_audit_vpn_mode;
+        let node_changed = current_node.is_some() && current_node != self.last_audit_node;
+        let verdict_changed = verdict_tag.is_some() && verdict_tag != self.last_audit_verdict;
+        let egress_changed = current_egress.is_some() && current_egress != self.last_audit_egress;
+
+        if !(mode_changed || node_changed || verdict_changed || egress_changed) {
+            return;
+        }
+        // Wait until we have at least one verdict/node/egress or an explicit mode switch.
+        if !mode_changed && self.last_audit_verdict.is_none() && verdict_tag.is_none() && current_node.is_none() {
+            return;
+        }
+
+        let transition = if mode_changed {
+            "mode_switched"
+        } else if node_changed && verdict_tag.as_deref() == Some("vpn_expectation_mismatched") {
+            "node_changed"
+        } else if verdict_changed && verdict_tag.as_deref() == Some("vpn_expectation_mismatched") {
+            "mismatch_blocked"
+        } else if verdict_changed && verdict_tag.as_deref() == Some("vpn_expectation_matched") {
+            "matched_recovered"
+        } else if node_changed {
+            "node_changed"
+        } else if egress_changed {
+            "egress_changed"
+        } else {
+            "vpn_unavailable"
+        };
+
+        let status = match verdict_tag.as_deref() {
+            Some("vpn_expectation_matched") => "ok",
+            Some("vpn_expectation_mismatched") => "blocked",
+            Some(_) => "unknown",
+            None => "unknown",
+        };
+        let gate_action = match verdict_tag.as_deref() {
+            Some("vpn_expectation_matched") => Some("permitted".to_string()),
+            Some("vpn_expectation_mismatched") => Some("revoked_preserve_process".to_string()),
+            Some(_) => Some("held_blocked".to_string()),
+            None => None,
+        };
+
+        let (prev_ip, prev_cc) = match &self.last_audit_egress {
+            Some((ip, cc)) => (Some(ip.clone()), (!cc.is_empty()).then(|| cc.clone())),
+            None => (None, None),
+        };
+        let (curr_ip, curr_cc) = match &current_egress {
+            Some((ip, cc)) => (Some(ip.clone()), (!cc.is_empty()).then(|| cc.clone())),
+            None => (None, None),
+        };
+
+        let audit = crate::events::VpnAuditRecord {
+            transition: transition.into(),
+            vpn_mode: Some(mode_str.into()),
+            previous_node: self.last_audit_node.clone(),
+            current_node: current_node.clone(),
+            expected_node,
+            previous_ip: prev_ip,
+            current_ip: curr_ip,
+            previous_country: prev_cc,
+            current_country: curr_cc,
+            gate_action,
+        };
+        let fields = crate::events::EventFields {
+            operation: Some("channel_supervisor".into()),
+            action: Some(transition.into()),
+            status: Some(status.into()),
+            code: verdict_tag.clone(),
+            vpn_audit: Some(audit),
+            ..Default::default()
+        };
+        let _ = crate::events::EventStore::new(self.storage.clone())
+            .append("vpn-transition", fields, now);
+
+        self.last_audit_vpn_mode = mode;
+        if current_node.is_some() {
+            self.last_audit_node = current_node;
+        }
+        if verdict_tag.is_some() {
+            self.last_audit_verdict = verdict_tag;
+        }
+        if current_egress.is_some() {
+            self.last_audit_egress = current_egress;
         }
     }
 
@@ -1764,6 +1895,7 @@ impl ChannelSupervisor {
                 self.latest_vpn_observation = Some(observation);
                 self.latest_vpn_unavailable_reason = None;
                 self.record_vpn_observation_failure(previous_match, now);
+                self.maybe_emit_vpn_transition_event(now);
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     if let Some(track) = self.tracks.get_mut(&family) {
@@ -1785,6 +1917,7 @@ impl ChannelSupervisor {
                     || self.latest_vpn_unavailable_reason.is_none();
                 self.latest_vpn_unavailable_reason = Some(reason);
                 self.record_vpn_observation_failure(previous_match, now);
+                self.maybe_emit_vpn_transition_event(now);
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     if let Some(track) = self.tracks.get_mut(&family) {
@@ -1852,6 +1985,7 @@ impl ChannelSupervisor {
                     || (tun_required_by_guard && local_guard["tun"] == "fail");
                 self.latest_local_guard = local_guard;
                 self.latest_environment_at = Some(source_at);
+                self.maybe_emit_vpn_transition_event(now);
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     if let Some(track) = self.tracks.get_mut(&family) {
@@ -1948,6 +2082,9 @@ impl ChannelSupervisor {
                 }
                 self.config = config;
                 self.saved_policy_version = new_version;
+                if vpn_mode_changed {
+                    self.maybe_emit_vpn_transition_event(now);
+                }
                 if version_changed && delivered_at.is_some() {
                     if let Some(logger) = &self.diagnostics {
                         let mut diagnostic = self.diagnostic(None, "queued_policy_received");

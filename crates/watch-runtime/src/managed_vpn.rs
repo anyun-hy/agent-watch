@@ -68,6 +68,10 @@ pub struct ManagedVpnRuntimeState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_egress_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<f64>,
     #[serde(default)]
     pub updated_at: f64,
@@ -327,6 +331,8 @@ pub struct ManagedVpnProcess {
     protocol_label: String,
     provider_kind: String,
     started_at: f64,
+    verified_egress_ip: Option<String>,
+    verified_country: Option<String>,
 }
 
 impl ManagedVpnProcess {
@@ -396,6 +402,8 @@ impl ManagedVpnProcess {
                     protocol_label: node.protocol_label(),
                     provider_kind: node.provider_kind.as_str().to_string(),
                     started_at: native::now(),
+                    verified_egress_ip: None,
+                    verified_country: None,
                 });
             }
             thread::sleep(Duration::from_millis(30));
@@ -469,6 +477,8 @@ impl ManagedVpnProcess {
             node_name: Some(self.node_name.clone()),
             protocol_label: Some(self.protocol_label.clone()),
             upstream_endpoint: Some(self.upstream_endpoint()),
+            verified_egress_ip: self.verified_egress_ip.clone(),
+            verified_country: self.verified_country.clone(),
             started_at: Some(self.started_at),
             updated_at: now,
             error_code: None,
@@ -503,6 +513,25 @@ impl ManagedVpnProcess {
             sample_seq,
             epoch,
         }
+    }
+
+    /// Perform bounded end-to-end tunnel verification through this local loopback
+    /// proxy before declaring the managed VPN active (`running`) or eligible to
+    /// pass traffic. Rejects non-public / loopback egress IPs.
+    pub fn verify_tunnel_connectivity(&mut self) -> Result<(String, Option<String>)> {
+        let ep = self.upstream_endpoint();
+        let (ip, country) = verify_egress_via_proxy_bounded(&ep, Duration::from_secs(5))?;
+        self.verified_egress_ip = Some(ip.clone());
+        self.verified_country = country.clone();
+        Ok((ip, country))
+    }
+
+    pub fn verified_egress_ip(&self) -> Option<&str> {
+        self.verified_egress_ip.as_deref()
+    }
+
+    pub fn verified_country(&self) -> Option<&str> {
+        self.verified_country.as_deref()
     }
 
     pub fn stop(&mut self) {
@@ -648,6 +677,94 @@ pub fn probe_managed_node(
 
     let _ = VpnVaultStore::new(storage.clone()).record_probe_stats(&node.id, stats.clone());
     Ok(stats)
+}
+
+fn is_public_egress_ip(ip: std::net::IpAddr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        std::net::IpAddr::V4(v4) => !v4.is_private() && !v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            !((seg0 & 0xfe00) == 0xfc00 || v6.is_unicast_link_local())
+        }
+    }
+}
+
+fn verify_egress_via_proxy_bounded(
+    proxy_url: &str,
+    total_budget: Duration,
+) -> Result<(String, Option<String>)> {
+    let proxy = ureq::Proxy::new(proxy_url).map_err(|_| {
+        CoreError::new("managed_vpn_connectivity_failed", "本地代理地址无效")
+    })?;
+    let deadline = Instant::now() + total_budget;
+    let mut last_err = String::from("远端代理握手或出口连通超时");
+    for (url, is_trace) in [
+        ("https://1.1.1.1/cdn-cgi/trace", true),
+        ("https://www.cloudflare.com/cdn-cgi/trace", true),
+        ("https://checkip.amazonaws.com", false),
+    ] {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let attempt_timeout = remaining.min(Duration::from_millis(3500));
+        let agent = ureq::Agent::config_builder()
+            .proxy(Some(proxy.clone()))
+            .timeout_global(Some(attempt_timeout))
+            .build()
+            .new_agent();
+        match agent.get(url).call() {
+            Ok(resp) => {
+                let mut text = String::new();
+                if resp
+                    .into_body()
+                    .into_reader()
+                    .take(16 * 1024)
+                    .read_to_string(&mut text)
+                    .is_ok()
+                {
+                    let (ip, loc) = if is_trace {
+                        let mut ip = None;
+                        let mut loc = None;
+                        for line in text.lines() {
+                            if let Some(v) = line.strip_prefix("ip=") {
+                                let v = v.trim();
+                                if !v.is_empty() {
+                                    ip = Some(v.to_string());
+                                }
+                            } else if let Some(v) = line.strip_prefix("loc=") {
+                                let v = v.trim().to_ascii_uppercase();
+                                if v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase()) {
+                                    loc = Some(v);
+                                }
+                            }
+                        }
+                        (ip, loc)
+                    } else {
+                        let candidate = text.trim();
+                        ((!candidate.is_empty()).then(|| candidate.to_string()), None)
+                    };
+                    if let Some(ip_str) = ip {
+                        if let Ok(parsed) = ip_str.parse::<std::net::IpAddr>() {
+                            if is_public_egress_ip(parsed) {
+                                return Ok((parsed.to_string(), loc));
+                            }
+                            last_err = format!("出口 IP 非公网地址（{parsed}）");
+                            continue;
+                        }
+                    }
+                    last_err = "远端响应未返回有效公网出口 IP".into();
+                }
+            }
+            Err(err) => {
+                last_err = err.to_string().chars().take(120).collect();
+            }
+        }
+    }
+    Err(CoreError::new("managed_vpn_connectivity_failed", &last_err))
 }
 
 fn fetch_cloudflare_trace_via_proxy(proxy_url: &str) -> Result<(String, Option<String>)> {

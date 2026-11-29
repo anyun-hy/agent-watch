@@ -270,6 +270,15 @@ struct GraphModelTests {
                "a disconnected subscription cannot retain blocking merely because its last status was blocked")
         expect(expired.scopeSummary.hasPrefix("上次") && expired.gatewayCountsLabel.contains("当前连接数待核验"),
                "retained scope and counters are historical when channel subscription evidence expires")
+        let gateMatched = channel(["unmanaged_member_pids": [], "vpn_match": ["verdict": "matched"]])
+        expect(gateMatched.headerGatewayBadge.tone == .ready && gateMatched.headerGatewayBadge.text == "受控网关待命 · VPN 已核验",
+               "idle gateway only shows green ready when VPN is matched")
+        let gateMismatched = channel(["unmanaged_member_pids": [], "vpn_match": ["verdict": "mismatched"]])
+        expect(gateMismatched.headerGatewayBadge.tone == .blocked && gateMismatched.headerGatewayBadge.text.contains("偏离预期"),
+               "idle gateway must warn/block when VPN is mismatched")
+        let gateUnknown = channel(["unmanaged_member_pids": [], "vpn_match": ["verdict": "unknown"]])
+        expect(gateUnknown.headerGatewayBadge.tone == .warning && gateUnknown.headerGatewayBadge.text.contains("未启用"),
+               "idle gateway must not turn green when VPN is unknown/unconfirmed")
         print("GraphModelTests: \(passed) assertions passed")
     }
 }
