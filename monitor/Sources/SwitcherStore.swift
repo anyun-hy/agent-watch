@@ -398,9 +398,19 @@ struct BackgroundServiceReceipt: Decodable {
         return "后台活性：\(alive ? "已确认" : "未确认") · 监控采样：\(Self.samplingLabel(sampling)) · 保护：\(protection)"
     }
 }
+struct SwitcherRepairTargetSummary: Decodable, Equatable {
+    let mode: String
+    let country: String
+    let timezone: String
+    let locale: String
+    var ip: String? = nil
+    let sync_system: Bool
+}
 struct SwitcherRepairPlan: Decodable {
     let id: String
     let actions: [SwitcherRepairAction]
+    var target_summary: SwitcherRepairTargetSummary? = nil
+    var restorable_receipt_id: String? = nil
 }
 struct SwitcherAccountSlot: Decodable, Identifiable {
     let id: String
@@ -881,6 +891,7 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var loginClock = Date()
     @Published private(set) var plan: SwitcherRepairPlan?
     @Published private(set) var planCommand = "repair"
+    private var pendingRegionFlags: [String] = []
     @Published private(set) var busy = false
     @Published private(set) var waitingForEnvironmentRead = false
     @Published private(set) var message = ""
@@ -1830,17 +1841,55 @@ final class SwitcherStore: ObservableObject {
         } catch { diagnosticError = error.localizedDescription }
     }
     func preview(_ command: String) async {
-        plan = nil; planCommand = command; protectionChanges = nil
+        plan = nil; planCommand = command; pendingRegionFlags = []; protectionChanges = nil
         await perform([command], refresh: false)
+    }
+    func previewEnvironmentSettingsUpdate(manualCountry: String? = nil, manualTimezone: String? = nil, syncSystem: Bool = true) async {
+        plan = nil
+        planCommand = "set-region"
+        protectionChanges = nil
+        var flags: [String] = []
+        if let cc = manualCountry?.trimmingCharacters(in: .whitespacesAndNewlines), !cc.isEmpty {
+            flags += ["--country", cc]
+            if let tz = manualTimezone?.trimmingCharacters(in: .whitespacesAndNewlines), !tz.isEmpty {
+                flags += ["--timezone", tz]
+            }
+        }
+        if !syncSystem {
+            flags.append("--no-system-sync")
+        }
+        pendingRegionFlags = flags
+        await perform(["set-region"] + flags, refresh: false)
     }
     func applyPreview() async {
         guard let plan else { return }
+        let isRegionUpdate = planCommand == "set-region"
         if planCommand == "protection", let protectionChanges {
             let input = try? JSONSerialization.data(withJSONObject: protectionChanges)
             await perform(["protection", "apply", "--apply", "--plan-id", plan.id], input: input)
-        } else { await perform([planCommand, "--apply", "--plan-id", plan.id]) }
+        } else if isRegionUpdate {
+            await perform(["set-region", "--apply", "--plan-id", plan.id] + pendingRegionFlags)
+        } else {
+            await perform([planCommand, "--apply", "--plan-id", plan.id])
+        }
         self.plan = nil
+        pendingRegionFlags = []
+        if isRegionUpdate && !failure {
+            await load()
+            await refreshBackground()
+            _ = await detectCurrentEnvironment()
+        } else {
+            await refreshBackground()
+        }
+    }
+    func restoreLastSystemSettings(receiptID: String) async {
+        guard !receiptID.isEmpty else { return }
+        await perform(["restore-settings", receiptID, "--apply"])
+        await load()
         await refreshBackground()
+        if !failure {
+            _ = await detectCurrentEnvironment()
+        }
     }
     func switchChatGPTAccount(to id: String) async {
         guard !busy, switchingChatGPTSlot == nil, !hasUnsavedSettings,
@@ -1946,8 +1995,14 @@ final class SwitcherStore: ObservableObject {
                 else if args == ["protection", "preview"], let change = protectionChanges?.first {
                     plan = .init(id: "fixture-protection", actions: [.init(id: "guard", title: "修改后台开关（模拟）", scope: "watch", detail: "\(settings[change.key] as? Bool == true ? "开启" : "关闭") → \(change.value ? "开启" : "关闭")；原版保镖保留")])
                 }
-                else if args == ["repair"] || args == ["set-region"] {
-                    plan = .init(id: "fixture-plan", actions: [.init(id: "timezone", title: "设置时区（模拟）", scope: "administrator", detail: "Asia/Tokyo → Asia/Tokyo")])
+                else if args == ["repair"] || args.first == "set-region" {
+                    plan = .init(
+                        id: "fixture-plan",
+                        actions: [.init(id: "timezone", title: "设置时区（模拟）", scope: "administrator", detail: "Asia/Tokyo → Europe/London")],
+                        target_summary: args.first == "set-region"
+                            ? .init(mode: args.contains("--country") ? "manual" : "egress", country: "GB", timezone: "Europe/London", locale: "en_GB", ip: "57.129.160.113", sync_system: !args.contains("--no-system-sync"))
+                            : nil
+                    )
                 }
                 else if fullInitializationFixture && args.starts(with: ["setup", "apply"]) {
                     settings[Setting.enabled.key] = setupEnablePolicy
@@ -2407,5 +2462,26 @@ final class SwitcherStore: ObservableObject {
                 ["id":"watchdog", "title":"时区守护", "state":clockOn ? "scheduled" : "inactive", "detail":clockOn ? "实际目标：Asia/Tokyo；已接受目标：Asia/Tokyo。任务按计划运行。" : "实际目标：未设置；已接受目标：未配置。", "source":"系统任务 / 目标文件", "desired":clockOn],
                 ["id":"updater", "title":"自动更新", "state":"unavailable", "detail":"尚未配置本项目发布源与固定公钥。", "source":"发布配置 / 用户任务", "desired":settings[Setting.autoUpdate.key] as? Bool ?? false]]]
         return try! JSONSerialization.data(withJSONObject: raw)
+    }
+
+    // MARK: - Saved Environment Settings Accessors
+
+    var savedTargetCountry: String {
+        (savedSettings["country"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    var savedTargetTimezone: String {
+        (savedSettings["timezone"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    var savedTargetLocale: String {
+        (savedSettings["locale"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    var savedRequireEnglish: Bool {
+        (savedSettings["require_english"] as? Bool) ?? true
+    }
+    var savedConfirmedExitIP: String? {
+        if let ip = currentEnvironment?.rows.first(where: { $0.id == "ip_history" })?.confirmed_ip, !ip.isEmpty {
+            return ip
+        }
+        return nil
     }
 }

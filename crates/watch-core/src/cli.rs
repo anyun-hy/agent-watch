@@ -102,7 +102,12 @@ impl Request {
                 &["apply", "ack-unverified-version"],
                 &["product"],
             ),
-            "repair" | "fix" | "set-region" => (&[], &["apply"], &["plan-id", "allow-country"]),
+            "repair" | "fix" => (&[], &["apply"], &["plan-id", "allow-country"]),
+            "set-region" => (
+                &[],
+                &["apply", "no-system-sync"],
+                &["plan-id", "allow-country", "country", "timezone"],
+            ),
             "restore-settings" => (&[], &["apply"], &[]),
             "services" => (
                 &[

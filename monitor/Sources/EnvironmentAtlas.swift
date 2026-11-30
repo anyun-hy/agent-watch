@@ -181,7 +181,7 @@ struct EnvironmentAtlasPlate: View {
         let issueCount = result.count("fail") + result.count("warn")
         let pendingCount = result.count("unknown")
         return HStack(spacing: 16) {
-            AtlasCaption(text: "基线核对 · \(result.rows.count) 项" + (historical ? "（历史）" : ""), tint: p.secondary)
+            AtlasCaption(text: "系统核对 · \(result.rows.count) 项" + (historical ? "（历史）" : ""), tint: p.secondary)
             HStack(spacing: 5) {
                 Circle().fill(historical ? p.secondary : accent).frame(width: 6, height: 6)
                 Text("正常 \(okCount)").font(WatchTypography.captionStrong)

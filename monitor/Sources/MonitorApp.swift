@@ -158,7 +158,16 @@ struct MonitorView: View {
                         case .switcher:
                             taskPage(.accounts)
                         case .vpn:
-                            VpnNodesPage(store: store.managedVpn, switcher: store.switcher, p: p, channelState: store.channelState(for:))
+                            VpnNodesPage(
+                                store: store.managedVpn,
+                                switcher: store.switcher,
+                                p: p,
+                                channelState: store.channelState(for:),
+                                openEnvironmentSettings: {
+                                    store.panoramaFocus = .all
+                                    store.page = .environment
+                                }
+                            )
                         case .protection:
                             taskPage(.protection)
                         case .network:

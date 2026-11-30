@@ -9,6 +9,7 @@ struct VpnNodesPage: View {
     @ObservedObject var switcher: SwitcherStore
     let p: Palette
     var channelState: (MonitoredProduct) -> FamilyChannelMonitorState?
+    var openEnvironmentSettings: (() -> Void)? = nil
 
     @State private var regionFilter: String = "ALL"
     @State private var searchQuery: String = ""
@@ -74,6 +75,7 @@ struct VpnNodesPage: View {
             }
 
             activeModeSummaryCard
+            regionMismatchBanner
             subscriptionsSection
             nodesSection
         }
@@ -175,6 +177,36 @@ struct VpnNodesPage: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var regionMismatchBanner: some View {
+        let savedCC = switcher.savedTargetCountry.uppercased()
+        let activeCC: String = {
+            if store.mode == .managed {
+                return (store.selectedNode?.probe?.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            }
+            return (switcher.currentEnvironment?.egress_reference?.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        }()
+        if !savedCC.isEmpty, activeCC.count == 2, activeCC != savedCC {
+            Surface(p, padding: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "globe.americas.fill")
+                        .foregroundStyle(p.blue)
+                    Text("当前通道出口地区为 \(activeCC)，与已保存的「环境设置」（\(savedCC) · \(switcher.savedTargetTimezone)）不一致。")
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.text)
+                    Spacer(minLength: 8)
+                    if let openEnvironmentSettings {
+                        Button("前往同步环境设置 →") {
+                            openEnvironmentSettings()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Active Channel Summary

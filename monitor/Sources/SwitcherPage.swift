@@ -86,6 +86,14 @@ struct SwitcherPage: View {
                 }
             } message: { Text(pendingMessage) }
             .sheet(isPresented: $showReview) { changeReview }
+            .sheet(isPresented: $showEnvironmentAdjustment) {
+                EnvironmentSettingsSheet(
+                    store: store,
+                    monitor: monitor,
+                    p: p,
+                    onClose: { showEnvironmentAdjustment = false }
+                )
+            }
     }
     private var header: some View {
         HStack(spacing: 16) {
@@ -241,22 +249,13 @@ struct SwitcherPage: View {
     }
     private var homeSystemBaselineSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            environmentSettingsCard
             if let result = store.currentEnvironment {
                 let historical = store.currentEnvironmentIsHistorical
                 let previousRows = Dictionary(store.previousEnvironment.map { $0.rows.map { ($0.id, $0) } } ?? [],
                                               uniquingKeysWith: { first, _ in first })
                 let checks = AtlasCheckGroups(rows: result.rows, historical: historical)
                 ledger(result, checks: checks, historical: historical, previous: previousRows)
-                Surface(p, padding: 14) {
-                    DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
-                        environmentAdjustment.padding(.top, 14)
-                    }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
-                }
-                .onChange(of: showEnvironmentAdjustment) { _, expanded in
-                    if expanded && store.environment == nil && store.candidate == nil && !store.busy {
-                        Task { await store.inspectEnvironment() }
-                    }
-                }
                 HStack(spacing: 16) {
                     Label("悬停查看完整依据 · 点击固定 · Esc 关闭", systemImage: "cursorarrow")
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
@@ -267,17 +266,6 @@ struct SwitcherPage: View {
                     Text("本次检测会请求出口、DNS、STUN 与服务响应，不携带账号凭据，也不保存候选为目标。受控启动的联网预检有独立开关。")
                     Text("DNS 与 UDP/STUN 为受控启动必检；国家相同不能替代实际出口与代理路径校验。WebRTC 检测只覆盖应用内 WebView，不能用来替其他应用作出无泄漏保证。")
                 }.font(WatchTypography.caption).foregroundStyle(p.secondary)
-            } else {
-                Surface(p, padding: 14) {
-                    DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
-                        environmentAdjustment.padding(.top, 14)
-                    }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
-                }
-                .onChange(of: showEnvironmentAdjustment) { _, expanded in
-                    if expanded && store.environment == nil && store.candidate == nil && !store.busy {
-                        Task { await store.inspectEnvironment() }
-                    }
-                }
             }
         }
     }
@@ -456,181 +444,161 @@ struct SwitcherPage: View {
         let unavailable = value.unavailable?.joined(separator: "、") ?? "代理上下文"
         return "\(unavailable) 暂未稳定；自动刷新会等待有效上下文后重试。"
     }
-    private var environmentAdjustment: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Text("当系统时区、地区格式或 IPv6 与本轮出口不一致时，可一键联网生成对齐预览；VPN 双模式与监督预期请前往「VPN 与节点」管理。")
-                    .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                Spacer(minLength: 8)
-                HStack(spacing: 8) {
-                    Button {
-                        Task {
-                            await store.detectEnvironment()
-                            if store.candidate != nil && !store.failure {
-                                await store.previewEnvironment()
-                            }
-                        }
-                    } label: {
-                        Label("联网检测并生成对齐预览", systemImage: "wand.and.stars")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
+    private var environmentSettingsCard: some View {
+        let savedCC = store.savedTargetCountry.uppercased()
+        let savedTZ = store.savedTargetTimezone
+        let savedLocale = store.savedTargetLocale
+        let requireEN = store.savedRequireEnglish
+        let savedIP = store.savedConfirmedExitIP
 
-                    Button("按已保存基准修复") {
-                        Task { await store.preview("repair"); showReview = store.plan != nil }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(store.busy || store.hasUnsavedSettings)
-                }
-            }
-            if let rows = store.candidate?.rows ?? store.environment?.rows, !rows.isEmpty {
-                environmentValues(rows)
-            } else if store.busy {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在读取本机系统环境基准…").font(WatchTypography.caption).foregroundStyle(p.secondary)
-                }
-            }
-            if let candidate = store.candidate {
-                HStack(spacing: 12) {
-                    Text("联网候选采样于 \(timeLabel(candidate.observed_at)) · 有效至 \(timeLabel(candidate.expires_at))")
-                        .font(WatchTypography.caption).foregroundStyle(p.blue)
-                    Spacer(minLength: 4)
-                    Toggle("对齐地区、日期、时区及所需 IPv6（Claude 保持英文）", isOn: $store.setupApplyEnvironment)
-                        .font(WatchTypography.caption)
-                        .controlSize(.small)
-                        .disabled(store.busy)
-                }
-                if let plan = store.setupPlan {
-                    if plan.actions.isEmpty {
-                        InlineNotice(
-                            title: "本机系统环境已与当前出口一致",
-                            detail: "时区、地区格式、语言及 IPv6 均已对齐，无需修改系统设置。",
-                            symbol: "checkmark.circle",
-                            tint: p.mint,
-                            p: p
-                        )
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(plan.actions) { action in changeRow(action) }
-                            Button("应用所列系统变更") {
-                                pendingTitle = "应用环境修复"
-                                pendingMessage = plan.rows.filter { !$0.proposed.isEmpty }.map { $0.title + "：" + $0.target + " → " + $0.proposed }.joined(separator: "\n")
-                                    + "\n\n" + plan.actions.map { $0.title + "：" + ($0.detail ?? "请核对权限范围") }.joined(separator: "\n")
-                                pendingAction = "应用所列变更"; pendingDestructive = false; pendingArguments = []; applyingSetup = true; confirmation = true
-                            }.buttonStyle(.borderedProminent).disabled(!store.setupCanConfirm)
+        let env = store.currentEnvironment
+        let liveCC = (env?.egress_reference?.country ?? env?.display_facts?.online?.geo?.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let liveTZ = (env?.display_facts?.online?.geo?.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let liveIP = (env?.egress_reference?.ip ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let ipRow = env?.rows.first(where: { $0.id == "ip_history" })
+        let ipChangedOnly = !liveCC.isEmpty && liveCC == savedCC && (ipRow?.state == "warn" || ipRow?.state == "fail") && !liveIP.isEmpty && liveIP != (savedIP ?? "")
+
+        let localDriftIDs: Set<String> = ["timezone", "locale", "language", "ipv6"]
+        let localDriftRows = (env?.rows ?? []).filter { localDriftIDs.contains($0.id) && ($0.state == "fail" || $0.state == "warn") }
+        let regionSwitched = !savedCC.isEmpty && liveCC.count == 2 && liveCC != savedCC
+
+        let statusBadge: (text: String, color: Color) = {
+            if savedCC.isEmpty { return ("尚未设置", p.amber) }
+            if regionSwitched { return ("出口地区已切换", p.blue) }
+            if !localDriftRows.isEmpty { return ("\(localDriftRows.count) 项本机未对齐", p.amber) }
+            if ipChangedOnly { return ("出口 IP 已更新", p.amber) }
+            return ("已对齐", p.mint)
+        }()
+
+        let countryDisplay: String = {
+            guard !savedCC.isEmpty else { return "未配置" }
+            let name = Locale(identifier: "zh_Hans").localizedString(forRegionCode: savedCC) ?? savedCC
+            return "\(EnvironmentRegionCatalog.flag(for: savedCC)) \(name) (\(savedCC))"
+        }()
+
+        return Surface(p, padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    SectionHeading(title: "环境设置", p: p)
+                    Badge(text: statusBadge.text, color: statusBadge.color)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 8) {
+                        if regionSwitched {
+                            Button {
+                                Task {
+                                    await store.previewEnvironmentSettingsUpdate(syncSystem: true)
+                                    if store.plan != nil && !store.failure {
+                                        showReview = true
+                                    }
+                                }
+                            } label: {
+                                Label("同步为当前出口地区 (\(liveCC))…", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(store.busy || store.hasUnsavedSettings)
+                        } else if !localDriftRows.isEmpty {
+                            Button {
+                                Task {
+                                    await store.preview("repair")
+                                    if let plan = store.plan, !plan.actions.isEmpty, !store.failure {
+                                        showReview = true
+                                    }
+                                }
+                            } label: {
+                                Label("一键对齐本机系统 (\(localDriftRows.count) 项)…", systemImage: "wrench.and.screwdriver")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(store.busy || store.hasUnsavedSettings)
+                        } else if ipChangedOnly {
+                            Button {
+                                Task { _ = await store.confirmBaseline() }
+                            } label: {
+                                Label("记住当前出口 IP", systemImage: "checkmark.circle")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(store.busy || store.hasUnsavedSettings)
                         }
-                    }
-                } else {
-                    Button("生成具体变更预览") { Task { await store.previewEnvironment() } }
+
+                        Button("修改环境设置…") {
+                            store.dismissMessage()
+                            showEnvironmentAdjustment = true
+                        }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
+                        .disabled(store.busy || store.hasUnsavedSettings)
+                    }
                 }
-            }
-        }
-    }
-    private func cleanedEnvironmentValue(_ raw: String, id: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if id == "language" && text.hasPrefix("(") && text.hasSuffix(")") {
-            text = String(text.dropFirst().dropLast())
-                .replacingOccurrences(of: "\"", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return text
-    }
-    private func alignmentStatus(for row: EnvironmentValueRow) -> (label: String, color: Color, showBaseline: Bool) {
-        if !row.proposed.isEmpty {
-            return ("待对齐", p.blue, true)
-        }
-        let current = cleanedEnvironmentValue(row.current, id: row.id)
-        if current.isEmpty || current == "未知" || row.source.contains("未联网") {
-            return ("待联网检测", p.secondary, !row.target.isEmpty && row.id != "ip")
-        }
-        if row.id == "ip" {
-            return ("历史基线", p.mint, false)
-        }
-        if row.id == "language" {
-            let lower = current.lowercased()
-            let targetLower = row.target.lowercased()
-            if (lower == "en" || lower.hasPrefix("en-") || lower.hasPrefix("en_")) && (targetLower == "english" || targetLower.hasPrefix("en")) {
-                return ("已一致", p.mint, false)
-            }
-        }
-        if current == row.target {
-            return ("已一致", p.mint, false)
-        }
-        return ("有差异", p.amber, true)
-    }
-    private func environmentValues(_ rows: [EnvironmentValueRow]) -> some View {
-        let systemIDs: Set<String> = ["country", "ip", "timezone", "locale", "language"]
-        let systemRows = rows.filter { systemIDs.contains($0.id) }
-        let proxyRows = rows.filter { !systemIDs.contains($0.id) }
-        let proxyDiffCount = proxyRows.filter { alignmentStatus(for: $0).label == "有差异" || alignmentStatus(for: $0).label == "待对齐" }.count
-        return VStack(alignment: .leading, spacing: 10) {
-            if !systemRows.isEmpty {
-                environmentValueGrid(systemRows)
-            }
-            if !proxyRows.isEmpty {
-                DisclosureGroup("代理与网络基准参考（\(proxyRows.count) 项 · \(proxyDiffCount == 0 ? "全部一致" : "\(proxyDiffCount) 项有差异")）") {
-                    environmentValueGrid(proxyRows).padding(.top, 8)
+
+                // Single concise summary strip of saved target settings
+                HStack(spacing: 14) {
+                    settingChip(label: "目标地区", value: countryDisplay, mono: false)
+                    settingChip(label: "目标时区", value: savedTZ.isEmpty ? "—" : savedTZ, mono: true)
+                    settingChip(label: "地区格式", value: savedLocale.isEmpty ? "—" : savedLocale, mono: true)
+                    settingChip(label: "客户端语言", value: requireEN ? "English" : "不限", mono: false)
+                    if let savedIP, !savedIP.isEmpty {
+                        settingChip(label: "常用出口 IP", value: savedIP, mono: true)
+                    }
+                    Spacer(minLength: 0)
                 }
-                .font(WatchTypography.caption)
-                .foregroundStyle(proxyDiffCount > 0 ? p.amber : p.secondary)
-            }
-        }
-    }
-    private func environmentValueGrid(_ rows: [EnvironmentValueRow]) -> some View {
-        let columns = [GridItem(.adaptive(minimum: 230, maximum: 380), spacing: 10, alignment: .top)]
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
-            ForEach(rows) { row in
-                let status = alignmentStatus(for: row)
-                let displayCurrent = cleanedEnvironmentValue(row.current, id: row.id)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(row.title)
-                            .font(WatchTypography.captionStrong)
+
+                // Contextual delta hint ONLY when something differs (zero clutter when aligned)
+                if regionSwitched {
+                    let liveName = Locale(identifier: "zh_Hans").localizedString(forRegionCode: liveCC) ?? liveCC
+                    let targetLocale = EnvironmentRegionCatalog.defaultLocale(for: liveCC)
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.right.circle.fill").foregroundStyle(p.blue)
+                        Text("当前实测出口已变为 \(EnvironmentRegionCatalog.flag(for: liveCC)) \(liveName) (\(liveCC))"
+                             + (liveTZ.isEmpty ? "" : " · 时区 \(savedTZ) → \(liveTZ)")
+                             + " · 格式 \(savedLocale) → \(targetLocale)")
+                            .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Badge(text: status.label, color: status.color)
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("实测").font(WatchTypography.small).foregroundStyle(p.secondary)
-                        Text(displayCurrent.isEmpty ? "未取得" : displayCurrent)
-                            .font(WatchTypography.monoSmall)
-                            .foregroundStyle(displayCurrent == "未知" || displayCurrent.isEmpty ? p.secondary : p.text)
-                            .lineLimit(1)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                } else if !localDriftRows.isEmpty {
+                    let summary = localDriftRows.map { "\($0.name)：\($0.current ?? $0.statusLabel)" }.joined(separator: "　·　")
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.amber)
+                        Text("检测到本机设置与目标环境不一致：\(summary)")
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.text)
                     }
-                    if status.showBaseline && !row.target.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("基准").font(WatchTypography.small).foregroundStyle(p.secondary)
-                            Text(row.target).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).lineLimit(1)
-                        }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                } else if ipChangedOnly {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill").foregroundStyle(p.amber)
+                        Text("出口地区仍为 \(savedCC)，但出口 IP 已变更为 \(liveIP)" + (savedIP.map { "（原记录 \($0)）" } ?? "") + "。")
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.text)
                     }
-                    if !row.proposed.isEmpty {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("建议").font(WatchTypography.small).foregroundStyle(p.blue)
-                            Text(row.proposed).font(WatchTypography.monoSmall).foregroundStyle(p.blue).lineLimit(1)
-                        }
-                    }
-                    DisclosureGroup("来源与确认记录") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("实测来源：" + row.source)
-                            Text("参考来源：" + row.target_source)
-                            if !row.proposed_source.isEmpty { Text("候选来源：" + row.proposed_source) }
-                        }.padding(.top, 4)
-                    }.font(.system(size: 11)).foregroundStyle(p.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
                 }
-                .textSelection(.enabled)
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
             }
         }
+    }
+
+    private func settingChip(label: String, value: String, mono: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(WatchTypography.small)
+                .foregroundStyle(p.secondary)
+            Text(value)
+                .font(mono ? WatchTypography.monoSmall : WatchTypography.captionStrong)
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(p.elevated.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
     }
     private var accountsContent: some View {
         Group {
@@ -1345,23 +1313,70 @@ struct SwitcherPage: View {
     }
 
     private var changeReview: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("确认具体变更").font(WatchTypography.pageTitle)
-            Text("每项列出修改前后的值和权限范围。Agent Watch 与原版保镖独立管理。")
+        let isRegionUpdate = store.planCommand == "set-region"
+        let actionCount = store.plan?.actions.count ?? 0
+        let summary = store.plan?.target_summary
+        let canConfirm: Bool = {
+            if store.busy || store.hasUnsavedSettings || store.plan == nil { return false }
+            if isRegionUpdate { return true }
+            return actionCount > 0
+        }()
+        let confirmButtonTitle: String = {
+            if isRegionUpdate {
+                return actionCount > 0 ? "保存设置并执行 \(actionCount) 项本机对齐" : "保存环境设置"
+            }
+            return "应用 \(actionCount) 项变更"
+        }()
+
+        return VStack(alignment: .leading, spacing: 16) {
+            Text(isRegionUpdate ? "确认保存环境设置" : "确认具体变更").font(WatchTypography.pageTitle)
+            Text(isRegionUpdate
+                 ? "核对即将生效的目标环境设置与需要同步的本机系统项。"
+                 : "每项列出修改前后的值和权限范围。Agent Watch 与原版保镖独立管理。")
                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
+
+            if let summary {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("新的目标环境设置").font(WatchTypography.captionStrong)
+                    HStack(spacing: 12) {
+                        Text("\(EnvironmentRegionCatalog.flag(for: summary.country)) 地区 \(summary.country)")
+                        Text("时区 \(summary.timezone)").font(WatchTypography.monoSmall)
+                        Text("格式 \(summary.locale)").font(WatchTypography.monoSmall)
+                        if let ip = summary.ip, !ip.isEmpty {
+                            Text("出口 IP \(ip)").font(WatchTypography.monoSmall)
+                        }
+                    }
+                    .font(WatchTypography.caption)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+            }
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(store.plan?.actions ?? []) { action in changeRow(action) }
-                    if store.plan?.actions.isEmpty == true { Text("没有待应用的变更。").foregroundStyle(p.secondary) }
+                    if actionCount == 0 {
+                        Text(isRegionUpdate
+                             ? "本机 Mac 时区与地区格式已与目标设置一致，无需修改系统偏好，将直接保存目标环境设置。"
+                             : "当前本机系统已对齐目标设置，无需修改。")
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.secondary)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 330)
-            if !store.message.isEmpty { Text(store.message).font(WatchTypography.caption).foregroundStyle(store.failure ? p.amber : p.secondary).textSelection(.enabled) }
+            }.frame(maxHeight: 300)
+
+            if !store.message.isEmpty && store.failure {
+                Text(store.message).font(WatchTypography.caption).foregroundStyle(p.amber).textSelection(.enabled)
+            }
             HStack {
                 Button("取消") { showReview = false }.disabled(store.busy)
                 Spacer()
-                Button("应用 \(store.plan?.actions.count ?? 0) 项变更") {
+                Button(confirmButtonTitle) {
                     Task { await store.applyPreview(); if !store.failure { showReview = false } }
-                }.buttonStyle(.borderedProminent).disabled(store.busy || store.hasUnsavedSettings || store.plan?.actions.isEmpty != false)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canConfirm)
             }
         }.padding(24).frame(width: 590).foregroundStyle(p.text).background(p.surface).interactiveDismissDisabled(store.busy)
     }
@@ -2059,6 +2074,412 @@ private struct HomeUnifiedEnvironmentWorkbench: View {
             if monitor.panoramaFocus == .all {
                 systemBaselinePanel()
             }
+        }
+    }
+}
+
+// MARK: - Environment Settings Region Catalog & Sheet
+
+private enum EnvironmentRegionCatalog {
+    struct RegionOption: Identifiable, Hashable {
+        let code: String
+        let name: String
+        let locale: String
+        let timezones: [(id: String, label: String)]
+        var id: String { code }
+        var flag: String { EnvironmentRegionCatalog.flag(for: code) }
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.code == rhs.code }
+        func hash(into hasher: inout Hasher) { hasher.combine(code) }
+    }
+
+    static let presets: [RegionOption] = [
+        .init(code: "JP", name: "日本", locale: "ja_JP", timezones: [("Asia/Tokyo", "东京 (Asia/Tokyo)")]),
+        .init(code: "US", name: "美国", locale: "en_US", timezones: [
+            ("America/Los_Angeles", "美西 · 洛杉矶 (America/Los_Angeles)"),
+            ("America/New_York", "美东 · 纽约 (America/New_York)"),
+            ("America/Chicago", "美中 · 芝加哥 (America/Chicago)"),
+            ("America/Denver", "山地 · 丹佛 (America/Denver)")
+        ]),
+        .init(code: "GB", name: "英国", locale: "en_GB", timezones: [("Europe/London", "伦敦 (Europe/London)")]),
+        .init(code: "SG", name: "新加坡", locale: "en_SG", timezones: [("Asia/Singapore", "新加坡 (Asia/Singapore)")]),
+        .init(code: "HK", name: "香港", locale: "zh_HK", timezones: [("Asia/Hong_Kong", "香港 (Asia/Hong_Kong)")]),
+        .init(code: "TW", name: "台湾", locale: "zh_TW", timezones: [("Asia/Taipei", "台北 (Asia/Taipei)")]),
+        .init(code: "DE", name: "德国", locale: "de_DE", timezones: [("Europe/Berlin", "柏林 (Europe/Berlin)")]),
+        .init(code: "KR", name: "韩国", locale: "ko_KR", timezones: [("Asia/Seoul", "首尔 (Asia/Seoul)")]),
+        .init(code: "NL", name: "荷兰", locale: "en_NL", timezones: [("Europe/Amsterdam", "阿姆斯特丹 (Europe/Amsterdam)")]),
+        .init(code: "FR", name: "法国", locale: "fr_FR", timezones: [("Europe/Paris", "巴黎 (Europe/Paris)")]),
+        .init(code: "CA", name: "加拿大", locale: "en_CA", timezones: [
+            ("America/Toronto", "多伦多 (America/Toronto)"),
+            ("America/Vancouver", "温哥华 (America/Vancouver)")
+        ]),
+        .init(code: "AU", name: "澳大利亚", locale: "en_AU", timezones: [
+            ("Australia/Sydney", "悉尼 (Australia/Sydney)"),
+            ("Australia/Melbourne", "墨尔本 (Australia/Melbourne)")
+        ])
+    ]
+
+    static func defaultLocale(for country: String) -> String {
+        let cc = country.uppercased()
+        if let found = presets.first(where: { $0.code == cc }) {
+            return found.locale
+        }
+        return "en_\(cc)"
+    }
+
+    static func flag(for countryCode: String) -> String {
+        let clean = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard clean.count == 2 else { return "🌐" }
+        var scalars = String.UnicodeScalarView()
+        for scalar in clean.unicodeScalars {
+            guard scalar.value >= 65 && scalar.value <= 90,
+                  let flagScalar = UnicodeScalar(127397 + scalar.value) else {
+                return "🌐"
+            }
+            scalars.append(flagScalar)
+        }
+        return String(scalars)
+    }
+}
+
+private struct EnvironmentSettingsSheet: View {
+    enum SelectionMode: String, CaseIterable, Identifiable {
+        case followEgress = "跟随当前出口自动设置（推荐）"
+        case manual = "手动选择目标地区与时区"
+        var id: String { rawValue }
+    }
+
+    @ObservedObject var store: SwitcherStore
+    var monitor: MonitorStore?
+    let p: Palette
+    let onClose: () -> Void
+
+    @State private var mode: SelectionMode = .followEgress
+    @State private var selectedCountry: String = "JP"
+    @State private var selectedTimezone: String = "Asia/Tokyo"
+    @State private var syncSystem: Bool = true
+    @State private var initialized = false
+
+    private var selectedOption: EnvironmentRegionCatalog.RegionOption {
+        EnvironmentRegionCatalog.presets.first(where: { $0.code == selectedCountry })
+            ?? EnvironmentRegionCatalog.presets[0]
+    }
+
+    private var activePlanMatchesSelection: Bool {
+        guard let summary = store.plan?.target_summary, store.planCommand == "set-region" else { return false }
+        if summary.sync_system != syncSystem { return false }
+        switch mode {
+        case .followEgress:
+            return summary.mode == "egress"
+        case .manual:
+            return summary.mode == "manual"
+                && summary.country.uppercased() == selectedCountry.uppercased()
+                && summary.timezone == selectedTimezone
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("修改环境设置").font(WatchTypography.pageTitle)
+                    Text("设定受控 AI 运行要求的目标地区与时区，并可同步对齐本机 Mac 系统设置。")
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.secondary)
+                }
+                Spacer(minLength: 8)
+                Button { onClose() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(p.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.busy)
+            }
+
+            // Mode selector
+            HStack(spacing: 4) {
+                ForEach(SelectionMode.allCases) { item in
+                    let active = mode == item
+                    Button {
+                        mode = item
+                        Task { await requestPreview() }
+                    } label: {
+                        Text(item.rawValue)
+                            .font(active ? WatchTypography.captionStrong : WatchTypography.caption)
+                            .foregroundStyle(active ? p.text : p.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(active ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(active ? p.border.opacity(0.85) : Color.clear, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
+            .disabled(store.busy)
+
+            if mode == .followEgress {
+                followEgressCard
+            } else {
+                manualPickerCard
+            }
+
+            Toggle("同时将本机 Mac 时区、地区格式及所需 IPv6 对齐到此设置", isOn: $syncSystem)
+                .font(WatchTypography.caption)
+                .disabled(store.busy)
+                .onChange(of: syncSystem) { _, _ in
+                    Task { await requestPreview() }
+                }
+
+            previewSummaryBox
+
+            if let receiptID = store.plan?.restorable_receipt_id, !receiptID.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.uturn.backward.circle")
+                        .foregroundStyle(p.secondary)
+                    Text("需要恢复上次修改前的 Mac 时区或地区格式？")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                    Spacer(minLength: 4)
+                    Button("恢复上次系统设置") {
+                        Task {
+                            await store.restoreLastSystemSettings(receiptID: receiptID)
+                            if !store.failure { onClose() }
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(WatchTypography.caption)
+                    .disabled(store.busy)
+                }
+            }
+
+            if store.failure, !store.message.isEmpty {
+                InlineNotice(title: "未能生成设置预览", detail: store.message, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+            }
+
+            Divider()
+
+            HStack {
+                Button("取消") { onClose() }
+                    .disabled(store.busy)
+                Spacer()
+                Button {
+                    Task { await requestPreview() }
+                } label: {
+                    Label(store.busy ? "正在读取…" : "刷新预览", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.busy)
+
+                let actionCount = store.plan?.actions.count ?? 0
+                Button(actionCount > 0 ? "保存设置并对齐本机 (\(actionCount) 项)" : "保存环境设置") {
+                    Task {
+                        if !activePlanMatchesSelection {
+                            await requestPreview()
+                        }
+                        guard activePlanMatchesSelection, !store.failure else { return }
+                        await store.applyPreview()
+                        if !store.failure {
+                            onClose()
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.busy || store.failure || store.plan == nil)
+            }
+        }
+        .padding(22)
+        .frame(width: 620)
+        .foregroundStyle(p.text)
+        .background(p.surface)
+        .interactiveDismissDisabled(store.busy)
+        .task {
+            guard !initialized else { return }
+            initialized = true
+            let savedCC = store.savedTargetCountry.uppercased()
+            if EnvironmentRegionCatalog.presets.contains(where: { $0.code == savedCC }) {
+                selectedCountry = savedCC
+            }
+            let savedTZ = store.savedTargetTimezone
+            if selectedOption.timezones.contains(where: { $0.id == savedTZ }) {
+                selectedTimezone = savedTZ
+            } else if let first = selectedOption.timezones.first {
+                selectedTimezone = first.id
+            }
+            await requestPreview()
+        }
+    }
+
+    private var followEgressCard: some View {
+        let isManaged = monitor?.managedVpn.mode == .managed
+        let channelName = isManaged
+            ? "独立内置 VPN 隧道（\(monitor?.managedVpn.selectedNode?.name ?? "当前节点")）"
+            : "复用本机外部 VPN"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: isManaged ? "lock.shield.fill" : "network.badge.shield.half.filled")
+                    .foregroundStyle(isManaged ? p.mint : p.blue)
+                Text("当前检测通道：\(channelName)")
+                    .font(WatchTypography.captionStrong)
+            }
+            Text("自动探测当前生效通道的真实出口国家、对应标准时区与地区格式，并将其保存为新的环境设置。")
+                .font(WatchTypography.small)
+                .foregroundStyle(p.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+    }
+
+    private var manualPickerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Text("目标地区")
+                    .font(WatchTypography.captionStrong)
+                    .frame(width: 70, alignment: .leading)
+                Picker("目标地区", selection: $selectedCountry) {
+                    ForEach(EnvironmentRegionCatalog.presets) { opt in
+                        Text("\(opt.flag) \(opt.name) (\(opt.code))").tag(opt.code)
+                    }
+                }
+                .labelsHidden()
+                .onChange(of: selectedCountry) { _, _ in
+                    if let first = selectedOption.timezones.first {
+                        selectedTimezone = first.id
+                    }
+                    Task { await requestPreview() }
+                }
+            }
+            HStack(spacing: 12) {
+                Text("目标时区")
+                    .font(WatchTypography.captionStrong)
+                    .frame(width: 70, alignment: .leading)
+                Picker("目标时区", selection: $selectedTimezone) {
+                    ForEach(selectedOption.timezones, id: \.id) { tz in
+                        Text(tz.label).tag(tz.id)
+                    }
+                }
+                .labelsHidden()
+                .onChange(of: selectedTimezone) { _, _ in
+                    Task { await requestPreview() }
+                }
+            }
+            HStack(spacing: 12) {
+                Text("地区格式")
+                    .font(WatchTypography.captionStrong)
+                    .frame(width: 70, alignment: .leading)
+                Text(selectedOption.locale)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.secondary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var previewSummaryBox: some View {
+        if store.busy {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(mode == .followEgress ? "正在核对当前通道出口与本机状态…" : "正在生成环境设置变更预览…")
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(p.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.elevated.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
+        } else if let plan = store.plan, store.planCommand == "set-region", let summary = plan.target_summary {
+            let oldCC = store.savedTargetCountry.uppercased()
+            let oldTZ = store.savedTargetTimezone
+            let oldLocale = store.savedTargetLocale
+            VStack(alignment: .leading, spacing: 10) {
+                Text("变更对比预览").font(WatchTypography.captionStrong)
+                VStack(spacing: 6) {
+                    diffLine(title: "目标地区", before: oldCC.isEmpty ? "未配置" : oldCC, after: summary.country)
+                    diffLine(title: "目标时区", before: oldTZ.isEmpty ? "未配置" : oldTZ, after: summary.timezone)
+                    diffLine(title: "地区格式", before: oldLocale.isEmpty ? "未配置" : oldLocale, after: summary.locale)
+                    if let ip = summary.ip, !ip.isEmpty {
+                        diffLine(title: "出口 IP 记录", before: store.savedConfirmedExitIP ?? "未记录", after: ip)
+                    }
+                }
+                if !plan.actions.isEmpty {
+                    Divider()
+                    Text("将同步执行的本机系统修改（\(plan.actions.count) 项）")
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(p.secondary)
+                    ForEach(plan.actions) { action in
+                        HStack {
+                            Text("• \(action.title)")
+                                .font(WatchTypography.caption)
+                            Spacer()
+                            Badge(
+                                text: action.scope == "administrator" ? "需管理员授权" : "系统偏好",
+                                color: action.scope == "administrator" ? p.amber : p.blue
+                            )
+                        }
+                    }
+                } else {
+                    Text(syncSystem
+                         ? "✓ 本机 Mac 时区与地区格式已与上述设置一致，无需修改系统偏好。"
+                         : "已关闭本机系统同步，仅保存更新 Agent Watch 环境设置。")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.mint)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.elevated.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+        }
+    }
+
+    private func diffLine(title: String, before: String, after: String) -> some View {
+        let changed = before != after
+        return HStack(spacing: 8) {
+            Text(title)
+                .font(WatchTypography.caption)
+                .foregroundStyle(p.secondary)
+                .frame(width: 82, alignment: .leading)
+            if changed {
+                Text(before)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.secondary)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(p.blue)
+                Text(after)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.blue)
+                Spacer()
+                Badge(text: "将更新", color: p.blue)
+            } else {
+                Text(after)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.text)
+                Spacer()
+                Text("保持不变")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
+        }
+    }
+
+    private func requestPreview() async {
+        switch mode {
+        case .followEgress:
+            await store.previewEnvironmentSettingsUpdate(syncSystem: syncSystem)
+        case .manual:
+            await store.previewEnvironmentSettingsUpdate(
+                manualCountry: selectedCountry,
+                manualTimezone: selectedTimezone,
+                syncSystem: syncSystem
+            )
         }
     }
 }

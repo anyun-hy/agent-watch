@@ -233,6 +233,70 @@ fn setup_apply(paths: Paths, request: &Request) -> Result<Value> {
     )
 }
 
+fn sync_confirmed_environment_after_region_update(
+    storage: &claude_watch_runtime::storage::StateStore,
+    desired: &Config,
+    measured_ip: Option<&str>,
+) {
+    let confirmed_path = storage.paths.base().join("confirmed-environment.json");
+    let mut confirmed = storage
+        .read_json(&confirmed_path, Value::Null)
+        .unwrap_or(Value::Null);
+    if !confirmed.is_object() {
+        confirmed = json!({
+            "schema": 1,
+            "values": {},
+            "sources": {},
+        });
+    }
+    if let Ok(cfg_val) = desired.value() {
+        if let Ok(digest) = policy_digest(&cfg_val) {
+            confirmed["policy"] = json!(digest);
+        }
+    }
+    confirmed["vpn_expectation"] = json!(desired.vpn_expectation);
+    confirmed["confirmed_at"] = json!(claude_watch_runtime::native::now());
+    confirmed["values"]["country"] = json!(desired.country);
+    confirmed["values"]["timezone"] = json!(desired.timezone);
+    confirmed["values"]["locale"] = json!(desired.locale);
+    if let Some(ip) = measured_ip.and_then(claude_watch_core::network::public_unicast) {
+        confirmed["values"]["ip"] = json!(ip);
+        confirmed["sources"]["ip"] = json!("环境设置同步确认");
+        for family in ["claude", "openai"] {
+            let session_path = storage.paths.session_for(family);
+            if session_path.is_file() {
+                if let Ok(mut session) = storage.read_json(&session_path, Value::Null) {
+                    let state = session.get("state").and_then(Value::as_str).unwrap_or("");
+                    if state == "locked" || state == "ended" {
+                        session["state"] = json!("ended");
+                        session["baseline"]["ip"] = json!(ip);
+                        session["baseline"]["country"] = json!(desired.country);
+                        let _ = storage.atomic_json(&session_path, &session);
+                    }
+                }
+            }
+        }
+    }
+    let _ = storage.atomic_json(&confirmed_path, &confirmed);
+}
+
+fn attach_last_repair_info(storage: &claude_watch_runtime::storage::StateStore, plan: &mut Value) {
+    if let Ok(last) = storage.read_json(&storage.paths.base().join("last-repair.json"), Value::Null) {
+        if last.get("status").and_then(Value::as_str) == Some("ok") {
+            let has_restorable = last["actions"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|item| {
+                    matches!(item["action"]["id"].as_str(), Some("timezone" | "locale"))
+                }));
+            if has_restorable {
+                if let Some(id) = last.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    plan["restorable_receipt_id"] = json!(id);
+                }
+            }
+        }
+    }
+}
+
 fn repair_dispatch(paths: Paths, request: &Request) -> Result<Value> {
     let mut host = host(
         paths,
@@ -246,20 +310,103 @@ fn repair_dispatch(paths: Paths, request: &Request) -> Result<Value> {
         storage: host.storage.clone(),
     }
     .load()?;
+    let sync_system = !request.flag("no-system-sync");
+
+    if request.command == "set-region" && request.flag("apply") {
+        require_apply(request)?;
+        let id = missing(
+            request.value("plan-id"),
+            "plan_required",
+            "先预览并提交对应 plan-id",
+        )?;
+        let pending_path = host.storage.paths.base().join("pending-region-plan.json");
+        let cached = host.storage.read_json(&pending_path, Value::Null)?;
+        let (desired, cached_sync, measured_ip) = if cached.get("id").and_then(Value::as_str) == Some(id) {
+            let cfg = Config::from_value(cached["desired_config"].clone())?;
+            let sync_flag = cached
+                .pointer("/target_summary/sync_system")
+                .and_then(Value::as_bool)
+                .unwrap_or(sync_system);
+            let ip = cached
+                .pointer("/target_summary/ip")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            (cfg, sync_flag, ip)
+        } else {
+            let fresh_plan = if let Some(manual_cc) = request.value("country") {
+                repair::manual_region_plan(
+                    &host,
+                    &config,
+                    &load_system_catalog(),
+                    repair::ManualRegionSelection {
+                        country: manual_cc,
+                        timezone: request.value("timezone"),
+                    },
+                    sync_system,
+                    None,
+                )?
+            } else {
+                repair::region_plan_with_options(
+                    &host,
+                    &config,
+                    &load_system_catalog(),
+                    request.value("allow-country"),
+                    sync_system,
+                    None,
+                )?
+            };
+            let cfg = Config::from_value(fresh_plan["desired_config"].clone())?;
+            let ip = fresh_plan
+                .pointer("/target_summary/ip")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            (cfg, sync_system, ip)
+        };
+        let storage = host.storage.clone();
+        let receipt = repair::apply_plan_with_options(&storage, &mut host, &desired, id, cached_sync, None)?;
+        if receipt.get("status").and_then(Value::as_str) == Some("ok") {
+            sync_confirmed_environment_after_region_update(&storage, &desired, measured_ip.as_deref());
+            let _ = std::fs::remove_file(&pending_path);
+        }
+        return Ok(receipt);
+    }
+
     let plan = if request.command == "set-region" {
-        repair::region_plan(
-            &host,
-            &config,
-            &load_system_catalog(),
-            request.value("allow-country"),
-            None,
-        )?
+        if let Some(manual_cc) = request.value("country") {
+            repair::manual_region_plan(
+                &host,
+                &config,
+                &load_system_catalog(),
+                repair::ManualRegionSelection {
+                    country: manual_cc,
+                    timezone: request.value("timezone"),
+                },
+                sync_system,
+                None,
+            )?
+        } else {
+            repair::region_plan_with_options(
+                &host,
+                &config,
+                &load_system_catalog(),
+                request.value("allow-country"),
+                sync_system,
+                None,
+            )?
+        }
     } else {
         repair::make_plan(&config, &RepairSystem::local(&host, &config)?, None)?
     };
     if !request.flag("apply") {
         let mut plan = plan;
         unsupported_actions(&mut plan);
+        attach_last_repair_info(&host.storage, &mut plan);
+        if request.command == "set-region" {
+            let _ = host.storage.atomic_json(
+                &host.storage.paths.base().join("pending-region-plan.json"),
+                &plan,
+            );
+        }
         return Ok(plan);
     }
     require_apply(request)?;

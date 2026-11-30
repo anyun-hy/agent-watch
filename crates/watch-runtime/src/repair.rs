@@ -204,6 +204,73 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
     out["id"] = json!(policy_digest(&out)?);
     Ok(out)
 }
+pub struct ManualRegionSelection<'a> {
+    pub country: &'a str,
+    pub timezone: Option<&'a str>,
+}
+
+pub fn manual_region_plan<S: RepairSystem>(
+    system: &S,
+    config: &Config,
+    zones: &region::ZoneCatalog,
+    selection: ManualRegionSelection<'_>,
+    sync_system: bool,
+    merge: Option<&str>,
+) -> Result<Value> {
+    let country = selection.country.trim().to_ascii_uppercase();
+    if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(err("invalid_country", "请选择有效的两位国家/地区代码"));
+    }
+    let candidates = zones
+        .get(&country)
+        .filter(|set| !set.is_empty())
+        .ok_or_else(|| err("unsupported_country", "系统时区目录中未找到该国家/地区"))?;
+    let timezone = match selection.timezone.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(tz) => {
+            if !region::valid_timezone_name(tz) || !candidates.contains(tz) {
+                return Err(err(
+                    "invalid_timezone",
+                    "所选时区不属于目标国家/地区的标准 IANA 时区",
+                ));
+            }
+            tz.to_owned()
+        }
+        None => candidates
+            .iter()
+            .next()
+            .cloned()
+            .ok_or_else(|| err("invalid_timezone", "未能确定该地区的默认时区"))?,
+    };
+    let locale = region::locale_for(&country)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("en_{country}"));
+    let mut v = config.value()?;
+    v["country"] = json!(country);
+    v["timezone"] = json!(timezone);
+    v["locale"] = json!(locale);
+    let desired = Config::from_value(v)?;
+    let local = system.local(&desired)?;
+    let mut plan = make_plan(&desired, &local, merge)?;
+    if !sync_system {
+        if let Some(actions) = plan.get_mut("actions").and_then(Value::as_array_mut) {
+            actions.retain(|a| matches!(text(a, "id"), "watchdog" | "reference"));
+        }
+        let mut base = plan.clone();
+        if let Some(obj) = base.as_object_mut() {
+            obj.remove("id");
+        }
+        plan["id"] = json!(policy_digest(&base)?);
+    }
+    plan["target_summary"] = json!({
+        "mode": "manual",
+        "country": desired.country,
+        "timezone": desired.timezone,
+        "locale": desired.locale,
+        "sync_system": sync_system,
+    });
+    Ok(plan)
+}
+
 pub fn region_plan<S: RepairSystem>(
     system: &S,
     config: &Config,
@@ -211,20 +278,42 @@ pub fn region_plan<S: RepairSystem>(
     allow_country: Option<&str>,
     merge: Option<&str>,
 ) -> Result<Value> {
+    region_plan_with_options(system, config, zones, allow_country, true, merge)
+}
+
+pub fn region_plan_with_options<S: RepairSystem>(
+    system: &S,
+    config: &Config,
+    zones: &region::ZoneCatalog,
+    allow_country: Option<&str>,
+    sync_system: bool,
+    merge: Option<&str>,
+) -> Result<Value> {
     if !config.online_enabled {
         return Err(err("online_disabled", "请先明确启用在线检查"));
     }
     let local = system.local(config)?;
-    let tun_required = config
-        .vpn_expectation
-        .as_ref()
-        .and_then(|e| e.require_tun)
-        .unwrap_or(!config.vpn_is_read_only());
+    let is_managed_vpn = config.effective_vpn_source_mode()
+        == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+        || text(&local, "mode") == crate::managed_vpn::MANAGED_VPN_SOURCE;
+    let tun_required = !is_managed_vpn
+        && config
+            .vpn_expectation
+            .as_ref()
+            .and_then(|e| e.require_tun)
+            .unwrap_or(!config.vpn_is_read_only());
     if text(&local, "proxy") != "ok" || (tun_required && text(&local, "tun") != "ok") {
-        return Err(err("proxy_unverified", "代理与 TUN 未确认；未发起地区探测"));
+        return Err(err(
+            "proxy_unverified",
+            if is_managed_vpn {
+                "独立内置 VPN 隧道尚未就绪；请先启用并核验节点连通性"
+            } else {
+                "代理与 TUN 未确认；未发起地区探测"
+            },
+        ));
     }
     let mut probe = config.clone();
-    if config.proxy_mode == "auto" {
+    if !is_managed_vpn && config.proxy_mode == "auto" {
         let selected = text(&local, "mode");
         if !matches!(
             selected,
@@ -255,13 +344,33 @@ pub fn region_plan<S: RepairSystem>(
             "当前出口为 CN；默认不应用，例外需明确指定",
         ));
     }
+    let measured_ip = text(&measured, "ip").to_owned();
     let mut v = config.value()?;
     v["country"] = json!(country);
     v["timezone"] = measured["timezone"].clone();
     v["locale"] = measured["locale"].clone();
     let desired = Config::from_value(v)?;
     let local = system.local(&desired)?;
-    make_plan(&desired, &local, merge)
+    let mut plan = make_plan(&desired, &local, merge)?;
+    if !sync_system {
+        if let Some(actions) = plan.get_mut("actions").and_then(Value::as_array_mut) {
+            actions.retain(|a| matches!(text(a, "id"), "watchdog" | "reference"));
+        }
+        let mut base = plan.clone();
+        if let Some(obj) = base.as_object_mut() {
+            obj.remove("id");
+        }
+        plan["id"] = json!(policy_digest(&base)?);
+    }
+    plan["target_summary"] = json!({
+        "mode": "egress",
+        "country": desired.country,
+        "timezone": desired.timezone,
+        "locale": desired.locale,
+        "ip": if measured_ip.is_empty() { Value::Null } else { json!(measured_ip) },
+        "sync_system": sync_system,
+    });
+    Ok(plan)
 }
 pub fn apply_plan<S: RepairSystem>(
     store: &StateStore,
@@ -270,13 +379,34 @@ pub fn apply_plan<S: RepairSystem>(
     expected_id: &str,
     merge: Option<&str>,
 ) -> Result<Value> {
+    apply_plan_with_options(store, system, config, expected_id, true, merge)
+}
+
+pub fn apply_plan_with_options<S: RepairSystem>(
+    store: &StateStore,
+    system: &mut S,
+    config: &Config,
+    expected_id: &str,
+    sync_system: bool,
+    merge: Option<&str>,
+) -> Result<Value> {
     let _lock = store.lock("operation", None)?;
     let before = crate::config_store::ConfigStore {
         storage: store.clone(),
     }
     .load()?;
     let local = system.local(config)?;
-    let plan = make_plan(config, &local, merge)?;
+    let mut plan = make_plan(config, &local, merge)?;
+    if !sync_system {
+        if let Some(actions) = plan.get_mut("actions").and_then(Value::as_array_mut) {
+            actions.retain(|a| matches!(text(a, "id"), "watchdog" | "reference"));
+        }
+        let mut base = plan.clone();
+        if let Some(obj) = base.as_object_mut() {
+            obj.remove("id");
+        }
+        plan["id"] = json!(policy_digest(&base)?);
+    }
     if text(&plan, "id") != expected_id {
         return Err(err("stale_plan", "当前环境或配置已变化，请重新预览"));
     }
@@ -347,4 +477,152 @@ pub fn restore_settings<S: RepairSystem>(
         }
     }
     Ok(json!({"status":"ok","restored":restored,"skipped":skipped}))
+}
+
+#[cfg(test)]
+mod region_update_tests {
+    use super::*;
+    use crate::storage::Paths;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    struct MockRepairHost {
+        local_val: Value,
+        egress_val: Value,
+        applied: Vec<Value>,
+    }
+    impl RepairSystem for MockRepairHost {
+        fn local(&self, _config: &Config) -> Result<Value> {
+            Ok(self.local_val.clone())
+        }
+        fn apply(&mut self, action: &Value) -> Result<()> {
+            self.applied.push(action.clone());
+            Ok(())
+        }
+        fn egress_reference(&self, _config: &Config) -> Result<Value> {
+            Ok(self.egress_val.clone())
+        }
+    }
+
+    fn sample_zones() -> region::ZoneCatalog {
+        let mut z = BTreeMap::new();
+        z.insert("JP".into(), BTreeSet::from(["Asia/Tokyo".to_string()]));
+        z.insert("GB".into(), BTreeSet::from(["Europe/London".to_string()]));
+        z.insert(
+            "US".into(),
+            BTreeSet::from([
+                "America/Los_Angeles".to_string(),
+                "America/New_York".to_string(),
+            ]),
+        );
+        z
+    }
+
+    #[test]
+    fn managed_vpn_region_plan_succeeds_without_host_tun_and_applies_cleanly() {
+        let tmp = std::env::temp_dir().join(format!("cw-repair-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = StateStore::new(Paths::new(&tmp).unwrap());
+        let mut cfg = Config::default();
+        cfg.enabled = true;
+        cfg.online_enabled = true;
+        cfg.country = "JP".into();
+        cfg.timezone = "Asia/Tokyo".into();
+        cfg.locale = "ja_JP".into();
+        cfg.vpn_source_mode = Some(claude_watch_core::vpn_profile::VpnSourceMode::Managed);
+        store
+            .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+            .unwrap();
+        let saved_hash = config_hash(&cfg).unwrap();
+
+        let mut host = MockRepairHost {
+            local_val: json!({
+                "mode": "managed-vpn",
+                "proxy": "ok",
+                "tun": "not_required",
+                "timezone": "Asia/Tokyo",
+                "locale": "ja_JP",
+                "accepted_locale": "ja_JP",
+                "saved_config_hash": saved_hash,
+                "ipv6": "ok",
+                "language": ["en-US"],
+                "watchdog": {"registered": false, "target": Value::Null}
+            }),
+            egress_val: json!({
+                "trace": {"ip": "57.129.160.113", "loc": "GB"},
+                "geo": {"ip": "57.129.160.113", "country": "GB", "timezone": "Europe/London"}
+            }),
+            applied: Vec::new(),
+        };
+
+        let plan = region_plan_with_options(&host, &cfg, &sample_zones(), None, true, None).unwrap();
+        assert_eq!(plan["target_summary"]["country"], "GB");
+        assert_eq!(plan["target_summary"]["timezone"], "Europe/London");
+        assert_eq!(plan["target_summary"]["ip"], "57.129.160.113");
+        let plan_id = plan["id"].as_str().unwrap().to_owned();
+        let desired = Config::from_value(plan["desired_config"].clone()).unwrap();
+        let receipt = apply_plan_with_options(&store, &mut host, &desired, &plan_id, true, None).unwrap();
+        assert_eq!(receipt["status"], "ok");
+        let reloaded = crate::config_store::ConfigStore { storage: store }.load().unwrap();
+        assert_eq!(reloaded.country, "GB");
+        assert_eq!(reloaded.timezone, "Europe/London");
+        assert_eq!(reloaded.locale, "en_GB");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn manual_region_plan_supports_no_system_sync_and_updates_config_with_zero_os_actions() {
+        let tmp = std::env::temp_dir().join(format!("cw-manual-region-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = StateStore::new(Paths::new(&tmp).unwrap());
+        let mut cfg = Config::default();
+        cfg.enabled = true;
+        cfg.country = "JP".into();
+        cfg.timezone = "Asia/Tokyo".into();
+        cfg.locale = "ja_JP".into();
+        store
+            .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+            .unwrap();
+        let saved_hash = config_hash(&cfg).unwrap();
+
+        let mut host = MockRepairHost {
+            local_val: json!({
+                "mode": "tag",
+                "proxy": "ok",
+                "tun": "ok",
+                "timezone": "Asia/Tokyo",
+                "locale": "ja_JP",
+                "accepted_locale": "ja_JP",
+                "saved_config_hash": saved_hash,
+                "ipv6": "ok",
+                "language": ["en-US"],
+                "watchdog": {"registered": false, "target": Value::Null}
+            }),
+            egress_val: json!({}),
+            applied: Vec::new(),
+        };
+
+        let plan = manual_region_plan(
+            &host,
+            &cfg,
+            &sample_zones(),
+            ManualRegionSelection {
+                country: "US",
+                timezone: Some("America/Los_Angeles"),
+            },
+            false,
+            None,
+        )
+        .unwrap();
+        let plan_id = plan["id"].as_str().unwrap().to_owned();
+        let desired = Config::from_value(plan["desired_config"].clone()).unwrap();
+        let receipt =
+            apply_plan_with_options(&store, &mut host, &desired, &plan_id, false, None).unwrap();
+        assert_eq!(receipt["status"], "ok");
+        assert!(host.applied.is_empty());
+        let reloaded = crate::config_store::ConfigStore { storage: store }.load().unwrap();
+        assert_eq!(reloaded.country, "US");
+        assert_eq!(reloaded.timezone, "America/Los_Angeles");
+        assert_eq!(reloaded.locale, "en_US");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
