@@ -7,6 +7,7 @@ struct EnvironmentAtlasPlate: View {
     let p: Palette
     let historical: Bool
     let previousObserved: Double?
+    var compact: Bool = false
 
     private var egress: EnvironmentCheckRow? { result.rows.first { $0.id == "egress" } }
     private var egressValue: String? {
@@ -47,8 +48,8 @@ struct EnvironmentAtlasPlate: View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 0) {
-                    exitPlate.frame(minWidth: 265, maxWidth: .infinity)
-                    AtlasRegionPlate(code: countryCode, historical: historical, p: p).frame(width: 272)
+                    exitPlate.frame(minWidth: compact ? 220 : 265, maxWidth: .infinity)
+                    AtlasRegionPlate(code: countryCode, historical: historical, p: p).frame(width: compact ? 176 : 272)
                 }
                 VStack(spacing: 0) { exitPlate; AtlasRegionPlate(code: countryCode, historical: historical, p: p) }
             }
@@ -61,26 +62,26 @@ struct EnvironmentAtlasPlate: View {
     }
 
     private var exitPlate: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             AtlasCaption(text: "当前实测出口", tint: accent)
-            Text(place).font(.system(size: 30, weight: .semibold))
+            Text(place).font(.system(size: compact ? 24 : 30, weight: .semibold))
                 .foregroundStyle(p.text).textSelection(.enabled)
             if let value = egressValue, place != value {
                 Text(value).font(WatchTypography.mono).foregroundStyle(p.text).textSelection(.enabled)
             }
             Text(note + " · " + (egress?.statusLabel ?? "未取得"))
                 .font(WatchTypography.captionStrong).foregroundStyle(historical ? p.secondary : accent)
-            Divider().padding(.vertical, 2)
-            if let modeAndNode { Label(modeAndNode, systemImage: "arrow.triangle.branch") }
+            Divider().padding(.vertical, compact ? 1 : 2)
+            if let modeAndNode { Label(modeAndNode, systemImage: "arrow.triangle.branch").lineLimit(1) }
             if let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
                 TimelineView(.everyMinute) { clock in
                     Label(exitClock(zone, clock.date), systemImage: "clock")
                 }
             }
             Text("采样于 " + environmentSummaryTime(result.observed_at))
-            if let previousObserved, previousObserved > 0 { Text("上一轮 " + environmentSummaryTime(previousObserved)) }
+            if !compact, let previousObserved, previousObserved > 0 { Text("上一轮 " + environmentSummaryTime(previousObserved)) }
         }.font(WatchTypography.caption).foregroundStyle(p.secondary)
-            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(compact ? 14 : 20).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var plot: some View {

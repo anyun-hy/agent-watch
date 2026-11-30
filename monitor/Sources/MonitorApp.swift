@@ -155,7 +155,6 @@ struct MonitorView: View {
                         switch store.page {
                         case .environment:
                             taskPage(.environment)
-                            NetworkPanoramaPage(store: store, ipIntel: store.ipIntel, aiChecks: store.aiChecks, leakChecks: store.leakChecks, p: p, embedded: true)
                         case .switcher:
                             taskPage(.accounts)
                         case .vpn:
@@ -167,7 +166,7 @@ struct MonitorView: View {
                         case .events:
                             EventTimelinePage(store: store, p: p)
                         }
-                    }.frame(maxWidth: 1280).frame(maxWidth: .infinity)
+                    }.frame(maxWidth: 1380).frame(maxWidth: .infinity)
                         .padding(.horizontal, 20).padding(.bottom, 20)
                 }
                 footer

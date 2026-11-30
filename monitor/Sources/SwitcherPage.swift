@@ -120,11 +120,134 @@ struct SwitcherPage: View {
     private var environmentContent: some View {
         Group {
             activeChannelStrip
-            auditPanel
-            Surface(p) {
-                DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
-                    environmentAdjustment.padding(.top, 14)
-                }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+            if let monitor {
+                HomeUnifiedEnvironmentWorkbench(
+                    monitor: monitor,
+                    ipIntel: monitor.ipIntel,
+                    p: p,
+                    topNoticeAndHero: { AnyView(homeHeroPanel) },
+                    systemBaselinePanel: { AnyView(homeSystemBaselineSection) }
+                )
+            } else {
+                homeHeroPanel
+                homeSystemBaselineSection
+            }
+        }
+    }
+    private var homeHeroPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !store.detectionError.isEmpty {
+                InlineNotice(title: "本轮检测未完成", detail: store.detectionError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+            }
+            if !store.sourceNotices.isEmpty {
+                InlineNotice(title: "数据源状态", detail: store.sourceNotices.map { $0.title + "：" + $0.detail }.joined(separator: "\n"),
+                             symbol: "antenna.radiowaves.left.and.right", tint: sourceNoticeTint(store.sourceNotices), p: p)
+            }
+            if let result = store.currentEnvironment {
+                if let recommendation = EnvironmentModeRecommendation.evaluate(result.display_facts?.local?.rules) {
+                    InlineNotice(title: recommendation.title, detail: recommendation.detail,
+                                 symbol: "lightbulb", tint: p.blue, p: p)
+                }
+                if let facts = result.facts, facts.state == "fail" {
+                    InlineNotice(title: "当前环境风险", detail: facts.risks?.compactMap { $0.reason ?? $0.id }.joined(separator: "\n") ?? "本轮环境检测发现风险。",
+                                 symbol: "exclamationmark.shield", tint: p.red, p: p)
+                }
+                if let transition = result.context_transition, transition.state != "stable" {
+                    InlineNotice(title: transition.state == "changed" ? "检测期间环境已变化" : "环境采样暂不可用",
+                                 detail: contextTransitionDetail(transition),
+                                 symbol: "arrow.triangle.2.circlepath", tint: p.amber, p: p)
+                }
+                if result.candidates.count > 1 {
+                    InlineNotice(title: "检测到多个运行中的代理候选", detail: result.candidates.joined(separator: "、") + "。请核对实际监听入口与路由后重新检测；当前保持未确认。", symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+                }
+                TimelineView(.explicit(evidenceDisplayDates(until: result.expires_at))) { context in
+                    let expired = result.expires_at < context.date.timeIntervalSince1970
+                    let historical = expired || store.currentEnvironmentIsHistorical
+                    let previousRows = Dictionary(store.previousEnvironment.map { $0.rows.map { ($0.id, $0) } } ?? [],
+                                                  uniquingKeysWith: { first, _ in first })
+                    let checks = AtlasCheckGroups(rows: result.rows, historical: historical)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 14) {
+                                EnvironmentAtlasPlate(result: result, p: p, historical: historical,
+                                                      previousObserved: store.previousEnvironment?.observed_at,
+                                                      compact: true)
+                                    .frame(minWidth: 420, maxWidth: .infinity)
+                                sessionInspector.frame(minWidth: 370, maxWidth: 460)
+                            }
+                            VStack(spacing: 12) {
+                                EnvironmentAtlasPlate(result: result, p: p, historical: historical,
+                                                      previousObserved: store.previousEnvironment?.observed_at,
+                                                      compact: true)
+                                sessionInspector
+                            }
+                        }
+                        if historical {
+                            Label(expired ? "历史样本 · 请重新检测" :
+                                  store.detectionError.isEmpty ? "上下文已变化 · 上次样本仅供参考" : "本轮检测未完成 · 上次样本仅供参考",
+                                  systemImage: "clock.badge.exclamationmark")
+                                .font(WatchTypography.small).foregroundStyle(p.amber)
+                        }
+                        if !checks.attention.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                AtlasCaption(text: "本轮待核对 · \(checks.attention.count) 项", tint: p.amber)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), alignment: .top)], spacing: 8) {
+                                    ForEach(checks.attention) { row in
+                                        environmentTile(row, historical: false, previous: previousRows[row.id])
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let hasAttention = !AtlasCheckGroups(rows: result.rows, historical: store.currentEnvironmentIsHistorical).attention.isEmpty
+                if !store.webRTCReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.webRTCReceiptError)) {
+                    InlineNotice(title: "WebRTC 保护判定未提交", detail: store.webRTCReceiptError,
+                                 symbol: "exclamationmark.shield", tint: p.amber, p: p)
+                }
+                if !store.dnsReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.dnsReceiptError)) {
+                    InlineNotice(title: "DNS 结果尚未同步到启动预检", detail: store.dnsReceiptError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+                }
+            } else {
+                Surface(p) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label(store.busy ? "正在读取系统与检测出口…" : "尚无本轮样本。点击右上角「检测环境」开始检测。", systemImage: "network")
+                            .font(WatchTypography.body).foregroundStyle(p.secondary)
+                        sessionInspector
+                    }
+                }
+            }
+        }
+    }
+    private var homeSystemBaselineSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let result = store.currentEnvironment {
+                let historical = store.currentEnvironmentIsHistorical
+                let previousRows = Dictionary(store.previousEnvironment.map { $0.rows.map { ($0.id, $0) } } ?? [],
+                                              uniquingKeysWith: { first, _ in first })
+                let checks = AtlasCheckGroups(rows: result.rows, historical: historical)
+                ledger(result, checks: checks, historical: historical, previous: previousRows)
+                Surface(p, padding: 14) {
+                    DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
+                        environmentAdjustment.padding(.top, 14)
+                    }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+                }
+                HStack(spacing: 16) {
+                    Label("悬停查看完整依据 · 点击固定 · Esc 关闭", systemImage: "cursorarrow")
+                        .font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Spacer(minLength: 8)
+                }
+                DisclosureGroup("检测范围与数据来源") {
+                    Text(result.message).padding(.top, 6)
+                    Text("本次检测会请求出口、DNS、STUN 与服务响应，不携带账号凭据，也不保存候选为目标。受控启动的联网预检有独立开关。")
+                    Text("DNS 与 UDP/STUN 为受控启动必检；国家相同不能替代实际出口与代理路径校验。WebRTC 检测只覆盖应用内 WebView，不能用来替其他应用作出无泄漏保证。")
+                }.font(WatchTypography.caption).foregroundStyle(p.secondary)
+            } else {
+                Surface(p, padding: 14) {
+                    DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
+                        environmentAdjustment.padding(.top, 14)
+                    }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+                }
             }
         }
     }
@@ -153,92 +276,6 @@ struct SwitcherPage: View {
                 Spacer(minLength: 8)
                 PageLink(title: "切换 VPN 与节点", p: p) {
                     monitor?.page = .vpn
-                }
-            }
-        }
-    }
-    private var auditPanel: some View {
-        Group {
-            VStack(alignment: .leading, spacing: 12) {
-                if !store.detectionError.isEmpty {
-                    InlineNotice(title: "本轮检测未完成", detail: store.detectionError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-                }
-                if !store.sourceNotices.isEmpty {
-                    InlineNotice(title: "数据源状态", detail: store.sourceNotices.map { $0.title + "：" + $0.detail }.joined(separator: "\n"),
-                                 symbol: "antenna.radiowaves.left.and.right", tint: sourceNoticeTint(store.sourceNotices), p: p)
-                }
-                if let result = store.currentEnvironment {
-                    if let recommendation = EnvironmentModeRecommendation.evaluate(result.display_facts?.local?.rules) {
-                        InlineNotice(title: recommendation.title, detail: recommendation.detail,
-                                     symbol: "lightbulb", tint: p.blue, p: p)
-                    }
-                    if let facts = result.facts, facts.state == "fail" {
-                        InlineNotice(title: "当前环境风险", detail: facts.risks?.compactMap { $0.reason ?? $0.id }.joined(separator: "\n") ?? "本轮环境检测发现风险。",
-                                     symbol: "exclamationmark.shield", tint: p.red, p: p)
-                    }
-                    if let transition = result.context_transition, transition.state != "stable" {
-                        InlineNotice(title: transition.state == "changed" ? "检测期间环境已变化" : "环境采样暂不可用",
-                                     detail: contextTransitionDetail(transition),
-                                     symbol: "arrow.triangle.2.circlepath", tint: p.amber, p: p)
-                    }
-                    if result.candidates.count > 1 {
-                        InlineNotice(title: "检测到多个运行中的代理候选", detail: result.candidates.joined(separator: "、") + "。请核对实际监听入口与路由后重新检测；当前保持未确认。", symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-                    }
-                    TimelineView(.explicit(evidenceDisplayDates(until: result.expires_at))) { context in
-                        let expired = result.expires_at < context.date.timeIntervalSince1970
-                        let historical = expired || store.currentEnvironmentIsHistorical
-                        VStack(alignment: .leading, spacing: 10) {
-                            EnvironmentAtlasPlate(result: result, p: p, historical: historical,
-                                                  previousObserved: store.previousEnvironment?.observed_at)
-                            HStack {
-                                if historical {
-                                    Label(expired ? "历史样本 · 请重新检测" :
-                                          store.detectionError.isEmpty ? "上下文已变化 · 上次样本仅供参考" : "本轮检测未完成 · 上次样本仅供参考",
-                                          systemImage: "clock.badge.exclamationmark").foregroundStyle(p.amber)
-                                }
-                            }.font(WatchTypography.small).foregroundStyle(p.secondary)
-                            let previousRows = Dictionary(store.previousEnvironment.map { $0.rows.map { ($0.id, $0) } } ?? [],
-                                                          uniquingKeysWith: { first, _ in first })
-                            let checks = AtlasCheckGroups(rows: result.rows, historical: historical)
-                            if !checks.attention.isEmpty {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    AtlasCaption(text: "本轮待核对 · \(checks.attention.count) 项", tint: p.amber)
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 265), alignment: .top)], spacing: 8) {
-                                        ForEach(checks.attention) { row in
-                                            environmentTile(row, historical: false, previous: previousRows[row.id])
-                                        }
-                                    }
-                                }
-                            }
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .top, spacing: 14) {
-                                    ledger(result, checks: checks, historical: historical, previous: previousRows).frame(minWidth: 380, maxWidth: .infinity)
-                                    sessionInspector.frame(width: 252)
-                                }
-                                VStack(spacing: 14) {
-                                    ledger(result, checks: checks, historical: historical, previous: previousRows)
-                                    sessionInspector
-                                }
-                            }
-                        }
-                    }
-                    let hasAttention = !AtlasCheckGroups(rows: result.rows, historical: store.currentEnvironmentIsHistorical).attention.isEmpty
-                    if !store.webRTCReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.webRTCReceiptError)) {
-                        InlineNotice(title: "WebRTC 保护判定未提交", detail: store.webRTCReceiptError,
-                                     symbol: "exclamationmark.shield", tint: p.amber, p: p)
-                    }
-                    Label("悬停查看完整依据 · 点击固定 · Esc 关闭", systemImage: "cursorarrow").font(WatchTypography.small).foregroundStyle(p.secondary)
-                    DisclosureGroup("检测范围与数据来源") {
-                        Text(result.message).padding(.top, 6)
-                        Text("本次检测会请求出口、DNS、STUN 与服务响应，不携带账号凭据，也不保存候选为目标。受控启动的联网预检有独立开关。")
-                        Text("DNS 与 UDP/STUN 为受控启动必检；国家相同不能替代实际出口与代理路径校验。WebRTC 检测只覆盖应用内 WebView，不能用来替其他应用作出无泄漏保证。")
-                    }.font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    if !store.dnsReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.dnsReceiptError)) {
-                        InlineNotice(title: "DNS 结果尚未同步到启动预检", detail: store.dnsReceiptError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-                    }
-                } else {
-                    Label(store.busy ? "正在读取系统与检测出口…" : "尚无本轮样本。点击「检测环境」。", systemImage: "network").font(WatchTypography.body).foregroundStyle(p.secondary)
-                    sessionInspector
                 }
             }
         }
@@ -287,36 +324,45 @@ struct SwitcherPage: View {
         }
     }
     private var sessionInspector: some View {
-        Surface(p) {
-            VStack(alignment: .leading, spacing: 11) {
-                Text("双 AI 会话与通道").font(WatchTypography.title)
+        Surface(p, padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("双 AI 会话与通道").font(WatchTypography.section)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 10) {
+                        Button { navigate(.accounts) } label: {
+                            Label("启动与账号", systemImage: "arrow.right")
+                        }.buttonStyle(.borderless)
+                        Button { navigate(.protection) } label: {
+                            Label("设置", systemImage: "slider.horizontal.3")
+                        }.buttonStyle(.borderless)
+                    }
+                    .font(WatchTypography.small)
+                }
                 ForEach(MonitoredProduct.allCases) { product in
                     let session = store.sessionPresentation(for: product)
                     let channel = channelState(product)
                     let tint = sessionGuardTint(session)
                     VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 14)
-                            Text(product.title).font(WatchTypography.captionStrong)
-                            Spacer(minLength: 4)
+                        HStack(spacing: 8) {
+                            BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 15)
+                            Text(product.title)
+                                .font(WatchTypography.bodyStrong)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
                             Badge(text: channel?.protectionScopeLabel ?? session.title, color: tint)
                         }
                         Text(session.detail.hasPrefix(session.title) ? session.detail : (session.title + " · " + session.detail))
-                            .font(WatchTypography.small)
+                            .font(WatchTypography.caption)
                             .foregroundStyle(session.tone == "danger" ? p.red : session.tone == "warning" ? p.amber : p.secondary)
-                            .lineLimit(3)
+                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(9)
+                    .padding(10)
                     .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
                 }
-                Text("受控启动时按各应用已保存策略独立核验，不使用此处状态直接放行。")
-                    .font(WatchTypography.small).foregroundStyle(p.secondary)
-                HStack(spacing: 12) {
-                    Button { navigate(.accounts) } label: { Label("启动与账号", systemImage: "arrow.right") }.buttonStyle(.borderless)
-                    Button { navigate(.protection) } label: { Label("保护与设置", systemImage: "slider.horizontal.3") }.buttonStyle(.borderless)
-                }.font(WatchTypography.caption)
             }.foregroundStyle(p.text).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1796,4 +1842,32 @@ private func evidenceDisplayDates(until timestamp: Double) -> [Date] {
     let now = Date()
     let expiry = Date(timeIntervalSince1970: timestamp.nextUp)
     return timestamp.isFinite && expiry > now ? [now, expiry] : [now]
+}
+
+/// Observes `monitor.panoramaFocus` so the unified home page keeps the default view
+/// compact (hero + 4 KPI cards + system baseline) and swaps in deep diagnostic modules
+/// on demand without stacking two full pages vertically.
+private struct HomeUnifiedEnvironmentWorkbench: View {
+    @ObservedObject var monitor: MonitorStore
+    @ObservedObject var ipIntel: IpIntelStore
+    let p: Palette
+    let topNoticeAndHero: () -> AnyView
+    let systemBaselinePanel: () -> AnyView
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            topNoticeAndHero()
+            NetworkPanoramaPage(
+                store: monitor,
+                ipIntel: ipIntel,
+                aiChecks: monitor.aiChecks,
+                leakChecks: monitor.leakChecks,
+                p: p,
+                embedded: true
+            )
+            if monitor.panoramaFocus == .all {
+                systemBaselinePanel()
+            }
+        }
+    }
 }

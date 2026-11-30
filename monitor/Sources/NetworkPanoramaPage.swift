@@ -32,30 +32,37 @@ struct NetworkPanoramaPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if embedded {
-                embeddedControlWorkbench
-            } else {
+        VStack(alignment: .leading, spacing: 14) {
+            if !embedded {
                 topControlWorkbench
                 claudeSafetyVerdictBanner
             }
             executiveKpiStrip
-
-            if store.panoramaFocus == .all || store.panoramaFocus == .ipIntel {
-                ipIntelligenceModule
+            if embedded {
+                embeddedTabBar
+                if store.panoramaFocus == .ipIntel {
+                    ipIntelligenceModule
+                } else if store.panoramaFocus == .aiEndpoints {
+                    aiEndpointsModule
+                } else if store.panoramaFocus == .leaks {
+                    leakForensicsModule
+                }
+            } else {
+                if store.panoramaFocus == .all || store.panoramaFocus == .ipIntel {
+                    ipIntelligenceModule
+                }
+                if store.panoramaFocus == .all || store.panoramaFocus == .aiEndpoints {
+                    aiEndpointsModule
+                }
+                if store.panoramaFocus == .all || store.panoramaFocus == .leaks {
+                    leakForensicsModule
+                }
+                auditReceiptFooter
             }
-            if store.panoramaFocus == .all || store.panoramaFocus == .aiEndpoints {
-                aiEndpointsModule
-            }
-            if store.panoramaFocus == .all || store.panoramaFocus == .leaks {
-                leakForensicsModule
-            }
-
-            auditReceiptFooter
         }
         .foregroundStyle(p.text)
-        .frame(maxWidth: 1220, alignment: .leading)
-        .padding(.top, embedded ? 4 : 16)
+        .frame(maxWidth: embedded ? .infinity : 1380, alignment: .leading)
+        .padding(.top, embedded ? 0 : 16)
         .task {
             if !store.switcher.isFixture {
                 if ipIntel.currentReport == nil && !ipIntel.isRunning {
@@ -98,98 +105,89 @@ struct NetworkPanoramaPage: View {
 
     // MARK: - Top Control & Focus Bar
 
-    private var embeddedControlWorkbench: some View {
-        Surface(p, padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 10) {
-                    SectionHeading(title: "深度风控画像与防泄漏诊断", p: p)
-                    Badge(
-                        text: store.managedVpn.mode == .managed ? "独立内置 VPN 隧道" : "复用本机外部 VPN",
-                        color: store.managedVpn.mode == .managed ? p.mint : p.blue
-                    )
-                    Spacer(minLength: 8)
-                    Button {
-                        anyRunning ? cancelAllScans() : runFullPanoramaScan()
-                    } label: {
-                        Label(
-                            anyRunning ? "停止扫描" : "重测全景指标",
-                            systemImage: anyRunning ? "stop.fill" : "bolt.horizontal.circle.fill"
-                        )
-                        .font(WatchTypography.captionStrong)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(anyRunning ? p.secondary : p.blue)
-                }
-
-                focusAndLookupRow
-            }
+    private var embeddedTabBar: some View {
+        Surface(p, padding: 10) {
+            focusAndLookupRow
         }
     }
 
     private var focusAndLookupRow: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    ForEach(PanoramaFocusSection.allCases) { sec in
-                        let selected = store.panoramaFocus == sec
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.14)) {
-                                store.panoramaFocus = sec
-                            }
-                        } label: {
-                            Text(sec.rawValue)
-                                .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
-                                .foregroundStyle(selected ? p.text : p.secondary)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    focusSegmentedPills
+                    Spacer(minLength: 8)
+                    inlineIPLookupField
                 }
-                .padding(3)
-                .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
-
-                Spacer(minLength: 8)
-
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.secondary)
-                    TextField("输入任意公网 IP 单独查画像（留空查当前通道出口）", text: $ipIntel.queryInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(WatchTypography.mono)
-                        .frame(minWidth: 230, maxWidth: 300)
-                        .onSubmit {
-                            store.panoramaFocus = store.panoramaFocus == .all ? .all : .ipIntel
-                            ipIntel.submitCustomOrCurrent()
-                        }
-                    Button(ipIntel.queryInput.trimmingCharacters(in: .whitespaces).isEmpty ? "查当前出口" : "查此 IP") {
-                        ipIntel.submitCustomOrCurrent()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(ipIntel.isRunning)
-
-                    if !ipIntel.currentExitIP.isEmpty && !ipIntel.selectedIP.isEmpty && ipIntel.selectedIP != ipIntel.currentExitIP {
-                        Button("切回当前出口") {
-                            ipIntel.focusAndQuery(ipIntel.currentExitIP)
-                        }
-                        .buttonStyle(.borderless)
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.blue)
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    focusSegmentedPills
+                    inlineIPLookupField
                 }
             }
 
             if let err = ipIntel.errorMessage, !err.isEmpty {
                 InlineNotice(title: "IP 情报查询提示", detail: err, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+            }
+        }
+    }
+
+    private var focusSegmentedPills: some View {
+        HStack(spacing: 4) {
+            ForEach(PanoramaFocusSection.allCases) { sec in
+                let selected = store.panoramaFocus == sec
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        store.panoramaFocus = sec
+                    }
+                } label: {
+                    Text(sec.rawValue)
+                        .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
+                        .foregroundStyle(selected ? p.text : p.secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private var inlineIPLookupField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(p.secondary)
+            TextField("查任意公网 IP（留空查当前出口）", text: $ipIntel.queryInput)
+                .textFieldStyle(.roundedBorder)
+                .font(WatchTypography.mono)
+                .frame(minWidth: 210, maxWidth: 270)
+                .onSubmit {
+                    store.panoramaFocus = .ipIntel
+                    ipIntel.submitCustomOrCurrent()
+                }
+            Button(ipIntel.queryInput.trimmingCharacters(in: .whitespaces).isEmpty ? "查当前出口" : "查此 IP") {
+                store.panoramaFocus = .ipIntel
+                ipIntel.submitCustomOrCurrent()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(ipIntel.isRunning)
+
+            if !ipIntel.currentExitIP.isEmpty && !ipIntel.selectedIP.isEmpty && ipIntel.selectedIP != ipIntel.currentExitIP {
+                Button("切回当前出口") {
+                    store.panoramaFocus = .ipIntel
+                    ipIntel.focusAndQuery(ipIntel.currentExitIP)
+                }
+                .buttonStyle(.borderless)
+                .font(WatchTypography.small)
+                .foregroundStyle(p.blue)
             }
         }
     }
@@ -461,18 +459,27 @@ struct NetworkPanoramaPage: View {
         let rtcColor = style.verdictColor(rtcVerdict.state)
 
         return LazyVGrid(columns: columns, spacing: 12) {
-            Button { store.panoramaFocus = .ipIntel } label: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    store.panoramaFocus = store.panoramaFocus == .ipIntel ? .all : .ipIntel
+                }
+            } label: {
                 kpiCard(
                     index: "01 · 出口纯净度",
                     title: scoreVal.map { "\($0) / 100 · \(report?.score?.label ?? "")" } ?? (ipIntel.isRunning ? "正在评估…" : "待扫描"),
                     subtitle: report.map { "\($0.usage?.native_label ?? "待核验") · \($0.usage?.label ?? $0.ip ?? "")" } ?? "多源风控与滥用率评估",
                     symbol: "shield.lefthalf.filled.badge.checkmark",
-                    tint: scoreColor
+                    tint: scoreColor,
+                    selected: store.panoramaFocus == .ipIntel
                 )
             }
             .buttonStyle(.plain)
 
-            Button { store.panoramaFocus = .aiEndpoints } label: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    store.panoramaFocus = store.panoramaFocus == .aiEndpoints ? .all : .aiEndpoints
+                }
+            } label: {
                 let endpoints = effectiveAIState.result?.endpoints ?? []
                 let okCount = endpoints.filter { $0.status == "responded" && ($0.httpStatus == 200 || $0.httpStatus == 401) }.count
                 let colo = endpoints.compactMap(\.colo).first(where: { !$0.isEmpty }) ?? report?.edge_trace?.colo ?? ""
@@ -481,12 +488,17 @@ struct NetworkPanoramaPage: View {
                     title: effectiveAIState.running ? "正在并发探测…" : (endpoints.isEmpty ? aiVerdict.title : "\(okCount)/\(endpoints.count) 端点正常响应"),
                     subtitle: !colo.isEmpty ? "Cloudflare 落地 \(colo) · \(effectiveAIState.result?.exitIP ?? "已响应")" : aiVerdict.detail,
                     symbol: "sparkles.rectangle.stack",
-                    tint: aiColor
+                    tint: aiColor,
+                    selected: store.panoramaFocus == .aiEndpoints
                 )
             }
             .buttonStyle(.plain)
 
-            Button { store.panoramaFocus = .leaks } label: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    store.panoramaFocus = store.panoramaFocus == .leaks ? .all : .leaks
+                }
+            } label: {
                 let resolvers = (leakChecks.dns.displayResult?.observations ?? []).filter { $0.kind == "resolver" }
                 let countries = Array(Set(resolvers.compactMap(\.country))).sorted().joined(separator: "/")
                 kpiCard(
@@ -494,12 +506,17 @@ struct NetworkPanoramaPage: View {
                     title: leakChecks.dns.running ? "正在检测…" : dnsVerdict.title,
                     subtitle: resolvers.isEmpty ? dnsVerdict.detail : "观测 \(resolvers.count) 个递归出口\(countries.isEmpty ? "" : " [\(countries)]") · 含 ECS 核验",
                     symbol: "server.rack",
-                    tint: dnsColor
+                    tint: dnsColor,
+                    selected: store.panoramaFocus == .leaks
                 )
             }
             .buttonStyle(.plain)
 
-            Button { store.panoramaFocus = .leaks } label: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    store.panoramaFocus = store.panoramaFocus == .leaks ? .all : .leaks
+                }
+            } label: {
                 let obs = leakChecks.rtc.displayResult?.observations ?? []
                 let srflx = obs.filter { $0.kind == "srflx" }
                 kpiCard(
@@ -507,14 +524,15 @@ struct NetworkPanoramaPage: View {
                     title: leakChecks.rtc.running ? "正在检测…" : rtcVerdict.title,
                     subtitle: srflx.isEmpty ? rtcVerdict.detail : "STUN 公网候选 \(Set(srflx.map(\.address)).count) 个 · 含本机双栈路由核对",
                     symbol: "antenna.radiowaves.left.and.right",
-                    tint: rtcColor
+                    tint: rtcColor,
+                    selected: store.panoramaFocus == .leaks
                 )
             }
             .buttonStyle(.plain)
         }
     }
 
-    private func kpiCard(index: String, title: String, subtitle: String, symbol: String, tint: Color) -> some View {
+    private func kpiCard(index: String, title: String, subtitle: String, symbol: String, tint: Color, selected: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
@@ -524,6 +542,11 @@ struct NetworkPanoramaPage: View {
                     .font(WatchTypography.small.weight(.semibold))
                     .foregroundStyle(p.secondary)
                 Spacer(minLength: 0)
+                if selected {
+                    Text("已展开")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.blue)
+                }
             }
             Text(title)
                 .font(WatchTypography.bodyStrong)
@@ -538,8 +561,11 @@ struct NetworkPanoramaPage: View {
         }
         .padding(13)
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(tint.opacity(0.32), lineWidth: 1))
+        .background(selected ? p.blue.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 11))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .strokeBorder(selected ? p.blue : tint.opacity(0.32), lineWidth: selected ? 1.5 : 1)
+        )
     }
 
     // MARK: - Module 01: Pure-Rust Authoritative IP Intelligence
