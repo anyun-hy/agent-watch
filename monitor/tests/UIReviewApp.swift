@@ -63,13 +63,13 @@ struct ClaudeWatchUIReviewApp: App {
                 ForEach(PanoramaFocusSection.allCases) { sec in
                     Button(sec.rawValue) {
                         session.store.panoramaFocus = sec
-                        session.store.page = .panorama
+                        session.store.page = .environment
                     }
                 }
                 Divider()
                 Button("结果已过期") {
                     session.store.aiChecks.now = Date().addingTimeInterval(301)
-                    session.store.page = .panorama
+                    session.store.page = .environment
                 }
             }
         }

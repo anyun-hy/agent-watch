@@ -347,7 +347,11 @@ struct ConnectionGraphView: View {
         let text: String
         let symbol: String
         let tint: Color
-        if let channelState = store.channelState(for: selectedProduct) {
+        if processes.isEmpty && flows.isEmpty && !display.isHistorical {
+            text = "当前所选应用未运行 · 受控网关待命中"
+            symbol = "shield.lefthalf.filled"
+            tint = p.secondary
+        } else if let channelState = store.channelState(for: selectedProduct) {
             let now = store.now.timeIntervalSince1970
             let showDisposition = channelState.scopedDisplayState == .blocked
                 || channelState.scopedDisplayState == .disconnecting
@@ -402,7 +406,16 @@ struct ConnectionGraphView: View {
         }
         if let sup = store.vpnSupervision {
             let state = sup.vpn_match?.state ?? "unknown"
-            parts.append("VPN 监督：\(state)")
+            let stateZh: String = {
+                switch state {
+                case "matched": return "已匹配预期"
+                case "mismatched", "mismatch": return "偏离预期"
+                case "stale": return "采样已过期"
+                case "unknown": return "待确认"
+                default: return state
+                }
+            }()
+            parts.append("VPN 监督：\(stateZh)")
             if sup.requires_migration == true {
                 parts.append("配置待迁移确认")
             }
@@ -416,7 +429,7 @@ struct ConnectionGraphView: View {
             }
             let reasons = store.vpnUnknownOrStaleReasons
             if !reasons.isEmpty {
-                parts.append("未知/过期：\(reasons.joined(separator: ", "))")
+                parts.append("未完成核验项：\(reasons.joined(separator: ", "))")
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -684,30 +697,37 @@ struct ConnectionGraphView: View {
             .accessibilityLabel("\(historicalTitle(gatewayNodeTitle))，\(evidenceLabel(graph.gatewayState))，点击查看证据")
     }
 
+    private var isManagedVpnActive: Bool {
+        proxy?.entrySource == "managed-vpn" || store.managedVpn.mode == .managed
+    }
+
     private func tagHub(width: CGFloat) -> some View {
-        Button { selectNode(.tag) } label: {
+        let title = isManagedVpnActive ? "内置 VPN 隧道" : "外部代理分流"
+        let groupText = isManagedVpnActive ? "仅受控 AI 流量" : graph.groupTitle
+        return Button { selectNode(.tag) } label: {
             HStack(spacing: 9) {
                 glyph("network", state: graph.groupState)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(historicalTitle("TAG 分流")).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(graph.groupTitle).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(historicalTitle(title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
+                    Text(groupText).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
                     Text(evidenceLabel(graph.groupState)).font(WatchTypography.small).foregroundStyle(color(graph.groupState)).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.padding(.horizontal, 10).frame(width: width, height: 84)
                 .background(tileBackground(.tag, state: graph.groupState))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help("TAG 分组：\(graph.groupTitle)\n查看 TAG 分组与本次样本的关联证据")
-            .accessibilityLabel("TAG 分流，\(graph.groupTitle)，\(evidenceLabel(graph.groupState))，点击查看证据")
+        }.buttonStyle(.plain).help("\(title)：\(groupText)\n查看分组与本次样本的关联证据")
+            .accessibilityLabel("\(title)，\(groupText)，\(evidenceLabel(graph.groupState))，点击查看证据")
     }
 
     private func exitNode(width: CGFloat) -> some View {
-        Button { selectNode(.node) } label: {
+        let title = isManagedVpnActive ? "内置隧道节点" : "代理节点"
+        return Button { selectNode(.node) } label: {
             HStack(spacing: 10) {
                 glyph("server", state: graph.nodeState)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(historicalTitle("代理节点"))
+                        Text(historicalTitle(title))
                             .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                         Text(evidenceLabel(graph.nodeState)).font(WatchTypography.small).foregroundStyle(color(graph.nodeState)).lineLimit(1)
                     }
@@ -718,14 +738,14 @@ struct ConnectionGraphView: View {
                         Text("GLOBAL 配置：" + global).font(WatchTypography.small).foregroundStyle(p.secondary)
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Text("节点出口未单独测定").font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
+                        Text(isManagedVpnActive ? "内置节点独立出站" : "节点出口未单独测定").font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.padding(.horizontal, 10).frame(width: width, height: 84)
                 .background(tileBackground(.node, state: graph.nodeState))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(graph.nodeTitle + "；当前检测未提供此节点的公网出口 IP")
-            .accessibilityLabel("代理节点，\(graph.nodeTitle)，\(evidenceLabel(graph.nodeState))，点击查看证据")
+        }.buttonStyle(.plain).help(graph.nodeTitle + "；查看此节点的出口与路由证据")
+            .accessibilityLabel("\(title)，\(graph.nodeTitle)，\(evidenceLabel(graph.nodeState))，点击查看证据")
     }
 
     private func targetNode(width: CGFloat) -> some View {

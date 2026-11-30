@@ -61,7 +61,7 @@ struct FirstRunView: View {
                         Surface(p) {
                             DisclosureGroup(isExpanded: $showingPolicyDetails) {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    Text("以下保留该次采样结果，不代表设置变更后的状态。保护后台的当前结果见下方核对；能否进入仍以第 8 项联合复核为准。")
+                                    Text("以下为该次环境采样记录；最终能否进入以第 8 项联合复核与当前后台心跳为准。")
                                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                                         .padding(.top, 4)
                                     ForEach(policy.rows.filter(\.required)) { row in
@@ -104,7 +104,7 @@ struct FirstRunView: View {
                                 let background = switcher.background
                                 let ready = FirstRunChecks.backendEvidenceIsCurrent(background, error: switcher.backgroundError, now: now)
                                     && background?.services.first(where: { $0.id == "guard" }).map { $0.healthy && $0.desired == true } == true
-                                Text(ready ? "保护心跳与后台身份已确认；其他必检项目仍需通过第 8 项联合复核。"
+                                Text(ready ? "保护心跳与后台身份已确认，等待第 8 项联合复核完成。"
                                     : FirstRunChecks.backgroundFailureDetail(background, error: switcher.backgroundError,
                                         settingsEnabled: switcher.isOn(Setting.enabled) && switcher.isOn(Setting.guardEnabled), now: now))
                                     .font(WatchTypography.body).foregroundStyle(ready ? p.mint : p.red)
@@ -124,7 +124,7 @@ struct FirstRunView: View {
             footer
         }
         .foregroundStyle(p.text).background(p.background)
-        .font(WatchTypography.body).fontDesign(.monospaced)
+        .font(WatchTypography.body)
         .preferredColorScheme(dark ? .dark : .light)
         .frame(minWidth: 900, minHeight: 660)
         .navigationTitle("Agent Watch · 首次初始化")

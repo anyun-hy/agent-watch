@@ -8,13 +8,18 @@ struct IpIntelStoreTests {
             guard value else { fputs("FAIL: \(message)\n", stderr); exit(1) }
         }
 
-        // 1. Page restoration & unified sidebar contracts
+        // 1. Page restoration & Plan B 6-page sidebar contracts
+        expect(Page.environment.rawValue == "环境与网络诊断", "home page renamed to 环境与网络诊断")
+        expect(Page.vpn.rawValue == "VPN 与节点", "dedicated VPN page added")
         expect(Page.protection.rawValue == "保护与设置", "protection page renamed to 保护与设置")
+        expect(Page.network.rawValue == "连接与进程", "network & processes merged into 连接与进程")
         expect(Page.restored("后台保护") == .protection, "legacy 后台保护 restores to .protection")
-        expect(Page.restored("AI 连通检测") == .panorama, "legacy AI 连通检测 restores to .panorama")
-        expect(Page.restored("泄漏检测") == .panorama, "legacy 泄漏检测 restores to .panorama")
-        expect(Page.restored("IP 评分") == .panorama, "legacy IP 评分 restores to .panorama")
-        expect(Page.diagnosticPages == [.panorama], "diagnostic sidebar consolidated into single panorama workbench")
+        expect(Page.restored("网络全景诊断") == .environment, "legacy 网络全景诊断 restores to .environment")
+        expect(Page.restored("AI 连通检测") == .environment, "legacy AI 连通检测 restores to .environment")
+        expect(Page.restored("泄漏检测") == .environment, "legacy 泄漏检测 restores to .environment")
+        expect(Page.restored("IP 评分") == .environment, "legacy IP 评分 restores to .environment")
+        expect(Page.restored("代理与连接") == .network && Page.restored("进程活动") == .network, "legacy connection/process pages restore to .network")
+        expect(Page.orderedPages == [.environment, .switcher, .vpn, .protection, .network, .events], "Plan B 6-page layout matches exact order")
 
         // 2. IpIntelStore fixture & validation contracts
         let store = IpIntelStore(isFixture: true)

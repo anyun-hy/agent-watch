@@ -668,11 +668,13 @@ pub fn event_history(store: &StateStore, query: &EventHistoryQuery) -> Result<Va
     let mut total = 0usize;
     for e in history.events {
         let sample = matches!(e.category.as_str(), "traffic-counter" | "sampling-state");
+        let is_guard_diag = e.category == "guard-diagnostic";
         let value = present_event(e);
         let severity = value["severity"].as_str().unwrap_or("");
         let category = value["category"].as_str().unwrap_or("");
+        let routine_heartbeat = is_guard_diag && severity == "info";
         let selected = match query.filter.as_str() {
-            "key" => !sample,
+            "key" => !sample && !routine_heartbeat,
             "all" => true,
             "attention" => matches!(severity, "notice" | "warning" | "error"),
             "network" => category == "network" && !sample,

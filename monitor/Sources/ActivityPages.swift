@@ -5,6 +5,7 @@ import UserNotifications
 struct ProcessActivityPage: View {
     @ObservedObject var store: MonitorStore
     let p: Palette
+    var embedded: Bool = false
     @State private var product: MonitoredProduct?
 
     var body: some View {
@@ -25,13 +26,13 @@ struct ProcessActivityPage: View {
                         Label("后台进程采样 · " + timeText(snapshot.capturedAt, date: true), systemImage: "clock")
                         Badge(text: store.live ? "本轮采样" : "上次采样", color: store.live ? p.blue : p.secondary)
                         Spacer()
-                        if let product {
+                        if !embedded, let product {
                             PageLink(title: "查看该应用连接", p: p) { store.showConnections(product) }
                         }
                     }.font(WatchTypography.caption).foregroundStyle(p.secondary).padding(.bottom, 12)
                     if groups.isEmpty {
                         EmptyState(symbol: "macwindow", title: "这次采样未发现" + (product?.title ?? " AI 应用") + "进程",
-                                   detail: "下次采样后会更新此列表。", p: p)
+                                   detail: embedded ? "从「启动与账号」受控启动 AI 后，此处会实时列出受控进程与 PID。" : "下次采样后会更新此列表。", p: p)
                     } else {
                         HStack(spacing: 12) {
                             Text("应用与组件").frame(maxWidth: .infinity, alignment: .leading)
@@ -116,6 +117,7 @@ struct EventTimelinePage: View {
     @State private var exportingDiagnostics = false
     @State private var diagnosticExportResult: DiagnosticExportResult?
     @State private var showOperationLog = false
+    @State private var dismissedBackendLogNotice = false
     @ObservedObject private var diagnosticLog = DiagnosticLogStatus.shared
 
     private let filters = ["关键", "需关注", "网络", "进程", "采样", "全部"]
@@ -162,8 +164,13 @@ struct EventTimelinePage: View {
 
                 controls.padding(.vertical, 12)
                 Divider()
-                if let error = store.snapshot?.eventError {
-                    InlineNotice(title: "后台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p).padding(.top, 12)
+                if !dismissedBackendLogNotice, let error = store.snapshot?.eventError {
+                    HStack(alignment: .top, spacing: 8) {
+                        InlineNotice(title: "后台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+                        Button { dismissedBackendLogNotice = true } label: {
+                            Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
+                        }.buttonStyle(.borderless).accessibilityLabel("关闭警告").padding(.top, 10)
+                    }.padding(.top, 12)
                 }
                 if let error = diagnosticLog.error {
                     InlineNotice(title: "前台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p).padding(.top, 12)
@@ -195,7 +202,14 @@ struct EventTimelinePage: View {
                                    detail: "可调整筛选条件或搜索内容。", p: p)
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(filteredEvents) { event in EventTimelineRow(event: event, p: p) }
+                            ForEach(groupedTimelineItems(from: filteredEvents)) { item in
+                                switch item {
+                                case .single(let event):
+                                    EventTimelineRow(event: event, p: p)
+                                case .burst(let groupID, let events):
+                                    EventBurstRow(groupID: groupID, events: events, p: p)
+                                }
+                            }
                         }.padding(.top, 12)
                         if hasMore {
                             Button(loading ? "正在读取…" : "加载更早记录") { Task { await loadHistory(reset: false) } }
@@ -213,8 +227,13 @@ struct EventTimelinePage: View {
                                    : "没有记录匹配“\(query)”。可清除搜索或调整筛选条件。", p: p)
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(filteredEvents) { event in
-                                EventTimelineRow(event: event, p: p)
+                            ForEach(groupedTimelineItems(from: filteredEvents)) { item in
+                                switch item {
+                                case .single(let event):
+                                    EventTimelineRow(event: event, p: p)
+                                case .burst(let groupID, let events):
+                                    EventBurstRow(groupID: groupID, events: events, p: p)
+                                }
                             }
                         }.padding(.top, 12)
                     }
@@ -318,13 +337,62 @@ struct EventTimelinePage: View {
 
     private func matchesFilter(_ event: Event) -> Bool {
         switch filter {
-        case "关键": return event.title != "流量采样"
+        case "关键":
+            return event.title != "流量采样"
+                && !(event.title == "保护后台心跳检查" && event.severity == "info")
         case "需关注": return ["warning", "error", "notice"].contains(event.severity)
         case "网络": return event.category == "network" && event.title != "流量采样"
         case "进程": return event.category == "process"
         case "采样": return event.title == "流量采样"
         default: return true
         }
+    }
+
+    private enum TimelineDisplayItem: Identifiable {
+        case single(Event)
+        case burst(id: String, events: [Event])
+
+        var id: String {
+            switch self {
+            case .single(let e): return e.id
+            case .burst(let id, _): return id
+            }
+        }
+    }
+
+    private func groupedTimelineItems(from events: [Event]) -> [TimelineDisplayItem] {
+        var result: [TimelineDisplayItem] = []
+        var buffer: [Event] = []
+
+        func flushBuffer() {
+            guard !buffer.isEmpty else { return }
+            if buffer.count == 1 {
+                result.append(.single(buffer[0]))
+            } else {
+                result.append(.burst(id: "burst-" + buffer[0].id, events: buffer))
+            }
+            buffer.removeAll()
+        }
+
+        for event in events {
+            let isFoldableGateway = event.title == "受控网关执行记录"
+            if isFoldableGateway {
+                if let first = buffer.first,
+                   first.severity == event.severity,
+                   let t1 = first.epoch, let t2 = event.epoch,
+                   abs(t1 - t2) <= 2.0 {
+                    buffer.append(event)
+                } else {
+                    flushBuffer()
+                    buffer.append(event)
+                }
+            } else {
+                flushBuffer()
+                result.append(.single(event))
+            }
+        }
+        flushBuffer()
+        return result
     }
 
     private func matchesQuery(_ event: Event) -> Bool {
@@ -450,12 +518,20 @@ struct EventTimelineRow: View {
                 .padding(.leading, 16).padding(.vertical, 5)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(timestamp).font(WatchTypography.small).foregroundStyle(p.secondary).fixedSize()
+                Text(timestamp).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).fixedSize()
                 Label(statusLabel, systemImage: statusSymbol)
                     .font(WatchTypography.caption).foregroundStyle(statusColor).frame(minWidth: 54, alignment: .leading)
-                Text(event.title.isEmpty ? "未命名事件" : event.title)
-                    .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                    .lineLimit(expanded ? nil : 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(event.title.isEmpty ? "未命名事件" : event.title)
+                        .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                        .lineLimit(expanded ? nil : 1)
+                    if !compact && !expanded && !event.detail.isEmpty {
+                        Text(event.detail)
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 0)
                 if !compact, !event.category.isEmpty {
                     Text(categoryLabel).font(WatchTypography.small).foregroundStyle(p.secondary)
@@ -503,5 +579,47 @@ struct EventTimelineRow: View {
         case "service": return "后台"
         default: return event.category
         }
+    }
+}
+
+private struct EventBurstRow: View {
+    let groupID: String
+    let events: [Event]
+    let p: Palette
+    @State private var expanded = false
+
+    private var first: Event { events[0] }
+    private var timestamp: String { first.epoch.map { timeText($0, date: true) } ?? first.timestamp }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(spacing: 0) {
+                ForEach(events) { item in
+                    EventTimelineRow(event: item, p: p, compact: true)
+                }
+            }
+            .padding(.leading, 14)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(timestamp).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).fixedSize()
+                Text("已合并 \(events.count) 条")
+                    .font(WatchTypography.small.weight(.medium))
+                    .foregroundStyle(p.blue)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(p.blue.opacity(0.1), in: Capsule())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(first.title)（同秒批量动作）")
+                        .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                    if !first.detail.isEmpty {
+                        Text(first.detail).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text("网络").font(WatchTypography.small).foregroundStyle(p.secondary)
+            }
+            .padding(.vertical, 7)
+        }
+        .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+        .overlay(alignment: .bottom) { Rectangle().fill(p.border.opacity(0.55)).frame(height: 0.5) }
     }
 }

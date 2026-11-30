@@ -1,15 +1,16 @@
 import SwiftUI
 
 enum WatchTypography {
-    static let pageTitle = Font.system(size: 22, weight: .semibold, design: .monospaced)
-    static let title = Font.system(size: 17, weight: .semibold, design: .monospaced)
-    static let section = Font.system(size: 14, weight: .semibold, design: .monospaced)
-    static let body = Font.system(size: 13, design: .monospaced)
-    static let bodyStrong = Font.system(size: 13, weight: .medium, design: .monospaced)
-    static let caption = Font.system(size: 12, design: .monospaced)
-    static let captionStrong = Font.system(size: 12, weight: .medium, design: .monospaced)
-    static let small = Font.system(size: 11, design: .monospaced)
-    static let mono = caption
+    static let pageTitle = Font.system(size: 22, weight: .semibold)
+    static let title = Font.system(size: 17, weight: .semibold)
+    static let section = Font.system(size: 14, weight: .semibold)
+    static let body = Font.system(size: 13)
+    static let bodyStrong = Font.system(size: 13, weight: .medium)
+    static let caption = Font.system(size: 12)
+    static let captionStrong = Font.system(size: 12, weight: .medium)
+    static let small = Font.system(size: 11)
+    static let mono = Font.system(size: 12, design: .monospaced)
+    static let monoSmall = Font.system(size: 11, design: .monospaced)
 }
 
 struct Palette {

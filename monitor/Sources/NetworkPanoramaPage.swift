@@ -11,6 +11,7 @@ struct NetworkPanoramaPage: View {
     @ObservedObject var aiChecks: AIProbeStore
     @ObservedObject var leakChecks: LeakCheckStore
     let p: Palette
+    var embedded: Bool = false
 
     @State private var rawEvidenceExpanded = false
     @State private var localInterfacesExpanded = false
@@ -32,8 +33,12 @@ struct NetworkPanoramaPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            topControlWorkbench
-            claudeSafetyVerdictBanner
+            if embedded {
+                embeddedControlWorkbench
+            } else {
+                topControlWorkbench
+                claudeSafetyVerdictBanner
+            }
             executiveKpiStrip
 
             if store.panoramaFocus == .all || store.panoramaFocus == .ipIntel {
@@ -50,7 +55,7 @@ struct NetworkPanoramaPage: View {
         }
         .foregroundStyle(p.text)
         .frame(maxWidth: 1220, alignment: .leading)
-        .padding(.top, 16)
+        .padding(.top, embedded ? 4 : 16)
         .task {
             if !store.switcher.isFixture {
                 if ipIntel.currentReport == nil && !ipIntel.isRunning {
@@ -92,6 +97,102 @@ struct NetworkPanoramaPage: View {
     }
 
     // MARK: - Top Control & Focus Bar
+
+    private var embeddedControlWorkbench: some View {
+        Surface(p, padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    SectionHeading(title: "深度风控画像与防泄漏诊断", p: p)
+                    Badge(
+                        text: store.managedVpn.mode == .managed ? "独立内置 VPN 隧道" : "复用本机外部 VPN",
+                        color: store.managedVpn.mode == .managed ? p.mint : p.blue
+                    )
+                    Spacer(minLength: 8)
+                    Button {
+                        anyRunning ? cancelAllScans() : runFullPanoramaScan()
+                    } label: {
+                        Label(
+                            anyRunning ? "停止扫描" : "重测全景指标",
+                            systemImage: anyRunning ? "stop.fill" : "bolt.horizontal.circle.fill"
+                        )
+                        .font(WatchTypography.captionStrong)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(anyRunning ? p.secondary : p.blue)
+                }
+
+                focusAndLookupRow
+            }
+        }
+    }
+
+    private var focusAndLookupRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach(PanoramaFocusSection.allCases) { sec in
+                        let selected = store.panoramaFocus == sec
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                store.panoramaFocus = sec
+                            }
+                        } label: {
+                            Text(sec.rawValue)
+                                .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
+                                .foregroundStyle(selected ? p.text : p.secondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.secondary)
+                    TextField("输入任意公网 IP 单独查画像（留空查当前通道出口）", text: $ipIntel.queryInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(WatchTypography.mono)
+                        .frame(minWidth: 230, maxWidth: 300)
+                        .onSubmit {
+                            store.panoramaFocus = store.panoramaFocus == .all ? .all : .ipIntel
+                            ipIntel.submitCustomOrCurrent()
+                        }
+                    Button(ipIntel.queryInput.trimmingCharacters(in: .whitespaces).isEmpty ? "查当前出口" : "查此 IP") {
+                        ipIntel.submitCustomOrCurrent()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(ipIntel.isRunning)
+
+                    if !ipIntel.currentExitIP.isEmpty && !ipIntel.selectedIP.isEmpty && ipIntel.selectedIP != ipIntel.currentExitIP {
+                        Button("切回当前出口") {
+                            ipIntel.focusAndQuery(ipIntel.currentExitIP)
+                        }
+                        .buttonStyle(.borderless)
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.blue)
+                    }
+                }
+            }
+
+            if let err = ipIntel.errorMessage, !err.isEmpty {
+                InlineNotice(title: "IP 情报查询提示", detail: err, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+            }
+        }
+    }
 
     private var topControlWorkbench: some View {
         Surface(p, padding: 16) {
@@ -1135,6 +1236,13 @@ struct NetworkPanoramaPage: View {
                     }
                 }
             )
+
+            if store.managedVpn.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
+                Text("当前按「独立内置 VPN 隧道」口径实测：DNS 查询穿透内置隧道解析，受控 AI 直连 UDP/STUN 由本地环回沙盒强制阻断。")
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(p.mint)
+                    .padding(.bottom, 2)
+            }
 
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 12) {

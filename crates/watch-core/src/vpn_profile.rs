@@ -296,6 +296,66 @@ pub struct RedactedNodeSummary {
     pub probe: Option<NodeProbeStats>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SubscriptionQuota {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expire_at: Option<u64>,
+}
+
+/// Parse Clash/Surge-compatible `Subscription-Userinfo` header (`upload=...; download=...; total=...; expire=...`).
+pub fn parse_subscription_userinfo(raw: &str) -> SubscriptionQuota {
+    let mut quota = SubscriptionQuota::default();
+    for part in raw.split(';') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        let Ok(num) = v.trim().parse::<u64>() else {
+            continue;
+        };
+        match k.trim().to_ascii_lowercase().as_str() {
+            "upload" => quota.upload_bytes = Some(num),
+            "download" => quota.download_bytes = Some(num),
+            "total" => quota.total_bytes = Some(num),
+            "expire" => quota.expire_at = Some(num),
+            _ => {}
+        }
+    }
+    quota
+}
+
+/// Return true for informational pseudo-nodes injected by subscription providers (traffic quota, expiry, announcements).
+pub fn is_informational_pseudo_node(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    const MARKERS: [&str; 12] = [
+        "剩余流量",
+        "套餐到期",
+        "到期时间",
+        "距离下次重置",
+        "流量重置",
+        "官方网站",
+        "最新官网",
+        "官网地址",
+        "线路公告",
+        "维护通知",
+        "Expire:",
+        "Traffic:",
+    ];
+    let lower = trimmed.to_ascii_lowercase();
+    MARKERS
+        .iter()
+        .any(|m| trimmed.contains(m) || lower.contains(&m.to_ascii_lowercase()))
+}
+
 impl NormalizedOutboundNode {
     pub fn protocol_label(&self) -> String {
         let mut parts = vec![self.protocol.label().to_string()];
@@ -695,6 +755,101 @@ pub fn compile_singbox_config(node: &NormalizedOutboundNode, listen_port: u16) -
     }))
 }
 
+/// Compile one isolated, non-TUN, multi-inbound `sing-box` config for bounded batch node probing.
+/// Each `(listen_port, node)` maps strictly 1:1 (`probe-in-i` -> `probe-out-i`), with `final: "block"`.
+pub fn compile_singbox_batch_probe_config(entries: &[(u16, &NormalizedOutboundNode)]) -> Result<Value> {
+    if entries.is_empty() || entries.len() > 32 {
+        return Err(invalid("批量测速节点数量必须在 1–32 之间"));
+    }
+    let mut used_ports = std::collections::BTreeSet::new();
+    let mut inbounds = Vec::with_capacity(entries.len());
+    let mut outbounds = Vec::with_capacity(entries.len() + 2);
+    let mut rules = Vec::with_capacity(entries.len());
+    let mut bootstrap_domains = Vec::new();
+    let mut bootstrap_seen = std::collections::BTreeSet::new();
+
+    for (idx, (port, node)) in entries.iter().enumerate() {
+        if *port == 0 || !used_ports.insert(*port) {
+            return Err(invalid("批量测速端口必须非零且互不重复"));
+        }
+        node.validate()?;
+        let in_tag = format!("probe-in-{idx}");
+        let out_tag = format!("probe-out-{idx}");
+        inbounds.push(json!({
+            "type": "mixed",
+            "tag": in_tag,
+            "listen": "127.0.0.1",
+            "listen_port": port,
+            "set_system_proxy": false
+        }));
+        let mut outbound = build_singbox_outbound(node)?;
+        if let Some(obj) = outbound.as_object_mut() {
+            obj.insert("tag".into(), json!(out_tag));
+        }
+        outbounds.push(outbound);
+        rules.push(json!({
+            "inbound": [in_tag],
+            "outbound": out_tag
+        }));
+        if node.server.parse::<IpAddr>().is_err() && bootstrap_seen.insert(node.server.clone()) {
+            bootstrap_domains.push(node.server.clone());
+        }
+    }
+
+    outbounds.push(json!({ "type": "block", "tag": "block" }));
+    let dns = if bootstrap_domains.is_empty() {
+        json!({
+            "servers": [
+                {
+                    "tag": "dns-remote",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "probe-out-0"
+                }
+            ],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4"
+        })
+    } else {
+        outbounds.push(json!({ "type": "direct", "tag": "direct-dns-bootstrap" }));
+        json!({
+            "servers": [
+                {
+                    "tag": "dns-remote",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "probe-out-0"
+                },
+                {
+                    "tag": "dns-bootstrap",
+                    "address": "local",
+                    "detour": "direct-dns-bootstrap"
+                }
+            ],
+            "rules": [
+                {
+                    "domain": bootstrap_domains,
+                    "server": "dns-bootstrap"
+                }
+            ],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4"
+        })
+    };
+
+    Ok(json!({
+        "log": {
+            "level": "warn",
+            "timestamp": false
+        },
+        "dns": dns,
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {
+            "rules": rules,
+            "final": "block"
+        }
+    }))
+}
+
 fn build_singbox_outbound(node: &NormalizedOutboundNode) -> Result<Value> {
     let mut obj = Map::new();
     obj.insert("tag".into(), json!("proxy-out"));
@@ -926,16 +1081,24 @@ pub fn parse_nodes_from_text(
     ))
 }
 
-fn finalize_nodes(mut nodes: Vec<NormalizedOutboundNode>) -> Result<Vec<NormalizedOutboundNode>> {
+fn finalize_nodes(nodes: Vec<NormalizedOutboundNode>) -> Result<Vec<NormalizedOutboundNode>> {
     if nodes.is_empty() {
         return Err(invalid("未解析到任何有效节点"));
     }
-    if nodes.len() > MAX_IMPORT_NODES {
-        nodes.truncate(MAX_IMPORT_NODES);
+    let had_any = !nodes.is_empty();
+    let mut real_nodes: Vec<NormalizedOutboundNode> = nodes
+        .into_iter()
+        .filter(|n| !is_informational_pseudo_node(&n.name))
+        .collect();
+    if real_nodes.is_empty() && had_any {
+        return Err(invalid("订阅内容仅包含流量/公告提示，未发现可用代理节点"));
+    }
+    if real_nodes.len() > MAX_IMPORT_NODES {
+        real_nodes.truncate(MAX_IMPORT_NODES);
     }
     let mut seen_ids = std::collections::BTreeSet::new();
-    let mut valid = Vec::with_capacity(nodes.len());
-    for node in nodes {
+    let mut valid = Vec::with_capacity(real_nodes.len());
+    for node in real_nodes {
         node.validate()?;
         if seen_ids.insert(node.id.clone()) {
             valid.push(node);
@@ -2141,5 +2304,37 @@ hysteria2://hy2-secret-pw@198.51.100.21:8443?sni=hy2.example.com#SG%20HY2
         assert!(parse_nodes_from_text(bad, ManagedVpnProviderKind::Custom, None).is_err());
         let bad_host = "trojan://pw@localhost:443#Local";
         assert!(parse_nodes_from_text(bad_host, ManagedVpnProviderKind::Custom, None).is_err());
+    }
+
+    #[test]
+    fn parses_subscription_userinfo_filters_pseudo_nodes_and_compiles_batch() {
+        let quota = parse_subscription_userinfo("upload=1024; download=2048; total=1048576; expire=1900000000");
+        assert_eq!(quota.upload_bytes, Some(1024));
+        assert_eq!(quota.download_bytes, Some(2048));
+        assert_eq!(quota.total_bytes, Some(1048576));
+        assert_eq!(quota.expire_at, Some(1900000000));
+
+        let uris = "\
+trojan://pw1@198.51.100.10:443#剩余流量：315.8 GB
+trojan://pw2@198.51.100.11:443#套餐到期：2026-12-28
+trojan://pw3@198.51.100.20:443?sni=uk.example.com#🇬🇧 UK Node 01
+vless://00000000-0000-4000-8000-000000000009@edge.example.org:443?security=tls&sni=edge.example.org#🇺🇸 US Node 02
+";
+        let nodes =
+            parse_nodes_from_text(uris, ManagedVpnProviderKind::Custom, Some("sub-123")).unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].name, "🇬🇧 UK Node 01");
+        assert_eq!(nodes[1].name, "🇺🇸 US Node 02");
+
+        let only_pseudo = "trojan://pw1@198.51.100.10:443#剩余流量：0 GB";
+        assert!(parse_nodes_from_text(only_pseudo, ManagedVpnProviderKind::Custom, None).is_err());
+
+        let batch = compile_singbox_batch_probe_config(&[(19101, &nodes[0]), (19102, &nodes[1])]).unwrap();
+        assert_eq!(batch["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(batch["route"]["rules"][0]["inbound"][0], "probe-in-0");
+        assert_eq!(batch["route"]["rules"][0]["outbound"], "probe-out-0");
+        assert_eq!(batch["route"]["rules"][1]["inbound"][0], "probe-in-1");
+        assert_eq!(batch["route"]["rules"][1]["outbound"], "probe-out-1");
+        assert_eq!(batch["route"]["final"], "block");
     }
 }

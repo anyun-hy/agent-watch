@@ -153,19 +153,19 @@ struct MonitorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         switch store.page {
-                        case .overview: overview
-                        case .network: network
-                        case .processes: ProcessActivityPage(store: store, p: p)
-                        case .events: EventTimelinePage(store: store, p: p)
-                        case .panorama, .dns, .webrtc, .claudeAI, .ipScore, .gptAI:
-                            NetworkPanoramaPage(store: store, ipIntel: store.ipIntel, aiChecks: store.aiChecks, leakChecks: store.leakChecks, p: p)
-                        case .environment: taskPage(.environment)
-                        case .switcher: taskPage(.accounts)
-                        case .protection: taskPage(.protection)
-                        }
-                        if store.page.isDiagnosticWorkbench {
-                            PageLink(title: "返回环境状态", p: p) { store.page = .environment }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        case .environment:
+                            taskPage(.environment)
+                            NetworkPanoramaPage(store: store, ipIntel: store.ipIntel, aiChecks: store.aiChecks, leakChecks: store.leakChecks, p: p, embedded: true)
+                        case .switcher:
+                            taskPage(.accounts)
+                        case .vpn:
+                            VpnNodesPage(store: store.managedVpn, switcher: store.switcher, p: p, channelState: store.channelState(for:))
+                        case .protection:
+                            taskPage(.protection)
+                        case .network:
+                            network
+                        case .events:
+                            EventTimelinePage(store: store, p: p)
                         }
                     }.frame(maxWidth: 1280).frame(maxWidth: .infinity)
                         .padding(.horizontal, 20).padding(.bottom, 20)
@@ -183,7 +183,6 @@ struct MonitorView: View {
         }
         .foregroundStyle(p.text)
         .font(WatchTypography.body)
-        .fontDesign(.monospaced)
         .preferredColorScheme(dark ? .dark : .light)
         .onChange(of: dark) { _, value in
             // Keep window chrome, sheets and alerts in step with the palette;
@@ -242,11 +241,11 @@ struct MonitorView: View {
             store.page = target == .environment ? .environment : target == .accounts ? .switcher : .protection
         }, openLeakCheck: { _ in
             store.panoramaFocus = .leaks
-            store.page = .panorama
+            store.page = .environment
         }, openNetwork: store.showConnections, openIPScore: { ip in
             store.panoramaFocus = .ipIntel
             store.ipIntel.focusAndQuery(ip)
-            store.page = .panorama
+            store.page = .environment
         }, channelState: store.channelState(for:), leakChecks: store.leakChecks,
         ipIntel: store.ipIntel, managedEntryControl: store.managedEntryControl, finished: { store.page = .environment })
     }
@@ -290,12 +289,7 @@ struct MonitorView: View {
                 Section {
                     ForEach(Page.monitorPages, id: \.self) { page in navRow(page) }
                 } header: {
-                    Text("监控与记录").foregroundStyle(p.secondary)
-                }
-                Section {
-                    ForEach(Page.diagnosticPages, id: \.self) { page in navRow(page) }
-                } header: {
-                    Text("网络检测").foregroundStyle(p.secondary)
+                    Text("运行监控").foregroundStyle(p.secondary)
                 }
             }.listStyle(.sidebar).scrollContentBackground(.hidden)
             .onMoveCommand { direction in
@@ -373,17 +367,7 @@ struct MonitorView: View {
         }.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
     }
     private var pageCaption: String {
-        switch store.page {
-        case .overview: return "后台状态、当前检测结果与需要关注的事项"
-        case .network: return "查看已观测的连接路径，区分实际证据与配置参考"
-        case .processes: return "最近采样到的 AI 应用及关联进程"
-        case .events: return "检索最近的监控事件与原始记录"
-        case .panorama, .dns, .webrtc, .claudeAI, .ipScore, .gptAI:
-            return Page.panorama.caption
-        case .switcher: return Page.switcher.caption
-        case .environment: return Page.environment.caption
-        case .protection: return Page.protection.caption
-        }
+        store.page.caption
     }
     private var footer: some View {
         HStack(spacing: 7) {
@@ -405,181 +389,40 @@ struct MonitorView: View {
             SampleTimestamp(source: store.switcher, label: "环境采样") { $0.currentEnvironment?.observed_at }
         case .switcher:
             SampleTimestamp(source: store.switcher, label: "启动条件采样") { $0.currentPolicyEvaluation?.observed_at }
-        case .protection:
+        case .vpn, .protection:
             SampleTimestamp(source: store.switcher, label: "后台状态读取") { $0.background?.observed_at }
-        case .panorama, .claudeAI, .gptAI, .dns, .webrtc, .ipScore:
-            SampleTimestamp(source: store.ipIntel, label: "全景风控采样") { $0.currentReport?.finishedAt }
         case .network:
             let display = store.graphDisplay(for: store.networkSelection.product)
             Text(display.sample.map { (display.isHistorical ? "历史连接采样于 " : "连接采样于 ") + timeText($0.observedAt) } ?? "等待连接采样")
-        case .processes, .events, .overview:
+        case .events:
             Text(store.snapshot.map { "后台快照 " + timeText($0.capturedAt) } ?? "等待后台快照")
         }
     }
 
-    private var overview: some View {
-        let baseline = SessionBaselinePresentation.make(evidence: store.switcher.sessionDisplayEvidence,
-                                                        now: store.now.timeIntervalSince1970)
-        let baselineNeedsAttention = ["danger", "warning"].contains(baseline.tone)
-        return Group {
-            Surface(p, padding: 18) {
-                HStack(spacing: 15) {
-                    Image(systemName: "server.rack")
-                        .font(.system(size: 26, weight: .regular)).foregroundStyle(statusTint)
-                        .frame(width: 48, height: 48).background(statusTint.opacity(0.08), in: RoundedRectangle(cornerRadius: 13))
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("采集后台 · " + statusTitle).font(WatchTypography.title)
-                        Text(statusDetail).font(WatchTypography.body).foregroundStyle(p.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 16)
-                    VStack(alignment: .trailing, spacing: 7) {
-                        Badge(text: store.error != nil ? "读取失败" : !store.automatic ? "界面刷新暂停" : store.live ? "心跳正常" : "待核对", color: statusTint)
-                        PageLink(title: "查看保护与设置", p: p) { store.page = .protection }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    if store.error == nil && store.automatic {
-                        if store.proxy == nil {
-                            InlineNotice(title: "代理快照尚未就绪", detail: store.proxyError ?? "等待后台提供有效采样。",
-                                         symbol: "clock", tint: p.amber, p: p)
-                        } else if store.proxy?.selectionDiffers == true {
-                            InlineNotice(title: "当前选择与参照节点不同", detail: "请在代理与连接页核对实际路径。",
-                                         symbol: "arrow.triangle.branch", tint: p.amber, p: p)
-                        } else if store.proxy?.coversProxy != true {
-                            InlineNotice(title: "入口与控制器尚未关联", detail: "当前控制器数据不能证明该入口的流量路径。",
-                                         symbol: "link", tint: p.amber, p: p)
-                        }
-                    }
-                    if baselineNeedsAttention { baselineNotice(baseline) }
-                    if store.snapshot?.monitoredApps?.isEmpty == false && !multiProductCoverageDeclared {
-                        InlineNotice(title: "Codex 与 ChatGPT 需要更新后台", detail: "当前后台没有声明 Codex 与 ChatGPT 的采集能力；界面不会把未采样到的 0 个进程显示为已覆盖。",
-                                     symbol: "arrow.down.app", tint: p.amber, p: p)
-                    }
-                    if let notice = store.notificationAccess.notice {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(notice).font(WatchTypography.caption).foregroundStyle(p.amber)
-                            Button("打开通知设置") {
-                                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
-                            }.buttonStyle(.borderless).font(WatchTypography.caption)
-                        }
-                    }
-                }
-            }
-            Surface(p, padding: 12) {
-                HStack(spacing: 12) {
-                    metric("AI 应用进程", value: store.snapshot.map { String($0.processes.count) } ?? "—",
-                           detail: store.snapshot == nil ? "等待首次采样" : "最近采样的进程数量", symbol: Page.processes.symbol, tint: p.blue, destination: .processes)
-                    Divider()
-                    metric("本机代理入口", value: store.entryTitle,
-                           detail: store.proxy?.endpoint.replacingOccurrences(of: "http://", with: "") ?? "等待代理快照",
-                           symbol: "cable.connector", tint: store.proxy?.entryState == "verified" ? p.mint : p.amber, destination: .network)
-                    Divider()
-                    metric("实际代理链", value: store.chainTitle,
-                           detail: store.proxy?.flows.isEmpty == false ? "以选中连接的证据为准" : "使用受监控应用后产生连接样本",
-                           symbol: Page.network.symbol, tint: store.chainTitle == "样本匹配" ? p.mint : p.blue, destination: .network)
-                }.fixedSize(horizontal: false, vertical: true)
-            }
-            Surface(p) {
-                HStack {
-                    SectionHeading(title: "最近事件", p: p)
-                    Spacer()
-                    Button("查看全部") { store.page = .events }.buttonStyle(.borderless)
-                        .font(WatchTypography.caption).foregroundStyle(p.blue)
-                }.padding(.bottom, 8)
-                if let error = store.snapshot?.eventError {
-                    Text(error).font(WatchTypography.caption).foregroundStyle(p.amber).padding(.vertical, 8)
-                }
-                if let events = store.snapshot?.events, !events.isEmpty {
-                    ForEach(Array(events.prefix(4))) { EventTimelineRow(event: $0, p: p, compact: true) }
-                } else {
-                    Text(store.snapshot == nil ? "正在读取事件记录…" : "暂无可显示的事件记录。")
-                        .font(WatchTypography.body).foregroundStyle(p.secondary).padding(.vertical, 16)
-                }
-            }
-            Surface(p) {
-                SectionHeading(title: "应用与会话", p: p)
-                ForEach(MonitoredProduct.allCases) { product in
-                    let count = store.snapshot?.processes.filter { $0.product == product }.count
-                    Button { store.showConnections(product) } label: {
-                        HStack(spacing: 9) {
-                            BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 17)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(product.title).font(WatchTypography.bodyStrong)
-                                Text(store.channelState(for: product)?.protectionScopeLabel ?? "通道回执待读取")
-                                    .font(WatchTypography.small).foregroundStyle(p.secondary)
-                            }
-                            Spacer(minLength: 4)
-                            Text(count.map { "采样 \($0) 个进程" } ?? "等待采样")
-                                .font(WatchTypography.small).foregroundStyle(p.secondary)
-                            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(p.blue)
-                        }.padding(.vertical, 9).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    Divider()
-                }
-                if !baselineNeedsAttention { baselineNotice(baseline) }
-                Button { store.page = .network } label: { Label("查看连接证据", systemImage: "arrow.right") }
-                    .buttonStyle(.borderless).font(WatchTypography.caption).foregroundStyle(p.blue).padding(.top, 13)
-            }
-            Surface(p) {
-                DisclosureGroup("服务详情") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        DetailRow(title: "服务 PID", value: store.snapshot?.health.pid.map(String.init) ?? "待确认", p: p, monospaced: true)
-                        DetailRow(title: "最近心跳", value: heartbeatValue, p: p, monospaced: true)
-                        DetailRow(title: "登录自启", value: store.snapshot.map { $0.autoStart ? "已配置" : "未配置" } ?? "读取中", p: p)
-                        DetailRow(title: "异常退出恢复", value: store.snapshot.map { $0.keepAlive ? "已配置" : "未配置" } ?? "读取中", p: p)
-                        DetailRow(title: "系统提醒", value: WatchNotificationAccess.summary(mode: store.snapshot?.health.alerts, access: store.notificationAccess), p: p,
-                                  tint: store.notificationAccess.notice == nil ? nil : p.amber)
-                    }.padding(.top, 8)
-                }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
-            }
-        }
-    }
-
-    private func baselineNotice(_ value: SessionBaselinePresentation) -> some View {
-        InlineNotice(title: value.title, detail: value.detail, symbol: value.symbol,
-                     tint: value.tone == "danger" ? p.red : value.tone == "warning" ? p.amber : value.tone == "success" ? p.mint : p.blue, p: p)
-    }
-
-    private var heartbeatValue: String {
-        guard let snapshot = store.snapshot, let age = snapshot.health.heartbeatAge else { return "待确认" }
-        return "\(Int(max(0, age + store.now.timeIntervalSince1970 - snapshot.capturedAt))) 秒前"
-    }
-    private var multiProductCoverageDeclared: Bool {
-        let apps = Set(store.snapshot?.monitoredApps ?? [])
-        return apps.contains("codex") && apps.contains("chatgpt")
-    }
-    private func metric(_ title: String, value: String, detail: String, symbol: String, tint: Color, destination: Page) -> some View {
-        Button { store.page = destination } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Label(title, systemImage: symbol).font(WatchTypography.captionStrong).foregroundStyle(tint)
-                Text(value).font(WatchTypography.title)
-                Text(detail).font(WatchTypography.small).foregroundStyle(p.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: .infinity, alignment: .topLeading).contentShape(Rectangle())
-        }.buttonStyle(.plain).help("查看" + destination.rawValue)
-    }
-
     private var network: some View {
-        Group {
+        let hasActiveFlows = !(store.proxy?.flows.isEmpty ?? true)
+        return Group {
             if store.managedVpn.mode == .managed {
                 Surface(p, padding: 12) {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .foregroundStyle(p.mint)
-                        Text("当前受控 AI 通道正运行于「独立内置 VPN」只读监控态"
+                        Text("当前受控 AI 通道正运行于「独立内置 VPN 隧道」"
                              + (store.managedVpn.selectedNode.map { " · 节点：\($0.name)" } ?? ""))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
                         Spacer()
-                        PageLink(title: "前往保护与设置切换节点", p: p) {
-                            store.page = .protection
+                        PageLink(title: "前往 VPN 与节点切换", p: p) {
+                            store.page = .vpn
                         }
                     }
                 }
             }
             ConnectionGraphView(store: store, p: p)
-            ConnectionInventoryView(store: store, p: p)
+            if hasActiveFlows {
+                ConnectionInventoryView(store: store, p: p)
+            }
+            ProcessActivityPage(store: store, p: p, embedded: true)
             Surface(p) {
                 DisclosureGroup(isExpanded: $showProxyDetails) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -593,7 +436,7 @@ struct MonitorView: View {
                             DetailRow(title: "海外AI 分组配置", value: proxy.selectedNode, p: p)
                             DetailRow(title: "GLOBAL 配置", value: proxy.globalNode, p: p)
                             DetailRow(title: "参照节点", value: proxy.expectedNode, p: p)
-                            DetailRow(title: "参照方式", value: proxy.pinned ? "已保存到环境基线" : "随 TAG 分组选择，尚未固定", p: p)
+                            DetailRow(title: "参照方式", value: proxy.pinned ? "已保存到环境基线" : "随分组选择，尚未固定", p: p)
                             DetailRow(title: "入口覆盖", value: proxy.coversProxy ? "控制器已关联此入口" : "尚未确认", p: p)
                             DetailRow(title: "网络采样", value: timeText(proxy.observedAt, date: true), p: p, monospaced: true)
                         } else {
@@ -602,12 +445,9 @@ struct MonitorView: View {
                         }
                     }.padding(.top, 12)
                 } label: {
-                    SectionHeading(title: "代理详情", caption: "查看监听者、控制器和配置参考", p: p)
+                    SectionHeading(title: "代理与隧道参数详情", caption: "查看监听进程、入口地址与配置参考", p: p)
                 }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
             }
-            Label("入口验证和节点配置不能单独证明 DNS 出口；未采集的信息保持待确认。", systemImage: "info.circle")
-                .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 3)
         }
     }
 
@@ -645,7 +485,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private weak var boundStore: MonitorStore?
     private weak var boundInitialization: FirstRunInitialization?
     static func notificationPage(_ target: String?) -> Page? {
-        let pages: [String: Page] = ["events": .events, "environment": .environment, "protection": .protection]
+        let pages: [String: Page] = [
+            "events": .events,
+            "environment": .environment,
+            "vpn": .vpn,
+            "protection": .protection,
+            "network": .network,
+        ]
         guard let target else { return nil }
         return pages[target]
     }

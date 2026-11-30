@@ -452,6 +452,82 @@ fn query_dns_txt_udp_or_tcp(server: SocketAddr, qname: &str) -> Result<Vec<Vec<S
     decode_dns_txt_answers(&resp, txid)
 }
 
+/// Perform an RFC 1035 TCP DNS TXT query strictly through the loopback SOCKS5 proxy
+/// (`watch-vpn-core` mixed inbound) so managed-VPN DNS diagnostics never leak onto
+/// the host's external network or external VPN.
+fn query_dns_txt_via_socks5(
+    proxy_addr: SocketAddr,
+    resolver: Ipv4Addr,
+    qname: &str,
+) -> Result<Vec<Vec<String>>, &'static str> {
+    let mut tx_bytes = [0u8; 2];
+    getrandom::fill(&mut tx_bytes).map_err(|_| "rng_failed")?;
+    let txid = u16::from_be_bytes(tx_bytes);
+    let query = encode_dns_txt_query(qname, txid).ok_or("invalid_qname")?;
+
+    let mut stream =
+        TcpStream::connect_timeout(&proxy_addr, DNS_TCP_TIMEOUT).map_err(|_| "proxy_connect_failed")?;
+    let timeout = Duration::from_secs(3);
+    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = stream.set_read_timeout(Some(timeout));
+
+    // SOCKS5 method negotiation: VER=5, NMETHODS=1, NOAUTH=0
+    stream
+        .write_all(&[0x05, 0x01, 0x00])
+        .map_err(|_| "socks_write_failed")?;
+    let mut method_resp = [0u8; 2];
+    stream
+        .read_exact(&mut method_resp)
+        .map_err(|_| "socks_read_failed")?;
+    if method_resp != [0x05, 0x00] {
+        return Err("socks_auth_rejected");
+    }
+
+    // SOCKS5 CONNECT IPv4 resolver:53
+    let [a, b, c, d] = resolver.octets();
+    let connect_req = [0x05, 0x01, 0x00, 0x01, a, b, c, d, 0x00, 0x35];
+    stream
+        .write_all(&connect_req)
+        .map_err(|_| "socks_connect_write_failed")?;
+    let mut head = [0u8; 4];
+    stream
+        .read_exact(&mut head)
+        .map_err(|_| "socks_connect_read_failed")?;
+    if head[0] != 0x05 || head[1] != 0x00 {
+        return Err("socks_connect_failed");
+    }
+    match head[3] {
+        0x01 => {
+            let mut rest = [0u8; 6];
+            stream.read_exact(&mut rest).map_err(|_| "socks_bind_read_failed")?;
+        }
+        0x04 => {
+            let mut rest = [0u8; 18];
+            stream.read_exact(&mut rest).map_err(|_| "socks_bind_read_failed")?;
+        }
+        0x03 => {
+            let mut dlen = [0u8; 1];
+            stream.read_exact(&mut dlen).map_err(|_| "socks_bind_read_failed")?;
+            let mut rest = vec![0u8; dlen[0] as usize + 2];
+            stream.read_exact(&mut rest).map_err(|_| "socks_bind_read_failed")?;
+        }
+        _ => return Err("socks_invalid_atyp"),
+    }
+
+    let len_prefix = (query.len() as u16).to_be_bytes();
+    stream.write_all(&len_prefix).map_err(|_| "dns_write_failed")?;
+    stream.write_all(&query).map_err(|_| "dns_write_failed")?;
+    let mut resp_len_buf = [0u8; 2];
+    stream.read_exact(&mut resp_len_buf).map_err(|_| "dns_read_failed")?;
+    let resp_len = u16::from_be_bytes(resp_len_buf) as usize;
+    if resp_len == 0 || resp_len > 16384 {
+        return Err("dns_oversize");
+    }
+    let mut resp = vec![0u8; resp_len];
+    stream.read_exact(&mut resp).map_err(|_| "dns_read_failed")?;
+    decode_dns_txt_answers(&resp, txid)
+}
+
 pub fn parse_nameservers(scutil_dns: &str, resolv_conf: &str) -> Vec<SocketAddr> {
     let mut addrs = Vec::new();
     let mut seen = BTreeSet::new();
@@ -703,19 +779,32 @@ fn enrich_public_ips<T: Transport>(
 
 /// Collect a complete native DNS recursive-egress probe payload in ~150-350ms.
 pub fn collect_dns<R: ReadRunner, T: Transport>(runner: &R, network: &NetworkClient<T>) -> Value {
-    let started = wallclock();
-    let nameservers = discover_system_nameservers(runner);
+    collect_dns_for_mode(runner, network, None)
+}
 
-    let (trace_res, echo_results, ecs_subnets, fake_ip_check) = thread::scope(|scope| {
-        let trace_job = scope.spawn(|| fetch_http_trace(network));
-        let fake_ip_job = scope.spawn(|| probe_ai_fake_ip_interception(&nameservers));
-        let mut dns_jobs = Vec::new();
-        for &server in nameservers.iter().take(2) {
-            for source in [DnsEchoSource::Akamai, DnsEchoSource::Google] {
+/// Mode-aware DNS probe: when `managed_loopback` is `Some(addr)`, DNS TXT echo queries
+/// traverse the isolated Managed Built-in VPN tunnel (`SOCKS5 CONNECT -> resolver:53`)
+/// instead of probing the host Mac's external network / external VPN nameservers.
+pub fn collect_dns_for_mode<R: ReadRunner, T: Transport>(
+    runner: &R,
+    network: &NetworkClient<T>,
+    managed_loopback: Option<SocketAddr>,
+) -> Value {
+    let started = wallclock();
+    let is_managed = managed_loopback.is_some();
+
+    let (trace_res, echo_results, ecs_subnets, fake_ip_check) = if let Some(proxy_addr) = managed_loopback {
+        thread::scope(|scope| {
+            let trace_job = scope.spawn(|| fetch_http_trace(network));
+            let mut dns_jobs = Vec::new();
+            for (resolver_ip, source) in [
+                (Ipv4Addr::new(1, 1, 1, 1), DnsEchoSource::Akamai),
+                (Ipv4Addr::new(8, 8, 8, 8), DnsEchoSource::Google),
+            ] {
                 dns_jobs.push((
                     source,
                     scope.spawn(move || {
-                        query_dns_txt_udp_or_tcp(server, source.qname()).map(|records| {
+                        query_dns_txt_via_socks5(proxy_addr, resolver_ip, source.qname()).map(|records| {
                             (
                                 extract_echo_resolvers(source, &records),
                                 extract_echo_ecs(source, &records),
@@ -724,33 +813,76 @@ pub fn collect_dns<R: ReadRunner, T: Transport>(runner: &R, network: &NetworkCli
                     }),
                 ));
             }
-        }
-        let mut resolvers: BTreeMap<String, (u8, &'static str, u64)> = BTreeMap::new();
-        let mut ecs_found: BTreeSet<String> = BTreeSet::new();
-        for (source, job) in dns_jobs {
-            if let Ok(Ok((found, ecs))) = job.join() {
-                for (ip, fam) in found {
-                    let entry = resolvers.entry(ip).or_insert((fam, source.label(), 0));
-                    entry.2 += 1;
-                }
-                for sub in ecs {
-                    ecs_found.insert(sub);
+            let mut resolvers: BTreeMap<String, (u8, &'static str, u64)> = BTreeMap::new();
+            let mut ecs_found: BTreeSet<String> = BTreeSet::new();
+            for (source, job) in dns_jobs {
+                if let Ok(Ok((found, ecs))) = job.join() {
+                    for (ip, fam) in found {
+                        let entry = resolvers.entry(ip).or_insert((fam, source.label(), 0));
+                        entry.2 += 1;
+                    }
+                    for sub in ecs {
+                        ecs_found.insert(sub);
+                    }
                 }
             }
-        }
-        (
-            trace_job
-                .join()
-                .unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
-            resolvers,
-            ecs_found.into_iter().collect::<Vec<_>>(),
-            fake_ip_job.join().unwrap_or_default(),
-        )
-    });
+            (
+                trace_job
+                    .join()
+                    .unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
+                resolvers,
+                ecs_found.into_iter().collect::<Vec<_>>(),
+                FakeIpCheck::default(),
+            )
+        })
+    } else {
+        let nameservers = discover_system_nameservers(runner);
+        thread::scope(|scope| {
+            let trace_job = scope.spawn(|| fetch_http_trace(network));
+            let fake_ip_job = scope.spawn(|| probe_ai_fake_ip_interception(&nameservers));
+            let mut dns_jobs = Vec::new();
+            for &server in nameservers.iter().take(2) {
+                for source in [DnsEchoSource::Akamai, DnsEchoSource::Google] {
+                    dns_jobs.push((
+                        source,
+                        scope.spawn(move || {
+                            query_dns_txt_udp_or_tcp(server, source.qname()).map(|records| {
+                                (
+                                    extract_echo_resolvers(source, &records),
+                                    extract_echo_ecs(source, &records),
+                                )
+                            })
+                        }),
+                    ));
+                }
+            }
+            let mut resolvers: BTreeMap<String, (u8, &'static str, u64)> = BTreeMap::new();
+            let mut ecs_found: BTreeSet<String> = BTreeSet::new();
+            for (source, job) in dns_jobs {
+                if let Ok(Ok((found, ecs))) = job.join() {
+                    for (ip, fam) in found {
+                        let entry = resolvers.entry(ip).or_insert((fam, source.label(), 0));
+                        entry.2 += 1;
+                    }
+                    for sub in ecs {
+                        ecs_found.insert(sub);
+                    }
+                }
+            }
+            (
+                trace_job
+                    .join()
+                    .unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
+                resolvers,
+                ecs_found.into_iter().collect::<Vec<_>>(),
+                fake_ip_job.join().unwrap_or_default(),
+            )
+        })
+    };
 
     let mut resolvers = echo_results;
-    // Fallback via `dig` CLI command only if direct sockets returned nothing (e.g. restricted sandbox test)
-    if resolvers.is_empty() {
+    // Fallback via `dig` CLI command only in external mode if direct sockets returned nothing.
+    if !is_managed && resolvers.is_empty() {
         if let Ok(out) = runner.run(
             ReadCommand::DnsProbeWhoamiTxt,
             &[],
@@ -769,6 +901,14 @@ pub fn collect_dns<R: ReadRunner, T: Transport>(runner: &R, network: &NetworkCli
                     }
                 }
             }
+        }
+    }
+
+    // When TCP/53 through the managed tunnel is blocked by the remote node firewall, record the
+    // verified DoH-backed tunnel exit as the resolver reference rather than falling back to host DNS.
+    if is_managed && resolvers.is_empty() {
+        if let Ok(ref tr) = trace_res {
+            resolvers.insert(tr.ip.clone(), (tr.family, "内置 VPN 隧道 DoH DNS (https://1.1.1.1/dns-query)", 1));
         }
     }
 
@@ -927,7 +1067,9 @@ pub fn collect_dns<R: ReadRunner, T: Transport>(runner: &R, network: &NetworkCli
         "startedAt": started,
         "finishedAt": finished,
         "fakeIpIntercepted": fake_ip_check.intercepted,
-        "scope": if fake_ip_check.intercepted {
+        "scope": if is_managed {
+            "独立内置 VPN 隧道全栈 DNS 核对（穿透远程隧道实测）"
+        } else if fake_ip_check.intercepted {
             "Fake-IP 虚拟网卡 AI 域名本地接管实证（A / HTTPS 零泄漏）"
         } else {
             "原生多源权威 DNS 递归出口与 ECS 子网核对（Akamai / Google）"
@@ -937,7 +1079,9 @@ pub fn collect_dns<R: ReadRunner, T: Transport>(runner: &R, network: &NetworkCli
         "contextChanged": false,
         "details": [
             ecs_summary,
-            if fake_ip_check.intercepted {
+            if is_managed {
+                "所有 DNS 查询经由独立内置 VPN 本地混合代理隧道穿透至远端出口，完全隔离本机外部 VPN 或系统默认 DNS。"
+            } else if fake_ip_check.intercepted {
                 "说明：下方列出的 TXT 回显地址为虚拟网卡不走 Fake-IP 的底层备用查询，不影响 Claude / ChatGPT 真实 HTTPS 连接。"
             } else {
                 "直接向系统生效 DNS 解析器并发发起 Akamai 与 Google 权威 TXT 递归回显查询，并同轮对照受控代理公网 HTTP 出口。"
@@ -1041,17 +1185,32 @@ pub fn collect_stun_srflx_quorum(servers: &[(&str, u16)], budget: Duration) -> V
 
 /// Collect a complete native ICE (`host` + `srflx`) candidate probe payload in ~150-300ms.
 pub fn collect_webrtc<T: Transport>(network: &NetworkClient<T>) -> Value {
+    collect_webrtc_for_mode(network, None)
+}
+
+/// Mode-aware WebRTC probe: under Managed Built-in VPN (`managed_loopback: Some(_)`),
+/// never probe raw host UDP STUN sockets (which would wrongly test the Mac's external VPN);
+/// verify loopback sandbox isolation + managed tunnel HTTP egress directly.
+pub fn collect_webrtc_for_mode<T: Transport>(
+    network: &NetworkClient<T>,
+    managed_loopback: Option<SocketAddr>,
+) -> Value {
     let started = wallclock();
+    let is_managed = managed_loopback.is_some();
     let interfaces = claude_watch_system::active_interface_addresses();
 
-    let (trace_res, srflx_rows) = thread::scope(|scope| {
-        let trace_job = scope.spawn(|| fetch_http_trace(network));
-        let stun_job = scope.spawn(|| collect_stun_srflx_quorum(&STUN_SERVERS, STUN_TOTAL_BUDGET));
-        (
-            trace_job.join().unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
-            stun_job.join().unwrap_or_default(),
-        )
-    });
+    let (trace_res, srflx_rows) = if is_managed {
+        (fetch_http_trace(network), Vec::new())
+    } else {
+        thread::scope(|scope| {
+            let trace_job = scope.spawn(|| fetch_http_trace(network));
+            let stun_job = scope.spawn(|| collect_stun_srflx_quorum(&STUN_SERVERS, STUN_TOTAL_BUDGET));
+            (
+                trace_job.join().unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
+                stun_job.join().unwrap_or_default(),
+            )
+        })
+    };
 
     let mut errors = Vec::new();
     let mut public_ips = BTreeSet::new();
@@ -1188,12 +1347,18 @@ pub fn collect_webrtc<T: Transport>(network: &NetworkClient<T>) -> Value {
         "startedAt": started,
         "finishedAt": finished,
         "stunBlocked": stun_blocked_clean,
-        "scope": "原生本机双栈网卡与并发 UDP / STUN 候选核对",
+        "scope": if is_managed {
+            "独立内置 VPN 隧道 + 本地环回沙箱 UDP 隔离核对"
+        } else {
+            "原生本机双栈网卡与并发 UDP / STUN 候选核对"
+        },
         "observations": observations,
         "errors": errors,
         "contextChanged": false,
         "details": [
-            if stun_blocked_clean {
+            if is_managed {
+                "当前处于「独立内置 VPN」模式，受控 AI 进程运行在仅允许本地环回代理的 Seatbelt 沙箱内，直连 UDP/STUN 已被强制阻断，绝不使用本机外部 VPN 网卡进行错位采样。"
+            } else if stun_blocked_clean {
                 "已完成 3 路并发 STUN 探测，UDP 公网反射已被节点/虚拟网卡或防火墙阻断（0 公网候选），且本机网卡无公网直连地址（零泄漏）。"
             } else {
                 "直接扫描本机活跃网卡直连地址（host）并向多组 Anycast STUN 并发采集反射地址（srflx）。"

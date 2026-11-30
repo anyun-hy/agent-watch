@@ -1505,6 +1505,7 @@ final class SwitcherStore: ObservableObject {
                 previousEnvironment = previous
             }
             currentEnvironment = result
+            clearResolvedTransientReceiptErrors(for: result)
             // A newly received failed/unavailable observation is still current;
             // only an older receipt retained after a later context change is historical.
             currentEnvironmentIsHistorical = false
@@ -1640,6 +1641,21 @@ final class SwitcherStore: ObservableObject {
     func acceptEvidenceFailure(_ kind: LeakKind, detail: String) {
         if kind == .dns { initializationDNSReceipt = nil; dnsReceiptError = detail }
         else { initializationWebRTCReceipt = nil; webRTCReceiptError = detail }
+    }
+
+    private func clearResolvedTransientReceiptErrors(for result: CurrentEnvironmentReceipt) {
+        let transientTokens = ["当前网络上下文未确认", "当前代理上下文不可用", "网络已变更"]
+        let isTransient: (String) -> Bool = { message in
+            !message.isEmpty && transientTokens.contains { message.contains($0) }
+        }
+        if result.rows.first(where: { $0.id == "dns" })?.state == "ok", isTransient(dnsReceiptError) {
+            dnsReceiptError = ""
+        }
+        if result.facts?.state != "fail",
+           result.rows.first(where: { $0.id == "stun" || $0.id == "webrtc" })?.state == "ok",
+           isTransient(webRTCReceiptError) {
+            webRTCReceiptError = ""
+        }
     }
     func refreshBackground(maximumAge: TimeInterval = 0) async {
         if let request = backgroundRequest { await request.value; return }

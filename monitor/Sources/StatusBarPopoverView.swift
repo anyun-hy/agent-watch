@@ -97,6 +97,17 @@ struct StatusBarPopoverView: View {
     }
 
     private var proxySummaryText: String {
+        let managed = store.managedVpn
+        if managed.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
+            let nodeName = managed.selectedNode?.name
+                ?? store.proxy?.selectedNode
+                ?? managed.runtime?.node_name
+                ?? "待选定节点"
+            if managed.runtime?.state == "running" || store.proxy?.entryState == "verified" {
+                return "内置 VPN · \(nodeName)"
+            }
+            return "内置 VPN · \(nodeName)（核验中）"
+        }
         guard let proxy = store.proxy else {
             return store.proxyError ?? "等待后台代理采样"
         }
@@ -104,18 +115,23 @@ struct StatusBarPopoverView: View {
         let rawNode = proxy.mode == "global" ? proxy.globalNode : proxy.selectedNode
         let activeNode = rawNode.isEmpty ? nil : rawNode
         if proxy.selectionDiffers {
-            return "\(mode) · 节点与预期不一致"
+            return "外部 VPN · \(mode) · 节点偏离预期"
         }
         if let activeNode {
-            return "\(mode) · \(activeNode)"
+            return "外部 VPN · \(mode) · \(activeNode)"
         }
         let endpoint = proxy.endpoint
             .replacingOccurrences(of: "http://", with: "")
             .replacingOccurrences(of: "https://", with: "")
-        return "\(endpoint) · \(mode) · \(store.entryTitle)"
+        return "外部 VPN · \(endpoint) · \(mode)"
     }
 
     private var proxyStatusColor: Color {
+        if store.managedVpn.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
+            return (store.managedVpn.runtime?.state == "running" || store.proxy?.entryState == "verified")
+                ? p.mint
+                : p.amber
+        }
         guard let proxy = store.proxy else { return p.amber }
         if proxy.selectionDiffers || proxy.entryState == "mismatch" { return p.amber }
         return proxy.entryState == "verified" ? p.mint : p.secondary
@@ -276,7 +292,7 @@ struct StatusBarPopoverView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(proxyStatusColor)
                     .frame(width: 15)
-                Text("本机代理")
+                Text("生效通道")
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 Spacer(minLength: 6)
@@ -388,10 +404,10 @@ struct StatusBarPopoverView: View {
 
     private var quickActionsGrid: some View {
         let items: [(String, String, Page)] = [
-            ("环境状态", Page.environment.symbol, .environment),
+            ("环境与诊断", Page.environment.symbol, .environment),
             ("启动与账号", Page.switcher.symbol, .switcher),
+            ("VPN 与节点", Page.vpn.symbol, .vpn),
             ("保护与设置", Page.protection.symbol, .protection),
-            ("网络全景诊断", Page.panorama.symbol, .panorama),
         ]
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
             ForEach(items, id: \.0) { title, symbol, destination in

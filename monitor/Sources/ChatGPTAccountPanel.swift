@@ -158,10 +158,13 @@ struct DesktopAccountControls: View {
                 SectionHeading(title: moduleTitle, caption: caption, p: p)
                 Spacer(minLength: 6)
                 if let monitor {
+                    let hasRunningProcess = monitor.snapshot?.processes.contains { $0.product == product } == true
                     GraphLaunchButton(product: product, monitor: monitor, switcher: store,
                                       processControl: monitor.processControl, p: p).fixedSize()
-                    AIProcessCloseButton(product: product, store: monitor, control: monitor.processControl,
-                                         switcher: store, p: p).fixedSize()
+                    if hasRunningProcess {
+                        AIProcessCloseButton(product: product, store: monitor, control: monitor.processControl,
+                                             switcher: store, p: p).fixedSize()
+                    }
                 }
                 Button {
                     Task {
@@ -170,7 +173,7 @@ struct DesktopAccountControls: View {
                         }
                     }
                 } label: {
-                    Label(store.readingAccount == product ? "读取中…" : "加载当前账号信息", systemImage: "person.text.rectangle")
+                    Label(store.readingAccount == product ? "读取中…" : "读取登录账号", systemImage: "person.text.rectangle")
                 }
                 .disabled(store.busy).fixedSize()
             }
@@ -225,17 +228,33 @@ struct DesktopAccountControls: View {
     }
 
     private var accountText: String {
-        guard let capture else { return "尚未加载" }
-        if let label = capture.label {
-            if let slot = capture.slot { return label + " · 槽位 " + slot }
-            return label
+        if let capture {
+            if let label = capture.label {
+                if let slot = capture.slot { return label + " · 槽位 " + slot }
+                return label
+            }
+            switch capture.state {
+            case "signed_out", "logged_out": return "未登录"
+            case "app_closed": return name + " 未运行"
+            case "access_required": return "需要辅助功能权限"
+            default: return "未能核实当前账号"
+            }
         }
-        switch capture.state {
-        case "signed_out", "logged_out": return "未登录"
-        case "app_closed": return name + " 未运行"
-        case "access_required": return "需要辅助功能权限"
-        default: return "未能核实当前账号"
+        if product == .claude, let currentID = store.accounts?.current {
+            let savedLabel = store.accounts?.accounts.first(where: { $0.id == currentID })?.account_label
+            if let savedLabel, !savedLabel.isEmpty {
+                return "\(savedLabel) · 槽位 \(currentID)"
+            }
+            return "已选槽位 \(currentID)（点击右侧可读取桌面登录信息）"
         }
+        if product == .openAI, let slotID = store.chatGPTAccounts?.current ?? store.chatGPTAccounts?.selected {
+            let savedLabel = store.chatGPTAccounts?.accounts.first(where: { $0.id == slotID })?.account_label
+            if let savedLabel, !savedLabel.isEmpty {
+                return "\(savedLabel) · 槽位 \(slotID)"
+            }
+            return "已选槽位 \(slotID)（点击右侧可读取桌面登录信息）"
+        }
+        return "可点击右侧读取桌面账号"
     }
 }
 
@@ -246,41 +265,54 @@ struct ProductVersionsSection: View {
     let disabled: Bool
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
+    @State private var expanded = false
 
     private var desktopTitle: String { product == .claude ? "Claude Desktop" : "ChatGPT Desktop" }
     private var embeddedTitle: String { product == .claude ? "Claude 内置 CLI" : "ChatGPT 随包 CLI" }
     private var standaloneTitle: String { product == .claude ? "Claude Code CLI（独立安装）" : "Codex CLI（独立安装）" }
+    private var needsAttention: Bool { info.has_warnings || !info.prunable_versions.isEmpty }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let desktopVer = SwitcherStore.formattedVersion(info.desktop.selected_version, build: info.desktop.selected_build)
+        return VStack(alignment: .leading, spacing: 8) {
             Divider()
-            HStack(spacing: 8) {
-                Text("桌面端与 CLI 版本管理").font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
-                Spacer(minLength: 4)
-                Badge(text: info.has_warnings ? "发现多版本 / 旧版" : "版本正常",
-                      color: info.has_warnings ? p.amber : p.mint)
-            }
-            desktopRow
-            embeddedCLIRow
-            standaloneCLIRow
-            if !info.prunable_versions.isEmpty {
-                HStack(alignment: .center, spacing: 10) {
-                    Text("可清理旧版本：\(info.prunable_versions.joined(separator: "、"))（约 \(info.prunableMBText)）")
-                        .font(WatchTypography.small).foregroundStyle(p.amber)
-                    Spacer(minLength: 4)
-                    if let onConfirmPrune {
-                        Button("清理旧版本…") {
-                            onConfirmPrune(info)
+            DisclosureGroup(isExpanded: Binding(get: { needsAttention || expanded }, set: { expanded = $0 })) {
+                VStack(alignment: .leading, spacing: 10) {
+                    desktopRow
+                    embeddedCLIRow
+                    standaloneCLIRow
+                    if !info.prunable_versions.isEmpty {
+                        HStack(alignment: .center, spacing: 10) {
+                            Text("可清理旧版本：\(info.prunable_versions.joined(separator: "、"))（约 \(info.prunableMBText)）")
+                                .font(WatchTypography.small).foregroundStyle(p.amber)
+                            Spacer(minLength: 4)
+                            if let onConfirmPrune {
+                                Button("清理旧版本…") {
+                                    onConfirmPrune(info)
+                                }
+                                .controlSize(.small)
+                                .disabled(disabled)
+                            }
                         }
-                        .controlSize(.small)
-                        .disabled(disabled)
+                    }
+                    if !pruneMessage.isEmpty {
+                        Text(pruneMessage).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                            .textSelection(.enabled)
                     }
                 }
+                .padding(.top, 8)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("桌面端与 CLI 版本").font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
+                    if !desktopVer.isEmpty {
+                        Text("Desktop \(desktopVer)").font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Badge(text: needsAttention ? "发现多版本 / 旧版" : "版本正常",
+                          color: needsAttention ? p.amber : p.mint)
+                }
             }
-            if !pruneMessage.isEmpty {
-                Text(pruneMessage).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    .textSelection(.enabled)
-            }
+            .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
         }
     }
 
@@ -308,7 +340,7 @@ struct ProductVersionsSection: View {
                 Text(info.desktop.selected_path).font(WatchTypography.small).foregroundStyle(p.secondary).textSelection(.enabled)
             }
             if info.desktop.sandbox_compat_mode {
-                Text("受控网络沙盒兼容模式：检测到 Aperitif 组件，受控启动将自动启用外层网络沙盒 + 钥匙串放行 + 高敏目录隔离 + --no-sandbox。")
+                Text("已启用受控网络沙盒兼容保护（钥匙串放行 + 高敏目录隔离）。")
                     .font(WatchTypography.small).foregroundStyle(p.blue)
             }
         }

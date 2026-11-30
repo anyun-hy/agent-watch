@@ -112,17 +112,46 @@ impl EvidenceSystem for NativeEvidence {
         )
     }
     fn collect(&mut self, kind: ProbeKind) -> Result<Value> {
-        let proxy_override =
-            claude_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage)
-                .or_else(|| Some(claude_watch_runtime::network_client::default_proxy_url().into()));
+        let is_managed = claude_watch_runtime::config_store::ConfigStore {
+            storage: self.host.storage.clone(),
+        }
+        .load()
+        .ok()
+        .is_some_and(|c| {
+            c.effective_vpn_source_mode() == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+        });
+        let managed_ep =
+            claude_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage);
+        let managed_addr = managed_ep
+            .as_deref()
+            .and_then(|ep| {
+                ep.trim()
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .parse::<std::net::SocketAddr>()
+                    .ok()
+            })
+            .filter(|a| a.ip().is_loopback());
+        if is_managed && managed_addr.is_none() {
+            return Err(CoreError::new(
+                "evidence_context_unconfirmed",
+                "独立内置 VPN 隧道尚未就绪；为避免错测本机外部网络，已暂停本轮检测",
+            ));
+        }
+        let proxy_override = managed_ep
+            .or_else(|| Some(claude_watch_runtime::network_client::default_proxy_url().into()));
         let probe_network = self.host.network.with_proxy(proxy_override);
         Ok(match kind {
-            ProbeKind::Dns => claude_watch_runtime::native_leak_probes::collect_dns(
+            ProbeKind::Dns => claude_watch_runtime::native_leak_probes::collect_dns_for_mode(
                 self.host.runner.as_ref(),
                 &probe_network,
+                managed_addr,
             ),
             ProbeKind::WebRtc => {
-                claude_watch_runtime::native_leak_probes::collect_webrtc(&probe_network)
+                claude_watch_runtime::native_leak_probes::collect_webrtc_for_mode(
+                    &probe_network,
+                    managed_addr,
+                )
             }
         })
     }

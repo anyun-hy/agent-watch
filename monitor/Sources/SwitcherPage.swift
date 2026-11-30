@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 enum SwitcherSection: String, CaseIterable {
-    case environment = "环境状态", accounts = "启动与账号", protection = "保护与设置"
+    case environment = "环境与网络诊断", accounts = "启动与账号", protection = "保护与设置"
     var caption: String {
         switch self {
-        case .environment: return "自动识别代理，按本轮实测出口核对地区、日期与时区；英文语言独立保持。"
-        case .accounts: return "受控启动 Claude 与 ChatGPT，管理本地 A / B 资料槽位并核验双应用启动条件。"
-        case .protection: return "统一配置公用守护底座、AI 专属 VPN 双模式与双平台门禁及风控策略。"
+        case .environment: return Page.environment.caption
+        case .accounts: return Page.switcher.caption
+        case .protection: return Page.protection.caption
         }
     }
 }
@@ -30,11 +30,9 @@ struct SwitcherPage: View {
     @AppStorage("returnToOverviewAfterSwitch") private var returnToOverviewAfterSwitch = true
     @State private var showEnvironmentAdjustment = false
     @State private var showSettings = false
-    @State private var showVpnEditor = false
     @State private var policyProduct: MonitoredProduct = .claude
     @State private var launchProduct: MonitoredProduct = .claude
     @State private var showSource = false
-    @State private var showMigration = false
     @State private var importPreview: String?
     @State private var updateResult: String?
     @State private var showAuditHistory = false
@@ -90,12 +88,9 @@ struct SwitcherPage: View {
     }
     private var header: some View {
         HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 7) {
-                if section == .environment {
-                    AtlasCaption(text: "CW   /   环境观测手记   01", tint: p.mint)
-                    Text("环境图志").font(.system(size: 30, weight: .semibold, design: .monospaced))
-                        .accessibilityAddTraits(.isHeader)
-                } else { Text(section.rawValue).font(WatchTypography.pageTitle) }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(section.rawValue).font(WatchTypography.pageTitle)
+                    .accessibilityAddTraits(.isHeader)
                 Text(section.caption).font(WatchTypography.body).foregroundStyle(p.secondary).fixedSize(horizontal: false, vertical: true)
                 if section != .environment && store.busy {
                     Label(store.activity.isEmpty ? "正在读取…" : store.activity, systemImage: "hourglass")
@@ -106,11 +101,17 @@ struct SwitcherPage: View {
             if section == .environment {
                 EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
                     if store.readingEnvironment { store.cancelCurrentDetection() }
-                    else { Task { await store.detectCurrentEnvironment() } }
+                    else {
+                        Task { await store.detectCurrentEnvironment() }
+                        monitor?.ipIntel.queryCurrentExit(force: true)
+                        monitor?.aiChecks.start(.all)
+                        monitor?.leakChecks.start(.dns)
+                        monitor?.leakChecks.start(.webrtc)
+                    }
                 }
                 .help(store.readingEnvironment
                       ? (store.activity.isEmpty ? "正在检测环境；点击取消本轮检测。" : store.activity + "；点击取消本轮检测。")
-                      : "重新读取系统、检测出口并核对环境。")
+                      : "重新探测当前通道出口、全景风控、AI 端点及系统环境。")
             } else if section == .protection {
                 Button { Task { await store.refreshBackground() } } label: { Label("读取保护状态", systemImage: "arrow.clockwise") }.disabled(store.busy)
             }
@@ -118,11 +119,41 @@ struct SwitcherPage: View {
     }
     private var environmentContent: some View {
         Group {
+            activeChannelStrip
             auditPanel
             Surface(p) {
                 DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
                     environmentAdjustment.padding(.top, 14)
                 }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+            }
+        }
+    }
+    private var activeChannelStrip: some View {
+        let managed = monitor?.managedVpn
+        let isManaged = managed?.mode == .managed
+        let nodeLabel: String = {
+            if isManaged {
+                return managed?.selectedNode?.name ?? managed?.runtime?.node_name ?? "未选定节点"
+            }
+            let proxy = monitor?.snapshot?.proxy
+            let raw = proxy?.mode == "global" ? proxy?.globalNode : proxy?.selectedNode
+            if let raw, !raw.isEmpty { return raw }
+            return "本机外部 VPN"
+        }()
+        return Surface(p, padding: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: isManaged ? "lock.shield.fill" : "network.badge.shield.half.filled")
+                    .foregroundStyle(isManaged ? p.mint : p.blue)
+                Text(isManaged ? "受检通道：独立内置 VPN 隧道" : "受检通道：复用本机外部 VPN")
+                    .font(WatchTypography.captionStrong)
+                Text("· \(nodeLabel)")
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                PageLink(title: "切换 VPN 与节点", p: p) {
+                    monitor?.page = .vpn
+                }
             }
         }
     }
@@ -191,7 +222,8 @@ struct SwitcherPage: View {
                             }
                         }
                     }
-                    if !store.webRTCReceiptError.isEmpty {
+                    let hasAttention = !AtlasCheckGroups(rows: result.rows, historical: store.currentEnvironmentIsHistorical).attention.isEmpty
+                    if !store.webRTCReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.webRTCReceiptError)) {
                         InlineNotice(title: "WebRTC 保护判定未提交", detail: store.webRTCReceiptError,
                                      symbol: "exclamationmark.shield", tint: p.amber, p: p)
                     }
@@ -201,10 +233,9 @@ struct SwitcherPage: View {
                         Text("本次检测会请求出口、DNS、STUN 与服务响应，不携带账号凭据，也不保存候选为目标。受控启动的联网预检有独立开关。")
                         Text("DNS 与 UDP/STUN 为受控启动必检；国家相同不能替代实际出口与代理路径校验。WebRTC 检测只覆盖应用内 WebView，不能用来替其他应用作出无泄漏保证。")
                     }.font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    if !store.dnsReceiptError.isEmpty {
+                    if !store.dnsReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.dnsReceiptError)) {
                         InlineNotice(title: "DNS 结果尚未同步到启动预检", detail: store.dnsReceiptError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
                     }
-                    if let ipIntel { EnvironmentIPQualitySummary(store: ipIntel, environment: result, p: p, openIPScore: openIPScore) }
                 } else {
                     Label(store.busy ? "正在读取系统与检测出口…" : "尚无本轮样本。点击「检测环境」。", systemImage: "network").font(WatchTypography.body).foregroundStyle(p.secondary)
                     sessionInspector
@@ -270,7 +301,7 @@ struct SwitcherPage: View {
                             Spacer(minLength: 4)
                             Badge(text: channel?.protectionScopeLabel ?? session.title, color: tint)
                         }
-                        Text(session.title + " · " + session.detail)
+                        Text(session.detail.hasPrefix(session.title) ? session.detail : (session.title + " · " + session.detail))
                             .font(WatchTypography.small)
                             .foregroundStyle(session.tone == "danger" ? p.red : session.tone == "warning" ? p.amber : p.secondary)
                             .lineLimit(3)
@@ -289,6 +320,10 @@ struct SwitcherPage: View {
             }.foregroundStyle(p.text).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+    private func isTransientReceiptMessage(_ text: String) -> Bool {
+        text.contains("当前网络上下文未确认") || text.contains("当前代理上下文不可用") || text.contains("网络已变更")
+    }
+
     /// Recursive-resolver countries from the latest DNS probe, de-duplicated
     /// in observation order; nil when nothing is on record.
     private func dnsRecursiveFlags(_ leakChecks: LeakCheckStore?) -> [String]? {
@@ -439,25 +474,6 @@ struct SwitcherPage: View {
                 }
             )
             launchConditions
-            Surface(p) {
-                DisclosureGroup("原版切换器资料迁移", isExpanded: $showMigration) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("迁移是独立维护操作；原版保镖继续并行。工具操作日志已归口至「事件记录 › 日志操作」。")
-                        HStack {
-                            Button("查看原版可导入资料") {
-                                Task {
-                                    await store.perform(["account", "import"], refresh: false)
-                                    importPreview = store.failure ? nil : store.message
-                                }
-                            }
-                            Button("导入原版资料…") {
-                                confirm("导入原版资料", "将导入原版 A/B 存档与工具设置，原版资料及原版保镖保留。请先核对预览。", ["account", "import", "--apply"], action: "导入资料")
-                            }
-                        }.disabled(store.busy || store.hasUnsavedSettings)
-                        if let importPreview { Text(importPreview).textSelection(.enabled) }
-                    }.font(WatchTypography.caption).padding(.top, 12)
-                }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
-            }
         }
     }
     private var claudeAccountCaption: String {
@@ -563,7 +579,7 @@ struct SwitcherPage: View {
                 if session.tone == "danger" || session.tone == "warning" {
                     Text(session.detail).font(WatchTypography.caption).foregroundStyle(session.tone == "danger" ? p.red : p.amber)
                 }
-                if !store.webRTCReceiptError.isEmpty {
+                if !store.webRTCReceiptError.isEmpty && (selectedPolicyPreview?.ready != true || !isTransientReceiptMessage(store.webRTCReceiptError)) {
                     InlineNotice(title: "WebRTC 当前保护判定未提交", detail: store.webRTCReceiptError,
                                  symbol: "exclamationmark.shield", tint: p.amber, p: p)
                 }
@@ -760,7 +776,9 @@ struct SwitcherPage: View {
     }
 
     private func prelaunchGateCard(_ gate: PrelaunchGateDescriptor) -> some View {
-        let isEnabled = store.isOn(gate.setting, fallback: gate.fallback)
+        let isManagedVpn = monitor?.managedVpn.mode == .managed
+        let skippedInManaged = isManagedVpn && (gate.id == "claude_rules" || gate.id == "gpt_rules")
+        let isEnabled = store.isOn(gate.setting, fallback: gate.fallback) && !skippedInManaged
         return HStack(alignment: .center, spacing: 10) {
             Image(systemName: gate.symbol)
                 .font(.system(size: 13, weight: .medium))
@@ -770,7 +788,13 @@ struct SwitcherPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(gate.title).font(WatchTypography.captionStrong).foregroundStyle(p.text)
-                    if let badge = gate.badge {
+                    if skippedInManaged {
+                        Text("内置 VPN 不适用")
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(p.elevated, in: RoundedRectangle(cornerRadius: 4))
+                    } else if let badge = gate.badge {
                         Text(badge)
                             .font(WatchTypography.small)
                             .foregroundStyle(p.blue)
@@ -778,7 +802,7 @@ struct SwitcherPage: View {
                             .background(p.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
                     }
                 }
-                Text(gate.detail)
+                Text(skippedInManaged ? "独立内置 VPN 模式下流量直通内置隧道，自动跳过外部 TAG 规则表核验" : gate.detail)
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -788,7 +812,9 @@ struct SwitcherPage: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
+                .disabled(skippedInManaged)
         }
+        .opacity(skippedInManaged ? 0.65 : 1.0)
         .padding(10)
         .background(
             isEnabled ? p.blue.opacity(0.05) : p.elevated.opacity(0.35),
@@ -830,15 +856,16 @@ struct SwitcherPage: View {
 
     private var globalInfrastructurePanel: some View {
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        let vpnMode = monitor?.managedVpn.mode ?? .external
         return Surface(p) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
                     Text("01 · 公用底座")
                         .font(WatchTypography.small.weight(.semibold))
                         .foregroundStyle(p.secondary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                    SectionHeading(title: "全局守护服务与 VPN 监督基线", p: p)
+                    SectionHeading(title: "后台守护与通道摘要", p: p)
                     Spacer(minLength: 8)
                     if let result = store.background {
                         Text(result.evidenceSummary + " · " + timeLabel(result.observed_at))
@@ -849,20 +876,49 @@ struct SwitcherPage: View {
                 if let result = store.background {
                     TimelineView(.explicit(evidenceDisplayDates(until: result.observed_at + 35))) { context in
                         let stale = !store.backgroundError.isEmpty || context.date.timeIntervalSince1970 - result.observed_at > 35
-                        LazyVGrid(columns: columns, spacing: 10) {
-                            ForEach(result.services) { service in
-                                serviceCard(service, stale: stale)
+                        let coreServices = result.services.filter { $0.id != "original" }
+                        VStack(alignment: .leading, spacing: 10) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(coreServices) { service in
+                                        let tint = stale ? p.secondary : service.healthy ? p.mint : service.state == "inactive" ? p.secondary : p.amber
+                                        Badge(text: "\(service.title)：\(stale ? "上次状态" : service.statusLabel)", color: tint)
+                                    }
+                                }
                             }
+                            DisclosureGroup("展开守护服务控制与原版保镖状态") {
+                                LazyVGrid(columns: columns, spacing: 10) {
+                                    ForEach(result.services) { service in
+                                        serviceCard(service, stale: stale)
+                                    }
+                                }
+                                .padding(.top, 8)
+                            }
+                            .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                         }
                     }
                 } else {
                     Text(store.busy ? "正在读取后台…" : "尚无后台状态，请刷新。")
-                        .font(WatchTypography.caption).foregroundStyle(p.secondary).padding(.vertical, 6)
+                        .font(WatchTypography.caption).foregroundStyle(p.secondary).padding(.vertical, 4)
                 }
 
                 Divider()
 
-                vpnExpectationSection
+                HStack(spacing: 10) {
+                    Image(systemName: vpnMode == .managed ? "lock.shield.fill" : "network.badge.shield.half.filled")
+                        .foregroundStyle(vpnMode == .managed ? p.mint : p.blue)
+                    Text("当前 VPN 模式：\(vpnMode == .managed ? "独立内置 VPN 隧道" : "复用本机外部 VPN")")
+                        .font(WatchTypography.bodyStrong)
+                    if vpnMode == .managed, let node = monitor?.managedVpn.selectedNode {
+                        Text("· \(node.name)").font(WatchTypography.caption).foregroundStyle(p.secondary).lineLimit(1)
+                    } else if vpnMode == .external {
+                        Text("· \(store.savedVpnExpectationSummary)").font(WatchTypography.caption).foregroundStyle(p.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    PageLink(title: "前往 VPN 与节点管理", p: p) {
+                        monitor?.page = .vpn
+                    }
+                }
             }
         }
     }
@@ -929,8 +985,28 @@ struct SwitcherPage: View {
             globalInfrastructurePanel
             protectionPolicyPanel
             Surface(p) {
-                DisclosureGroup("底层发布源与系统辅助维护", isExpanded: $showSettings) {
-                    settingsPanel.padding(.top, 12)
+                DisclosureGroup("底层发布源、系统辅助维护与原版资料迁移", isExpanded: $showSettings) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        settingsPanel
+                        Divider()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("原版切换器资料迁移（只读导入历史 A/B 存档；原版目录与保镖保持并行）")
+                                .font(WatchTypography.caption).foregroundStyle(p.secondary)
+                            HStack {
+                                Button("查看原版可导入资料") {
+                                    Task {
+                                        await store.perform(["account", "import"], refresh: false)
+                                        importPreview = store.failure ? nil : store.message
+                                    }
+                                }
+                                Button("导入原版资料…") {
+                                    confirm("导入原版资料", "将导入原版 A/B 存档与工具设置，原版资料及原版保镖保留。请先核对预览。", ["account", "import", "--apply"], action: "导入资料")
+                                }
+                            }.disabled(store.busy || store.hasUnsavedSettings)
+                            if let importPreview { Text(importPreview).textSelection(.enabled).font(WatchTypography.caption) }
+                        }
+                    }
+                    .padding(.top, 12)
                 }
                 .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
             }
@@ -1022,111 +1098,12 @@ struct SwitcherPage: View {
         .disabled(store.busy || !store.loaded)
     }
 
-    @ViewBuilder
-    private var vpnExpectationSection: some View {
-        if let managed = monitor?.managedVpn {
-            ManagedVpnPanel(store: managed, p: p) {
-                externalVpnExpectationContent
-            }
-        } else {
-            externalVpnExpectationContent
-                .padding(10)
-                .background(p.elevated.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
-        }
-    }
-
-    private var externalVpnExpectationContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Divider()
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "network.badge.shield.half.filled")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(p.blue)
-                    .frame(width: 24, height: 24)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 6))
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text("本机外部 VPN 监督预期").font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                        if let syncState = store.policySyncState {
-                            let badge = vpnExpectationSyncBadge(syncState: syncState)
-                            Badge(text: badge.text, color: badge.color)
-                        }
-                    }
-                    Text(store.savedVpnExpectationSummary)
-                        .font(WatchTypography.small).foregroundStyle(p.secondary)
-                }
-                Spacer(minLength: 8)
-                Button(showVpnEditor ? "收起修改" : "修改 VPN 预期…") {
-                    withAnimation(.easeInOut(duration: 0.15)) { showVpnEditor.toggle() }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            if showVpnEditor {
-                Divider()
-                HStack(spacing: 8) {
-                    TextField("预期运行模式（如 rule / global）", text: Binding(
-                        get: { store.vpnExpectationDraft.running_mode ?? "" },
-                        set: { store.updateVpnExpectationDraft(runningMode: $0) }
-                    )).textFieldStyle(.roundedBorder)
-                    TextField("预期代理组", text: Binding(
-                        get: { store.vpnExpectationDraft.proxy_group },
-                        set: { store.updateVpnExpectationDraft(proxyGroup: $0) }
-                    )).textFieldStyle(.roundedBorder)
-                    TextField("预期节点", text: Binding(
-                        get: { store.vpnExpectationDraft.expected_node ?? "" },
-                        set: { store.updateVpnExpectationDraft(expectedNode: $0) }
-                    )).textFieldStyle(.roundedBorder)
-                    Button("确认保存 VPN 预期") {
-                        Task {
-                            await store.confirmAndSaveVpnExpectation()
-                            showVpnEditor = false
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(store.busy)
-                }
-                Toggle("要求虚拟网卡 (TUN) 已启用", isOn: Binding(
-                    get: { store.vpnExpectationDraft.require_tun == true },
-                    set: { store.updateVpnExpectationDraft(requireTun: .some($0)) }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                Text("仅写入 Watch 本地只读比对基线，不修改外部 VPN / TAG 客户端设置。")
-                    .font(WatchTypography.small).foregroundStyle(p.secondary)
-            }
-        }
-    }
-
     private func readinessColor(_ tone: ChannelReadinessTone) -> Color {
         switch tone {
         case .ready: return p.mint
         case .warning: return p.amber
         case .blocked: return p.red
         case .neutral: return p.secondary
-        }
-    }
-
-    private func vpnExpectationSyncBadge(syncState: PolicySyncState) -> (text: String, color: Color) {
-        switch syncState {
-        case .applyFailed:
-            return ("同步失败", p.red)
-        case .pendingApply:
-            return ("核验同步中…", p.amber)
-        case .applied:
-            let match = channelState(.claude)?.vpn_match ?? channelState(.openAI)?.vpn_match
-            switch match?.verdict {
-            case "matched":
-                return ("已启用 · 核验就绪", p.mint)
-            case "mismatched":
-                return ("偏离预期 · 已阻断", p.red)
-            case "unknown", "stale":
-                return ("VPN 未启用/待核验 · 已阻断", p.amber)
-            default:
-                return ("执行器已同步 · 待核验", p.secondary)
-            }
         }
     }
 

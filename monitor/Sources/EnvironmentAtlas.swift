@@ -62,8 +62,8 @@ struct EnvironmentAtlasPlate: View {
 
     private var exitPlate: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AtlasCaption(text: "图 01   /   观测出口", tint: accent)
-            Text(place).font(.system(size: 34, weight: .semibold, design: .monospaced))
+            AtlasCaption(text: "当前实测出口", tint: accent)
+            Text(place).font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(p.text).textSelection(.enabled)
             if let value = egressValue, place != value {
                 Text(value).font(WatchTypography.mono).foregroundStyle(p.text).textSelection(.enabled)
@@ -84,19 +84,30 @@ struct EnvironmentAtlasPlate: View {
     }
 
     private var plot: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            AtlasCaption(text: "检测分布   /   \(result.rows.count) 项原始检测" + (historical ? " · 历史样本" : ""), tint: p.secondary)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 10)], alignment: .leading, spacing: 6) {
-                ForEach(series, id: \.key) { item in
-                    HStack(spacing: 4) {
-                        Circle().fill(historical ? p.secondary : item.tint).frame(width: 5, height: 5)
-                        Text(item.label)
-                        Text("\(result.count(item.key))").monospacedDigit().bold()
-                    }.font(WatchTypography.caption).foregroundStyle(p.text)
-                        .accessibilityElement(children: .combine)
+        let okCount = result.count("ok") + result.count("info") + result.count("cached")
+        let issueCount = result.count("fail") + result.count("warn")
+        let pendingCount = result.count("unknown")
+        return HStack(spacing: 16) {
+            AtlasCaption(text: "基线核对 · \(result.rows.count) 项" + (historical ? "（历史）" : ""), tint: p.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(historical ? p.secondary : accent).frame(width: 6, height: 6)
+                Text("正常 \(okCount)").font(WatchTypography.captionStrong)
+            }
+            HStack(spacing: 5) {
+                Circle().fill(issueCount > 0 ? p.red : p.secondary.opacity(0.5)).frame(width: 6, height: 6)
+                Text("需处理 \(issueCount)").font(WatchTypography.captionStrong)
+                    .foregroundStyle(issueCount > 0 ? p.red : p.secondary)
+            }
+            if pendingCount > 0 {
+                HStack(spacing: 5) {
+                    Circle().fill(p.amber).frame(width: 6, height: 6)
+                    Text("待确认 \(pendingCount)").font(WatchTypography.captionStrong).foregroundStyle(p.amber)
                 }
             }
-        }.padding(.horizontal, 18).padding(.vertical, 10)
+            Spacer(minLength: 0)
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 18).padding(.vertical, 10)
     }
     /// Live exit-local time plus the offset against this Mac, e.g.
     /// "出口 18:52 · 与本机差 +1h" or "+30m" for half-hour zones.
@@ -135,7 +146,7 @@ private struct AtlasRegionPlate: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            AtlasCaption(text: "区域图版   /   " + (code ?? "—"), tint: ink)
+            AtlasCaption(text: "出口地区 · " + (code ?? "—"), tint: ink)
             Canvas { context, size in
                 var shape = Path()
                 if code == "JP" {

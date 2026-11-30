@@ -194,6 +194,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let runtime_state = managed_vpn::read_runtime_state(&storage);
             let core_info = managed_vpn::core_availability_summary(&storage);
             let nodes = vault.list_redacted_nodes()?;
+            let subscriptions = vault.list_redacted_subscriptions()?;
             let service = vault.redacted_service_summary()?;
             let selected_node = managed
                 .selected_node_id
@@ -206,6 +207,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "runtime": runtime_state,
                 "core": core_info,
                 "service": service,
+                "subscriptions": subscriptions,
                 "selected_node": selected_node,
                 "node_count": nodes.len(),
                 "nodes": nodes,
@@ -215,12 +217,14 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let cfg = config_store.load().unwrap_or_default();
             let managed = cfg.managed_vpn.clone().unwrap_or_default();
             let nodes = vault.list_redacted_nodes()?;
+            let subscriptions = vault.list_redacted_subscriptions()?;
             let service = vault.redacted_service_summary()?;
             Ok(Some(json!({
                 "status": "ok",
                 "selected_node_id": managed.selected_node_id,
                 "node_count": nodes.len(),
                 "nodes": nodes,
+                "subscriptions": subscriptions,
                 "service": service,
             })))
         }
@@ -293,12 +297,16 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 return Err(CoreError::new("invalid_vpn_profile", "导入内容不能为空"));
             }
 
-            // Accept either raw pasted YAML/URI text OR structured JSON `{"text": "...", "url": "..."}`.
+            // Accept either raw pasted YAML/URI text OR structured JSON `{"text": "...", "url": "...", "label": "..."}`.
+            let mut label_override = request.value("label").map(str::to_owned);
             let (text_payload, remote_url) = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
                 if let Some(obj) = v.as_object() {
                     if obj.contains_key("text") || obj.contains_key("url") {
                         let t = obj.get("text").and_then(Value::as_str).map(str::to_owned);
                         let u = obj.get("url").and_then(Value::as_str).map(str::to_owned);
+                        if label_override.is_none() {
+                            label_override = obj.get("label").and_then(Value::as_str).map(str::to_owned);
+                        }
                         (t, u)
                     } else {
                         (Some(trimmed.to_string()), None)
@@ -326,11 +334,18 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 })));
             }
 
-            let imported = if let Some(url) = remote_url.filter(|u| !u.trim().is_empty()) {
-                vault.import_remote_subscription(&url, provider)?
+            let now_secs = native::now().max(0.0) as u64;
+            let (imported_sub, imported) = if let Some(url) = remote_url.filter(|u| !u.trim().is_empty()) {
+                let (sub, nodes) = vault.import_remote_subscription(
+                    &url,
+                    label_override.as_deref(),
+                    provider,
+                    now_secs,
+                )?;
+                (Some(sub), nodes)
             } else {
                 let text = text_payload.unwrap_or_default();
-                vault.import_text(&text, provider, Some("manual"), false)?
+                (None, vault.import_text(&text, provider, Some("manual"), false)?)
             };
 
             // If no node was selected yet, auto-select the first newly imported node
@@ -350,12 +365,15 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 }
             }
             native::notify_channel_update();
+            let subscriptions = vault.list_redacted_subscriptions()?;
             Ok(Some(json!({
                 "status": "ok",
                 "count": imported.len(),
                 "nodes": imported,
+                "subscription": imported_sub,
+                "subscriptions": subscriptions,
                 "selected_node_id": cfg.managed_vpn.and_then(|m| m.selected_node_id),
-                "message": format!("已安全导入 {} 个节点（凭据已存入 0600 私密库）", imported.len()),
+                "message": format!("已安全导入 {} 个可用节点（凭据已存入 0600 私密库）", imported.len()),
             })))
         }
         "select" => {
@@ -432,6 +450,109 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "id": node.id,
                 "name": node.name,
                 "probe": stats,
+            })))
+        }
+        "probe-batch" => {
+            let raw = read_stdin_text(64 * 1024).unwrap_or_default();
+            let requested_ids: Vec<String> = serde_json::from_str::<Value>(raw.trim())
+                .ok()
+                .and_then(|v| {
+                    v.get("ids").and_then(Value::as_array).map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+            let all_vault = vault.load()?;
+            let mut targets = Vec::new();
+            if requested_ids.is_empty() {
+                targets.extend(all_vault.nodes.into_iter().take(64));
+            } else {
+                for id in requested_ids {
+                    if let Some(node) = all_vault.nodes.iter().find(|n| n.id == id) {
+                        targets.push(node.clone());
+                        if targets.len() >= 64 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let results = managed_vpn::probe_managed_nodes_batch(&storage, &targets)?;
+            let rows: Vec<Value> = results
+                .iter()
+                .map(|(id, probe)| json!({ "id": id, "probe": probe }))
+                .collect();
+            Ok(Some(json!({
+                "status": "ok",
+                "count": rows.len(),
+                "results": rows,
+                "message": format!("已完成 {} 个节点热连接测速", rows.len()),
+            })))
+        }
+        "sub-sync" => {
+            request.require_apply()?;
+            let id = request
+                .value("id")
+                .ok_or_else(|| CoreError::new("invalid_arguments", "更新订阅需要 --id"))?;
+            let now_secs = native::now().max(0.0) as u64;
+            let (subscription, nodes) = vault.sync_subscription(id, now_secs)?;
+            let cfg = config_store.load().unwrap_or_default();
+            if let Some(selected_id) = cfg
+                .managed_vpn
+                .as_ref()
+                .and_then(|m| m.selected_node_id.as_deref())
+            {
+                if vault.node_by_id(selected_id)?.is_none()
+                    && cfg.effective_vpn_source_mode() != VpnSourceMode::Managed
+                {
+                    let _ = config_store.clear_selected_managed_node_if_matches(selected_id);
+                }
+            }
+            native::notify_channel_update();
+            Ok(Some(json!({
+                "status": "ok",
+                "subscription": subscription,
+                "count": nodes.len(),
+                "nodes": nodes,
+                "message": format!("订阅「{}」已更新，共 {} 个可用节点", subscription.label, nodes.len()),
+            })))
+        }
+        "sub-delete" => {
+            request.require_apply()?;
+            let id = request
+                .value("id")
+                .ok_or_else(|| CoreError::new("invalid_arguments", "删除订阅需要 --id"))?;
+            let cfg = config_store.load().unwrap_or_default();
+            if cfg.effective_vpn_source_mode() == VpnSourceMode::Managed {
+                if let Some(selected_id) = cfg
+                    .managed_vpn
+                    .as_ref()
+                    .and_then(|m| m.selected_node_id.as_deref())
+                {
+                    if let Some(node) = vault.node_by_id(selected_id)? {
+                        if node.source_id.as_deref() == Some(id) {
+                            return Err(CoreError::new(
+                                "vpn_subscription_in_use",
+                                "当前正在使用该订阅下的节点运行独立内置 VPN；请先切换节点或切回外部 VPN 后再删除订阅",
+                            ));
+                        }
+                    }
+                }
+            }
+            let (removed, removed_ids) = vault.delete_subscription(id)?;
+            for nid in &removed_ids {
+                let _ = config_store.clear_selected_managed_node_if_matches(nid);
+            }
+            native::notify_channel_update();
+            let subscriptions = vault.list_redacted_subscriptions()?;
+            Ok(Some(json!({
+                "status": "ok",
+                "removed": removed,
+                "id": id,
+                "subscriptions": subscriptions,
+                "message": if removed { "已删除订阅源及关联节点" } else { "订阅源不存在" },
             })))
         }
         "service-set" => {

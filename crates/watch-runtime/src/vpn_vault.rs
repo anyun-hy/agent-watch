@@ -4,12 +4,12 @@
 //! Secrets (UUIDs, passwords, Reality keys, service tokens, subscription URLs)
 //! never leave this file into `config.json`, logs, or UI snapshots.
 
-use crate::storage::StateStore;
+use crate::storage::{sha256, StateStore};
 use claude_watch_core::{
     error::{CoreError, Result},
     vpn_profile::{
-        parse_nodes_from_text, ManagedVpnProviderKind, NodeProbeStats, NormalizedOutboundNode,
-        RedactedNodeSummary,
+        parse_nodes_from_text, parse_subscription_userinfo, ManagedVpnProviderKind, NodeProbeStats,
+        NormalizedOutboundNode, RedactedNodeSummary, SubscriptionQuota,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -36,12 +36,55 @@ pub struct BuiltinServiceConfig {
     pub notice: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ManagedSubscriptionSource {
+    pub id: String,
+    pub label: String,
+    /// Full remote subscription URL (SECRET: stays strictly inside `0600` `vpn-vault.json`).
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expire_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactedSubscriptionSummary {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    pub node_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expire_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VpnVault {
     pub schema: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_service: Option<BuiltinServiceConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<ManagedSubscriptionSource>,
     #[serde(default)]
     pub nodes: Vec<NormalizedOutboundNode>,
     #[serde(default)]
@@ -53,6 +96,7 @@ impl Default for VpnVault {
         Self {
             schema: 1,
             builtin_service: None,
+            subscriptions: Vec::new(),
             nodes: Vec::new(),
             probe_stats: BTreeMap::new(),
         }
@@ -173,6 +217,36 @@ impl VpnVaultStore {
         Ok(())
     }
 
+    pub fn record_probe_stats_batch(&self, updates: &[(String, NodeProbeStats)]) -> Result<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let _lock = self.storage.lock("vpn-vault", None)?;
+        let mut vault = self.load()?;
+        let valid_ids: std::collections::BTreeSet<String> =
+            vault.nodes.iter().map(|n| n.id.clone()).collect();
+        let mut changed = false;
+        for (node_id, stats) in updates {
+            if valid_ids.contains(node_id) {
+                vault.probe_stats.insert(node_id.clone(), stats.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_locked(&vault)?;
+        }
+        Ok(())
+    }
+
+    pub fn list_redacted_subscriptions(&self) -> Result<Vec<RedactedSubscriptionSummary>> {
+        let vault = self.load()?;
+        Ok(vault
+            .subscriptions
+            .iter()
+            .map(|sub| redact_subscription(sub, &vault.nodes))
+            .collect())
+    }
+
     pub fn set_builtin_service(
         &self,
         url: &str,
@@ -241,11 +315,166 @@ impl VpnVaultStore {
     pub fn import_remote_subscription(
         &self,
         url: &str,
+        label: Option<&str>,
         provider_kind: ManagedVpnProviderKind,
-    ) -> Result<Vec<RedactedNodeSummary>> {
-        validate_service_url(url, false)?;
-        let body = fetch_remote_text(url.trim(), "")?;
-        self.import_text(&body, provider_kind, Some("subscription"), false)
+        now_secs: u64,
+    ) -> Result<(RedactedSubscriptionSummary, Vec<RedactedNodeSummary>)> {
+        let parsed_url = validate_service_url(url, false)?;
+        let clean_url = parsed_url.as_str().to_string();
+        let sub_id = make_subscription_id(&clean_url);
+        let fallback_label = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                parsed_url
+                    .host_str()
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or("远程订阅")
+                    .to_string()
+            });
+        self.apply_subscription_fetch(
+            &sub_id,
+            &clean_url,
+            &fallback_label,
+            label.map(str::trim).filter(|s| !s.is_empty()).is_some(),
+            provider_kind,
+            now_secs,
+            fetch_remote_subscription,
+        )
+    }
+
+    pub fn sync_subscription(
+        &self,
+        sub_id: &str,
+        now_secs: u64,
+    ) -> Result<(RedactedSubscriptionSummary, Vec<RedactedNodeSummary>)> {
+        self.sync_subscription_with_fetcher(sub_id, now_secs, fetch_remote_subscription)
+    }
+
+    pub fn sync_subscription_with_fetcher<F>(
+        &self,
+        sub_id: &str,
+        now_secs: u64,
+        fetcher: F,
+    ) -> Result<(RedactedSubscriptionSummary, Vec<RedactedNodeSummary>)>
+    where
+        F: FnOnce(&str) -> Result<RemoteSubscriptionResponse>,
+    {
+        let vault = self.load()?;
+        let existing = vault
+            .subscriptions
+            .iter()
+            .find(|s| s.id == sub_id)
+            .cloned()
+            .ok_or_else(|| CoreError::new("vpn_subscription_not_found", "未找到指定的订阅源"))?;
+        self.apply_subscription_fetch(
+            &existing.id,
+            &existing.url,
+            &existing.label,
+            true,
+            ManagedVpnProviderKind::Custom,
+            now_secs,
+            fetcher,
+        )
+    }
+
+    pub fn delete_subscription(&self, sub_id: &str) -> Result<(bool, Vec<String>)> {
+        let _lock = self.storage.lock("vpn-vault", None)?;
+        let mut vault = self.load()?;
+        let sub_before = vault.subscriptions.len();
+        vault.subscriptions.retain(|s| s.id != sub_id);
+        let mut removed_ids = Vec::new();
+        vault.nodes.retain(|n| {
+            let matches = n.source_id.as_deref() == Some(sub_id);
+            if matches {
+                removed_ids.push(n.id.clone());
+            }
+            !matches
+        });
+        for id in &removed_ids {
+            vault.probe_stats.remove(id);
+        }
+        let changed = vault.subscriptions.len() != sub_before || !removed_ids.is_empty();
+        if changed {
+            self.save_locked(&vault)?;
+        }
+        Ok((changed, removed_ids))
+    }
+
+    fn apply_subscription_fetch<F>(
+        &self,
+        sub_id: &str,
+        url: &str,
+        default_label: &str,
+        explicit_label: bool,
+        provider_kind: ManagedVpnProviderKind,
+        now_secs: u64,
+        fetcher: F,
+    ) -> Result<(RedactedSubscriptionSummary, Vec<RedactedNodeSummary>)>
+    where
+        F: FnOnce(&str) -> Result<RemoteSubscriptionResponse>,
+    {
+        let resp = match fetcher(url) {
+            Ok(r) => r,
+            Err(err) => {
+                let _lock = self.storage.lock("vpn-vault", None)?;
+                let mut vault = self.load()?;
+                if let Some(sub) = vault.subscriptions.iter_mut().find(|s| s.id == sub_id) {
+                    sub.last_error = Some(err.message.clone());
+                    let _ = self.save_locked(&vault);
+                }
+                return Err(err);
+            }
+        };
+
+        let incoming = parse_nodes_from_text(&resp.body, provider_kind, Some(sub_id))?;
+        let final_label = if explicit_label {
+            default_label.to_string()
+        } else {
+            resp.profile_title
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| default_label.to_string())
+        };
+
+        let _lock = self.storage.lock("vpn-vault", None)?;
+        let mut vault = self.load()?;
+        vault.nodes.retain(|n| n.source_id.as_deref() != Some(sub_id));
+        let mut summaries = Vec::with_capacity(incoming.len());
+        for node in incoming {
+            node.validate()?;
+            let summary = node.redacted_summary(vault.probe_stats.get(&node.id).cloned());
+            if let Some(existing) = vault.nodes.iter_mut().find(|n| n.id == node.id) {
+                *existing = node;
+            } else {
+                vault.nodes.push(node);
+            }
+            summaries.push(summary);
+        }
+        let valid_ids: std::collections::BTreeSet<String> =
+            vault.nodes.iter().map(|n| n.id.clone()).collect();
+        vault.probe_stats.retain(|id, _| valid_ids.contains(id));
+
+        let next_sub = ManagedSubscriptionSource {
+            id: sub_id.to_string(),
+            label: final_label,
+            url: url.to_string(),
+            upload_bytes: resp.quota.upload_bytes,
+            download_bytes: resp.quota.download_bytes,
+            total_bytes: resp.quota.total_bytes,
+            expire_at: resp.quota.expire_at,
+            last_synced_at: Some(now_secs),
+            last_error: None,
+        };
+        if let Some(slot) = vault.subscriptions.iter_mut().find(|s| s.id == sub_id) {
+            *slot = next_sub.clone();
+        } else {
+            vault.subscriptions.push(next_sub.clone());
+        }
+        let redacted = redact_subscription(&next_sub, &vault.nodes);
+        self.save_locked(&vault)?;
+        Ok((redacted, summaries))
     }
 
     pub fn sync_from_url_with_fetcher<F>(
@@ -326,6 +555,63 @@ pub fn validate_service_url(raw: &str, allow_http_loopback: bool) -> Result<Url>
     Ok(parsed)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteSubscriptionResponse {
+    pub body: String,
+    pub quota: SubscriptionQuota,
+    pub profile_title: Option<String>,
+}
+
+fn fetch_remote_subscription(url: &str) -> Result<RemoteSubscriptionResponse> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(REMOTE_FETCH_TIMEOUT))
+        .build()
+        .new_agent();
+    let response = agent
+        .get(url)
+        .header("User-Agent", "ClashMetaForMac/2.0 AgentWatch/4.5")
+        .call()
+        .map_err(|err| {
+            CoreError::new(
+                "vpn_service_fetch_failed",
+                &format!("拉取远程订阅失败：{}", sanitize_fetch_error(&err.to_string())),
+            )
+        })?;
+    let quota = response
+        .headers()
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .map(parse_subscription_userinfo)
+        .unwrap_or_default();
+    let profile_title = response
+        .headers()
+        .get("profile-title")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect::<String>());
+    let mut buf = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(MAX_REMOTE_SUBSCRIPTION_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| CoreError::new("vpn_service_fetch_failed", "读取远程订阅响应失败"))?;
+    if buf.len() as u64 > MAX_REMOTE_SUBSCRIPTION_BYTES {
+        return Err(CoreError::new(
+            "vpn_service_oversize",
+            "远程订阅响应超过 2 MB 安全上限",
+        ));
+    }
+    let body = String::from_utf8(buf)
+        .map_err(|_| CoreError::new("vpn_service_invalid", "远程订阅响应不是有效 UTF-8 文本"))?;
+    Ok(RemoteSubscriptionResponse {
+        body,
+        quota,
+        profile_title,
+    })
+}
+
 fn fetch_remote_text(url: &str, token: &str) -> Result<String> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(REMOTE_FETCH_TIMEOUT))
@@ -367,6 +653,37 @@ fn sanitize_fetch_error(raw: &str) -> String {
         .chars()
         .take(160)
         .collect()
+}
+
+fn make_subscription_id(url: &str) -> String {
+    let hex = sha256(url.trim().as_bytes());
+    format!("sub-{}", &hex[..12.min(hex.len())])
+}
+
+fn redact_subscription(
+    sub: &ManagedSubscriptionSource,
+    nodes: &[NormalizedOutboundNode],
+) -> RedactedSubscriptionSummary {
+    let host = Url::parse(&sub.url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let node_count = nodes
+        .iter()
+        .filter(|n| n.source_id.as_deref() == Some(sub.id.as_str()))
+        .count();
+    RedactedSubscriptionSummary {
+        id: sub.id.clone(),
+        label: sub.label.clone(),
+        host,
+        node_count,
+        upload_bytes: sub.upload_bytes,
+        download_bytes: sub.download_bytes,
+        total_bytes: sub.total_bytes,
+        expire_at: sub.expire_at,
+        last_synced_at: sub.last_synced_at,
+        last_error: sub.last_error.clone(),
+    }
 }
 
 fn redact_service(cfg: Option<&BuiltinServiceConfig>) -> Value {
@@ -466,6 +783,63 @@ client-fingerprint: chrome
         assert!(!serialized.contains("00000000-0000-4000-8000-000000000099"));
         assert!(!serialized.contains("svc-secret"));
         assert!(!serialized.contains("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn subscription_source_stores_url_privately_syncs_and_deletes_cleanly() {
+        let root = std::env::temp_dir().join(format!("cw-vpn-sub-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        let vault = VpnVaultStore::new(store);
+
+        let sub_url = "https://sub.example.com/clash?token=secret-sub-token-xyz";
+        let sub_id = make_subscription_id(sub_url);
+        let (summary, nodes) = vault
+            .apply_subscription_fetch(
+                &sub_id,
+                sub_url,
+                "TAG 主力订阅",
+                true,
+                ManagedVpnProviderKind::Custom,
+                1_800_000_100,
+                |_| {
+                    Ok(RemoteSubscriptionResponse {
+                        body: "trojan://pw-a@198.51.100.2:443#剩余流量：100 GB\ntrojan://pw-b@198.51.100.3:443#🇬🇧 UK Node 01\n".into(),
+                        quota: parse_subscription_userinfo("upload=100; download=200; total=1000; expire=1900000000"),
+                        profile_title: Some("Upstream Header Title".into()),
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(summary.label, "TAG 主力订阅");
+        assert_eq!(summary.host, "sub.example.com");
+        assert_eq!(summary.node_count, 1);
+        assert_eq!(summary.total_bytes, Some(1000));
+        assert_eq!(nodes.len(), 1);
+
+        let redacted_json = serde_json::to_string(&vault.list_redacted_subscriptions().unwrap()).unwrap();
+        assert!(!redacted_json.contains("secret-sub-token-xyz"));
+
+        // Sync updates nodes & quota for this subscription while keeping other nodes untouched
+        let (updated, synced_nodes) = vault
+            .sync_subscription_with_fetcher(&sub_id, 1_800_000_200, |_| {
+                Ok(RemoteSubscriptionResponse {
+                    body: "trojan://pw-c@198.51.100.4:443#🇺🇸 US Node 02\n".into(),
+                    quota: parse_subscription_userinfo("upload=300; download=400; total=1000; expire=1900000000"),
+                    profile_title: None,
+                })
+            })
+            .unwrap();
+        assert_eq!(updated.upload_bytes, Some(300));
+        assert_eq!(synced_nodes[0].name, "🇺🇸 US Node 02");
+
+        let (removed, removed_ids) = vault.delete_subscription(&sub_id).unwrap();
+        assert!(removed);
+        assert_eq!(removed_ids.len(), 1);
+        assert!(vault.list_redacted_subscriptions().unwrap().is_empty());
+        assert!(vault.list_redacted_nodes().unwrap().is_empty());
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -75,6 +75,50 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
     let probe: ManagedVpnNodeProbe?
 
     var isBuiltinService: Bool { provider_kind == "builtin_service" }
+
+    var regionCode: String {
+        if let cc = probe?.country?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           cc.count == 2, cc.allSatisfy(\.isLetter) {
+            return cc == "UK" ? "GB" : cc
+        }
+        let upper = name.uppercased()
+        if name.contains("🇬🇧") || name.contains("英国") || upper.contains(" UK") || upper.contains("UK ") || upper.hasPrefix("UK") || upper.contains("LONDON") { return "GB" }
+        if name.contains("🇺🇸") || name.contains("美国") || upper.contains(" US") || upper.contains("US ") || upper.hasPrefix("US") || upper.contains("LOS ANGELES") || upper.contains("NEW YORK") || upper.contains("SAN JOSE") { return "US" }
+        if name.contains("🇯🇵") || name.contains("日本") || upper.contains(" JP") || upper.contains("JP ") || upper.hasPrefix("JP") || upper.contains("TOKYO") || upper.contains("OSAKA") { return "JP" }
+        if name.contains("🇸🇬") || name.contains("新加坡") || upper.contains(" SG") || upper.contains("SG ") || upper.hasPrefix("SG") || upper.contains("SINGAPORE") { return "SG" }
+        if name.contains("🇭🇰") || name.contains("香港") || upper.contains(" HK") || upper.contains("HK ") || upper.hasPrefix("HK") || upper.contains("HONG KONG") { return "HK" }
+        if name.contains("🇹🇼") || name.contains("台湾") || upper.contains(" TW") || upper.contains("TW ") || upper.hasPrefix("TW") || upper.contains("TAIPEI") { return "TW" }
+        if name.contains("🇩🇪") || name.contains("德国") || upper.contains(" DE") || upper.contains("DE ") || upper.hasPrefix("DE") || upper.contains("FRANKFURT") { return "DE" }
+        if name.contains("🇰🇷") || name.contains("韩国") || upper.contains(" KR") || upper.contains("KR ") || upper.hasPrefix("KR") || upper.contains("SEOUL") { return "KR" }
+        return "OTHER"
+    }
+
+    static func regionLabel(_ code: String) -> String {
+        switch code {
+        case "GB": return "🇬🇧 英国"
+        case "US": return "🇺🇸 美国"
+        case "JP": return "🇯🇵 日本"
+        case "SG": return "🇸🇬 新加坡"
+        case "HK": return "🇭🇰 香港"
+        case "TW": return "🇹🇼 台湾"
+        case "DE": return "🇩🇪 德国"
+        case "KR": return "🇰🇷 韩国"
+        default: return "🌐 其他"
+        }
+    }
+}
+
+struct ManagedVpnSubscription: Codable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let host: String
+    let node_count: Int
+    let upload_bytes: UInt64?
+    let download_bytes: UInt64?
+    let total_bytes: UInt64?
+    let expire_at: UInt64?
+    let last_synced_at: UInt64?
+    let last_error: String?
 }
 
 struct ManagedVpnStatusPayload: Codable, Equatable {
@@ -83,6 +127,7 @@ struct ManagedVpnStatusPayload: Codable, Equatable {
     let runtime: ManagedVpnRuntimeInfo
     let core: ManagedVpnCoreStatus
     let service: ManagedVpnServiceSummary
+    let subscriptions: [ManagedVpnSubscription]?
     let selected_node: ManagedVpnNode?
     let node_count: Int
     let nodes: [ManagedVpnNode]
@@ -112,13 +157,16 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var runtime: ManagedVpnRuntimeInfo?
     @Published private(set) var core: ManagedVpnCoreStatus?
     @Published private(set) var service: ManagedVpnServiceSummary?
+    @Published private(set) var subscriptions: [ManagedVpnSubscription] = []
     @Published private(set) var selectedNode: ManagedVpnNode?
     @Published private(set) var nodes: [ManagedVpnNode] = []
     @Published private(set) var busy = false
+    @Published private(set) var batchProbing = false
     @Published private(set) var probingNodeIDs: Set<String> = []
     @Published private(set) var message: String = ""
     @Published private(set) var messageIsWarning = false
     @Published private(set) var errorMessage: String?
+    private var messageClearTask: Task<Void, Never>?
 
     init(isFixture: Bool = false) {
         self.isFixture = isFixture
@@ -146,11 +194,34 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
+    func dismissMessage() {
+        messageClearTask?.cancel()
+        message = ""
+        messageIsWarning = false
+    }
+
+    private func setStatusMessage(_ text: String, warning: Bool) {
+        messageClearTask?.cancel()
+        message = text
+        messageIsWarning = warning
+        if !warning && !text.isEmpty {
+            messageClearTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if self.message == text && !self.messageIsWarning {
+                    self.message = ""
+                }
+            }
+        }
+    }
+
     func setMode(_ target: ManagedVpnMode) async {
         guard !isFixture else {
             mode = target
-            messageIsWarning = false
-            message = target == .managed ? "已切换为独立内置 VPN 模式（示例）" : "已切换为复用本机 VPN 模式（示例）"
+            setStatusMessage(
+                target == .managed ? "已切换为独立内置 VPN 模式（示例）" : "已切换为复用本机 VPN 模式（示例）",
+                warning: false
+            )
             return
         }
         busy = true
@@ -159,10 +230,12 @@ final class ManagedVpnStore: ObservableObject {
         do {
             let data = try await runCommand(["vpn", "mode", "--mode", target.rawValue, "--apply"])
             let ready = extractBool(from: data, key: "verified_ready") ?? false
-            messageIsWarning = !ready
-            message = extractMessage(from: data) ?? (ready
-                ? (target == .managed ? "已启用独立内置 VPN，端到端连通核验通过" : "已切回复用本机外部 VPN，当前 VPN 已核验就绪")
-                : "已切换通道模式，但当前 VPN 尚未确认放行（受控网关保持阻断）")
+            setStatusMessage(
+                extractMessage(from: data) ?? (ready
+                    ? (target == .managed ? "已启用独立内置 VPN，端到端连通核验通过" : "已切回复用本机外部 VPN，当前 VPN 已核验就绪")
+                    : "已切换通道模式，但当前 VPN 尚未确认放行（受控网关保持阻断）"),
+                warning: !ready
+            )
             await refresh()
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -181,7 +254,7 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
-    func commitImport(text: String?, url: String?, provider: String = "custom") async -> Bool {
+    func commitImport(text: String?, url: String?, label: String? = nil, provider: String = "custom") async -> Bool {
         guard !isFixture else { return true }
         busy = true
         errorMessage = nil
@@ -194,9 +267,12 @@ final class ManagedVpnStore: ObservableObject {
             if let url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 payload["url"] = url
             }
+            if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                payload["label"] = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             let body = try JSONSerialization.data(withJSONObject: payload)
             let data = try await runCommand(["vpn", "import", "--apply", "--provider", provider], input: body)
-            message = extractMessage(from: data) ?? "节点导入完成"
+            setStatusMessage(extractMessage(from: data) ?? "节点导入完成", warning: false)
             await refresh()
             return true
         } catch {
@@ -216,13 +292,35 @@ final class ManagedVpnStore: ObservableObject {
                 : ["vpn", "select", "--id", id, "--apply"]
             let data = try await runCommand(args)
             if mode == .external {
-                messageIsWarning = false
-                message = extractMessage(from: data) ?? "已选定候选节点（点击上方「核验并启用独立内置 VPN」后生效）"
+                setStatusMessage(
+                    extractMessage(from: data) ?? "已选定候选节点（启用独立内置 VPN 后生效）",
+                    warning: false
+                )
             } else {
                 let ready = extractBool(from: data, key: "verified_ready") ?? false
-                messageIsWarning = !ready
-                message = extractMessage(from: data) ?? "已切换独立节点"
+                setStatusMessage(
+                    extractMessage(from: data) ?? "已切换独立节点",
+                    warning: !ready
+                )
             }
+            await refresh()
+        } catch {
+            errorMessage = extractErrorMessage(error)
+        }
+    }
+
+    func selectAndActivateNode(id: String) async {
+        guard !isFixture else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            let data = try await runCommand(["vpn", "select", "--id", id, "--apply"])
+            let ready = extractBool(from: data, key: "verified_ready") ?? false
+            setStatusMessage(
+                extractMessage(from: data) ?? "已启用独立内置节点",
+                warning: !ready
+            )
             await refresh()
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -236,7 +334,36 @@ final class ManagedVpnStore: ObservableObject {
         defer { busy = false }
         do {
             let data = try await runCommand(["vpn", "delete", "--id", id, "--apply"])
-            message = extractMessage(from: data) ?? "已删除节点"
+            setStatusMessage(extractMessage(from: data) ?? "已删除节点", warning: false)
+            await refresh()
+        } catch {
+            errorMessage = extractErrorMessage(error)
+        }
+    }
+
+    func syncSubscription(id: String) async {
+        guard !isFixture else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            let data = try await runCommand(["vpn", "sub-sync", "--id", id, "--apply"])
+            setStatusMessage(extractMessage(from: data) ?? "订阅已同步", warning: false)
+            await refresh()
+        } catch {
+            errorMessage = extractErrorMessage(error)
+            await refresh()
+        }
+    }
+
+    func deleteSubscription(id: String) async {
+        guard !isFixture else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            let data = try await runCommand(["vpn", "sub-delete", "--id", id, "--apply"])
+            setStatusMessage(extractMessage(from: data) ?? "订阅已删除", warning: false)
             await refresh()
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -251,6 +378,26 @@ final class ManagedVpnStore: ObservableObject {
         do {
             let data = try await runCommand(["vpn", "probe", "--id", id])
             _ = try? JSONDecoder().decode(ManagedVpnProbeResponse.self, from: data)
+            await refresh()
+        } catch {
+            errorMessage = extractErrorMessage(error)
+        }
+    }
+
+    func probeBatch(ids: [String]) async {
+        guard !isFixture, !batchProbing else { return }
+        batchProbing = true
+        errorMessage = nil
+        let targetIDs = ids
+        for id in targetIDs { probingNodeIDs.insert(id) }
+        defer {
+            batchProbing = false
+            for id in targetIDs { probingNodeIDs.remove(id) }
+        }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["ids": targetIDs])
+            let data = try await runCommand(["vpn", "probe-batch"], input: body)
+            setStatusMessage(extractMessage(from: data) ?? "已完成并发测速", warning: false)
             await refresh()
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -327,6 +474,7 @@ final class ManagedVpnStore: ObservableObject {
         runtime = payload.runtime
         core = payload.core
         service = payload.service
+        subscriptions = payload.subscriptions ?? []
         selectedNode = payload.selected_node
         nodes = payload.nodes
     }
