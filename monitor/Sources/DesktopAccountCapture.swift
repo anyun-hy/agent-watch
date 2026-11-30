@@ -36,29 +36,8 @@ struct DesktopAccountCapture: Decodable {
     }
 
     static func read(_ product: MonitoredProduct) throws -> Self {
-        if product == .openAI {
-            let data = try SwitcherCommandRunner.run(["account", "identity", "--product", "chatgpt"])
-            return try JSONDecoder().decode(Self.self, from: checkedReceipt(data))
-        }
-        struct Source: Decodable, Equatable {
-            let process_id: Int
-            let slot: String?
-            let source_token: String
-        }
-        func source() throws -> Source {
-            let data = try SwitcherCommandRunner.run(["account", "current", "--product", "claude"])
-            return try JSONDecoder().decode(Source.self, from: data)
-        }
-        let before = try? source()
-        let login = ClaudeLoginProbe.probe()
-        let label = login.account?.menuLabel ?? login.account?.displayName
-        var capture = Self(state: login.state, detail: login.detail, display_name: label, email: login.account?.email)
-        guard login.state == "logged_in" else { return capture }
-        guard let before, before.process_id == login.processId, let after = try? source(), before == after else {
-            return Self(state: "unknown", detail: "读取期间无法核对同一个 Claude 桌面实例，请重新加载。")
-        }
-        capture.slot = before.slot
-        capture.source_token = before.source_token
-        return capture
+        let arg = product == .claude ? "claude" : "chatgpt"
+        let data = try SwitcherCommandRunner.run(["account", "identity", "--product", arg])
+        return try JSONDecoder().decode(Self.self, from: checkedReceipt(data))
     }
 }

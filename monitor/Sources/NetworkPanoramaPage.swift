@@ -17,6 +17,8 @@ struct NetworkPanoramaPage: View {
     @State private var localInterfacesExpanded = false
     @State private var txtFallbackExpanded = false
     @State private var copiedTag: String?
+    @State private var showApiKeySheet = false
+    @State private var apiKeyDraft = ""
 
     private var style: InspectorStyle { InspectorStyle(p: p) }
     private var anyRunning: Bool {
@@ -65,6 +67,7 @@ struct NetworkPanoramaPage: View {
         .padding(.top, embedded ? 0 : 16)
         .task {
             if !store.switcher.isFixture {
+                ipIntel.loadIpapiKeyStatus()
                 if ipIntel.currentReport == nil && !ipIntel.isRunning {
                     ipIntel.queryCurrentExit(force: false)
                 }
@@ -77,6 +80,9 @@ struct NetworkPanoramaPage: View {
                 ipIntel.loadFixture()
                 if aiChecks.all.result == nil { aiChecks.loadFixture(.ready) }
             }
+        }
+        .sheet(isPresented: $showApiKeySheet) {
+            ipapiKeyConfigSheet
         }
     }
 
@@ -575,17 +581,38 @@ struct NetworkPanoramaPage: View {
             moduleSectionBanner(
                 code: "MODULE 01",
                 title: "权威出口 IP 深度风控与路由画像",
-                subtitle: "聚合 api.ipapi.is 定量滥用率、RIPEstat 官方 RPKI/RIR、DoH 逆向 PTR 与多源地理漂移",
+                subtitle: "聚合 ipapi.is、RIPEstat WHOIS/RPKI/RIR、PeeringDB、ipquery.io 与 DoH 逆向 PTR",
                 trailing: {
-                    if ipIntel.isRunning {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("正在并发取证…").font(WatchTypography.small).foregroundStyle(p.secondary)
+                    HStack(spacing: 10) {
+                        Button {
+                            apiKeyDraft = ""
+                            showApiKeySheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: ipIntel.ipapiKeyMasked != nil ? "key.fill" : "key")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                Text(ipIntel.ipapiKeyMasked.map { "ipapi 密钥 \($0)" } ?? "配置 ipapi 密钥")
+                                    .font(WatchTypography.small)
+                            }
+                            .foregroundStyle(ipIntel.ipapiKeyMasked != nil ? p.mint : p.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background((ipIntel.ipapiKeyMasked != nil ? p.mint : p.elevated).opacity(0.12), in: Capsule())
+                            .overlay(Capsule().strokeBorder((ipIntel.ipapiKeyMasked != nil ? p.mint : p.border).opacity(0.35), lineWidth: 0.8))
                         }
-                    } else if let r = ipIntel.currentReport, let ts = r.finishedAt {
-                        Text("采样于 \(timeText(ts, date: true))")
-                            .font(WatchTypography.small.monospacedDigit())
-                            .foregroundStyle(p.secondary)
+                        .buttonStyle(.plain)
+                        .help("配置可选的 ipapi.is 免费 API Key（1000 次/天完整滥用率画像，本机 0600 私密存储）")
+
+                        if ipIntel.isRunning {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("正在并发取证…").font(WatchTypography.small).foregroundStyle(p.secondary)
+                            }
+                        } else if let r = ipIntel.currentReport, let ts = r.finishedAt {
+                            Text("采样于 \(timeText(ts, date: true))")
+                                .font(WatchTypography.small.monospacedDigit())
+                                .foregroundStyle(p.secondary)
+                        }
                     }
                 }
             )
@@ -888,12 +915,78 @@ struct NetworkPanoramaPage: View {
         .background(p.elevated.opacity(0.38), in: RoundedRectangle(cornerRadius: 7))
     }
 
+    private var ipapiKeyConfigSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("ipapi.is 权威情报密钥（可选）", systemImage: "key.shield")
+                    .font(WatchTypography.section)
+                Spacer()
+                Button { showApiKeySheet = false } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(p.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+            Text("配置免费 ipapi.is API Key 后可解锁每日 1,000 次完整企业/ASN 定量历史滥用率；未配置时自动使用 RIPEstat WHOIS、PeeringDB 与 ipquery.io 多源免密钥模式。")
+                .font(WatchTypography.caption)
+                .foregroundStyle(p.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Text("当前状态").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                if let masked = ipIntel.ipapiKeyMasked {
+                    Badge(text: "已启用 · \(masked)", color: p.mint)
+                } else {
+                    Badge(text: "未配置（免密钥多源模式）", color: p.secondary)
+                }
+            }
+
+            SecureField("粘贴 ipapi.is API Key（本机 0600 加密权限存储，绝不写入日志）", text: $apiKeyDraft)
+                .textFieldStyle(.roundedBorder)
+                .font(WatchTypography.mono)
+
+            if let fb = ipIntel.ipapiKeyFeedback, !fb.isEmpty {
+                Text(fb)
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.blue)
+            }
+
+            HStack {
+                if ipIntel.ipapiKeyMasked != nil {
+                    Button("移除当前密钥", role: .destructive) {
+                        Task {
+                            await ipIntel.clearIpapiKey()
+                            apiKeyDraft = ""
+                        }
+                    }
+                    .disabled(ipIntel.savingKey)
+                }
+                Spacer()
+                Button("关闭") { showApiKeySheet = false }
+                Button(ipIntel.savingKey ? "正在保存…" : "保存并立即重测") {
+                    Task {
+                        if await ipIntel.saveIpapiKey(apiKeyDraft) {
+                            apiKeyDraft = ""
+                            showApiKeySheet = false
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(ipIntel.savingKey || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .background(p.surface)
+        .foregroundStyle(p.text)
+    }
+
     private func ipAsnAndCompanyCard(_ r: IpIntelReport) -> some View {
         let compAbuse = r.abuser?.company
         let asnAbuse = r.abuser?.asn
+        let hasIpapiAbuse = compAbuse?.ratio != nil || asnAbuse?.ratio != nil
 
         return Surface(p, padding: 16) {
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 10) {
                 SectionHeading(title: "ASN 自治系统与企业主体档案", p: p)
 
                 HStack {
@@ -916,32 +1009,82 @@ struct NetworkPanoramaPage: View {
                     }
                 }
                 DetailRow(title: "ASN 归属机构", value: nonEmpty(r.asOrganization) ?? "未披露", p: p)
-                DetailRow(title: "ASN 自报类型", value: formatAsnKind(r.asn_kind), p: p)
+                let peerRole: String = {
+                    guard let pdb = r.peering else { return "" }
+                    let parts = [nonEmpty(pdb.info_type), nonEmpty(pdb.info_scope)].compactMap { $0 }
+                    return parts.isEmpty ? "" : " · " + parts.joined(separator: " / ")
+                }()
+                DetailRow(title: "ASN 类型与角色", value: formatAsnKind(r.asn_kind) + peerRole, p: p)
                 DetailRow(title: "BGP 路由前缀 (CIDR)", value: nonEmpty(r.cidr) ?? "未提供", p: p, monospaced: true)
-                DetailRow(title: "企业分配网段", value: nonEmpty(r.company_network) ?? "未提供", p: p, monospaced: true)
-                DetailRow(title: "RIR 分配注册国", value: nonEmpty(r.registered_country_code).map { "\($0)（来源：\(r.usage?.registered_country_source ?? "RIR")）" } ?? "未提供", p: p)
+                DetailRow(title: "WHOIS 企业分配网段", value: nonEmpty(r.company_network) ?? "未提供", p: p, monospaced: true)
+                let regValue: String = {
+                    guard let cc = nonEmpty(r.registered_country_code) else { return "未提供" }
+                    let src = r.usage?.registered_country_source ?? "RIR"
+                    if let alloc = nonEmpty(r.allocation_status) {
+                        return "\(cc) · \(alloc)（\(src)）"
+                    }
+                    return "\(cc)（来源：\(src)）"
+                }()
+                DetailRow(title: "RIR 分配国与属性", value: regValue, p: p)
                 if let allocated = nonEmpty(r.asn_allocated) {
-                    DetailRow(title: "ASN 注册日期", value: allocated, p: p, monospaced: true)
+                    DetailRow(title: "WHOIS 注册/变更日期", value: allocated, p: p, monospaced: true)
+                }
+
+                if let pdb = r.peering {
+                    let scaleParts: [String] = [
+                        pdb.ipv4_prefixes.map { "IPv4 ~\($0) 段" },
+                        pdb.ipv6_prefixes.map { "IPv6 ~\($0) 段" },
+                        pdb.ix_count.map { "\($0) 个 IX 中心" },
+                        nonEmpty(pdb.policy).map { "策略 \($0)" }
+                    ].compactMap { $0 }
+                    if !scaleParts.isEmpty {
+                        DetailRow(title: "BGP 互联与宣告规模", value: scaleParts.joined(separator: " · "), p: p)
+                    }
+                    if let irr = nonEmpty(pdb.irr_as_set) {
+                        DetailRow(title: "IRR 路由策略集", value: irr, p: p, monospaced: true)
+                    }
                 }
 
                 Divider()
-                Text("ipapi.is 定量历史滥用率（越低越纯净）").font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
+                Text(hasIpapiAbuse ? "定量历史滥用率与实时风控（越低越纯净）" : "实时定量欺诈与风控评估")
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(p.secondary)
 
-                kvBadgeRow(
-                    key: "企业网段滥用度",
-                    text: nonEmpty(compAbuse?.raw) ?? "未披露",
-                    badge: compAbuse?.tier_zh ?? "未知",
-                    badgeColor: abuserTierColor(compAbuse?.tier)
-                )
-                kvBadgeRow(
-                    key: "ASN 整体滥用度",
-                    text: nonEmpty(asnAbuse?.raw) ?? "未披露",
-                    badge: asnAbuse?.tier_zh ?? "未知",
-                    badgeColor: abuserTierColor(asnAbuse?.tier)
-                )
+                if hasIpapiAbuse {
+                    kvBadgeRow(
+                        key: "企业网段滥用度 (ipapi.is)",
+                        text: nonEmpty(compAbuse?.raw) ?? "未披露",
+                        badge: compAbuse?.tier_zh ?? "未知",
+                        badgeColor: abuserTierColor(compAbuse?.tier)
+                    )
+                    kvBadgeRow(
+                        key: "ASN 整体滥用度 (ipapi.is)",
+                        text: nonEmpty(asnAbuse?.raw) ?? "未披露",
+                        badge: asnAbuse?.tier_zh ?? "未知",
+                        badgeColor: abuserTierColor(asnAbuse?.tier)
+                    )
+                }
+                if let rt = r.realtime_risk {
+                    kvBadgeRow(
+                        key: "实时欺诈风险分 (\(rt.source))",
+                        text: rt.summary,
+                        badge: rt.tier_zh,
+                        badgeColor: abuserTierColor(rt.tier)
+                    )
+                } else if !hasIpapiAbuse {
+                    kvBadgeRow(
+                        key: "网段历史滥用度",
+                        text: nonEmpty(compAbuse?.raw) ?? "待采集",
+                        badge: compAbuse?.tier_zh ?? "待重试",
+                        badgeColor: p.secondary
+                    )
+                }
 
                 Divider()
                 DetailRow(title: "运营企业主体", value: nonEmpty(r.company_name) ?? "未披露", p: p)
+                if let addr = nonEmpty(r.company_address) {
+                    DetailRow(title: "机构登记地址", value: addr, p: p)
+                }
                 if let dom = nonEmpty(r.company_domain) {
                     DetailRow(title: "企业官方域名", value: dom, p: p, monospaced: true)
                 }

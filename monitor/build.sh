@@ -190,6 +190,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
 <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
 <key>LSMinimumSystemVersion</key><string>$CW_MACOS_MINIMUM</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Anyun. All rights reserved.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

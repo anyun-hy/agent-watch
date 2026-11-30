@@ -74,6 +74,9 @@ impl Request {
                     "enabled",
                     "vpn-expectation-preview",
                     "vpn-expectation-save",
+                    "ipapi-key-status",
+                    "ipapi-key-save",
+                    "ipapi-key-clear",
                 ],
                 &["apply"],
                 &["confirm-force"],
@@ -227,7 +230,7 @@ impl Request {
             let action = request.action.as_deref();
             let product = request.value("product").unwrap_or("claude");
             match (product, action) {
-                ("claude", Some("status" | "current" | "save" | "switch" | "recover" | "import" | "prune-cli")) |
+                ("claude", Some("status" | "current" | "identity" | "save" | "switch" | "recover" | "import" | "prune-cli")) |
                 ("chatgpt", Some("status" | "identity" | "save" | "switch" | "prune-cli")) => {}
                 _ => return Err(invalid()),
             }
@@ -437,6 +440,8 @@ mod cli_target_contracts {
         assert_eq!(preview.require_apply().unwrap_err().code, "explicit_apply_required");
         assert!(parse(&["account", "status", "--product", "chatgpt"]).is_ok());
         assert!(parse(&["account", "identity", "--product", "chatgpt"]).is_ok());
+        assert!(parse(&["account", "identity", "--product", "claude"]).is_ok());
+        assert!(parse(&["account", "identity"]).is_ok());
         assert!(parse(&["account", "current", "--product", "claude"]).is_ok());
         assert!(parse(&["account", "prune-cli"]).is_ok());
         let prune_apply = parse(&["account", "prune-cli", "--apply"]).unwrap();
@@ -454,7 +459,7 @@ mod cli_target_contracts {
         }
         for args in [&["account","recover","--product","chatgpt"][..],
                      &["account","identity","B","--product","chatgpt"],
-                     &["account","identity","--product","claude"],
+                     &["account","identity","A","--product","claude"],
                      &["account","current","--product","chatgpt"],
                      &["account","switch","--product","chatgpt"],
                      &["account","switch","C","--product","chatgpt"],

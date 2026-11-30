@@ -1,53 +1,94 @@
 import AppKit
 import SwiftUI
 
-/// Pure vector emblem for Agent Watch ("Hex Agent Core"): a geometric hexagon
-/// sandbox enclosing a four-point AI spark. Shared by the menu bar popover and
-/// main sidebar so brand identity stays consistent without colliding with
-/// generic shield icons.
-struct HexAgentCoreMark: View {
+/// Pure vector emblem for Anyun · Agent Watch (Concept A: "Cloud-Apex A"):
+/// A sharp geometric 'A' peak crossed by a flowing cloud-tunnel ribbon.
+struct AnyunApexMark: View {
     var size: CGFloat = 18
     var color: Color = .primary
+    var ribbonColor: Color? = nil
     var lineWidth: CGFloat = 1.6
 
     var body: some View {
         Canvas { context, canvasSize in
             let s = min(canvasSize.width, canvasSize.height)
-            let scale = s / 18.0
+            let scale = s / 64.0
             let ox = (canvasSize.width - s) / 2.0
             let oy = (canvasSize.height - s) / 2.0
             let pt: (CGFloat, CGFloat) -> CGPoint = { x, y in
                 CGPoint(x: ox + x * scale, y: oy + y * scale)
             }
 
-            var hex = Path()
-            hex.move(to: pt(9.0, 1.8))
-            hex.addLine(to: pt(15.2, 5.4))
-            hex.addLine(to: pt(15.2, 12.6))
-            hex.addLine(to: pt(9.0, 16.2))
-            hex.addLine(to: pt(2.8, 12.6))
-            hex.addLine(to: pt(2.8, 5.4))
-            hex.closeSubpath()
-            context.stroke(
-                hex,
-                with: .color(color),
-                style: StrokeStyle(lineWidth: lineWidth * scale, lineCap: .round, lineJoin: .round)
+            // 1. Geometric 'A' dual-wing peak
+            var apex = Path()
+            apex.move(to: pt(32.0, 8.5))
+            apex.addLine(to: pt(11.5, 53.5))
+            apex.addLine(to: pt(21.2, 53.5))
+            apex.addLine(to: pt(32.0, 28.0))
+            apex.addLine(to: pt(42.8, 53.5))
+            apex.addLine(to: pt(52.5, 53.5))
+            apex.closeSubpath()
+            context.fill(apex, with: .color(color))
+
+            // 2. Subtle breathing cutout behind the cloud ribbon so the crossing stays crisp at 14-18pt
+            var ribbon = Path()
+            ribbon.move(to: pt(9.5, 40.0))
+            ribbon.addCurve(
+                to: pt(33.0, 38.4),
+                control1: pt(17.5, 34.0),
+                control2: pt(25.5, 34.5)
+            )
+            ribbon.addCurve(
+                to: pt(54.5, 34.0),
+                control1: pt(40.5, 42.2),
+                control2: pt(48.0, 40.5)
             )
 
-            var star = Path()
-            star.move(to: pt(9.0, 5.3))
-            star.addLine(to: pt(10.0, 8.0))
-            star.addLine(to: pt(12.7, 9.0))
-            star.addLine(to: pt(10.0, 10.0))
-            star.addLine(to: pt(9.0, 12.7))
-            star.addLine(to: pt(8.0, 10.0))
-            star.addLine(to: pt(5.3, 9.0))
-            star.addLine(to: pt(8.0, 8.0))
-            star.closeSubpath()
-            context.fill(star, with: .color(color))
+            var cutoutContext = context
+            cutoutContext.blendMode = .destinationOut
+            cutoutContext.stroke(
+                ribbon,
+                with: .color(.black),
+                style: StrokeStyle(lineWidth: 8.4 * scale, lineCap: .round)
+            )
+
+            // Apex core spark cutout
+            let dotRadius = 2.7 * scale
+            let dotCenter = pt(32.0, 19.5)
+            let dotRect = CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
+            cutoutContext.fill(Path(ellipseIn: dotRect), with: .color(.black))
+
+            // 3. Cloud-tunnel ribbon stroke
+            context.stroke(
+                ribbon,
+                with: .color(ribbonColor ?? color),
+                style: StrokeStyle(lineWidth: 5.0 * scale, lineCap: .round)
+            )
         }
+        .compositingGroup()
         .frame(width: size, height: size)
         .accessibilityHidden(true)
+    }
+}
+
+typealias HexAgentCoreMark = AnyunApexMark
+
+struct AnyunBrandBadge: View {
+    var text: String = "Anyun"
+    let tint: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .tracking(0.4)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 4.5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4.5)
+                    .strokeBorder(tint.opacity(0.35), lineWidth: 0.8)
+            )
     }
 }
 
@@ -167,7 +208,7 @@ struct StatusBarPopoverView: View {
 
     private var headerSection: some View {
         HStack(alignment: .center, spacing: 10) {
-            HexAgentCoreMark(size: 22, color: sessionColor, lineWidth: 1.7)
+            AnyunApexMark(size: 24, color: sessionColor, ribbonColor: p.blue)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("Agent Watch")

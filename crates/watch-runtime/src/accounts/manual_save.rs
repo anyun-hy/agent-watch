@@ -6,19 +6,26 @@ use std::os::unix::fs::MetadataExt;
 
 const CLAUDE_MAIN: &str = "/Applications/Claude.app/Contents/MacOS/Claude";
 
-/// Match the same official main executable as the native account-menu reader.
-pub fn observe_claude_source<R: ReadRunner>(runner: &R) -> Result<Identity> {
+/// Match the same official main executable as the native desktop supervisor.
+pub fn observe_claude_source_optional<R: ReadRunner>(runner: &R) -> Result<Option<Identity>> {
     let observer = Observer { runner };
     let inventory = observer.inventory()?;
-    let mut mains = inventory
+    if !inventory.complete {
+        return Err(err(
+            "account_source_unavailable",
+            "系统进程清单暂未完整读取，请稍后重试",
+        ));
+    }
+    let mains: Vec<&Identity> = inventory
         .processes
         .values()
         .map(|row| &row.identity)
-        .filter(|id| id.uid == inventory.uid && id.valid() && id.executable == CLAUDE_MAIN);
-    let one = mains.next();
-    if inventory.complete && mains.next().is_none() {
-        if let Some(id) = one {
-            let args = observer.arguments(std::slice::from_ref(id), &Uuid::new_v4().to_string())?;
+        .filter(|id| id.uid == inventory.uid && id.valid() && id.executable == CLAUDE_MAIN)
+        .collect();
+    match mains.as_slice() {
+        [] => Ok(None),
+        [id] => {
+            let args = observer.arguments(std::slice::from_ref(*id), &Uuid::new_v4().to_string())?;
             let standard_profile = args.get(&id.pid).is_some_and(|args| {
                 !args.truncated
                     && !args.tokens.is_empty()
@@ -35,13 +42,171 @@ pub fn observe_claude_source<R: ReadRunner>(runner: &R) -> Result<Identity> {
                     "无法确认当前 Claude 使用标准资料目录，未绑定槽位",
                 ));
             }
-            return Ok(id.clone());
+            Ok(Some((*id).clone()))
+        }
+        _ => Err(err(
+            "account_source_unavailable",
+            "检测到多个 Claude 桌面主进程，请保留单个实例后再读取",
+        )),
+    }
+}
+
+pub fn observe_claude_source<R: ReadRunner>(runner: &R) -> Result<Identity> {
+    observe_claude_source_optional(runner)?.ok_or_else(|| {
+        err(
+            "account_source_unavailable",
+            "请打开 Claude 的主窗口，再读取当前账号",
+        )
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeLocalProfileReading {
+    pub login_state: &'static str,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+    pub account_uuid: Option<String>,
+}
+
+impl ClaudeLocalProfileReading {
+    pub fn public_label(&self) -> Option<String> {
+        let dn = self.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let em = self.email.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let joined = match (dn, em) {
+            (Some(a), Some(b)) if a != b => format!("{a} · {b}"),
+            (Some(a), _) => a.to_owned(),
+            (None, Some(b)) => b.to_owned(),
+            (None, None) => return None,
+        };
+        let clipped: String = joined.chars().take(160).collect();
+        valid_label(&clipped).then_some(clipped)
+    }
+}
+
+fn clean_public_text(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let text = raw?.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    let clipped: String = text.chars().take(max_chars).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+fn clean_public_email(raw: Option<&str>) -> Option<String> {
+    let email = clean_public_text(raw, 160)?;
+    if email.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (local, domain) = email.split_once('@')?;
+    (!local.is_empty() && !domain.is_empty() && !domain.contains('@') && domain.contains('.'))
+        .then_some(email)
+}
+
+/// Inspects non-secret public metadata in a Claude Desktop profile directory
+/// (`config.json` sign-in state + UUID matched against `~/.claude.json` `oauthAccount`).
+/// Never reads or exposes OAuth tokens, cookies, or session keys.
+pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeLocalProfileReading {
+    let unknown = ClaudeLocalProfileReading {
+        login_state: "unknown",
+        display_name: None,
+        email: None,
+        account_uuid: None,
+    };
+    if store.guarded(profile_dir).is_err() {
+        return unknown;
+    }
+    let cfg_path = profile_dir.join("config.json");
+    let Ok(cfg_bytes) = store.read_bytes(&cfg_path, 256 * 1024) else {
+        return unknown;
+    };
+    let Some(cfg_bytes) = cfg_bytes else {
+        return unknown;
+    };
+    let Ok(cfg) = serde_json::from_slice::<Value>(&cfg_bytes) else {
+        return unknown;
+    };
+    let Some(cfg_obj) = cfg.as_object() else {
+        return unknown;
+    };
+
+    let signed_in_flag = cfg_obj.get("windowSizeWasSignedIn").and_then(Value::as_bool);
+    let account_uuid = clean_public_text(
+        cfg_obj.get("lastKnownAccountUuid").and_then(Value::as_str),
+        64,
+    );
+    let has_oauth_cache = cfg_obj
+        .get("oauth:tokenCacheV2")
+        .is_some_and(|v| !v.is_null())
+        || cfg_obj
+            .get("oauth:tokenCache")
+            .is_some_and(|v| !v.is_null());
+
+    let login_state = if signed_in_flag == Some(true)
+        || (account_uuid.is_some() && has_oauth_cache && signed_in_flag != Some(false))
+    {
+        "logged_in"
+    } else if signed_in_flag == Some(false) {
+        "signed_out"
+    } else {
+        "unknown"
+    };
+
+    if login_state != "logged_in" {
+        return ClaudeLocalProfileReading {
+            login_state,
+            display_name: None,
+            email: None,
+            account_uuid,
+        };
+    }
+
+    let mut display_name: Option<String> = None;
+    let mut email: Option<String> = None;
+
+    let claude_json_path = store.paths.home.join(".claude.json");
+    if store.guarded(&claude_json_path).is_ok() {
+        if let Ok(Some(bytes)) = store.read_bytes(&claude_json_path, 512 * 1024) {
+            if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(oa) = doc.get("oauthAccount").and_then(Value::as_object) {
+                    let oa_uuid = clean_public_text(
+                        oa.get("accountUuid").and_then(Value::as_str),
+                        64,
+                    );
+                    let uuid_matches = match (&account_uuid, &oa_uuid) {
+                        (Some(expected), Some(actual)) => expected == actual,
+                        (None, _) => profile_dir == store.paths.active(),
+                        (Some(_), None) => false,
+                    };
+                    if uuid_matches {
+                        email = clean_public_email(oa.get("emailAddress").and_then(Value::as_str));
+                        display_name = clean_public_text(
+                            oa.get("displayName")
+                                .or_else(|| oa.get("fullName"))
+                                .and_then(Value::as_str),
+                            80,
+                        );
+                    }
+                }
+            }
         }
     }
-    Err(err(
-        "account_source_unavailable",
-        "请打开 Claude 的主窗口，再读取当前账号",
-    ))
+
+    if display_name.is_none() && email.is_none() {
+        display_name = Some(match &account_uuid {
+            Some(uuid) => {
+                let short: String = uuid.chars().take(8).collect();
+                format!("Claude 已登录账号 ({short})")
+            }
+            None => "Claude 本地已登录账号".into(),
+        });
+    }
+
+    ClaudeLocalProfileReading {
+        login_state,
+        display_name,
+        email,
+        account_uuid,
+    }
 }
 
 #[derive(Deserialize)]
@@ -61,9 +226,26 @@ fn valid_label(label: &str) -> bool {
 type FileId = [u64; 2];
 struct SourceProof {
     token: String,
-    process: Identity,
+    process: Option<Identity>,
     directory: FileId,
     slot: Option<String>,
+}
+fn same_optional_process(lhs: &Option<Identity>, rhs: &Option<Identity>) -> bool {
+    match (lhs, rhs) {
+        (Some(a), Some(b)) => a.same_process(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+fn config_file_stamp(store: &StateStore, active: &Path) -> Value {
+    let cfg = active.join("config.json");
+    if store.guarded(&cfg).is_err() {
+        return Value::Null;
+    }
+    match fs::symlink_metadata(&cfg) {
+        Ok(meta) if meta.is_file() => json!([meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec()]),
+        _ => Value::Null,
+    }
 }
 fn directory_id(store: &StateStore, path: &Path) -> Result<Option<FileId>> {
     store.guarded(path)?;
@@ -116,16 +298,24 @@ impl<O: AccountOs> AccountStore<O> {
             ));
         }
         self.check_external_ownership(slot.as_deref())?;
-        let process = self.os.current_desktop()?;
-        let active = directory_id(&self.storage, &self.storage.paths.active())?
+        let process = self.os.current_desktop_optional()?;
+        let active_path = self.storage.paths.active();
+        let active = directory_id(&self.storage, &active_path)?
             .ok_or_else(|| err("account_source_missing", "当前 Claude 的本地资料不存在"))?;
+        let proc_stamp = match &process {
+            Some(p) => json!([
+                p.pid,
+                p.uid,
+                p.start_seconds,
+                p.start_microseconds,
+                p.executable,
+            ]),
+            None => json!("desktop_closed"),
+        };
         let source = json!([
-            process.pid,
-            process.uid,
-            process.start_seconds,
-            process.start_microseconds,
-            process.executable,
+            proc_stamp,
             active,
+            config_file_stamp(&self.storage, &active_path),
             state,
             directory_id(&self.storage, &self.slot("A"))?,
             directory_id(&self.storage, &self.slot("B"))?
@@ -146,7 +336,82 @@ impl<O: AccountOs> AccountStore<O> {
             ));
         }
         let source = self.source_proof()?;
-        Ok(json!({"source_token":source.token,"process_id":source.process.pid,"slot":source.slot}))
+        Ok(json!({
+            "source_token": source.token,
+            "process_id": source.process.as_ref().map(|p| p.pid),
+            "slot": source.slot
+        }))
+    }
+
+    pub fn read_identity(&mut self) -> Result<Value> {
+        let uid = claude_watch_system::effective_uid();
+        if uid == 0 {
+            return Ok(json!({
+                "state": "unknown",
+                "detail": "请在当前登录用户的 Agent Watch 中读取账号。"
+            }));
+        }
+        self.storage.paths.require_owner(uid)?;
+        if self.storage.paths.journal().exists() {
+            return Ok(json!({
+                "state": "unknown",
+                "detail": "存在未完成的 Claude 账号切换事务，请先恢复后再读取。"
+            }));
+        }
+        let source = match self.source_proof() {
+            Ok(s) => s,
+            Err(e) if e.code == "account_source_missing" => {
+                return Ok(json!({
+                    "state": "signed_out",
+                    "detail": "本机尚未建立 Claude 桌面资料目录，请先启动 Claude 完成登录。"
+                }));
+            }
+            Err(e) => {
+                return Ok(json!({
+                    "state": "unknown",
+                    "detail": e.message
+                }));
+            }
+        };
+        let reading = inspect_claude_profile(&self.storage, &self.storage.paths.active());
+        let after = match self.source_proof() {
+            Ok(s) if s.token == source.token => s,
+            _ => {
+                return Ok(json!({
+                    "state": "unknown",
+                    "detail": "读取期间 Claude 桌面实例或本地资料发生变化，请重新读取。"
+                }));
+            }
+        };
+        match reading.login_state {
+            "logged_in" => {
+                let fallback_saved = after.slot.as_deref().and_then(|s| self.saved_label(s));
+                let display_name = reading.display_name.or(fallback_saved);
+                let detail = if after.process.is_some() {
+                    "已从当前运行实例与本机资料核对 Claude 登录账号。"
+                } else {
+                    "已从本机 Claude 桌面资料核对登录账号（桌面端当前未运行，可直接保存到槽位）。"
+                };
+                Ok(json!({
+                    "state": "logged_in",
+                    "detail": detail,
+                    "display_name": display_name,
+                    "email": reading.email,
+                    "slot": after.slot,
+                    "source_token": after.token,
+                }))
+            }
+            "signed_out" => Ok(json!({
+                "state": "signed_out",
+                "detail": "本机 Claude 桌面资料当前处于未登录状态，请先启动 Claude 完成登录。",
+                "slot": after.slot,
+            })),
+            _ => Ok(json!({
+                "state": "unknown",
+                "detail": "本机已有 Claude 资料目录，但尚未发现有效登录标记；请打开 Claude 确认登录状态。",
+                "slot": after.slot,
+            })),
+        }
     }
 
     pub fn save_current(&mut self, slot: &str, read: &SaveCurrentAccount) -> Result<Value> {
@@ -217,7 +482,7 @@ impl<O: AccountOs> AccountStore<O> {
             }
             fs::rename(&stage, &destination).map_err(io)?;
             self.os.checkpoint("save_published")?;
-            if !self.os.current_desktop()?.same_process(&source.process)
+            if !same_optional_process(&self.os.current_desktop_optional()?, &source.process)
                 || directory_id(&self.storage, &active)? != Some(source.directory)
                 || digest(&self.state_value()?)? != journal.previous_state
             {

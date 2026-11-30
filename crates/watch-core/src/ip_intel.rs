@@ -56,8 +56,12 @@ pub struct IpIntelInput<'a> {
     pub query_ip: &'a str,
     pub ipapi: Option<&'a Value>,
     pub ipinfo: Option<&'a Value>,
+    pub ipquery: Option<&'a Value>,
     pub ripe_rpki: Option<&'a Value>,
     pub ripe_country: Option<&'a str>,
+    pub ripe_whois: Option<&'a Value>,
+    pub ripe_abuse: Option<&'a Value>,
+    pub peeringdb: Option<&'a Value>,
     pub fallback_route: Option<&'a str>,
     pub ptr_domains: &'a [String],
     pub trace: Option<&'a CloudflareTraceInfo>,
@@ -377,6 +381,281 @@ fn parse_ipinfo_asn_org(org: &str) -> (Option<u32>, String) {
     (None, trimmed.to_owned())
 }
 
+#[derive(Default)]
+struct WhoisDossier {
+    rir: String,
+    network_summary: String,
+    allocation_status: String,
+    allocated_date: String,
+    org_name: String,
+    address: String,
+    abuse_email: String,
+}
+
+fn clean_rir_name(raw: &str) -> Option<String> {
+    let up = raw.trim().to_ascii_uppercase();
+    match up.as_str() {
+        "APNIC" | "ARIN" | "RIPE" | "RIPE NCC" | "LACNIC" | "AFRINIC" | "JPNIC" | "KRNIC" | "TWNIC" => {
+            Some(if up == "RIPE NCC" { "RIPE".into() } else { up })
+        }
+        _ => None,
+    }
+}
+
+fn clean_email_token(raw: &str) -> Option<String> {
+    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, ':' | ';' | ',' | '<' | '>' | '(' | ')' | '"' | '\'')) {
+        let t = tok.trim().trim_end_matches('.');
+        if t.len() <= 100 && !t.chars().any(char::is_control) {
+            if let Some((local, domain)) = t.split_once('@') {
+                if !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && domain.contains('.')
+                {
+                    return Some(t.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn clean_date_prefix(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.len() >= 10
+        && t.as_bytes()[4] == b'-'
+        && t.as_bytes()[7] == b'-'
+        && t[..4].bytes().all(|b| b.is_ascii_digit())
+        && t[5..7].bytes().all(|b| b.is_ascii_digit())
+        && t[8..10].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(t[..10].to_owned());
+    }
+    if t.len() == 8 && t.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(format!("{}-{}-{}", &t[..4], &t[4..6], &t[6..8]));
+    }
+    None
+}
+
+fn parse_ripe_whois(whois: Option<&Value>) -> WhoisDossier {
+    let mut out = WhoisDossier::default();
+    let Some(data) = whois.and_then(|v| v.get("data")).filter(|d| d.is_object()) else {
+        return out;
+    };
+    if let Some(auths) = data.get("authorities").and_then(Value::as_array) {
+        for a in auths {
+            if let Some(r) = a.as_str().and_then(clean_rir_name) {
+                out.rir = r;
+                break;
+            }
+        }
+    }
+    let Some(records) = data.get("records").and_then(Value::as_array) else {
+        return out;
+    };
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    let mut fallback_date = String::new();
+
+    for rec in records.iter().take(8) {
+        let Some(entries) = rec.as_array() else {
+            continue;
+        };
+        let mut rec_range = String::new();
+        let mut rec_name = String::new();
+        let mut descr_lines: Vec<String> = Vec::new();
+        for item in entries.iter().take(48) {
+            let key = item
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let val = item
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if val.is_empty() {
+                continue;
+            }
+            match key.as_str() {
+                "inetnum" | "inet6num" | "netrange" | "cidr" => {
+                    if rec_range.is_empty() {
+                        rec_range = clip(val, 64);
+                    }
+                }
+                "netname" => {
+                    if rec_name.is_empty() {
+                        rec_name = clip(val, 40);
+                    }
+                }
+                "status" | "nettype" => {
+                    if out.allocation_status.is_empty() {
+                        out.allocation_status = clip(val, 48);
+                    }
+                }
+                "descr" | "orgname" | "organization" | "org-name" | "owner" => {
+                    descr_lines.push(clip(val, 100));
+                }
+                "address" => {
+                    if out.address.is_empty() && !val.to_ascii_lowercase().contains("whois") {
+                        out.address = clip(val, 100);
+                    }
+                }
+                "regdate" | "created" => {
+                    if out.allocated_date.is_empty() {
+                        if let Some(d) = clean_date_prefix(val) {
+                            out.allocated_date = d;
+                        }
+                    }
+                }
+                "last-modified" | "updated" | "changed" => {
+                    if fallback_date.is_empty() {
+                        if let Some(d) = clean_date_prefix(val) {
+                            fallback_date = d;
+                        }
+                    }
+                }
+                "abuse-mailbox" | "orgabuseemail" | "e-mail" => {
+                    if out.abuse_email.is_empty() {
+                        if let Some(em) = clean_email_token(val) {
+                            out.abuse_email = em;
+                        }
+                    }
+                }
+                "remarks" | "comment" => {
+                    let lower = val.to_ascii_lowercase();
+                    if out.abuse_email.is_empty() && (lower.contains("abuse") || lower.contains("spam")) {
+                        if let Some(em) = clean_email_token(val) {
+                            out.abuse_email = em;
+                        }
+                    }
+                }
+                "source" => {
+                    if out.rir.is_empty() {
+                        if let Some(r) = clean_rir_name(val) {
+                            out.rir = r;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !rec_range.is_empty() && !blocks.iter().any(|(r, _)| r == &rec_range) {
+            blocks.push((rec_range, rec_name));
+        }
+        for (idx, line) in descr_lines.iter().enumerate() {
+            if out.org_name.is_empty() && idx == 0 {
+                out.org_name = line.clone();
+            } else if out.address.is_empty()
+                && idx > 0
+                && line != &out.org_name
+                && (line.contains(',') || line.bytes().any(|b| b.is_ascii_digit()))
+            {
+                out.address = line.clone();
+            }
+        }
+    }
+    if out.allocated_date.is_empty() {
+        out.allocated_date = fallback_date;
+    }
+    out.network_summary = match blocks.as_slice() {
+        [] => String::new(),
+        [(r, n)] => {
+            if n.is_empty() {
+                r.clone()
+            } else {
+                format!("{r} ({n})")
+            }
+        }
+        [first, .., last] => {
+            let sub = if last.1.is_empty() {
+                last.0.clone()
+            } else {
+                format!("{} ({})", last.0, last.1)
+            };
+            format!("{} · 细分 {sub}", first.0)
+        }
+    };
+    out
+}
+
+fn parse_ripe_abuse(abuse: Option<&Value>) -> (Option<String>, Option<String>) {
+    let Some(data) = abuse.and_then(|v| v.get("data")).filter(|d| d.is_object()) else {
+        return (None, None);
+    };
+    let rir = data
+        .get("authoritative_rir")
+        .and_then(Value::as_str)
+        .and_then(clean_rir_name);
+    let email = data
+        .get("abuse_contacts")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find_map(|v| v.as_str().and_then(clean_email_token)));
+    (rir, email)
+}
+
+fn extract_website_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host = without_scheme.split(['/', '?', '#']).next()?.trim().to_ascii_lowercase();
+    let clean = host.strip_prefix("www.").unwrap_or(&host);
+    (!clean.is_empty()
+        && clean.len() <= 80
+        && clean.contains('.')
+        && clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+    .then(|| clean.to_owned())
+}
+
+fn parse_peeringdb(pdb: Option<&Value>, expected_asn: Option<u32>) -> (Option<String>, Option<Value>) {
+    let Some(row) = pdb
+        .and_then(|v| v.get("data"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .filter(|o| o.is_object())
+    else {
+        return (None, None);
+    };
+    if let (Some(exp), Some(actual)) = (expected_asn, row.get("asn").and_then(Value::as_u64)) {
+        if u64::from(exp) != actual {
+            return (None, None);
+        }
+    }
+    let domain = row
+        .get("website")
+        .and_then(Value::as_str)
+        .and_then(extract_website_domain);
+    let info_type = clip(row.get("info_type").and_then(Value::as_str).unwrap_or(""), 40);
+    let info_scope = clip(row.get("info_scope").and_then(Value::as_str).unwrap_or(""), 40);
+    let policy = clip(row.get("policy_general").and_then(Value::as_str).unwrap_or(""), 32);
+    let irr_as_set = clip(row.get("irr_as_set").and_then(Value::as_str).unwrap_or(""), 64);
+    let ipv4_prefixes = row.get("info_prefixes4").and_then(Value::as_u64);
+    let ipv6_prefixes = row.get("info_prefixes6").and_then(Value::as_u64);
+    let ix_count = row.get("ix_count").and_then(Value::as_u64);
+    let fac_count = row.get("fac_count").and_then(Value::as_u64);
+    if info_type.is_empty() && policy.is_empty() && ipv4_prefixes.is_none() && ix_count.is_none() {
+        return (domain, None);
+    }
+    (
+        domain,
+        Some(json!({
+            "info_type": info_type,
+            "info_scope": info_scope,
+            "policy": policy,
+            "irr_as_set": irr_as_set,
+            "ipv4_prefixes": ipv4_prefixes,
+            "ipv6_prefixes": ipv6_prefixes,
+            "ix_count": ix_count,
+            "fac_count": fac_count,
+        })),
+    )
+}
+
 /// Evaluate complete, multi-source IP intelligence into a unified JSON report
 /// consumed by both the Panorama UI (`IpIntelStore`) and background risk audit.
 pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
@@ -406,7 +685,15 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
             == Some(canonical_ip.as_str())
     });
 
-    if ipapi.is_none() && ipinfo.is_none() {
+    let ipquery = input.ipquery.filter(|v| {
+        v.get("ip")
+            .and_then(Value::as_str)
+            .and_then(public_unicast)
+            .as_deref()
+            == Some(canonical_ip.as_str())
+    });
+
+    if ipapi.is_none() && ipinfo.is_none() && ipquery.is_none() {
         return json!({
             "schema": 1,
             "status": "error",
@@ -426,14 +713,21 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
             .and_then(Value::as_bool)
             .unwrap_or(false)
     };
+    let iq_flag = |key: &str| -> bool {
+        ipquery
+            .and_then(|v| v.get("risk"))
+            .and_then(|r| r.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
     let is_bogon = flag("is_bogon");
-    let is_datacenter = flag("is_datacenter");
-    let is_vpn = flag("is_vpn");
-    let is_proxy = flag("is_proxy");
-    let is_tor = flag("is_tor");
+    let is_datacenter = flag("is_datacenter") || iq_flag("is_datacenter");
+    let is_vpn = flag("is_vpn") || iq_flag("is_vpn");
+    let is_proxy = flag("is_proxy") || iq_flag("is_proxy");
+    let is_tor = flag("is_tor") || iq_flag("is_tor");
     let is_crawler = flag("is_crawler");
     let is_abuser = flag("is_abuser");
-    let is_mobile = flag("is_mobile");
+    let is_mobile = flag("is_mobile") || iq_flag("is_mobile");
     let is_satellite = flag("is_satellite");
     let is_anycast = flag("is_anycast");
 
@@ -452,6 +746,40 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
                 longitude: loc.get("longitude").and_then(Value::as_f64),
                 timezone: clip(loc.get("timezone").and_then(Value::as_str).unwrap_or(""), 64),
             });
+        }
+    } else if let Some(v) = ipapi {
+        // Anonymous free-tier ipapi.is returns top-level lat/lon/city/region/country
+        let inferred_cc = v
+            .get("countryCode")
+            .and_then(Value::as_str)
+            .and_then(clean_country_code)
+            .or_else(|| {
+                ipinfo
+                    .and_then(|i| i.get("country"))
+                    .and_then(Value::as_str)
+                    .and_then(clean_country_code)
+            })
+            .or_else(|| {
+                ipquery
+                    .and_then(|q| q.pointer("/location/country_code"))
+                    .and_then(Value::as_str)
+                    .and_then(clean_country_code)
+            });
+        if let Some(cc) = inferred_cc {
+            let country_str = clip(v.get("country").and_then(Value::as_str).unwrap_or(""), 80);
+            let city_str = clip(v.get("city").and_then(Value::as_str).unwrap_or(""), 80);
+            if !country_str.is_empty() || !city_str.is_empty() {
+                geo_sources.push(GeoSourceRow {
+                    source: "ipapi.is".into(),
+                    country_code: cc,
+                    country: country_str,
+                    region: clip(v.get("region").and_then(Value::as_str).unwrap_or(""), 80),
+                    city: city_str,
+                    latitude: v.get("lat").and_then(Value::as_f64),
+                    longitude: v.get("lon").and_then(Value::as_f64),
+                    timezone: clip(v.get("timezone").and_then(Value::as_str).unwrap_or(""), 64),
+                });
+            }
         }
     }
     if let Some(info) = ipinfo {
@@ -477,6 +805,26 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
                 longitude: lon,
                 timezone: clip(info.get("timezone").and_then(Value::as_str).unwrap_or(""), 64),
             });
+        }
+    }
+    if let Some(iq) = ipquery {
+        if let Some(loc) = iq.get("location").filter(|l| l.is_object()) {
+            if let Some(cc) = loc
+                .get("country_code")
+                .and_then(Value::as_str)
+                .and_then(clean_country_code)
+            {
+                geo_sources.push(GeoSourceRow {
+                    source: "ipquery.io".into(),
+                    country_code: cc.clone(),
+                    country: clip(loc.get("country").and_then(Value::as_str).unwrap_or(&cc), 80),
+                    region: clip(loc.get("state").and_then(Value::as_str).unwrap_or(""), 80),
+                    city: clip(loc.get("city").and_then(Value::as_str).unwrap_or(""), 80),
+                    latitude: loc.get("latitude").and_then(Value::as_f64),
+                    longitude: loc.get("longitude").and_then(Value::as_f64),
+                    timezone: clip(loc.get("timezone").and_then(Value::as_str).unwrap_or(""), 64),
+                });
+            }
         }
     }
     if let Some(tr) = input.trace.filter(|t| t.ip == canonical_ip && !t.country_code.is_empty()) {
@@ -542,6 +890,7 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .unwrap_or_default();
     let local_time = ipapi
         .and_then(|v| v.pointer("/location/local_time"))
+        .or_else(|| ipquery.and_then(|q| q.pointer("/location/localtime")))
         .and_then(Value::as_str)
         .map(|s| clip(s, 64))
         .unwrap_or_default();
@@ -549,13 +898,44 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .iter()
         .find_map(|g| g.latitude.zip(g.longitude));
 
-    // ASN & Company extraction
+    // Multi-source WHOIS, Abuse & PeeringDB dossier extraction
+    let whois = parse_ripe_whois(input.ripe_whois);
+    let (abuse_rir, ripe_abuse_email) = parse_ripe_abuse(input.ripe_abuse);
+
+    // ASN & Company extraction (supports both keyed nested ipapi.is and anonymous flat ipapi.is)
     let asn_obj = ipapi.and_then(|v| v.get("asn")).filter(|o| o.is_object());
     let company_obj = ipapi.and_then(|v| v.get("company")).filter(|o| o.is_object());
+    let (ipapi_flat_asn, ipapi_flat_org) = ipapi
+        .and_then(|v| v.get("asn"))
+        .and_then(Value::as_str)
+        .map(parse_ipinfo_asn_org)
+        .unwrap_or((None, String::new()));
+    let ipapi_flat_company = ipapi
+        .and_then(|v| v.get("company"))
+        .and_then(Value::as_str)
+        .map(|s| clip(s, 120))
+        .unwrap_or_default();
     let (ipinfo_asn, ipinfo_org) = ipinfo
         .and_then(|v| v.get("org"))
         .and_then(Value::as_str)
         .map(parse_ipinfo_asn_org)
+        .unwrap_or((None, String::new()));
+    let (ipquery_asn, ipquery_org) = ipquery
+        .and_then(|q| q.get("isp"))
+        .map(|isp| {
+            let a = isp
+                .get("asn")
+                .and_then(Value::as_str)
+                .and_then(|s| parse_ipinfo_asn_org(s).0);
+            let o = clip(
+                isp.get("org")
+                    .or_else(|| isp.get("isp"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                120,
+            );
+            (a, o)
+        })
         .unwrap_or((None, String::new()));
 
     let asn_number: Option<u32> = asn_obj
@@ -563,13 +943,22 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .filter(|n| *n > 0)
-        .or(ipinfo_asn);
+        .or(ipapi_flat_asn)
+        .or(ipinfo_asn)
+        .or(ipquery_asn);
+
+    let (pdb_domain, peering_info) = parse_peeringdb(input.peeringdb, asn_number);
+
     let asn_org = asn_obj
         .and_then(|o| o.get("org").or_else(|| o.get("descr")))
         .and_then(Value::as_str)
         .map(|s| clip(s, 120))
         .filter(|s| !s.is_empty())
-        .unwrap_or(ipinfo_org);
+        .or_else(|| (!ipapi_flat_org.is_empty()).then_some(ipapi_flat_org))
+        .or_else(|| (!ipinfo_org.is_empty()).then_some(ipinfo_org))
+        .or_else(|| (!ipquery_org.is_empty()).then_some(ipquery_org))
+        .or_else(|| (!whois.org_name.is_empty()).then(|| whois.org_name.clone()))
+        .unwrap_or_default();
     let asn_type = asn_obj
         .and_then(|o| o.get("type"))
         .and_then(Value::as_str)
@@ -588,12 +977,16 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .and_then(|o| o.get("rir"))
         .or_else(|| ipapi.and_then(|v| v.get("rir")))
         .and_then(Value::as_str)
-        .map(|s| clip(s, 24).to_ascii_uppercase())
+        .and_then(clean_rir_name)
+        .or(abuse_rir)
+        .or_else(|| (!whois.rir.is_empty()).then(|| whois.rir.clone()))
         .unwrap_or_default();
     let asn_created = asn_obj
         .and_then(|o| o.get("created"))
         .and_then(Value::as_str)
         .map(|s| clip(s, 32))
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!whois.allocated_date.is_empty()).then(|| whois.allocated_date.clone()))
         .unwrap_or_default();
     let asn_domain = asn_obj
         .and_then(|o| o.get("domain"))
@@ -622,6 +1015,8 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .and_then(Value::as_str)
         .map(|s| clip(s, 120))
         .filter(|s| !s.is_empty())
+        .or_else(|| (!ipapi_flat_company.is_empty()).then_some(ipapi_flat_company))
+        .or_else(|| (!whois.org_name.is_empty()).then(|| whois.org_name.clone()))
         .unwrap_or_else(|| asn_org.clone());
     let company_type = company_obj
         .and_then(|o| o.get("type"))
@@ -633,17 +1028,45 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .and_then(Value::as_str)
         .map(|s| clip(s, 80))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| asn_domain.clone());
+        .or_else(|| (!asn_domain.is_empty()).then_some(asn_domain))
+        .or(pdb_domain)
+        .unwrap_or_default();
     let company_network = company_obj
         .and_then(|o| o.get("network"))
         .and_then(Value::as_str)
-        .map(|s| clip(s, 80))
+        .map(|s| clip(s, 96))
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!whois.network_summary.is_empty()).then(|| whois.network_summary.clone()))
         .unwrap_or_default();
     let abuse_email = ipapi
         .and_then(|v| v.pointer("/abuse/email"))
         .and_then(Value::as_str)
         .map(|s| clip(s, 100))
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!whois.abuse_email.is_empty()).then(|| whois.abuse_email.clone()))
+        .or(ripe_abuse_email)
         .unwrap_or_default();
+
+    let realtime_risk = ipquery
+        .and_then(|q| q.pointer("/risk/risk_score"))
+        .and_then(Value::as_u64)
+        .map(|rs| {
+            let clamped = rs.min(100);
+            let (tier, tier_zh, note) = match clamped {
+                0..=5 => ("very_low", "极度纯净", "未命中欺诈、代理或恶意网段记录"),
+                6..=20 => ("low", "低风险", "存在极少量历史噪声，整体正常"),
+                21..=49 => ("elevated", "偏高", "命中部分共享或机房风险信号"),
+                50..=79 => ("high", "高风险", "存在明显匿名代理或滥用关联"),
+                _ => ("very_high", "极高危", "高危欺诈/黑名单活跃出口"),
+            };
+            json!({
+                "score": clamped,
+                "tier": tier,
+                "tier_zh": tier_zh,
+                "summary": format!("{clamped} / 100 · {note}"),
+                "source": "ipquery.io",
+            })
+        });
 
     let raw_company_abuser = parse_abuser_score(
         company_obj
@@ -692,8 +1115,9 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .first()
         .map(|s| clip(s, 128))
         .or_else(|| {
-            ipinfo
+            ipapi
                 .and_then(|v| v.get("hostname"))
+                .or_else(|| ipinfo.and_then(|v| v.get("hostname")))
                 .and_then(Value::as_str)
                 .map(|s| clip(s, 128))
         })
@@ -1075,11 +1499,13 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         "asOrganization": asn_org,
         "asn_kind": effective_asn_type,
         "asn_allocated": asn_created,
+        "allocation_status": whois.allocation_status,
         "rir": rir,
         "company_name": company_name,
         "company_type": company_type,
         "company_domain": company_domain,
         "company_network": company_network,
+        "company_address": whois.address,
         "datacenter_name": datacenter_name,
         "vpn_service": vpn_service,
         "vpn_region": vpn_region,
@@ -1119,6 +1545,8 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
             "company": company_abuser,
             "asn": asn_abuser,
         },
+        "realtime_risk": realtime_risk,
+        "peering": peering_info,
         "rpki": rpki,
         "geo_consistency": {
             "consistent": country_consistent,
@@ -1201,8 +1629,12 @@ mod tests {
             query_ip: "106.178.149.35",
             ipapi: Some(&ipapi),
             ipinfo: Some(&ipinfo),
+            ipquery: None,
             ripe_rpki: Some(&rpki),
             ripe_country: Some("JP"),
+            ripe_whois: None,
+            ripe_abuse: None,
+            peeringdb: None,
             fallback_route: Some("106.178.0.0/16"),
             ptr_domains: &ptr,
             trace: Some(&trace),
@@ -1241,8 +1673,12 @@ mod tests {
             query_ip: "187.13.197.43",
             ipapi: Some(&ipapi),
             ipinfo: None,
+            ipquery: None,
             ripe_rpki: None,
             ripe_country: Some("GB"),
+            ripe_whois: None,
+            ripe_abuse: None,
+            peeringdb: None,
             fallback_route: None,
             ptr_domains: &[],
             trace: None,
@@ -1259,5 +1695,91 @@ mod tests {
         assert_eq!(out["usage"]["timezone_aligned"], false);
         assert_eq!(out["vpn_service"], "NordVPN");
         assert_eq!(out["datacenter_name"], "PacketHub S.A.");
+    }
+
+    #[test]
+    fn anonymous_ipapi_plus_ripestat_whois_peeringdb_and_ipquery_populates_full_dossier() {
+        let anon_ipapi = json!({
+            "ip": "106.178.135.114",
+            "hostname": "KD106178135114.ppp.dion.ne.jp",
+            "is_bogon": false,
+            "company": "KDDI CORPORATION",
+            "asn": "AS2516 KDDI CORPORATION",
+            "city": "Hatsudai",
+            "region": "Tokyo",
+            "country": "Japan",
+            "lat": 35.6837,
+            "lon": 139.6805,
+            "timezone": "Asia/Tokyo"
+        });
+        let ipquery = json!({
+            "ip": "106.178.135.114",
+            "isp": { "asn": "AS2516", "org": "KDDI CORPORATION", "isp": "KDDI CORPORATION" },
+            "location": { "country": "Japan", "country_code": "JP", "city": "Tokyo", "state": "Tokyo", "latitude": 35.6563, "longitude": 139.6889, "timezone": "Asia/Tokyo", "localtime": "2026-11-30T16:42:24" },
+            "risk": { "is_mobile": false, "is_vpn": false, "is_tor": false, "is_proxy": false, "is_datacenter": false, "risk_score": 0 }
+        });
+        let whois = json!({
+            "data": {
+                "authorities": ["apnic"],
+                "records": [
+                    [
+                        {"key": "inetnum", "value": "106.128.0.0/10"},
+                        {"key": "netname", "value": "KDDI"},
+                        {"key": "descr", "value": "KDDI CORPORATION"},
+                        {"key": "descr", "value": "Garden Air Tower, 3-10-10, Iidabashi, Chiyoda-ku, Tokyo"},
+                        {"key": "status", "value": "ALLOCATED PORTABLE"},
+                        {"key": "remarks", "value": "Email address for spam or abuse complaints : abuse@dion.ne.jp"},
+                        {"key": "last-modified", "value": "2024-04-17T02:59:31Z"}
+                    ],
+                    [
+                        {"key": "inetnum", "value": "106.178.135.0/24"},
+                        {"key": "netname", "value": "KDDI-NET"}
+                    ]
+                ]
+            }
+        });
+        let peeringdb = json!({
+            "data": [{
+                "asn": 2516,
+                "website": "http://www.kddi.com/english/index.html",
+                "info_type": "NSP",
+                "info_scope": "Global",
+                "policy_general": "Selective",
+                "irr_as_set": "RADB::AS-KDD",
+                "info_prefixes4": 10000,
+                "info_prefixes6": 1700,
+                "ix_count": 9,
+                "fac_count": 11
+            }]
+        });
+        let out = evaluate_ip_intelligence(&IpIntelInput {
+            query_ip: "106.178.135.114",
+            ipapi: Some(&anon_ipapi),
+            ipinfo: None,
+            ipquery: Some(&ipquery),
+            ripe_rpki: None,
+            ripe_country: Some("JP"),
+            ripe_whois: Some(&whois),
+            ripe_abuse: None,
+            peeringdb: Some(&peeringdb),
+            fallback_route: Some("106.178.0.0/16"),
+            ptr_domains: &[],
+            trace: None,
+            system_timezone: Some("Asia/Tokyo"),
+            queried_at: 10.0,
+            finished_at: 10.5,
+            transport: "explicit proxy",
+            source_statuses: &json!({}),
+        });
+        assert_eq!(out["rir"], "APNIC");
+        assert_eq!(out["company_network"], "106.128.0.0/10 · 细分 106.178.135.0/24 (KDDI-NET)");
+        assert_eq!(out["allocation_status"], "ALLOCATED PORTABLE");
+        assert_eq!(out["asn_allocated"], "2024-04-17");
+        assert_eq!(out["company_domain"], "kddi.com");
+        assert_eq!(out["abuse_email"], "abuse@dion.ne.jp");
+        assert_eq!(out["peering"]["info_type"], "NSP");
+        assert_eq!(out["peering"]["ix_count"], 9);
+        assert_eq!(out["realtime_risk"]["score"], 0);
+        assert_eq!(out["score"]["value"], 100);
     }
 }

@@ -40,6 +40,9 @@ impl claude_watch_runtime::accounts::AccountOs for ReadOnlyAccounts {
     fn current_desktop(&mut self) -> Result<claude_watch_core::processes::Identity> {
         claude_watch_runtime::accounts::observe_claude_source(runtime::runner()?.as_ref())
     }
+    fn current_desktop_optional(&mut self) -> Result<Option<claude_watch_core::processes::Identity>> {
+        claude_watch_runtime::accounts::observe_claude_source_optional(runtime::runner()?.as_ref())
+    }
     fn claude_version(&mut self) -> Result<Option<String>> {
         Ok(None)
     }
@@ -160,8 +163,23 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
                 "message": "VPN 监督预期已保存到 Watch 配置（待监督与执行器回执生效）"
             })))
         }
+        ("config", Some("ipapi-key-status")) => {
+            Ok(Some(claude_watch_runtime::network_client::ipapi_key_status(&storage)))
+        }
+        ("config", Some("ipapi-key-save")) => {
+            request.require_apply()?;
+            let input = bounded_input(4096)?;
+            let raw_key = input.get("api_key").and_then(Value::as_str).unwrap_or("");
+            claude_watch_runtime::network_client::save_ipapi_key(&storage, raw_key).map(Some)
+        }
+        ("config", Some("ipapi-key-clear")) => {
+            request.require_apply()?;
+            claude_watch_runtime::network_client::clear_ipapi_key(&storage).map(Some)
+        }
         ("account", Some("identity")) if request.value("product") == Some("chatgpt") =>
             claude_watch_runtime::accounts::chatgpt::identity::read(&storage, runtime::runner()?.as_ref()).map(Some),
+        ("account", Some("identity")) if request.value("product").unwrap_or("claude") == "claude" =>
+            AccountStore::new(storage, ReadOnlyAccounts).read_identity().map(Some),
         ("account", Some("save")) if request.value("product") == Some("chatgpt") => {
             use claude_watch_runtime::accounts::chatgpt;
             request.require_apply()?;

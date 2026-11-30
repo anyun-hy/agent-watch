@@ -143,10 +143,10 @@ struct FirstRunView: View {
     }
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {
-            Image(systemName: initialization.allPassed ? "checkmark.shield.fill" : "checklist")
-                .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(initialization.allPassed ? p.mint : p.blue)
-                .frame(width: 56, height: 56).background(p.surface, in: RoundedRectangle(cornerRadius: 12))
+            AnyunApexMark(size: 34, color: initialization.allPassed ? p.mint : p.blue, ribbonColor: p.mint)
+                .frame(width: 56, height: 56)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
             VStack(alignment: .leading, spacing: 8) {
                 Text("首次初始化检查").font(WatchTypography.pageTitle)
                 Text("全部项目通过后，才能进入 Agent Watch。需要权限时会说明操作并弹出授权窗口。")

@@ -33,7 +33,7 @@ pub type Host = Macos<Arc<SystemRunner>, UreqTransport, NativePlatformMutator>;
 pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
-        ("config", Some("set"))
+        ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
             | ("account", Some("switch" | "save" | "recover"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
@@ -779,6 +779,11 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         return Ok(Some(OperationOutcome::Receipt(result)));
     }
     if account_action {
+        if request.action.as_deref() == Some("switch") {
+            desktop.select_target(claude_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
+        } else if request.action.as_deref() == Some("recover") {
+            let _ = desktop.select_target(claude_watch_core::processes::LaunchTarget::ClaudeDesktop);
+        }
         let config = ConfigStore {
             storage: storage.clone(),
         }

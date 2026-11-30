@@ -23,7 +23,10 @@ use uuid::Uuid;
 pub mod chatgpt;
 mod commit_recovery;
 mod manual_save;
-pub use manual_save::{observe_claude_source, SaveCurrentAccount};
+pub use manual_save::{
+    inspect_claude_profile, observe_claude_source, observe_claude_source_optional,
+    ClaudeLocalProfileReading, SaveCurrentAccount,
+};
 
 const TRANSIENT: &[&str] = &["SingletonLock", "SingletonCookie", "SingletonSocket"];
 const MANIFEST_LIMIT: usize = 2_000_000;
@@ -45,6 +48,9 @@ pub trait AccountOs {
     fn current_desktop(&mut self) -> Result<claude_watch_core::processes::Identity> {
         Err(err("source_unavailable", "无法核对当前 Claude 桌面实例"))
     }
+    fn current_desktop_optional(&mut self) -> Result<Option<claude_watch_core::processes::Identity>> {
+        self.current_desktop().map(Some)
+    }
     fn claude_version(&mut self) -> Result<Option<String>>;
     fn quit_claude(&mut self) -> Result<()>;
     fn claude_running(&mut self) -> Result<bool>;
@@ -62,6 +68,8 @@ pub struct AccountStatus {
     pub id: String,
     pub stored: bool,
     pub current: bool,
+    pub profile_state: String,
+    pub login_state: String,
     pub account_label: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +93,22 @@ pub struct SwitchResult {
 }
 impl Status {
     pub fn value(&self) -> Value {
-        json!({"schema":1,"current":self.current,"recovery_required":self.recovery_required,"accounts":self.accounts.iter().map(|x|json!({"id":x.id,"stored":x.stored,"current":x.current,"account_label":x.account_label})).collect::<Vec<_>>(),"legacy_conflict":self.legacy_conflict,"login_verified":false,"detail":"账号槽位表示本地资料目录，不证明远端账号身份或钥匙串隔离"})
+        json!({
+            "schema": 1,
+            "current": self.current,
+            "recovery_required": self.recovery_required,
+            "accounts": self.accounts.iter().map(|x| json!({
+                "id": x.id,
+                "stored": x.stored,
+                "current": x.current,
+                "profile_state": x.profile_state,
+                "login_state": x.login_state,
+                "account_label": x.account_label
+            })).collect::<Vec<_>>(),
+            "legacy_conflict": self.legacy_conflict,
+            "login_verified": false,
+            "detail": "账号槽位表示本地资料目录，不证明远端账号身份或钥匙串隔离"
+        })
     }
 }
 impl SwitchResult {
@@ -339,15 +362,46 @@ impl<O: AccountOs> AccountStore<O> {
             })),
             _ => None,
         };
+        let active_dir = self.storage.paths.active();
+        let active_reading = active_dir
+            .is_dir()
+            .then(|| inspect_claude_profile(&self.storage, &active_dir));
         Ok(Status {
             recovery_required: self.storage.paths.journal().exists(),
             accounts: ["A", "B"]
                 .iter()
-                .map(|id| AccountStatus {
-                    id: (*id).into(),
-                    stored: self.profile(id).is_dir(),
-                    current: current.as_deref() == Some(id),
-                    account_label: self.saved_label(id),
+                .map(|id| {
+                    let stored = self.profile(id).is_dir();
+                    let is_current = current.as_deref() == Some(*id);
+                    let saved = self.saved_label(id);
+                    let (profile_state, login_state, account_label) = if is_current {
+                        let r = active_reading.as_ref();
+                        let state = r.map_or("unknown", |x| x.login_state);
+                        let label = saved.or_else(|| r.and_then(|x| x.public_label()));
+                        ("present".into(), state.into(), label)
+                    } else if stored {
+                        let r = inspect_claude_profile(&self.storage, &self.profile(id));
+                        let label = saved.or_else(|| r.public_label());
+                        ("present".into(), r.login_state.into(), label)
+                    } else if *id == "A"
+                        && current.is_none()
+                        && active_reading
+                            .as_ref()
+                            .is_some_and(|r| r.login_state == "logged_in")
+                    {
+                        let r = active_reading.as_ref().unwrap();
+                        ("active_unarchived".into(), "logged_in".into(), saved.or_else(|| r.public_label()))
+                    } else {
+                        ("absent".into(), "uninitialized".into(), saved)
+                    };
+                    AccountStatus {
+                        id: (*id).into(),
+                        stored,
+                        current: is_current,
+                        profile_state,
+                        login_state,
+                        account_label,
+                    }
                 })
                 .collect(),
             current,
@@ -367,11 +421,16 @@ impl<O: AccountOs> AccountStore<O> {
                 recovery_required: false,
                 accounts: ["A", "B"]
                     .iter()
-                    .map(|id| AccountStatus {
-                        id: (*id).into(),
-                        stored: ids.contains(id),
-                        current: false,
-                        account_label: None,
+                    .map(|id| {
+                        let stored = ids.contains(id);
+                        AccountStatus {
+                            id: (*id).into(),
+                            stored,
+                            current: false,
+                            profile_state: if stored { "present".into() } else { "absent".into() },
+                            login_state: if stored { "unknown".into() } else { "uninitialized".into() },
+                            account_label: None,
+                        }
                     })
                     .collect(),
                 legacy_conflict: None,
@@ -817,7 +876,10 @@ impl<O: AccountOs> AccountStore<O> {
         fs::rename(profile, stage.join("profile")).map_err(io)?;
         let m = tree_manifest(&stage.join("profile"))?;
         self.write_manifest(&stage, &m, version)?;
-        if let Some(label) = self.saved_label(id) {
+        if let Some(label) = self
+            .saved_label(id)
+            .or_else(|| inspect_claude_profile(&self.storage, &stage.join("profile")).public_label())
+        {
             self.storage.atomic_json(&stage.join("account-label.json"), &json!(label))?;
         }
         let slot = self.slot(id);

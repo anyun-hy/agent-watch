@@ -1184,21 +1184,32 @@ final class SwitcherStore: ObservableObject {
     }
     static func accountSlotPresentation(_ slot: SwitcherAccountSlot, current: String?) -> AccountSlotPresentation {
         if slot.current {
-            return .init(summary: "当前使用", confirmationTitle: "", confirmationDetail: "", actionTitle: "")
+            let summary = slot.login_state == "logged_in" ? "当前正在使用 · 本地已登录" : "当前使用"
+            return .init(summary: summary, confirmationTitle: "", confirmationDetail: "", actionTitle: "")
         }
         if slot.stored {
-            return .init(summary: "已保存 · 点击切换", confirmationTitle: "切换到账号 \(slot.id)",
-                         confirmationDetail: "将先保存当前资料，再载入 \(slot.id) 并通过完整检查启动。失败时恢复原资料，登录状态以 Claude 中显示的账号为准。",
+            let summary = slot.login_state == "logged_in" ? "本地已登录 · 点击切换" : "已保存 · 点击切换"
+            return .init(summary: summary, confirmationTitle: "切换到账号 \(slot.id)",
+                         confirmationDetail: "将先保存当前资料，再载入 \(slot.id) 并通过受控预检启动 Claude。失败时自动恢复原资料。",
                          actionTitle: "切换到 \(slot.id)")
         }
         if slot.id == "A", current == nil {
-            return .init(summary: "未保存", confirmationTitle: "将当前资料保存为 A",
-                         confirmationDetail: "将当前资料保存为 A 并重新打开 Claude，保持当前登录。无需另行设置账号或网络参数。",
+            let summary: String
+            if slot.profile_state == "active_unarchived" {
+                summary = "检测到本机已登录资料 · 可归档为槽位 A"
+            } else if slot.profile_state == "absent" {
+                summary = "空槽 · 尚未保存资料"
+            } else {
+                summary = "未保存"
+            }
+            return .init(summary: summary, confirmationTitle: "将当前资料保存为 A",
+                         confirmationDetail: "将当前资料保存为 A 并通过受控预检重新打开 Claude，保持当前登录状态。",
                          actionTitle: "保存当前资料为 A 并打开")
         }
         let source = current ?? "A"
-        return .init(summary: "未保存", confirmationTitle: "首次使用账号 \(slot.id)",
-                     confirmationDetail: "将先保存当前 \(source) 资料，再打开空的 \(slot.id) 资料。届时在 Claude 中登录所需账号；失败时恢复原资料。",
+        let emptySummary = slot.profile_state == "absent" ? "空槽 · 尚未建立资料" : "未保存"
+        return .init(summary: emptySummary, confirmationTitle: "首次使用账号 \(slot.id)",
+                     confirmationDetail: "将先保存当前 \(source) 资料，再打开空的 \(slot.id) 资料槽以便登录第二个 Claude 账号；失败时恢复原资料。",
                      actionTitle: "保存当前并打开 \(slot.id)")
     }
 

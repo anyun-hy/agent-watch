@@ -281,12 +281,16 @@ struct MonitorView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) {
-                    HexAgentCoreMark(size: 19, color: p.mint, lineWidth: 1.7)
+                HStack(spacing: 7) {
+                    AnyunApexMark(size: 22, color: p.mint, ribbonColor: p.blue)
                     Text("Agent Watch").font(WatchTypography.section).lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                Text("Claude · ChatGPT / Codex").font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1).minimumScaleFactor(0.82)
+                Text("Claude · ChatGPT / Codex 专属护航")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }.padding(.horizontal, 15).padding(.top, 16).padding(.bottom, 15)
             List {
                 Section {
@@ -317,12 +321,11 @@ struct MonitorView: View {
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 HStack(spacing: 6) {
-                    if !appVersionLabel.isEmpty {
-                        Text(appVersionLabel)
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(appVersionLabel.isEmpty ? "© 2026 Anyun" : "\(appVersionLabel) · © 2026 Anyun")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
                     Button {
                         Task { await store.checkForUpdates() }
@@ -378,16 +381,24 @@ struct MonitorView: View {
         store.page.caption
     }
     private var footer: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                AnyunApexMark(size: 12, color: p.mint.opacity(0.88), ribbonColor: p.blue.opacity(0.88))
+                Text("Crafted by Anyun · © 2026 Anyun")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
             if store.error != nil {
+                Text("·").foregroundStyle(p.border)
                 Label("本次同步未完成", systemImage: "exclamationmark.triangle").foregroundStyle(p.amber)
             } else if !store.automatic {
+                Text("·").foregroundStyle(p.border)
                 Label("自动检测与刷新已暂停", systemImage: "pause.circle")
             }
             Spacer()
             pageSampleTime.monospacedDigit()
         }.font(WatchTypography.small).foregroundStyle(p.secondary)
-            .padding(.horizontal, 20).frame(height: 31)
+            .padding(.horizontal, 24).frame(height: 31)
             .background(p.surface.opacity(0.5))
             .overlay(alignment: .top) { Rectangle().fill(p.border.opacity(0.55)).frame(height: 1) }
     }
@@ -603,7 +614,26 @@ struct ClaudeWatchApp: App {
             .windowStyle(.titleBar)
             .windowToolbarStyle(.unifiedCompact)
             .commands {
-                CommandGroup(after: .appInfo) {
+                CommandGroup(replacing: .appInfo) {
+                    Button("关于 Agent Watch") {
+                        let paragraph = NSMutableParagraphStyle()
+                        paragraph.alignment = .center
+                        paragraph.lineSpacing = 3
+                        let credits = NSAttributedString(
+                            string: "Designed & Engineered by Anyun\nCrafted by Anyun · Claude & ChatGPT / Codex 原生安全护航",
+                            attributes: [
+                                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                                .foregroundColor: NSColor.secondaryLabelColor,
+                                .paragraphStyle: paragraph,
+                            ]
+                        )
+                        NSApplication.shared.orderFrontStandardAboutPanel(options: [
+                            .applicationName: "Agent Watch",
+                            .credits: credits,
+                            NSApplication.AboutPanelOptionKey(rawValue: "Copyright"): "Copyright © 2026 Anyun. All rights reserved.",
+                        ])
+                    }
+                    Divider()
                     Button("检查更新…") {
                         Task { await store.checkForUpdates() }
                     }

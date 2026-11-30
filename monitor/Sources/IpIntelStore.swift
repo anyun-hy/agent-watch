@@ -40,6 +40,25 @@ struct IpAbuserSummary: Codable, Sendable {
     let asn: IpAbuserMetric
 }
 
+struct IpRealtimeRisk: Codable, Sendable {
+    let score: Int
+    let tier: String
+    let tier_zh: String
+    let summary: String
+    let source: String
+}
+
+struct IpPeeringSummary: Codable, Sendable {
+    var info_type: String? = nil
+    var info_scope: String? = nil
+    var policy: String? = nil
+    var irr_as_set: String? = nil
+    var ipv4_prefixes: Int? = nil
+    var ipv6_prefixes: Int? = nil
+    var ix_count: Int? = nil
+    var fac_count: Int? = nil
+}
+
 struct IpRpkiRoa: Codable, Sendable {
     let origin: String
     let prefix: String
@@ -138,11 +157,13 @@ struct IpIntelReport: Codable, Sendable {
     var asOrganization: String? = nil
     var asn_kind: String? = nil
     var asn_allocated: String? = nil
+    var allocation_status: String? = nil
     var rir: String? = nil
     var company_name: String? = nil
     var company_type: String? = nil
     var company_domain: String? = nil
     var company_network: String? = nil
+    var company_address: String? = nil
     var datacenter_name: String? = nil
     var vpn_service: String? = nil
     var vpn_region: String? = nil
@@ -164,6 +185,8 @@ struct IpIntelReport: Codable, Sendable {
     var score: IpScoreSummary? = nil
     var usage: IpUsageProfile? = nil
     var abuser: IpAbuserSummary? = nil
+    var realtime_risk: IpRealtimeRisk? = nil
+    var peering: IpPeeringSummary? = nil
     var rpki: IpRpkiSummary? = nil
     var geo_consistency: IpGeoConsistency? = nil
     var ai_scenarios: IpAiScenarios? = nil
@@ -260,6 +283,9 @@ final class IpIntelStore: ObservableObject {
     @Published private(set) var reports: [String: IpIntelReport] = [:]
     @Published private(set) var isRunning = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var ipapiKeyMasked: String?
+    @Published private(set) var ipapiKeyFeedback: String?
+    @Published private(set) var savingKey = false
 
     let isFixture: Bool
     private let ttl: TimeInterval = 300
@@ -346,6 +372,77 @@ final class IpIntelStore: ObservableObject {
         runner?.cancel()
         runner = nil
         isRunning = false
+    }
+
+    func loadIpapiKeyStatus() {
+        if isFixture { return }
+        Task.detached(priority: .utility) {
+            let data = try? SwitcherCommandRunner.run(["config", "ipapi-key-status"])
+            let masked: String? = data.flatMap { bytes in
+                (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any])?["masked"] as? String
+            }
+            await MainActor.run { [weak self] in
+                self?.ipapiKeyMasked = masked
+            }
+        }
+    }
+
+    func saveIpapiKey(_ rawKey: String) async -> Bool {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            ipapiKeyFeedback = "请输入有效的 ipapi.is API Key。"
+            return false
+        }
+        savingKey = true
+        ipapiKeyFeedback = nil
+        defer { savingKey = false }
+        if isFixture {
+            ipapiKeyMasked = "fixt••••key1"
+            ipapiKeyFeedback = "已保存密钥。"
+            return true
+        }
+        do {
+            let payload = try JSONSerialization.data(withJSONObject: ["api_key": trimmed])
+            let out = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["config", "ipapi-key-save", "--apply"], input: payload)
+            }.value
+            let obj = (try? JSONSerialization.jsonObject(with: out) as? [String: Any]) ?? [:]
+            if obj["status"] as? String == "error" {
+                ipapiKeyFeedback = (obj["message"] as? String) ?? "保存密钥失败。"
+                return false
+            }
+            ipapiKeyMasked = obj["masked"] as? String
+            ipapiKeyFeedback = (obj["message"] as? String) ?? "已保存密钥并刷新缓存。"
+            reports.removeAll()
+            queryCurrentExit(force: true)
+            return true
+        } catch {
+            ipapiKeyFeedback = error.localizedDescription
+            return false
+        }
+    }
+
+    func clearIpapiKey() async {
+        savingKey = true
+        ipapiKeyFeedback = nil
+        defer { savingKey = false }
+        if isFixture {
+            ipapiKeyMasked = nil
+            ipapiKeyFeedback = "已清除密钥。"
+            return
+        }
+        do {
+            let out = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["config", "ipapi-key-clear", "--apply"])
+            }.value
+            let obj = (try? JSONSerialization.jsonObject(with: out) as? [String: Any]) ?? [:]
+            ipapiKeyMasked = nil
+            ipapiKeyFeedback = (obj["message"] as? String) ?? "已移除密钥。"
+            reports.removeAll()
+            queryCurrentExit(force: true)
+        } catch {
+            ipapiKeyFeedback = error.localizedDescription
+        }
     }
 
     func query(ip: String?, force: Bool) {

@@ -13,11 +13,15 @@ struct AccountSlotCard: View {
             || account.stored
             || account.login_state == "logged_in"
             || account.profile_state == "present"
+            || account.profile_state == "active_unarchived"
             || (account.account_label?.isEmpty == false)
     }
 
     private var statusBadge: (text: String, color: Color) {
         if account.current { return ("使用中", p.mint) }
+        if account.profile_state == "active_unarchived" {
+            return ("本机已登录 · 待存槽", p.blue)
+        }
         if hasStoredData {
             if account.login_state == "logged_in" {
                 return (lastSelected ? "已登录 · 上次选用" : "已登录", p.blue)
@@ -266,7 +270,7 @@ struct DesktopAccountControls: View {
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }
-            if let capture, !capture.canSave, capture.state != "app_closed" {
+            if let capture, !capture.canSave, !capture.detail.isEmpty {
                 Text(capture.detail).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 if product == .claude, capture.state == "access_required" {
                     Button("打开辅助功能设置") { store.openClaudeWatchAccessibilitySettings() }.buttonStyle(.borderless)
@@ -327,6 +331,11 @@ struct DesktopAccountControls: View {
                 return "\(savedLabel) · 槽位 \(currentID)"
             }
             return "已选槽位 \(currentID)（点击右侧可读取桌面登录信息）"
+        }
+        if product == .claude,
+           let unarchived = store.accounts?.accounts.first(where: { $0.profile_state == "active_unarchived" }),
+           let label = unarchived.account_label, !label.isEmpty {
+            return "\(label)（本机已登录 · 可点击右侧读取并保存到槽位）"
         }
         if product == .openAI, let slotID = store.chatGPTAccounts?.current ?? store.chatGPTAccounts?.selected {
             let savedLabel = store.chatGPTAccounts?.accounts.first(where: { $0.id == slotID })?.account_label

@@ -35,7 +35,116 @@ pub const FAST_EGRESS_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
 pub const CONTEXT_MAX_AGE: Duration = Duration::from_secs(30);
 const IPAPI_IS_BASE: &str = "https://api.ipapi.is/?q=";
 const IPINFO_BASE: &str = "https://ipinfo.io/";
+const IPQUERY_BASE: &str = "https://api.ipquery.io/";
 const DISK_SINGLEFLIGHT_WAIT: Duration = Duration::from_secs(5);
+
+fn ipapi_key_path(store: &StateStore) -> std::path::PathBuf {
+    store.paths.base().join("ipapi-key.json")
+}
+
+fn valid_ipapi_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (8..=128)
+        .contains(&trimmed.len())
+        .then(|| {
+            trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                .then(|| trimmed.to_owned())
+        })
+        .flatten()
+}
+
+pub fn mask_ipapi_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return "••••••••".into();
+    }
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}••••{suffix}")
+}
+
+pub fn read_ipapi_key(store: &StateStore) -> Option<String> {
+    let path = ipapi_key_path(store);
+    store.guarded(&path).ok()?;
+    let val = store.read_json(&path, Value::Null).ok()?;
+    valid_ipapi_key(val.get("api_key")?.as_str()?)
+}
+
+fn purge_ipapi_disk_caches(store: &StateStore) {
+    let base = store.paths.base();
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("network-meta-") || !name_str.ends_with(".json") {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(doc) = store.read_json(&path, Value::Null) {
+            let is_ipapi = ["good", "failure"].iter().any(|side| {
+                doc.get(*side)
+                    .and_then(|r| r.get("kind"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| matches!(k, "lookup" | "ipapi"))
+            });
+            if is_ipapi {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+pub fn ipapi_key_status(store: &StateStore) -> Value {
+    let key = read_ipapi_key(store);
+    json!({
+        "status": "ok",
+        "configured": key.is_some(),
+        "masked": key.as_deref().map(mask_ipapi_key),
+    })
+}
+
+pub fn save_ipapi_key(
+    store: &StateStore,
+    raw_key: &str,
+) -> claude_watch_core::error::Result<Value> {
+    let Some(clean) = valid_ipapi_key(raw_key) else {
+        return Err(claude_watch_core::error::CoreError::new(
+            "invalid_api_key",
+            "ipapi.is API Key 格式无效（需为 8-128 位字母或数字）",
+        ));
+    };
+    store.private_dir(&store.paths.base())?;
+    let path = ipapi_key_path(store);
+    store.atomic_json(&path, &json!({ "schema": 1, "api_key": clean }))?;
+    purge_ipapi_disk_caches(store);
+    Ok(json!({
+        "status": "ok",
+        "configured": true,
+        "masked": mask_ipapi_key(&clean),
+        "message": "已安全保存 ipapi.is 密钥并刷新缓存（存储权限 0600，绝不写入日志或导出包）。"
+    }))
+}
+
+pub fn clear_ipapi_key(store: &StateStore) -> claude_watch_core::error::Result<Value> {
+    let path = ipapi_key_path(store);
+    store.guarded(&path)?;
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    purge_ipapi_disk_caches(store);
+    Ok(json!({
+        "status": "ok",
+        "configured": false,
+        "masked": Value::Null,
+        "message": "已移除本机 ipapi.is 密钥，恢复免密钥多源模式。"
+    }))
+}
 
 fn reverse_ptr_name(ip: &str) -> Option<String> {
     match ip.parse::<std::net::IpAddr>().ok()? {
@@ -112,6 +221,17 @@ fn enrich_lookup_top_level(data: &mut Value) {
                 obj.insert("cidr".into(), json!(rt));
             }
         }
+    } else if let Some(asn_str) = obj.get("asn").and_then(Value::as_str).map(str::to_owned) {
+        if let Some(rest) = asn_str.trim().strip_prefix("AS") {
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let digits = parts.next().unwrap_or("");
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                let org = parts.next().unwrap_or("").trim();
+                if !org.is_empty() && !obj.contains_key("asOrganization") {
+                    obj.insert("asOrganization".into(), json!(org));
+                }
+            }
+        }
     }
     if let Some(comp) = obj.get("company").and_then(Value::as_object).cloned() {
         if !obj.contains_key("company_name") {
@@ -123,6 +243,11 @@ fn enrich_lookup_top_level(data: &mut Value) {
             if let Some(kind) = comp.get("type").and_then(Value::as_str) {
                 obj.insert("company_type".into(), json!(kind));
             }
+        }
+    } else if let Some(comp_name) = obj.get("company").and_then(Value::as_str).map(str::to_owned) {
+        let trimmed = comp_name.trim();
+        if !trimmed.is_empty() && !obj.contains_key("company_name") {
+            obj.insert("company_name".into(), json!(trimmed));
         }
     }
 }
@@ -548,7 +673,7 @@ impl<T: Transport> NetworkClient<T> {
         url: &str,
     ) -> Option<Receipt> {
         if let Some(good) = &entry.good {
-            let ttl = if kind == "ripe-asn" {
+            let ttl = if matches!(kind, "ripe-asn" | "peeringdb-asn") {
                 86400.0
             } else {
                 CACHE_TTL.as_secs_f64()
@@ -600,12 +725,23 @@ impl<T: Transport> NetworkClient<T> {
         value
     }
     fn request(&self, kind: &str, query: &str, url: String) -> Receipt {
-        self.request_limited(kind, query, url, MAX_BODY)
+        self.request_with_wire_url(kind, query, url.clone(), url, None, MAX_BODY)
     }
     fn request_limited(&self, kind: &str, query: &str, url: String, max_body: usize) -> Receipt {
+        self.request_with_wire_url(kind, query, url.clone(), url, None, max_body)
+    }
+    fn request_with_wire_url(
+        &self,
+        kind: &str,
+        query: &str,
+        public_url: String,
+        wire_url: String,
+        redact_secret: Option<&str>,
+        max_body: usize,
+    ) -> Receipt {
         let started = now();
         let response = self.transport.get(&Request {
-            url: url.clone(),
+            url: wire_url,
             proxy: self.proxy.clone(),
             timeout: self.timeout,
             connect_timeout: self.connect_timeout,
@@ -613,7 +749,13 @@ impl<T: Transport> NetworkClient<T> {
             safe_headers: vec![],
         });
         let mut out = match response {
-            Err(e) => Receipt::error(kind, query, &url, started, &e.code, &e.detail),
+            Err(e) => {
+                let clean_detail = match redact_secret {
+                    Some(secret) if !secret.is_empty() => e.detail.replace(secret, "[REDACTED]"),
+                    _ => e.detail,
+                };
+                Receipt::error(kind, query, &public_url, started, &e.code, &clean_detail)
+            }
             Ok(r) => {
                 let retry_after = r.headers.get("retry-after").and_then(|v| v.parse().ok());
                 let response_headers = r
@@ -624,7 +766,7 @@ impl<T: Transport> NetworkClient<T> {
                 Receipt {
                     kind: kind.into(),
                     query: query.into(),
-                    source_url: url,
+                    source_url: public_url,
                     queried_at: started,
                     finished_at: now(),
                     status: if r.status == 200 { "complete" } else { "error" }.into(),
@@ -679,7 +821,7 @@ impl<T: Transport> NetworkClient<T> {
             out.error = Some("响应 IP 与请求出口不一致".into());
             out.data = None;
         }
-        if kind == "geoip"
+        if matches!(kind, "geoip" | "ipquery")
             && out.status == "complete"
             && out
                 .data
@@ -695,6 +837,17 @@ impl<T: Transport> NetworkClient<T> {
         out
     }
     fn cached(&self, key: String, kind: &str, query: &str, url: String) -> Receipt {
+        self.cached_with_wire_url(key, kind, query, url.clone(), url, None)
+    }
+    fn cached_with_wire_url(
+        &self,
+        key: String,
+        kind: &str,
+        query: &str,
+        public_url: String,
+        wire_url: String,
+        redact_secret: Option<String>,
+    ) -> Receipt {
         loop {
             let mut entries = self.cache.entries.lock().expect("cache lock");
             let t = now();
@@ -712,7 +865,7 @@ impl<T: Transport> NetworkClient<T> {
                     *entry = disk;
                 }
             }
-            if let Some(value) = Self::cached_result(entry, t, kind, query, &url) {
+            if let Some(value) = Self::cached_result(entry, t, kind, query, &public_url) {
                 return value;
             }
             if entry.loading {
@@ -727,7 +880,7 @@ impl<T: Transport> NetworkClient<T> {
             // deciding whether an HTTP request is still permitted.
             if let Some(mut disk) = self.disk_entry(&key) {
                 disk.loading = false;
-                if let Some(value) = Self::cached_result(&disk, now(), kind, query, &url) {
+                if let Some(value) = Self::cached_result(&disk, now(), kind, query, &public_url) {
                     let mut entries = self.cache.entries.lock().expect("cache lock");
                     *entries.get_mut(&key).expect("entry") = disk;
                     self.cache.wake.notify_all();
@@ -740,10 +893,17 @@ impl<T: Transport> NetworkClient<T> {
                     let mut entries = self.cache.entries.lock().expect("cache lock");
                     entries.get_mut(&key).expect("entry").loading = false;
                     self.cache.wake.notify_all();
-                    return Self::waiting_unknown(kind, query, &url, &code);
+                    return Self::waiting_unknown(kind, query, &public_url, &code);
                 }
             };
-            let mut receipt = self.request(kind, query, url.clone());
+            let mut receipt = self.request_with_wire_url(
+                kind,
+                query,
+                public_url.clone(),
+                wire_url.clone(),
+                redact_secret.as_deref(),
+                MAX_BODY,
+            );
             let mut entries = self.cache.entries.lock().expect("cache lock");
             let entry = entries.get_mut(&key).expect("entry");
             entry.loading = false;
@@ -770,25 +930,81 @@ impl<T: Transport> NetworkClient<T> {
             return receipt;
         }
     }
+    pub fn has_ipapi_key(&self) -> bool {
+        self.storage.as_ref().and_then(read_ipapi_key).is_some()
+    }
     pub fn metadata(&self, kind: &str, address: &str) -> Receipt {
         let Some(ip) = public_unicast(address) else {
             return Receipt::error(kind, address, "", now(), "invalid_ip", "仅允许公网出口 IP");
         };
-        let url = match kind {
-            "lookup" | "ipapi" => format!("{IPAPI_IS_BASE}{ip}"),
-            "geoip" => format!("{IPINFO_BASE}{ip}/json"),
-            _ => {
-                return Receipt::error(
-                    kind,
-                    &ip,
-                    "",
-                    now(),
-                    "unsupported_kind",
-                    "不支持的元数据类型",
-                )
+        match kind {
+            "lookup" | "ipapi" => {
+                let public_url = format!("{IPAPI_IS_BASE}{ip}");
+                if let Some(api_key) = self.storage.as_ref().and_then(read_ipapi_key) {
+                    let key_tag = &sha256(api_key.as_bytes())[..12];
+                    let wire_url = format!("{public_url}&key={api_key}");
+                    self.cached_with_wire_url(
+                        format!("{kind}:keyed:{key_tag}:{ip}"),
+                        kind,
+                        &ip,
+                        public_url,
+                        wire_url,
+                        Some(api_key),
+                    )
+                } else {
+                    self.cached(format!("{kind}:{ip}"), kind, &ip, public_url)
+                }
             }
+            "geoip" => {
+                let url = format!("{IPINFO_BASE}{ip}/json");
+                self.cached(format!("{kind}:{ip}"), kind, &ip, url)
+            }
+            _ => Receipt::error(
+                kind,
+                &ip,
+                "",
+                now(),
+                "unsupported_kind",
+                "不支持的元数据类型",
+            ),
+        }
+    }
+
+    /// Open risk & geolocation intelligence check via `api.ipquery.io` (zero API key required).
+    pub fn ipquery(&self, address: &str) -> Receipt {
+        let Some(ip) = public_unicast(address) else {
+            return Receipt::error("ipquery", address, "", now(), "invalid_ip", "仅允许公网出口 IP");
         };
-        self.cached(format!("{kind}:{ip}"), kind, &ip, url)
+        let url = format!("{IPQUERY_BASE}{ip}");
+        self.cached(format!("ipquery:{ip}"), "ipquery", &ip, url)
+    }
+
+    /// Official RIPEstat multi-RIR WHOIS record lookup (`inetnum`/`NetRange`, `netname`, `status`, `descr`, `authorities`).
+    pub fn ripe_whois(&self, address: &str) -> Receipt {
+        let Some(ip) = public_unicast(address) else {
+            return Receipt::error("ripe-whois", address, "", now(), "invalid_ip", "仅允许公网出口 IP");
+        };
+        let url = format!("https://stat.ripe.net/data/whois/data.json?resource={ip}");
+        self.cached(format!("ripe-whois:{ip}"), "ripe-whois", &ip, url)
+    }
+
+    /// Official RIPEstat authoritative RIR and abuse-contact lookup.
+    pub fn ripe_abuse_contact(&self, address: &str) -> Receipt {
+        let Some(ip) = public_unicast(address) else {
+            return Receipt::error("ripe-abuse", address, "", now(), "invalid_ip", "仅允许公网出口 IP");
+        };
+        let url = format!("https://stat.ripe.net/data/abuse-contact-finder/data.json?resource={ip}");
+        self.cached(format!("ripe-abuse:{ip}"), "ripe-abuse", &ip, url)
+    }
+
+    /// Official PeeringDB network registry lookup for ASN corporate website, IRR AS-SET, IX count, and peering policy.
+    pub fn peeringdb_asn(&self, asn: u32) -> Receipt {
+        if asn == 0 {
+            return Receipt::error("peeringdb-asn", "0", "", now(), "invalid_asn", "ASN 无效");
+        }
+        let query = asn.to_string();
+        let url = format!("https://www.peeringdb.com/api/net?asn={asn}");
+        self.cached(format!("peeringdb-asn:{asn}"), "peeringdb-asn", &query, url)
     }
 
     /// Official RIPE NCC Routinator RPKI Route Origin Validation check.
@@ -1110,6 +1326,17 @@ pub fn lookup_organization(receipt: &Receipt) -> String {
 /// Extract an explicit `AS<number>` prefix only; organization text is not an
 /// ASN and cannot be used to query RIPEstat.
 pub fn lookup_asn(receipt: &Receipt) -> Option<u32> {
+    fn parse_asn_token(raw: &str) -> Option<u32> {
+        let trimmed = raw.trim();
+        let rest = trimmed
+            .get(..2)
+            .filter(|p| p.eq_ignore_ascii_case("as"))
+            .map_or(trimmed, |_| &trimmed[2..]);
+        let digits = rest.split_whitespace().next()?;
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(digits)
+            .and_then(|d| d.parse::<u32>().ok())
+    }
     let data = receipt.data.as_ref()?;
     let numeric = data.get("asn").and_then(|value| {
         value
@@ -1121,21 +1348,17 @@ pub fn lookup_asn(receipt: &Receipt) -> Option<u32> {
                     .and_then(Value::as_u64)
                     .and_then(|n| u32::try_from(n).ok())
             })
-            .or_else(|| {
-                value.as_str().and_then(|value| {
-                    (!value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-                        .then_some(value)
-                        .and_then(|value| value.parse::<u32>().ok())
-                })
-            })
+            .or_else(|| value.as_str().and_then(parse_asn_token))
     });
     numeric
         .or_else(|| {
+            data.pointer("/isp/asn")
+                .and_then(Value::as_str)
+                .and_then(parse_asn_token)
+        })
+        .or_else(|| {
             let org = data.get("org")?.as_str()?.trim();
-            let number = org.strip_prefix("AS")?.split_whitespace().next()?;
-            (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-                .then_some(number)
-                .and_then(|number| number.parse::<u32>().ok())
+            org.strip_prefix("AS").and_then(parse_asn_token)
         })
         .filter(|number| *number > 0)
 }

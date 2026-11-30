@@ -12,6 +12,11 @@ struct EnvironmentAtlasPlate: View {
     var compact: Bool = false
     var geoCoordinate: CLLocationCoordinate2D? = nil
     var geoCity: String? = nil
+    var ispSummary: String? = nil
+    var nativeBadge: String? = nil
+
+    @State private var ipCopied = false
+    @State private var ipMasked = false
 
     private var egress: EnvironmentCheckRow? { result.rows.first { $0.id == "egress" } }
     private var ipHistoryRow: EnvironmentCheckRow? { result.rows.first { $0.id == "ip_history" } }
@@ -105,8 +110,32 @@ struct EnvironmentAtlasPlate: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border))
     }
 
+    private var localizedLocationLine: String {
+        if let cc = countryCode {
+            let flag = EnvironmentRegionCatalog.flag(for: cc)
+            let zhName = Locale(identifier: "zh_Hans").localizedString(forRegionCode: cc) ?? cc
+            if let city = geoCity, !city.isEmpty, city.lowercased() != zhName.lowercased() {
+                return "\(flag) \(zhName) · \(city) (\(cc))"
+            }
+            return "\(flag) \(zhName) (\(cc))"
+        }
+        return place
+    }
+
+    private static func maskIP(_ ip: String) -> String {
+        let v4 = ip.split(separator: ".")
+        if v4.count == 4 {
+            return "\(v4[0]).\(v4[1]).•••.•••"
+        }
+        if ip.contains(":") {
+            let prefix = ip.prefix(9)
+            return "\(prefix):••••"
+        }
+        return "•••.•••.•••.•••"
+    }
+
     private var exitPlate: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+        VStack(alignment: .leading, spacing: compact ? 7 : 9) {
             HStack(spacing: 8) {
                 AtlasCaption(text: "当前实测出口", tint: accent)
                 Spacer(minLength: 4)
@@ -114,10 +143,73 @@ struct EnvironmentAtlasPlate: View {
                     .font(WatchTypography.small.weight(.semibold))
                     .foregroundStyle(historical ? p.secondary : accent)
             }
-            Text(place).font(.system(size: compact ? 24 : 28, weight: .semibold))
-                .foregroundStyle(p.text).textSelection(.enabled)
-            if let value = egressValue, place != value {
-                Text(value).font(WatchTypography.mono).foregroundStyle(p.text).textSelection(.enabled)
+            if let ip = currentExitIP {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(ipMasked ? Self.maskIP(ip) : ip)
+                        .font(.system(size: compact ? 22 : 25, weight: .bold, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(ip, forType: .string)
+                        ipCopied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            ipCopied = false
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: ipCopied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 11, weight: .semibold))
+                            if ipCopied {
+                                Text("已复制").font(.system(size: 10, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(ipCopied ? p.mint : p.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("复制当前出口公网 IP")
+
+                    Button {
+                        ipMasked.toggle()
+                    } label: {
+                        Image(systemName: ipMasked ? "eye.slash" : "eye")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ipMasked ? p.blue : p.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help(ipMasked ? "显示完整公网 IP" : "截图打码隐藏后段 IP")
+
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 7) {
+                    Text(localizedLocationLine)
+                        .font(WatchTypography.bodyStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    if let isp = ispSummary, !isp.isEmpty {
+                        Text("· " + isp)
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let badge = nativeBadge, !badge.isEmpty {
+                        Badge(text: badge, color: p.mint)
+                    }
+                }
+            } else {
+                Text(place)
+                    .font(.system(size: compact ? 22 : 26, weight: .semibold))
+                    .foregroundStyle(p.text)
             }
             if let stableSince = ipStableSince {
                 TimelineView(.everyMinute) { clock in
@@ -297,25 +389,27 @@ private struct AtlasRegionPlate: View {
                     Spacer(minLength: 0)
                 }
                 Spacer(minLength: 0)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(historical ? p.amber : p.mint)
-                        .frame(width: 6, height: 6)
-                    Text(displayLocation)
-                        .font(WatchTypography.captionStrong)
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if historical {
-                        Text("历史")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(p.amber)
+                HStack {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(historical ? p.amber : p.mint)
+                            .frame(width: 6, height: 6)
+                        Text(displayLocation)
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if historical {
+                            Text("历史")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(p.amber)
+                        }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
             }
             .padding(10)
         }

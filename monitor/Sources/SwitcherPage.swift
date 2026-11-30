@@ -158,6 +158,33 @@ struct SwitcherPage: View {
         }
         return nil
     }
+    private func matchedExitIntel(_ result: CurrentEnvironmentReceipt) -> IpIntelReport? {
+        guard let r = ipIntel?.currentReport, r.isComplete else { return nil }
+        let exitIP = result.egress_reference?.ip
+            ?? result.rows.first(where: { $0.id == "egress" })?.current?.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let exitIP, !exitIP.isEmpty, r.ip == exitIP else { return nil }
+        return r
+    }
+    private func exitIspSummary(_ result: CurrentEnvironmentReceipt) -> String? {
+        guard let r = matchedExitIntel(result) else { return nil }
+        let org = (r.company_name ?? r.asOrganization)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let asnText = r.asn.map { "AS\($0)" }
+        let parts = [org, asnText].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    private func exitNativeBadge(_ result: CurrentEnvironmentReceipt) -> String? {
+        guard let r = matchedExitIntel(result) else { return nil }
+        if r.is_residential == true && r.usage?.native_status == "native" {
+            return "原生家宽"
+        }
+        if r.usage?.native_status == "native" {
+            return "原生 IP"
+        }
+        if r.is_residential == true {
+            return "住宅宽带"
+        }
+        return nil
+    }
     private var homeHeroPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !store.detectionError.isEmpty {
@@ -197,7 +224,9 @@ struct SwitcherPage: View {
                                                       previousObserved: store.previousEnvironment?.observed_at,
                                                       compact: true,
                                                       geoCoordinate: exitGeoCoordinate,
-                                                      geoCity: exitGeoCity)
+                                                      geoCity: exitGeoCity,
+                                                      ispSummary: exitIspSummary(result),
+                                                      nativeBadge: exitNativeBadge(result))
                                     .frame(minWidth: 460, maxWidth: .infinity)
                                 sessionInspector.frame(minWidth: 400, maxWidth: 540)
                             }
@@ -206,7 +235,9 @@ struct SwitcherPage: View {
                                                       previousObserved: store.previousEnvironment?.observed_at,
                                                       compact: true,
                                                       geoCoordinate: exitGeoCoordinate,
-                                                      geoCity: exitGeoCity)
+                                                      geoCity: exitGeoCity,
+                                                      ispSummary: exitIspSummary(result),
+                                                      nativeBadge: exitNativeBadge(result))
                                 sessionInspector
                             }
                         }
@@ -685,12 +716,23 @@ struct SwitcherPage: View {
         if let id = store.accounts?.current {
             return "本地 A / B 资料槽位 · 当前使用槽位 \(id)"
         }
+        if store.accounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
+            return "本地 A / B 资料槽位 · 已识别本机登录资料（点击右侧可读取保存至槽位）"
+        }
         return "本地 A / B 资料槽位 · 当前槽位尚未核实"
     }
     private func accountCard(_ account: SwitcherAccountSlot) -> some View {
         let presentation = SwitcherStore.accountSlotPresentation(account, current: store.accounts?.current)
+        let action: String
+        if account.stored {
+            action = "切换到 " + account.id
+        } else if account.profile_state == "active_unarchived" {
+            action = "存为 " + account.id + " 并打开"
+        } else {
+            action = "打开 " + account.id + " 登录"
+        }
         return AccountSlotCard(account: account, summary: presentation.summary, p: p,
-                               actionTitle: account.stored ? "切换到 " + account.id : "使用 " + account.id)
+                               actionTitle: action)
     }
     private var selectedPolicyPreview: EnvironmentPolicyEvaluation? {
         if launchProduct == .claude { return store.currentPolicyEvaluation }
@@ -1215,6 +1257,16 @@ struct SwitcherPage: View {
                 }
                 .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
             }
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                AnyunApexMark(size: 13, color: p.mint.opacity(0.85), ribbonColor: p.blue.opacity(0.85))
+                Text("Agent Watch · Crafted by Anyun · © 2026 Anyun")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         }
     }
 
@@ -2080,7 +2132,7 @@ private struct HomeUnifiedEnvironmentWorkbench: View {
 
 // MARK: - Environment Settings Region Catalog & Sheet
 
-private enum EnvironmentRegionCatalog {
+enum EnvironmentRegionCatalog {
     struct RegionOption: Identifiable, Hashable {
         let code: String
         let name: String
