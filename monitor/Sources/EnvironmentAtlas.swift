@@ -1,18 +1,45 @@
+import CoreLocation
+import MapKit
 import SwiftUI
 
-/// Evidence-only atlas from the same receipt. A country silhouette never
-/// identifies an IP location; the footer counts the returned check rows.
+/// Evidence-only atlas from the same receipt. Displays the exit country/city on
+/// native Apple Maps (`MapKit`) alongside live IP stability duration.
 struct EnvironmentAtlasPlate: View {
     let result: CurrentEnvironmentReceipt
     let p: Palette
     let historical: Bool
     let previousObserved: Double?
     var compact: Bool = false
+    var geoCoordinate: CLLocationCoordinate2D? = nil
+    var geoCity: String? = nil
 
     private var egress: EnvironmentCheckRow? { result.rows.first { $0.id == "egress" } }
+    private var ipHistoryRow: EnvironmentCheckRow? { result.rows.first { $0.id == "ip_history" } }
     private var egressValue: String? {
         guard let raw = egress?.current, !raw.isEmpty, raw != "unknown" else { return nil }
         return raw
+    }
+    private var currentExitIP: String? {
+        if let ip = result.egress_reference?.ip, !ip.isEmpty { return ip }
+        guard let raw = egressValue else { return nil }
+        let first = raw.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (first?.isEmpty == false) ? first : nil
+    }
+    /// Earliest continuous timestamp observed for the current exit IP from backend `ip-history.json`.
+    private var ipStableSince: Double? {
+        guard let row = ipHistoryRow else { return nil }
+        if let entries = row.history_entries {
+            if let current = entries.first(where: { $0.role == "current" }), let ts = current.first_seen ?? current.confirmed_at, ts > 0 {
+                return ts
+            }
+            if let ip = currentExitIP, let matched = entries.first(where: { $0.ip == ip }), let ts = matched.first_seen ?? matched.confirmed_at, ts > 0 {
+                return ts
+            }
+        }
+        if let ip = currentExitIP, let confirmedIP = row.confirmed_ip, confirmedIP == ip, let ts = row.confirmed_at, ts > 0 {
+            return ts
+        }
+        return nil
     }
     private var place: String {
         // Use the country label already formatted by the producer, not the
@@ -48,40 +75,105 @@ struct EnvironmentAtlasPlate: View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 0) {
-                    exitPlate.frame(minWidth: compact ? 220 : 265, maxWidth: .infinity)
-                    AtlasRegionPlate(code: countryCode, historical: historical, p: p).frame(width: compact ? 176 : 272)
+                    exitPlate.frame(minWidth: compact ? 260 : 280, maxWidth: .infinity)
+                    AtlasRegionPlate(
+                        code: countryCode,
+                        city: geoCity,
+                        coordinate: geoCoordinate,
+                        historical: historical,
+                        p: p
+                    )
+                    .frame(width: compact ? 250 : 300)
                 }
-                VStack(spacing: 0) { exitPlate; AtlasRegionPlate(code: countryCode, historical: historical, p: p) }
+                VStack(spacing: 0) {
+                    exitPlate
+                    AtlasRegionPlate(
+                        code: countryCode,
+                        city: geoCity,
+                        coordinate: geoCoordinate,
+                        historical: historical,
+                        p: p
+                    )
+                    .frame(height: 170)
+                }
             }
             Divider()
             plot
         }
-        .background(p.color(0x303F47, 0xFAF8F1))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border))
+        .background(p.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border))
     }
 
     private var exitPlate: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 8) {
-            AtlasCaption(text: "当前实测出口", tint: accent)
-            Text(place).font(.system(size: compact ? 24 : 30, weight: .semibold))
+            HStack(spacing: 8) {
+                AtlasCaption(text: "当前实测出口", tint: accent)
+                Spacer(minLength: 4)
+                Text(note + " · " + (egress?.statusLabel ?? "未取得"))
+                    .font(WatchTypography.small.weight(.semibold))
+                    .foregroundStyle(historical ? p.secondary : accent)
+            }
+            Text(place).font(.system(size: compact ? 24 : 28, weight: .semibold))
                 .foregroundStyle(p.text).textSelection(.enabled)
             if let value = egressValue, place != value {
                 Text(value).font(WatchTypography.mono).foregroundStyle(p.text).textSelection(.enabled)
             }
-            Text(note + " · " + (egress?.statusLabel ?? "未取得"))
-                .font(WatchTypography.captionStrong).foregroundStyle(historical ? p.secondary : accent)
-            Divider().padding(.vertical, compact ? 1 : 2)
-            if let modeAndNode { Label(modeAndNode, systemImage: "arrow.triangle.branch").lineLimit(1) }
-            if let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
+            if let stableSince = ipStableSince {
                 TimelineView(.everyMinute) { clock in
-                    Label(exitClock(zone, clock.date), systemImage: "clock")
+                    let elapsed = max(0, clock.date.timeIntervalSince1970 - stableSince)
+                    let durationLabel = Self.formatStableDuration(elapsed)
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.mint)
+                        Text("此 IP 已连续稳定 \(durationLabel) 未变动")
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                        Text("（始于 \(Self.shortMonthDayTime(stableSince))）")
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(p.mint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.mint.opacity(0.28), lineWidth: 1))
                 }
             }
-            Text("采样于 " + environmentSummaryTime(result.observed_at))
+            Divider().padding(.vertical, compact ? 1 : 2)
+            if let modeAndNode { Label(modeAndNode, systemImage: "arrow.triangle.branch").lineLimit(1) }
+            HStack(spacing: 14) {
+                if let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
+                    TimelineView(.everyMinute) { clock in
+                        Label(exitClock(zone, clock.date), systemImage: "clock")
+                    }
+                }
+                Text("采样于 " + environmentSummaryTime(result.observed_at))
+            }
             if !compact, let previousObserved, previousObserved > 0 { Text("上一轮 " + environmentSummaryTime(previousObserved)) }
         }.font(WatchTypography.caption).foregroundStyle(p.secondary)
-            .padding(compact ? 14 : 20).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(compact ? 16 : 20).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static func formatStableDuration(_ seconds: Double) -> String {
+        let totalMinutes = Int(seconds / 60)
+        if totalMinutes < 1 { return "不足 1 分钟" }
+        let days = totalMinutes / 1440
+        let hours = (totalMinutes % 1440) / 60
+        let minutes = totalMinutes % 60
+        if days > 0 {
+            return hours > 0 ? "\(days) 天 \(hours) 小时" : "\(days) 天"
+        }
+        if hours > 0 {
+            return minutes > 0 ? "\(hours) 小时 \(minutes) 分钟" : "\(hours) 小时"
+        }
+        return "\(minutes) 分钟"
+    }
+
+    private static func shortMonthDayTime(_ ts: Double) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MM/dd HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: ts))
     }
 
     private var plot: some View {
@@ -136,76 +228,121 @@ struct EnvironmentAtlasPlate: View {
 
 }
 
-/// The approved outline is a country illustration, never an IP point or path.
+/// Native macOS `MapKit` regional preview for the current exit country/city.
+/// Non-interactive so scroll gestures pass smoothly to the page scroll view.
 private struct AtlasRegionPlate: View {
     let code: String?
+    let city: String?
+    let coordinate: CLLocationCoordinate2D?
     let historical: Bool
     let p: Palette
-    private var ink: Color { p.color(0xAFD4C7, 0x3C685D) }
-    private var name: String {
+
+    private var countryName: String {
         code.flatMap { Locale(identifier: "zh_Hans").localizedString(forRegionCode: $0) } ?? code ?? "地区未取得"
     }
+
+    private var resolvedRegion: MKCoordinateRegion {
+        if let coord = coordinate, CLLocationCoordinate2DIsValid(coord),
+           !(coord.latitude == 0 && coord.longitude == 0) {
+            return MKCoordinateRegion(
+                center: coord,
+                span: MKCoordinateSpan(latitudeDelta: 4.5, longitudeDelta: 5.5)
+            )
+        }
+        let fallback = Self.countryCenters[code?.uppercased() ?? ""] ?? (lat: 35.6895, lon: 139.6917, span: 12.0)
+        return MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: fallback.lat, longitude: fallback.lon),
+            span: MKCoordinateSpan(latitudeDelta: fallback.span, longitudeDelta: fallback.span * 1.25)
+        )
+    }
+
+    private var displayLocation: String {
+        if let city, !city.isEmpty, city.lowercased() != countryName.lowercased() {
+            return "\(countryName) · \(city)"
+        }
+        return countryName
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            AtlasCaption(text: "出口地区 · " + (code ?? "—"), tint: ink)
-            Canvas { context, size in
-                var shape = Path()
-                if code == "JP" {
-                    let scale = min(size.width / 510, size.height / 354)
-                    let dx = (size.width - 510 * scale) / 2, dy = (size.height - 354 * scale) / 2
-                    for island in Self.islands {
-                        for i in stride(from: 0, to: island.count, by: 2) {
-                            let pt = CGPoint(x: (CGFloat(island[i]) - 778) * scale + dx,
-                                             y: (CGFloat(island[i + 1]) - 111) * scale + dy)
-                            if i == 0 { shape.move(to: pt) } else { shape.addLine(to: pt) }
-                        }
-                        shape.closeSubpath()
+        let region = resolvedRegion
+        let camera = MapCameraPosition.region(region)
+        ZStack {
+            Map(position: .constant(camera), interactionModes: []) {
+                Annotation("", coordinate: region.center) {
+                    ZStack {
+                        Circle()
+                            .fill((historical ? p.amber : p.mint).opacity(0.24))
+                            .frame(width: 28, height: 28)
+                        Circle()
+                            .fill(historical ? p.amber : p.mint)
+                            .frame(width: 11, height: 11)
+                            .overlay(Circle().stroke(.white, lineWidth: 2))
+                            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
                     }
-                    context.fill(shape, with: .color(p.color(0x57776A, 0xB8CDBE)))
-                } else {
-                    // Generic graticule: no inferred continent, route or pin.
-                    let d = min(size.width, size.height) - 4
-                    guard d > 0 else { return }
-                    let rect = CGRect(x: (size.width - d) / 2, y: (size.height - d) / 2, width: d, height: d)
-                    shape.addEllipse(in: rect)
-                    for inset in [0.14, 0.33] { shape.addEllipse(in: rect.insetBy(dx: d * inset, dy: 0)) }
-                    for ratio in [0.25, 0.5, 0.75] {
-                        let y = d * ratio, half = sqrt(max(0, d*d/4 - pow(y-d/2,2)))
-                        shape.move(to: CGPoint(x: rect.midX - half, y: rect.minY + y)); shape.addLine(to: CGPoint(x: rect.midX + half, y: rect.minY + y))
-                    }
-                }
-                context.stroke(shape, with: .color(ink.opacity(0.8)), lineWidth: 1)
-            }.frame(height: 120).accessibilityHidden(true)
-            HStack(alignment: .lastTextBaseline) {
-                Text(name).font(WatchTypography.title)
-                Spacer(minLength: 4)
-                Text(code == "JP" ? "国家示意 · 非路径" : "经纬网示意 · 非定位")
-                    .font(WatchTypography.small)
-            }.foregroundStyle(ink)
-            if historical { Text("历史样本").font(WatchTypography.small).foregroundStyle(p.secondary) }
-        }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background {
-                ZStack {
-                    p.color(0x283E40, 0xE4ECE7)
-                    Canvas { context, size in
-                        var grid = Path()
-                        for x in stride(from: CGFloat.zero, through: size.width, by: 32) {
-                            grid.move(to: CGPoint(x: x, y: 0)); grid.addLine(to: CGPoint(x: x, y: size.height))
-                        }
-                        for y in stride(from: CGFloat.zero, through: size.height, by: 32) {
-                            grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: size.width, y: y))
-                        }
-                        context.stroke(grid, with: .color(ink.opacity(0.13)), lineWidth: 0.6)
-                    }.accessibilityHidden(true)
                 }
             }
+            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            VStack {
+                HStack {
+                    Text("出口位置 · \(code ?? "—")")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
+                    Spacer(minLength: 0)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(historical ? p.amber : p.mint)
+                        .frame(width: 6, height: 6)
+                    Text(displayLocation)
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if historical {
+                        Text("历史")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(p.amber)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
+            }
+            .padding(10)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(p.border.opacity(0.6)).frame(width: 1)
+        }
     }
-    // Four unmodified island outlines from the approved V2 vector plate.
-    private static let islands: [[Int]] = [
-        [797, 417, 785, 408, 806, 396, 828, 393, 847, 401, 837, 413, 853, 417, 841, 432, 837, 451, 822, 463, 813, 449, 803, 458, 797, 449, 806, 437, 813, 425],
-        [856, 405, 881, 391, 890, 393, 909, 386, 924, 383, 940, 386, 935, 393, 924, 396, 921, 408, 909, 402, 893, 408, 878, 420, 872, 410],
-        [820, 391, 831, 380, 856, 375, 875, 365, 890, 354, 906, 355, 930, 351, 952, 350, 958, 355, 974, 355, 985, 351, 983, 339, 1000, 326, 1005, 313, 1020, 307, 1013, 319, 1013, 324, 1030, 320, 1048, 315, 1069, 300, 1079, 295, 1087, 290, 1090, 278, 1098, 265, 1104, 252, 1098, 245, 1104, 233, 1113, 218, 1123, 218, 1126, 225, 1137, 222, 1130, 212, 1147, 213, 1149, 230, 1160, 242, 1168, 258, 1158, 270, 1155, 279, 1151, 287, 1139, 287, 1134, 293, 1133, 309, 1134, 320, 1122, 331, 1120, 343, 1131, 350, 1119, 354, 1114, 363, 1100, 369, 1098, 359, 1106, 352, 1098, 354, 1093, 362, 1083, 359, 1077, 365, 1073, 376, 1066, 373, 1065, 364, 1048, 377, 1014, 376, 1008, 372, 1005, 367, 999, 375, 1007, 383, 991, 388, 972, 404, 960, 401, 951, 388, 957, 380, 961, 375, 941, 372, 921, 377, 899, 380, 876, 386, 869, 384, 859, 393, 845, 390],
-        [1107, 212, 1120, 204, 1137, 205, 1126, 197, 1115, 192, 1129, 186, 1154, 185, 1186, 199, 1204, 182, 1226, 177, 1240, 176, 1262, 171, 1278, 166, 1261, 165, 1268, 147, 1239, 153, 1217, 148, 1186, 134, 1164, 116, 1153, 116, 1158, 138, 1147, 156, 1144, 168, 1129, 171, 1116, 167, 1112, 176, 1100, 184, 1103, 197]
+
+    private static let countryCenters: [String: (lat: Double, lon: Double, span: Double)] = [
+        "JP": (35.6895, 139.6917, 7.5),
+        "GB": (51.5074, -0.1278, 7.0),
+        "UK": (51.5074, -0.1278, 7.0),
+        "US": (37.7749, -122.4194, 16.0),
+        "SG": (1.3521, 103.8198, 1.8),
+        "HK": (22.3193, 114.1694, 1.5),
+        "TW": (25.0330, 121.5654, 4.0),
+        "DE": (50.1109, 8.6821, 7.0),
+        "KR": (37.5665, 126.9780, 5.5),
+        "NL": (52.3676, 4.9041, 4.5),
+        "FR": (48.8566, 2.3522, 8.0),
+        "CA": (43.6532, -79.3832, 14.0),
+        "AU": (-33.8688, 151.2093, 14.0),
+        "CH": (47.3769, 8.5417, 4.0),
+        "IE": (53.3498, -6.2603, 5.0),
+        "SE": (59.3293, 18.0686, 8.0),
+        "CN": (31.2304, 121.4737, 16.0)
     ]
 }
 

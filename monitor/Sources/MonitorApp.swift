@@ -166,8 +166,8 @@ struct MonitorView: View {
                         case .events:
                             EventTimelinePage(store: store, p: p)
                         }
-                    }.frame(maxWidth: 1380).frame(maxWidth: .infinity)
-                        .padding(.horizontal, 20).padding(.bottom, 20)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24).padding(.bottom, 20)
                 }
                 footer
             }.background(p.background)

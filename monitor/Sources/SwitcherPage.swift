@@ -1,4 +1,5 @@
 import AppKit
+import CoreLocation
 import SwiftUI
 
 enum SwitcherSection: String, CaseIterable {
@@ -134,6 +135,21 @@ struct SwitcherPage: View {
             }
         }
     }
+    private var exitGeoCoordinate: CLLocationCoordinate2D? {
+        if let coords = ipIntel?.currentReport?.geo_consistency?.coordinates {
+            return CLLocationCoordinate2D(latitude: coords.lat, longitude: coords.lon)
+        }
+        guard let geo = ipIntel?.currentReport?.geo_consistency?.sources.first(where: { $0.latitude != nil && $0.longitude != nil }),
+              let lat = geo.latitude, let lon = geo.longitude else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+    private var exitGeoCity: String? {
+        if let city = ipIntel?.currentReport?.city, !city.isEmpty { return city }
+        if let geoCity = ipIntel?.currentReport?.geo_consistency?.sources.first(where: { !$0.city.isEmpty })?.city {
+            return geoCity
+        }
+        return nil
+    }
     private var homeHeroPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !store.detectionError.isEmpty {
@@ -171,14 +187,18 @@ struct SwitcherPage: View {
                             HStack(alignment: .top, spacing: 14) {
                                 EnvironmentAtlasPlate(result: result, p: p, historical: historical,
                                                       previousObserved: store.previousEnvironment?.observed_at,
-                                                      compact: true)
-                                    .frame(minWidth: 420, maxWidth: .infinity)
-                                sessionInspector.frame(minWidth: 370, maxWidth: 460)
+                                                      compact: true,
+                                                      geoCoordinate: exitGeoCoordinate,
+                                                      geoCity: exitGeoCity)
+                                    .frame(minWidth: 460, maxWidth: .infinity)
+                                sessionInspector.frame(minWidth: 400, maxWidth: 540)
                             }
                             VStack(spacing: 12) {
                                 EnvironmentAtlasPlate(result: result, p: p, historical: historical,
                                                       previousObserved: store.previousEnvironment?.observed_at,
-                                                      compact: true)
+                                                      compact: true,
+                                                      geoCoordinate: exitGeoCoordinate,
+                                                      geoCity: exitGeoCity)
                                 sessionInspector
                             }
                         }
@@ -286,39 +306,73 @@ struct SwitcherPage: View {
                              onConfirmBaseline: row.id == "ip_history" ? { Task { _ = await store.confirmBaseline() } } : nil)
     }
     private func ledger(_ result: CurrentEnvironmentReceipt, checks: AtlasCheckGroups, historical: Bool, previous: [String: EnvironmentCheckRow]) -> some View {
-        Surface(p) {
-            VStack(alignment: .leading, spacing: 11) {
-                SectionHeading(title: "检测明细", p: p)
-                let subjects = AtlasSubject.allCases.filter { subject in
-                    checks.sections[subject] != nil ||
-                        (subject == .exit && result.display_facts?.local != nil) ||
-                        (subject == .leaks && leakChecks != nil)
+        let subjects = AtlasSubject.allCases.filter { subject in
+            checks.sections[subject] != nil ||
+                (subject == .exit && result.display_facts?.local != nil) ||
+                (subject == .leaks && leakChecks != nil)
+        }
+        let columns = [
+            GridItem(.flexible(minimum: 340), spacing: 12, alignment: .top),
+            GridItem(.flexible(minimum: 340), spacing: 12, alignment: .top)
+        ]
+        return Surface(p, padding: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    SectionHeading(title: "检测明细", p: p)
+                    Spacer(minLength: 4)
+                    Text("点击任意分组展开各项详情")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
                 }
-                ForEach(subjects) { subject in
-                    let rows = checks.sections[subject] ?? []
-                    Divider()
-                    DisclosureGroup {
-                        VStack(spacing: 6) {
-                            ForEach(rows) { row in
-                                environmentTile(row, historical: historical, previous: previous[row.id])
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                    ForEach(subjects) { subject in
+                        let rows = checks.sections[subject] ?? []
+                        let issueCount = rows.filter { ["fail", "warn"].contains($0.state) }.count
+                        let unknownCount = rows.filter { $0.state == "unknown" }.count
+                        let badgeText: String = {
+                            if historical { return "\(rows.count) 项 · 历史" }
+                            if issueCount > 0 { return "\(issueCount) 项待处理" }
+                            if unknownCount > 0 { return "\(unknownCount) 项待确认" }
+                            return "\(rows.count) 项正常"
+                        }()
+                        let badgeColor: Color = historical ? p.secondary : issueCount > 0 ? p.red : unknownCount > 0 ? p.amber : p.mint
+                        DisclosureGroup {
+                            VStack(spacing: 6) {
+                                ForEach(rows) { row in
+                                    environmentTile(row, historical: historical, previous: previous[row.id])
+                                }
+                                if subject == .exit, let local = result.display_facts?.local {
+                                    EnvironmentModeTile(local: local, p: p, stale: historical)
+                                }
+                                if subject == .leaks, let leakChecks {
+                                    EnvironmentWebRTCTile(state: leakChecks.rtc, p: p, stale: historical, open: { openLeakCheck(.webrtc) })
+                                }
+                            }.padding(.top, 8)
+                        } label: {
+                            HStack(alignment: .center, spacing: 10) {
+                                Text(subject.index)
+                                    .font(WatchTypography.monoSmall)
+                                    .foregroundStyle(p.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(subject.rawValue).font(WatchTypography.bodyStrong)
+                                    Text(subject.summary(rows, historical: historical, rtc: leakChecks?.rtc))
+                                        .font(WatchTypography.small)
+                                        .foregroundStyle(p.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 6)
+                                Badge(text: badgeText, color: badgeColor)
                             }
-                            if subject == .exit, let local = result.display_facts?.local {
-                                EnvironmentModeTile(local: local, p: p, stale: historical)
-                            }
-                            if subject == .leaks, let leakChecks {
-                                EnvironmentWebRTCTile(state: leakChecks.rtc, p: p, stale: historical, open: { openLeakCheck(.webrtc) })
-                            }
-                        }.padding(.top, 6)
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(subject.index).font(WatchTypography.mono).foregroundStyle(p.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(subject.rawValue).font(WatchTypography.bodyStrong)
-                                Text(subject.summary(rows, historical: historical, rtc: leakChecks?.rtc))
-                                    .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+                        .padding(12)
+                        .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+                    }
                 }
             }.foregroundStyle(p.text)
         }
@@ -393,16 +447,27 @@ struct SwitcherPage: View {
         return "\(unavailable) 暂未稳定；自动刷新会等待有效上下文后重试。"
     }
     private var environmentAdjustment: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("当系统时区、地区格式或 IPv6 与本轮出口不一致时，可在此生成具体的系统环境对齐预览并一键应用；VPN 双模式与监督预期请前往「保护与设置 → 01 · 公用底座」管理。")
-                .font(WatchTypography.caption).foregroundStyle(p.secondary)
-            HStack {
-                Button { Task { await store.detectEnvironment() } } label: { Label("自动检测并生成修复建议", systemImage: "wand.and.stars") }
-                    .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
-                Button { Task { await store.inspectEnvironment() } } label: { Label("读取本机与已接受参考", systemImage: "desktopcomputer") }.disabled(store.busy)
-                Button("按已接受参考生成修复预览") {
-                    Task { await store.preview("repair"); showReview = store.plan != nil }
-                }.disabled(store.busy || store.hasUnsavedSettings)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("当系统时区、地区格式或 IPv6 与本轮出口不一致时，可生成对齐预览并一键应用；VPN 双模式与监督预期请前往「VPN 与节点」管理。")
+                    .font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Spacer(minLength: 8)
+                HStack(spacing: 8) {
+                    Button { Task { await store.detectEnvironment() } } label: { Label("自动检测并生成建议", systemImage: "wand.and.stars") }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
+                    Button { Task { await store.inspectEnvironment() } } label: { Label("读取本机基准", systemImage: "desktopcomputer") }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.busy)
+                    Button("按基准预览修复") {
+                        Task { await store.preview("repair"); showReview = store.plan != nil }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.busy || store.hasUnsavedSettings)
+                }
             }
             if let observation = store.environment {
                 environmentValues(store.candidate?.rows ?? observation.rows)
@@ -424,20 +489,51 @@ struct SwitcherPage: View {
         }
     }
     private func environmentValues(_ rows: [EnvironmentValueRow]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let columns = [GridItem(.adaptive(minimum: 260, maximum: 420), spacing: 10, alignment: .top)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
             ForEach(rows) { row in
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(row.title).font(WatchTypography.bodyStrong)
-                    Text("实测：" + row.current).foregroundStyle(p.text)
-                    Text("已接受参考：" + row.target).foregroundStyle(p.secondary)
-                    if !row.proposed.isEmpty { Text("本次候选：" + row.proposed).foregroundStyle(p.blue) }
+                let matched = !row.current.isEmpty && row.current == row.target && row.proposed.isEmpty
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(row.title)
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Badge(
+                            text: !row.proposed.isEmpty ? "待对齐" : matched ? "已一致" : "有差异",
+                            color: !row.proposed.isEmpty ? p.blue : matched ? p.mint : p.amber
+                        )
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("实测").font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(row.current).font(WatchTypography.monoSmall).foregroundStyle(p.text).lineLimit(1)
+                    }
+                    if !matched || !row.proposed.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("基准").font(WatchTypography.small).foregroundStyle(p.secondary)
+                            Text(row.target).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).lineLimit(1)
+                        }
+                    }
+                    if !row.proposed.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("建议").font(WatchTypography.small).foregroundStyle(p.blue)
+                            Text(row.proposed).font(WatchTypography.monoSmall).foregroundStyle(p.blue).lineLimit(1)
+                        }
+                    }
                     DisclosureGroup("来源与确认记录") {
-                        Text("实测来源：" + row.source)
-                        Text("参考来源：" + row.target_source)
-                        if !row.proposed_source.isEmpty { Text("候选来源：" + row.proposed_source) }
-                    }.font(WatchTypography.small).foregroundStyle(p.secondary)
-                }.font(WatchTypography.caption).textSelection(.enabled).padding(.vertical, 10)
-                Divider()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("实测来源：" + row.source)
+                            Text("参考来源：" + row.target_source)
+                            if !row.proposed_source.isEmpty { Text("候选来源：" + row.proposed_source) }
+                        }.padding(.top, 4)
+                    }.font(.system(size: 11)).foregroundStyle(p.secondary)
+                }
+                .textSelection(.enabled)
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
             }
         }
     }

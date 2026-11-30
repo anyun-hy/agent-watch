@@ -236,7 +236,7 @@ def build_plan(run_dir: Path) -> tuple[list[Step], dict]:
         Step("swift.production_typecheck", "build", [["xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5",
               "-parse-as-library", "-typecheck", "-target", f"arm64-apple-macosx{minimum}",
               "-module-cache-path", str(run_dir / "swift-cache"), "-framework", "SwiftUI", "-framework", "AppKit",
-              "-framework", "WebKit", *source_paths(["monitor/Sources/*.swift"])]], timeout_seconds=900),
+              "-framework", "WebKit", "-framework", "MapKit", *source_paths(["monitor/Sources/*.swift"])]], timeout_seconds=900),
     ]
     for file in sorted((ROOT / "monitor/tests").glob("test_*.cjs")):
         steps.append(Step("js." + file.stem, "test", [["node", str(file)]], test_files=[str(file.relative_to(ROOT))]))

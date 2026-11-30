@@ -102,7 +102,7 @@ if [[ ! -d "$SDK" ]]; then SDK=$(xcrun --sdk macosx --show-sdk-path); fi
 for CW_TARGET_ARCH in $CW_TARGETS; do
   "$SWIFTC" -swift-version 5 -O -parse-as-library -target "$CW_TARGET_ARCH-apple-macosx$CW_MACOS_MINIMUM" \
     -sdk "$SDK" -module-cache-path "$ROOT/build/module-cache" \
-    -framework SwiftUI -framework AppKit -framework WebKit "$ROOT"/Sources/*.swift \
+    -framework SwiftUI -framework AppKit -framework WebKit -framework MapKit "$ROOT"/Sources/*.swift \
     -o "$ROOT/build/AgentWatch.$CW_TARGET_ARCH"
 
   # Build the ControlledEntry desktop wrapper binary
