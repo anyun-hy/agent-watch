@@ -8,40 +8,121 @@ struct AccountSlotCard: View {
     var lastSelected = false
     var actionTitle: String?
 
+    private var hasStoredData: Bool {
+        account.current
+            || account.stored
+            || account.login_state == "logged_in"
+            || account.profile_state == "present"
+            || (account.account_label?.isEmpty == false)
+    }
+
+    private var statusBadge: (text: String, color: Color) {
+        if account.current { return ("使用中", p.mint) }
+        if hasStoredData {
+            if account.login_state == "logged_in" {
+                return (lastSelected ? "已登录 · 上次选用" : "已登录", p.blue)
+            }
+            return (lastSelected ? "有资料 · 上次选用" : "已保存资料", p.blue)
+        }
+        return ("空槽位", p.secondary)
+    }
+
     var body: some View {
-        let tint = account.current ? p.mint : p.blue
-        HStack(spacing: 11) {
-            Text(verbatim: account.id)
-                .font(WatchTypography.title).foregroundStyle(tint)
-                .frame(width: 32, height: 36)
-                .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityHidden(true)
+        let active = account.current
+        let filled = hasStoredData
+        let badge = statusBadge
+        let accent: Color = active ? p.mint : filled ? p.blue : p.secondary
+
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Text(verbatim: account.id)
+                    .font(WatchTypography.title)
+                    .foregroundStyle(active ? .white : filled ? p.blue : p.secondary.opacity(0.7))
+                    .frame(width: 34, height: 38)
+                    .background(
+                        active ? p.mint : filled ? p.blue.opacity(0.12) : p.elevated.opacity(0.5),
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(
+                                active ? Color.clear : filled ? p.blue.opacity(0.32) : p.border.opacity(0.5),
+                                lineWidth: 1
+                            )
+                    )
+                if filled && !active {
+                    Circle()
+                        .fill(p.mint)
+                        .frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(p.surface, lineWidth: 1.5))
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityHidden(true)
+
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
-                    Text("账号 \(account.id)").font(WatchTypography.bodyStrong)
-                    if lastSelected && !account.current { Text("上次选用").font(WatchTypography.small).foregroundStyle(p.secondary) }
+                    Text("账号 \(account.id)")
+                        .font(WatchTypography.bodyStrong)
+                        .foregroundStyle(filled ? p.text : p.secondary)
+                    Badge(text: badge.text, color: badge.color)
                 }
                 if let name = account.account_label, !name.isEmpty {
-                    Text(name).font(WatchTypography.bodyStrong).lineLimit(2)
+                    Text(name)
+                        .font(WatchTypography.bodyStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
                         .help("保存时的账号：" + name)
                 }
-                Text(summary).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(summary)
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(filled ? p.secondary : p.secondary.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            if account.current {
-                Badge(text: "当前", color: tint)
+            if active {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(p.mint)
             } else {
                 HStack(spacing: 4) {
-                    if let actionTitle { Text(actionTitle).font(WatchTypography.captionStrong) }
-                    Image(systemName: "arrow.right").accessibilityHidden(true)
-                }.foregroundStyle(tint)
+                    if !filled {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 12))
+                            .accessibilityHidden(true)
+                    }
+                    if let actionTitle {
+                        Text(actionTitle)
+                            .font(filled ? WatchTypography.captionStrong : WatchTypography.caption)
+                    }
+                    if filled {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, filled ? 10 : 6)
+                .padding(.vertical, filled ? 5 : 3)
+                .background(filled ? p.blue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading).padding(12)
-        .background(account.current ? p.mint.opacity(0.07) : p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(account.current ? tint.opacity(0.40) : p.border))
-        .contentShape(RoundedRectangle(cornerRadius: 9))
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        .padding(12)
+        .background(
+            active ? p.mint.opacity(0.09) : filled ? p.surface : p.background.opacity(0.55),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .overlay {
+            if filled {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(active ? p.mint.opacity(0.55) : p.blue.opacity(0.42), lineWidth: active ? 1.5 : 1)
+            } else {
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(p.border.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .combine)
     }
 }

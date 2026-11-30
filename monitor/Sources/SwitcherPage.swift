@@ -252,6 +252,11 @@ struct SwitcherPage: View {
                         environmentAdjustment.padding(.top, 14)
                     }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                 }
+                .onChange(of: showEnvironmentAdjustment) { _, expanded in
+                    if expanded && store.environment == nil && store.candidate == nil && !store.busy {
+                        Task { await store.inspectEnvironment() }
+                    }
+                }
                 HStack(spacing: 16) {
                     Label("悬停查看完整依据 · 点击固定 · Esc 关闭", systemImage: "cursorarrow")
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
@@ -267,6 +272,11 @@ struct SwitcherPage: View {
                     DisclosureGroup("系统地区、时区与环境对齐修复", isExpanded: $showEnvironmentAdjustment) {
                         environmentAdjustment.padding(.top, 14)
                     }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
+                }
+                .onChange(of: showEnvironmentAdjustment) { _, expanded in
+                    if expanded && store.environment == nil && store.candidate == nil && !store.busy {
+                        Task { await store.inspectEnvironment() }
+                    }
                 }
             }
         }
@@ -449,19 +459,25 @@ struct SwitcherPage: View {
     private var environmentAdjustment: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
-                Text("当系统时区、地区格式或 IPv6 与本轮出口不一致时，可生成对齐预览并一键应用；VPN 双模式与监督预期请前往「VPN 与节点」管理。")
+                Text("当系统时区、地区格式或 IPv6 与本轮出口不一致时，可一键联网生成对齐预览；VPN 双模式与监督预期请前往「VPN 与节点」管理。")
                     .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
-                    Button { Task { await store.detectEnvironment() } } label: { Label("自动检测并生成建议", systemImage: "wand.and.stars") }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
-                    Button { Task { await store.inspectEnvironment() } } label: { Label("读取本机基准", systemImage: "desktopcomputer") }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(store.busy)
-                    Button("按基准预览修复") {
+                    Button {
+                        Task {
+                            await store.detectEnvironment()
+                            if store.candidate != nil && !store.failure {
+                                await store.previewEnvironment()
+                            }
+                        }
+                    } label: {
+                        Label("联网检测并生成对齐预览", systemImage: "wand.and.stars")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
+
+                    Button("按已保存基准修复") {
                         Task { await store.preview("repair"); showReview = store.plan != nil }
                     }
                     .buttonStyle(.bordered)
@@ -469,30 +485,109 @@ struct SwitcherPage: View {
                     .disabled(store.busy || store.hasUnsavedSettings)
                 }
             }
-            if let observation = store.environment {
-                environmentValues(store.candidate?.rows ?? observation.rows)
+            if let rows = store.candidate?.rows ?? store.environment?.rows, !rows.isEmpty {
+                environmentValues(rows)
+            } else if store.busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在读取本机系统环境基准…").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                }
             }
             if let candidate = store.candidate {
-                Text("候选采样于 \(timeLabel(candidate.observed_at)) · 有效至 \(timeLabel(candidate.expires_at))").font(WatchTypography.caption).foregroundStyle(p.blue)
-                Toggle("应用候选的地区、日期、时区及所需 IPv6 设置；Claude 保持英文", isOn: $store.setupApplyEnvironment).disabled(store.busy)
-                Button("预览具体变更") { Task { await store.previewEnvironment() } }.disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
+                HStack(spacing: 12) {
+                    Text("联网候选采样于 \(timeLabel(candidate.observed_at)) · 有效至 \(timeLabel(candidate.expires_at))")
+                        .font(WatchTypography.caption).foregroundStyle(p.blue)
+                    Spacer(minLength: 4)
+                    Toggle("对齐地区、日期、时区及所需 IPv6（Claude 保持英文）", isOn: $store.setupApplyEnvironment)
+                        .font(WatchTypography.caption)
+                        .controlSize(.small)
+                        .disabled(store.busy)
+                }
                 if let plan = store.setupPlan {
-                    ForEach(plan.actions) { action in changeRow(action) }
-                    Button("应用所列系统变更") {
-                        pendingTitle = "应用环境修复"
-                        pendingMessage = plan.rows.filter { !$0.proposed.isEmpty }.map { $0.title + "：" + $0.target + " → " + $0.proposed }.joined(separator: "\n")
-                            + "\n\n" + plan.actions.map { $0.title + "：" + ($0.detail ?? "请核对权限范围") }.joined(separator: "\n")
-                        pendingAction = "应用所列变更"; pendingDestructive = false; pendingArguments = []; applyingSetup = true; confirmation = true
-                    }.buttonStyle(.borderedProminent).disabled(!store.setupCanConfirm)
+                    if plan.actions.isEmpty {
+                        InlineNotice(
+                            title: "本机系统环境已与当前出口一致",
+                            detail: "时区、地区格式、语言及 IPv6 均已对齐，无需修改系统设置。",
+                            symbol: "checkmark.circle",
+                            tint: p.mint,
+                            p: p
+                        )
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(plan.actions) { action in changeRow(action) }
+                            Button("应用所列系统变更") {
+                                pendingTitle = "应用环境修复"
+                                pendingMessage = plan.rows.filter { !$0.proposed.isEmpty }.map { $0.title + "：" + $0.target + " → " + $0.proposed }.joined(separator: "\n")
+                                    + "\n\n" + plan.actions.map { $0.title + "：" + ($0.detail ?? "请核对权限范围") }.joined(separator: "\n")
+                                pendingAction = "应用所列变更"; pendingDestructive = false; pendingArguments = []; applyingSetup = true; confirmation = true
+                            }.buttonStyle(.borderedProminent).disabled(!store.setupCanConfirm)
+                        }
+                    }
+                } else {
+                    Button("生成具体变更预览") { Task { await store.previewEnvironment() } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.busy || store.hasUnsavedSettings || store.setupRecoveryRequired)
                 }
             }
         }
     }
+    private func cleanedEnvironmentValue(_ raw: String, id: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id == "language" && text.hasPrefix("(") && text.hasSuffix(")") {
+            text = String(text.dropFirst().dropLast())
+                .replacingOccurrences(of: "\"", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+    private func alignmentStatus(for row: EnvironmentValueRow) -> (label: String, color: Color, showBaseline: Bool) {
+        if !row.proposed.isEmpty {
+            return ("待对齐", p.blue, true)
+        }
+        let current = cleanedEnvironmentValue(row.current, id: row.id)
+        if current.isEmpty || current == "未知" || row.source.contains("未联网") {
+            return ("待联网检测", p.secondary, !row.target.isEmpty && row.id != "ip")
+        }
+        if row.id == "ip" {
+            return ("历史基线", p.mint, false)
+        }
+        if row.id == "language" {
+            let lower = current.lowercased()
+            let targetLower = row.target.lowercased()
+            if (lower == "en" || lower.hasPrefix("en-") || lower.hasPrefix("en_")) && (targetLower == "english" || targetLower.hasPrefix("en")) {
+                return ("已一致", p.mint, false)
+            }
+        }
+        if current == row.target {
+            return ("已一致", p.mint, false)
+        }
+        return ("有差异", p.amber, true)
+    }
     private func environmentValues(_ rows: [EnvironmentValueRow]) -> some View {
-        let columns = [GridItem(.adaptive(minimum: 260, maximum: 420), spacing: 10, alignment: .top)]
+        let systemIDs: Set<String> = ["country", "ip", "timezone", "locale", "language"]
+        let systemRows = rows.filter { systemIDs.contains($0.id) }
+        let proxyRows = rows.filter { !systemIDs.contains($0.id) }
+        let proxyDiffCount = proxyRows.filter { alignmentStatus(for: $0).label == "有差异" || alignmentStatus(for: $0).label == "待对齐" }.count
+        return VStack(alignment: .leading, spacing: 10) {
+            if !systemRows.isEmpty {
+                environmentValueGrid(systemRows)
+            }
+            if !proxyRows.isEmpty {
+                DisclosureGroup("代理与网络基准参考（\(proxyRows.count) 项 · \(proxyDiffCount == 0 ? "全部一致" : "\(proxyDiffCount) 项有差异")）") {
+                    environmentValueGrid(proxyRows).padding(.top, 8)
+                }
+                .font(WatchTypography.caption)
+                .foregroundStyle(proxyDiffCount > 0 ? p.amber : p.secondary)
+            }
+        }
+    }
+    private func environmentValueGrid(_ rows: [EnvironmentValueRow]) -> some View {
+        let columns = [GridItem(.adaptive(minimum: 230, maximum: 380), spacing: 10, alignment: .top)]
         return LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
             ForEach(rows) { row in
-                let matched = !row.current.isEmpty && row.current == row.target && row.proposed.isEmpty
+                let status = alignmentStatus(for: row)
+                let displayCurrent = cleanedEnvironmentValue(row.current, id: row.id)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(row.title)
@@ -500,16 +595,16 @@ struct SwitcherPage: View {
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        Badge(
-                            text: !row.proposed.isEmpty ? "待对齐" : matched ? "已一致" : "有差异",
-                            color: !row.proposed.isEmpty ? p.blue : matched ? p.mint : p.amber
-                        )
+                        Badge(text: status.label, color: status.color)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("实测").font(WatchTypography.small).foregroundStyle(p.secondary)
-                        Text(row.current).font(WatchTypography.monoSmall).foregroundStyle(p.text).lineLimit(1)
+                        Text(displayCurrent.isEmpty ? "未取得" : displayCurrent)
+                            .font(WatchTypography.monoSmall)
+                            .foregroundStyle(displayCurrent == "未知" || displayCurrent.isEmpty ? p.secondary : p.text)
+                            .lineLimit(1)
                     }
-                    if !matched || !row.proposed.isEmpty {
+                    if status.showBaseline && !row.target.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text("基准").font(WatchTypography.small).foregroundStyle(p.secondary)
                             Text(row.target).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).lineLimit(1)
