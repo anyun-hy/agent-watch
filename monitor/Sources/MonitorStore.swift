@@ -62,13 +62,15 @@ final class MonitorStore: ObservableObject {
     private var diagnosticContext = DiagnosticContextTracker()
     private var refreshGate = MonitorRefreshGate()
     private var notificationRequestGeneration = 0
+    private var lastObservedLiveExitIP: String?
     init(leakChecks: LeakCheckStore? = nil, aiChecks: AIProbeStore? = nil, switcher: SwitcherStore? = nil) {
         self.leakChecks = leakChecks ?? LeakCheckStore()
         self.aiChecks = aiChecks ?? AIProbeStore()
         self.switcher = switcher ?? SwitcherStore()
-        self.managedEntryControl = ManagedEntryControl(isFixture: self.switcher.isFixture)
-        self.managedVpn = ManagedVpnStore(isFixture: self.switcher.isFixture)
-        self.ipIntel = IpIntelStore(isFixture: self.switcher.isFixture)
+        let fixtureMode = self.switcher.isFixture || self.leakChecks.isFixture || self.aiChecks.isFixture
+        self.managedEntryControl = ManagedEntryControl(isFixture: fixtureMode)
+        self.managedVpn = ManagedVpnStore(isFixture: fixtureMode)
+        self.ipIntel = IpIntelStore(isFixture: fixtureMode)
         switcherReady = self.switcher.$busy.combineLatest(self.switcher.$readingEnvironment)
             .filter { busy, _ in !busy }.receive(on: DispatchQueue.main)
             .sink { [weak self] _, readingEnvironment in
@@ -160,6 +162,9 @@ final class MonitorStore: ObservableObject {
                         self.refreshBackgroundIfNeeded(at: Date(), force: true)
                         self.refresh()
                         self.historyUpdated.send()
+                    }
+                    if self.automatic && !self.initializing {
+                        self.ipIntel.refreshIfStaleOnWake()
                     }
                 }
             }
@@ -374,6 +379,7 @@ final class MonitorStore: ObservableObject {
     func acceptSnapshot(_ value: MonitorSnapshot, receivedAt: Date) {
         // First-run and normal observation share this publication path.
         // Backend capture time remains authoritative; rereads cannot renew it.
+        let hadLiveEgress = (liveEgress != nil)
         now = max(receivedAt, Date(timeIntervalSince1970: value.capturedAt))
         error = nil
         if MonitorSnapshotTiming.isCurrent(capturedAt: value.capturedAt, now: now.timeIntervalSince1970) {
@@ -390,6 +396,25 @@ final class MonitorStore: ObservableObject {
         // observation. Otherwise a recovered sampler can leave a fresh
         // receipt marked incomplete until an unrelated later clock tick.
         advanceClock(at: now)
+        if let currentLive = liveEgress {
+            let liveIP = currentLive.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !liveIP.isEmpty {
+                let previousLiveIP = lastObservedLiveExitIP
+                lastObservedLiveExitIP = liveIP
+                if !initializing {
+                    ipIntel.noteLiveExit(liveIP)
+                }
+                if automatic, let previousLiveIP, previousLiveIP != liveIP {
+                    switcher.invalidateCurrentEnvironmentRequest()
+                }
+                if !hadLiveEgress,
+                   transition != .changed,
+                   liveIP == currentEnvironmentExitIP(switcher.currentEnvironment),
+                   let enriched = currentEnvironmentRefreshContext() {
+                    environmentRefreshScheduler.adoptEquivalentContext(enriched)
+                }
+            }
+        }
         if automatic && transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
         if automatic && !initializing {
             refreshEnvironmentIfNeeded()
@@ -432,6 +457,31 @@ final class MonitorStore: ObservableObject {
         guard live else { return nil }
         return snapshot?.vpnSupervision
     }
+    var liveEgress: LiveEgressModel? {
+        guard live,
+              let candidate = channelSubscription.liveEgress ?? snapshot?.channelSupervision?.live_egress else {
+            return nil
+        }
+        let ip = candidate.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ip.isEmpty,
+              candidate.observed_at.isFinite,
+              now.timeIntervalSince1970 - candidate.observed_at >= -5 else {
+            return nil
+        }
+        return candidate
+    }
+    func isEnvironmentReceiptStillLiveSupervised(_ result: CurrentEnvironmentReceipt) -> Bool {
+        guard live, !switcher.currentEnvironmentIsHistorical else { return false }
+        guard currentDiagnosticContext() != nil || liveEgress != nil else { return false }
+        if let liveIP = liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines),
+           !liveIP.isEmpty,
+           let receiptIP = currentEnvironmentExitIP(result),
+           receiptIP != liveIP {
+            return false
+        }
+        guard let stable = environmentRefreshScheduler.stableContext else { return false }
+        return stable == currentEnvironmentRefreshContext()
+    }
     var vpnExpectationDifferences: [VpnFieldDiffModel] {
         vpnSupervision?.differences ?? []
     }
@@ -473,10 +523,14 @@ final class MonitorStore: ObservableObject {
     }
     private func refreshEnvironmentIfNeeded() {
         guard !initializing else { return }
-        let usableContext = currentDiagnosticContext()
+        let usableContext = currentEnvironmentRefreshContext()
         let busy = switcher.readingEnvironment || switcher.busy
-        guard environmentRefreshScheduler.claim(context: usableContext, now: Date(), switcherBusy: busy,
-              observedAt: snapshot?.proxy.map { Date(timeIntervalSince1970: $0.observedAt) }) != nil else {
+        guard let trigger = environmentRefreshScheduler.claim(
+            context: usableContext,
+            now: Date(),
+            switcherBusy: busy,
+            observedAt: snapshot?.proxy.map { Date(timeIntervalSince1970: $0.observedAt) }
+        ) else {
             if usableContext == nil, case .rustCandidate? = BundledBackendVariant.current() {
                 LeakDiagnosticTrace.shared.schedule(kind: "dns", event: "schedule_context_missing")
             }
@@ -485,21 +539,66 @@ final class MonitorStore: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.scheduleEvidenceExpiry() }
-            guard self.currentDiagnosticContext() == usableContext else {
-                self.environmentRefreshScheduler.complete(context: usableContext, accepted: false, now: Date())
+            guard self.currentEnvironmentRefreshContext() == usableContext else {
+                self.environmentRefreshScheduler.complete(context: usableContext, accepted: false, now: Date(), superseded: true)
+                self.refreshEnvironmentIfNeeded()
                 return
             }
+            let previousEnvIP = self.currentEnvironmentExitIP(self.switcher.currentEnvironment)
             let accepted = await self.switcher.detectCurrentEnvironment()
-            // Do not let a read begun on an older proxy identity publish a
-            // complete environment/launch-preview pair after a new identity
+            // Do not let a read begun on an older proxy/egress identity publish
+            // a complete environment/launch-preview pair after a new identity
             // was confirmed while it was running.
-            guard self.currentDiagnosticContext() == usableContext else {
-                self.environmentRefreshScheduler.complete(context: usableContext, accepted: false, now: Date())
+            let latestContext = self.currentEnvironmentRefreshContext()
+            let proxyPart = usableContext?.components(separatedBy: ";").first
+            let latestProxyPart = latestContext?.components(separatedBy: ";").first
+            if latestProxyPart != proxyPart || (self.liveEgress != nil && latestContext != usableContext) {
+                self.environmentRefreshScheduler.complete(context: usableContext, accepted: false, now: Date(), superseded: true)
+                self.refreshEnvironmentIfNeeded()
                 return
             }
-            self.environmentRefreshScheduler.complete(context: usableContext, accepted: accepted, now: Date(),
-                validUntil: self.switcher.currentEnvironment?.expires_at)
+            let committedContext = self.currentEnvironmentRefreshContext() ?? usableContext
+            self.environmentRefreshScheduler.complete(context: committedContext, accepted: accepted, now: Date())
+            if accepted, !self.switcher.isFixture {
+                let updatedEnvIP = self.currentEnvironmentExitIP(self.switcher.currentEnvironment)
+                if (trigger == .changed || updatedEnvIP != previousEnvIP),
+                   self.aiChecks.all.result != nil,
+                   !self.aiChecks.all.running {
+                    self.aiChecks.start(.all)
+                }
+            }
         }
+    }
+    private func currentVpnEpochKey() -> String? {
+        if let epoch = liveEgress?.vpn_epoch_id?.trimmingCharacters(in: .whitespacesAndNewlines), !epoch.isEmpty {
+            return epoch
+        }
+        for family in ["claude", "openai"] {
+            if let state = snapshot?.channelSupervision?.families[family], let epoch = state.vpn_epoch {
+                return "\(epoch.observer_boot_id):\(epoch.change_generation)"
+            }
+        }
+        return nil
+    }
+    private func currentEnvironmentExitIP(_ result: CurrentEnvironmentReceipt?) -> String? {
+        guard let result else { return nil }
+        if let ip = result.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines), !ip.isEmpty {
+            return ip
+        }
+        guard let raw = result.rows.first(where: { $0.id == "egress" })?.current,
+              let first = raw.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !first.isEmpty, first != "unknown" else {
+            return nil
+        }
+        return first
+    }
+    private func currentEnvironmentRefreshContext() -> String? {
+        environmentEventContext(
+            proxyContext: currentDiagnosticContext(),
+            liveEgress: liveEgress,
+            vpnEpochKey: currentVpnEpochKey(),
+            fallbackExitIP: currentEnvironmentExitIP(switcher.currentEnvironment)
+        )
     }
     private func context(from value: ProxySnapshot?) -> String? {
         guard let value, value.entryState == "verified", value.apiState == "available",
@@ -538,12 +637,15 @@ final class MonitorStore: ObservableObject {
         if startSnapshotPolling { start() }
     }
     func finishInitialization() {
-        // Preserve the exact receipts just checked; normal polling adopts them
-        // instead of clearing or immediately recollecting all page data.
-        environmentRefreshScheduler.complete(context: currentDiagnosticContext(), accepted: true, now: Date(),
-            validUntil: switcher.currentEnvironment?.expires_at)
+        // Preserve the exact receipts just checked; event-driven supervision adopts
+        // them instead of clearing or immediately recollecting all page data.
+        environmentRefreshScheduler.complete(context: currentEnvironmentRefreshContext(), accepted: true, now: Date())
         initializing = false
         referenceQueriesEnabled = true
+        if !switcher.isFixture,
+           let ip = liveEgress?.ip ?? currentEnvironmentExitIP(switcher.currentEnvironment) {
+            ipIntel.noteLiveExit(ip)
+        }
     }
     private func retainedDiagnosticContext() -> String? {
         guard !hasExplicitProxyFailure else { return nil }
@@ -603,6 +705,9 @@ final class MonitorStore: ObservableObject {
         refreshServerReference()
     }
     private var graphEgress: (ip: String?, time: Double?) {
+        if let live = liveEgress {
+            return (live.ip, live.observed_at)
+        }
         guard let background = switcher.background,
               0 <= now.timeIntervalSince1970 - background.observed_at,
               now.timeIntervalSince1970 - background.observed_at <= 30,

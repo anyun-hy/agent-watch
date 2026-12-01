@@ -85,6 +85,7 @@ def production_models() -> str:
         (SWITCHER, "BackgroundServiceRow"),
         (SWITCHER, "PolicyIssue"),
         (SWITCHER, "BackgroundServiceReceipt"),
+        (SWITCHER, "SlotPassportModel"),
         (SWITCHER, "SwitcherAccountSlot"),
         (SWITCHER, "SwitcherAccountState"),
         (SWITCHER, "AIDesktopInstallInfo"),
@@ -115,6 +116,7 @@ def production_models() -> str:
         (MODELS, "VpnMatchWire"),
         (MODELS, "ChannelReadinessTone"),
         (MODELS, "FamilyChannelMonitorState"),
+        (MODELS, "LiveEgressModel"),
         (MODELS, "ChannelMonitorSnapshot"),
         (MODELS, "ChannelMonitorSubscriptionStore"),
         (MODELS, "VpnFieldDiffModel"),
@@ -246,6 +248,33 @@ struct RustSwiftReceiptContract {
                                               saved_policy_version: pv2, families: [:])
         require(subStore.applySnapshot(restarted), "U01: new producer could not start a new sequence")
         require(subStore.effectiveState(for: "claude", now: 1006, live: true) == nil, "U01: producer restart retained obsolete family")
+        let liveWire: [String: Any] = [
+            "producer_boot_id": "boot-2",
+            "snapshot_seq": 2,
+            "captured_at": 1007.0,
+            "saved_policy_version": ["policy_digest": "p2", "guard_policy_digest": "g1"],
+            "families": [:],
+            "live_egress": [
+                "ip": "106.178.135.200",
+                "country": "JP",
+                "city": "Tokyo",
+                "asn": "AS2516 KDDI",
+                "is_hosting": false,
+                "observed_at": 1007.0,
+                "vpn_mode": "rule",
+                "selected_node": "JP-11",
+                "proxy_chain": ["AI", "JP-11"],
+                "context_id": "ctx-live",
+                "vpn_epoch_id": "vpn-2:4"
+            ]
+        ]
+        let decodedLive = try decoder.decode(ChannelMonitorSnapshot.self, from: JSONSerialization.data(withJSONObject: liveWire))
+        require(decodedLive.live_egress?.ip == "106.178.135.200" && decodedLive.live_egress?.city == "Tokyo",
+                "U01: live_egress did not decode from ChannelMonitorSnapshot JSON")
+        require(decodedLive.live_egress?.proxy_chain == ["AI", "JP-11"] && decodedLive.live_egress?.vpn_epoch_id == "vpn-2:4",
+                "U01: live_egress chain and epoch did not decode")
+        require(subStore.applySnapshot(decodedLive) && subStore.liveEgress?.ip == "106.178.135.200",
+                "U01: ChannelMonitorSubscriptionStore did not retain live_egress")
         require(famState1.isConfirmedFlowBlocked == false, "U01: pendingApply / forwarding must never report isConfirmedFlowBlocked")
 
         // Verify isConfirmedFlowBlocked requires both display_state == .blocked and policy_sync_state == .applied with 0 active flows

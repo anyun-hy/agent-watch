@@ -22,7 +22,8 @@
 
 在确认服务已停止、路径身份和归属正确之后，清理 Watch 自身的以下数据和残留；不存在的项跳过：
 
-- `~/Library/Application Support/ClaudeWatch`：包括 Watch 的账号快照、设置、日志、状态和运行组件。
+- `~/Library/Application Support/ClaudeWatch`（及旧版 `~/Library/Application Support/Claude Watch Accounts`）：包括 Watch 的设置、日志、状态和运行组件。
+- `~/.cache/io.darwin.prefetch` 与 `~/.cache/io.darwin.webcache`：Watch 自有的加密卡槽胶囊/通行证/VPN 凭据库与受控隔离浏览器缓存（不影响 `~/.cache` 下其他用户工具）。
 - `~/Library/Preferences/io.local.watchpanel.plist`，以及实际存在且已核实属于该应用的缓存、日志、WebKit、HTTP 存储、容器或保存状态。
 - `~/Library/LaunchAgents/io.local.claudewatch.agent.plist`、`io.local.claudewatch.update.plist` 及其对应的 Watch 用户任务；先核验任务定义，停止并清理属于本工具的项。
 - 本次卸载创建的 `~/.Trash/ClaudeWatch-removed-<标识>`：核对其来源和内容后仅清理该目录，不清空整个废纸篓。

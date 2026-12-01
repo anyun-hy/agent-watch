@@ -64,7 +64,7 @@ fn fixture_config() -> Config {
         configured: true, proxy_mode: "tag".into(), proxy_url: config.proxy_url.clone(),
         running_mode: Some("rule".into()), ..Default::default()
     });
-    config
+    Config::from_value(config.value().unwrap()).unwrap()
 }
 fn fixture_supervisor(
     storage: StateStore,
@@ -2301,4 +2301,621 @@ impl ChannelSystem {
             })
             .collect())
     }
+}
+
+#[test]
+fn pre_dial_egress_gate_coalesces_concurrent_connects_and_blocks_zero_bytes_after_5s_idle_ip_drift() {
+    use claude_watch_core::channel::ChannelPermitState;
+    use claude_watch_runtime::egress_watch::{
+        format_vpn_epoch_id, LiveEgressSnapshot, PreDialEgressGate,
+    };
+    use std::sync::{atomic::AtomicUsize, Barrier, Mutex};
+
+    let (_dir, store) = setup_store();
+    let now = 1_710_000_000.0;
+    seed_receipts(&store, now, "JP");
+
+    let clock = Arc::new(Mutex::new(now + 0.2));
+    let enforcer = Arc::new(LocalTunnelEnforcer::new("pre-dial-zero-byte"));
+    enforcer.activate_interception(now).unwrap();
+
+    // Count actual upstream dials toward Anthropic/OpenAI: must stay 0 when IP drifts!
+    let upstream_dials = Arc::new(AtomicUsize::new(0));
+    let dials_for_connector = upstream_dials.clone();
+    let server_peers: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
+    let peers_for_connector = server_peers.clone();
+    enforcer
+        .set_upstream_connector(move |_ep| {
+            dials_for_connector.fetch_add(1, Ordering::SeqCst);
+            let (client_side, server_side) = UnixStream::pair()?;
+            peers_for_connector.lock().unwrap().push(server_side);
+            Ok(TunnelStream::Unix(client_side))
+        })
+        .unwrap();
+
+    let (receipt_tx, receipt_rx) = mpsc::channel();
+    enforcer
+        .set_receipt_event_sink(move |r| {
+            let _ = receipt_tx.send(r);
+        })
+        .unwrap();
+
+    let proc_token = bound(9401, ProcessRole::DesktopMain);
+    let mut supervisor = active_fixture_supervisor(
+        &store,
+        Some(enforcer.clone()),
+        vec![proc_token.clone()],
+        "claude",
+        now,
+    );
+    let clock_for_enforcer = clock.clone();
+    enforcer
+        .set_clock(move || *clock_for_enforcer.lock().unwrap())
+        .unwrap();
+
+    let trace_calls = Arc::new(AtomicUsize::new(0));
+    let trace_calls_probe = trace_calls.clone();
+    let current_trace_ip = Arc::new(Mutex::new(("1.1.1.1".to_string(), "JP".to_string())));
+    let trace_ip_probe = current_trace_ip.clone();
+    let clock_probe = clock.clone();
+    let (drift_event_tx, drift_event_rx) = mpsc::channel();
+
+    let store_baseline = store.clone();
+    let clock_baseline = clock.clone();
+    let gate = PreDialEgressGate::with_callbacks(
+        Arc::new(move |_proxy| {
+            trace_calls_probe.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(35));
+            let (ip, cc) = trace_ip_probe.lock().unwrap().clone();
+            let at = *clock_probe.lock().unwrap();
+            Ok((ip, cc, at))
+        }),
+        Arc::new(move |family, _sid| {
+            let fam: &'static str = if family == "openai" { "openai" } else { "claude" };
+            let s = SessionStore::for_family(store_baseline.clone(), fam)
+                .load(*clock_baseline.lock().unwrap())
+                .ok()??;
+            Some((s.baseline.ip, s.baseline.country))
+        }),
+        None,
+        Some(Arc::new(move |input, ip, cc, at, _reason| {
+            let _ = drift_event_tx.send(SupervisionEvent::LiveEgressUpdated {
+                snapshot: LiveEgressSnapshot {
+                    ip: ip.to_string(),
+                    country: cc.to_string(),
+                    city: Some("Tokyo".into()),
+                    asn: Some("AS2516".into()),
+                    is_hosting: false,
+                    observed_at: at,
+                    vpn_mode: "external".into(),
+                    selected_node: Some("JP-Home-11".into()),
+                    proxy_chain: vec!["TAG".into(), "JP-Home-11".into()],
+                    context_id: Some("ctx".into()),
+                    vpn_epoch_id: format_vpn_epoch_id(input.vpn_epoch.as_ref()),
+                },
+                observed_at: at,
+            });
+        })),
+    );
+    gate.record_verified_sample(
+        "http://127.0.0.1:17890",
+        Some(&fixture_vpn_epoch()),
+        "1.1.1.1",
+        "JP",
+        now,
+    );
+    let gate_hook = gate.clone();
+    enforcer
+        .set_pre_dial_verifier(move |input| gate_hook.verify_before_dial(input))
+        .unwrap();
+
+    // 1. Within <=5.0s fresh window (`now + 2.0`), CONNECT succeeds with 0 extra trace probes!
+    *clock.lock().unwrap() = now + 2.0;
+    let (_flow1, mut live_client_stream) = enforcer
+        .connect_supervised_tcp_to("claude", &proc_token, "api.anthropic.com:443", now + 2.0)
+        .unwrap();
+    assert_eq!(trace_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(upstream_dials.load(Ordering::SeqCst), 1);
+
+    // 2. After >5.0s idle (`now + 6.5`), upstream residential NAT silently rotates `1.1.1.1 -> 126.99.88.77`.
+    //    Fire 4 concurrent CONNECTs: all 4 must coalesce onto 1 fresh-5-tuple trace probe,
+    //    0 upstream dials/bytes may occur, and the existing live socket must be shut down!
+    *clock.lock().unwrap() = now + 6.5;
+    *current_trace_ip.lock().unwrap() = ("126.99.88.77".into(), "JP".into());
+
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let enf = enforcer.clone();
+        let tok = proc_token.clone();
+        let bar = barrier.clone();
+        handles.push(thread::spawn(move || {
+            bar.wait();
+            enf.connect_supervised_tcp_to("claude", &tok, "api.anthropic.com:443", now + 6.5)
+        }));
+    }
+    for h in handles {
+        let res = h.join().unwrap();
+        assert!(res.is_err(), "CONNECT after silent IP drift must be blocked before upstream dial");
+    }
+
+    assert_eq!(
+        trace_calls.load(Ordering::SeqCst),
+        1,
+        "concurrent post-idle CONNECTs must coalesce onto a single 150B trace probe"
+    );
+    assert_eq!(
+        upstream_dials.load(Ordering::SeqCst),
+        1,
+        "0 upstream dials / 0 bytes may be sent after pre-dial IP drift"
+    );
+
+    // Existing established stream must also have been cut via shutdown(Shutdown::Both)
+    let _ = live_client_stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut buf = [0u8; 8];
+    assert!(
+        matches!(live_client_stream.read(&mut buf), Ok(0) | Err(_)),
+        "existing live flow must be shut down immediately on pre-dial autonomous revoke"
+    );
+
+    // Deliver autonomous receipt + LiveEgressUpdated to Supervisor and verify frame + ip-history.json
+    while let Ok(r) = receipt_rx.try_recv() {
+        supervisor
+            .handle_event(SupervisionEvent::EnforcementReceiptArrived {
+                receipt: r,
+                received_at: now + 6.5,
+            })
+            .unwrap();
+    }
+    let drift_ev = drift_event_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    let snap = supervisor.handle_event(drift_ev).unwrap();
+    assert_eq!(snap.families["claude"].permit_state, ChannelPermitState::Revoked);
+
+    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    assert_eq!(frame["live_egress"]["ip"], "126.99.88.77");
+    assert_eq!(frame["live_egress"]["city"], "Tokyo");
+    assert_eq!(frame["live_egress"]["asn"], "AS2516");
+    let history = store
+        .read_json(&store.paths.base().join("ip-history.json"), json!([]))
+        .unwrap();
+    assert!(
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["ip"] == "126.99.88.77"),
+        "live_egress IP change must append to switcher/ip-history.json immediately: {history}"
+    );
+}
+
+#[test]
+fn transition_hold_cuts_live_sockets_at_0ms_and_egress_watch_publishes_when_ai_is_closed() {
+    use claude_watch_runtime::egress_watch::{
+        spawn_egress_watch_worker, ActiveUpstreamTarget, IpGeoMetadata,
+    };
+
+    let (_dir, store) = setup_store();
+    let now = 1_710_000_000.0;
+    seed_receipts(&store, now, "JP");
+
+    let enforcer = Arc::new(LocalTunnelEnforcer::new("hold-zero-ms"));
+    enforcer.activate_interception(now).unwrap();
+    let held_peers: Arc<std::sync::Mutex<Vec<UnixStream>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let peers_clone = held_peers.clone();
+    enforcer
+        .set_upstream_connector(move |_| {
+            let (c, s) = UnixStream::pair()?;
+            peers_clone.lock().unwrap().push(s);
+            Ok(TunnelStream::Unix(c))
+        })
+        .unwrap();
+
+    let proc_token = bound(9501, ProcessRole::DesktopMain);
+    let _supervisor = active_fixture_supervisor(
+        &store,
+        Some(enforcer.clone()),
+        vec![proc_token.clone()],
+        "claude",
+        now,
+    );
+
+    let (_fid, mut stream) = enforcer
+        .connect_supervised_tcp_to("claude", &proc_token, "claude.ai:443", now + 0.2)
+        .unwrap();
+    let cut_count = enforcer
+        .set_transition_hold("watched_file_changed:cache.db", Duration::from_secs(5), now + 0.21)
+        .unwrap();
+    assert_eq!(cut_count, 1);
+    assert!(enforcer.is_transition_hold_active().unwrap());
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let mut b = [0u8; 4];
+    assert!(matches!(stream.read(&mut b), Ok(0) | Err(_)));
+    assert!(
+        enforcer
+            .connect_supervised_tcp_to("claude", &proc_token, "claude.ai:443", now + 0.22)
+            .is_err(),
+        "new CONNECT must be held at 0 bytes while transition_hold is active"
+    );
+    enforcer.clear_transition_hold().unwrap();
+    assert!(!enforcer.is_transition_hold_active().unwrap());
+    assert!(enforcer
+        .connect_supervised_tcp_to("claude", &proc_token, "claude.ai:443", now + 0.23)
+        .is_ok());
+
+    // Idle EgressWatch (AI apps closed: 0 processes in supervisor!) still probes & publishes live_egress!
+    let mut idle_supervisor = fixture_supervisor(store.clone(), None, None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (live_tx, live_rx) = mpsc::channel();
+    let (ew_handle, ew_worker) = spawn_egress_watch_worker(
+        stop.clone(),
+        None,
+        move |_proxy| Ok(("126.10.20.30".into(), "JP".into(), now + 1.0)),
+        move |_target, _ip, _at| IpGeoMetadata {
+            city: Some("Tokyo".into()),
+            asn: Some("AS2516".into()),
+            is_hosting: false,
+        },
+        move |snap, _target| {
+            let at = snap.observed_at;
+            let _ = live_tx.send(SupervisionEvent::LiveEgressUpdated {
+                snapshot: snap,
+                observed_at: at,
+            });
+        },
+        |_| {},
+    )
+    .unwrap();
+    ew_handle.update_target(
+        Some(ActiveUpstreamTarget {
+            upstream_endpoint: "http://127.0.0.1:17890".into(),
+            vpn_mode: "external".into(),
+            selected_node: Some("JP-05".into()),
+            proxy_chain: vec!["TAG".into(), "JP-Home".into(), "JP-05".into()],
+            context_id: Some("ctx-idle".into()),
+            vpn_epoch: Some(fixture_vpn_epoch()),
+        }),
+        true,
+    );
+    let ev = live_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    idle_supervisor.handle_event(ev).unwrap();
+    stop.store(true, Ordering::Release);
+    ew_handle.request_immediate_probe();
+    let _ = ew_worker.join();
+
+    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    assert_eq!(frame["live_egress"]["ip"], "126.10.20.30");
+    assert_eq!(frame["live_egress"]["selected_node"], "JP-05");
+}
+
+#[test]
+fn supervisor_enforces_non_cn_country_city_asn_and_hosting_residence_drift_codes() {
+    use claude_watch_core::channel::ChannelPermitState;
+
+    for (scenario, next_ip, next_country, next_city, next_asn, is_hosting, expected_code) in [
+        ("country_jump_us", "8.8.4.4", "US", "Tokyo", "AS2516", false, "egress_country_changed"),
+        ("city_jump_osaka", "1.1.1.1", "JP", "Osaka", "AS2516", false, "egress_city_changed"),
+        ("asn_jump_softbank", "1.1.1.1", "JP", "Tokyo", "AS17676", false, "egress_asn_changed"),
+        ("hosting_idc_fall", "1.1.1.1", "JP", "Tokyo", "AS2516", true, "egress_hosting_risk"),
+    ] {
+        let (_dir, store) = setup_store();
+        let now = 1_710_000_000.0;
+        seed_receipts(&store, now, "JP");
+        let enforcer = Arc::new(LocalTunnelEnforcer::new("residence-drift"));
+        enforcer.activate_interception(now).unwrap();
+
+        let mut supervisor = active_fixture_supervisor(
+            &store,
+            Some(enforcer),
+            vec![bound(9600, ProcessRole::DesktopMain)],
+            "claude",
+            now,
+        );
+        // Seed baseline residence geo (`Tokyo` / `AS2516`) on the active session's baseline IP (`1.1.1.1`)
+        let mut base_egress = configured_egress(&store, now + 0.1, "1.1.1.1", "JP");
+        base_egress["city"] = json!("Tokyo");
+        base_egress["asn"] = json!("AS2516");
+        base_egress["is_hosting"] = json!(false);
+        let ok_snap = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: base_egress,
+                local_guard: fixture_local(),
+                observed_at: now + 0.1,
+            })
+            .unwrap();
+        assert_eq!(ok_snap.families["claude"].permit_state, ChannelPermitState::Permitted);
+
+        let mut drifted = configured_egress(&store, now + 1.0, next_ip, next_country);
+        drifted["city"] = json!(next_city);
+        drifted["asn"] = json!(next_asn);
+        drifted["is_hosting"] = json!(is_hosting);
+        let revoked = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: drifted,
+                local_guard: fixture_local(),
+                observed_at: now + 1.0,
+            })
+            .unwrap();
+        assert_eq!(
+            revoked.families["claude"].permit_state,
+            ChannelPermitState::Revoked,
+            "scenario {scenario} must immediately revoke channel"
+        );
+        assert_eq!(
+            claude_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],
+            expected_code,
+            "scenario {scenario} expected reason_code {expected_code}"
+        );
+    }
+}
+
+#[test]
+fn gateway_intercepts_watch_bypass_blocked_domain_with_403_zero_upstream_dials_and_alert_notice() {
+    use claude_watch_runtime::{
+        channel_enforcer::BypassBlockedNotice,
+        events::{EventFields, EventStore},
+    };
+    use std::net::SocketAddr;
+    use std::sync::atomic::AtomicUsize;
+
+    let (_dir, store) = setup_store();
+    let now = 1_710_000_000.0;
+    let enforcer = Arc::new(LocalTunnelEnforcer::new("boot-bypass-blocked-1"));
+    enforcer.set_clock(move || now).unwrap();
+    enforcer.activate_interception(now).unwrap();
+
+    let upstream_dials = Arc::new(AtomicUsize::new(0));
+    let dials_for_connector = upstream_dials.clone();
+    enforcer
+        .set_upstream_connector(move |_endpoint| {
+            dials_for_connector.fetch_add(1, Ordering::SeqCst);
+            let (client_end, _server_end) = UnixStream::pair()?;
+            Ok(TunnelStream::Unix(client_end))
+        })
+        .unwrap();
+
+    let notices: Arc<std::sync::Mutex<Vec<BypassBlockedNotice>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let notices_sink = notices.clone();
+    enforcer
+        .set_bypass_blocked_sink(move |notice| {
+            notices_sink.lock().unwrap().push(notice);
+        })
+        .unwrap();
+
+    // 1. Unverified peer cannot spoof a bypass-blocked alert notice.
+    let unverified_peer: SocketAddr = "127.0.0.1:59001".parse().unwrap();
+    {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let enf = enforcer.clone();
+        let worker = thread::spawn(move || {
+            let _ = enf.serve_gateway_stream(TunnelStream::Unix(server), Some(unverified_peer));
+        });
+        client
+            .write_all(
+                b"CONNECT watch-bypass-blocked.open.internal:443 HTTP/1.1\r\nHost: watch-bypass-blocked.open.internal:443\r\n\r\n",
+            )
+            .unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        worker.join().unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+        assert_eq!(upstream_dials.load(Ordering::SeqCst), 0);
+        assert!(
+            notices.lock().unwrap().is_empty(),
+            "unverified peers must never trigger bypass-blocked alert notices"
+        );
+    }
+
+    // 2. Verified sandboxed peer triggers 403 Forbidden, 0 upstream dials, and structured notice.
+    let verified_peer: SocketAddr = "127.0.0.1:59002".parse().unwrap();
+    let sandbox_proc = bound(7100, ProcessRole::Cli);
+    enforcer
+        .register_verified_peer_socket(verified_peer, "claude", sandbox_proc)
+        .unwrap();
+
+    for tool in ["open", "osascript", "docker"] {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let enf = enforcer.clone();
+        let worker = thread::spawn(move || {
+            enf.serve_gateway_stream(TunnelStream::Unix(server), Some(verified_peer))
+                .unwrap();
+        });
+        let req = format!(
+            "CONNECT watch-bypass-blocked.{tool}.internal:443 HTTP/1.1\r\nHost: watch-bypass-blocked.{tool}.internal:443\r\n\r\n"
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            resp,
+            "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n",
+            "tool {tool} must receive immediate 403 Forbidden without upstream dial"
+        );
+    }
+
+    assert_eq!(
+        upstream_dials.load(Ordering::SeqCst),
+        0,
+        "watch-bypass-blocked sentinel domain must NEVER dial upstream"
+    );
+    let captured = notices.lock().unwrap().clone();
+    assert_eq!(captured.len(), 3);
+    assert_eq!(captured[0].tool, "open");
+    assert_eq!(captured[1].tool, "osascript");
+    assert_eq!(captured[2].tool, "docker");
+    for notice in &captured {
+        assert_eq!(notice.family, "claude");
+        assert_eq!(notice.pid, 7100);
+        assert_eq!(notice.role, ProcessRole::Cli);
+        let ev = EventStore::new(store.clone())
+            .append(
+                "external-bypass-blocked",
+                EventFields {
+                    operation: Some(notice.tool.clone()),
+                    family: Some(notice.family.clone()),
+                    pid: Some(notice.pid),
+                    status: Some("blocked".into()),
+                    code: Some("external_bypass_blocked".into()),
+                    ..Default::default()
+                },
+                notice.observed_at,
+            )
+            .unwrap();
+        assert_eq!(ev.category, "external-bypass-blocked");
+    }
+}
+
+#[test]
+fn controlled_browser_token_supervision_permits_when_desktop_closed_and_cuts_0ms_on_drift_without_personal_chrome() {
+    use claude_watch_core::channel::{
+        BackendCoverageScope, ChannelPermitState, NetworkBackendKind,
+    };
+
+    let (_dir, store) = setup_store();
+    let now = 1_710_000_000.0;
+    seed_receipts(&store, now, "JP");
+
+    let enforcer = Arc::new(LocalTunnelEnforcer::new("boot-controlled-browser-1"));
+    enforcer.set_clock(move || now).unwrap();
+    enforcer.activate_interception(now).unwrap();
+    enforcer
+        .set_upstream_connector(|_endpoint| {
+            let (client_end, _server_end) = UnixStream::pair()?;
+            Ok(TunnelStream::Unix(client_end))
+        })
+        .unwrap();
+
+    // Claude.app is CLOSED (`desktops: vec![]`), while a Controlled Browser main process (8200)
+    // and its Chromium Network Service helper child (8204) are registered under Seatbelt.
+    // Meanwhile, personal unsandboxed host Chrome (9999) is outside SandboxLaunchRegistry.
+    let browser_main = bound(8200, ProcessRole::DesktopMain);
+    let browser_net_helper = bound(8204, ProcessRole::Child);
+    let personal_host_chrome = bound(9999, ProcessRole::DesktopMain);
+
+    let audit = fixture_audit(&store, now, false, "1.1.1.1", "JP");
+    let mut egress = configured_egress(&store, now, "1.1.1.1", "JP");
+    egress["city"] = json!("Tokyo");
+    egress["asn"] = json!("AS2516");
+    egress["is_hosting"] = json!(false);
+
+    // Establish family session via `SessionStore` from verified preflight + browser token
+    // (mirrors `launch_controlled_browser` when `Claude.app` is closed).
+    let receipts = ReceiptStore {
+        storage: store.clone(),
+    };
+    let mut session = SessionStore::for_family(store.clone(), "claude")
+        .begin_verified(&receipts, &audit, &egress, now)
+        .unwrap();
+    session.state = claude_watch_core::session::Phase::Active;
+    session.bound_at = Some(now);
+    session.extra.insert(
+        "channel_processes_v1".into(),
+        json!(vec![browser_main.clone(), browser_net_helper.clone()]),
+    );
+    store
+        .atomic_json(&store.paths.session_for("claude"), &json!(session))
+        .unwrap();
+
+    let mut supervisor = fixture_supervisor(store.clone(), Some(enforcer.clone()), None).unwrap();
+    supervisor.register_executor_handshake("boot-controlled-browser-1", now);
+    supervisor.set_family_unmanaged_pids("claude", vec![], now);
+    supervisor.set_family_coverage_scope(
+        "claude",
+        Some(BackendCoverageScope {
+            backend: NetworkBackendKind::Seatbelt,
+            configured_entries: vec!["claude".into()],
+            protected_pids: vec![browser_main.pid, browser_net_helper.pid],
+            unprotected_pids: vec![],
+            uncovered_boundaries: vec![
+                "unmanaged_existing_processes".into(),
+                "direct_launch_outside_controlled_entry".into(),
+            ],
+            server_identity_verified: false,
+            gateway_endpoint_protection_verified: true,
+            gateway_endpoint_protection_method: Some("system_launchd_socket".into()),
+        }),
+        now,
+    );
+
+    supervisor
+        .handle_event(SupervisionEvent::EnvironmentUpdated {
+            egress: egress.clone(),
+            local_guard: fixture_local(),
+            observed_at: now,
+        })
+        .unwrap();
+    let snap = supervisor
+        .handle_event(SupervisionEvent::ProcessInventoryUpdated {
+            family: "claude".into(),
+            desktops: vec![(
+                Desktop {
+                    pid: browser_main.pid,
+                    start_seconds: browser_main.start_seconds,
+                    start_microseconds: browser_main.start_microseconds,
+                },
+                true,
+                "u501:8200:1".into(),
+            )],
+            processes: vec![browser_main.clone(), browser_net_helper.clone()],
+            observed_at: now,
+        })
+        .unwrap();
+
+    assert_eq!(
+        snap.families["claude"].permit_state,
+        ChannelPermitState::Permitted,
+        "Controlled Browser must be Permitted even when Claude.app is closed"
+    );
+    assert_eq!(
+        snap.families["claude"].active_member_pids,
+        vec![8200]
+    );
+    assert_eq!(
+        snap.families["claude"].coverage_scope.protected_pids,
+        vec![8200, 8204]
+    );
+    assert!(
+        snap.families["claude"].unmanaged_member_pids.is_empty(),
+        "Controlled Browser must never be flagged as unmanaged, and personal Chrome (9999) must never be included"
+    );
+
+    // Chromium Network Service helper child (8204) is permitted to tunnel traffic,
+    // whereas personal unsandboxed Chrome (9999) is strictly rejected!
+    let (_flow_id, mut browser_stream) = enforcer
+        .connect_supervised_tcp_to("claude", &browser_net_helper, "claude.ai:443", now)
+        .unwrap();
+    browser_stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    assert!(
+        enforcer
+            .connect_supervised_tcp_to("claude", &personal_host_chrome, "google.com:443", now)
+            .is_err(),
+        "personal unsandboxed Chrome must never be attributed to the controlled channel"
+    );
+
+    // Simulate sudden IP / country drift -> 0ms cut on Controlled Browser's live stream!
+    let mut drifted = configured_egress(&store, now + 1.0, "8.8.4.4", "US");
+    drifted["city"] = json!("Los Angeles");
+    drifted["asn"] = json!("AS15169");
+    drifted["is_hosting"] = json!(false);
+    let revoked = supervisor
+        .handle_event(SupervisionEvent::EnvironmentUpdated {
+            egress: drifted,
+            local_guard: fixture_local(),
+            observed_at: now + 1.0,
+        })
+        .unwrap();
+    assert_eq!(
+        revoked.families["claude"].permit_state,
+        ChannelPermitState::Revoked
+    );
+
+    let mut probe = [0u8; 8];
+    let n = browser_stream.read(&mut probe).unwrap_or(0);
+    assert_eq!(
+        n, 0,
+        "Controlled Browser active socket must be shut down at 0ms on egress drift"
+    );
 }

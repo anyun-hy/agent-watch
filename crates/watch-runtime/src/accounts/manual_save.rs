@@ -66,6 +66,38 @@ pub struct ClaudeLocalProfileReading {
     pub display_name: Option<String>,
     pub email: Option<String>,
     pub account_uuid: Option<String>,
+    pub plan_type: Option<String>,
+    pub device_id_short: Option<String>,
+}
+
+fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<String> {
+    for key in ["rateLimitTier", "subscriptionType", "planType", "billingType"] {
+        if let Some(raw) = oa.get(key).and_then(Value::as_str) {
+            let lower = raw.trim().to_ascii_lowercase();
+            if lower.contains("max_20x") || lower.contains("max20x") {
+                return Some("Max 20x".into());
+            }
+            if lower.contains("max_5x") || lower.contains("max5x") {
+                return Some("Max 5x".into());
+            }
+            if lower.contains("max") {
+                return Some("Max".into());
+            }
+            if lower.contains("enterprise") {
+                return Some("Enterprise".into());
+            }
+            if lower.contains("team") {
+                return Some("Team".into());
+            }
+            if lower.contains("pro") || lower == "stripe_subscription" {
+                return Some("Pro".into());
+            }
+            if lower == "free" {
+                return Some("Free".into());
+            }
+        }
+    }
+    None
 }
 
 impl ClaudeLocalProfileReading {
@@ -106,11 +138,15 @@ fn clean_public_email(raw: Option<&str>) -> Option<String> {
 /// (`config.json` sign-in state + UUID matched against `~/.claude.json` `oauthAccount`).
 /// Never reads or exposes OAuth tokens, cookies, or session keys.
 pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeLocalProfileReading {
+    let device_id_short =
+        crate::accounts::chatgpt_bundle::read_device_id_short(store, &profile_dir.join("ant-did"));
     let unknown = ClaudeLocalProfileReading {
         login_state: "unknown",
         display_name: None,
         email: None,
         account_uuid: None,
+        plan_type: None,
+        device_id_short: device_id_short.clone(),
     };
     if store.guarded(profile_dir).is_err() {
         return unknown;
@@ -157,34 +193,59 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
             display_name: None,
             email: None,
             account_uuid,
+            plan_type: None,
+            device_id_short,
         };
     }
 
     let mut display_name: Option<String> = None;
     let mut email: Option<String> = None;
+    let mut plan_type: Option<String> = None;
 
-    let claude_json_path = store.paths.home.join(".claude.json");
-    if store.guarded(&claude_json_path).is_ok() {
-        if let Ok(Some(bytes)) = store.read_bytes(&claude_json_path, 512 * 1024) {
-            if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
-                if let Some(oa) = doc.get("oauthAccount").and_then(Value::as_object) {
-                    let oa_uuid = clean_public_text(
-                        oa.get("accountUuid").and_then(Value::as_str),
-                        64,
-                    );
-                    let uuid_matches = match (&account_uuid, &oa_uuid) {
-                        (Some(expected), Some(actual)) => expected == actual,
-                        (None, _) => profile_dir == store.paths.active(),
-                        (Some(_), None) => false,
-                    };
-                    if uuid_matches {
-                        email = clean_public_email(oa.get("emailAddress").and_then(Value::as_str));
-                        display_name = clean_public_text(
-                            oa.get("displayName")
-                                .or_else(|| oa.get("fullName"))
-                                .and_then(Value::as_str),
-                            80,
+    let mut cli_candidates = vec![store.paths.home.join(".claude.json")];
+    if let Some(slot_parent) = profile_dir.parent() {
+        cli_candidates.push(slot_parent.join("claude-cli-account.json"));
+    }
+
+    for candidate in cli_candidates {
+        if email.is_some() && plan_type.is_some() {
+            break;
+        }
+        if store.guarded(&candidate).is_ok() {
+            if let Ok(Some(bytes)) = store.read_bytes(&candidate, 512 * 1024) {
+                if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(oa) = doc.get("oauthAccount").and_then(Value::as_object) {
+                        let oa_uuid = clean_public_text(
+                            oa.get("accountUuid").and_then(Value::as_str),
+                            64,
                         );
+                        let uuid_matches = match (&account_uuid, &oa_uuid) {
+                            (Some(expected), Some(actual)) => expected == actual,
+                            (None, _) => {
+                                profile_dir == store.paths.active()
+                                    || candidate.file_name().and_then(|s| s.to_str())
+                                        == Some("claude-cli-account.json")
+                            }
+                            (Some(_), None) => false,
+                        };
+                        if uuid_matches {
+                            if email.is_none() {
+                                email = clean_public_email(
+                                    oa.get("emailAddress").and_then(Value::as_str),
+                                );
+                            }
+                            if display_name.is_none() {
+                                display_name = clean_public_text(
+                                    oa.get("displayName")
+                                        .or_else(|| oa.get("fullName"))
+                                        .and_then(Value::as_str),
+                                    80,
+                                );
+                            }
+                            if plan_type.is_none() {
+                                plan_type = extract_claude_plan_type(oa);
+                            }
+                        }
                     }
                 }
             }
@@ -206,6 +267,8 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
         display_name,
         email,
         account_uuid,
+        plan_type,
+        device_id_short,
     }
 }
 
@@ -280,6 +343,11 @@ impl<O: AccountOs> AccountStore<O> {
     }
 
     pub(super) fn saved_label(&self, id: &str) -> Option<String> {
+        if let Ok(Some(meta)) = self.read_slot_meta(id) {
+            if let Some(lbl) = meta.account_label.filter(|s| valid_label(s)) {
+                return Some(lbl);
+            }
+        }
         let bytes = self
             .storage
             .read_bytes(&self.slot(id).join("account-label.json"), 2048)
@@ -397,6 +465,8 @@ impl<O: AccountOs> AccountStore<O> {
                     "detail": detail,
                     "display_name": display_name,
                     "email": reading.email,
+                    "plan_type": reading.plan_type,
+                    "device_id_short": reading.device_id_short,
                     "slot": after.slot,
                     "source_token": after.token,
                 }))
@@ -466,10 +536,12 @@ impl<O: AccountOs> AccountStore<O> {
         let saved = (|| {
             self.storage.private_dir(&stage)?;
             let (_, files) = self.copy_verified_tree(&active, &profile)?;
-            self.write_manifest(&stage, &files, "manual-save")?;
-            self.storage.atomic_json(
-                &stage.join("account-label.json"),
-                &json!(read.account_label),
+            self.seal_staged_slot(
+                &stage,
+                &profile,
+                &files,
+                "manual-save",
+                Some(read.account_label.clone()),
             )?;
             journal.staged_slot = directory_id(&self.storage, &stage)?;
             self.storage.atomic_json(&path, &record(&journal)?)?;
@@ -568,5 +640,105 @@ impl<O: AccountOs> AccountStore<O> {
             fs::remove_dir_all(work).map_err(io)?;
         }
         fs::remove_file(self.storage.paths.journal()).map_err(io)
+    }
+
+    /// Account-scoped keys inside `~/.claude.json` that carry user/org identity or feature-gate
+    /// hashes and must never linger from a previous slot after switching accounts.
+    const CLAUDE_CLI_ACCOUNT_SCOPED_KEYS: &[&str] = &[
+        "oauthAccount",
+        "userID",
+        "firstStartTime",
+        "accountUuid",
+        "organizationUuid",
+        "claudeAiOauth",
+        "cachedStatsigGates",
+        "cachedGrowthBookFeatures",
+        "s1mAccessCache",
+        "penguinModeOrgEnabled",
+        "customApiKeyResponses",
+    ];
+
+    /// Captures all account-scoped fields from `~/.claude.json` so they are stored inside
+    /// the slot's encrypted metadata envelope rather than a separate plaintext file.
+    pub(super) fn capture_claude_cli_account_snapshot(&self) -> Option<Value> {
+        let claude_json = self.storage.paths.home.join(".claude.json");
+        if self.storage.guarded(&claude_json).is_err() || !claude_json.is_file() {
+            return None;
+        }
+        let bytes = self.storage.read_bytes(&claude_json, 2 * 1024 * 1024).ok()??;
+        let doc = serde_json::from_slice::<Value>(&bytes).ok()?;
+        let obj = doc.as_object()?;
+        let mut snap = serde_json::Map::new();
+        for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
+            if let Some(val) = obj.get(key).filter(|v| !v.is_null()) {
+                snap.insert(key.to_string(), val.clone());
+            }
+        }
+        if snap.is_empty() {
+            return None;
+        }
+        snap.insert("schema".into(), json!(2));
+        Some(Value::Object(snap))
+    }
+
+    fn read_slot_cli_snapshot(&self, slot: &str) -> Option<Value> {
+        if let Ok(Some(meta)) = self.read_slot_meta(slot) {
+            if meta.cli_snapshot.is_some() {
+                return meta.cli_snapshot;
+            }
+        }
+        self.storage
+            .read_bytes(&self.slot(slot).join("claude-cli-account.json"), 256 * 1024)
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    }
+
+    /// Synchronizes `~/.claude.json` to match the newly activated slot while purging all
+    /// account/org/feature-gate keys left over from the outgoing slot.
+    pub(super) fn restore_claude_cli_account_snapshot(&self, slot: &str, target_was_stored: bool) {
+        let claude_json = self.storage.paths.home.join(".claude.json");
+        if self.storage.guarded(&claude_json).is_err() || !claude_json.is_file() {
+            return;
+        }
+        let Ok(Some(bytes)) = self.storage.read_bytes(&claude_json, 2 * 1024 * 1024) else {
+            return;
+        };
+        let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
+            return;
+        };
+        let Some(obj) = doc.as_object_mut() else {
+            return;
+        };
+        let other_slot = if slot == "A" { "B" } else { "A" };
+        let other_uid = self
+            .read_slot_cli_snapshot(other_slot)
+            .and_then(|v| v.get("userID").and_then(Value::as_str).map(str::to_owned));
+
+        if let Some(snap) = self.read_slot_cli_snapshot(slot) {
+            if let Some(snap_obj) = snap.as_object() {
+                for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
+                    obj.remove(key);
+                    if let Some(v) = snap_obj.get(key).filter(|v| !v.is_null()) {
+                        obj.insert(key.to_string(), v.clone());
+                    }
+                }
+                let snap_uid = snap_obj.get("userID").and_then(Value::as_str);
+                let final_uid = match (snap_uid, other_uid.as_deref()) {
+                    (Some(u), Some(other)) if !u.is_empty() && u != other => u.to_owned(),
+                    (Some(u), None) if !u.is_empty() => u.to_owned(),
+                    _ => format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+                };
+                obj.insert("userID".into(), json!(final_uid));
+                let _ = self.storage.atomic_json(&claude_json, &doc);
+            }
+        } else if !target_was_stored {
+            for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
+                obj.remove(key);
+            }
+            let fresh_uid = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            obj.insert("userID".into(), json!(fresh_uid));
+            let _ = self.storage.atomic_json(&claude_json, &doc);
+        }
     }
 }

@@ -22,8 +22,8 @@ use claude_watch_core::{
         VpnObservation,
     },
     vpn_profile::{
-        compile_singbox_batch_probe_config, compile_singbox_config, NodeProbeStats,
-        NormalizedOutboundNode,
+        compile_singbox_batch_probe_config_with_interface, compile_singbox_config_with_interface,
+        valid_physical_interface_name, NodeProbeStats, NormalizedOutboundNode,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,8 @@ pub struct ManagedVpnRuntimeState {
     pub node_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_interface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,6 +323,62 @@ pub fn core_availability_summary(storage: &StateStore) -> Value {
     }
 }
 
+/// Parses `scutil --nwi` output and returns the primary active physical hardware
+/// interface (such as `en0` or `en1`), strictly excluding virtual `utun*` / `lo*` devices.
+pub fn parse_scutil_nwi_physical_interface(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Network interfaces:") {
+            for tok in rest.split_whitespace() {
+                if valid_physical_interface_name(tok) {
+                    return Some(tok.to_string());
+                }
+            }
+        }
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some((lhs, rhs)) = trimmed.split_once(':') {
+            let cand = lhs.trim();
+            if rhs.contains("flags") && valid_physical_interface_name(cand) {
+                return Some(cand.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Read-only local `scutil --nwi` query to identify the active physical hardware NIC.
+pub fn detect_active_physical_interface() -> Option<String> {
+    let out = Command::new("/usr/sbin/scutil")
+        .arg("--nwi")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_scutil_nwi_physical_interface(&text)
+}
+
+/// Resolves the desired outbound physical interface for `watch-vpn-core` according to
+/// `managed_vpn.relay_via_host_vpn` (`false` => single-hop physical NIC; `true` => `None`).
+pub fn resolve_outbound_interface(storage: &StateStore) -> Option<String> {
+    let relay_via_host = (crate::config_store::ConfigStore {
+        storage: storage.clone(),
+    })
+    .load()
+    .ok()
+    .and_then(|c| c.managed_vpn)
+    .is_some_and(|m| m.relay_via_host_vpn);
+    if relay_via_host {
+        None
+    } else {
+        detect_active_physical_interface()
+    }
+}
+
 /// Running isolated `watch-vpn-core` (`sing-box`) child process bound strictly to
 /// an ephemeral `127.0.0.1` loopback port. Automatically terminated and reaped on Drop.
 pub struct ManagedVpnProcess {
@@ -333,6 +391,7 @@ pub struct ManagedVpnProcess {
     node_revision: String,
     protocol_label: String,
     provider_kind: String,
+    outbound_interface: Option<String>,
     started_at: f64,
     verified_egress_ip: Option<String>,
     verified_country: Option<String>,
@@ -343,12 +402,34 @@ impl ManagedVpnProcess {
         core: &VerifiedCoreBinary,
         node: &NormalizedOutboundNode,
     ) -> Result<Self> {
+        Self::start_on_interface(core, node, detect_active_physical_interface())
+    }
+
+    pub fn start_for_store(
+        storage: &StateStore,
+        core: &VerifiedCoreBinary,
+        node: &NormalizedOutboundNode,
+    ) -> Result<Self> {
+        Self::start_on_interface(core, node, resolve_outbound_interface(storage))
+    }
+
+    pub fn start_on_interface(
+        core: &VerifiedCoreBinary,
+        node: &NormalizedOutboundNode,
+        outbound_interface: Option<String>,
+    ) -> Result<Self> {
         let port = allocate_loopback_port()?;
-        let config_json = compile_singbox_config(node, port)?;
+        let config_json = compile_singbox_config_with_interface(
+            node,
+            port,
+            outbound_interface.as_deref(),
+        )?;
         let config_bytes = serde_json::to_vec(&config_json).map_err(|_| {
             CoreError::new("managed_vpn_config_encode", "内置 VPN 配置序列化失败")
         })?;
-        Self::start_with_args(core, node, port, &["run", "-c", "stdin"], &config_bytes)
+        let mut proc = Self::start_with_args(core, node, port, &["run", "-c", "stdin"], &config_bytes)?;
+        proc.outbound_interface = outbound_interface;
+        Ok(proc)
     }
 
     pub fn start_with_args(
@@ -404,6 +485,7 @@ impl ManagedVpnProcess {
                     node_revision: node.fingerprint_digest(),
                     protocol_label: node.protocol_label(),
                     provider_kind: node.provider_kind.as_str().to_string(),
+                    outbound_interface: None,
                     started_at: native::now(),
                     verified_egress_ip: None,
                     verified_country: None,
@@ -451,6 +533,10 @@ impl ManagedVpnProcess {
         &self.provider_kind
     }
 
+    pub fn outbound_interface(&self) -> Option<&str> {
+        self.outbound_interface.as_deref()
+    }
+
     pub fn started_at(&self) -> f64 {
         self.started_at
     }
@@ -479,6 +565,7 @@ impl ManagedVpnProcess {
             node_id: Some(self.node_id.clone()),
             node_name: Some(self.node_name.clone()),
             protocol_label: Some(self.protocol_label.clone()),
+            outbound_interface: self.outbound_interface.clone(),
             upstream_endpoint: Some(self.upstream_endpoint()),
             verified_egress_ip: self.verified_egress_ip.clone(),
             verified_country: self.verified_country.clone(),
@@ -644,7 +731,7 @@ pub fn probe_managed_node(
         ep
     } else {
         let core = locate_verified_core(storage)?;
-        let proc = ManagedVpnProcess::start(&core, node)?;
+        let proc = ManagedVpnProcess::start_for_store(storage, &core, node)?;
         let ep = proc.upstream_endpoint();
         ephemeral = Some(proc);
         ep
@@ -712,7 +799,9 @@ pub fn probe_managed_nodes_batch(
         if !ephemeral_items.is_empty() {
             let compile_input: Vec<(u16, &NormalizedOutboundNode)> =
                 ephemeral_items.iter().map(|(_, port, node)| (*port, *node)).collect();
-            let batch_proc = BatchVpnProcess::start(&core, &compile_input)?;
+            let outbound_iface = resolve_outbound_interface(storage);
+            let batch_proc =
+                BatchVpnProcess::start(&core, &compile_input, outbound_iface.as_deref())?;
             let cursor = std::sync::atomic::AtomicUsize::new(0);
             let slots: Vec<std::sync::Mutex<Option<NodeProbeStats>>> =
                 (0..ephemeral_items.len()).map(|_| std::sync::Mutex::new(None)).collect();
@@ -813,8 +902,9 @@ impl BatchVpnProcess {
     fn start(
         core: &VerifiedCoreBinary,
         entries: &[(u16, &NormalizedOutboundNode)],
+        outbound_interface: Option<&str>,
     ) -> Result<Self> {
-        let compiled = compile_singbox_batch_probe_config(entries)?;
+        let compiled = compile_singbox_batch_probe_config_with_interface(entries, outbound_interface)?;
         let json_bytes = serde_json::to_vec(&compiled)
             .map_err(|_| CoreError::new("managed_vpn_compile_failed", "序列化批量测速配置失败"))?;
         let mut child = Command::new(&core.path)
@@ -1163,6 +1253,13 @@ client-fingerprint: chrome
         };
         write_runtime_state(&store, &st);
         assert_eq!(read_runtime_state(&store).state, "inactive");
+
+        let nwi_sample = "Network information\n\nIPv4 network interface information\n     utun6 : flags : 0x5\n     en0 : flags : 0x5 (IPv4,DNS)\n\nNetwork interfaces: utun6 en0 lo0\n";
+        assert_eq!(
+            parse_scutil_nwi_physical_interface(nwi_sample).as_deref(),
+            Some("en0")
+        );
+
         fs::remove_dir_all(root).unwrap();
     }
 }

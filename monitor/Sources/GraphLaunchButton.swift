@@ -57,11 +57,7 @@ struct GraphLaunchButton: View {
     @ObservedObject var switcher: SwitcherStore
     @ObservedObject var processControl: AIProcessControl
     let p: Palette
-    @State private var pending: GraphLaunchTarget?
-    @State private var confirming = false
-    @State private var resultTitle = ""
-    @State private var resultMessage = ""
-    @State private var showingResult = false
+    @State private var preflightRequest: CockpitLaunchRequest?
 
     var body: some View {
         Group {
@@ -69,30 +65,28 @@ struct GraphLaunchButton: View {
             let reason = buttonBlockReason(for: target, at: monitor.now)
             let isEnabled = reason == nil && !switcher.busy && !processControl.busy
             Button {
-                pending = target
-                confirming = true
+                preflightRequest = .desktop(product)
             } label: {
-                Label(switcher.busy ? "正在检查" : "启动 \(target.title)", systemImage: "play.fill")
+                Label(switcher.busy ? "正在检查" : "受控启动 \(target.title)", systemImage: "play.fill")
                     .font(WatchTypography.caption.weight(.medium)).padding(.horizontal, 12).frame(height: 32)
                     .foregroundStyle(isEnabled ? (p.dark ? Color.black : Color.white) : p.secondary)
                     .background(isEnabled ? p.mint : p.elevated, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
             .disabled(!isEnabled)
-            .help(reason ?? "启动时会重新检查。进程启动后，联网状态以通道回执为准。")
-            .accessibilityHint(reason ?? "启动前将重新检查当前环境。")
+            .help(reason ?? "点击打开 5 项实时安全预检单，全部通过后才可受控启动。")
+            .accessibilityHint(reason ?? "启动前必须通过 5 项实时环境与网关安全预检。")
         }
-        .confirmationDialog("检查并启动 \(pending?.title ?? "应用")？", isPresented: $confirming, titleVisibility: .visible) {
-            if let target = pending {
-                Button("检查并启动 \(target.title)") { Task { await launch(target) } }
-            }
-            Button("取消", role: .cancel) { pending = nil }
-        } message: {
-            Text("后台将核验 \(pending?.title ?? "应用") 的安装来源、启动兼容性和当前环境。启动后的联网状态以通道回执为准。")
+        .sheet(item: $preflightRequest) { req in
+            MandatoryLaunchPreflightSheet(
+                request: req,
+                store: switcher,
+                monitor: monitor,
+                p: p,
+                onCompleted: { preflightRequest = nil },
+                onCancel: { preflightRequest = nil }
+            )
         }
-        .alert(resultTitle, isPresented: $showingResult) {
-            Button("知道了", role: .cancel) {}
-        } message: { Text(resultMessage) }
     }
 
     @MainActor
@@ -110,31 +104,6 @@ struct GraphLaunchButton: View {
         }
         if running { return "\(target.title) 已在运行；保护范围请以通道回执为准。" }
         return nil
-    }
-
-    @MainActor
-    private func blockReason(for target: GraphLaunchTarget, at now: Date) -> String? {
-        if let reason = buttonBlockReason(for: target, at: now) { return reason }
-        if let reason = target.blockReason(store: switcher, at: now) { return reason }
-        return nil
-    }
-
-    @MainActor
-    private func launch(_ target: GraphLaunchTarget) async {
-        pending = nil
-        if let reason = blockReason(for: target, at: Date()) {
-            resultTitle = "未启动 \(target.title)"
-            resultMessage = reason
-            showingResult = true
-            return
-        }
-        switcher.dismissMessage()
-        await switcher.perform(target.arguments)
-        resultTitle = switcher.failure ? "启动未完成" : "启动结果"
-        resultMessage = switcher.message.isEmpty ? switcher.auditOperationMessage : switcher.message
-        if resultMessage.isEmpty { resultMessage = "未取得启动结果，请查看环境状态。" }
-        showingResult = true
-        if !switcher.isFixture { monitor.refresh(manual: true) }
     }
 }
 

@@ -702,28 +702,104 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         let mut context_processes=processes.iter().map(|p|json!({"pid":p["pid"],"uid":p["uid"],"executable":p["executable"],"start_stamp":if p["native_identity"]==true{Value::Null}else{p["start_stamp"].clone()},"start_seconds":p["start_seconds"],"start_microseconds":p["start_microseconds"]})).collect::<Vec<_>>();
         context_processes
             .sort_by_key(|p| (p["pid"].as_u64().unwrap_or(0), p["start_stamp"].to_string()));
+        let mut controller_proxy_chain: Option<Vec<String>> = None;
+        let mut selectors_digest: Option<String> = None;
+        let mut load_balance_active = false;
+        let can_query_controller = (selected == "tag" && tag["api"]["state"] == "available")
+            || (matches!(selected, "clash-verge" | "sing-box" | "clashx")
+                && proxy == "ok"
+                && crate::vpn_observer::vpn_controller_config_paths(&self.storage.paths.home, selected)
+                    .iter()
+                    .any(|p| p.is_file()));
+        if can_query_controller {
+            if let Ok(creds) =
+                crate::vpn_observer::resolve_vpn_controller_credentials(&self.storage, selected)
+            {
+                let reachable = creds.unix_socket().is_some_and(|p| p.exists())
+                    || self
+                        .runner
+                        .loopback_tcp_reachable(creds.endpoint().port(), Duration::from_millis(80));
+                if reachable {
+                    if let Ok((fast_snap, _)) = crate::local_http::Client::new(creds)
+                        .with_timeout(Duration::from_millis(250))
+                        .observe_fast_vpn_state(&c.proxy_group, "127.0.0.1", None, false)
+                    {
+                        controller_proxy_chain = fast_snap.proxy_chain.known().cloned();
+                        selectors_digest = Some(fast_snap.selectors_digest);
+                        load_balance_active = fast_snap.load_balance_active;
+                    }
+                }
+            }
+        }
         let mut identity =
             json!({"mode":selected,"tun":tun,"interface":interface,"processes":context_processes});
         if selected == "tag" {
-            identity["selection"] = json!({"mode":tag["api"]["mode"],"selected_node":tag["api"]["selected_node"],"global_node":tag["api"]["global_node"]});
+            let mut selection_obj = json!({
+                "mode": tag["api"]["mode"],
+                "selected_node": tag["api"]["selected_node"],
+                "global_node": tag["api"]["global_node"],
+            });
+            if !tag["api"]["route_chains"].is_null() {
+                selection_obj["route_chains"] = tag["api"]["route_chains"].clone();
+            }
+            if let Some(ref chain) = controller_proxy_chain {
+                selection_obj["proxy_chain"] = json!(chain);
+            }
+            if let Some(ref digest) = selectors_digest {
+                selection_obj["selectors_digest"] = json!(digest);
+            }
+            identity["selection"] = selection_obj;
             identity["group"] = tag["expected_group"].clone();
             identity["network_config"] = tag["api"]["network_config"].clone();
             identity["runtime_config_revision"] = tag["runtime_config_revision"].clone();
             if identity["network_config"].is_null() { unavailable.push("network_config_sampling"); }
         } else if selected == crate::managed_vpn::MANAGED_VPN_SOURCE {
             if let Some(ref st) = managed_runtime_state {
+                let node_revision = st.node_id.as_deref().and_then(|id| {
+                    crate::vpn_vault::VpnVaultStore::new(self.storage.clone())
+                        .load()
+                        .ok()
+                        .and_then(|vault| vault.nodes.into_iter().find(|n| n.id == id))
+                        .and_then(|node| serde_json::to_vec(&node).ok())
+                        .map(|bytes| crate::storage::sha256(&bytes))
+                });
                 identity["managed_node_id"] = json!(st.node_id);
                 identity["managed_node_name"] = json!(st.node_name);
                 identity["managed_pid"] = json!(st.pid);
+                identity["managed_revision"] = json!(node_revision);
+                identity["managed_interface"] = json!(st.outbound_interface);
+            }
+        } else if !selected.is_empty() {
+            if let Some(ref chain) = controller_proxy_chain {
+                identity["proxy_chain"] = json!(chain);
+            }
+            if let Some(ref digest) = selectors_digest {
+                identity["selectors_digest"] = json!(digest);
             }
         }
         let context = crate::config_store::policy_digest(&identity)?;
         let backend = self.backend_facts_using(Some(&table));
         let guard = self.guard_heartbeat(c, backend.guard_healthy);
         let mut out = json!({"proxy":proxy,"proxy_detail":detail,"tun":tun,"mode":selected,"candidates":candidates.keys().collect::<Vec<_>>(),"context":context,"context_id":context,"timezone":env.get("timezone"),"locale":env.get("locale"),"language":env.get("language"),"app_language":env.get("app_language"),"date_format":env.get("date_format"),"ipv6":env.get("ipv6"),"ipv6_method":env.get("ipv6_method"),"network":env.get("network"),"network_identity":identity,"service":env.pointer("/network/service"),"interface":interface,"processes":processes,"tag":tag,"observation_unavailable":unavailable,"backend_healthy":backend.sampling_healthy,"backend_native":backend.sampling_native,"backend_detail":backend.sampling_detail,"guard_backend_healthy":backend.guard_healthy,"guard_backend_native":backend.guard_native,"guard_backend_detail":backend.guard_detail,"guard":guard,"guard_state":if guard{"ok"}else if !c.guard_enabled{"disabled"}else{"unknown"},"guard_detail":if guard{"保护心跳已确认"}else if !c.guard_enabled{"保护策略已禁用"}else{"保护心跳或后台身份未能确认"}});
+        if load_balance_active {
+            out["load_balance_active"] = json!(true);
+        }
+        if let Some(ref digest) = selectors_digest {
+            out["selectors_digest"] = json!(digest);
+        }
         out["evidence_network_bound"] = json!(
-            (selected == "tag" && !tag["api"]["network_config"].is_null())
-                || (selected == crate::managed_vpn::MANAGED_VPN_SOURCE && managed_endpoint.is_some())
+            (selected == "tag" && proxy == "ok" && !tag["api"]["network_config"].is_null())
+                || (selected == crate::managed_vpn::MANAGED_VPN_SOURCE
+                    && proxy == "ok"
+                    && managed_endpoint.is_some())
+                || (!selected.is_empty()
+                    && selected != "tag"
+                    && selected != crate::managed_vpn::MANAGED_VPN_SOURCE
+                    && proxy == "ok"
+                    && tun == "ok"
+                    && out["observation_unavailable"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty))
         );
         out["verified_proxy_url"] = if let Some(ref ep) = managed_endpoint {
             json!(ep)
@@ -897,6 +973,26 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         round: Option<&ProcessRound>, max_round_age: f64,
     ) -> Result<Value> {
         let mut local = self.local_facts_from_round(c, round, max_round_age)?;
+        if Config::is_openai_target(target)
+            && local["mode"] == "tag"
+            && local["tag"]["api"]["state"] == "available"
+        {
+            let entries = local
+                .pointer("/tag/rules/entries")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                });
+            local["rules"] = crate::rules::inspect_tag_rules_for_target(
+                entries.as_deref(),
+                &[],
+                &local["tag"]["api"],
+                target,
+            );
+        }
         if target.cli() {
             let overrides = if target == claude_watch_core::processes::LaunchTarget::ClaudeCli {
                 crate::config_store::cli_proxy_overrides(&self.runner, &self.storage.paths.home)
@@ -972,11 +1068,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 let stun_task = refresh_stun.then(|| {
                     scope.spawn(move || {
                         let probe = crate::online_probes::default_stun_value();
-                        let store = crate::receipt_store::ReceiptStore {
-                            storage: storage.clone(),
-                        };
-                        let _ = store.record_stun(&probe, context, native::now());
-                        probe
+                        (probe, native::now())
                     })
                 });
                 let egress = network.fast_egress_via(managed_ep_ref);
@@ -1050,6 +1142,40 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     }
                     geo = json!({"ip":ip,"country":country,"timezone":timezone,
                         "country_source":"ipapi.is lookup","timezone_source":"ipapi.is lookup"});
+                    if let Some(city) = data
+                        .get("city")
+                        .or_else(|| data.pointer("/location/city"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        geo["city"] = json!(city);
+                    }
+                    let is_dc = data.get("is_datacenter").and_then(Value::as_bool) == Some(true)
+                        || data.get("hosting").and_then(Value::as_bool) == Some(true)
+                        || data
+                            .pointer("/company/type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("hosting"))
+                        || data
+                            .pointer("/asn/type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("hosting"));
+                    if is_dc {
+                        geo["hosting"] = json!(true);
+                        geo["is_datacenter"] = json!(true);
+                    }
+                    if data.get("is_proxy").and_then(Value::as_bool) == Some(true)
+                        || data.get("proxy").and_then(Value::as_bool) == Some(true)
+                        || data.get("is_vpn").and_then(Value::as_bool) == Some(true)
+                    {
+                        geo["proxy"] = json!(true);
+                    }
+                    if data.get("is_tor").and_then(Value::as_bool) == Some(true)
+                        || data.get("tor").and_then(Value::as_bool) == Some(true)
+                    {
+                        geo["tor"] = json!(true);
+                    }
                     geo_sampled_at = lookup_receipt.as_ref().map(|value| value.finished_at);
                 } else if lookup_receipt.is_some() {
                     let returned = lookup_receipt
@@ -1116,6 +1242,14 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             if bound && country.as_deref() == trace["loc"].as_str() {
                                 geo = json!({"ip":ip,"country":country,"timezone":data.get("timezone").cloned().unwrap_or(Value::Null),
                                     "country_source":"ipinfo.io geoip fallback","timezone_source":"ipinfo.io geoip fallback"});
+                                if let Some(city) = data
+                                    .get("city")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    geo["city"] = json!(city);
+                                }
                                 geo_sampled_at = Some(fallback.finished_at);
                             } else if country.is_some() && returned_ip.is_some() {
                                 query_errors["egress_consistency"] = json!({"source":"Cloudflare trace / ipinfo.io","message":"Cloudflare 与 ipinfo.io 备用出口资料不一致"});
@@ -1198,8 +1332,26 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     asn_value,
                 )
             });
-        let _ = (&lookup_receipt, lookup_bound, asn, &organization, &mut query_errors);
-        let stun = fresh_stun.unwrap_or_else(|| self.stun_fact(context));
+        let _ = (&lookup_receipt, lookup_bound, asn, &organization, &mut query_errors, storage);
+        let measured_ip = trace
+            .get("ip")
+            .and_then(Value::as_str)
+            .and_then(claude_watch_core::network::public_unicast);
+        let stun = match fresh_stun {
+            Some((probe, recorded_at)) => {
+                let store = crate::receipt_store::ReceiptStore {
+                    storage: self.storage.clone(),
+                };
+                let _ = store.record_stun_for_network(
+                    &probe,
+                    context,
+                    measured_ip.as_deref(),
+                    recorded_at,
+                );
+                probe
+            }
+            None => self.stun_fact_for_network(context, measured_ip.as_deref()),
+        };
         let mut result = json!({"stun":stun,"trace":trace,"geo":geo,"asn":asn_value,"ip_intel":lookup,"netcoffee_lookup":lookup,"query_errors":query_errors,
             "source_times":{"trace":egress.finished_at,"geo":geo_sampled_at,"asn":asn_value.get("registered_queried_at").or_else(||asn_value.get("queried_at"))}});
         if let Some((claude, api)) = services {
@@ -1227,18 +1379,19 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
     /// as the DNS/WebRTC receipts — and probes only when no fresh receipt
     /// exists.  `refresh_stun` (launch only) writes a fresh receipt first, so
     /// the launch gate never judges a cached round.
-    fn stun_fact(&self, context: &str) -> Value {
+    fn stun_fact_for_network(&self, context: &str, current_ip: Option<&str>) -> Value {
         let store = crate::receipt_store::ReceiptStore {
             storage: self.storage.clone(),
         };
         let now = native::now();
-        if let Some(fact) = store.stun_fact(context, now) {
+        if let Some(fact) = store.stun_fact_for_network(context, current_ip, now) {
             return fact;
         }
         let probe = self.probes.stun();
-        // Persisting keeps the periodic view stable for the next window; a
-        // failed write must not lose the observation we already paid for.
-        let _ = store.record_stun(&probe, context, now);
+        // Persisting keeps the periodic view stable and network-reusable on
+        // unchanged `(context_id, egress_ip)`; a failed write must not lose
+        // the observation we already paid for.
+        let _ = store.record_stun_for_network(&probe, context, current_ip, now);
         probe
     }
     fn write(&mut self, a: &Value) -> Result<()> {

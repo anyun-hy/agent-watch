@@ -7,6 +7,9 @@ struct AccountSlotCard: View {
     let p: Palette
     var lastSelected = false
     var actionTitle: String?
+    var isLaunchingBrowser = false
+    var browserDisabled = false
+    var onLaunchBrowser: (() -> Void)? = nil
 
     private var hasStoredData: Bool {
         account.current
@@ -84,31 +87,50 @@ struct AccountSlotCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            if active {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(p.mint)
-            } else {
-                HStack(spacing: 4) {
-                    if !filled {
-                        Image(systemName: "plus.circle")
-                            .font(.system(size: 12))
-                            .accessibilityHidden(true)
+            VStack(alignment: .trailing, spacing: 6) {
+                if active {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(p.mint)
+                } else {
+                    HStack(spacing: 4) {
+                        if !filled {
+                            Image(systemName: "plus.circle")
+                                .font(.system(size: 12))
+                                .accessibilityHidden(true)
+                        }
+                        if let actionTitle {
+                            Text(actionTitle)
+                                .font(filled ? WatchTypography.captionStrong : WatchTypography.caption)
+                        }
+                        if filled {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .accessibilityHidden(true)
+                        }
                     }
-                    if let actionTitle {
-                        Text(actionTitle)
-                            .font(filled ? WatchTypography.captionStrong : WatchTypography.caption)
-                    }
-                    if filled {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .accessibilityHidden(true)
-                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, filled ? 10 : 6)
+                    .padding(.vertical, filled ? 5 : 3)
+                    .background(filled ? p.blue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 }
-                .foregroundStyle(accent)
-                .padding(.horizontal, filled ? 10 : 6)
-                .padding(.vertical, filled ? 5 : 3)
-                .background(filled ? p.blue.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                if let onLaunchBrowser {
+                    Button {
+                        onLaunchBrowser()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isLaunchingBrowser {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(isLaunchingBrowser ? "启动中…" : "🌐 受控浏览器")
+                                .font(WatchTypography.small.weight(.medium))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(browserDisabled)
+                    .help("在 Seatbelt 受控网关与本槽位专属隔离容器中启动原版浏览器完成登录或网页对话（0 泄漏、防多号串 Cookie）")
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
@@ -146,50 +168,14 @@ struct ChatGPTAccountPanel: View {
     }
 
     var body: some View {
-        Surface(p) {
-            VStack(alignment: .leading, spacing: 14) {
-                DesktopAccountControls(store: store, monitor: monitor, product: .openAI, caption: selectionSummary, p: p)
-                if let state = store.chatGPTAccounts {
-                    HStack(spacing: 12) {
-                        ForEach(state.accounts) { slot in
-                            if slot.current {
-                                AccountSlotCard(account: slot, summary: slotSummary(slot), p: p)
-                            } else {
-                                Button {
-                                    Task { await store.switchChatGPTAccount(to: slot.id) }
-                                } label: {
-                                    AccountSlotCard(account: slot, summary: slotSummary(slot), p: p,
-                                                    lastSelected: state.selected == slot.id, actionTitle: actionTitle(slot, state))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(store.busy || store.hasUnsavedSettings || store.switchingChatGPTSlot != nil)
-                                .accessibilityLabel(actionTitle(slot, state) + "，" + slotSummary(slot))
-                                .help("用账号 \(slot.id) 的资料打开 ChatGPT")
-                            }
-                        }
-                    }
-                    Text("切换时会用所选槽位的资料重新打开 ChatGPT。空槽需要先在桌面端登录。")
-                        .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                } else {
-                    Text(store.chatGPTAccountsError ?? (store.loaded ? "当前后台未提供 ChatGPT 桌面账号切换。" : "正在读取桌面账号…"))
-                        .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                }
-                if let info = store.aiVersions?.chatgpt {
-                    ProductVersionsSection(
-                        product: .openAI,
-                        info: info,
-                        pruneMessage: store.pruneCLIMessages[.openAI] ?? "",
-                        disabled: store.busy || store.hasUnsavedSettings || store.switchingChatGPTSlot != nil,
-                        p: p,
-                        onConfirmPrune: onConfirmPrune
-                    )
-                }
-            }
-        }.task(id: StatusRequest(presence: presence, loaded: store.loaded, activation: activation)) {
-            await store.refreshChatGPTAccounts()
-        }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            activation += 1
-        }
+        UnifiedProductAccountCard(
+            product: .openAI,
+            store: store,
+            monitor: monitor,
+            presence: presence,
+            p: p,
+            onConfirmPrune: onConfirmPrune
+        )
     }
 
     private var selectionSummary: String {

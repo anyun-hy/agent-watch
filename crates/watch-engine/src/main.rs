@@ -204,6 +204,40 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
                 .status()?
                 .value(),
         )),
+        ("account", Some("check")) => {
+            let product = request.value("product").unwrap_or("claude");
+            claude_watch_runtime::accounts::chatgpt_bundle::check_product_health(
+                &storage,
+                runtime::runner()?.as_ref(),
+                product,
+            )
+            .map(Some)
+        }
+        ("account", Some("bind-env")) => {
+            request.require_apply()?;
+            let product = request.value("product").unwrap_or("claude");
+            let slot = request.target.as_deref().unwrap_or("");
+            let input = bounded_input(8192)?;
+            claude_watch_runtime::slot_passport_store::bind_slot_passport(
+                &storage, product, slot, &input,
+            )
+            .map(Some)
+        }
+        ("account", Some("unbind-env")) => {
+            request.require_apply()?;
+            let product = request.value("product").unwrap_or("claude");
+            let slot = request.target.as_deref().unwrap_or("");
+            claude_watch_runtime::slot_passport_store::unbind_slot_passport(&storage, product, slot)
+                .map(Some)
+        }
+        ("account", Some("check-slot")) => {
+            let product = request.value("product").unwrap_or("claude");
+            let slot = request.target.as_deref().unwrap_or("");
+            claude_watch_runtime::slot_passport_store::check_slot_passport(
+                &storage, product, slot, None,
+            )
+            .map(Some)
+        }
         ("account", Some("prune-cli")) => {
             let product = request.value("product").unwrap_or("claude");
             if !request.flag("apply") {

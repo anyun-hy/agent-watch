@@ -91,25 +91,96 @@ impl DesktopManagedEntrySpec {
             && Self::bundle_has_aperitif_components(&self.target_bundle_path)
     }
 
-    /// Sensitive host directories denied for read/write when launching a desktop
-    /// target in `requires_no_sandbox_compat()` (`--no-sandbox`) mode.
-    pub fn compat_deny_read_write_paths(home: &Path) -> Vec<String> {
+    /// Kernel Seatbelt `file-read*` / `file-write*` deny paths enforced for EVERY
+    /// controlled Desktop and CLI launch (`ClaudeDesktop`, `ClaudeCli`, `ChatgptDesktop`,
+    /// `CodexDesktop`, `CodexCli`):
+    /// 1. Blocks all Agent Watch private vaults (`ClaudeWatch`, `Claude Watch Accounts`,
+    ///    `.claude-switcher`) so same-UID AI agents/MCP/CLI tools can never read archived
+    ///    A/B credentials, slot bindings, or VPN subscription secrets.
+    /// 2. Enforces cross-product credential blindness: Claude cannot read OpenAI/Codex
+    ///    directories, and OpenAI/Codex cannot read Claude directories.
+    /// 3. Preserves `.aws` / `.gnupg` denies in desktop `--no-sandbox` compatibility mode
+    ///    while keeping `.ssh` accessible for developer `git` workflows in CLI mode.
+    pub fn target_deny_read_write_paths(
+        target: LaunchTarget,
+        compat_no_sandbox: bool,
+        home: &Path,
+    ) -> Vec<String> {
         if !home.is_absolute() {
             return Vec::new();
         }
-        [
+        let mut rels = vec![
+            ".cache/io.darwin.prefetch",
             "Library/Application Support/ClaudeWatch",
-            "Library/Application Support/Claude",
-            ".aws",
-            ".gnupg",
-        ]
-        .into_iter()
-        .filter_map(|rel| {
-            let joined = home.join(rel);
-            let s = joined.to_str()?;
-            (!s.chars().any(char::is_control) && !s.contains(['"', '\\'])).then(|| s.to_owned())
-        })
-        .collect()
+            "Library/Application Support/Claude Watch Accounts",
+            ".claude-switcher",
+            ".Trash",
+            "Applications/Agent Watch.app",
+            "Applications/Claude (Controlled).app",
+            "Applications/ChatGPT (Controlled).app",
+            "Applications/Codex (Controlled).app",
+            "Library/Logs/ClaudeWatch",
+            "Library/Logs/ClaudeWatchInstaller",
+            "Library/Preferences/io.local.watchpanel.plist",
+            "Library/Caches/io.local.watchpanel",
+            "Library/WebKit/io.local.watchpanel",
+            "Library/HTTPStorages/io.local.watchpanel",
+            "Library/Saved Application State/io.local.watchpanel.savedState",
+            "Library/Containers/io.local.watchpanel",
+            "Library/Application Scripts/io.local.watchpanel",
+            "Library/LaunchAgents/io.local.claudewatch.agent.plist",
+            "Library/LaunchAgents/io.local.claudewatch.update.plist",
+            ".docker/run",
+            ".orbstack/run",
+            ".colima",
+            ".local/share/containers/podman",
+        ];
+        match target {
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => {
+                rels.extend([
+                    "Library/Application Support/Codex",
+                    "Library/Application Support/ChatGPT",
+                    ".codex",
+                    ".cache/io.darwin.webcache/openai",
+                ]);
+            }
+            LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli => {
+                rels.extend([
+                    "Library/Application Support/Claude",
+                    ".claude",
+                    ".claude.json",
+                    ".cache/io.darwin.webcache/claude",
+                ]);
+            }
+        }
+        if compat_no_sandbox {
+            rels.extend([".aws", ".gnupg"]);
+        }
+        let mut out: Vec<String> = rels
+            .into_iter()
+            .filter_map(|rel| {
+                let joined = home.join(rel);
+                let s = joined.to_str()?;
+                (!s.chars().any(char::is_control) && !s.contains(['"', '\\'])).then(|| s.to_owned())
+            })
+            .collect();
+        for sys_path in [
+            "/Applications/Agent Watch.app",
+            "/Library/Application Support/ClaudeWatch",
+            "/Library/LaunchDaemons/io.local.claudewatch.timezone.plist",
+            "/Library/LaunchDaemons/io.local.claudewatch.gateway.plist",
+            "/var/run/docker.sock",
+            "/private/var/run/docker.sock",
+        ] {
+            out.push(sys_path.to_owned());
+        }
+        out
+    }
+
+    /// Sensitive host directories denied for read/write when launching a desktop
+    /// target in `requires_no_sandbox_compat()` (`--no-sandbox`) mode.
+    pub fn compat_deny_read_write_paths(home: &Path) -> Vec<String> {
+        Self::target_deny_read_write_paths(LaunchTarget::ChatgptDesktop, true, home)
     }
 
     /// Verifies that a `com.openai.codex` desktop build has consistent Aperitif
@@ -330,16 +401,31 @@ pub fn prepare_desktop_managed_launch(
     }
 
     let compat_no_sandbox = spec.requires_no_sandbox_compat();
-    let extra_deny_read_write_paths = if compat_no_sandbox {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .as_deref()
-            .map(DesktopManagedEntrySpec::compat_deny_read_write_paths)
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let home_dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let extra_deny_read_write_paths = home_dir
+        .as_deref()
+        .map(|home| {
+            DesktopManagedEntrySpec::target_deny_read_write_paths(
+                spec.target,
+                compat_no_sandbox,
+                home,
+            )
+        })
+        .unwrap_or_default();
+    let block_external_bypasses = home_dir
+        .as_deref()
+        .and_then(|home| crate::storage::Paths::new(home).ok())
+        .and_then(|paths| {
+            (crate::config_store::ConfigStore {
+                storage: crate::storage::StateStore::new(paths),
+            })
+            .load()
+            .ok()
+        })
+        .map(|cfg| cfg.block_external_bypasses)
+        .unwrap_or(true);
     let req = ControlledLaunchRequest {
         entry_id: spec.entry_bundle_id.clone(),
         target: spec.target,
@@ -360,6 +446,9 @@ pub fn prepare_desktop_managed_launch(
         script_source: None,
         desktop_sandbox_compat_no_sandbox: compat_no_sandbox,
         extra_deny_read_write_paths,
+        block_external_bypasses,
+        allow_loopback_oauth_callback: spec.target.cli(),
+        isolated_browser_profile_dir: None,
     };
     req.validate()?;
     Ok(DesktopEntryPreparation::ReadyToLaunch { request: req })
@@ -757,6 +846,49 @@ pub fn stage_deliverable_entries(
     fs::write(staging_root.join("entries-manifest.json"), manifest_json)
         .map_err(|_| CoreError::new("stage_entries_manifest_failed", "无法写入受控入口清单"))?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod vault_deny_tests {
+    use super::*;
+
+    #[test]
+    fn every_desktop_and_cli_target_denies_watch_vaults_and_cross_product_credentials() {
+        let home = Path::new("/Users/tester");
+        for target in [
+            LaunchTarget::ClaudeDesktop,
+            LaunchTarget::ClaudeCli,
+            LaunchTarget::ChatgptDesktop,
+            LaunchTarget::CodexDesktop,
+            LaunchTarget::CodexCli,
+        ] {
+            let paths = DesktopManagedEntrySpec::target_deny_read_write_paths(
+                target,
+                target == LaunchTarget::ChatgptDesktop,
+                home,
+            );
+            assert!(paths.contains(&"/Users/tester/.cache/io.darwin.prefetch".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/Application Support/ClaudeWatch".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude Watch Accounts".to_string()));
+            assert!(paths.contains(&"/Users/tester/.claude-switcher".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/Logs/ClaudeWatch".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/Preferences/io.local.watchpanel.plist".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/LaunchAgents/io.local.claudewatch.agent.plist".to_string()));
+            assert!(paths.contains(&"/Applications/Agent Watch.app".to_string()));
+            assert!(paths.contains(&"/Library/Application Support/ClaudeWatch".to_string()));
+            assert!(!paths.iter().any(|p| p.ends_with("/.ssh")), "CLI git SSH must remain usable");
+
+            if matches!(target, LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli) {
+                assert!(paths.contains(&"/Users/tester/.codex".to_string()));
+                assert!(paths.contains(&"/Users/tester/Library/Application Support/Codex".to_string()));
+                assert!(!paths.contains(&"/Users/tester/Library/Application Support/Claude".to_string()));
+            } else {
+                assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude".to_string()));
+                assert!(paths.contains(&"/Users/tester/.claude.json".to_string()));
+                assert!(!paths.contains(&"/Users/tester/.codex".to_string()));
+            }
+        }
+    }
 }
 
 

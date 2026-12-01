@@ -42,6 +42,10 @@ pub fn loader_startup_input(key: &str) -> bool {
         || matches!(key, "BASH_ENV" | "ENV")
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlledLaunchRequest {
     pub entry_id: String,
@@ -81,6 +85,18 @@ pub struct ControlledLaunchRequest {
     /// in `desktop_sandbox_compat_no_sandbox` mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_deny_read_write_paths: Vec<String>,
+    /// Blocks host browser LaunchServices (`lsopen`), AppleEvents (`appleevent-send`),
+    /// and macOS Virtualization/vmnet Mach services by default (`true`).
+    #[serde(default = "default_true")]
+    pub block_external_bypasses: bool,
+    /// Permits ephemeral loopback TCP OAuth callback servers while keeping known
+    /// local proxy ports denied and the Watch gateway port allowed.
+    #[serde(default)]
+    pub allow_loopback_oauth_callback: bool,
+    /// Optional isolated per-slot browser `--user-data-dir` path when launching a
+    /// controlled Chromium browser instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated_browser_profile_dir: Option<String>,
 }
 
 impl ControlledLaunchRequest {
@@ -91,7 +107,7 @@ impl ControlledLaunchRequest {
                 "仅桌面目标允许启用受控沙盒兼容模式",
             ));
         }
-        if self.extra_deny_read_write_paths.len() > 32 {
+        if self.extra_deny_read_write_paths.len() > 64 {
             return Err(CoreError::new(
                 "invalid_launch_request",
                 "高敏屏蔽路径数量超出上限",
@@ -106,6 +122,18 @@ impl ControlledLaunchRequest {
                 return Err(CoreError::new(
                     "invalid_launch_request",
                     "高敏屏蔽路径必须为不含控制字符或引号的有效绝对路径",
+                ));
+            }
+        }
+        if let Some(ref profile_dir) = self.isolated_browser_profile_dir {
+            if !profile_dir.starts_with('/')
+                || profile_dir.len() > 1024
+                || profile_dir.chars().any(char::is_control)
+                || profile_dir.contains(['"', '\\'])
+            {
+                return Err(CoreError::new(
+                    "invalid_launch_request",
+                    "受控浏览器隔离目录必须为不含控制字符或引号的有效绝对路径",
                 ));
             }
         }
@@ -398,6 +426,49 @@ impl AcceptedConnectionContext {
             && self.local_addr.port() > 0
             && self.accepted_at.is_finite()
             && self.accepted_at > 0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn controlled_launch_request_defaults_bypass_block_and_validates_browser_profile_dir() {
+        let legacy_json = json!({
+            "entry_id": "io.local.watchpanel.entry.claude-desktop",
+            "target": "claude-desktop",
+            "target_executable": "/Applications/Claude.app/Contents/MacOS/Claude",
+            "target_fingerprint": "a".repeat(64),
+            "proxy_adaptation": "env_and_electron_switches",
+            "gateway_endpoint": "127.0.0.1:18888",
+            "policy_version": {
+                "policy_digest": "p1",
+                "guard_policy_digest": "g1"
+            },
+            "launch_nonce": "nonce-1",
+            "executor_boot_id": "boot-1"
+        });
+        let mut req: ControlledLaunchRequest = serde_json::from_value(legacy_json).unwrap();
+        assert!(req.block_external_bypasses);
+        assert!(!req.allow_loopback_oauth_callback);
+        assert!(req.isolated_browser_profile_dir.is_none());
+        req.validate().unwrap();
+
+        req.isolated_browser_profile_dir =
+            Some("/Users/test/.cache/io.darwin.webcache/claude/slot-a1b2c3d4e5f60718".into());
+        req.validate().unwrap();
+
+        for bad in [
+            "relative/profile",
+            "/tmp/bad\"quote",
+            "/tmp/bad\\slash",
+            "/tmp/bad\nnewline",
+        ] {
+            req.isolated_browser_profile_dir = Some(bad.into());
+            assert_eq!(req.validate().unwrap_err().code, "invalid_launch_request", "{bad}");
+        }
     }
 }
 

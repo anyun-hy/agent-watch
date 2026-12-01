@@ -26,7 +26,9 @@ pub fn notify_channel_update() {
     #[cfg(target_os = "macos")]
     {
         // Best-effort wakeup: publishing must not depend on notification delivery.
-        let _ = claude_watch_system::post_darwin_notification("io.local.watchpanel.channel_update");
+        let _ = claude_watch_system::post_darwin_notification(
+            claude_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION,
+        );
     }
 }
 pub fn built_observer_path() -> Option<&'static std::path::Path> {

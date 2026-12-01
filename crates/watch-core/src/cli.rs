@@ -59,6 +59,7 @@ impl Request {
             "evidence" => (&["refresh", "inspect"], &["apply"], &[]),
             "process-exit" => (&["prepare", "apply"], &["apply", "force"], &["family", "protect-pid"]),
             "launch" => (&[], &["apply"], &["target", "target-bundle"]),
+            "browser-launch" => (&[], &["apply"], &["product", "slot", "url"]),
             "setup" => (
                 &["inspect", "detect", "preview", "apply", "recover"],
                 &["online", "apply"],
@@ -93,16 +94,30 @@ impl Request {
                     "sub-sync",
                     "sub-delete",
                     "mode",
+                    "egress-route",
                     "service-set",
                     "service-sync",
                     "service-clear",
                 ],
-                &["apply", "preview", "no-wait"],
+                &["apply", "preview", "no-wait", "relay-via-host-vpn"],
                 &["id", "mode", "provider", "label"],
             ),
             "account" => (
-                &["status", "current", "identity", "save", "switch", "recover", "import", "prune-cli"],
-                &["apply", "ack-unverified-version"],
+                &[
+                    "status",
+                    "current",
+                    "identity",
+                    "save",
+                    "switch",
+                    "check",
+                    "bind-env",
+                    "unbind-env",
+                    "check-slot",
+                    "recover",
+                    "import",
+                    "prune-cli",
+                ],
+                &["apply", "ack-unverified-version", "no-launch"],
                 &["product"],
             ),
             "repair" | "fix" => (&[], &["apply"], &["plan-id", "allow-country"]),
@@ -230,8 +245,8 @@ impl Request {
             let action = request.action.as_deref();
             let product = request.value("product").unwrap_or("claude");
             match (product, action) {
-                ("claude", Some("status" | "current" | "identity" | "save" | "switch" | "recover" | "import" | "prune-cli")) |
-                ("chatgpt", Some("status" | "identity" | "save" | "switch" | "prune-cli")) => {}
+                ("claude", Some("status" | "current" | "identity" | "save" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
+                ("chatgpt", Some("status" | "identity" | "save" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
                 _ => return Err(invalid()),
             }
             if let Some(target) = positionals.first() {
@@ -241,8 +256,8 @@ impl Request {
                 request.target = Some(target.clone());
                 positionals.remove(0);
             }
-            if (action == Some("save") && request.target.is_none())
-                || (matches!(action, Some("identity" | "current" | "prune-cli")) && request.target.is_some())
+            if (matches!(action, Some("save" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
+                || (matches!(action, Some("identity" | "current" | "check" | "prune-cli")) && request.target.is_some())
                 || (request.value("product") == Some("chatgpt")
                     && matches!(action, Some("status" | "switch"))
                     && (action == Some("switch")) != request.target.is_some()) {
@@ -291,6 +306,23 @@ impl Request {
         }
         if command == "app-install" && request.value("source").is_none() {
             return Err(invalid());
+        }
+        if command == "browser-launch" {
+            if !matches!(request.value("product"), Some("claude" | "chatgpt"))
+                || !matches!(request.value("slot"), Some("A" | "B"))
+            {
+                return Err(invalid());
+            }
+            if let Some(raw_url) = request.value("url") {
+                if raw_url.is_empty()
+                    || raw_url.len() > 2048
+                    || raw_url.chars().any(|c| c.is_control() || c.is_whitespace())
+                    || !raw_url.starts_with("https://")
+                    || raw_url["https://".len()..].is_empty()
+                {
+                    return Err(invalid());
+                }
+            }
         }
         if request
             .value("target")
@@ -392,11 +424,11 @@ impl Request {
         }
         let boolean_defaults: &[&str] = match self.command.as_str() {
             "protection" | "dns-leak-record" | "webrtc-risk-record" | "config" | "launch"
-            | "restore-settings" | "services" => &["apply"],
+            | "browser-launch" | "restore-settings" | "services" => &["apply"],
             "environment" => &["online", "record"],
             "setup" => &["online", "apply"],
             "check" | "checkdetail" => &["online", "require-ready", "no-report"],
-            "account" => &["apply", "ack-unverified-version"],
+            "account" => &["apply", "ack-unverified-version", "no-launch"],
             "repair" | "fix" | "set-region" => &["apply"],
             "update" => &["apply", "auto", "recover", "relaunch", "detach"],
             "uninstall" => &[
@@ -412,6 +444,7 @@ impl Request {
         }
         let optional: &[&str] = match self.command.as_str() {
             "protection" => &["plan-id"],
+            "browser-launch" => &["product", "slot", "url"],
             "setup" => &["mode", "candidate-id", "plan-id"],
             "environment" => &["mode"],
             "repair" | "fix" | "set-region" => &["plan-id", "allow-country"],
@@ -534,5 +567,47 @@ mod cli_target_contracts {
             &["reinstall", "--version", "3.0.0", "--apply"].map(str::to_owned)
         )
         .is_err());
+    }
+    #[test]
+    fn browser_launch_validates_product_slot_https_url_and_requires_apply() {
+        let parse = |args: &[&str]| Request::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let ok_claude = parse(&["browser-launch", "--product", "claude", "--slot", "A", "--apply"]).unwrap();
+        ok_claude.require_apply().unwrap();
+        assert_eq!(ok_claude.value("product"), Some("claude"));
+        assert_eq!(ok_claude.value("slot"), Some("A"));
+        assert_eq!(ok_claude.namespace()["product"], "claude");
+        assert_eq!(ok_claude.namespace()["slot"], "A");
+
+        let ok_url = parse(&[
+            "browser-launch",
+            "--product",
+            "chatgpt",
+            "--slot",
+            "B",
+            "--url",
+            "https://auth.openai.com/authorize?client_id=test",
+            "--apply",
+        ])
+        .unwrap();
+        ok_url.require_apply().unwrap();
+        assert_eq!(
+            ok_url.value("url"),
+            Some("https://auth.openai.com/authorize?client_id=test")
+        );
+
+        let no_apply = parse(&["browser-launch", "--product", "claude", "--slot", "B"]).unwrap();
+        assert_eq!(no_apply.require_apply().unwrap_err().code, "explicit_apply_required");
+
+        for bad in [
+            &["browser-launch", "--product", "other", "--slot", "A", "--apply"][..],
+            &["browser-launch", "--product", "claude", "--slot", "C", "--apply"],
+            &["browser-launch", "--product", "claude", "--apply"],
+            &["browser-launch", "--slot", "A", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "A", "--url", "http://claude.ai", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "A", "--url", "https://", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "A", "--url", "https://claude.ai/bad space", "--apply"],
+        ] {
+            assert!(parse(bad).is_err(), "expected invalid: {bad:?}");
+        }
     }
 }

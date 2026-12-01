@@ -145,8 +145,11 @@ fn manual_save_first_to_either_slot_and_keep_both_public_labels() {
         assert_eq!(store.save_current(first, &read).unwrap()["saved"], true);
         assert_eq!(store.current_source().unwrap()["slot"], first);
         assert_eq!(store.status().unwrap().current.as_deref(), Some(first));
-        let first_profile = store.profile_path(first).unwrap().join("state");
-        assert_eq!(fs::read_to_string(&first_profile).unwrap(), "first");
+        assert!(!store.profile_path(first).unwrap().exists(), "plaintext profile dir must not exist on disk");
+        assert_eq!(
+            String::from_utf8(store.read_slot_file_decrypted(first, "state").unwrap().unwrap()).unwrap(),
+            "first"
+        );
         assert!(!store.profile_path(second).unwrap().exists());
         file(&active, "second");
         let read = read_current(&mut store, "Second account");
@@ -160,8 +163,14 @@ fn manual_save_first_to_either_slot_and_keep_both_public_labels() {
             let label = if entry.id == first { "First account" } else { "Second updated" };
             assert_eq!(entry.account_label.as_deref(), Some(label));
         }
-        assert_eq!(fs::read_to_string(first_profile).unwrap(), "first");
-        assert_eq!(fs::read_to_string(store.profile_path(second).unwrap().join("state")).unwrap(), "second");
+        assert_eq!(
+            String::from_utf8(store.read_slot_file_decrypted(first, "state").unwrap().unwrap()).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            String::from_utf8(store.read_slot_file_decrypted(second, "state").unwrap().unwrap()).unwrap(),
+            "second"
+        );
         assert_eq!(fs::read_to_string(&active).unwrap(), "second");
         let mut switcher = AccountStore::new(fixture.storage(), Fake {
             running: true, launch_fails: false, clones: 0, fail_preflight: false, fail_stage: None, quits: 0,
@@ -206,8 +215,11 @@ fn manual_save_discards_an_unstable_profile_and_preserves_both_live_and_archived
     store.os.edit_when_staged = Some(active.clone());
     assert_eq!(store.save_current("B", &read).unwrap_err().code, "account_source_changed");
     assert_eq!(fs::read_to_string(active).unwrap(), "changed during save");
-    assert_eq!(fs::read_to_string(store.profile_path("A").unwrap().join("state")).unwrap(), "saved");
-    assert!(!store.profile_path("B").unwrap().exists());
+    assert_eq!(
+        String::from_utf8(store.read_slot_file_decrypted("A", "state").unwrap().unwrap()).unwrap(),
+        "saved"
+    );
+    assert!(!store.storage.paths.accounts().join("B").exists());
     assert_eq!(store.status().unwrap().current.as_deref(), Some("A"));
 }
 
@@ -230,7 +242,10 @@ fn manual_save_interruption_restores_only_archives_or_finishes_published_marker(
         let committed = phase == "save_marked";
         let status = store.status().unwrap();
         assert_eq!(status.accounts[1].account_label.as_deref(), Some(if committed { "New label" } else { "Old label" }));
-        assert_eq!(fs::read_to_string(store.profile_path("B").unwrap().join("state")).unwrap(), if committed { "new" } else { "old" });
+        assert_eq!(
+            String::from_utf8(store.read_slot_file_decrypted("B", "state").unwrap().unwrap()).unwrap(),
+            if committed { "new" } else { "old" }
+        );
         assert_eq!(fs::read_to_string(active).unwrap(), "new");
         assert!(!status.recovery_required);
     }
@@ -268,7 +283,7 @@ fn legacy_import_first_save_switch_and_status_are_isolated() {
     let result = store.switch("B", &config(), false).unwrap();
     assert_eq!(result.current, "B");
     assert_eq!(
-        fs::read_to_string(store.profile_path("B").unwrap().join("Cookie")).unwrap(),
+        String::from_utf8(store.read_slot_file_decrypted("B", "Cookie").unwrap().unwrap()).unwrap(),
         "B"
     );
 }
@@ -367,7 +382,7 @@ fn first_save_quits_before_copy_relaunches_a_and_can_initialize_b() {
     assert!(store.os.running);
     assert_eq!(store.status().unwrap().current.as_deref(), Some("A"));
     assert_eq!(
-        fs::read_to_string(store.profile_path("A").unwrap().join("Cookie")).unwrap(),
+        String::from_utf8(store.read_slot_file_decrypted("A", "Cookie").unwrap().unwrap()).unwrap(),
         "live-A"
     );
     assert_eq!(
@@ -391,9 +406,9 @@ fn first_save_quits_before_copy_relaunches_a_and_can_initialize_b() {
     );
     store.switch("B", &config(), false).unwrap();
     assert_eq!(store.status().unwrap().current.as_deref(), Some("B"));
-    assert!(!store.profile_path("B").unwrap().exists());
+    assert!(!store.storage.paths.accounts().join("B").exists());
     assert_eq!(
-        fs::read_to_string(store.profile_path("A").unwrap().join("Cookie")).unwrap(),
+        String::from_utf8(store.read_slot_file_decrypted("A", "Cookie").unwrap().unwrap()).unwrap(),
         "live-A"
     );
     assert!(fs::read_dir(store.storage.paths.active())
@@ -829,7 +844,6 @@ fn consecutive_watch_switches_do_not_self_deadlock_when_legacy_is_idle() {
 #[cfg(target_os = "macos")]
 #[test]
 fn switch_and_manual_save_use_native_clonefile_without_sharing_mutations() {
-    use std::os::unix::fs::MetadataExt;
 
     struct NativeCloneOs {
         running: bool,
@@ -895,13 +909,14 @@ fn switch_and_manual_save_use_native_clonefile_without_sharing_mutations() {
         .unwrap();
     assert_eq!(saved["saved"], true);
 
-    let slot_b_cookie = store.profile_path("B").unwrap().join("Cookies");
-    assert_ne!(
-        fs::symlink_metadata(&active_cookie).unwrap().ino(),
-        fs::symlink_metadata(&slot_b_cookie).unwrap().ino()
-    );
+    assert!(!store.profile_path("B").unwrap().exists(), "archived slot B must be encrypted at rest without plaintext profile/");
+    let raw_cap = fs::read(store.storage.paths.accounts().join("B/c0.dat")).unwrap();
+    assert!(!raw_cap.windows(b"account-b-live".len()).any(|w| w == b"account-b-live"));
     file(&active_cookie, "account-b-mutated-later");
-    assert_eq!(fs::read_to_string(&slot_b_cookie).unwrap(), "account-b-live");
+    assert_eq!(
+        String::from_utf8(store.read_slot_file_decrypted("B", "Cookies").unwrap().unwrap()).unwrap(),
+        "account-b-live"
+    );
 
     // 3. Switch back B -> A clones both archived A into active and live B into archive.
     let back = store.switch("A", &config(), false).unwrap();
@@ -909,4 +924,62 @@ fn switch_and_manual_save_use_native_clonefile_without_sharing_mutations() {
     assert_eq!(back.copied.len(), 2);
     assert!(back.copied.iter().all(|m| m.strategy == "clone" && m.cloned_files == 1 && m.copied_files == 0));
     assert_eq!(fs::read_to_string(&active_cookie).unwrap(), "account-a-initial");
+}
+
+#[test]
+fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_purged_on_switch() {
+    let f = Fixture::new();
+    let mut store = observed_store(&f);
+    let active = store.storage.paths.active();
+    file(&active.join("Cookies"), "secret-cookie-slot-A");
+    file(&active.join("Claude Extensions/ext1/node_modules/pkg/index.js"), "huge-extension-tree");
+    file(&active.join("vm_bundles/linux.img"), "huge-vm-bundle");
+    file(&active.join("local-agent-mode-sessions/sess1/venv/bin/python"), "transient-venv");
+
+    let claude_json = store.storage.paths.home.join(".claude.json");
+    fs::write(
+        &claude_json,
+        serde_json::to_vec(&serde_json::json!({
+            "oauthAccount": { "emailAddress": "slot-a@example.com", "accountUuid": "uuid-a" },
+            "userID": "1111111111111111111111111111111111111111111111111111111111111111",
+            "organizationUuid": "org-slot-a",
+            "cachedStatsigGates": { "gate_a": true },
+            "cachedGrowthBookFeatures": { "feat_a": "on" },
+            "s1mAccessCache": { "org-slot-a": true },
+            "projects": { "/Users/tester/app": { "hasTrustDialogAccepted": true } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let read = read_current(&mut store, "slot-a@example.com");
+    store.save_current("A", &read).unwrap();
+    assert!(store.read_slot_file_decrypted("A", "Claude Extensions/ext1/node_modules/pkg/index.js").unwrap().is_none());
+    assert!(store.read_slot_file_decrypted("A", "vm_bundles/linux.img").unwrap().is_none());
+    assert!(!store.storage.paths.accounts().join("A/account-label.json").exists());
+    assert!(!store.storage.paths.accounts().join("A/claude-cli-account.json").exists());
+
+    // Switch to empty Slot B: shared `Claude Extensions` & `vm_bundles` stay in active,
+    // while ALL Slot A org/Statsig/GrowthBook keys are purged from `~/.claude.json`!
+    let mut switcher = AccountStore::new(f.storage(), Fake {
+        running: false, launch_fails: false, clones: 0, fail_preflight: false, fail_stage: None, quits: 0,
+    });
+    switcher.switch("B", &config(), false).unwrap();
+    assert!(active.join("Claude Extensions/ext1/node_modules/pkg/index.js").is_file());
+    assert!(active.join("vm_bundles/linux.img").is_file());
+
+    let after_b: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
+    assert!(after_b.get("oauthAccount").is_none());
+    assert!(after_b.get("organizationUuid").is_none());
+    assert!(after_b.get("cachedStatsigGates").is_none());
+    assert!(after_b.get("cachedGrowthBookFeatures").is_none());
+    assert!(after_b.get("s1mAccessCache").is_none());
+    assert!(after_b.get("projects").is_some(), "local project workspace settings must stay intact");
+
+    // Switch back to Slot A: Slot A's `~/.claude.json` fields and `Cookies` restore cleanly!
+    switcher.switch("A", &config(), false).unwrap();
+    let after_a: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
+    assert_eq!(after_a["organizationUuid"], "org-slot-a");
+    assert_eq!(after_a["oauthAccount"]["emailAddress"], "slot-a@example.com");
+    assert_eq!(fs::read_to_string(active.join("Cookies")).unwrap(), "secret-cookie-slot-A");
 }

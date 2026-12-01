@@ -384,11 +384,30 @@ struct StatusBarPopoverView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
     }
 
+    private func activeSlotTag(for product: MonitoredProduct) -> String? {
+        if product == .claude {
+            if let cur = switcher.accounts?.current { return "槽位 \(cur)" }
+            if switcher.accounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
+                return "待存槽"
+            }
+            return nil
+        } else {
+            if let cur = switcher.chatGPTAccounts?.current ?? switcher.chatGPTAccounts?.selected {
+                return "槽位 \(cur)"
+            }
+            if switcher.chatGPTAccounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
+                return "待存槽"
+            }
+            return nil
+        }
+    }
+
     private func productRow(_ product: MonitoredProduct) -> some View {
         let processes = store.snapshot?.processes.filter { $0.product == product } ?? []
         let count = processes.count
         let channel = store.channelState(for: product)
         let status = productStatus(count: count, channel: channel)
+        let slotTag = activeSlotTag(for: product)
 
         return Button {
             onOpenProductConnections(product)
@@ -399,6 +418,14 @@ struct StatusBarPopoverView: View {
                     .font(WatchTypography.small.weight(.medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
+                if let slotTag {
+                    Text(slotTag)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.blue)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(p.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 4))
+                }
                 Spacer(minLength: 6)
                 HStack(spacing: 5) {
                     Circle().fill(status.color).frame(width: 5, height: 5)

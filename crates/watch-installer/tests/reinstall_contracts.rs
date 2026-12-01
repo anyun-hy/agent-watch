@@ -175,10 +175,20 @@ impl Fake {
         }
         std::fs::write(&prefs, "watch prefs").expect("prefs");
         for (relative, body) in [
+            ("Library/Application Support/Claude Watch Accounts/ChatGPT/slots.json", "legacy watch accounts"),
+            (".cache/io.darwin.prefetch/capsule.dat", "encrypted watch vault"),
+            (".cache/io.darwin.webcache/claude/slot-a/Cookies", "isolated watch browser cache"),
+        ] {
+            let path = self.layout.home.join(relative);
+            std::fs::create_dir_all(path.parent().expect("watch data parent")).expect("watch data dir");
+            std::fs::write(path, body).expect("watch data file");
+        }
+        for (relative, body) in [
             ("Library/Application Support/Claude/Cookies", "keep Claude login"),
             (".claude/credentials", "keep Claude CLI"),
             ("Library/Application Support/TAG/config.yaml", "keep TAG config"),
             (".claude-switcher/data", "keep original"),
+            (".cache/other-tool/keep", "keep unrelated user cache"),
         ] {
             let path = self.layout.home.join(relative);
             std::fs::create_dir_all(path.parent().expect("parent")).expect("keep parent");
@@ -573,6 +583,7 @@ impl Harness {
             (".claude/credentials", "keep Claude CLI"),
             ("Library/Application Support/TAG/config.yaml", "keep TAG config"),
             (".claude-switcher/data", "keep original"),
+            (".cache/other-tool/keep", "keep unrelated user cache"),
         ] {
             let path = self.fake.layout.home.join(relative);
             assert_eq!(
@@ -627,12 +638,18 @@ fn full_workflow_removes_only_watch_data_and_installs_requested_build() {
     h.perform("3.0.0", "314", false, "y").expect("flow");
     assert_eq!(h.fake.identity(&h.fake.layout.app), ("3.0.0".into(), "314".into()));
     assert!(!h.fake.layout.base().exists());
-    assert!(!h
-        .fake
-        .layout
-        .home
-        .join("Library/Preferences/io.local.watchpanel.plist")
-        .exists());
+    for wiped in [
+        "Library/Application Support/Claude Watch Accounts",
+        ".cache/io.darwin.prefetch",
+        ".cache/io.darwin.webcache",
+        "Library/Preferences/io.local.watchpanel.plist",
+    ] {
+        assert!(
+            !h.fake.layout.home.join(wiped).exists(),
+            "{wiped} must be removed on full reset"
+        );
+    }
+    h.assert_preserved();
     assert!(!h.fake.layout.system_root.exists());
     let removed: Vec<_> = std::fs::read_dir(h.fake.layout.trash())
         .expect("trash")

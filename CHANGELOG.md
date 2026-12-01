@@ -2,6 +2,26 @@
 
 该摘要根据现有源码和版本发布记录整理。后续版本遵循语义化版本（SemVer）：缺陷修复递增 patch，功能/品牌升级递增 minor，破坏性架构变更递增 major。
 
+## 4.5.6 — 2026-12-01
+
+- **统一双产品驾驶舱（Cockpit）账号与受控启动闭环**：
+  - 统一 Claude 与 ChatGPT / Codex 槽位管理面板：分离纯后台存档（`保存至 A/B`，不打断运行中应用）与槽位切换（`切换至此号` / `切换并重开` / `＋ 登录新号`），拆分桌面端 `▶ 受控启动` 与 `▾ 终端启动受控 CLI`，移除旧版 `切换完成后返回环境状态` 复选框，新增 6 维「体检」抽屉、分产品「⚙ 配置」弹窗与状态栏实时槽位徽章。
+  - 新增 **「强制受控启动预检单」**：每次启动前实时核验本机对齐、代理网关、出口 IP/地区、白名单及槽位专属通行证五道关卡，未全部通过前硬锁启动按钮。
+- **反扫盘伪装容器、`AES-256-GCM` 全密文胶囊与沙箱无痕净化**：
+  - 新增 [encrypted_vault.rs](crates/watch-runtime/src/encrypted_vault.rs)，废除明文 `Claude Watch Accounts` 目录与明文槽位树，统一迁入无特征隐藏缓存目录 `~/.cache/io.darwin.prefetch/`，使用 `HKDF-SHA256` + `AES-256-GCM` 认证加密封存双产品卡槽胶囊、槽位环境通行证与内置 VPN 凭据（自动迁移并覆写擦除旧明文残留）。
+  - 净化 `watch-sandbox-launcher`：移除注入目标进程的 `CW_CONTROLLED_SANDBOX` / `CW_EXECUTOR_BOOT_ID` 等环境变量及 `--disable-quic` / `--force-webrtc-ip-handling-policy` 冗余命令行参数；对桌面端目标启用 `(deny process-info*)`（仅放行 `same-sandbox`）并在全目标内核级封锁软件本体、日志、自启项、密文库与跨产品凭据目录（保留 `~/.ssh` 供 CLI `git` 正常使用）。
+  - 修复 Claude Desktop `7.37095.0` 因 `Claude Extensions` / `vm_bundles` 庞大目录触发的 `账号文件清单过大，未替换活动资料` 问题，并在切号时彻底清洗 `~/.claude.json` 前任账号组织与实验特征缓存。
+- **新增每槽位专属环境与同城同运营商防瞬移通行证（`SlotEnvironmentPassport`）**：
+  - 支持为每个 A / B 槽位绑定 `exact_ip`（静态独享住宅精确锁死）或 `same_isp_city`（家庭宽带重拨允许同国家 + 同城市 + 同 `ASN` 运营商轮换，阻断跨城瞬移与机房跳变），并强制拦截同产品 A / B 槽位共用同一出口 IP 或同一 VPN 节点。
+- **内置 VPN 单跳物理网卡直出、双 DoH 抗 FakeIP 与网络漫游自愈**：
+  - 内置独立隧道与批量测速默认自动识别本机活跃物理硬件网卡（如 `en0`）直绑出站，并采用阿里 `223.5.5.5` + 腾讯 `1.12.12.12` 双加密 DoH 独立解析节点入口域名，彻底消除经过外置全局 `utun` 的二次中转套娃与 FakeIP 干扰（Wi-Fi / 有线切换时守护进程自动重绑自愈），同时保留「借道本机前置隧道（纯海外裸家宽专用）」切换项。
+- **纯事件驱动实时出口检测、发包前 `0 字节` 扣包秒验与「真实自然人常驻地」6 大铁律**：
+  - 废除固定轮询与全部含 `claude` 字样的跨进程通知名（统一为 `io.local.watchpanel.*`），通过 `SCDynamicStore`、Mihomo `cache.db` / `/logs` 流、全策略组 `selectors_digest`、防抖前 `0ms Hold` 闸门、上游热连接断流哨兵 [egress_watch.rs](crates/watch-runtime/src/egress_watch.rs) 及空闲 `>5s` 新 `CONNECT` 握手 `0 字节` 扣包秒验，封堵静默掉线与节点漂移窗口。
+  - 默认强制拦截跨任意国家（非仅中国大陆）、同国跨城、同城跨 `ASN`、机房/代理/Tor（`Hosting`）、`load-balance` 自动轮换组及 `2 小时 ≥3 个 IP` 高频跳变（双 AI 新装默认启用 `force` 秒断），仅放行同国家 + 同城市 + 同 `ASN` 自然住宅重拨；出口 `(context_id, egress_ip)` 未变时复用已验 DNS / WebRTC / STUN 证据实现后台零冗余重刷，并修复「ASN 自治系统与企业主体档案」左列标签折行对齐问题。
+- **卡槽专属「🌐 受控隔离浏览器」与沙箱外旁路默认拒绝及告警**：
+  - 新增 [controlled_browser.rs](crates/watch-runtime/src/controlled_browser.rs)（`watch-engine browser-launch`），按 `(product, slot)` 独立隔离 `~/.cache/io.darwin.webcache/<claude|openai>/slot-<hmac16>` 数据目录，经受控网关与五道预检关卡安全完成网页 OAuth 登录/续费。
+  - 受控沙箱默认启用内核级外部旁路拦截（阻断 `lsopen`、`appleevent-send`、`virtualization`/`vmnet` 及 Docker/OrbStack/Colima Socket），自动将受控 CLI 的本机回调登录 URL 重定向至隔离浏览器 Profile，并对异常旁路调用实时写入审计事件与系统警告通知；完整重置流程同步纳入 `~/.cache/io.darwin.prefetch` 与 `~/.cache/io.darwin.webcache`。
+
 ## 4.5.5 — 2026-11-30
 
 - **修复 Claude `7.37095.0` 登录身份读取、切换目标绑定与三态槽位感知**：

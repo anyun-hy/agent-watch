@@ -3,7 +3,8 @@
 //! controller and never decrypts TAG configuration; callers supply snapshots.
 use claude_watch_core::{
     error::{CoreError, Result},
-    tag_config::RULE_DOMAINS,
+    processes::LaunchTarget,
+    tag_config::{OPENAI_RULE_DOMAINS, PINNED_RULE_DOMAINS, RULE_DOMAINS},
 };
 use serde_json::{json, Value};
 
@@ -99,7 +100,7 @@ pub fn render_rules(text: &str, group: &str, remove: bool) -> Result<String> {
         lines.len()
     };
     let mut block = format!("  {BEGIN}\n");
-    for domain in RULE_DOMAINS {
+    for domain in PINNED_RULE_DOMAINS {
         block.push_str(&format!(
             "  - {}\n",
             serde_json::to_string(&format!("DOMAIN-SUFFIX,{domain},{group}")).unwrap()
@@ -168,6 +169,16 @@ pub fn inspect_rules(
     runtime_mode: Option<&str>,
     direct_targets: &[String],
 ) -> Value {
+    inspect_rules_for_domains(mode, entries, runtime_mode, direct_targets, &RULE_DOMAINS)
+}
+
+pub fn inspect_rules_for_domains(
+    mode: &str,
+    entries: &[String],
+    runtime_mode: Option<&str>,
+    direct_targets: &[String],
+    domains: &[&str],
+) -> Value {
     let mut covered = Vec::new();
     let mut missing = Vec::new();
     let mut bypasses = Vec::new();
@@ -178,9 +189,9 @@ pub fn inspect_rules(
     // mode instead of claiming coverage the snapshot never demonstrated.
     let global_short = mode == "tag" && runtime_mode == Some("global");
     if global_short {
-        covered = RULE_DOMAINS.iter().map(|x| x.to_string()).collect();
+        covered = domains.iter().map(|x| x.to_string()).collect();
     } else {
-        for domain in RULE_DOMAINS {
+        for domain in domains {
             let (target, reason) = policy(domain, entries);
             match target {
                 Some(t) if bypass(&t) || direct_targets.iter().any(|x| x == &t) => {
@@ -188,16 +199,17 @@ pub fn inspect_rules(
                 }
                 Some(t) => {
                     covered.push(domain.to_string());
-                    policies.insert(domain.into(), Value::String(t));
+                    policies.insert((*domain).into(), Value::String(t));
                 }
                 None if reason != "missing" => {
-                    uncertain.insert(domain.into(), Value::String(reason));
+                    uncertain.insert((*domain).into(), Value::String(reason));
                 }
                 None => missing.push(domain.to_string()),
             };
         }
     }
     let count = covered.len();
+    let total = domains.len();
     let state = if !bypasses.is_empty() {
         "fail"
     } else if !missing.is_empty() {
@@ -216,14 +228,37 @@ pub fn inspect_rules(
             bypasses.join("、")
         )
     } else {
-        format!("{count}/13 已覆盖")
+        format!("{count}/{total} 已覆盖")
     };
-    json!({"state":state,"saved_domains":RULE_DOMAINS,"covered_domains":covered,"missing_domains":missing,"bypass_domains":bypasses,"policy_by_domain":policies,"uncertain_domains":uncertain,"actual_mode":runtime_mode.unwrap_or(""),"source":"runtime snapshot","detail":detail})
+    json!({"state":state,"saved_domains":domains,"covered_domains":covered,"missing_domains":missing,"bypass_domains":bypasses,"policy_by_domain":policies,"uncertain_domains":uncertain,"actual_mode":runtime_mode.unwrap_or(""),"source":"runtime snapshot","detail":detail})
 }
 
 /// TAG active controller rules take precedence over its readable runtime copy.
 /// A global mode is acceptable only with a known non-bypass global node.
 pub fn inspect_tag_rules(controller: Option<&[String]>, runtime: &[String], api: &Value) -> Value {
+    inspect_tag_rules_for_domains(controller, runtime, api, &RULE_DOMAINS)
+}
+
+pub fn inspect_tag_rules_for_target(
+    controller: Option<&[String]>,
+    runtime: &[String],
+    api: &Value,
+    target: LaunchTarget,
+) -> Value {
+    let domains: &[&str] = if claude_watch_core::config::Config::is_openai_target(target) {
+        &OPENAI_RULE_DOMAINS
+    } else {
+        &RULE_DOMAINS
+    };
+    inspect_tag_rules_for_domains(controller, runtime, api, domains)
+}
+
+fn inspect_tag_rules_for_domains(
+    controller: Option<&[String]>,
+    runtime: &[String],
+    api: &Value,
+    domains: &[&str],
+) -> Value {
     let active = controller.unwrap_or(runtime);
     let mode = text(api, "mode");
     // Selector groups currently parked on a bypass target make every rule that
@@ -237,7 +272,7 @@ pub fn inspect_tag_rules(controller: Option<&[String]>, runtime: &[String], api:
                 .collect()
         })
         .unwrap_or_default();
-    let mut out = inspect_rules("tag", active, Some(mode), &direct_targets);
+    let mut out = inspect_rules_for_domains("tag", active, Some(mode), &direct_targets, domains);
     out["controller_rule_state"] = json!(if controller.is_some() {
         "available"
     } else {

@@ -26,6 +26,7 @@ pub mod region;
 pub mod release_source;
 pub mod risk;
 pub mod session;
+pub mod slot_passport;
 pub mod stun;
 pub mod tag_config;
 pub mod tag_flow;

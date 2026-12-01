@@ -1,7 +1,7 @@
 //! Event-driven network and local VPN configuration change notification bridge.
 //!
 //! Combines Darwin notifications (`com.apple.system.config.network_change` and
-//! `io.local.claudewatch.vpn-observation`),watched local config file metadata
+//! `io.local.watchpanel.channel_update`), watched local config file metadata
 //! (`dev`, `ino`, `mtime`, `len`), and explicit test/wake triggers with safe
 //! descriptor registration and drop cleanup.
 
@@ -11,6 +11,9 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
     time::Duration,
 };
+
+pub const CHANNEL_UPDATE_NOTIFICATION: &str = "io.local.watchpanel.channel_update";
+pub const SYSTEM_WAKE_NOTIFICATION: &str = "io.local.watchpanel.system_wake";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkEventKind {
@@ -386,10 +389,9 @@ impl Default for NetworkEventWatcher {
         Self::new(&[
             "com.apple.system.config.network_change",
             "com.apple.system.clock_set",
-            "io.local.claudewatch.vpn-observation",
-            "io.local.claudewatch.channel-update",
+            CHANNEL_UPDATE_NOTIFICATION,
             "com.apple.powermanagement.systempowerstate",
-            "io.local.claudewatch.system-wake",
+            SYSTEM_WAKE_NOTIFICATION,
         ])
     }
 }
@@ -558,7 +560,7 @@ impl NetworkEventWatcher {
             for (idx, pfd) in pollfds[..readers_start].iter().enumerate() {
                 if pfd.revents & libc::POLLIN != 0 && self.registrations[idx].drain() {
                     let notif_name = self.registrations[idx].name.clone();
-                    if notif_name == "io.local.claudewatch.system-wake" {
+                    if notif_name == SYSTEM_WAKE_NOTIFICATION {
                         events.push(NetworkEventKind::WakeSignal);
                     } else {
                         events.push(NetworkEventKind::DarwinNotification(notif_name));
@@ -603,10 +605,23 @@ mod tests {
         use std::{io::Write, os::unix::net::UnixStream};
         let (input, mut producer) = UnixStream::pair().unwrap();
         input.set_nonblocking(true).unwrap();
-        watcher.registrations.push(NotifyRegistration { name: "io.local.claudewatch.system-wake".into(),
+        watcher.registrations.push(NotifyRegistration { name: SYSTEM_WAKE_NOTIFICATION.into(),
             fd: input.as_raw_fd(), token: -1 });
         producer.write_all(&[1]).unwrap();
         assert_eq!(watcher.wait(Duration::ZERO), [NetworkEventKind::WakeSignal]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_watcher_registers_clean_watchpanel_notifications_without_legacy_names() {
+        let watcher = NetworkEventWatcher::default();
+        let names: Vec<&str> = watcher.registrations.iter().map(|r| r.name.as_str()).collect();
+        assert!(names.contains(&CHANNEL_UPDATE_NOTIFICATION), "{names:?}");
+        assert!(names.contains(&SYSTEM_WAKE_NOTIFICATION), "{names:?}");
+        assert!(
+            names.iter().all(|name| !name.contains("claude")),
+            "Darwin notification names must never contain legacy claude strings: {names:?}"
+        );
     }
 
     #[test]

@@ -793,7 +793,7 @@ pub fn assemble(
     at: f64,
 ) -> Value {
     let mut snapshot = assemble_with_active(store, round, tag, producer, mode, quality, at, &[]);
-    load_channel_events(store, &mut snapshot);
+    load_channel_events(store, &mut snapshot, false);
     snapshot
 }
 
@@ -826,9 +826,17 @@ pub(crate) fn assemble_with_active(
     snapshot
 }
 
-fn load_channel_events(store: &StateStore, snapshot: &mut Value) {
+fn load_channel_events(store: &StateStore, snapshot: &mut Value, allow_live_fallback: bool) {
     if snapshot["channelSupervision"].get("event_history").is_some() {
-        match crate::channel_history::events(store, &snapshot["channelSupervision"], true) {
+        let loaded = crate::channel_history::events(store, &snapshot["channelSupervision"], true)
+            .or_else(|err| {
+                if allow_live_fallback {
+                    crate::channel_history::events(store, &snapshot["channelSupervision"], false)
+                } else {
+                    Err(err)
+                }
+            });
+        match loaded {
             Ok(events) => snapshot["channelEvents"] = events,
             Err(error) => {
                 snapshot["channelEvents"] = json!([]);
@@ -868,16 +876,16 @@ pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Res
     store.atomic_json(&published_path(store), &frame)
 }
 pub fn read<R: ReadRunner>(store: &StateStore, runner: &R, include_channel_events: bool) -> Result<Value> {
-    let mut result = read_verified_snapshot(store, runner)?;
+    let (mut result, merged_live) = read_verified_snapshot(store, runner)?;
     if include_channel_events {
-        load_channel_events(store, &mut result);
+        load_channel_events(store, &mut result, merged_live);
         if result["channelSupervision"]["event_history"] == "separate" && result.get("channelEventsError").is_some() {
             // Multiple publications may retire this reader's window during its
             // live identity checks. Reopen and verify the replacement once.
-            let mut latest = read_verified_snapshot(store, runner)?;
+            let (mut latest, latest_merged) = read_verified_snapshot(store, runner)?;
             if latest["channelSupervision"]["snapshot_seq"] != result["channelSupervision"]["snapshot_seq"]
                 || latest["channelSupervision"]["producer_boot_id"] != result["channelSupervision"]["producer_boot_id"] {
-                load_channel_events(store, &mut latest);
+                load_channel_events(store, &mut latest, latest_merged);
                 return Ok(latest);
             }
         }
@@ -887,10 +895,67 @@ pub fn read<R: ReadRunner>(store: &StateStore, runner: &R, include_channel_event
     Ok(result)
 }
 
-fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<Value> {
+fn merge_live_channel_supervision(
+    store: &StateStore,
+    producer: &Identity,
+    at: f64,
+    result: &mut Value,
+) -> bool {
+    let mut live_frame = crate::channel_policy_status::read_frame(store);
+    let live_id = &live_frame["producer_identity"];
+    let same_daemon = live_id["pid"].as_u64() == Some(u64::from(producer.pid))
+        && live_id["uid"].as_u64() == Some(u64::from(producer.uid))
+        && live_id["start_seconds"].as_u64() == Some(producer.start_seconds)
+        && live_id["start_microseconds"].as_u64() == Some(u64::from(producer.start_microseconds))
+        && live_id["executable_path"].as_str() == Some(producer.executable.as_str());
+    if !same_daemon || !crate::channel_policy_status::producer_is_current(&live_frame) {
+        return false;
+    }
+    let Some(live_at) = live_frame["captured_at"]
+        .as_f64()
+        .filter(|v| v.is_finite() && (0.0..=30.0).contains(&(at - *v)))
+    else {
+        return false;
+    };
+    let snap_sup = &result["channelSupervision"];
+    let snap_boot = snap_sup["producer_boot_id"].as_str().unwrap_or("");
+    let live_boot = live_frame["producer_boot_id"].as_str().unwrap_or("");
+    let snap_seq = snap_sup["snapshot_seq"].as_u64().unwrap_or(0);
+    let live_seq = live_frame["snapshot_seq"].as_u64().unwrap_or(0);
+    let snap_at = snap_sup["captured_at"].as_f64().unwrap_or(0.0);
+    let live_egress_changed = live_frame.get("live_egress") != snap_sup.get("live_egress")
+        && live_frame.get("live_egress").is_some_and(Value::is_object);
+    let fresher = !snap_sup.is_object()
+        || live_boot != snap_boot
+        || live_seq > snap_seq
+        || (live_seq == snap_seq && (live_at > snap_at || live_egress_changed));
+    if !fresher {
+        return false;
+    }
+    let (channel_events, vpn_supervision) = live_frame
+        .as_object_mut()
+        .map(|frame| {
+            (
+                frame.remove("events"),
+                frame.remove("vpn_supervision").unwrap_or(Value::Null),
+            )
+        })
+        .unwrap_or((None, Value::Null));
+    let has_separate_history = live_frame.get("event_history").is_some();
+    result["channelSupervision"] = live_frame;
+    result["vpnSupervision"] = vpn_supervision;
+    if !has_separate_history {
+        result["channelEvents"] = channel_events.unwrap_or_else(|| json!([]));
+    } else if let Some(object) = result.as_object_mut() {
+        object.remove("channelEvents");
+    }
+    true
+}
+
+fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<(Value, bool)> {
     let at = native::now();
     let Some(bytes) = store.read_bytes(&published_path(store), 8 * 1024 * 1024)? else {
-        return Ok(empty(store, at, "后台尚未提供Rust采样快照"));
+        return Ok((empty(store, at, "后台尚未提供Rust采样快照"), false));
     };
     let mut raw = strict_json(&bytes)?;
     let snapshot = &raw["snapshot"];
@@ -902,11 +967,11 @@ fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Resu
             .as_f64()
             .is_some_and(|v| v.is_finite() && (0.0..=30.0).contains(&(at - v)))
     {
-        return Ok(empty(store, at, "后台快照已过期或字段无效"));
+        return Ok((empty(store, at, "后台快照已过期或字段无效"), false));
     }
     let env = Observer { runner }.environment()?;
     if env["uid"] != producer.uid {
-        return Ok(empty(store, at, "后台快照不属于当前用户"));
+        return Ok((empty(store, at, "后台快照不属于当前用户"), false));
     }
     let job = runner.run(
         ReadCommand::LaunchctlGuiAgent { uid: producer.uid },
@@ -917,7 +982,7 @@ fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Resu
     let direct_job = job.status == 0
         && crate::commands::loaded_agent_identity(job.text()?) == Some(("running", producer.pid));
     if !direct_job && !crate::native_listener::registered_worker(store, runner, producer.pid) {
-        return Ok(empty(store, at, "后台任务与快照生产者不一致"));
+        return Ok((empty(store, at, "后台任务与快照生产者不一致"), false));
     }
     let current =
         Observer { runner }.identities(std::slice::from_ref(&producer), "snapshot-producer")?;
@@ -925,12 +990,20 @@ fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Resu
         .get(&producer.pid)
         .is_some_and(|p| p.same_process(&producer))
     {
-        return Ok(empty(store, at, "后台进程启动身份未通过核对"));
+        return Ok((empty(store, at, "后台进程启动身份未通过核对"), false));
     }
     let age = at - snapshot["capturedAt"].as_f64().unwrap();
     let mut result = raw["snapshot"].take();
     result["health"]["heartbeatAge"] = json!(age);
-    Ok(result)
+    let merged_live = merge_live_channel_supervision(store, &producer, at, &mut result);
+    if let Some(managed_proxy) = managed_proxy_snapshot(store, at) {
+        let live_obs = managed_proxy["observedAt"].as_f64().unwrap_or(0.0);
+        let snap_obs = result["proxy"]["observedAt"].as_f64().unwrap_or(0.0);
+        if result["proxy"]["entrySource"] != "managed-vpn" || live_obs > snap_obs {
+            result["proxy"] = managed_proxy;
+        }
+    }
+    Ok((result, merged_live))
 }
 
 #[cfg(test)]
@@ -1018,6 +1091,103 @@ mod guard_history_presentation_tests {
         assert_eq!(projected["selectedNode"], "UK Synthetic");
         assert_eq!(projected["mode"], "global");
         assert_eq!(projected["pinned"], true);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_merges_fresher_same_process_channel_supervision_and_live_egress() {
+        let root = std::env::temp_dir().join(format!("cw-snap-live-egress-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(crate::storage::Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+
+        let kern = claude_watch_system::inspect_process_identity(std::process::id())
+            .expect("self kernel identity");
+        let self_id = Identity {
+            pid: kern.pid,
+            parent: 1,
+            uid: kern.uid,
+            executable: kern.executable_path.clone(),
+            start_seconds: kern.start_seconds,
+            start_microseconds: kern.start_microseconds,
+            start_stamp: format!("{}.{}", kern.start_seconds, kern.start_microseconds),
+        };
+        let at = native::now();
+        let initial = json!({
+            "capturedAt": at,
+            "health": {"state": "running", "pid": self_id.pid, "started": self_id.start_stamp},
+            "channelSupervision": {
+                "producer_boot_id": "boot-a",
+                "snapshot_seq": 1,
+                "captured_at": at - 1.0,
+                "saved_policy_version": {"policy_digest": "p1", "guard_policy_digest": "g1"},
+                "families": {}
+            },
+            "vpnSupervision": Value::Null
+        });
+        publish(&store, &initial, &self_id).unwrap();
+
+        let live_frame = json!({
+            "schema": 1,
+            "producer_boot_id": "boot-a",
+            "producer_identity": {
+                "pid": kern.pid,
+                "uid": kern.uid,
+                "start_seconds": kern.start_seconds,
+                "start_microseconds": kern.start_microseconds,
+                "executable_path": kern.executable_path,
+                "audit_token": kern.audit_token
+            },
+            "snapshot_seq": 2,
+            "captured_at": at,
+            "saved_policy_version": {"policy_digest": "p1", "guard_policy_digest": "g1"},
+            "families": {},
+            "vpn_supervision": {"captured_at": at, "network_backend": "tag"},
+            "live_egress": {
+                "ip": "106.178.135.200",
+                "country": "JP",
+                "city": "Tokyo",
+                "asn": "AS2516 KDDI",
+                "is_hosting": false,
+                "observed_at": at,
+                "vpn_mode": "rule",
+                "selected_node": "日本家宽 11",
+                "proxy_chain": ["海外AI", "日本家宽 11"],
+                "context_id": "ctx-live-1",
+                "vpn_epoch_id": "epoch-2"
+            }
+        });
+        store
+            .atomic_json(
+                &store.paths.watch().join(crate::channel_policy_status::FRAME_PATH),
+                &live_frame,
+            )
+            .unwrap();
+
+        let mut merged = initial.clone();
+        assert!(merge_live_channel_supervision(&store, &self_id, at, &mut merged));
+        assert_eq!(merged["channelSupervision"]["snapshot_seq"], 2);
+        assert_eq!(merged["channelSupervision"]["live_egress"]["ip"], "106.178.135.200");
+        assert_eq!(merged["channelSupervision"]["live_egress"]["city"], "Tokyo");
+        assert_eq!(
+            merged["channelSupervision"]["live_egress"]["proxy_chain"],
+            json!(["海外AI", "日本家宽 11"])
+        );
+        assert_eq!(merged["vpnSupervision"]["network_backend"], "tag");
+        assert!(merged["channelSupervision"].get("vpn_supervision").is_none());
+
+        let mut wrong_producer = self_id.clone();
+        wrong_producer.pid = self_id.pid.saturating_add(99_999);
+        let mut untouched = initial.clone();
+        assert!(!merge_live_channel_supervision(
+            &store,
+            &wrong_producer,
+            at,
+            &mut untouched
+        ));
+        assert_eq!(untouched["channelSupervision"]["snapshot_seq"], 1);
+        assert!(untouched["channelSupervision"].get("live_egress").is_none());
 
         std::fs::remove_dir_all(root).unwrap();
     }

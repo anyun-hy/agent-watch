@@ -21,6 +21,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod chatgpt;
+pub mod chatgpt_bundle;
 mod commit_recovery;
 mod manual_save;
 pub use manual_save::{
@@ -28,8 +29,73 @@ pub use manual_save::{
     ClaudeLocalProfileReading, SaveCurrentAccount,
 };
 
-const TRANSIENT: &[&str] = &["SingletonLock", "SingletonCookie", "SingletonSocket"];
-const MANIFEST_LIMIT: usize = 2_000_000;
+const TRANSIENT: &[&str] = &[
+    "SingletonLock",
+    "SingletonCookie",
+    "SingletonSocket",
+    "LOCK",
+    ".DS_Store",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GraphiteDawnCache",
+    "GPUPersistentCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "Service Worker",
+    "Shared Dictionary",
+    "Network Persistent State",
+    "Reporting and Nel",
+    "TransportSecurity",
+    "Crashpad",
+    "VideoDecodeStats",
+    "Extensions Update Cache",
+    "fcache",
+    "claude-code",
+    "claude-code-spare",
+    "downloads-under-way",
+    "dxt-staging",
+    "uv-runtime",
+    "blob_storage",
+    "sentry",
+    "Cookies-journal",
+    "Cookies-wal",
+    "Cookies-shm",
+    "DIPS-journal",
+    "DIPS-wal",
+    "DIPS-shm",
+    "Trust Tokens-journal",
+    "declarative_performance_observer.db",
+    "declarative_performance_observer.db-journal",
+    "config.json.journal",
+    "claude_desktop_config.json",
+    "Claude Extensions",
+    "Claude Extensions Settings",
+    "vm_bundles",
+    "local-agent-mode-sessions",
+    "logs",
+    "Dictionaries",
+    "WebStorage",
+    "DawnCache",
+];
+/// Strictly account-agnostic local tool binaries, VM runtime bundles, and user MCP server definitions.
+/// HTTP `Cache`, `Shared Dictionary`, `IndexedDB`, and session directories are NEVER
+/// shared across slots so ETag / Statsig / anonymous telemetry IDs cannot correlate A & B.
+const PRESERVED_SHARED_ENTRIES: &[&str] = &[
+    "claude_desktop_config.json",
+    "claude-code",
+    "Claude Extensions",
+    "vm_bundles",
+];
+const MANIFEST_LIMIT: usize = 8_000_000;
+
+fn should_skip_profile_entry(name: &str) -> bool {
+    TRANSIENT.contains(&name)
+        || name.starts_with("config.json.tmp-")
+        || name.ends_with(".tmp")
+}
 fn err(code: &str, message: &str) -> CoreError {
     CoreError::new(code, message)
 }
@@ -71,6 +137,9 @@ pub struct AccountStatus {
     pub profile_state: String,
     pub login_state: String,
     pub account_label: Option<String>,
+    pub plan_type: Option<String>,
+    pub device_id_short: Option<String>,
+    pub slot_passport: Option<Value>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
@@ -103,7 +172,10 @@ impl Status {
                 "current": x.current,
                 "profile_state": x.profile_state,
                 "login_state": x.login_state,
-                "account_label": x.account_label
+                "account_label": x.account_label,
+                "plan_type": x.plan_type,
+                "device_id_short": x.device_id_short,
+                "slot_passport": x.slot_passport
             })).collect::<Vec<_>>(),
             "legacy_conflict": self.legacy_conflict,
             "login_verified": false,
@@ -121,6 +193,7 @@ impl SwitchResult {
 pub(crate) fn purge_saved_accounts(store: &StateStore, _operation: &crate::storage::OperationLock) -> Result<()> {
     for path in [
         store.paths.accounts(),
+        crate::encrypted_vault::container_root(store),
         store.paths.base().join("ip-history.json"),
         store.paths.base().join("accounts.json"),
     ] {
@@ -142,6 +215,24 @@ pub(crate) fn purge_saved_accounts(store: &StateStore, _operation: &crate::stora
     Ok(())
 }
 
+const CLAUDE_CAPSULE_AAD: &str = "claude:capsule:v1";
+const CLAUDE_META_AAD: &str = "claude:meta:v1";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SlotMetaEnvelope {
+    pub schema: u32,
+    pub manifest: Value,
+    pub login_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id_short: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_snapshot: Option<Value>,
+}
+
 pub struct AccountStore<O> {
     pub storage: StateStore,
     pub os: O,
@@ -158,6 +249,109 @@ impl<O: AccountOs> AccountStore<O> {
     }
     fn profile(&self, id: &str) -> PathBuf {
         self.slot(id).join("profile")
+    }
+    fn capsule_file(&self, id: &str) -> PathBuf {
+        self.slot(id).join("c0.dat")
+    }
+    fn meta_file(&self, id: &str) -> PathBuf {
+        self.slot(id).join("m0.dat")
+    }
+    pub(crate) fn has_stored_slot(&self, id: &str) -> bool {
+        self.capsule_file(id).is_file() || self.profile(id).is_dir()
+    }
+    pub(crate) fn read_slot_meta(&self, id: &str) -> Result<Option<SlotMetaEnvelope>> {
+        let mpath = self.meta_file(id);
+        if !mpath.is_file() {
+            return Ok(None);
+        }
+        let Some(bytes) = crate::encrypted_vault::open_file_at(
+            &self.storage,
+            &mpath,
+            CLAUDE_META_AAD,
+            16 * 1024 * 1024,
+        )
+        .map_err(|_| err("snapshot_corrupt", "账号存档校验失败"))?
+        else {
+            return Ok(None);
+        };
+        let parsed: SlotMetaEnvelope = serde_json::from_slice(&bytes)
+            .map_err(|_| err("snapshot_corrupt", "账号存档元数据损坏"))?;
+        Ok(Some(parsed))
+    }
+    pub(crate) fn seal_staged_slot(
+        &self,
+        stage_dir: &Path,
+        staged_profile_dir: &Path,
+        files_manifest: &Value,
+        source: &str,
+        explicit_label: Option<String>,
+    ) -> Result<()> {
+        let manifest_val = json!({"schema": 1, "files": files_manifest, "source": source});
+        let raw_manifest = serde_json::to_vec(&manifest_val)
+            .map_err(|_| err("invalid_state", "账号清单无法序列化"))?;
+        if raw_manifest.len() + 1 > MANIFEST_LIMIT {
+            return Err(err(
+                "oversize_account_manifest",
+                "账号文件清单过大，未替换活动资料",
+            ));
+        }
+        let reading = inspect_claude_profile(&self.storage, staged_profile_dir);
+        let resolved_label = explicit_label.or_else(|| reading.public_label());
+        let cli_snap = self.capture_claude_cli_account_snapshot();
+        let meta = SlotMetaEnvelope {
+            schema: 1,
+            manifest: manifest_val,
+            login_state: reading.login_state.to_string(),
+            account_label: resolved_label,
+            plan_type: reading.plan_type,
+            device_id_short: reading.device_id_short,
+            cli_snapshot: cli_snap,
+        };
+        let meta_bytes =
+            serde_json::to_vec(&meta).map_err(|_| err("invalid_state", "账号元数据无法序列化"))?;
+        crate::encrypted_vault::seal_directory_to_file(
+            &self.storage,
+            staged_profile_dir,
+            &stage_dir.join("c0.dat"),
+            CLAUDE_CAPSULE_AAD,
+        )?;
+        crate::encrypted_vault::seal_file_at(
+            &self.storage,
+            &stage_dir.join("m0.dat"),
+            CLAUDE_META_AAD,
+            &meta_bytes,
+        )?;
+        crate::encrypted_vault::scrub_and_remove_tree(staged_profile_dir);
+        Ok(())
+    }
+    /// Reads one relative file from a stored slot (decrypting `c0.dat` in memory, or falling back
+    /// to legacy `profile/` if not yet migrated).
+    pub fn read_slot_file_decrypted(&self, id: &str, relative_path: &str) -> Result<Option<Vec<u8>>> {
+        Self::valid(id)?;
+        let cap = self.capsule_file(id);
+        if cap.is_file() {
+            return crate::encrypted_vault::read_single_file_from_capsule(
+                &self.storage,
+                &cap,
+                CLAUDE_CAPSULE_AAD,
+                relative_path,
+            );
+        }
+        let legacy = self.profile(id).join(relative_path.trim_start_matches('/'));
+        if legacy.is_file() {
+            return fs::read(legacy).map(Some).map_err(io);
+        }
+        Ok(None)
+    }
+    pub(crate) fn slot_profile_fingerprint(&self, id: &str) -> Result<Option<String>> {
+        if let Some(meta) = self.read_slot_meta(id)? {
+            if let Some(files) = meta.manifest.get("files") {
+                let raw = serde_json::to_vec(files)
+                    .map_err(|_| err("invalid_state", "清单无法编码"))?;
+                return Ok(Some(hex_digest(sha2::Sha256::digest(raw).as_slice())));
+            }
+        }
+        fingerprint_path(&self.profile(id))
     }
     /// Dispatcher-facing read-only location for a stored slot; account id is validated.
     pub fn profile_path(&self, id: &str) -> Result<PathBuf> {
@@ -371,18 +565,41 @@ impl<O: AccountOs> AccountStore<O> {
             accounts: ["A", "B"]
                 .iter()
                 .map(|id| {
-                    let stored = self.profile(id).is_dir();
+                    let stored = self.has_stored_slot(id);
                     let is_current = current.as_deref() == Some(*id);
                     let saved = self.saved_label(id);
-                    let (profile_state, login_state, account_label) = if is_current {
+                    let (profile_state, login_state, account_label, plan_type, device_id_short) = if is_current {
                         let r = active_reading.as_ref();
                         let state = r.map_or("unknown", |x| x.login_state);
                         let label = saved.or_else(|| r.and_then(|x| x.public_label()));
-                        ("present".into(), state.into(), label)
+                        (
+                            "present".into(),
+                            state.into(),
+                            label,
+                            r.and_then(|x| x.plan_type.clone()),
+                            r.and_then(|x| x.device_id_short.clone()),
+                        )
                     } else if stored {
-                        let r = inspect_claude_profile(&self.storage, &self.profile(id));
-                        let label = saved.or_else(|| r.public_label());
-                        ("present".into(), r.login_state.into(), label)
+                        if let Ok(Some(meta)) = self.read_slot_meta(id) {
+                            let label = saved.or(meta.account_label);
+                            (
+                                "present".into(),
+                                meta.login_state,
+                                label,
+                                meta.plan_type,
+                                meta.device_id_short,
+                            )
+                        } else {
+                            let r = inspect_claude_profile(&self.storage, &self.profile(id));
+                            let label = saved.or_else(|| r.public_label());
+                            (
+                                "present".into(),
+                                r.login_state.into(),
+                                label,
+                                r.plan_type,
+                                r.device_id_short,
+                            )
+                        }
                     } else if *id == "A"
                         && current.is_none()
                         && active_reading
@@ -390,9 +607,15 @@ impl<O: AccountOs> AccountStore<O> {
                             .is_some_and(|r| r.login_state == "logged_in")
                     {
                         let r = active_reading.as_ref().unwrap();
-                        ("active_unarchived".into(), "logged_in".into(), saved.or_else(|| r.public_label()))
+                        (
+                            "active_unarchived".into(),
+                            "logged_in".into(),
+                            saved.or_else(|| r.public_label()),
+                            r.plan_type.clone(),
+                            r.device_id_short.clone(),
+                        )
                     } else {
-                        ("absent".into(), "uninitialized".into(), saved)
+                        ("absent".into(), "uninitialized".into(), saved, None, None)
                     };
                     AccountStatus {
                         id: (*id).into(),
@@ -401,6 +624,13 @@ impl<O: AccountOs> AccountStore<O> {
                         profile_state,
                         login_state,
                         account_label,
+                        plan_type,
+                        device_id_short,
+                        slot_passport: crate::slot_passport_store::read_slot_passport_value(
+                            &self.storage,
+                            "claude",
+                            id,
+                        ),
                     }
                 })
                 .collect(),
@@ -430,6 +660,9 @@ impl<O: AccountOs> AccountStore<O> {
                             profile_state: if stored { "present".into() } else { "absent".into() },
                             login_state: if stored { "unknown".into() } else { "uninitialized".into() },
                             account_label: None,
+                            plan_type: None,
+                            device_id_short: None,
+                            slot_passport: None,
                         }
                     })
                     .collect(),
@@ -461,9 +694,12 @@ impl<O: AccountOs> AccountStore<O> {
             for id in ids {
                 let slot = self.slot(id);
                 fs::create_dir(&slot).map_err(io)?;
+                fs::set_permissions(&slot, fs::Permissions::from_mode(0o700)).map_err(io)?;
                 done.push(slot.clone());
-                self.copy_tree(&legacy.join("accounts").join(id), &slot.join("profile"))?;
-                self.write_manifest(&slot, &tree_manifest(&slot.join("profile"))?, "legacy")?;
+                let stage_prof = slot.join("profile");
+                self.copy_tree(&legacy.join("accounts").join(id), &stage_prof)?;
+                let m = tree_manifest(&stage_prof)?;
+                self.seal_staged_slot(&slot, &stage_prof, &m, "legacy", None)?;
             }
             let (_, legacy_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
             self.save_state(current.as_deref(), None, legacy_anchor.as_ref())
@@ -481,6 +717,15 @@ impl<O: AccountOs> AccountStore<O> {
         target: &str,
         config: &Config,
         acknowledge_unverified: bool,
+    ) -> Result<SwitchResult> {
+        self.switch_with_options(target, config, acknowledge_unverified, true)
+    }
+    pub fn switch_with_options(
+        &mut self,
+        target: &str,
+        config: &Config,
+        acknowledge_unverified: bool,
+        launch_after: bool,
     ) -> Result<SwitchResult> {
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
@@ -515,15 +760,20 @@ impl<O: AccountOs> AccountStore<O> {
                 "首次使用此 Claude 版本切换资料，需确认兼容性边界",
             ));
         }
-        self.os.preflight()?;
+        if launch_after {
+            self.os.preflight()?;
+        }
         let mut copies = vec![];
         // A missing target is deliberately a fresh profile.  This is how the
         // upstream switcher enters B for the first time; it is not an error
         // after the live A directory has been safely archived.
-        if self.profile(target).is_dir() {
+        let target_was_stored = self.has_stored_slot(target);
+        if target_was_stored {
             self.validate(target)?;
         }
-        self.os.preflight()?;
+        if launch_after {
+            self.os.preflight()?;
+        }
         self.os.quit_claude()?;
         if self.os.claude_running()? {
             return Err(err("claude_restarted", "Claude 尚在运行，未准备资料"));
@@ -550,8 +800,32 @@ impl<O: AccountOs> AccountStore<O> {
         let res = (|| {
             self.os.checkpoint("prepared")?;
             let next = work.join("next");
-            if self.profile(target).is_dir() {
-                copies.push(self.copy_tree(&self.profile(target), &next)?);
+            if self.has_stored_slot(target) {
+                if self.capsule_file(target).is_file() {
+                    let unpacked = work.join("unpacked-target");
+                    crate::encrypted_vault::extract_directory_from_file(
+                        &self.storage,
+                        &self.capsule_file(target),
+                        &unpacked,
+                        CLAUDE_CAPSULE_AAD,
+                    )
+                    .map_err(|_| err("snapshot_corrupt", "账号存档校验失败"))?;
+                    copies.push(self.copy_tree(&unpacked, &next)?);
+                    crate::encrypted_vault::scrub_and_remove_tree(&unpacked);
+                } else {
+                    copies.push(self.copy_tree(&self.profile(target), &next)?);
+                }
+                // Anti-correlation guard: if `ant-did` exists in both active and target and
+                // accidentally matches (e.g. legacy manual copy), rotate `next/ant-did` so
+                // Slot A and Slot B never report an identical device identifier.
+                let outgoing_did = fs::read_to_string(self.storage.paths.active().join("ant-did")).ok();
+                let incoming_did = fs::read_to_string(next.join("ant-did")).ok();
+                if let (Some(a), Some(b)) = (outgoing_did, incoming_did) {
+                    if !a.trim().is_empty() && a.trim() == b.trim() {
+                        let fresh_did = Uuid::new_v4().to_string();
+                        let _ = self.storage.atomic_bytes(&next.join("ant-did"), fresh_did.as_bytes(), 0o600);
+                    }
+                }
             } else if current.is_none() && target == "A" && self.storage.paths.active().exists() {
                 // Upstream's first-save/same-target case restores A into DATA
                 // before opening Claude, while retaining a separately staged A.
@@ -559,6 +833,12 @@ impl<O: AccountOs> AccountStore<O> {
             } else {
                 fs::create_dir(&next).map_err(io)?;
                 fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).map_err(io)?;
+                // Mint an isolated `ant-did` device identifier ONLY when the outgoing
+                // active profile already uses `ant-did` (real Claude Desktop installs).
+                if self.storage.paths.active().join("ant-did").is_file() {
+                    let fresh_did = Uuid::new_v4().to_string();
+                    let _ = self.storage.atomic_bytes(&next.join("ant-did"), fresh_did.as_bytes(), 0o600);
+                }
             }
             // Copy only after the confirmed quit.  For first use this becomes
             // A's snapshot even if the requested destination is B.
@@ -587,7 +867,17 @@ impl<O: AccountOs> AccountStore<O> {
                 }
             }
             if self.storage.paths.active().exists() {
-                fs::rename(self.storage.paths.active(), work.join("previous-active")).map_err(io)?
+                fs::rename(self.storage.paths.active(), work.join("previous-active")).map_err(io)?;
+                // Preserve shared non-credential directories & MCP config (`Cache`, `claude-code`,
+                // `claude_desktop_config.json`, `local-agent-mode-sessions`) in-place via O(1) rename.
+                let prev_active = work.join("previous-active");
+                for shared_name in PRESERVED_SHARED_ENTRIES {
+                    let src_shared = prev_active.join(shared_name);
+                    let dst_shared = next.join(shared_name);
+                    if src_shared.exists() && !dst_shared.exists() {
+                        let _ = fs::rename(&src_shared, &dst_shared);
+                    }
+                }
             }
             self.os.checkpoint("old_moved")?;
             fs::rename(&next, self.storage.paths.active()).map_err(io)?;
@@ -595,16 +885,18 @@ impl<O: AccountOs> AccountStore<O> {
             j["phase"] = json!("installed");
             self.storage
                 .atomic_json(&self.storage.paths.journal(), &j)?;
-            self.os.preflight()?;
-            if self.os.claude_running()? {
-                return Err(err("claude_restarted", "启动前 Claude 重新出现"));
+            if launch_after {
+                self.os.preflight()?;
+                if self.os.claude_running()? {
+                    return Err(err("claude_restarted", "启动前 Claude 重新出现"));
+                }
+                j["phase"] = json!("launching");
+                self.storage
+                    .atomic_json(&self.storage.paths.journal(), &j)?;
+                self.os.launch_claude()?;
+                self.os.checkpoint("launched")?;
             }
-            j["phase"] = json!("launching");
-            self.storage
-                .atomic_json(&self.storage.paths.journal(), &j)?;
-            self.os.launch_claude()?;
-            self.os.checkpoint("launched")?;
-            // Archive old DATA only after controlled launch.  The explicit
+            // Archive old DATA only after controlled launch (or quiet swap).  The explicit
             // previous-slot directory makes this reversible after a crash.
             if work.join("old-profile").exists() {
                 let archive = current.as_deref().unwrap_or("A");
@@ -647,6 +939,7 @@ impl<O: AccountOs> AccountStore<O> {
             let _ = self.recover_locked();
             return Err(e);
         }
+        self.restore_claude_cli_account_snapshot(target, target_was_stored);
         Ok(SwitchResult {
             current: target.into(),
             copied: copies,
@@ -750,7 +1043,15 @@ impl<O: AccountOs> AccountStore<O> {
         }
         let old = work.join("previous-active");
         if old.exists() {
-            if self.storage.paths.active().exists() {
+            let current_active = self.storage.paths.active();
+            if current_active.exists() {
+                for shared_name in PRESERVED_SHARED_ENTRIES {
+                    let moved_shared = current_active.join(shared_name);
+                    let orig_shared = old.join(shared_name);
+                    if moved_shared.exists() && !orig_shared.exists() {
+                        let _ = fs::rename(&moved_shared, &orig_shared);
+                    }
+                }
                 let save = self
                     .storage
                     .paths
@@ -759,7 +1060,7 @@ impl<O: AccountOs> AccountStore<O> {
                 if save.exists() {
                     return Err(err("recovery_conflict", "恢复保存目录已存在"));
                 }
-                fs::rename(self.storage.paths.active(), save).map_err(io)?;
+                fs::rename(&current_active, save).map_err(io)?;
             }
             fs::rename(old, self.storage.paths.active()).map_err(io)?;
         }
@@ -844,7 +1145,15 @@ impl<O: AccountOs> AccountStore<O> {
         }
         let old = work.join("previous-active");
         if old.exists() {
-            if self.storage.paths.active().exists() {
+            let current_active = self.storage.paths.active();
+            if current_active.exists() {
+                for shared_name in PRESERVED_SHARED_ENTRIES {
+                    let moved_shared = current_active.join(shared_name);
+                    let orig_shared = old.join(shared_name);
+                    if moved_shared.exists() && !orig_shared.exists() {
+                        let _ = fs::rename(&moved_shared, &orig_shared);
+                    }
+                }
                 let save = self
                     .storage
                     .paths
@@ -853,7 +1162,7 @@ impl<O: AccountOs> AccountStore<O> {
                 if save.exists() {
                     return Err(err("recovery_conflict", "恢复保存目录已存在"));
                 }
-                fs::rename(self.storage.paths.active(), save).map_err(io)?;
+                fs::rename(&current_active, save).map_err(io)?;
             }
             fs::rename(old, self.storage.paths.active()).map_err(io)?;
         }
@@ -873,15 +1182,12 @@ impl<O: AccountOs> AccountStore<O> {
     ) -> Result<()> {
         let stage = work.join("next-slot");
         fs::create_dir(&stage).map_err(io)?;
-        fs::rename(profile, stage.join("profile")).map_err(io)?;
-        let m = tree_manifest(&stage.join("profile"))?;
-        self.write_manifest(&stage, &m, version)?;
-        if let Some(label) = self
-            .saved_label(id)
-            .or_else(|| inspect_claude_profile(&self.storage, &stage.join("profile")).public_label())
-        {
-            self.storage.atomic_json(&stage.join("account-label.json"), &json!(label))?;
-        }
+        fs::set_permissions(&stage, fs::Permissions::from_mode(0o700)).map_err(io)?;
+        let stage_prof = stage.join("profile");
+        fs::rename(profile, &stage_prof).map_err(io)?;
+        let m = tree_manifest(&stage_prof)?;
+        let prev_label = self.saved_label(id);
+        self.seal_staged_slot(&stage, &stage_prof, &m, version, prev_label)?;
         let slot = self.slot(id);
         if slot.exists() {
             fs::rename(&slot, work.join("previous-slot")).map_err(io)?;
@@ -889,6 +1195,35 @@ impl<O: AccountOs> AccountStore<O> {
         fs::rename(stage, slot).map_err(io)
     }
     fn validate(&self, id: &str) -> Result<()> {
+        let cap = self.capsule_file(id);
+        let meta_path = self.meta_file(id);
+        if cap.is_file() || meta_path.is_file() {
+            if !cap.is_file() || !meta_path.is_file() {
+                return Err(err("snapshot_corrupt", "账号存档校验失败"));
+            }
+            let meta = self
+                .read_slot_meta(id)?
+                .ok_or_else(|| err("snapshot_corrupt", "账号存档校验失败"))?;
+            let verify_dir = crate::encrypted_vault::container_root(&self.storage)
+                .join(format!(".vfy-{id}-{}", Uuid::new_v4().simple()));
+            let unpack_res = crate::encrypted_vault::extract_directory_from_file(
+                &self.storage,
+                &cap,
+                &verify_dir,
+                CLAUDE_CAPSULE_AAD,
+            );
+            if unpack_res.is_err() {
+                crate::encrypted_vault::scrub_and_remove_tree(&verify_dir);
+                return Err(err("snapshot_corrupt", "账号存档校验失败"));
+            }
+            let actual = tree_manifest(&verify_dir);
+            crate::encrypted_vault::scrub_and_remove_tree(&verify_dir);
+            let actual = actual.map_err(|_| err("snapshot_corrupt", "账号存档校验失败"))?;
+            if meta.manifest.get("files") != Some(&actual) {
+                return Err(err("snapshot_corrupt", "账号存档校验失败"));
+            }
+            return Ok(());
+        }
         let v = self
             .storage
             .read_json(&self.slot(id).join("manifest.json"), json!({}))?;
@@ -897,17 +1232,6 @@ impl<O: AccountOs> AccountStore<O> {
         } else {
             Ok(())
         }
-    }
-    fn write_manifest(&self, slot: &Path, files: &Value, source: &str) -> Result<()> {
-        let v = json!({"schema":1,"files":files,"source":source});
-        let raw = serde_json::to_vec(&v).map_err(|_| err("invalid_state", "账号清单无法序列化"))?;
-        if raw.len() + 1 > MANIFEST_LIMIT {
-            return Err(err(
-                "oversize_account_manifest",
-                "账号文件清单过大，未替换活动资料",
-            ));
-        }
-        self.storage.atomic_json(&slot.join("manifest.json"), &v)
     }
     fn copy_tree(&mut self, source: &Path, target: &Path) -> Result<CopyMetrics> {
         self.copy_verified_tree(source, target).map(|(metrics, _)| metrics)
@@ -961,7 +1285,7 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) -> Result<()
     es.sort_by_key(|x| x.file_name());
     for e in es {
         let n = e.file_name();
-        if TRANSIENT.contains(&n.to_string_lossy().as_ref()) {
+        if should_skip_profile_entry(n.to_string_lossy().as_ref()) {
             continue;
         }
         let p = e.path();
@@ -1011,7 +1335,7 @@ fn copy_dir<O: AccountOs>(s: &Path, t: &Path, os: &mut O, m: &mut CopyMetrics) -
     for e in fs::read_dir(s).map_err(io)? {
         let e = e.map_err(io)?;
         let n = e.file_name();
-        if TRANSIENT.contains(&n.to_string_lossy().as_ref()) {
+        if should_skip_profile_entry(n.to_string_lossy().as_ref()) {
             continue;
         }
         let a = e.path();

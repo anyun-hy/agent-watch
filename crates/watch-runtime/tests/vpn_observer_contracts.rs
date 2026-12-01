@@ -8,7 +8,6 @@ use claude_watch_core::{
     },
 };
 use claude_watch_runtime::{
-    config_store::ConfigStore,
     local_http::Client,
     macos::Mutator,
     proxy_mutations::{self, ProxyMutationAdapter},
@@ -45,7 +44,14 @@ fn setup_store() -> (TempRoot, StateStore) {
 struct MockControllerServer {
     port: u16,
     proxy_port: u16,
+    unix_sock: PathBuf,
     request_paths: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for MockControllerServer {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.unix_sock);
+    }
 }
 
 #[derive(Clone)]
@@ -54,6 +60,55 @@ struct MockControllerData {
     proxies_seq: Vec<Value>,
     rules_body: Value,
     call_idx: Arc<AtomicUsize>,
+}
+
+static NEXT_MOCK_PORT: AtomicUsize = AtomicUsize::new(29100);
+
+fn handle_mock_http_stream<S: Read + Write>(
+    mut stream: S,
+    state_clone: &Arc<Mutex<MockControllerData>>,
+    paths_clone: &Arc<Mutex<Vec<String>>>,
+) {
+    let mut buf = [0u8; 2048];
+    let Ok(n) = stream.read(&mut buf) else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let first_line = req.lines().next().unwrap_or("");
+    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+    paths_clone.lock().unwrap().push(path.to_string());
+
+    let data = state_clone.lock().unwrap().clone();
+    let body = match path {
+        "/configs" => {
+            let idx = data.call_idx.fetch_add(1, Ordering::SeqCst);
+            data.configs_seq
+                .get(idx)
+                .or_else(|| data.configs_seq.last())
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        }
+        "/proxies" => {
+            let idx = data.call_idx.load(Ordering::SeqCst).saturating_sub(1);
+            data.proxies_seq
+                .get(idx)
+                .or_else(|| data.proxies_seq.last())
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        }
+        "/rules" => data.rules_body,
+        _ => json!({"error": "unexpected_endpoint"}),
+    };
+    let body_bytes = serde_json::to_vec(&body).unwrap();
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body_bytes.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.write_all(&body_bytes);
 }
 
 impl MockControllerServer {
@@ -65,8 +120,7 @@ impl MockControllerServer {
     ) -> Self {
         let proxy_port = if let Some(p) = proxy_port_override {
             p
-        } else {
-            let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        } else if let Ok(proxy_listener) = TcpListener::bind("127.0.0.1:0") {
             let p = proxy_listener.local_addr().unwrap().port();
             thread::spawn(move || {
                 for stream in proxy_listener.incoming() {
@@ -76,10 +130,10 @@ impl MockControllerServer {
                 }
             });
             p
+        } else {
+            NEXT_MOCK_PORT.fetch_add(1, Ordering::Relaxed) as u16
         };
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(MockControllerData {
             configs_seq,
             proxies_seq,
@@ -87,64 +141,49 @@ impl MockControllerServer {
             call_idx: Arc::new(AtomicUsize::new(0)),
         }));
         let request_paths = Arc::new(Mutex::new(Vec::new()));
-        let state_clone = state.clone();
-        let paths_clone = request_paths.clone();
 
-        thread::spawn(move || {
-            for incoming in listener.incoming() {
-                let Ok(mut stream) = incoming else { break };
-                let mut buf = [0u8; 2048];
-                let Ok(n) = stream.read(&mut buf) else {
-                    continue;
-                };
-                if n == 0 {
-                    continue;
+        let port = if let Ok(listener) = TcpListener::bind("127.0.0.1:0") {
+            let p = listener.local_addr().unwrap().port();
+            let state_tcp = state.clone();
+            let paths_tcp = request_paths.clone();
+            thread::spawn(move || {
+                for incoming in listener.incoming() {
+                    let Ok(stream) = incoming else { break };
+                    handle_mock_http_stream(stream, &state_tcp, &paths_tcp);
                 }
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or("");
-                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-                paths_clone.lock().unwrap().push(path.to_string());
+            });
+            p
+        } else {
+            NEXT_MOCK_PORT.fetch_add(1, Ordering::Relaxed) as u16
+        };
 
-                let data = state_clone.lock().unwrap().clone();
-                let body = match path {
-                    "/configs" => {
-                        let idx = data.call_idx.fetch_add(1, Ordering::SeqCst);
-                        data.configs_seq
-                            .get(idx)
-                            .or_else(|| data.configs_seq.last())
-                            .cloned()
-                            .unwrap_or_else(|| json!({}))
-                    }
-                    "/proxies" => {
-                        let idx = data.call_idx.load(Ordering::SeqCst).saturating_sub(1);
-                        data.proxies_seq
-                            .get(idx)
-                            .or_else(|| data.proxies_seq.last())
-                            .cloned()
-                            .unwrap_or_else(|| json!({}))
-                    }
-                    "/rules" => data.rules_body,
-                    _ => json!({"error": "unexpected_endpoint"}),
-                };
-                let body_bytes = serde_json::to_vec(&body).unwrap();
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body_bytes.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.write_all(&body_bytes);
+        let unix_sock = PathBuf::from("/tmp").join(format!(
+            "cwm-{}.sock",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        ));
+        let _ = fs::remove_file(&unix_sock);
+        let unix_listener = std::os::unix::net::UnixListener::bind(&unix_sock).unwrap();
+        let state_unix = state.clone();
+        let paths_unix = request_paths.clone();
+        thread::spawn(move || {
+            for incoming in unix_listener.incoming() {
+                let Ok(stream) = incoming else { break };
+                handle_mock_http_stream(stream, &state_unix, &paths_unix);
             }
         });
 
         Self {
             port,
             proxy_port,
+            unix_sock,
             request_paths,
         }
     }
 
     fn credentials(&self) -> Credentials {
-        Credentials::from_parts(&format!("127.0.0.1:{}", self.port), "test-secret".into()).unwrap()
+        Credentials::from_parts(&format!("127.0.0.1:{}", self.port), "test-secret".into())
+            .unwrap()
+            .with_unix_socket(self.unix_sock.clone())
     }
 }
 
@@ -677,11 +716,9 @@ fn vpn_read_only_boundary_blocks_all_proxy_and_tun_mutations_and_omits_from_repa
     }
 
     let (_tmp, store) = setup_store();
-    ConfigStore {
-        storage: store.clone(),
-    }
-    .save(cfg.value().unwrap())
-    .unwrap();
+    store
+        .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+        .unwrap();
     let mut adapter = ProxyMutationAdapter::native(store);
     for action_id in ["start_proxy", "reload_proxy", "enable_tun", "rules"] {
         let err = adapter
@@ -790,7 +827,14 @@ fn v06_v07_unsampled_system_proxy_is_unknown_live_source_pid_verified_and_revisi
         .observe_from_reader(&live_reader, &exp, false, 1001.0)
         .unwrap();
     assert_eq!(t1.verdict, VpnMatch::Matched);
-    assert_eq!(t1.observation.source_revision.as_deref(), Some("rev-1"));
+    assert!(
+        t1.observation
+            .source_revision
+            .as_deref()
+            .is_some_and(|r| r.starts_with("rev-1|sel:")),
+        "unexpected revision: {:?}",
+        t1.observation.source_revision
+    );
     assert_eq!(t1.observation.epoch.change_generation, 1);
 
     // 3. Revision change (rev-1 -> rev-2) advances VpnEpoch.change_generation even when node/mode are identical (A->B->A)
@@ -798,7 +842,14 @@ fn v06_v07_unsampled_system_proxy_is_unknown_live_source_pid_verified_and_revisi
         .observe_from_reader(&live_reader, &exp, false, 1002.0)
         .unwrap();
     assert!(t2.epoch_changed, "source_revision change must advance VpnEpoch");
-    assert_eq!(t2.observation.source_revision.as_deref(), Some("rev-2"));
+    assert!(
+        t2.observation
+            .source_revision
+            .as_deref()
+            .is_some_and(|r| r.starts_with("rev-2|sel:")),
+        "unexpected revision: {:?}",
+        t2.observation.source_revision
+    );
     assert_eq!(t2.observation.epoch.change_generation, 2);
 
     // 4. V06: When user explicitly requires system_proxy (`require_system_proxy = Some(true)`), unsampled Unknown fails closed,
@@ -1022,5 +1073,166 @@ fn steady_state_controller_check_extends_valid_until_without_rotating_epoch_and_
     assert!(matches!(
         claude_watch_core::vpn::compare_vpn(&drifted_exp, latest, 2030.0),
         VpnMatch::Mismatched { .. }
+    ));
+}
+
+#[test]
+fn sub_group_selector_digest_rotates_epoch_load_balance_fails_closed_and_mihomo_log_stream_wakes_immediately() {
+    use claude_watch_core::tag_config::fast_controller_snapshot;
+    use claude_watch_runtime::vpn_observer::{
+        classify_mihomo_log_line_wake, vpn_controller_config_paths, VpnSourceReader,
+    };
+
+    // 1. Watched controller paths include cache.db, cache.db-wal, cache.db-shm, and profiles.yaml.
+    let (_tmp, store) = setup_store();
+    let tag_paths = vpn_controller_config_paths(&store.paths.home, "tag");
+    assert!(tag_paths.iter().any(|p| p.ends_with("com.tag.lab.v2/cache.db")));
+    assert!(tag_paths.iter().any(|p| p.ends_with("com.tag.lab.v2/cache.db-wal")));
+    assert!(tag_paths.iter().any(|p| p.ends_with("com.tag.lab.v2/profiles.yaml")));
+    assert!(tag_paths.iter().any(|p| p.ends_with("com.tag.lab/mihomo/cache.db")));
+    let clash_paths = vpn_controller_config_paths(&store.paths.home, "clash");
+    assert!(clash_paths.iter().any(|p| p.ends_with(".config/clash/cache.db")));
+    assert!(clash_paths.iter().any(|p| p.ends_with(".config/mihomo/cache.db")));
+
+    // 2. In-memory reader backed by `fast_controller_snapshot` (sandbox-safe without socket connect):
+    //    switching a rule-referenced sub-group (`JP-Home: JP-05 -> JP-11`) rotates VpnEpoch via
+    //    `selectors_digest` even when `GLOBAL` stays on `JP-05`, and `LoadBalance` fails closed
+    //    with `vpn_load_balance_forbidden`!
+    struct FastSnapReader {
+        samples: Mutex<Vec<(Value, Value)>>,
+    }
+    impl VpnSourceReader for FastSnapReader {
+        fn read_observation(
+            &self,
+            expectation: &VpnExpectation,
+            _include_rules: bool,
+            sample_seq: u64,
+            epoch: claude_watch_core::vpn::VpnEpoch,
+            now: f64,
+        ) -> claude_watch_core::vpn::VpnObservation {
+            let (configs, proxies) = self.samples.lock().unwrap().remove(0);
+            let snap = fast_controller_snapshot(
+                "http://127.0.0.1:9090",
+                &expectation.proxy_group,
+                "127.0.0.1",
+                Some(17890),
+                &configs,
+                &proxies,
+                None,
+            )
+            .unwrap();
+            let consistency = if snap.load_balance_active {
+                ObservationConsistency::Unavailable("vpn_load_balance_forbidden".into())
+            } else {
+                ObservationConsistency::BoundaryVerified
+            };
+            let source_error = snap
+                .load_balance_active
+                .then(|| "vpn_load_balance_forbidden".to_string());
+            claude_watch_core::vpn::VpnObservation {
+                source: "tag".into(),
+                source_instance: (!snap.load_balance_active)
+                    .then(current_live_source_instance),
+                source_revision: Some(format!("sel:{}", snap.selectors_digest)),
+                upstream_endpoint: snap.upstream_endpoint,
+                upstream_protocol: snap.upstream_protocol,
+                running_mode: ObservedField::Known(snap.running_mode),
+                tun_enabled: ObservedField::Known(true),
+                system_proxy_enabled: ObservedField::Known(false),
+                selected_group: snap.selected_group,
+                selected_node: snap.selected_node,
+                proxy_chain: snap.proxy_chain,
+                rules_digest: ObservedField::Unknown("controller_rules_not_sampled".into()),
+                sample_started_at: now,
+                observed_at: now,
+                valid_until: now + 60.0,
+                consistency,
+                source_error,
+                sample_seq,
+                epoch,
+            }
+        }
+    }
+
+    let cfg_json = json!({"mode": "rule", "mixed-port": 17890, "tun": {"enable": true}});
+    let reader = FastSnapReader {
+        samples: Mutex::new(vec![
+            (
+                cfg_json.clone(),
+                json!({"proxies": {
+                    "GLOBAL": {"name": "GLOBAL", "type": "Selector", "now": "JP-05"},
+                    "AI-Rule": {"name": "AI-Rule", "type": "Selector", "now": "JP-Home"},
+                    "JP-Home": {"name": "JP-Home", "type": "Selector", "now": "JP-05"},
+                    "JP-05": {"name": "JP-05", "type": "Shadowsocks"},
+                    "JP-11": {"name": "JP-11", "type": "Shadowsocks"}
+                }}),
+            ),
+            (
+                cfg_json.clone(),
+                json!({"proxies": {
+                    "GLOBAL": {"name": "GLOBAL", "type": "Selector", "now": "JP-05"},
+                    "AI-Rule": {"name": "AI-Rule", "type": "Selector", "now": "JP-Home"},
+                    "JP-Home": {"name": "JP-Home", "type": "Selector", "now": "JP-11"},
+                    "JP-05": {"name": "JP-05", "type": "Shadowsocks"},
+                    "JP-11": {"name": "JP-11", "type": "Shadowsocks"}
+                }}),
+            ),
+            (
+                cfg_json,
+                json!({"proxies": {
+                    "GLOBAL": {"name": "GLOBAL", "type": "LoadBalance", "now": "JP-05"},
+                    "JP-05": {"name": "JP-05", "type": "Shadowsocks"}
+                }}),
+            ),
+        ]),
+    };
+
+    let mut exp = VpnExpectation::unconfigured();
+    exp.configured = true;
+    exp.proxy_mode = "tag".into();
+    exp.proxy_url = "http://127.0.0.1:17890".into();
+    exp.proxy_group = String::new();
+    exp.running_mode = Some("rule".into());
+
+    let mut observer = VpnObserver::new("sub-group-digest", None);
+    let s1 = observer.observe_from_reader(&reader, &exp, false, 3000.0).unwrap();
+    assert_eq!(s1.verdict, VpnMatch::Matched);
+    assert_eq!(s1.observation.epoch.change_generation, 1);
+
+    let s2 = observer.observe_from_reader(&reader, &exp, false, 3001.0).unwrap();
+    assert!(
+        s2.epoch_changed,
+        "secondary/sub-group selector switch must rotate VpnEpoch via selectors_digest even when GLOBAL is unchanged"
+    );
+    assert_eq!(s2.observation.epoch.change_generation, 2);
+
+    let s3 = observer.observe_from_reader(&reader, &exp, false, 3002.0).unwrap();
+    assert_eq!(
+        s3.observation.source_error.as_deref(),
+        Some("vpn_load_balance_forbidden")
+    );
+    assert!(matches!(
+        &s3.verdict,
+        VpnMatch::Unknown { reasons } if reasons.iter().any(|r| r == "vpn_load_balance_forbidden")
+    ));
+
+    // 3. Mihomo `/logs?level=info` line classifier wakes on outbound chain transitions
+    //    and config reloads while ignoring unchanged steady traffic.
+    let mut seen = std::collections::BTreeMap::new();
+    assert!(!classify_mihomo_log_line_wake(
+        r#"{"type":"info","payload":"[TCP] 127.0.0.1:51000 --> api.anthropic.com:443 match DomainSuffix(anthropic.com) using AI[JP-Home -> JP-05]"}"#,
+        &mut seen,
+    ));
+    assert!(!classify_mihomo_log_line_wake(
+        r#"{"type":"info","payload":"[TCP] 127.0.0.1:51001 --> claude.ai:443 match DomainSuffix(claude.ai) using AI[JP-Home -> JP-05]"}"#,
+        &mut seen,
+    ));
+    assert!(classify_mihomo_log_line_wake(
+        r#"{"type":"info","payload":"[TCP] 127.0.0.1:51002 --> api.anthropic.com:443 match DomainSuffix(anthropic.com) using AI[JP-Home -> JP-11]"}"#,
+        &mut seen,
+    ));
+    assert!(classify_mihomo_log_line_wake(
+        r#"{"type":"info","payload":"Apply initial configuration in progress"}"#,
+        &mut seen,
     ));
 }

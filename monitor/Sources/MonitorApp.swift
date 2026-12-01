@@ -321,11 +321,10 @@ struct MonitorView: View {
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 HStack(spacing: 6) {
-                    Text(appVersionLabel.isEmpty ? "© 2026 Anyun" : "\(appVersionLabel) · © 2026 Anyun")
+                    Text(appVersionLabel.isEmpty ? "Agent Watch" : appVersionLabel)
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
                     Button {
                         Task { await store.checkForUpdates() }
@@ -348,6 +347,10 @@ struct MonitorView: View {
                     .disabled(store.checkingForUpdate || switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture)
                     .help("从已验签发布源检查 Agent Watch 新版本")
                 }
+                Text("© 2026 Anyun")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary.opacity(0.85))
+                    .lineLimit(1)
                 if let note = store.updateCheckNote, switcher.updateStatus?.isAvailable != true {
                     Text(note)
                         .font(WatchTypography.small)

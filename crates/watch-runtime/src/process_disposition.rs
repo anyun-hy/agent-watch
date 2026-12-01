@@ -110,10 +110,11 @@ impl ProcessIntentFence {
             .is_ok_and(|slot| slot.claimed && slot.current.as_ref() == Some(intent))
     }
 
-    fn signal(
+    fn signal_action(
         &self,
         job: &ProcessDispositionJob,
         target: &ProcessKernelIdentity,
+        action: &str,
         stop: &AtomicBool,
         batch_deadline: Instant,
     ) -> Option<BoundSignalResult> {
@@ -127,11 +128,21 @@ impl ProcessIntentFence {
         }
         // Recheck the exact kernel identity at the signal boundary. Holding
         // this short lock orders cancellation against the actual signal.
-        match job.intent.action.as_str() {
+        match action {
             "close" => Some(claude_watch_system::terminate_bound_process(target)),
             "force" => Some(claude_watch_system::signal_bound_process(target)),
             _ => None,
         }
+    }
+
+    fn signal(
+        &self,
+        job: &ProcessDispositionJob,
+        target: &ProcessKernelIdentity,
+        stop: &AtomicBool,
+        batch_deadline: Instant,
+    ) -> Option<BoundSignalResult> {
+        self.signal_action(job, target, job.intent.action.as_str(), stop, batch_deadline)
     }
 }
 

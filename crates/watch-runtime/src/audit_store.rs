@@ -405,6 +405,24 @@ impl AuditStore {
                         observed_ip,
                     )
             };
+        let mut bound_before = before.clone();
+        if bound_before["evidence_network_bound"] == true {
+            if let Some(ip) = observed_ip.and_then(claude_watch_core::network::public_unicast) {
+                bound_before["evidence_egress_ip"] = json!(ip);
+            }
+        }
+        if refresh_stun && bound_before["evidence_network_bound"] == true && !before_context.is_empty() {
+            if let Some(ip) = observed_ip.and_then(claude_watch_core::network::public_unicast) {
+                if online["stun"].is_object() {
+                    let _ = receipts.record_stun_for_network(
+                        &online["stun"],
+                        before_context,
+                        Some(&ip),
+                        system.now(),
+                    );
+                }
+            }
+        }
         let dns_refresh_requested = (options.launch || scope == AuditScope::Dns)
             && options.online
             && config.online_enabled
@@ -412,13 +430,13 @@ impl AuditStore {
             && !reusable_launch_leaks;
         let mut dns_refresh_error = None;
         if dns_refresh_requested {
-            match system.refresh_leaks(&before, scope == AuditScope::Full && options.launch) {
+            match system.refresh_leaks(&bound_before, scope == AuditScope::Full && options.launch) {
                 Ok((dns, webrtc)) => {
                     if let Some(probe) = webrtc {
-                        receipts.record_webrtc(&probe, &before, None, system.now())?;
+                        receipts.record_webrtc(&probe, &bound_before, None, system.now())?;
                     }
                     if let Some(probe) = dns {
-                        if let Err(error) = receipts.record_dns(&probe, &before, None, system.now()) {
+                        if let Err(error) = receipts.record_dns(&probe, &bound_before, None, system.now()) {
                             dns_refresh_error = Some(json!({"code":error.code,"message":error.message}));
                         }
                     }

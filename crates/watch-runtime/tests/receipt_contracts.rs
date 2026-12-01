@@ -592,3 +592,54 @@ fn an_implausible_stun_round_is_refused_instead_of_being_cached() {
         )
         .is_err());
 }
+
+#[test]
+fn network_bound_stun_dns_and_webrtc_are_reused_timelessly_until_context_or_ip_changes() {
+    let f = Fixture::new();
+    let mut bound_local = local();
+    bound_local["evidence_network_bound"] = json!(true);
+    bound_local["evidence_egress_ip"] = json!("1.1.1.1");
+
+    f.store
+        .record_dns(&probe("dns", NOW), &bound_local, None, NOW + 1.0)
+        .unwrap();
+    f.store
+        .record_webrtc(&probe("webrtc", NOW), &bound_local, None, NOW + 1.0)
+        .unwrap();
+    let stun_receipt = f
+        .store
+        .record_stun_for_network(&stun_probe(NOW), "ctx", Some("1.1.1.1"), NOW + 1.0)
+        .unwrap();
+    assert_eq!(stun_receipt["network_egress_ip"], "1.1.1.1");
+
+    // 24 hours later on the same `(context_id, ip)`: ZERO re-probing required!
+    let day_later = NOW + 86_400.0;
+    assert_eq!(
+        f.store
+            .dns_status_for_network("ctx", Some("1.1.1.1"), true, day_later, |t| format!("{t:.0}"))["state"],
+        "ok"
+    );
+    assert_eq!(
+        f.store
+            .webrtc_status_for_network("ctx", Some("1.1.1.1"), day_later)["state"],
+        "ok"
+    );
+    assert_eq!(
+        f.store
+            .stun_fact_for_network("ctx", Some("1.1.1.1"), day_later),
+        Some(stun_receipt["probe"].clone())
+    );
+
+    // Legacy `stun_fact` (`current_ip == None`) still enforces the 300s TTL
+    assert!(f.store.stun_fact("ctx", day_later).is_none());
+
+    // As soon as exit IP changes (even 5 seconds after sampling!), cached STUN is immediately invalidated!
+    assert!(f
+        .store
+        .stun_fact_for_network("ctx", Some("8.8.8.8"), NOW + 5.0)
+        .is_none());
+    assert!(f
+        .store
+        .stun_fact_for_network("other-ctx", Some("1.1.1.1"), NOW + 5.0)
+        .is_none());
+}

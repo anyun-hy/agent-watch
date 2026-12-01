@@ -677,6 +677,65 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
     }
 }
 
+struct LiveEgressModel: Codable, Equatable, Sendable {
+    let ip: String
+    var country: String = ""
+    var city: String? = nil
+    var asn: String? = nil
+    var is_hosting: Bool = false
+    let observed_at: Double
+    var vpn_mode: String = ""
+    var selected_node: String? = nil
+    var proxy_chain: [String] = []
+    var context_id: String? = nil
+    var vpn_epoch_id: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case ip, country, city, asn, is_hosting, observed_at, vpn_mode, selected_node, proxy_chain, context_id, vpn_epoch_id
+    }
+
+    init(
+        ip: String,
+        country: String = "",
+        city: String? = nil,
+        asn: String? = nil,
+        is_hosting: Bool = false,
+        observed_at: Double,
+        vpn_mode: String = "",
+        selected_node: String? = nil,
+        proxy_chain: [String] = [],
+        context_id: String? = nil,
+        vpn_epoch_id: String? = nil
+    ) {
+        self.ip = ip
+        self.country = country
+        self.city = city
+        self.asn = asn
+        self.is_hosting = is_hosting
+        self.observed_at = observed_at
+        self.vpn_mode = vpn_mode
+        self.selected_node = selected_node
+        self.proxy_chain = proxy_chain
+        self.context_id = context_id
+        self.vpn_epoch_id = vpn_epoch_id
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        ip = try container.decode(String.self, forKey: .ip)
+        country = try container.decodeIfPresent(String.self, forKey: .country) ?? ""
+        city = try container.decodeIfPresent(String.self, forKey: .city)
+        asn = try container.decodeIfPresent(String.self, forKey: .asn)
+        is_hosting = try container.decodeIfPresent(Bool.self, forKey: .is_hosting) ?? false
+        observed_at = try container.decode(Double.self, forKey: .observed_at)
+        vpn_mode = try container.decodeIfPresent(String.self, forKey: .vpn_mode) ?? ""
+        selected_node = try container.decodeIfPresent(String.self, forKey: .selected_node)
+        proxy_chain = try container.decodeIfPresent([String].self, forKey: .proxy_chain) ?? []
+        context_id = try container.decodeIfPresent(String.self, forKey: .context_id)
+        vpn_epoch_id = try container.decodeIfPresent(String.self, forKey: .vpn_epoch_id)
+    }
+}
+
 struct ChannelMonitorSnapshot: Codable, Equatable, Sendable {
     var producer_boot_id: String = ""
     let snapshot_seq: UInt64
@@ -684,6 +743,7 @@ struct ChannelMonitorSnapshot: Codable, Equatable, Sendable {
     let saved_policy_version: ChannelPolicyVersionModel
     let families: [String: FamilyChannelMonitorState]
     var executor_boot_id: String? = nil
+    var live_egress: LiveEgressModel? = nil
 }
 
 struct ChannelMonitorSubscriptionStore: Sendable {
@@ -692,6 +752,7 @@ struct ChannelMonitorSubscriptionStore: Sendable {
     private var lastCapturedAt: Double?
     private var needsResync: Bool = true
     private var families: [String: FamilyChannelMonitorState] = [:]
+    private(set) var liveEgress: LiveEgressModel? = nil
 
     mutating func markReconnected() {
         needsResync = true
@@ -711,6 +772,7 @@ struct ChannelMonitorSubscriptionStore: Sendable {
         }
         lastSnapshotSeq = snapshot.snapshot_seq
         families = snapshot.families
+        liveEgress = snapshot.live_egress
         needsResync = false
         return true
     }

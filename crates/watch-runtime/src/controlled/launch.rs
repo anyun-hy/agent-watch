@@ -27,11 +27,44 @@ impl Controller {
         self.launch_observation(system, None)
     }
     pub fn switch_chatgpt_account<S: DesktopSystem>(&self, system: &mut S, slot: Slot) -> Result<Value> {
+        self.switch_chatgpt_account_with_options(system, slot, true)
+    }
+    pub fn switch_chatgpt_account_with_options<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        slot: Slot,
+        launch_after: bool,
+    ) -> Result<Value> {
         if system.launch_target() != LaunchTarget::ChatgptDesktop || !system.supports_chatgpt_profiles() {
             return Err(CoreError::new("unsupported_chatgpt_profile", "请选择新版 ChatGPT 桌面应用以使用 A/B 账号"));
         }
         let _operation = self.storage.lock("operation", None)?;
         let _launch = self.storage.lock("launch", None)?;
+        if !launch_after {
+            let roots = system.observation_roots()?;
+            match roots.as_slice() {
+                [] => {}
+                [running] if running.kind == Kind::OpenaiMain => {
+                    system.quit_chatgpt_for_switch(running)?;
+                    if !system.observation_roots()?.is_empty() {
+                        return Err(CoreError::new(
+                            "chatgpt_still_running",
+                            "ChatGPT 桌面进程尚未完全退出，未替换凭据文件",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(CoreError::new(
+                        "chatgpt_instance_ambiguous",
+                        "存在多个桌面实例，无法确定要退出的窗口",
+                    ));
+                }
+            }
+            let mut receipt =
+                crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(&self.storage, slot)?;
+            receipt["launched"] = json!(false);
+            return Ok(receipt);
+        }
         self.launch_observation(system, Some(slot))
     }
     fn require_launch_backend<S: DesktopSystem>(system: &mut S) -> Result<()> {
@@ -47,6 +80,7 @@ impl Controller {
         &self,
         system: &mut S,
         owner: &ProcessIdentity,
+        explicit_slot: Option<&str>,
     ) -> Result<Value> {
         let target = system.launch_target();
         let audit = system.full_audit()?;
@@ -61,6 +95,13 @@ impl Controller {
             now,
         );
         session::verify_launch(&audit, &current, &risk, now, target)?;
+        crate::slot_passport_store::verify_launch_slot_passport_gate(
+            &self.storage,
+            target,
+            explicit_slot,
+            &audit,
+            &current,
+        )?;
         if !system.backend_healthy()? || !system.observation_owner()?.same_process(owner) {
             return Err(CoreError::new(
                 "launcher_context_changed",
@@ -86,10 +127,28 @@ impl Controller {
         let profiles = system.supports_chatgpt_profiles();
         let saved = if profiles { chatgpt::selection(&self.storage)? } else { None };
         let slot = requested.or_else(|| saved.as_ref().map(|s| s.slot)).or(profiles.then_some(Slot::A));
+        let use_bundle_mode = requested.is_some()
+            && (crate::accounts::chatgpt_bundle::read_bundle_state(&self.storage)
+                .active_slot
+                .is_some()
+                || self.storage.paths.home.join(".codex/auth.json").is_file());
         let previous = match (roots.as_slice(), requested) {
             ([], _) => None,
             ([running], Some(wanted)) if running.kind == Kind::OpenaiMain => {
-                if saved.as_ref().is_some_and(|s| s.slot == wanted && s.process.same_process(&running.identity)) {
+                let already_on_wanted = if use_bundle_mode {
+                    crate::accounts::chatgpt_bundle::read_bundle_state(&self.storage)
+                        .active_slot
+                        .as_deref()
+                        == Some(wanted.label())
+                        && saved
+                            .as_ref()
+                            .is_some_and(|s| s.slot == wanted && s.process.same_process(&running.identity))
+                } else {
+                    saved
+                        .as_ref()
+                        .is_some_and(|s| s.slot == wanted && s.process.same_process(&running.identity))
+                };
+                if already_on_wanted {
                     return Ok(json!({"status":"ok", "product":"chatgpt", "account":wanted, "current":wanted,
                         "selected":wanted, "login_verified":false, "authorization_scope":"observation", "pid":running.identity.pid,
                         "message":format!("ChatGPT 已在使用账号 {} 的桌面资料。", wanted.label())}));
@@ -102,19 +161,19 @@ impl Controller {
         };
         system.check_desktop_compatibility()?;
         crate::setup_progress::emit(crate::setup_progress::Phase::CollectEvidence);
-        let mut audit = self.observation_audit(system, &owner)?;
+        let explicit_slot_label = requested.map(|s| s.label());
+        let mut audit = self.observation_audit(system, &owner, explicit_slot_label)?;
         if slot.is_some() {
             system.check_desktop_compatibility()?;
         }
-        let profile = slot.map(|slot| Profile::prepare(&self.storage, slot)).transpose()?;
         if let Some(running) = previous {
-            // Only ask the original window to quit after preflight and profile preparation succeed.
+            // Only ask the original window to quit after preflight succeeds.
             let before_quit = system.observation_roots()?;
             if !matches!(before_quit.as_slice(), [same] if same.kind == running.kind && same.identity.same_process(&running.identity)) {
                 return Err(CoreError::new("target_identity_changed", "ChatGPT 实例已变化，请重新选择账号"));
             }
             system.quit_chatgpt_for_switch(running)?;
-            audit = self.observation_audit(system, &owner)?;
+            audit = self.observation_audit(system, &owner, explicit_slot_label)?;
         }
         if !system.observation_roots()?.is_empty() {
             return Err(CoreError::new(
@@ -122,6 +181,15 @@ impl Controller {
                 "预检期间目标已由其他入口启动，未补登记观察会话",
             ));
         }
+        if use_bundle_mode {
+            if let Some(wanted) = requested {
+                let _ = crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(
+                    &self.storage,
+                    wanted,
+                )?;
+            }
+        }
+        let profile = slot.map(|slot| Profile::prepare(&self.storage, slot)).transpose()?;
         crate::setup_progress::emit(crate::setup_progress::Phase::VerifyLaunchConditions);
         let profile_pid = if let Some(profile) = &profile {
             Some(system.open_chatgpt_profile(profile)?)
@@ -208,7 +276,7 @@ impl Controller {
             ));
         }
         Self::require_launch_backend(system)?;
-        self.observation_audit(system, &owner)?;
+        self.observation_audit(system, &owner, None)?;
         system.prepare_cli()?;
         if let Some(code) = system.cli_interrupted() {
             return Ok(CliOutcome {

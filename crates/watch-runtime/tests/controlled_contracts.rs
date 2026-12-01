@@ -343,22 +343,36 @@ fn chatgpt_account_round_trip_respects_preflight_and_failed_relaunch() {
         let status = chatgpt::status(storage, &AccountObserver(Some(process))).unwrap();
         assert_eq!(status["selected"], slot.label());
         assert_eq!(status["current"], slot.label());
-        assert_eq!(storage.read_json(&selection, Value::Null).unwrap()["slot"], slot.label());
+        assert!(!selection.exists(), "legacy plaintext slots.json must never be created");
+        let decrypted_sel = claude_watch_runtime::encrypted_vault::read_blob_json_value(
+            storage,
+            "chatgpt:selection-v1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(decrypted_sel["slot"], slot.label());
         assert_eq!(storage.read_json(&claude_state, Value::Null).unwrap()["current"], "B");
     }
     assert_eq!((system.closes, system.opens), (3, 3));
     controller.switch_chatgpt_account(&mut system, Slot::B).unwrap();
     assert_eq!((system.closes, system.opens), (3, 3), "same live slot is idempotent");
-    let last_good = fs::read(&selection).unwrap();
+    let sel_blob = claude_watch_runtime::encrypted_vault::blob_path(storage, "chatgpt:selection-v1").unwrap();
+    let last_good = fs::read(&sel_blob).unwrap();
     system.fail_open = true;
     assert!(controller.switch_chatgpt_account(&mut system, Slot::A).is_err());
-    assert_eq!(fs::read(&selection).unwrap(), last_good);
+    assert_eq!(fs::read(&sel_blob).unwrap(), last_good);
     let status = chatgpt::status(storage, &AccountObserver(None)).unwrap();
     assert_eq!(status["selected"], "B");
     assert!(status["current"].is_null());
     system.fail_open = false;
     assert_eq!(controller.launch(&mut system).unwrap()["status"], "ok");
-    assert_eq!(storage.read_json(&selection, Value::Null).unwrap()["slot"], "B");
+    let after_launch_sel = claude_watch_runtime::encrypted_vault::read_blob_json_value(
+        storage,
+        "chatgpt:selection-v1",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(after_launch_sel["slot"], "B");
     system.running = false;
     system.start_during_audit = true;
     let before = (system.closes, system.opens);

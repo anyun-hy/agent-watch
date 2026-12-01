@@ -984,39 +984,52 @@ struct NetworkPanoramaPage: View {
         let compAbuse = r.abuser?.company
         let asnAbuse = r.abuser?.asn
         let hasIpapiAbuse = compAbuse?.ratio != nil || asnAbuse?.ratio != nil
+        let labelCol: CGFloat = 152
 
         return Surface(p, padding: 16) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 SectionHeading(title: "ASN 自治系统与企业主体档案", p: p)
 
-                HStack {
-                    Text("自治系统编号 (ASN)").font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    Spacer()
-                    let asnText = r.asn.map { "AS\($0)" } ?? "未提供"
-                    Text(asnText).font(WatchTypography.bodyStrong.monospaced()).textSelection(.enabled)
-                    if r.asn != nil {
-                        Button {
-                            copyToPasteboard(asnText, tag: "asn")
-                        } label: {
-                            Image(systemName: copiedTag == "asn" ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11))
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                    Text("自治系统编号 (ASN)")
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minWidth: labelCol, alignment: .leading)
+                    HStack(spacing: 8) {
+                        let asnText = r.asn.map { "AS\($0)" } ?? "未提供"
+                        Text(asnText)
+                            .font(WatchTypography.bodyStrong.monospaced())
+                            .textSelection(.enabled)
+                        if r.asn != nil {
+                            Button {
+                                copyToPasteboard(asnText, tag: "asn")
+                            } label: {
+                                Image(systemName: copiedTag == "asn" ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(copiedTag == "asn" ? p.mint : p.secondary)
                         }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(copiedTag == "asn" ? p.mint : p.secondary)
+                        Spacer(minLength: 4)
+                        if let rir = nonEmpty(r.rir) {
+                            Badge(text: rir, color: p.blue)
+                        }
                     }
-                    if let rir = nonEmpty(r.rir) {
-                        Badge(text: rir, color: p.blue)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                DetailRow(title: "ASN 归属机构", value: nonEmpty(r.asOrganization) ?? "未披露", p: p)
+                .padding(.vertical, 4)
+
+                DetailRow(title: "ASN 归属机构", value: nonEmpty(r.asOrganization) ?? "未披露", p: p, labelWidth: labelCol)
                 let peerRole: String = {
                     guard let pdb = r.peering else { return "" }
                     let parts = [nonEmpty(pdb.info_type), nonEmpty(pdb.info_scope)].compactMap { $0 }
                     return parts.isEmpty ? "" : " · " + parts.joined(separator: " / ")
                 }()
-                DetailRow(title: "ASN 类型与角色", value: formatAsnKind(r.asn_kind) + peerRole, p: p)
-                DetailRow(title: "BGP 路由前缀 (CIDR)", value: nonEmpty(r.cidr) ?? "未提供", p: p, monospaced: true)
-                DetailRow(title: "WHOIS 企业分配网段", value: nonEmpty(r.company_network) ?? "未提供", p: p, monospaced: true)
+                DetailRow(title: "ASN 类型与角色", value: formatAsnKind(r.asn_kind) + peerRole, p: p, labelWidth: labelCol)
+                DetailRow(title: "BGP 路由前缀 (CIDR)", value: nonEmpty(r.cidr) ?? "未提供", p: p, monospaced: true, labelWidth: labelCol)
+                DetailRow(title: "WHOIS 企业分配网段", value: nonEmpty(r.company_network) ?? "未提供", p: p, monospaced: true, labelWidth: labelCol)
                 let regValue: String = {
                     guard let cc = nonEmpty(r.registered_country_code) else { return "未提供" }
                     let src = r.usage?.registered_country_source ?? "RIR"
@@ -1025,9 +1038,9 @@ struct NetworkPanoramaPage: View {
                     }
                     return "\(cc)（来源：\(src)）"
                 }()
-                DetailRow(title: "RIR 分配国与属性", value: regValue, p: p)
+                DetailRow(title: "RIR 分配国与属性", value: regValue, p: p, labelWidth: labelCol)
                 if let allocated = nonEmpty(r.asn_allocated) {
-                    DetailRow(title: "WHOIS 注册/变更日期", value: allocated, p: p, monospaced: true)
+                    DetailRow(title: "WHOIS 注册/变更日期", value: allocated, p: p, monospaced: true, labelWidth: labelCol)
                 }
 
                 if let pdb = r.peering {
@@ -1038,10 +1051,10 @@ struct NetworkPanoramaPage: View {
                         nonEmpty(pdb.policy).map { "策略 \($0)" }
                     ].compactMap { $0 }
                     if !scaleParts.isEmpty {
-                        DetailRow(title: "BGP 互联与宣告规模", value: scaleParts.joined(separator: " · "), p: p)
+                        DetailRow(title: "BGP 互联与宣告规模", value: scaleParts.joined(separator: " · "), p: p, labelWidth: labelCol)
                     }
                     if let irr = nonEmpty(pdb.irr_as_set) {
-                        DetailRow(title: "IRR 路由策略集", value: irr, p: p, monospaced: true)
+                        DetailRow(title: "IRR 路由策略集", value: irr, p: p, monospaced: true, labelWidth: labelCol)
                     }
                 }
 
@@ -1081,15 +1094,15 @@ struct NetworkPanoramaPage: View {
                 }
 
                 Divider()
-                DetailRow(title: "运营企业主体", value: nonEmpty(r.company_name) ?? "未披露", p: p)
+                DetailRow(title: "运营企业主体", value: nonEmpty(r.company_name) ?? "未披露", p: p, labelWidth: labelCol)
                 if let addr = nonEmpty(r.company_address) {
-                    DetailRow(title: "机构登记地址", value: addr, p: p)
+                    DetailRow(title: "机构登记地址", value: addr, p: p, labelWidth: labelCol)
                 }
                 if let dom = nonEmpty(r.company_domain) {
-                    DetailRow(title: "企业官方域名", value: dom, p: p, monospaced: true)
+                    DetailRow(title: "企业官方域名", value: dom, p: p, monospaced: true, labelWidth: labelCol)
                 }
                 if let email = nonEmpty(r.abuse_email) {
-                    DetailRow(title: "网络滥用投诉信箱", value: email, p: p, monospaced: true)
+                    DetailRow(title: "网络滥用投诉信箱", value: email, p: p, monospaced: true, labelWidth: labelCol)
                 }
             }
         }

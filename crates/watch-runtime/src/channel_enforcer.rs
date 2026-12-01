@@ -424,8 +424,42 @@ impl FamilyEnforcerState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PreDialCheckInput {
+    pub family: String,
+    pub session_id: Option<String>,
+    pub upstream_endpoint: String,
+    pub vpn_epoch: Option<claude_watch_core::vpn::VpnEpoch>,
+    pub target_destination: String,
+    pub checked_at: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreDialDecision {
+    Allow,
+    Hold { reason_code: String },
+    Revoke { reason_code: String },
+}
+
+#[derive(Debug, Clone)]
+struct TransitionHold {
+    reason: String,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BypassBlockedNotice {
+    pub family: String,
+    pub pid: u32,
+    pub role: ProcessRole,
+    pub tool: String,
+    pub observed_at: f64,
+}
+
 type UpstreamConnector = Arc<dyn Fn(&str) -> std::io::Result<TunnelStream> + Send + Sync>;
 type OnDialHook = Arc<dyn Fn(&str) + Send + Sync>;
+type PreDialVerifier = Arc<dyn Fn(&PreDialCheckInput) -> PreDialDecision + Send + Sync>;
+type BypassBlockedSink = Arc<dyn Fn(BypassBlockedNotice) + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 type ReceiptEventSink = Arc<dyn Fn(ChannelEnforcementReceipt) + Send + Sync>;
 #[derive(Default)]
@@ -454,6 +488,9 @@ struct EnforcerInner {
     activation_error_code: Option<String>,
     upstream_connector: Option<UpstreamConnector>,
     on_dial_hook: Option<OnDialHook>,
+    pre_dial_verifier: Option<PreDialVerifier>,
+    bypass_blocked_sink: Option<BypassBlockedSink>,
+    transition_hold: Option<TransitionHold>,
     clock: Option<ClockFn>,
     receipt_sink: Option<ReceiptEventSink>,
     diagnostics: Option<crate::channel_diagnostics::ChannelDiagnostics>,
@@ -495,6 +532,17 @@ impl EnforcerInner {
         // Readiness updates may initialize the baseline, but must not erase
         // the last checked sample before the watchdog can detect rollback.
         self.last_wall_now.get_or_insert(now);
+    }
+
+    fn active_transition_hold_reason(&mut self) -> Option<String> {
+        let Some(ref hold) = self.transition_hold else {
+            return None;
+        };
+        if Instant::now() >= hold.expires_at {
+            self.transition_hold = None;
+            return None;
+        }
+        Some(hold.reason.clone())
     }
 }
 
@@ -541,6 +589,9 @@ impl LocalTunnelEnforcer {
                 activation_error_code: None,
                 upstream_connector: None,
                 on_dial_hook: None,
+                pre_dial_verifier: None,
+                bypass_blocked_sink: None,
+                transition_hold: None,
                 clock: None,
                 receipt_sink: None,
                 diagnostics: None,
@@ -742,6 +793,144 @@ impl LocalTunnelEnforcer {
         let mut guard = self.lock()?;
         guard.on_dial_hook = Some(Arc::new(hook));
         Ok(())
+    }
+
+    pub fn set_pre_dial_verifier<F>(&self, verifier: F) -> Result<()>
+    where
+        F: Fn(&PreDialCheckInput) -> PreDialDecision + Send + Sync + 'static,
+    {
+        let mut guard = self.lock()?;
+        guard.pre_dial_verifier = Some(Arc::new(verifier));
+        Ok(())
+    }
+
+    pub fn clear_pre_dial_verifier(&self) -> Result<()> {
+        let mut guard = self.lock()?;
+        guard.pre_dial_verifier = None;
+        Ok(())
+    }
+
+    pub fn set_bypass_blocked_sink<F>(&self, sink: F) -> Result<()>
+    where
+        F: Fn(BypassBlockedNotice) + Send + Sync + 'static,
+    {
+        let mut guard = self.lock()?;
+        guard.bypass_blocked_sink = Some(Arc::new(sink));
+        Ok(())
+    }
+
+    pub fn parse_bypass_blocked_tool(target_destination: &str) -> Option<String> {
+        let trimmed = target_destination.trim();
+        let (host, port_opt) = match trimmed.rsplit_once(':') {
+            Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() => (h, Some(p)),
+            _ => (trimmed, None),
+        };
+        if port_opt.is_some_and(|p| p != "443" && p != "80") {
+            return None;
+        }
+        let lowered = host.to_ascii_lowercase();
+        let rest = lowered.strip_prefix("watch-bypass-blocked.")?;
+        let tool = rest.strip_suffix(".internal")?;
+        if tool.is_empty()
+            || tool.len() > 32
+            || !tool
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return None;
+        }
+        Some(tool.to_string())
+    }
+
+    pub fn serve_gateway_stream(
+        self: &Arc<Self>,
+        incoming: TunnelStream,
+        peer_addr: Option<SocketAddr>,
+    ) -> Result<()> {
+        let Some(slot) = self.gateway_budget.connection() else {
+            let _ = incoming.shutdown(Shutdown::Both);
+            self.ingress_diagnostic("gateway_admission_capacity");
+            return Err(CoreError::new("gateway_admission_capacity", "网关连接容量已满"));
+        };
+        Self::serve_gateway_connection(Arc::clone(self), incoming, peer_addr, slot);
+        Ok(())
+    }
+
+    /// Engages a 0ms transient gate hold BEFORE any route/file/wake debounce and
+    /// immediately cuts all live socket relays (`shutdown(Shutdown::Both)`) so zero
+    /// in-flight or newly arriving bytes leak across an unverified network transition.
+    pub fn set_transition_hold(&self, reason: &str, hold_for: Duration, now: f64) -> Result<usize> {
+        let mut guard = self.lock()?;
+        let now = guard.execution_now(|| now);
+        let bounded = hold_for.clamp(Duration::from_millis(50), Duration::from_secs(15));
+        let clean_reason = if reason.trim().is_empty() {
+            "network_transition_hold".to_string()
+        } else {
+            reason.trim().to_string()
+        };
+        guard.transition_hold = Some(TransitionHold {
+            reason: clean_reason.clone(),
+            expires_at: Instant::now() + bounded,
+        });
+        let mut cut = 0usize;
+        let family_keys: Vec<String> = guard.families.keys().cloned().collect();
+        for family in family_keys {
+            let mut trace_items = Vec::new();
+            let cmd_snapshot = guard.families.get(&family).and_then(|s| s.command.clone());
+            let enf_state = guard
+                .families
+                .get(&family)
+                .map(|s| s.enforcement_state)
+                .unwrap_or(ChannelEnforcementState::PendingVerification);
+            if let Some(state) = guard.families.get_mut(&family) {
+                for (id, flow) in state.active_flows.iter_mut() {
+                    flow.aborted.store(true, Ordering::Release);
+                    if flow.close_requested_at.is_none() {
+                        flow.close_requested_at = Some(now);
+                        flow.close_reason = Some(clean_reason.clone());
+                    }
+                    if let Some(stream) = flow.client_stream.as_ref() {
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                    if let Some(stream) = flow.upstream_stream.as_ref() {
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                    cut = cut.saturating_add(1);
+                    trace_items.push((id.clone(), flow.process.pid, flow.process.role));
+                }
+            }
+            if let Some(cmd) = cmd_snapshot {
+                for (flow_id, pid, role) in trace_items {
+                    Self::push_trace_locked(
+                        &mut guard,
+                        flow_id,
+                        family.clone(),
+                        cmd.session_id.clone(),
+                        cmd.policy_version.clone(),
+                        cmd.permit_generation,
+                        cmd.command_seq,
+                        pid,
+                        role,
+                        ConnectionTracePhase::RevocationRequested,
+                        enf_state,
+                        format!("网络或配置切换瞬态挂起（{clean_reason}），已0ms掐断存量连接"),
+                        now,
+                    );
+                }
+            }
+        }
+        Ok(cut)
+    }
+
+    pub fn clear_transition_hold(&self) -> Result<()> {
+        let mut guard = self.lock()?;
+        guard.transition_hold = None;
+        Ok(())
+    }
+
+    pub fn is_transition_hold_active(&self) -> Result<bool> {
+        let mut guard = self.lock()?;
+        Ok(guard.active_transition_hold_reason().is_some())
     }
 
     /// Supplies live wall time for executor operations. Sample it only while
@@ -1893,6 +2082,29 @@ impl LocalTunnelEnforcer {
                 enf.deny_gateway_request(&mut incoming, "gateway_source_capacity_or_changed", true);
                 return;
             }
+            if let Some(tool) = Self::parse_bypass_blocked_tool(&target_dest) {
+                let (sink, observed_at) = match enf.lock() {
+                    Ok(g) => (
+                        g.bypass_blocked_sink.clone(),
+                        g.execution_now(crate::native::now),
+                    ),
+                    Err(_) => (None, crate::native::now()),
+                };
+                let _ = incoming
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                    .and_then(|_| incoming.flush());
+                let _ = incoming.shutdown(Shutdown::Both);
+                if let Some(sink) = sink {
+                    sink(BypassBlockedNotice {
+                        family,
+                        pid: proc_token.pid,
+                        role: proc_token.role,
+                        tool,
+                        observed_at,
+                    });
+                }
+                return;
+            }
             // For chunked requests the size is learned as each chunk arrives.
             // Charge capacity before allocating it, without reserving 16 MiB per small upload.
             let Some(mut body_slot) = slot.body(content_length) else {
@@ -2457,15 +2669,18 @@ impl LocalTunnelEnforcer {
             upstream_connector,
             require_connect_handshake,
             on_dial_hook,
+            pre_dial_verifier,
             defer_confirm,
         ) = {
             let mut guard = self.lock()?;
             let now = guard.execution_now(fallback);
+            let hold_reason = guard.active_transition_hold_reason();
             let defer_confirm = guard.defer_auto_flow_confirm;
             let upstream_connector = guard.upstream_connector.clone();
             let require_connect_handshake =
                 handshake_override.unwrap_or(guard.require_upstream_connect_handshake);
             let on_dial_hook = guard.on_dial_hook.clone();
+            let pre_dial_verifier = guard.pre_dial_verifier.clone();
             let interception_active = guard.interception_active;
             let direct_fallback_blocked = guard.direct_fallback_blocked;
             let upstream_healthy = guard.upstream_healthy;
@@ -2514,15 +2729,20 @@ impl LocalTunnelEnforcer {
             if !interception_active
                 || !direct_fallback_blocked
                 || !upstream_healthy
+                || hold_reason.is_some()
                 || state.local_revoke_reason.is_some()
                 || state.enforcement_state != ChannelEnforcementState::Forwarding
                 || effective_state != ChannelPermitState::Permitted
             {
                 state.blocked_new_connections = state.blocked_new_connections.saturating_add(1);
+                let block_reason_owned;
                 let block_reason = if !interception_active || !direct_fallback_blocked {
                     "interception_inactive"
                 } else if !upstream_healthy {
                     "tag_upstream_unhealthy"
+                } else if let Some(hr) = hold_reason {
+                    block_reason_owned = format!("transition_hold:{hr}");
+                    block_reason_owned.as_str()
                 } else {
                     reason
                 };
@@ -2592,6 +2812,7 @@ impl LocalTunnelEnforcer {
                 upstream_connector,
                 require_connect_handshake,
                 on_dial_hook,
+                pre_dial_verifier,
                 defer_confirm,
             )
         };
@@ -2601,6 +2822,106 @@ impl LocalTunnelEnforcer {
         let dial_started_at = Instant::now();
         if let Some(hook) = on_dial_hook {
             hook(family);
+        }
+        if let Some(verifier) = pre_dial_verifier {
+            let decision = verifier(&PreDialCheckInput {
+                family: family.into(),
+                session_id: dial_session_id.clone(),
+                upstream_endpoint: upstream_endpoint.clone(),
+                vpn_epoch: dial_vpn_epoch.clone(),
+                target_destination: target_destination.into(),
+                checked_at: dial_checked_at,
+            });
+            match decision {
+                PreDialDecision::Allow => {}
+                PreDialDecision::Hold { reason_code } => {
+                    if let Ok(mut guard) = self.lock() {
+                        let now = guard.execution_now(|| dial_checked_at + dial_started_at.elapsed().as_secs_f64());
+                        if let Some(state) = guard.families.get_mut(family) {
+                            state.blocked_new_connections = state.blocked_new_connections.saturating_add(1);
+                            let current_enf_state = state.enforcement_state;
+                            if let Some(cmd) = state.command.clone() {
+                                Self::push_trace_locked(
+                                    &mut guard,
+                                    flow_id,
+                                    family.into(),
+                                    cmd.session_id,
+                                    cmd.policy_version,
+                                    cmd.permit_generation,
+                                    cmd.command_seq,
+                                    process.pid,
+                                    process.role,
+                                    ConnectionTracePhase::BlockedOnArrival,
+                                    current_enf_state,
+                                    format!("拨号前门禁挂起（{reason_code}），0字节拒绝连接 {target_destination}"),
+                                    now,
+                                );
+                            }
+                        }
+                    }
+                    return Err(CoreError::new(
+                        "channel_connection_blocked",
+                        &format!("受控通道拨号前门禁未放行：{reason_code}"),
+                    ));
+                }
+                PreDialDecision::Revoke { reason_code } => {
+                    let mut emitted = Vec::new();
+                    if let Ok(mut guard) = self.lock() {
+                        let now = guard.execution_now(|| dial_checked_at + dial_started_at.elapsed().as_secs_f64());
+                        let affected_families: Vec<String> = guard
+                            .families
+                            .iter()
+                            .filter_map(|(fam, st)| {
+                                (fam == family
+                                    || st
+                                        .command
+                                        .as_ref()
+                                        .is_some_and(|c| c.upstream_endpoint == upstream_endpoint))
+                                .then(|| fam.clone())
+                            })
+                            .collect();
+                        for fam in &affected_families {
+                            Self::begin_autonomous_revoke_locked(&mut guard, fam, &reason_code, now);
+                            if fam == family {
+                                if let Some(state) = guard.families.get_mut(fam) {
+                                    state.blocked_new_connections =
+                                        state.blocked_new_connections.saturating_add(1);
+                                }
+                            }
+                            if let Ok(r) = Self::build_receipt_locked(&guard, fam, now) {
+                                emitted.push(r);
+                            }
+                        }
+                        if let Some(state) = guard.families.get(family) {
+                            let current_enf_state = state.enforcement_state;
+                            if let Some(cmd) = state.command.clone() {
+                                Self::push_trace_locked(
+                                    &mut guard,
+                                    flow_id,
+                                    family.into(),
+                                    cmd.session_id,
+                                    cmd.policy_version,
+                                    cmd.permit_generation,
+                                    cmd.command_seq,
+                                    process.pid,
+                                    process.role,
+                                    ConnectionTracePhase::BlockedOnArrival,
+                                    current_enf_state,
+                                    format!("拨号前检出出口或控制器偏移（{reason_code}），0字节拦截并断流 {target_destination}"),
+                                    now,
+                                );
+                            }
+                        }
+                    }
+                    for r in &emitted {
+                        let _ = self.publish_current_receipt(r);
+                    }
+                    return Err(CoreError::new(
+                        "channel_connection_blocked",
+                        &format!("受控通道拨号前检出偏移并已0字节拦截：{reason_code}"),
+                    ));
+                }
+            }
         }
 
         // Dial the designated upstream endpoint and perform HTTP CONNECT
@@ -2661,6 +2982,7 @@ impl LocalTunnelEnforcer {
             // Use the actual post-dial wall time. A backwards sample is
             // evidence to reject, not something to clamp to a prior time.
             let post_dial_now = guard.execution_now(|| dial_checked_at + dial_started_at.elapsed().as_secs_f64());
+            let post_hold_reason = guard.active_transition_hold_reason();
             let interception_ok = guard.interception_active && guard.direct_fallback_blocked
                 && guard.sandbox_ready;
             let upstream_ok = guard.upstream_healthy;
@@ -2687,6 +3009,8 @@ impl LocalTunnelEnforcer {
                 + claude_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS < dial_checked_at
             {
                 (ChannelPermitState::Revoked, "clock_rollback_detected")
+            } else if post_hold_reason.is_some() {
+                (ChannelPermitState::Revoked, "transition_hold_active")
             } else {
                 cmd.permit.effective_state_with_vpn_epoch(
                     post_dial_now, last_wall, false, &active_policy, dial_vpn_epoch.as_ref(),
@@ -2694,6 +3018,8 @@ impl LocalTunnelEnforcer {
             };
             let dial_invariant_ok = interception_ok
                 && upstream_ok
+                && post_hold_reason.is_none()
+                && state.local_revoke_reason.is_none()
                 && state.enforcement_state == ChannelEnforcementState::Forwarding
                 && post_eff_state == ChannelPermitState::Permitted
                 && cmd.session_id == dial_session_id

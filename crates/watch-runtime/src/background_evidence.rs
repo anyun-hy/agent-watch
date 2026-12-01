@@ -62,8 +62,11 @@ fn err(code: &str, detail: &str) -> CoreError {
     CoreError::new(code, detail)
 }
 fn context(local: &Value) -> Option<&str> {
+    let tun_ok = local["tun"] == "ok"
+        || (local["mode"] == crate::managed_vpn::MANAGED_VPN_SOURCE
+            && local["tun"] == "not_required");
     if local["proxy"] != "ok"
-        || local["tun"] != "ok"
+        || !tun_ok
         || local["observation_unavailable"]
             .as_array()
             .is_some_and(|v| !v.is_empty())
@@ -81,14 +84,23 @@ fn fresh(store: &StateStore, kind: ProbeKind, ctx: &str, current_ip: Option<&str
 }
 
 /// Use the stored source timestamps. Same-network receipts remain reusable
-/// until the route or verified egress changes; that egress has its own lifetime.
+/// indefinitely until the route, VPN context, or verified egress IP changes
+/// (no periodic 900s timer wakeup when both DNS and WebRTC are network-reusable).
 fn next_review(store: &StateStore, ctx: &str, local: &Value) -> Option<f64> {
     let ip = local["evidence_egress_ip"].as_str();
     let (dns, rtc) = ReceiptStore { storage: store.clone() }.probe_receipts();
+    let dns_reusable = claude_watch_core::receipts::network_reusable(&dns, ctx, ip);
+    let rtc_reusable = claude_watch_core::receipts::network_reusable(&rtc, ctx, ip);
+    if dns_reusable && rtc_reusable {
+        return None;
+    }
     let mut deadline = local["evidence_egress_observed_at"].as_f64()
         .map(|at| at + claude_watch_core::session::GUARD_EGRESS_TTL);
-    for (kind, value, sampled_at) in [(ProbeKind::Dns, dns, "finished_at"), (ProbeKind::WebRtc, rtc, "sampled_at")] {
-        if !claude_watch_core::receipts::network_reusable(&value, ctx, ip) {
+    for (kind, reusable, value, sampled_at) in [
+        (ProbeKind::Dns, dns_reusable, dns, "finished_at"),
+        (ProbeKind::WebRtc, rtc_reusable, rtc, "sampled_at"),
+    ] {
+        if !reusable {
             if let Some(due) = value[sampled_at].as_f64().map(|at| at + kind.refresh_age()) {
                 deadline = Some(deadline.map_or(due, |previous| previous.min(due)));
             }
@@ -457,4 +469,70 @@ pub fn serve_evidence_request<S: EvidenceSystem>(
     Ok(json!({"schema":1,"id":request.id,"status":state,"count":count,
         "context_id":ctx,"context_key":claude_watch_core::receipts::tag_signature(&before),
         "evaluated_at":system.now(),"items":items}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Paths;
+
+    #[test]
+    fn next_review_returns_none_when_dns_and_webrtc_are_both_network_reusable() {
+        let root = std::env::temp_dir().join(format!("cw-bgev-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+        let receipts = ReceiptStore {
+            storage: store.clone(),
+        };
+        let local = json!({
+            "context": "ctx-1",
+            "context_id": "ctx-1",
+            "proxy": "ok",
+            "tun": "ok",
+            "evidence_network_bound": true,
+            "evidence_egress_ip": "106.154.12.34",
+            "evidence_egress_observed_at": 1000.0
+        });
+        let dns_probe = json!({
+            "kind": "dns",
+            "status": "complete",
+            "contextChanged": false,
+            "startedAt": 999.0,
+            "finishedAt": 1000.0,
+            "errors": [],
+            "observations": [
+                {"kind": "http", "address": "106.154.12.34"},
+                {"kind": "resolver", "address": "8.8.8.8"}
+            ],
+            "externalJSON": serde_json::to_string(&json!({
+                "session": "a".repeat(40),
+                "dns_servers": {"8.8.8.8": 5},
+                "http": {"address": "106.154.12.34", "country": "JP"},
+                "geoip": [{"ip": "8.8.8.8", "country_code": "JP"}]
+            })).unwrap()
+        });
+        let rtc_probe = json!({
+            "kind": "webrtc",
+            "status": "complete",
+            "contextChanged": false,
+            "startedAt": 999.0,
+            "finishedAt": 1000.0,
+            "errors": [],
+            "observations": [
+                {"kind": "http", "address": "106.154.12.34", "country": "JP"},
+                {"kind": "srflx", "address": "106.154.12.34", "country": "JP"}
+            ]
+        });
+        receipts.record_dns(&dns_probe, &local, None, 1000.0).unwrap();
+        receipts.record_webrtc(&rtc_probe, &local, None, 1000.0).unwrap();
+
+        assert_eq!(
+            next_review(&store, "ctx-1", &local),
+            None,
+            "network-reusable DNS + WebRTC must sleep indefinitely without a 900s timer"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

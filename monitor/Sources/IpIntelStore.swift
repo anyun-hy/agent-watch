@@ -278,7 +278,7 @@ private final class IpIntelRunner: @unchecked Sendable {
 @MainActor
 final class IpIntelStore: ObservableObject {
     @Published var queryInput = ""
-    @Published private(set) var selectedIP = ""
+    @Published private(set) var customQueryIP: String? = nil
     @Published private(set) var currentExitIP = ""
     @Published private(set) var reports: [String: IpIntelReport] = [:]
     @Published private(set) var isRunning = false
@@ -287,10 +287,14 @@ final class IpIntelStore: ObservableObject {
     @Published private(set) var ipapiKeyFeedback: String?
     @Published private(set) var savingKey = false
 
+    var selectedIP: String { customQueryIP ?? currentExitIP }
+
     let isFixture: Bool
     private let ttl: TimeInterval = 300
     private var runner: IpIntelRunner?
     private var activeGeneration: UUID?
+    private var activeQueryTargetIP: String?
+    private var activeQueryIsCustom = false
 
     init(isFixture: Bool = false) {
         #if UI_REVIEW
@@ -304,8 +308,12 @@ final class IpIntelStore: ObservableObject {
     }
 
     var currentReport: IpIntelReport? {
-        if !selectedIP.isEmpty, let r = reports[selectedIP] { return r }
-        if !currentExitIP.isEmpty, let r = reports[currentExitIP] { return r }
+        if let custom = customQueryIP, !custom.isEmpty {
+            return reports[custom]
+        }
+        if !currentExitIP.isEmpty {
+            return reports[currentExitIP]
+        }
         return nil
     }
 
@@ -320,21 +328,50 @@ final class IpIntelStore: ObservableObject {
         return age >= 0 && age < ttl
     }
 
-    func noteEnvironmentExit(_ rawIP: String) {
+    func noteLiveExit(_ rawIP: String) {
         guard let parsed = LeakIPAddress(rawIP), parsed.isPublic else { return }
         let ip = parsed.canonical
+        let changed = (ip != currentExitIP)
         currentExitIP = ip
-        if selectedIP.isEmpty {
-            selectedIP = ip
+        if customQueryIP == ip {
+            customQueryIP = nil
         }
-        if !isFixture && reports[ip] == nil && !isRunning {
-            query(ip: ip, force: false)
+        if isFixture {
+            if reports[ip] == nil {
+                reports[ip] = Self.fixtureReport(for: ip)
+            }
+            return
+        }
+        guard customQueryIP == nil else { return }
+        if changed {
+            if isRunning && !activeQueryIsCustom && activeQueryTargetIP == ip {
+                return
+            }
+            query(ip: ip, force: !isFresh(ip), isCustom: false)
+        } else if !isFresh(ip) && !isRunning {
+            query(ip: ip, force: reports[ip] != nil, isCustom: false)
+        }
+    }
+
+    func noteEnvironmentExit(_ rawIP: String) {
+        noteLiveExit(rawIP)
+    }
+
+    func refreshIfStaleOnWake() {
+        guard !isFixture, customQueryIP == nil else { return }
+        if currentExitIP.isEmpty {
+            if !isRunning {
+                queryCurrentExit(force: true)
+            }
+        } else if !isFresh(currentExitIP) {
+            query(ip: currentExitIP, force: true, isCustom: false)
         }
     }
 
     func focusAndQuery(_ rawIP: String) {
         let trimmed = rawIP.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
+            customQueryIP = nil
             queryInput = ""
             queryCurrentExit(force: true)
             return
@@ -343,14 +380,26 @@ final class IpIntelStore: ObservableObject {
             errorMessage = "请输入有效的公网单播 IPv4 或 IPv6；本机与保留网段不提交查询。"
             return
         }
-        queryInput = parsed.canonical
-        selectedIP = parsed.canonical
-        query(ip: parsed.canonical, force: false)
+        let canonical = parsed.canonical
+        if canonical == currentExitIP {
+            customQueryIP = nil
+            queryInput = ""
+            query(ip: canonical, force: false, isCustom: false)
+        } else {
+            customQueryIP = canonical
+            queryInput = canonical
+            query(ip: canonical, force: false, isCustom: true)
+        }
     }
 
     func queryCurrentExit(force: Bool = true) {
+        customQueryIP = nil
         queryInput = ""
-        query(ip: nil, force: force)
+        if !force, !currentExitIP.isEmpty, isFresh(currentExitIP) {
+            errorMessage = nil
+            return
+        }
+        query(ip: nil, force: force, isCustom: false)
     }
 
     func submitCustomOrCurrent() {
@@ -362,13 +411,16 @@ final class IpIntelStore: ObservableObject {
                 errorMessage = "请输入有效的公网单播 IPv4 或 IPv6；本机与保留网段不提交查询。"
                 return
             }
-            selectedIP = parsed.canonical
-            query(ip: parsed.canonical, force: true)
+            let canonical = parsed.canonical
+            customQueryIP = (canonical == currentExitIP) ? nil : canonical
+            query(ip: canonical, force: true, isCustom: canonical != currentExitIP)
         }
     }
 
     func cancel() {
         activeGeneration = nil
+        activeQueryTargetIP = nil
+        activeQueryIsCustom = false
         runner?.cancel()
         runner = nil
         isRunning = false
@@ -445,19 +497,29 @@ final class IpIntelStore: ObservableObject {
         }
     }
 
-    func query(ip: String?, force: Bool) {
+    func query(ip: String?, force: Bool, isCustom: Bool = false) {
         if let ip, !ip.isEmpty, !force, isFresh(ip) {
-            selectedIP = ip
+            if isCustom {
+                customQueryIP = (ip == currentExitIP) ? nil : ip
+            } else {
+                customQueryIP = nil
+            }
             errorMessage = nil
             return
         }
         if isFixture {
             loadFixture()
             if let ip, !ip.isEmpty {
-                selectedIP = ip
+                if isCustom {
+                    customQueryIP = (ip == currentExitIP) ? nil : ip
+                } else {
+                    customQueryIP = nil
+                }
                 if reports[ip] == nil {
                     reports[ip] = Self.fixtureReport(for: ip)
                 }
+            } else {
+                customQueryIP = nil
             }
             errorMessage = nil
             return
@@ -467,11 +529,19 @@ final class IpIntelStore: ObservableObject {
         let gen = UUID()
         let activeRunner = IpIntelRunner()
         activeGeneration = gen
+        activeQueryTargetIP = ip
+        activeQueryIsCustom = isCustom
         runner = activeRunner
         isRunning = true
         errorMessage = nil
         if let ip, !ip.isEmpty {
-            selectedIP = ip
+            if isCustom {
+                customQueryIP = (ip == currentExitIP) ? nil : ip
+            } else {
+                customQueryIP = nil
+            }
+        } else if !isCustom {
+            customQueryIP = nil
         }
 
         Task { [weak self] in
@@ -479,15 +549,22 @@ final class IpIntelStore: ObservableObject {
                 activeRunner.run(ip: ip)
             }.value
             guard let self, self.activeGeneration == gen else { return }
+            let wasCustom = self.activeQueryIsCustom
             self.activeGeneration = nil
+            self.activeQueryTargetIP = nil
+            self.activeQueryIsCustom = false
             self.runner = nil
             self.isRunning = false
 
             if report.isComplete, let resolvedIP = report.ip, let canonical = LeakIPAddress(resolvedIP)?.canonical {
                 self.reports[canonical] = report
-                self.selectedIP = canonical
-                if ip == nil || ip?.isEmpty == true {
-                    self.currentExitIP = canonical
+                if wasCustom {
+                    self.customQueryIP = (canonical == self.currentExitIP) ? nil : canonical
+                } else {
+                    self.customQueryIP = nil
+                    if ip == nil || ip?.isEmpty == true || self.currentExitIP.isEmpty {
+                        self.currentExitIP = canonical
+                    }
                 }
                 self.errorMessage = nil
             } else {
@@ -500,8 +577,7 @@ final class IpIntelStore: ObservableObject {
         let sample = Self.fixtureReport(for: "203.0.113.88")
         reports["203.0.113.88"] = sample
         reports["8.8.8.8"] = Self.fixtureReport(for: "8.8.8.8", datacenter: true)
-        if selectedIP.isEmpty {
-            selectedIP = "203.0.113.88"
+        if currentExitIP.isEmpty {
             currentExitIP = "203.0.113.88"
         }
     }

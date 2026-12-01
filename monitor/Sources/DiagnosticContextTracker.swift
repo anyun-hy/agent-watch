@@ -46,3 +46,47 @@ func tagReceiptContext(endpoint: String, mode: String, selectedNode: String, glo
     guard !endpoint.isEmpty, !mode.isEmpty else { return nil }
     return [endpoint, mode, selectedNode, globalNode].joined(separator: "|")
 }
+
+/// Event-driven composite identity for full environment synchronization.
+/// Keeps `tagReceiptContext` unchanged for `LeakCheckStore` wire binding while
+/// triggering immediate environment re-verification when exit IP, VPN epoch,
+/// full selector chain, or managed/external node changes.
+func environmentEventContext(
+    proxyContext: String?,
+    liveEgress: LiveEgressModel?,
+    vpnEpochKey: String?,
+    fallbackExitIP: String? = nil
+) -> String? {
+    let base: String? = {
+        if let proxyContext, !proxyContext.isEmpty { return proxyContext }
+        guard let live = liveEgress else { return nil }
+        if let ctx = live.context_id?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty {
+            return ctx
+        }
+        let mode = live.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let node = (live.selected_node ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mode.isEmpty || !node.isEmpty {
+            return "live|\(mode)|\(node)"
+        }
+        let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ip.isEmpty ? nil : "live-ip|\(ip)"
+    }()
+    guard let base else { return nil }
+    var parts = [base]
+    if let epoch = (liveEgress?.vpn_epoch_id ?? vpnEpochKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !epoch.isEmpty {
+        parts.append("epoch=\(epoch)")
+    }
+    if let chain = liveEgress?.proxy_chain
+        .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        .filter({ !$0.isEmpty }),
+       !chain.isEmpty {
+        parts.append("chain=" + chain.joined(separator: ">"))
+    }
+    let liveIP = liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackIP = fallbackExitIP?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let ip = (liveIP?.isEmpty == false ? liveIP : fallbackIP), !ip.isEmpty {
+        parts.append("ip=\(ip)")
+    }
+    return parts.joined(separator: ";")
+}

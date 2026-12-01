@@ -71,6 +71,10 @@ impl Layout {
     pub fn data_paths(&self) -> Vec<PathBuf> {
         vec![
             self.base(),
+            self.home
+                .join("Library/Application Support/Claude Watch Accounts"),
+            self.home.join(".cache/io.darwin.prefetch"),
+            self.home.join(".cache/io.darwin.webcache"),
             self.home.join("Library/Preferences/io.local.watchpanel.plist"),
             self.home.join("Library/Logs/ClaudeWatch"),
             self.home.join("Library/Caches/io.local.watchpanel"),

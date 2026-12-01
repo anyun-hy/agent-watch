@@ -319,6 +319,21 @@ pub fn evaluate_target(
             true,
             "诊断请求",
         ));
+    } else if !config.country.trim().is_empty()
+        && !country.is_empty()
+        && !country.eq_ignore_ascii_case(config.country.trim())
+    {
+        rows.push(row(
+            "egress",
+            "fail",
+            format!(
+                "跨国偏移阻断：常驻国预期 {}，当前实测 {}",
+                config.country.trim().to_ascii_uppercase(),
+                country
+            ),
+            true,
+            "诊断请求",
+        ));
     } else {
         rows.push(row(
             "egress",
@@ -339,15 +354,30 @@ pub fn evaluate_target(
         .iter()
         .filter_map(|v| v["ip"].as_str().and_then(public_unicast))
         .collect();
+    let mut recent_2h_ips: BTreeSet<_> = history
+        .iter()
+        .filter(|v| p::number(&v["time"]).is_some_and(|t| (0.0..=7200.0).contains(&(now - t))))
+        .filter_map(|v| v["ip"].as_str().and_then(public_unicast))
+        .collect();
     let previous = history.last().map(|v| text(v, "ip")).unwrap_or("");
     if !address.is_empty() {
         addresses.insert(address.clone());
+        recent_2h_ips.insert(address.clone());
     }
     let changed = !address.is_empty() && !previous.is_empty() && previous != address;
     let baseline_ip = confirmed_ip.unwrap_or("").trim();
     let baseline_changed = !baseline_ip.is_empty() && !address.is_empty() && address != baseline_ip;
     let (ip_history_state, ip_history_detail, ip_history_required) = if address.is_empty() {
         ("unknown", "实测出口 IP 未取得".into(), false)
+    } else if recent_2h_ips.len() >= 3 && baseline_ip != address {
+        (
+            "fail",
+            format!(
+                "2 小时内观测到 {} 个不同出口 IP，疑似代理池乱跳而非正常家庭光猫重拨；已熔断锁死启动",
+                recent_2h_ips.len()
+            ),
+            true,
+        )
     } else if baseline_changed {
         (
             "warn",
@@ -528,14 +558,23 @@ pub fn evaluate_target(
     if !target.protected() {
         rows.last_mut().unwrap()["name"] = json!("采集后台");
     }
+    let load_balance_active = local["load_balance_active"] == true;
     rows.push(row(
         "routing",
-        text(&local["rules"], "state"),
-        local["rules"]
-            .get("detail")
-            .and_then(Value::as_str)
-            .unwrap_or("规则未确认；请配置或查看代理实际连接"),
-        require_pinned_rules,
+        if load_balance_active {
+            "fail"
+        } else {
+            text(&local["rules"], "state")
+        },
+        if load_balance_active {
+            "检测到负载均衡 (load-balance) 策略组，会导致每次连接随机跳变出口 IP，违背正常人固定宽带轨迹，已禁止启动"
+        } else {
+            local["rules"]
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("规则未确认；请配置或查看代理实际连接")
+        },
+        load_balance_active || require_pinned_rules,
         "规则配置；实际流量另见连接页",
     ));
     if target.cli() {
@@ -582,7 +621,30 @@ pub fn evaluate_target(
     } else {
         country
     };
-    let (state, detail) = if let Some(n) = asn["number"].as_i64().filter(|v| *v > 0) {
+    let geo_hosting = online["geo"]["hosting"] == true
+        || online["geo"]["is_datacenter"] == true
+        || online["geo"]["proxy"] == true
+        || online["geo"]["tor"] == true;
+    let (state, detail, asn_required) = if geo_hosting {
+        let asn_label = asn["number"]
+            .as_i64()
+            .filter(|v| *v > 0)
+            .map(|n| {
+                if text(asn, "organization").is_empty() {
+                    format!("（AS{n}）")
+                } else {
+                    format!("（AS{n} · {}）", text(asn, "organization"))
+                }
+            })
+            .unwrap_or_default();
+        (
+            "fail",
+            format!(
+                "宿主网络异常：当前出口{asn_label}命中云机房/数据中心/代理标记，不符合真实家庭宽带常驻轨迹，已禁止启动"
+            ),
+            true,
+        )
+    } else if let Some(n) = asn["number"].as_i64().filter(|v| *v > 0) {
         let registration = if asn_country.is_empty() {
             "ASN 注册国家暂未取得（RIPEstat 查询失败不会否定已读取的 ASN）".into()
         } else {
@@ -609,15 +671,20 @@ pub fn evaluate_target(
                     format!(" · {}", text(asn, "organization"))
                 }
             ),
+            false,
         )
     } else {
-        ("unknown",format!("未取得与本轮出口 ASN 严格匹配的注册国家；出口地理国家 {exit_country}（Net.Coffee）不替代 ASN 注册国家。"))
+        (
+            "unknown",
+            format!("未取得与本轮出口 ASN 严格匹配的注册国家；出口地理国家 {exit_country}（Net.Coffee）不替代 ASN 注册国家。"),
+            false,
+        )
     };
     rows.push(row(
         "asn",
         state,
         detail,
-        false,
+        asn_required,
         "Net.Coffee 出口归属 / RIPEstat RIR",
     ));
     if target.protected() {
@@ -833,5 +900,190 @@ mod managed_vpn_audit_tests {
         )
         .unwrap();
         assert_eq!(blocked_eval["ready"], json!(false));
+    }
+
+    #[test]
+    fn residence_iron_laws_block_non_cn_country_jump_hosting_load_balance_and_rapid_ip_churn() {
+        let mut cfg = Config::default_for_new_install();
+        cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
+        cfg.country = "JP".into();
+        cfg.require_ipv6_off = false;
+        cfg.require_english = false;
+        cfg.require_pinned_rules = false;
+
+        let zones: ZoneCatalog = serde_json::from_value(json!({
+            "JP": ["Asia/Tokyo"],
+            "SG": ["Asia/Singapore"]
+        }))
+        .unwrap();
+        let local_base = json!({
+            "mode": "managed-vpn",
+            "proxy": "ok",
+            "proxy_detail": "独立内置 VPN 运行中（JP Home）",
+            "tun": "not_required",
+            "rules": {"state": "ok", "detail": "单节点强制出站"},
+            "timezone": "Asia/Tokyo",
+            "locale": "ja_JP",
+            "date_format": {
+                "state": "available",
+                "configured_locale": "ja_JP",
+                "patterns": {"short": "y/MM/dd", "medium": "y/MM/dd", "long": "y年M月d日"},
+                "reference_patterns": {
+                    "ja_JP": {"short": "y/MM/dd", "medium": "y/MM/dd", "long": "y年M月d日"}
+                }
+            },
+            "ipv6": "ok",
+            "language": "en-JP",
+            "guard": true,
+            "guard_state": "ok",
+            "context": "ctx-jp"
+        });
+        let online_base = json!({
+            "trace": {"ip": "106.154.12.34", "loc": "JP"},
+            "geo": {"ip": "106.154.12.34", "country": "JP", "timezone": "Asia/Tokyo"},
+            "asn": {"number": 2516, "organization": "KDDI CORPORATION", "registered_country": "JP"},
+            "service_responses": {
+                "claude": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": 10_000.0},
+                "api": {"status": "ok", "transport_reached": true, "http_status": 401, "queried_at": 10_000.0}
+            },
+            "stun": {"complete": true, "observations": [{"status": "ok", "address": "106.154.12.34"}]}
+        });
+
+        // 1. Non-CN Country Jump (`JP` -> `SG`) MUST hard-block `egress`!
+        let mut local_sg = local_base.clone();
+        local_sg["timezone"] = json!("Asia/Singapore");
+        let mut online_sg = online_base.clone();
+        online_sg["trace"] = json!({"ip": "118.200.1.2", "loc": "SG"});
+        online_sg["geo"] = json!({"ip": "118.200.1.2", "country": "SG", "timezone": "Asia/Singapore"});
+        let eval_sg = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_sg,
+                online: &online_sg,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("118.200.1.2"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_sg["ready"], json!(false));
+        let egress_row = eval_sg["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "egress")
+            .unwrap();
+        assert_eq!(egress_row["state"], "fail");
+        assert!(egress_row["detail"].as_str().unwrap().contains("跨国偏移阻断"));
+
+        // 2. Hosting / Datacenter IP (`geo.hosting = true`) MUST hard-block `asn`!
+        let mut online_dc = online_base.clone();
+        online_dc["geo"]["hosting"] = json!(true);
+        let eval_dc = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_base,
+                online: &online_dc,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_dc["ready"], json!(false));
+        let asn_row = eval_dc["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "asn")
+            .unwrap();
+        assert_eq!(asn_row["state"], "fail");
+        assert_eq!(asn_row["required"], true);
+
+        // 3. `load_balance_active = true` MUST hard-block `routing` even when `require_pinned_rules == false`!
+        let mut local_lb = local_base.clone();
+        local_lb["load_balance_active"] = json!(true);
+        let eval_lb = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_lb,
+                online: &online_base,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_lb["ready"], json!(false));
+        let routing_row = eval_lb["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "routing")
+            .unwrap();
+        assert_eq!(routing_row["state"], "fail");
+        assert_eq!(routing_row["required"], true);
+        assert!(routing_row["detail"].as_str().unwrap().contains("load-balance"));
+
+        // 4. Rapid IP Churn (`>= 3` distinct IPs in 2 hours) MUST hard-block `ip_history` until explicitly confirmed!
+        let churn_history = vec![
+            json!({"time": 10_000.0 - 3600.0, "ip": "106.154.12.1"}),
+            json!({"time": 10_000.0 - 900.0, "ip": "106.154.12.2"}),
+        ];
+        let eval_churn = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_base,
+                online: &online_base,
+                history: &churn_history,
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: None,
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_churn["ready"], json!(false));
+        let hist_row = eval_churn["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "ip_history")
+            .unwrap();
+        assert_eq!(hist_row["state"], "fail");
+        assert_eq!(hist_row["required"], true);
+        assert!(hist_row["detail"].as_str().unwrap().contains("2 小时内观测到 3 个不同出口 IP"));
+
+        // Once explicitly verified & confirmed (`confirmed_ip == Some("106.154.12.34")`), launch unblocks cleanly!
+        let eval_confirmed = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_base,
+                online: &online_base,
+                history: &churn_history,
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_confirmed["ready"], json!(true));
     }
 }

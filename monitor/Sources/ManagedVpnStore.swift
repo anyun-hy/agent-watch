@@ -31,11 +31,16 @@ struct ManagedVpnRuntimeInfo: Codable, Equatable {
     let node_id: String?
     let node_name: String?
     let protocol_label: String?
+    var outbound_interface: String? = nil
     let upstream_endpoint: String?
     let started_at: Double?
     let updated_at: Double?
     let error_code: String?
     let error_message: String?
+}
+
+struct ManagedVpnConfigPayload: Codable, Equatable {
+    var relay_via_host_vpn: Bool? = nil
 }
 
 struct ManagedVpnServiceSummary: Codable, Equatable {
@@ -76,20 +81,88 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
 
     var isBuiltinService: Bool { provider_kind == "builtin_service" }
 
+    var cleanDisplayName: String {
+        Self.normalizeEscapedUnicode(name)
+            .replacingOccurrences(of: "\u{1F1F9}\u{1F1FC}", with: "[TW]")
+    }
+
+    static func normalizeEscapedUnicode(_ raw: String) -> String {
+        guard raw.contains("\\U") || raw.contains("\\u") else { return raw }
+        var out = ""
+        var i = raw.startIndex
+        while i < raw.endIndex {
+            let ch = raw[i]
+            let next = raw.index(after: i)
+            if ch == "\\", next < raw.endIndex {
+                let kind = raw[next]
+                if kind == "U", let end = raw.index(next, offsetBy: 9, limitedBy: raw.endIndex) {
+                    let hex = raw[raw.index(after: next)..<end]
+                    if hex.count == 8, let v = UInt32(hex, radix: 16), let sc = UnicodeScalar(v) {
+                        out.append(Character(sc))
+                        i = end
+                        continue
+                    }
+                } else if kind == "u", let end = raw.index(next, offsetBy: 5, limitedBy: raw.endIndex) {
+                    let hex = raw[raw.index(after: next)..<end]
+                    if hex.count == 4, let v = UInt32(hex, radix: 16), let sc = UnicodeScalar(v) {
+                        out.append(Character(sc))
+                        i = end
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            i = next
+        }
+        return out
+    }
+
+    private static func hasCountryToken(_ upper: String, _ code: String) -> Bool {
+        let tokens = upper.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        return tokens.contains(code)
+    }
+
     var regionCode: String {
         if let cc = probe?.country?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
            cc.count == 2, cc.allSatisfy(\.isLetter) {
             return cc == "UK" ? "GB" : cc
         }
-        let upper = name.uppercased()
-        if name.contains("🇬🇧") || name.contains("英国") || upper.contains(" UK") || upper.contains("UK ") || upper.hasPrefix("UK") || upper.contains("LONDON") { return "GB" }
-        if name.contains("🇺🇸") || name.contains("美国") || upper.contains(" US") || upper.contains("US ") || upper.hasPrefix("US") || upper.contains("LOS ANGELES") || upper.contains("NEW YORK") || upper.contains("SAN JOSE") { return "US" }
-        if name.contains("🇯🇵") || name.contains("日本") || upper.contains(" JP") || upper.contains("JP ") || upper.hasPrefix("JP") || upper.contains("TOKYO") || upper.contains("OSAKA") { return "JP" }
-        if name.contains("🇸🇬") || name.contains("新加坡") || upper.contains(" SG") || upper.contains("SG ") || upper.hasPrefix("SG") || upper.contains("SINGAPORE") { return "SG" }
-        if name.contains("🇭🇰") || name.contains("香港") || upper.contains(" HK") || upper.contains("HK ") || upper.hasPrefix("HK") || upper.contains("HONG KONG") { return "HK" }
-        if name.contains("🇹🇼") || name.contains("台湾") || upper.contains(" TW") || upper.contains("TW ") || upper.hasPrefix("TW") || upper.contains("TAIPEI") { return "TW" }
-        if name.contains("🇩🇪") || name.contains("德国") || upper.contains(" DE") || upper.contains("DE ") || upper.hasPrefix("DE") || upper.contains("FRANKFURT") { return "DE" }
-        if name.contains("🇰🇷") || name.contains("韩国") || upper.contains(" KR") || upper.contains("KR ") || upper.hasPrefix("KR") || upper.contains("SEOUL") { return "KR" }
+        let clean = Self.normalizeEscapedUnicode(name)
+        let upper = clean.uppercased()
+        let rules: [(code: String, flagsAndNames: [String], tokens: [String], cities: [String])] = [
+            ("HK", ["🇭🇰", "香港"], ["HK", "HKG"], ["HONG KONG", "HONGKONG"]),
+            ("MO", ["🇲🇴", "澳门", "澳門"], ["MO", "MAC"], ["MACAU", "MACAO"]),
+            ("TW", ["🇹🇼", "台湾", "台灣"], ["TW", "TWN"], ["TAIPEI", "TAICHUNG", "KAOHSIUNG"]),
+            ("JP", ["🇯🇵", "日本"], ["JP", "JPN"], ["TOKYO", "OSAKA", "NAGOYA"]),
+            ("SG", ["🇸🇬", "新加坡", "狮城"], ["SG", "SGP"], ["SINGAPORE"]),
+            ("US", ["🇺🇸", "美国", "美國"], ["US", "USA"], ["LOS ANGELES", "NEW YORK", "SAN JOSE", "SEATTLE", "DALLAS", "SILICON"]),
+            ("GB", ["🇬🇧", "英国", "英國"], ["GB", "UK", "GBR"], ["LONDON", "MANCHESTER"]),
+            ("DE", ["🇩🇪", "德国", "德國"], ["DE", "DEU"], ["FRANKFURT", "BERLIN"]),
+            ("KR", ["🇰🇷", "韩国", "韓國"], ["KR", "KOR"], ["SEOUL", "BUSAN"]),
+            ("FR", ["🇫🇷", "法国", "法國"], ["FR", "FRA"], ["PARIS", "MARSEILLE"]),
+            ("NL", ["🇳🇱", "荷兰", "荷蘭"], ["NL", "NLD"], ["AMSTERDAM"]),
+            ("CA", ["🇨🇦", "加拿大"], ["CA", "CAN"], ["TORONTO", "VANCOUVER", "MONTREAL"]),
+            ("AU", ["🇦🇺", "澳大利亚", "澳洲"], ["AU", "AUS"], ["SYDNEY", "MELBOURNE"]),
+            ("IN", ["🇮🇳", "印度"], ["IN", "IND"], ["MUMBAI", "DELHI", "CHENNAI"]),
+            ("TR", ["🇹🇷", "土耳其"], ["TR", "TUR"], ["ISTANBUL", "ANKARA"]),
+            ("RU", ["🇷🇺", "俄罗斯", "俄羅斯"], ["RU", "RUS"], ["MOSCOW", "PETERSBURG"]),
+            ("BR", ["🇧🇷", "巴西"], ["BR", "BRA"], ["SAO PAULO"]),
+            ("TH", ["🇹🇭", "泰国", "泰國"], ["TH", "THA"], ["BANGKOK"]),
+            ("MY", ["🇲🇾", "马来西亚", "大马"], ["MY", "MYS"], ["KUALA LUMPUR", "JOHOR"]),
+            ("VN", ["🇻🇳", "越南"], ["VN", "VNM"], ["HANOI", "HO CHI MINH"]),
+            ("ID", ["🇮🇩", "印尼", "印度尼西亚"], ["ID", "IDN"], ["JAKARTA"]),
+            ("PH", ["🇵🇭", "菲律宾"], ["PH", "PHL"], ["MANILA"]),
+            ("AE", ["🇦🇪", "阿联酋", "迪拜"], ["AE", "UAE"], ["DUBAI", "ABU DHABI"]),
+            ("CH", ["🇨🇭", "瑞士"], ["CH", "CHE"], ["ZURICH", "GENEVA"]),
+            ("SE", ["🇸🇪", "瑞典"], ["SE", "SWE"], ["STOCKHOLM"]),
+            ("IT", ["🇮🇹", "意大利"], ["IT", "ITA"], ["MILAN", "ROME"]),
+            ("ES", ["🇪🇸", "西班牙"], ["ES", "ESP"], ["MADRID", "BARCELONA"]),
+        ]
+        for rule in rules {
+            if rule.flagsAndNames.contains(where: { clean.contains($0) }) { return rule.code }
+            if rule.tokens.contains(where: { Self.hasCountryToken(upper, $0) }) { return rule.code }
+            if rule.cities.contains(where: { upper.contains($0) }) { return rule.code }
+        }
         return "OTHER"
     }
 
@@ -100,9 +173,29 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
         case "JP": return "🇯🇵 日本"
         case "SG": return "🇸🇬 新加坡"
         case "HK": return "🇭🇰 香港"
-        case "TW": return "🇹🇼 台湾"
+        case "MO": return "🇲🇴 澳门"
+        // Avoid raw 🇹🇼 emoji which renders as missing-glyph box `☒` on CN-SKU macOS fonts
+        case "TW": return "◈ 台湾"
         case "DE": return "🇩🇪 德国"
         case "KR": return "🇰🇷 韩国"
+        case "FR": return "🇫🇷 法国"
+        case "NL": return "🇳🇱 荷兰"
+        case "CA": return "🇨🇦 加拿大"
+        case "AU": return "🇦🇺 澳洲"
+        case "IN": return "🇮🇳 印度"
+        case "TR": return "🇹🇷 土耳其"
+        case "RU": return "🇷🇺 俄罗斯"
+        case "BR": return "🇧🇷 巴西"
+        case "TH": return "🇹🇭 泰国"
+        case "MY": return "🇲🇾 大马"
+        case "VN": return "🇻🇳 越南"
+        case "ID": return "🇮🇩 印尼"
+        case "PH": return "🇵🇭 菲律宾"
+        case "AE": return "🇦🇪 阿联酋"
+        case "CH": return "🇨🇭 瑞士"
+        case "SE": return "🇸🇪 瑞典"
+        case "IT": return "🇮🇹 意大利"
+        case "ES": return "🇪🇸 西班牙"
         default: return "🌐 其他"
         }
     }
@@ -124,6 +217,8 @@ struct ManagedVpnSubscription: Codable, Equatable, Identifiable {
 struct ManagedVpnStatusPayload: Codable, Equatable {
     let status: String
     let mode: String
+    var managed_config: ManagedVpnConfigPayload? = nil
+    var active_physical_interface: String? = nil
     let runtime: ManagedVpnRuntimeInfo
     let core: ManagedVpnCoreStatus
     let service: ManagedVpnServiceSummary
@@ -133,9 +228,19 @@ struct ManagedVpnStatusPayload: Codable, Equatable {
     let nodes: [ManagedVpnNode]
 }
 
+struct ManagedVpnQuotaPreview: Codable, Equatable {
+    let upload_bytes: UInt64?
+    let download_bytes: UInt64?
+    let total_bytes: UInt64?
+    let expire_at: UInt64?
+}
+
 struct ManagedVpnImportPreviewPayload: Codable, Equatable {
     let status: String
     let preview: Bool?
+    let remote: Bool?
+    let subscription_label: String?
+    let quota: ManagedVpnQuotaPreview?
     let count: Int
     let nodes: [ManagedVpnNode]
 }
@@ -154,6 +259,8 @@ final class ManagedVpnStore: ObservableObject {
     let isFixture: Bool
 
     @Published private(set) var mode: ManagedVpnMode = .external
+    @Published private(set) var relayViaHostVpn: Bool = false
+    @Published private(set) var activePhysicalInterface: String? = nil
     @Published private(set) var runtime: ManagedVpnRuntimeInfo?
     @Published private(set) var core: ManagedVpnCoreStatus?
     @Published private(set) var service: ManagedVpnServiceSummary?
@@ -242,13 +349,32 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
-    func previewImport(text: String, provider: String = "custom") async -> Result<[ManagedVpnNode], Error> {
-        guard !isFixture else { return .success([]) }
+    func previewImport(
+        text: String? = nil,
+        url: String? = nil,
+        label: String? = nil,
+        provider: String = "custom"
+    ) async -> Result<ManagedVpnImportPreviewPayload, Error> {
+        guard !isFixture else {
+            return .success(ManagedVpnImportPreviewPayload(
+                status: "ok", preview: true, remote: false, subscription_label: nil, quota: nil, count: 0, nodes: []
+            ))
+        }
         do {
-            let body = try JSONSerialization.data(withJSONObject: ["text": text])
+            var payload: [String: Any] = [:]
+            if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                payload["text"] = text
+            }
+            if let url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                payload["url"] = url
+            }
+            if let label, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                payload["label"] = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
             let data = try await runCommand(["vpn", "import", "--preview", "--provider", provider], input: body)
             let decoded = try JSONDecoder().decode(ManagedVpnImportPreviewPayload.self, from: data)
-            return .success(decoded.nodes)
+            return .success(decoded)
         } catch {
             return .failure(error)
         }
@@ -469,8 +595,34 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
+    func setRelayViaHostVpn(_ enabled: Bool) async {
+        guard !isFixture else {
+            relayViaHostVpn = enabled
+            return
+        }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            var args = ["vpn", "egress-route", "--apply"]
+            if enabled {
+                args.append("--relay-via-host-vpn")
+            }
+            let data = try await runCommand(args)
+            setStatusMessage(
+                extractMessage(from: data) ?? (enabled ? "已切换为借道本机前置隧道" : "已切换为硬件网卡单跳直出"),
+                warning: false
+            )
+            await refresh()
+        } catch {
+            errorMessage = extractErrorMessage(error)
+        }
+    }
+
     private func applyStatus(_ payload: ManagedVpnStatusPayload) {
         mode = ManagedVpnMode(rawValue: payload.mode) ?? .external
+        relayViaHostVpn = payload.managed_config?.relay_via_host_vpn ?? false
+        activePhysicalInterface = payload.runtime.outbound_interface ?? payload.active_physical_interface
         runtime = payload.runtime
         core = payload.core
         service = payload.service

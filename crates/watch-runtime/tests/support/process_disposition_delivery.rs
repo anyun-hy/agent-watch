@@ -123,6 +123,7 @@ impl Fixture {
             executor_boot_id: BOOT.into(),
             script_entry: None, script_fingerprint: None, interpreter: None, interpreter_fingerprint: None, script_source: None,
             desktop_sandbox_compat_no_sandbox: false, extra_deny_read_write_paths: vec![],
+            block_external_bypasses: true, allow_loopback_oauth_callback: false, isolated_browser_profile_dir: None,
         };
         let mut owned = Owned(Command::new(&self.helper).arg("--launch-json").arg(serde_json::to_string(&request).unwrap())
             .arg("--registration-socket").arg(self.root.join("reg.sock")).stdin(Stdio::null()).spawn().unwrap());

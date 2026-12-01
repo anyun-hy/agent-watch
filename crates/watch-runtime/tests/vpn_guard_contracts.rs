@@ -1426,7 +1426,7 @@ fn f02_f03_gateway_process_crash_preserves_target_for_5s_and_stalled_supervisor_
             .trim_start_matches("http://")
             .parse()
             .unwrap();
-        assert_eq!(std::env::var("CW_CONTROLLED_SANDBOX").unwrap(), "1");
+        assert!(std::env::var("CW_CONTROLLED_SANDBOX").is_err());
         let id = inspect_process_identity(std::process::id()).unwrap();
         fs::write(root.join("target-identity.json"), serde_json::to_vec(&json!({
             "pid":id.pid,"uid":id.uid,"start_seconds":id.start_seconds,"start_microseconds":id.start_microseconds
@@ -1622,6 +1622,9 @@ fn f02_f03_gateway_process_crash_preserves_target_for_5s_and_stalled_supervisor_
             script_source: None,
             desktop_sandbox_compat_no_sandbox: false,
             extra_deny_read_write_paths: vec![],
+            block_external_bypasses: true,
+            allow_loopback_oauth_callback: false,
+            isolated_browser_profile_dir: None,
         };
         // Production helper owns apply -> verified registration -> exec. Standard streams
         // inherit through the host; killing that host must not close the child's copies.
@@ -1958,7 +1961,7 @@ fn r3_verified_orphan_child_retains_gateway_permission_and_survives_revocation()
     }
     let role = std::env::var("CW_R3_ROLE").unwrap_or_default();
     if role == "parent" {
-        assert_eq!(std::env::var("CW_CONTROLLED_SANDBOX").unwrap(), "1");
+        assert!(std::env::var("CW_CONTROLLED_SANDBOX").is_err());
         let root = PathBuf::from(std::env::var("CW_R3_ROOT").unwrap());
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST, "--nocapture"])
@@ -2164,6 +2167,9 @@ fn r3_verified_orphan_child_retains_gateway_permission_and_survives_revocation()
         script_source: None,
         desktop_sandbox_compat_no_sandbox: false,
         extra_deny_read_write_paths: vec![],
+        block_external_bypasses: true,
+        allow_loopback_oauth_callback: false,
+        isolated_browser_profile_dir: None,
     };
     let mut parent = Command::new(helper)
         .arg("--launch-json")

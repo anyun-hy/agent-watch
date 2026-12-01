@@ -412,12 +412,94 @@ struct SwitcherRepairPlan: Decodable {
     var target_summary: SwitcherRepairTargetSummary? = nil
     var restorable_receipt_id: String? = nil
 }
+struct SlotPassportModel: Codable, Equatable {
+    let schema: Int?
+    let product: String
+    let slot: String
+    let enabled: Bool
+    let ip_policy: String
+    let bound_ip: String?
+    let bound_cidr24: String?
+    let bound_cidr16: String?
+    let bound_country: String
+    let bound_city: String?
+    let bound_asn: String?
+    let bound_isp: String?
+    let bound_timezone: String
+    let bound_locale: String
+    let vpn_mode: String
+    let bound_node_name: String?
+    let bound_managed_node_id: String?
+    let updated_at: Double?
+
+    var policyShortLabel: String {
+        ip_policy == "same_isp_city" ? "家宽同城同网重拨" : "静态锁死单 IP"
+    }
+
+    var summaryBadgeText: String {
+        let parts = [
+            bound_country,
+            bound_city,
+            bound_asn,
+            bound_ip
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct SlotPassportBlockerModel: Codable, Equatable, Identifiable {
+    let code: String
+    let field: String
+    let expected: String
+    let observed: String
+    let detail: String
+    var id: String { "\(code):\(field)" }
+}
+
+struct SlotPassportVerdictModel: Codable, Equatable {
+    let configured: Bool
+    let passed: Bool
+    let ip_policy: String
+    let subnet_note: String?
+    let blockers: [SlotPassportBlockerModel]
+    let summary: String
+}
+
+struct SlotPassportCheckResponse: Codable, Equatable {
+    let status: String
+    let product: String
+    let slot: String
+    let configured: Bool
+    let passed: Bool
+    let slot_passport: SlotPassportModel?
+    let verdict: SlotPassportVerdictModel
+}
+
 struct SwitcherAccountSlot: Decodable, Identifiable {
     let id: String
     let stored, current: Bool
+    var saved: Bool? = nil
     var login_state: String?
     var profile_state: String?
     var account_label: String?
+    var plan_type: String? = nil
+    var device_id_short: String? = nil
+    var slot_passport: SlotPassportModel? = nil
+}
+
+struct ProductHealthCheckItem: Decodable, Identifiable, Equatable {
+    let id: String
+    let title: String
+    let status: String
+    let summary: String
+    let detail: String
+}
+
+struct ProductHealthReport: Decodable, Equatable {
+    let status: String
+    let product: String
+    let checked_at: Double
+    let checks: [ProductHealthCheckItem]
 }
 struct SwitcherAccountState: Decodable {
     struct LegacyConflict: Decodable, Equatable {
@@ -608,6 +690,7 @@ enum SwitcherCommandRunner {
             streamsProgress = setupProgress != nil && (
                 args.starts(with: ["setup", "apply"])
                 || args.first == "launch"
+                || args.first == "browser-launch"
                 || args.first == "checkdetail"
                 || (args.starts(with: ["account", "switch"]) && args.contains("--apply"))
             )
@@ -647,7 +730,7 @@ enum SwitcherCommandRunner {
             // Rust bounds a pair of native probes at 180 seconds. Leave IPC
             // response time; preflights also collect the other audit facts.
             if first == "evidence" { return 190 }
-            if ["check", "checkdetail", "launch"].contains(first)
+            if ["check", "checkdetail", "launch", "browser-launch"].contains(first)
                 || args.starts(with: ["account", "switch"]) { return 240 }
             return classify(args: args).timeoutSeconds
         }
@@ -860,6 +943,10 @@ final class SwitcherReadCancellation: @unchecked Sendable {
     }
 }
 
+extension Setting {
+    static let blockExternalBypasses = FlagSetting(key: "block_external_bypasses")
+}
+
 @MainActor
 final class SwitcherStore: ObservableObject {
     @Published var settings: [String: Any] = [:]
@@ -881,6 +968,7 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var chatGPTAccounts: SwitcherAccountState?
     @Published private(set) var chatGPTAccountsError: String?
     @Published private(set) var switchingChatGPTSlot: String?
+    @Published private(set) var launchingBrowserSlot: String?
     private var chatGPTAccountRevision = 0
     @Published private(set) var manualAccounts: [MonitoredProduct: DesktopAccountCapture] = [:]
     @Published private(set) var accountFeedback: [MonitoredProduct: String] = [:]
@@ -1276,7 +1364,8 @@ final class SwitcherStore: ObservableObject {
     /// call site carries a key literal.
     func isOn(_ key: FlagSetting, fallback: FlagSetting? = nil) -> Bool {
         if let value = settings[key.key] as? Bool { return value }
-        if let fallback { return settings[fallback.key] as? Bool ?? false }
+        if let fallback, let fallbackValue = settings[fallback.key] as? Bool { return fallbackValue }
+        if key == Setting.blockExternalBypasses || fallback == Setting.blockExternalBypasses { return true }
         return false
     }
     func value(_ key: TextSetting) -> String {
@@ -1902,13 +1991,320 @@ final class SwitcherStore: ObservableObject {
             _ = await detectCurrentEnvironment()
         }
     }
-    func switchChatGPTAccount(to id: String) async {
+    func switchChatGPTAccount(to id: String, launchAfter: Bool = true) async {
         guard !busy, switchingChatGPTSlot == nil, !hasUnsavedSettings,
               chatGPTAccounts?.accounts.contains(where: { $0.id == id && !$0.current }) == true else { return }
         switchingChatGPTSlot = id
         chatGPTAccountRevision += 1
         defer { switchingChatGPTSlot = nil }
-        await perform(["account", "switch", id, "--product", "chatgpt", "--apply"], refresh: false)
+        var args = ["account", "switch", id, "--product", "chatgpt", "--apply"]
+        if !launchAfter { args.append("--no-launch") }
+        await perform(args, refresh: false)
+    }
+
+    /// Quiet background save to Slot A or B (`< 0.1s`) without launching or restarting Desktop.
+    @discardableResult
+    func saveActiveAccountQuietly(_ product: MonitoredProduct, to slot: String) async -> Bool {
+        guard !busy, !hasUnsavedSettings, ["A", "B"].contains(slot) else { return false }
+        guard let reading = await loadManualAccount(product), reading.canSave,
+              let token = reading.source_token else {
+            if accountFeedback[product] == nil {
+                accountFeedback[product] = readingAccountFailureFallback(for: product)
+            }
+            return false
+        }
+        await saveManualAccount(product, to: slot, expectedToken: token)
+        if product == .claude {
+            return accounts?.current == slot || accounts?.accounts.first(where: { $0.id == slot })?.stored == true
+        } else {
+            return chatGPTAccounts?.selected == slot || chatGPTAccounts?.current == slot
+        }
+    }
+
+    private func readingAccountFailureFallback(for product: MonitoredProduct) -> String {
+        if let detail = manualAccounts[product]?.detail, !detail.isEmpty {
+            return detail
+        }
+        return product == .claude
+            ? "未检测到可保存的本机 Claude 登录状态，请先登录再保存。"
+            : "未检测到可保存的本机 ChatGPT 登录状态，请先登录再保存。"
+    }
+
+    /// Quiet background credential swap (`--no-launch`) when Desktop is closed.
+    @discardableResult
+    func switchAccountQuietly(_ product: MonitoredProduct, to slot: String) async -> Bool {
+        guard !busy, !hasUnsavedSettings, ["A", "B"].contains(slot) else { return false }
+        accountFeedback[product] = nil
+        if product == .openAI {
+            await switchChatGPTAccount(to: slot, launchAfter: false)
+            if !failure {
+                accountFeedback[.openAI] = message.isEmpty ? "已静默切换至 ChatGPT 槽位 \(slot)（Desktop 与 Codex CLI 已同步）。" : message
+            }
+            return !failure
+        } else {
+            await perform(["account", "switch", slot, "--no-launch", "--apply", "--ack-unverified-version"])
+            if !failure {
+                accountFeedback[.claude] = "已静默切换至 Claude 槽位 \(slot)（Desktop 与 Claude CLI 已同步）。"
+            }
+            return !failure
+        }
+    }
+
+    /// Runs the 6-dimension product & gateway health check (`account check --product ...`).
+    func checkProductHealth(_ product: MonitoredProduct) async -> ProductHealthReport? {
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        if isFixture {
+            return ProductHealthReport(
+                status: "ok",
+                product: prodArg,
+                checked_at: Date().timeIntervalSince1970,
+                checks: [
+                    .init(id: "credential_health", title: "会话凭证与自动回写", status: "ok", summary: "正常 · 已就绪", detail: "白名单凭据包 · 切走自动回写已开启"),
+                    .init(id: "desktop_cli_sync", title: "Desktop 与 CLI 同步", status: "ok", summary: "双端一致", detail: "桌面端与命令行共享当前槽位身份"),
+                    .init(id: "device_id_isolation", title: "A / B 设备指纹硬隔离", status: "ok", summary: "独立隔离", detail: "各槽位拥有独立设备标识"),
+                    .init(id: "sandbox_gateway", title: "Seatbelt 沙箱网关与子进程白名单", status: "ok", summary: "已就绪", detail: "127.0.0.1:1023 · 已禁 QUIC/UDP"),
+                    .init(id: "dock_auto_adopt", title: "Dock 原版图标沙箱自动接管", status: "ok", summary: "全模式已开启", detail: "外部与内置 VPN 下均自动转入受控网关"),
+                    .init(id: "cutoff_policy", title: "异常断流与分流规则覆盖", status: "ok", summary: "立即强杀 (SIGKILL)", detail: "毫秒级断流 + 核心域名全覆盖")
+                ]
+            )
+        }
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["account", "check", "--product", prodArg])
+            }.value
+            return try JSONDecoder().decode(ProductHealthReport.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Binds the current live IP, city, ISP ASN, VPN node, and system timezone to `slot` (`A` or `B`),
+    /// enforcing cross-slot non-collision (`slot_ip_collision` / `slot_node_collision`).
+    func bindSlotPassport(
+        _ product: MonitoredProduct,
+        slot: String,
+        ipPolicy: String,
+        ipIntelReport: IpIntelReport? = nil
+    ) async -> Result<String, Error> {
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        if isFixture {
+            let msg = "隔离预览：已为槽位 \(slot) 绑定专属环境（\(ipPolicy == "same_isp_city" ? "家宽同城同运营商" : "静态精确锁 IP")）。"
+            accountFeedback[product] = msg
+            return .success(msg)
+        }
+        do {
+            var payload: [String: Any] = ["ip_policy": ipPolicy]
+            let liveIP = currentEnvironment?.egress_reference?.ip
+            if let r = ipIntelReport, r.isComplete, (liveIP == nil || r.ip == liveIP) {
+                if let city = r.city, !city.isEmpty { payload["bound_city"] = city }
+                if let asn = r.asn { payload["bound_asn"] = "AS\(asn)" }
+                if let isp = r.company_name ?? r.asOrganization, !isp.isEmpty { payload["bound_isp"] = isp }
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["account", "bind-env", slot, "--product", prodArg, "--apply"], input: body)
+            }.value
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已保存槽位 \(slot) 专属环境绑定。"
+            accountFeedback[product] = msg
+            if product == .claude {
+                let st = try await Task.detached { try SwitcherCommandRunner.run(["status"]) }.value
+                try consumeStatus(st)
+            } else {
+                await readChatGPTAccounts()
+            }
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func unbindSlotPassport(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        if isFixture {
+            let msg = "隔离预览：已解除槽位 \(slot) 专属绑定。"
+            accountFeedback[product] = msg
+            return .success(msg)
+        }
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["account", "unbind-env", slot, "--product", prodArg, "--apply"])
+            }.value
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已解除槽位 \(slot) 专属环境绑定。"
+            accountFeedback[product] = msg
+            if product == .claude {
+                let st = try await Task.detached { try SwitcherCommandRunner.run(["status"]) }.value
+                try consumeStatus(st)
+            } else {
+                await readChatGPTAccounts()
+            }
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func checkSlotPassport(_ product: MonitoredProduct, slot: String) async -> SlotPassportCheckResponse? {
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        if isFixture {
+            return SlotPassportCheckResponse(
+                status: "ok", product: prodArg, slot: slot, configured: false, passed: true, slot_passport: nil,
+                verdict: .init(configured: false, passed: true, ip_policy: "none", subnet_note: nil, blockers: [], summary: "未配置槽位专属绑定")
+            )
+        }
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["account", "check-slot", slot, "--product", prodArg])
+            }.value
+            return try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func isLaunchingBrowser(_ product: MonitoredProduct, slot: String) -> Bool {
+        launchingBrowserSlot == "\(product.rawValue):\(slot)" || launchingBrowserSlot == slot
+    }
+
+    /// Launches a Seatbelt-controlled, per-slot cookie-isolated Chromium browser
+    /// (`watch-engine browser-launch --product <claude|chatgpt> --slot <A|B> [--url ...] --apply`)
+    /// after full real-time preflight & slot passport verification.
+    func launchControlledBrowser(product: MonitoredProduct, slot: String, url: String? = nil) async {
+        guard !busy, launchingBrowserSlot == nil else { return }
+        guard !hasUnsavedSettings else {
+            let msg = "请先保存或撤销未保存的工具设置，再启动受控浏览器。"
+            failure = true
+            message = msg
+            accountFeedback[product] = msg
+            return
+        }
+        guard ["A", "B"].contains(slot) else {
+            let msg = "槽位标识无效，仅支持槽位 A 或 B。"
+            failure = true
+            message = msg
+            accountFeedback[product] = msg
+            return
+        }
+
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let displayTitle = product == .claude ? "Claude" : "ChatGPT"
+        var args = ["browser-launch", "--product", prodArg, "--slot", slot]
+        if let cleanURL = url?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanURL.isEmpty {
+            args += ["--url", cleanURL]
+        }
+        args.append("--apply")
+
+        busy = true
+        failure = false
+        launchingBrowserSlot = "\(product.rawValue):\(slot)"
+        let progressMsg = "正在实时核验安全门禁并启动 \(displayTitle) 槽位 \(slot) 专属受控隔离浏览器…"
+        message = progressMsg
+        accountFeedback[product] = progressMsg
+
+        var launchedOK = false
+        do {
+            let data: Data
+            if isFixture && accountCommandFixture == nil {
+                let simulated = [
+                    "status": "ok",
+                    "product": prodArg,
+                    "slot": slot,
+                    "message": "隔离预览：已在受控网关与槽位 \(slot) 独立容器中模拟启动 \(displayTitle) 受控浏览器。"
+                ]
+                data = try JSONSerialization.data(withJSONObject: simulated)
+            } else {
+                data = try await accountCommand(args)
+            }
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = (try? JSONSerialization.jsonObject(with: checked) as? [String: Any]) ?? [:]
+            let okMsg = (raw["message"] as? String)
+                ?? "已在 Seatbelt 受控网关中启动 \(displayTitle) 槽位 \(slot) 专属隔离浏览器。"
+            failure = false
+            message = okMsg
+            accountFeedback[product] = okMsg
+            launchedOK = true
+        } catch {
+            let errMsg = error.localizedDescription
+            failure = true
+            message = errMsg
+            accountFeedback[product] = errMsg
+        }
+
+        launchingBrowserSlot = nil
+        busy = false
+
+        if launchedOK {
+            await refreshBackground()
+            onConfigUpdated?()
+        }
+    }
+
+    /// Launches controlled `claude-cli` or `codex-cli` inside the user's preferred macOS terminal
+    /// AFTER mandatory preflight verification has passed.
+    func launchControlledCLIInTerminal(_ product: MonitoredProduct, preferredTerminal: String) -> Result<String, Error> {
+        let targetName = product == .claude ? "claude-cli" : "codex-cli"
+        let displayCLI = product == .claude ? "Claude Code CLI" : "Codex CLI"
+        if isFixture {
+            let msg = "隔离预览：已通过预检并模拟在终端启动受控 \(displayCLI)。"
+            accountFeedback[product] = msg
+            return .success(msg)
+        }
+        guard let engineURL = Bundle.main.url(forResource: "watch-engine", withExtension: nil) else {
+            return .failure(NSError(domain: "Switcher", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "未找到内置 watch-engine 组件，无法启动受控 CLI。"
+            ]))
+        }
+        let escapedEngine = "'" + engineURL.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        let shellCmd = "clear; printf '\\033[1;32m[Agent Watch]\\033[0m Seatbelt 受控网关已挂载 · 正在启动 \(displayCLI)...\\n\\n'; exec \(escapedEngine) launch --target \(targetName) --apply"
+
+        let fileManager = FileManager.default
+        let resolvedTerminal: String = {
+            if preferredTerminal != "auto" { return preferredTerminal }
+            if fileManager.fileExists(atPath: "/Applications/Ghostty.app") { return "ghostty" }
+            if fileManager.fileExists(atPath: "/Applications/iTerm.app") { return "iterm" }
+            return "terminal"
+        }()
+
+        do {
+            if resolvedTerminal == "ghostty", fileManager.fileExists(atPath: "/Applications/Ghostty.app") {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                proc.arguments = ["-na", "/Applications/Ghostty.app", "--args", "-e", "/bin/zsh", "-lc", shellCmd]
+                try proc.run()
+                let msg = "已在 Ghostty 中启动受控 \(displayCLI)。"
+                accountFeedback[product] = msg
+                return .success(msg)
+            }
+            // Write a 0700 launcher `.command` script in temporary user cache and open with Terminal / iTerm
+            let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                .appendingPathComponent("agent-watch-cli", isDirectory: true)
+            try fileManager.createDirectory(at: tmpDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let scriptURL = tmpDir.appendingPathComponent("launch-\(targetName).command")
+            let content = "#!/bin/zsh\n\(shellCmd)\n"
+            try content.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+            let openProc = Process()
+            openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            if resolvedTerminal == "iterm", fileManager.fileExists(atPath: "/Applications/iTerm.app") {
+                openProc.arguments = ["-a", "/Applications/iTerm.app", scriptURL.path]
+                try openProc.run()
+                let msg = "已在 iTerm2 中启动受控 \(displayCLI)。"
+                accountFeedback[product] = msg
+                return .success(msg)
+            } else {
+                openProc.arguments = ["-a", "/System/Applications/Utilities/Terminal.app", scriptURL.path]
+                try openProc.run()
+                let msg = "已在 macOS 终端中启动受控 \(displayCLI)。"
+                accountFeedback[product] = msg
+                return .success(msg)
+            }
+        } catch {
+            return .failure(error)
+        }
     }
 
     func refreshChatGPTAccounts() async {

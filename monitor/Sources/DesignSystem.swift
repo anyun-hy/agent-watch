@@ -130,16 +130,22 @@ struct DetailRow: View {
     let p: Palette
     var tint: Color? = nil
     var monospaced = false
+    var labelWidth: CGFloat = 128
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(title).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                .frame(width: 112, alignment: .leading)
+            Text(title)
+                .font(WatchTypography.caption)
+                .foregroundStyle(p.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: labelWidth, alignment: .leading)
             Text(value.isEmpty ? "待确认" : value)
                 .font(monospaced ? WatchTypography.mono : WatchTypography.body)
-                .foregroundStyle(tint ?? p.text).textSelection(.enabled)
+                .foregroundStyle(tint ?? p.text)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-        }.padding(.vertical, 6)
+        }.padding(.vertical, 5)
     }
 }
 

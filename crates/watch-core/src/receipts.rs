@@ -42,6 +42,42 @@ fn public(v: &Value) -> Option<String> {
 /// be reused without a diagnostic TTL. Observation/identity deadlines remain
 /// the responsibility of the caller supplying the current network facts.
 pub fn network_reusable(receipt: &Value, context: &str, current_ip: Option<&str>) -> bool {
+    if text(receipt, "kind") == "stun" {
+        if receipt["schema"] != 1 || text(receipt, "context_id") != context || context.is_empty() {
+            return false;
+        }
+        if !receipt
+            .get("sampled_at")
+            .and_then(Value::as_f64)
+            .is_some_and(|at| at.is_finite() && at > 0.0)
+        {
+            return false;
+        }
+        let Some(bound_ip) = public(&receipt["network_egress_ip"]) else {
+            return false;
+        };
+        if current_ip.and_then(public_unicast).as_deref() != Some(bound_ip.as_str()) {
+            return false;
+        }
+        let Some(probe) = receipt.get("probe").filter(|p| usable_stun_probe(p)) else {
+            return false;
+        };
+        let mut accepted_ok = false;
+        for row in probe["observations"].as_array().into_iter().flatten() {
+            if row["status"] == "ok" {
+                let Some(addr) = public(&row["address"]) else {
+                    return false;
+                };
+                if addr != bound_ip {
+                    return false;
+                }
+                if row["accepted"] != false && row["deadline_exceeded"] != true {
+                    accepted_ok = true;
+                }
+            }
+        }
+        return accepted_ok;
+    }
     receipt["status"] == "complete" && receipt["context_id"] == context && !context.is_empty()
         && !truthy(&receipt["errors"])
         && receipt.get("finished_at").or_else(|| receipt.get("sampled_at"))
@@ -804,6 +840,15 @@ fn usable_stun_probe(probe: &Value) -> bool {
 /// `ProbeReceipt` carries no `kind` field, so it cannot reuse `check_probe`;
 /// the same time sanity rules are applied directly.
 pub fn record_stun(probe: &Value, context: &str, now: f64) -> Result<Value> {
+    record_stun_for_network(probe, context, None, now)
+}
+
+pub fn record_stun_for_network(
+    probe: &Value,
+    context: &str,
+    current_ip: Option<&str>,
+    now: f64,
+) -> Result<Value> {
     let invalid = "invalid_stun_receipt";
     if !probe.is_object() {
         return Err(CoreError::new(invalid, "STUN 探测回执无效"));
@@ -834,26 +879,51 @@ pub fn record_stun(probe: &Value, context: &str, now: f64) -> Result<Value> {
             "STUN 探测结果不在可接受时间范围内",
         ));
     }
-    Ok(
-        json!({"schema":1,"kind":"stun","sampled_at":finished,"recorded_at":now,
-            "context_id":context,"probe":probe}),
-    )
+    let mut receipt = json!({"schema":1,"kind":"stun","sampled_at":finished,"recorded_at":now,
+        "context_id":context,"probe":probe});
+    if let Some(ip) = current_ip.and_then(public_unicast) {
+        receipt["network_egress_ip"] = json!(ip);
+    }
+    Ok(receipt)
 }
 
 /// Reuse a STUN receipt only while it is fresh and bound to the current
-/// egress context.  `None` tells the caller to probe again; an expired or
+/// egress context (or timelessly when `current_ip` is provided and matches
+/// `network_reusable`).  `None` tells the caller to probe again; an expired or
 /// foreign-context receipt is never silently reused, and a receipt never
 /// grants anything on its own — the audit still judges the observation.
 pub fn stun_fact(receipt: &Value, context: &str, now: f64) -> Option<Value> {
+    stun_fact_for_network(receipt, context, None, now)
+}
+
+pub fn stun_fact_for_network(
+    receipt: &Value,
+    context: &str,
+    current_ip: Option<&str>,
+    now: f64,
+) -> Option<Value> {
     if receipt["schema"] != 1 || text(receipt, "context_id") != context || context.is_empty() {
         return None;
     }
     let (sampled, recorded) =
         number(&receipt["sampled_at"]).zip(number(&receipt["recorded_at"]))?;
     if !now.is_finite()
-        || !(0.0..=STUN_RECEIPT_TTL).contains(&(now - sampled))
+        || now < sampled
         || !(-5.0..=90.0).contains(&(recorded - sampled))
     {
+        return None;
+    }
+    if let (Some(bound_ip), Some(cur_ip)) = (
+        public(&receipt["network_egress_ip"]),
+        current_ip.and_then(public_unicast),
+    ) {
+        if bound_ip != cur_ip {
+            return None;
+        }
+    }
+    let within_ttl = (0.0..=STUN_RECEIPT_TTL).contains(&(now - sampled));
+    let reusable = current_ip.is_some() && network_reusable(receipt, context, current_ip);
+    if !within_ttl && !reusable {
         return None;
     }
     let probe = receipt.get("probe")?;

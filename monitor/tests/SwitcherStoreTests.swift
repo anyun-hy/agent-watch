@@ -744,6 +744,147 @@ struct SwitcherStoreTests {
         state.setExitCode(124)
         expect(state.terminationStatus == 124, "terminationStatus correctly returned")
 
+        // Event-driven live_egress -> MonitorStore & IpIntelStore 0ms push tests
+        do {
+            let liveStore = MonitorStore(
+                leakChecks: LeakCheckStore(isFixture: true),
+                aiChecks: AIProbeStore(isFixture: true),
+                switcher: SwitcherStore(isFixture: true)
+            )
+            let nowTs = Date().timeIntervalSince1970
+            let pv = ChannelPolicyVersionModel(policy_digest: "p1", guard_policy_digest: "g1")
+            func makeLiveSnapshot(seq: UInt64, ip: String, city: String, node: String, at ts: Double) -> MonitorSnapshot {
+                let proxy = ProxySnapshot(
+                    observedAt: ts, entryState: "verified", entryReason: "fixture", entrySource: "fixture",
+                    endpoint: "127.0.0.1:7890", listenerPID: 88, listenerPath: "/fixture/tag", apiState: "available",
+                    apiReason: "", mode: "rule", coversProxy: true, expectedGroup: "AI", expectedNode: node,
+                    selectedNode: node, globalNode: node, pinned: true, selectionChanged: false, flows: []
+                )
+                let channel = ChannelMonitorSnapshot(
+                    producer_boot_id: "boot-live",
+                    snapshot_seq: seq,
+                    captured_at: ts,
+                    saved_policy_version: pv,
+                    families: [:],
+                    live_egress: LiveEgressModel(
+                        ip: ip, country: "JP", city: city, asn: "AS2516 KDDI",
+                        is_hosting: false, observed_at: ts, vpn_mode: "rule",
+                        selected_node: node, proxy_chain: ["海外AI", node],
+                        context_id: "ctx-\(seq)", vpn_epoch_id: "ep:\(seq)"
+                    )
+                )
+                return MonitorSnapshot(
+                    capturedAt: ts,
+                    health: .init(state: "running", mode: "ACTIVE", pid: 7, heartbeatAge: 0,
+                                  started: "fixture", detail: "ok", alerts: "on"),
+                    installed: true, autoStart: true, keepAlive: true, hasBaseline: true, stderrBytes: 0,
+                    processes: [], events: [], proxy: proxy, proxyError: nil,
+                    channelSupervision: channel,
+                    logPath: "/fixture/log", backendVersion: "fixture", monitoredApps: ["claude"]
+                )
+            }
+
+            liveStore.acceptSnapshot(
+                makeLiveSnapshot(seq: 1, ip: "106.178.135.114", city: "Tokyo", node: "JP-05", at: nowTs),
+                receivedAt: Date(timeIntervalSince1970: nowTs)
+            )
+            expect(liveStore.liveEgress?.ip == "106.178.135.114", "liveEgress exposes initial real-time exit IP")
+            expect(liveStore.ipIntel.currentExitIP == "106.178.135.114" &&
+                   liveStore.ipIntel.currentReport?.ip == "106.178.135.114",
+                   "MODULE 01 IpIntelStore immediately tracks initial live exit IP")
+
+            liveStore.acceptSnapshot(
+                makeLiveSnapshot(seq: 2, ip: "106.178.140.22", city: "Tokyo", node: "JP-11", at: nowTs + 1),
+                receivedAt: Date(timeIntervalSince1970: nowTs + 1)
+            )
+            expect(liveStore.liveEgress?.ip == "106.178.140.22" &&
+                   liveStore.liveEgress?.proxy_chain == ["海外AI", "JP-11"],
+                   "liveEgress updates immediately on VPN sub-group or IP change")
+            expect(liveStore.ipIntel.currentExitIP == "106.178.140.22" &&
+                   liveStore.ipIntel.selectedIP == "106.178.140.22" &&
+                   liveStore.ipIntel.currentReport?.ip == "106.178.140.22",
+                   "MODULE 01 IpIntelStore never stays latched on the old exit IP")
+
+            liveStore.ipIntel.focusAndQuery("8.8.8.8")
+            expect(liveStore.ipIntel.selectedIP == "8.8.8.8" && liveStore.ipIntel.currentReport?.ip == "8.8.8.8",
+                   "explicit custom IP lookup displays custom IP report")
+            liveStore.acceptSnapshot(
+                makeLiveSnapshot(seq: 3, ip: "106.178.145.66", city: "Tokyo", node: "JP-12", at: nowTs + 2),
+                receivedAt: Date(timeIntervalSince1970: nowTs + 2)
+            )
+            expect(liveStore.ipIntel.currentExitIP == "106.178.145.66" && liveStore.ipIntel.selectedIP == "8.8.8.8",
+                   "live exit updates in background while preserving explicit custom lookup")
+            liveStore.ipIntel.focusAndQuery(liveStore.ipIntel.currentExitIP)
+            expect(liveStore.ipIntel.customQueryIP == nil &&
+                   liveStore.ipIntel.selectedIP == "106.178.145.66" &&
+                   liveStore.ipIntel.currentReport?.ip == "106.178.145.66",
+                   "switching back to current exit unlatches custom query and follows live exit")
+        }
+
+        // Controlled isolated browser launch & block_external_bypasses default-on contracts
+        do {
+            let browserStore = SwitcherStore(isFixture: true)
+            expect(Setting.blockExternalBypasses.key == "block_external_bypasses",
+                   "blockExternalBypasses uses exact config wire key")
+            expect(browserStore.isOn(Setting.blockExternalBypasses) == true &&
+                   browserStore.flag(Setting.blockExternalBypasses).wrappedValue == true,
+                   "block_external_bypasses defaults to true when absent in settings")
+
+            browserStore.flag(Setting.blockExternalBypasses).wrappedValue = false
+            expect(browserStore.isOn(Setting.blockExternalBypasses) == false && browserStore.hasUnsavedSettings,
+                   "explicitly disabling block_external_bypasses marks draft false")
+
+            var browserCalls: [[String]] = []
+            browserStore.accountCommandFixture = { args, _ in
+                browserCalls.append(args)
+                return Data(#"{"status":"ok","product":"claude","slot":"A","message":"已启动受控隔离浏览器（槽位 A）"}"#.utf8)
+            }
+
+            // Unsaved settings must block browser launch before invoking watch-engine
+            await browserStore.launchControlledBrowser(product: .claude, slot: "A")
+            expect(browserCalls.isEmpty && browserStore.failure,
+                   "unsaved settings block controlled browser launch before invoking CLI")
+
+            browserStore.discardChanges()
+            expect(browserStore.isOn(Setting.blockExternalBypasses) == true && !browserStore.hasUnsavedSettings,
+                   "discarding draft restores block_external_bypasses default true")
+
+            let browserCategory = SwitcherCommandRunner.CommandCategory.classify(
+                args: ["browser-launch", "--product", "claude", "--slot", "A", "--apply"]
+            )
+            expect(browserCategory == .mutatingTransaction &&
+                   SwitcherCommandRunner.CommandCategory.timeoutSeconds(
+                       args: ["browser-launch", "--product", "claude", "--slot", "A", "--apply"]
+                   ) > 190,
+                   "browser-launch --apply uses mutatingTransaction classification and preflight-grade timeout")
+
+            await browserStore.launchControlledBrowser(product: .claude, slot: "A")
+            expect(browserCalls == [["browser-launch", "--product", "claude", "--slot", "A", "--apply"]],
+                   "Claude controlled browser launch passes exact CLI arguments")
+            expect(!browserStore.failure &&
+                   browserStore.launchingBrowserSlot == nil &&
+                   browserStore.accountFeedback[.claude] == "已启动受控隔离浏览器（槽位 A）" &&
+                   browserStore.background != nil,
+                   "successful controlled browser launch updates feedback, clears slot busy marker, and refreshes background")
+
+            browserStore.accountCommandFixture = { args, _ in
+                browserCalls.append(args)
+                return Data(#"{"status":"ok","product":"chatgpt","slot":"B","message":"已启动 ChatGPT 槽位 B 受控浏览器"}"#.utf8)
+            }
+            await browserStore.launchControlledBrowser(product: .openAI, slot: "B", url: "https://chatgpt.com/auth/login")
+            expect(browserCalls.last == [
+                "browser-launch", "--product", "chatgpt", "--slot", "B",
+                "--url", "https://chatgpt.com/auth/login", "--apply"
+            ], "ChatGPT controlled browser launch passes --product chatgpt, --slot B, and --url")
+            expect(!browserStore.failure && browserStore.accountFeedback[.openAI] == "已启动 ChatGPT 槽位 B 受控浏览器",
+                   "ChatGPT controlled browser launch records product feedback")
+
+            let countBeforeInvalidSlot = browserCalls.count
+            await browserStore.launchControlledBrowser(product: .claude, slot: "C")
+            expect(browserCalls.count == countBeforeInvalidSlot && browserStore.failure,
+                   "invalid slot identifier is rejected before invoking CLI")
+        }
+
         print("SwitcherStore: \(checks) isolated assertions passed")
     }
 }

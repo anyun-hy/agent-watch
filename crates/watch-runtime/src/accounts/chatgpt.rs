@@ -63,8 +63,16 @@ pub(crate) struct Selection {
     labels: [Option<String>; 2],
 }
 
+const SELECTION_KEY: &str = "chatgpt:selection-v1";
+
+fn legacy_state_path(store: &StateStore) -> PathBuf {
+    legacy_account_root(store).join("slots.json")
+}
+
+#[cfg(test)]
 fn state_path(store: &StateStore) -> PathBuf {
-    account_root(store).join("slots.json")
+    crate::encrypted_vault::blob_path(store, SELECTION_KEY)
+        .unwrap_or_else(|_| legacy_state_path(store))
 }
 
 impl Selection {
@@ -81,24 +89,47 @@ impl Selection {
 }
 
 pub(crate) fn selection(store: &StateStore) -> Result<Option<Selection>> {
-    let bytes = match store.read_bytes(&state_path(store), 32 * 1024)? {
-        Some(value) => value,
-        None => {
-            let legacy = store.paths.base().join("chatgpt-account.json");
-            let Some(value) = store.read_bytes(&legacy, 32 * 1024)? else {
-                return Ok(None);
-            };
-            value
-        }
-    };
     let invalid = || {
         CoreError::new(
             "chatgpt_account_state_invalid",
             "ChatGPT 桌面账号记录无法读取",
         )
     };
-    let value: Selection =
-        serde_json::from_value(crate::storage::strict_json(&bytes)?).map_err(|_| invalid())?;
+    let value: Selection = match crate::encrypted_vault::read_blob_json::<Selection>(store, SELECTION_KEY) {
+        Ok(Some(v)) => v,
+        Err(_) => return Err(invalid()),
+        Ok(None) => {
+            let legacy_slots = legacy_state_path(store);
+            let bytes = match store.read_bytes(&legacy_slots, 32 * 1024)? {
+                Some(v) => {
+                    let parsed: Selection = serde_json::from_value(crate::storage::strict_json(&v)?)
+                        .map_err(|_| invalid())?;
+                    if crate::encrypted_vault::write_blob_json(store, SELECTION_KEY, &parsed).is_ok() {
+                        crate::encrypted_vault::scrub_and_remove_file(&legacy_slots);
+                    }
+                    return validate_selection(parsed);
+                }
+                None => {
+                    let legacy = store.paths.base().join("chatgpt-account.json");
+                    let Some(v) = store.read_bytes(&legacy, 32 * 1024)? else {
+                        return Ok(None);
+                    };
+                    v
+                }
+            };
+            serde_json::from_value(crate::storage::strict_json(&bytes)?).map_err(|_| invalid())?
+        }
+    };
+    validate_selection(value)
+}
+
+fn validate_selection(value: Selection) -> Result<Option<Selection>> {
+    let invalid = || {
+        CoreError::new(
+            "chatgpt_account_state_invalid",
+            "ChatGPT 桌面账号记录无法读取",
+        )
+    };
     if !matches!((value.schema, value.profile), (1, None) | (2, Some(_)))
         || !value.process.valid()
         || value.labels.iter().flatten().any(|label| {
@@ -112,7 +143,14 @@ pub(crate) fn selection(store: &StateStore) -> Result<Option<Selection>> {
 
 pub(crate) fn record(store: &StateStore, slot: Slot, process: &Identity) -> Result<()> {
     let previous = selection(store)?;
-    let profile = previous.as_ref().map_or(slot, |s| s.physical_slot(slot));
+    let bundle_active = crate::accounts::chatgpt_bundle::read_bundle_state(store)
+        .active_slot
+        .is_some();
+    let profile = if bundle_active {
+        Slot::A
+    } else {
+        previous.as_ref().map_or(slot, |s| s.physical_slot(slot))
+    };
     write_selection(
         store,
         &Selection {
@@ -126,11 +164,15 @@ pub(crate) fn record(store: &StateStore, slot: Slot, process: &Identity) -> Resu
 }
 
 fn write_selection(store: &StateStore, selection: &Selection) -> Result<()> {
-    store.private_dir(&account_root(store))?;
-    store.atomic_json(&state_path(store), &json!(selection))
+    crate::encrypted_vault::write_blob_json(store, SELECTION_KEY, selection)?;
+    let legacy = legacy_state_path(store);
+    if legacy.exists() {
+        crate::encrypted_vault::scrub_and_remove_file(&legacy);
+    }
+    Ok(())
 }
 
-fn account_root(store: &StateStore) -> PathBuf {
+fn legacy_account_root(store: &StateStore) -> PathBuf {
     store
         .paths
         .home
@@ -138,9 +180,8 @@ fn account_root(store: &StateStore) -> PathBuf {
 }
 
 fn secondary_root(store: &StateStore) -> PathBuf {
-    // This is application login data. A Watch reinstall resets its own switcher
-    // settings, not either desktop account's data.
-    account_root(store).join("B")
+    // Stored under the neutral opaque container so no plain switcher directory name exists on disk.
+    crate::encrypted_vault::container_root(store).join("p1")
 }
 
 pub struct Profile {
@@ -150,7 +191,14 @@ pub struct Profile {
 
 impl Profile {
     pub(crate) fn prepare(store: &StateStore, slot: Slot) -> Result<Self> {
-        let slot = selection(store)?.map_or(slot, |s| s.physical_slot(slot));
+        let bundle_active = crate::accounts::chatgpt_bundle::read_bundle_state(store)
+            .active_slot
+            .is_some();
+        let slot = if bundle_active {
+            Slot::A
+        } else {
+            selection(store)?.map_or(slot, |s| s.physical_slot(slot))
+        };
         let secondary_root = secondary_root(store);
         if slot == Slot::B {
             store.private_dir(&secondary_root.join("codex"))?;
@@ -191,13 +239,27 @@ fn status_receipt<R: ReadRunner>(
     login: Option<&[login::Reading]>,
 ) -> Result<Value> {
     let selection = selection(store)?;
-    let selected = selection.as_ref().map(|saved| saved.slot);
+    let bundle_state = crate::accounts::chatgpt_bundle::read_bundle_state(store);
+    let bundle_slot = bundle_state
+        .active_slot
+        .as_deref()
+        .and_then(|s| Slot::parse(Some(s)).ok());
+    let active_auth = crate::accounts::chatgpt_bundle::inspect_codex_auth(
+        store,
+        &store.paths.home.join(".codex"),
+    );
+    let selected = bundle_slot.or_else(|| selection.as_ref().map(|saved| saved.slot));
     // Recheck the same libproc identity used to admit the desktop root at launch.
-    // Its last confirmed profile remains selected after the process exits.
-    let current = selection
+    // In whitelist bundle mode, the active bundle slot is authoritative even when Desktop is closed.
+    let live_slot = selection
         .as_ref()
         .filter(|saved| process_is_live(runner, &saved.process))
         .map(|saved| saved.slot);
+    let current = bundle_slot.or(live_slot);
+    let any_saved_legacy = selection
+        .as_ref()
+        .is_some_and(|s| s.labels.iter().any(Option::is_some));
+
     let accounts = [Slot::A, Slot::B].map(|slot| {
         let physical = selection.as_ref().map_or(slot, |s| s.physical_slot(slot));
         let label = selection
@@ -212,6 +274,66 @@ fn status_receipt<R: ReadRunner>(
         row["id"] = json!(slot);
         row["saved"] = json!(label.is_some());
         row["account_label"] = json!(label);
+
+        let has_bundle = crate::accounts::chatgpt_bundle::has_saved_bundle(store, slot);
+        let meta = crate::accounts::chatgpt_bundle::read_bundle_metadata(store, slot);
+        if has_bundle {
+            let is_cur = bundle_slot == Some(slot);
+            let slot_auth = is_cur.then(|| active_auth.clone());
+            let resolved_label = slot_auth
+                .as_ref()
+                .and_then(|a| a.public_label())
+                .or_else(|| meta.as_ref().and_then(|m| m.email.clone().or(m.display_name.clone())))
+                .or_else(|| label.map(str::to_owned));
+            row["stored"] = json!(true);
+            row["saved"] = json!(true);
+            row["current"] = json!(is_cur);
+            row["profile_state"] = json!("present");
+            row["login_state"] = json!(slot_auth
+                .as_ref()
+                .map(|a| if a.login_state == "uninitialized" { "logged_in" } else { a.login_state })
+                .unwrap_or("logged_in"));
+            row["account_label"] = json!(resolved_label);
+            row["plan_type"] = json!(slot_auth
+                .as_ref()
+                .and_then(|a| a.plan_type.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.plan_type.clone())));
+            row["device_id_short"] = json!(slot_auth
+                .as_ref()
+                .and_then(|a| a.device_id_short.clone())
+                .or_else(|| meta.as_ref().and_then(|m| m.device_id_short.clone())));
+        } else if bundle_slot == Some(slot) {
+            row["current"] = json!(true);
+            row["saved"] = json!(false);
+            row["stored"] = json!(false);
+            if active_auth.login_state == "logged_in" {
+                row["profile_state"] = json!("active_unarchived");
+                row["login_state"] = json!("logged_in");
+                row["account_label"] = json!(active_auth.public_label());
+                row["plan_type"] = json!(active_auth.plan_type.clone());
+                row["device_id_short"] = json!(active_auth.device_id_short.clone());
+            } else {
+                row["profile_state"] = json!("absent");
+                row["login_state"] = json!("signed_out");
+                row["device_id_short"] = json!(active_auth.device_id_short.clone());
+            }
+        } else if slot == Slot::A
+            && bundle_slot.is_none()
+            && !any_saved_legacy
+            && active_auth.login_state == "logged_in"
+        {
+            row["profile_state"] = json!("active_unarchived");
+            row["login_state"] = json!("logged_in");
+            row["saved"] = json!(false);
+            row["account_label"] = json!(active_auth.public_label());
+            row["plan_type"] = json!(active_auth.plan_type.clone());
+            row["device_id_short"] = json!(active_auth.device_id_short.clone());
+        }
+        row["slot_passport"] = json!(crate::slot_passport_store::read_slot_passport_value(
+            store,
+            "chatgpt",
+            slot.label(),
+        ));
         row
     });
     let (app_version, build_version) = {
@@ -230,8 +352,8 @@ fn status_receipt<R: ReadRunner>(
     };
     Ok(
         json!({"schema":1, "product":"chatgpt", "selected": selected, "current": current, "recovery_required":false,
-        "login_checked":login.is_some(), "app_version": app_version, "build_version": build_version, "accounts":accounts,
-        "detail":"两个槽位分别打开自己的桌面资料。登录后可读取当前账号并保存到槽位。"}),
+        "login_checked":login.is_some() || active_auth.login_state == "logged_in", "app_version": app_version, "build_version": build_version, "accounts":accounts,
+        "detail":"统一白名单凭据包切号：自动回写旋转令牌，A/B 独立设备标识隔离，共享会话历史。"}),
     )
 }
 
@@ -290,6 +412,17 @@ pub fn save<R: ReadRunner>(
     destination: Slot,
     token: &str,
 ) -> Result<Value> {
+    if crate::accounts::chatgpt_bundle::read_bundle_state(store)
+        .active_slot
+        .is_some()
+        || store.paths.home.join(".codex/auth.json").is_file()
+    {
+        return crate::accounts::chatgpt_bundle::save_chatgpt_bundle(
+            store,
+            destination,
+            Some(token),
+        );
+    }
     save_verified(store, runner, destination, token, identity::read)
 }
 

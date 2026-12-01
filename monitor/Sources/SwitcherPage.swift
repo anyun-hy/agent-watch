@@ -111,11 +111,19 @@ struct SwitcherPage: View {
                 EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
                     if store.readingEnvironment { store.cancelCurrentDetection() }
                     else {
-                        Task { await store.detectCurrentEnvironment() }
-                        monitor?.ipIntel.queryCurrentExit(force: true)
-                        monitor?.aiChecks.start(.all)
-                        monitor?.leakChecks.start(.dns)
-                        monitor?.leakChecks.start(.webrtc)
+                        Task {
+                            _ = await store.detectCurrentEnvironment()
+                            monitor?.ipIntel.queryCurrentExit(force: true)
+                            monitor?.aiChecks.start(.all)
+                            let dnsRowOk = store.currentEnvironment?.rows.first(where: { $0.id == "dns" })?.state == "ok"
+                            let stunRowOk = store.currentEnvironment?.rows.first(where: { $0.id == "stun" })?.state == "ok"
+                            if !dnsRowOk || monitor?.leakChecks.dns.verdict.state != .matched {
+                                monitor?.leakChecks.start(.dns)
+                            }
+                            if !stunRowOk || monitor?.leakChecks.rtc.verdict.state != .matched {
+                                monitor?.leakChecks.start(.webrtc)
+                            }
+                        }
                     }
                 }
                 .help(store.readingEnvironment
@@ -143,34 +151,52 @@ struct SwitcherPage: View {
             }
         }
     }
-    private var exitGeoCoordinate: CLLocationCoordinate2D? {
-        if let coords = ipIntel?.currentReport?.geo_consistency?.coordinates {
+    private func effectiveHeroExitIP(_ result: CurrentEnvironmentReceipt?) -> String? {
+        if let liveIP = monitor?.liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines), !liveIP.isEmpty {
+            return liveIP
+        }
+        guard let result else { return nil }
+        let exitIP = result.egress_reference?.ip
+            ?? result.rows.first(where: { $0.id == "egress" })?.current?.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (exitIP?.isEmpty == false) ? exitIP : nil
+    }
+    private func matchedExitIntel(_ result: CurrentEnvironmentReceipt?) -> IpIntelReport? {
+        guard let r = ipIntel?.currentReport, r.isComplete else { return nil }
+        guard let exitIP = effectiveHeroExitIP(result), r.ip == exitIP else { return nil }
+        return r
+    }
+    private func exitGeoCoordinate(_ result: CurrentEnvironmentReceipt) -> CLLocationCoordinate2D? {
+        guard let report = matchedExitIntel(result) else { return nil }
+        if let coords = report.geo_consistency?.coordinates {
             return CLLocationCoordinate2D(latitude: coords.lat, longitude: coords.lon)
         }
-        guard let geo = ipIntel?.currentReport?.geo_consistency?.sources.first(where: { $0.latitude != nil && $0.longitude != nil }),
+        guard let geo = report.geo_consistency?.sources.first(where: { $0.latitude != nil && $0.longitude != nil }),
               let lat = geo.latitude, let lon = geo.longitude else { return nil }
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
-    private var exitGeoCity: String? {
-        if let city = ipIntel?.currentReport?.city, !city.isEmpty { return city }
-        if let geoCity = ipIntel?.currentReport?.geo_consistency?.sources.first(where: { !$0.city.isEmpty })?.city {
-            return geoCity
+    private func exitGeoCity(_ result: CurrentEnvironmentReceipt) -> String? {
+        if let report = matchedExitIntel(result) {
+            if let city = report.city, !city.isEmpty { return city }
+            if let geoCity = report.geo_consistency?.sources.first(where: { !$0.city.isEmpty })?.city {
+                return geoCity
+            }
+        }
+        if let liveCity = monitor?.liveEgress?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !liveCity.isEmpty {
+            return liveCity
         }
         return nil
     }
-    private func matchedExitIntel(_ result: CurrentEnvironmentReceipt) -> IpIntelReport? {
-        guard let r = ipIntel?.currentReport, r.isComplete else { return nil }
-        let exitIP = result.egress_reference?.ip
-            ?? result.rows.first(where: { $0.id == "egress" })?.current?.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let exitIP, !exitIP.isEmpty, r.ip == exitIP else { return nil }
-        return r
-    }
     private func exitIspSummary(_ result: CurrentEnvironmentReceipt) -> String? {
-        guard let r = matchedExitIntel(result) else { return nil }
-        let org = (r.company_name ?? r.asOrganization)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let asnText = r.asn.map { "AS\($0)" }
-        let parts = [org, asnText].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        if let r = matchedExitIntel(result) {
+            let org = (r.company_name ?? r.asOrganization)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let asnText = r.asn.map { "AS\($0)" }
+            let parts = [org, asnText].compactMap { $0 }.filter { !$0.isEmpty }
+            if !parts.isEmpty { return parts.joined(separator: " · ") }
+        }
+        if let liveAsn = monitor?.liveEgress?.asn?.trimmingCharacters(in: .whitespacesAndNewlines), !liveAsn.isEmpty {
+            return liveAsn
+        }
+        return nil
     }
     private func exitNativeBadge(_ result: CurrentEnvironmentReceipt) -> String? {
         guard let r = matchedExitIntel(result) else { return nil }
@@ -212,7 +238,8 @@ struct SwitcherPage: View {
                     InlineNotice(title: "检测到多个运行中的代理候选", detail: result.candidates.joined(separator: "、") + "。请核对实际监听入口与路由后重新检测；当前保持未确认。", symbol: "exclamationmark.triangle", tint: p.amber, p: p)
                 }
                 TimelineView(.explicit(evidenceDisplayDates(until: result.expires_at))) { context in
-                    let expired = result.expires_at < context.date.timeIntervalSince1970
+                    let liveSupervised = monitor?.isEnvironmentReceiptStillLiveSupervised(result) == true
+                    let expired = !liveSupervised && result.expires_at < context.date.timeIntervalSince1970
                     let historical = expired || store.currentEnvironmentIsHistorical
                     let previousRows = Dictionary(store.previousEnvironment.map { $0.rows.map { ($0.id, $0) } } ?? [],
                                                   uniquingKeysWith: { first, _ in first })
@@ -223,10 +250,12 @@ struct SwitcherPage: View {
                                 EnvironmentAtlasPlate(result: result, p: p, historical: historical,
                                                       previousObserved: store.previousEnvironment?.observed_at,
                                                       compact: true,
-                                                      geoCoordinate: exitGeoCoordinate,
-                                                      geoCity: exitGeoCity,
+                                                      geoCoordinate: exitGeoCoordinate(result),
+                                                      geoCity: exitGeoCity(result),
                                                       ispSummary: exitIspSummary(result),
-                                                      nativeBadge: exitNativeBadge(result))
+                                                      nativeBadge: exitNativeBadge(result),
+                                                      liveEgress: monitor?.liveEgress,
+                                                      syncingEnvironment: store.readingEnvironment)
                                     .frame(minWidth: 460, maxWidth: .infinity)
                                 sessionInspector.frame(minWidth: 400, maxWidth: 540)
                             }
@@ -234,14 +263,16 @@ struct SwitcherPage: View {
                                 EnvironmentAtlasPlate(result: result, p: p, historical: historical,
                                                       previousObserved: store.previousEnvironment?.observed_at,
                                                       compact: true,
-                                                      geoCoordinate: exitGeoCoordinate,
-                                                      geoCity: exitGeoCity,
+                                                      geoCoordinate: exitGeoCoordinate(result),
+                                                      geoCity: exitGeoCity(result),
                                                       ispSummary: exitIspSummary(result),
-                                                      nativeBadge: exitNativeBadge(result))
+                                                      nativeBadge: exitNativeBadge(result),
+                                                      liveEgress: monitor?.liveEgress,
+                                                      syncingEnvironment: store.readingEnvironment)
                                 sessionInspector
                             }
                         }
-                        if historical {
+                        if historical && monitor?.liveEgress == nil {
                             Label(expired ? "历史样本 · 请重新检测" :
                                   store.detectionError.isEmpty ? "上下文已变化 · 上次样本仅供参考" : "本轮检测未完成 · 上次样本仅供参考",
                                   systemImage: "clock.badge.exclamationmark")
@@ -270,7 +301,22 @@ struct SwitcherPage: View {
             } else {
                 Surface(p) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Label(store.busy ? "正在读取系统与检测出口…" : "尚无本轮样本。点击右上角「检测环境」开始检测。", systemImage: "network")
+                        if let live = monitor?.liveEgress, !live.ip.isEmpty {
+                            HStack(spacing: 10) {
+                                Text(live.ip)
+                                    .font(.system(size: 20, weight: .bold, design: .monospaced))
+                                    .textSelection(.enabled)
+                                let loc = [live.country, live.city].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                                if !loc.isEmpty {
+                                    Text(loc).font(WatchTypography.bodyStrong)
+                                }
+                                if let asn = live.asn, !asn.isEmpty {
+                                    Text(asn).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                                }
+                                Badge(text: "实时事件直推", color: p.mint)
+                            }
+                        }
+                        Label(store.busy || store.readingEnvironment ? "正在同步详细环境检测项…" : "尚无完整环境回执。点击右上角「检测环境」开始检测。", systemImage: "network")
                             .font(WatchTypography.body).foregroundStyle(p.secondary)
                         sessionInspector
                     }
@@ -633,73 +679,30 @@ struct SwitcherPage: View {
     }
     private var accountsContent: some View {
         Group {
-            Surface(p) {
-                VStack(alignment: .leading, spacing: 14) {
-                    DesktopAccountControls(store: store, monitor: monitor, product: .claude,
-                                           caption: claudeAccountCaption, p: p)
-                    if let conflict = store.accounts?.legacy_conflict {
-                        VStack(alignment: .leading, spacing: 8) {
-                            InlineNotice(title: conflict.title, detail: conflict.summaryDetail,
-                                         symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-                            Button("重新核对账号状态") { Task { await store.load() } }
-                                .disabled(store.busy)
-                        }
-                    }
-                    if let accounts = store.accounts, !accounts.accounts.isEmpty {
-                        HStack(spacing: 12) {
-                            ForEach(accounts.accounts) { account in
-                                if account.current {
-                                    accountCard(account)
-                                } else {
-                                    Button {
-                                        let slot = SwitcherStore.accountSlotPresentation(account, current: accounts.current)
-                                        confirm(slot.confirmationTitle, slot.confirmationDetail,
-                                                ["account", "switch", account.id, "--apply", "--ack-unverified-version"],
-                                                action: slot.actionTitle, destructive: true)
-                                    } label: {
-                                        accountCard(account)
-                                    }.buttonStyle(.plain).disabled(store.busy || store.hasUnsavedSettings || accounts.recovery_required == true || accounts.legacy_conflict != nil)
-                                        .accessibilityLabel("切换到账号 \(account.id)，当前账号是 \(accounts.current ?? "未知")，切换会自动保存与恢复资料")
-                                }
-                            }
-                        }
-                        HStack {
-                            Text("切换时会保存当前资料，再重新打开 Claude 载入所选槽位。")
-                                .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                            Spacer()
-                            Toggle("切换完成后返回环境状态", isOn: $returnToOverviewAfterSwitch)
-                                .font(WatchTypography.caption)
-                                .controlSize(.small)
-                        }
-                    } else {
-                        Text(store.loaded ? "尚未取得 Claude 账号槽位资料。" : "正在读取 Claude 账号…")
-                            .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    }
-                    if store.accounts?.recovery_required == true {
-                        Button("恢复未完成账号切换") { confirm("恢复账号资料", "将按事务记录找回原目录，保留可能产生的新资料供核对。", ["account", "recover", "--apply"], action: "恢复账号资料") }.disabled(store.busy)
-                    }
-                    if let claudeVersions = store.aiVersions?.claude {
-                        ProductVersionsSection(
-                            product: .claude,
-                            info: claudeVersions,
-                            pruneMessage: store.pruneCLIMessages[.claude] ?? "",
-                            disabled: store.busy || store.hasUnsavedSettings || store.accounts?.recovery_required == true,
-                            p: p,
-                            onConfirmPrune: { info in
-                                confirm("清理 Claude 旧版 CLI",
-                                        "将删除 Watch 管理的 Claude 内置 CLI 与独立 CLI 旧版本目录（\(info.prunable_versions.joined(separator: "、"))，约 \(info.prunableMBText)），保留各来源当前最新版本。清理前需确保 Claude 桌面端与 CLI 已退出；不会触碰原版切换器目录。",
-                                        ["account", "prune-cli", "--product", "claude", "--apply"],
-                                        action: "清理旧版本",
-                                        destructive: true)
-                            }
-                        )
-                    }
-                }
-            }
-            ChatGPTAccountPanel(
+            UnifiedProductAccountCard(
+                product: .claude,
                 store: store,
                 monitor: monitor,
                 presence: desktopPresence,
+                managedEntryControl: managedEntryControl,
+                p: p,
+                onConfirmPrune: { info in
+                    confirm("清理 Claude 旧版 CLI",
+                            "将删除 Watch 管理的 Claude 内置 CLI 与独立 CLI 旧版本目录（\(info.prunable_versions.joined(separator: "、"))，约 \(info.prunableMBText)），保留各来源当前最新版本。清理前需确保 Claude 桌面端与 CLI 已退出；不会触碰原版切换器目录。",
+                            ["account", "prune-cli", "--product", "claude", "--apply"],
+                            action: "清理旧版本",
+                            destructive: true)
+                },
+                onFinishedSwitch: {
+                    if returnToOverviewAfterSwitch { finished() }
+                }
+            )
+            UnifiedProductAccountCard(
+                product: .openAI,
+                store: store,
+                monitor: monitor,
+                presence: desktopPresence,
+                managedEntryControl: managedEntryControl,
                 p: p,
                 onConfirmPrune: { info in
                     confirm("清理 ChatGPT / Codex 旧版 CLI",
@@ -707,8 +710,21 @@ struct SwitcherPage: View {
                             ["account", "prune-cli", "--product", "chatgpt", "--apply"],
                             action: "清理旧版本",
                             destructive: true)
+                },
+                onFinishedSwitch: {
+                    if returnToOverviewAfterSwitch { finished() }
                 }
             )
+            HStack {
+                Label("所有启动与登录新号操作均须先通过 5 项实时安全预检门禁。", systemImage: "checkmark.shield")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                Spacer()
+                Toggle("切换完成后自动返回环境页", isOn: $returnToOverviewAfterSwitch)
+                    .font(WatchTypography.caption)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 4)
             launchConditions
         }
     }
@@ -731,8 +747,20 @@ struct SwitcherPage: View {
         } else {
             action = "打开 " + account.id + " 登录"
         }
-        return AccountSlotCard(account: account, summary: presentation.summary, p: p,
-                               actionTitle: action)
+        return AccountSlotCard(
+            account: account,
+            summary: presentation.summary,
+            p: p,
+            actionTitle: action,
+            isLaunchingBrowser: store.isLaunchingBrowser(.claude, slot: account.id),
+            browserDisabled: store.busy || store.hasUnsavedSettings,
+            onLaunchBrowser: {
+                Task {
+                    await store.launchControlledBrowser(product: .claude, slot: account.id)
+                    monitor?.refresh(manual: true)
+                }
+            }
+        )
     }
     private var selectedPolicyPreview: EnvironmentPolicyEvaluation? {
         if launchProduct == .claude { return store.currentPolicyEvaluation }
@@ -934,13 +962,14 @@ struct SwitcherPage: View {
 
                 Divider()
 
-                // Sub-panel A: 受控桌面入口 (Opt-in) & 当前所选应用会话详情
+                // Sub-panel A: 受控桌面入口 (Opt-in) & 沙箱外旁路防线 & 当前所选应用会话详情
                 VStack(alignment: .leading, spacing: 10) {
                     if let entryControl = managedEntryControl {
                         ManagedEntryPanel(control: entryControl, product: policyProduct, p: p)
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
                     }
+                    ExternalBypassProtectionRow(store: store, autoSave: false, p: p)
                     if let evidence = store.sessionEvidence(for: policyProduct) {
                         DisclosureGroup("\(policyProduct.title) 当前会话基线详情") {
                             sessionGuardCard(evidence, product: policyProduct).padding(.top, 8)

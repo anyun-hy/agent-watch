@@ -192,6 +192,18 @@ impl ConfigStore {
         Ok(validated)
     }
 
+    pub fn set_managed_vpn_relay_via_host_vpn(&self, relay_via_host_vpn: bool) -> Result<Config> {
+        let _lock = self.storage.lock("operation", None)?;
+        let mut current = self.load()?;
+        let mut managed = current.managed_vpn.clone().unwrap_or_default();
+        managed.relay_via_host_vpn = relay_via_host_vpn;
+        current.managed_vpn = Some(managed);
+        let validated = Config::from_value(current.value()?)?;
+        self.storage
+            .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
+        Ok(validated)
+    }
+
     pub fn set_auto_adopt_desktop(&self, family: &str, enabled: bool) -> Result<Config> {
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
@@ -282,10 +294,11 @@ impl ConfigStore {
         confirmation: Option<&str>,
     ) -> Result<Config> {
         let _lock = self.storage.lock("operation", None)?;
+        let config_existed = self.storage.paths.config().exists();
         let raw_before = self.storage.read_json(
             &self.storage.paths.config(), serde_json::json!({}),
         )?;
-        let previous = match Config::from_value(raw_before.clone()) {
+        let mut previous = match Config::from_value(raw_before.clone()) {
             Ok(config) => config,
             Err(error) if confirmation.is_none() => {
                 // Keep the original ability to repair invalid stored config
@@ -298,6 +311,15 @@ impl ConfigStore {
         let incoming = value.as_object_mut().ok_or_else(|| {
             CoreError::new("invalid_config", "配置必须是对象")
         })?;
+        let new_install_defaults = Config::default_for_new_install();
+        if !config_existed
+            && incoming.get("schema").and_then(Value::as_u64).is_some_and(|s| s >= 2)
+            && incoming.get("network_backend").and_then(Value::as_str) == Some("seatbelt")
+            && incoming.get("gpt_force_approved_v1")
+                == Some(&serde_json::json!(new_install_defaults.gpt_force_approved_v1))
+        {
+            previous = new_install_defaults;
+        }
         if incoming.get("gpt_force_approved_v1")
             .is_some_and(|v| v != &serde_json::json!(previous.gpt_force_approved_v1))
         {
@@ -559,16 +581,17 @@ mod cli_settings_contracts {
         // Heartbeats already on disk carry these digests. Adding, renaming or
         // reordering a config field would invalidate every live heartbeat, so
         // the default document's digest is pinned here. The 2026-11 pin moved
-        // when the ChatGPT / Codex family gained the ordinary close action, and
-        // again when the unestablished-session criterion gained its own switch.
+        // when the ChatGPT / Codex family gained the ordinary close action,
+        // when the unestablished-session criterion gained its own switch, and
+        // when `block_external_bypasses` joined the default sandbox policy.
         let config = Config::default();
         assert_eq!(
             policy_digest(&config.value().unwrap()).unwrap(),
-            "460959ad0e5f9d406f38cc8ee2109f403517730559b6215beb4ef88c84920c36"
+            "186d49ebc31a26029fb9fb3efc539d512a359a9e9423d54d83419c230cbe9e9a"
         );
         assert_eq!(
             guard_policy_digest(&config).unwrap(),
-            "820b249fb027c2f719dc7d1b433cfecf9c6895e5dc4034f1ca2c37b0edd4ff5e"
+            "0ab65802e8369b16cc6ec0b069511dc7bb694c2667bf958a463861f79b93d0fd"
         );
     }
     #[test]

@@ -149,7 +149,16 @@ impl ReceiptStore {
         status["state"] == "ok" && receipts::network_reusable(&previous, context, ip)
     }
     pub fn record_stun(&self, probe: &Value, context: &str, now: f64) -> Result<Value> {
-        let receipt = receipts::record_stun(probe, context, now)?;
+        self.record_stun_for_network(probe, context, None, now)
+    }
+    pub fn record_stun_for_network(
+        &self,
+        probe: &Value,
+        context: &str,
+        current_ip: Option<&str>,
+        now: f64,
+    ) -> Result<Value> {
+        let receipt = receipts::record_stun_for_network(probe, context, current_ip, now)?;
         let _lock = self.lock_observations()?;
         self.require_latest("stun-receipt.json", "sampled_at", &receipt)?;
         self.storage.atomic_json(
@@ -161,6 +170,14 @@ impl ReceiptStore {
     /// A fresh, context-bound observation is reused; anything else returns
     /// `None` so the caller probes again instead of presenting stale facts.
     pub fn stun_fact(&self, context: &str, now: f64) -> Option<Value> {
+        self.stun_fact_for_network(context, None, now)
+    }
+    pub fn stun_fact_for_network(
+        &self,
+        context: &str,
+        current_ip: Option<&str>,
+        now: f64,
+    ) -> Option<Value> {
         let receipt = self
             .storage
             .read_json(
@@ -168,7 +185,7 @@ impl ReceiptStore {
                 json!({}),
             )
             .ok()?;
-        receipts::stun_fact(&receipt, context, now)
+        receipts::stun_fact_for_network(&receipt, context, current_ip, now)
     }
     fn require_latest(&self, file: &str, time_key: &str, next: &Value) -> Result<()> {
         let previous = self
@@ -188,6 +205,9 @@ impl ReceiptStore {
             && previous.is_object()
             && previous != *next
         {
+            let allow_ip_binding_upgrade = file == "stun-receipt.json"
+                && previous.get("network_egress_ip").is_none()
+                && next.get("network_egress_ip").is_some();
             let normalize = |value: &Value| {
                 let mut value = value.clone();
                 if let Some(object) = value.as_object_mut() {
@@ -198,6 +218,9 @@ impl ReceiptStore {
                         "launch_expires_at",
                     ] {
                         object.remove(key);
+                    }
+                    if allow_ip_binding_upgrade {
+                        object.remove("network_egress_ip");
                     }
                 }
                 value

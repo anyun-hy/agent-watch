@@ -621,6 +621,20 @@ impl<R: ReadRunner> NativeDesktop<R> {
             let store = StateStore::new(crate::storage::Paths { home: selected.home.clone() });
             wait_for_script_approval(&store, executor_boot_id, &serde_json::json!(combo), Instant::now() + Duration::from_secs(2))?;
         }
+        let extra_deny_read_write_paths =
+            crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths(
+                self.target,
+                false,
+                &selected.home,
+            );
+        let block_external_bypasses = (crate::config_store::ConfigStore {
+            storage: StateStore::new(crate::storage::Paths {
+                home: selected.home.clone(),
+            }),
+        })
+        .load()
+        .map(|cfg| cfg.block_external_bypasses)
+        .unwrap_or(true);
         let req = claude_watch_core::controlled_launch::ControlledLaunchRequest {
             entry_id: crate::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(
                 self.target,
@@ -643,7 +657,10 @@ impl<R: ReadRunner> NativeDesktop<R> {
             interpreter_fingerprint: script.as_ref().map(|s| s.interpreter_fingerprint.clone()),
             script_source: script.as_ref().map(|s| s.source_proof()),
             desktop_sandbox_compat_no_sandbox: false,
-            extra_deny_read_write_paths: Vec::new(),
+            extra_deny_read_write_paths,
+            block_external_bypasses,
+            allow_loopback_oauth_callback: true,
+            isolated_browser_profile_dir: None,
         };
         req.validate()?;
         let req_json = serde_json::to_string(&req).map_err(|_| {
@@ -861,20 +878,35 @@ impl<R: ReadRunner> NativeDesktop<R> {
             profile.configure(&mut command, &mut args);
         }
         let compat_no_sandbox = spec.requires_no_sandbox_compat();
-        let extra_deny_read_write_paths = if compat_no_sandbox {
-            let home = self
-                .discovery
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|d| d.home_dir())
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-            home.as_deref()
-                .map(crate::managed_entry::DesktopManagedEntrySpec::compat_deny_read_write_paths)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let home = self
+            .discovery
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|d| d.home_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        let extra_deny_read_write_paths = home
+            .as_deref()
+            .map(|h| {
+                crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths(
+                    spec.target,
+                    compat_no_sandbox,
+                    h,
+                )
+            })
+            .unwrap_or_default();
+        let block_external_bypasses = home
+            .as_deref()
+            .and_then(|h| crate::storage::Paths::new(h).ok())
+            .and_then(|paths| {
+                (crate::config_store::ConfigStore {
+                    storage: StateStore::new(paths),
+                })
+                .load()
+                .ok()
+            })
+            .map(|cfg| cfg.block_external_bypasses)
+            .unwrap_or(true);
         let req = claude_watch_core::controlled_launch::ControlledLaunchRequest {
             entry_id: spec.entry_bundle_id.clone(),
             target: spec.target,
@@ -895,6 +927,9 @@ impl<R: ReadRunner> NativeDesktop<R> {
             script_source: None,
             desktop_sandbox_compat_no_sandbox: compat_no_sandbox,
             extra_deny_read_write_paths,
+            block_external_bypasses,
+            allow_loopback_oauth_callback: false,
+            isolated_browser_profile_dir: None,
         };
         req.validate()?;
         let req_json = serde_json::to_string(&req).map_err(|_| {

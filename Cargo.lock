@@ -150,6 +150,7 @@ dependencies = [
  "claude-watch-system",
  "getrandom 0.4.3",
  "libc",
+ "ring",
  "rsa",
  "serde",
  "serde_json",

@@ -106,6 +106,12 @@ pub struct ManagedVpnConfig {
     pub provider_kind: ManagedVpnProviderKind,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub expected_country: String,
+    /// When false (default), `watch-vpn-core` binds directly to the active physical NIC
+    /// (e.g. `en0`) with encrypted DoH bootstrap, bypassing any host `utun` tunnel for
+    /// single-hop stability. Set true only when dialing a pure overseas residential node
+    /// that requires host VPN transit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_via_host_vpn: bool,
     /// Reserved extension slot for future per-AI-family independent egress routing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_family_node_ids: BTreeMap<String, String>,
@@ -670,20 +676,51 @@ fn make_node_id(protocol: OutboundProtocol, server: &str, port: u16, name: &str,
     format!("node-{hex}")
 }
 
+pub fn valid_physical_interface_name(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty()
+        && s.len() <= 16
+        && !s.starts_with("utun")
+        && !s.starts_with("lo")
+        && !s.starts_with("gif")
+        && !s.starts_with("stf")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 /// Compile a validated node into a minimal, non-TUN, zero-direct-client-route `sing-box` 1.11 JSON config.
-///
-/// Security guarantees enforced by construction:
-/// 1. No `tun` inbound and `set_system_proxy: false` — never alters macOS routing, DNS, or host VPN.
-/// 2. No `bind_interface` — follows macOS routing naturally across Wi-Fi / Ethernet / Hotspot.
-/// 3. Client inbound `watch-in` unconditionally routes to `proxy-out`, with `final: "block"`.
-///    No client traffic can ever fall back to `direct`.
 pub fn compile_singbox_config(node: &NormalizedOutboundNode, listen_port: u16) -> Result<Value> {
+    compile_singbox_config_with_interface(node, listen_port, None)
+}
+
+/// Compile a validated node into `sing-box` 1.11 JSON config, optionally binding outbound
+/// sockets directly to a verified physical hardware interface (such as `en0`) with dual
+/// encrypted DoH bootstrap (`223.5.5.5` + `1.12.12.12`) so external `utun` tunnels and
+/// FakeIP resolvers are completely bypassed in a single hop.
+pub fn compile_singbox_config_with_interface(
+    node: &NormalizedOutboundNode,
+    listen_port: u16,
+    physical_interface: Option<&str>,
+) -> Result<Value> {
     node.validate()?;
     if listen_port == 0 {
         return Err(invalid("本地监听端口无效"));
     }
+    let clean_iface = physical_interface
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(iface) = clean_iface {
+        if !valid_physical_interface_name(iface) {
+            return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+        }
+    }
 
-    let outbound = build_singbox_outbound(node)?;
+    let mut outbound = build_singbox_outbound(node)?;
+    if let Some(obj) = outbound.as_object_mut() {
+        obj.insert("connect_timeout".into(), json!("5s"));
+        if let Some(iface) = clean_iface {
+            obj.insert("bind_interface".into(), json!(iface));
+        }
+    }
     let server_is_ip = node.server.parse::<IpAddr>().is_ok();
 
     let mut outbounds = vec![outbound, json!({ "type": "block", "tag": "block" })];
@@ -694,6 +731,40 @@ pub fn compile_singbox_config(node: &NormalizedOutboundNode, listen_port: u16) -
                     "tag": "dns-remote",
                     "address": "https://1.1.1.1/dns-query",
                     "detour": "proxy-out"
+                }
+            ],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4"
+        })
+    } else if let Some(iface) = clean_iface {
+        outbounds.push(json!({
+            "type": "direct",
+            "tag": "direct-dns-bootstrap",
+            "bind_interface": iface,
+            "connect_timeout": "4s"
+        }));
+        json!({
+            "servers": [
+                {
+                    "tag": "dns-remote",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "proxy-out"
+                },
+                {
+                    "tag": "dns-bootstrap",
+                    "address": "https://223.5.5.5/dns-query",
+                    "detour": "direct-dns-bootstrap"
+                },
+                {
+                    "tag": "dns-bootstrap-backup",
+                    "address": "https://1.12.12.12/dns-query",
+                    "detour": "direct-dns-bootstrap"
+                }
+            ],
+            "rules": [
+                {
+                    "domain": [node.server],
+                    "server": "dns-bootstrap"
                 }
             ],
             "final": "dns-remote",
@@ -758,8 +829,23 @@ pub fn compile_singbox_config(node: &NormalizedOutboundNode, listen_port: u16) -
 /// Compile one isolated, non-TUN, multi-inbound `sing-box` config for bounded batch node probing.
 /// Each `(listen_port, node)` maps strictly 1:1 (`probe-in-i` -> `probe-out-i`), with `final: "block"`.
 pub fn compile_singbox_batch_probe_config(entries: &[(u16, &NormalizedOutboundNode)]) -> Result<Value> {
+    compile_singbox_batch_probe_config_with_interface(entries, None)
+}
+
+pub fn compile_singbox_batch_probe_config_with_interface(
+    entries: &[(u16, &NormalizedOutboundNode)],
+    physical_interface: Option<&str>,
+) -> Result<Value> {
     if entries.is_empty() || entries.len() > 32 {
         return Err(invalid("批量测速节点数量必须在 1–32 之间"));
+    }
+    let clean_iface = physical_interface
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(iface) = clean_iface {
+        if !valid_physical_interface_name(iface) {
+            return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+        }
     }
     let mut used_ports = std::collections::BTreeSet::new();
     let mut inbounds = Vec::with_capacity(entries.len());
@@ -785,6 +871,10 @@ pub fn compile_singbox_batch_probe_config(entries: &[(u16, &NormalizedOutboundNo
         let mut outbound = build_singbox_outbound(node)?;
         if let Some(obj) = outbound.as_object_mut() {
             obj.insert("tag".into(), json!(out_tag));
+            obj.insert("connect_timeout".into(), json!("5s"));
+            if let Some(iface) = clean_iface {
+                obj.insert("bind_interface".into(), json!(iface));
+            }
         }
         outbounds.push(outbound);
         rules.push(json!({
@@ -804,6 +894,40 @@ pub fn compile_singbox_batch_probe_config(entries: &[(u16, &NormalizedOutboundNo
                     "tag": "dns-remote",
                     "address": "https://1.1.1.1/dns-query",
                     "detour": "probe-out-0"
+                }
+            ],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4"
+        })
+    } else if let Some(iface) = clean_iface {
+        outbounds.push(json!({
+            "type": "direct",
+            "tag": "direct-dns-bootstrap",
+            "bind_interface": iface,
+            "connect_timeout": "4s"
+        }));
+        json!({
+            "servers": [
+                {
+                    "tag": "dns-remote",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "probe-out-0"
+                },
+                {
+                    "tag": "dns-bootstrap",
+                    "address": "https://223.5.5.5/dns-query",
+                    "detour": "direct-dns-bootstrap"
+                },
+                {
+                    "tag": "dns-bootstrap-backup",
+                    "address": "https://1.12.12.12/dns-query",
+                    "detour": "direct-dns-bootstrap"
+                }
+            ],
+            "rules": [
+                {
+                    "domain": bootstrap_domains,
+                    "server": "dns-bootstrap"
                 }
             ],
             "final": "dns-remote",
@@ -2109,14 +2233,87 @@ fn split_yaml_kv(line: &str) -> Option<(String, String)> {
 
 fn unquote_yaml(s: &str) -> String {
     let trimmed = s.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        trimmed[1..trimmed.len() - 1].to_string()
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        decode_yaml_unicode_escapes(&trimmed[1..trimmed.len() - 1])
+    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        decode_yaml_unicode_escapes(&trimmed[1..trimmed.len() - 1].replace("''", "'"))
     } else {
-        trimmed.to_string()
+        decode_yaml_unicode_escapes(trimmed)
     }
+}
+
+/// Decodes YAML double-quoted escapes (`\UXXXXXXXX`, `\uXXXX`, `\xXX`, `\"`, `\\`, `\n`, `\t`)
+/// and normalizes already-stored node names containing literal `\U0001F1ED` sequences.
+pub fn normalize_node_display_name(raw: &str) -> String {
+    decode_yaml_unicode_escapes(raw).trim().to_string()
+}
+
+fn decode_yaml_unicode_escapes(input: &str) -> String {
+    if !input.contains('\\') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            match chars[i + 1] {
+                'U' if i + 9 < chars.len() => {
+                    let hex: String = chars[i + 2..i + 10].iter().collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 10;
+                            continue;
+                        }
+                    }
+                }
+                'u' if i + 5 < chars.len() => {
+                    let hex: String = chars[i + 2..i + 6].iter().collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                }
+                'x' if i + 3 < chars.len() => {
+                    let hex: String = chars[i + 2..i + 4].iter().collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                }
+                'n' => {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                'r' => {
+                    i += 2;
+                    continue;
+                }
+                't' => {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                '"' | '\\' | '/' => {
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 fn parse_yaml_bool(s: &str) -> bool {
@@ -2336,5 +2533,28 @@ vless://00000000-0000-4000-8000-000000000009@edge.example.org:443?security=tls&s
         assert_eq!(batch["route"]["rules"][1]["inbound"][0], "probe-in-1");
         assert_eq!(batch["route"]["rules"][1]["outbound"], "probe-out-1");
         assert_eq!(batch["route"]["final"], "block");
+
+        // Verify physical-interface single-hop compilation + rejection of utun interfaces
+        assert!(valid_physical_interface_name("en0"));
+        assert!(valid_physical_interface_name("en7"));
+        assert!(!valid_physical_interface_name("utun6"));
+        assert!(!valid_physical_interface_name("lo0"));
+        assert!(compile_singbox_config_with_interface(&nodes[1], 19201, Some("utun6")).is_err());
+
+        let single_hop =
+            compile_singbox_config_with_interface(&nodes[1], 19201, Some("en0")).unwrap();
+        assert_eq!(single_hop["outbounds"][0]["bind_interface"], "en0");
+        assert_eq!(single_hop["outbounds"][0]["connect_timeout"], "5s");
+        assert_eq!(single_hop["outbounds"][2]["tag"], "direct-dns-bootstrap");
+        assert_eq!(single_hop["outbounds"][2]["bind_interface"], "en0");
+        assert_eq!(
+            single_hop["dns"]["servers"][1]["address"],
+            "https://223.5.5.5/dns-query"
+        );
+        assert_eq!(
+            single_hop["dns"]["servers"][2]["address"],
+            "https://1.12.12.12/dns-query"
+        );
+        assert_eq!(single_hop["route"]["final"], "block");
     }
 }

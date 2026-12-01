@@ -315,6 +315,9 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
         script_source: None,
         desktop_sandbox_compat_no_sandbox: false,
         extra_deny_read_write_paths: vec![],
+        block_external_bypasses: true,
+        allow_loopback_oauth_callback: false,
+        isolated_browser_profile_dir: None,
     };
     let resp = register_helper_with_daemon(&sock_path, req, true, &sbpl).unwrap();
     assert!(resp.accepted, "owned hardened peer registration: {resp:?}");
@@ -836,6 +839,9 @@ app.run()
         script_source: None,
         desktop_sandbox_compat_no_sandbox: false,
         extra_deny_read_write_paths: vec![],
+        block_external_bypasses: true,
+        allow_loopback_oauth_callback: false,
+        isolated_browser_profile_dir: None,
     };
     let req_json = serde_json::to_string(&req_template).unwrap();
     let real_helper_dispatch = tmp.0.join("watch-helper-dispatch");
@@ -909,7 +915,7 @@ app.run()
     let window_state = fs::read_to_string(&window_state_file).expect("read window_state.txt");
     assert!(window_state.contains("WINDOW_READY=1"));
     assert!(window_state.contains(&format!("PROXY=http://{gw_addr}")));
-    assert!(window_state.contains("SANDBOX=1"));
+    assert!(window_state.contains("SANDBOX=\n") || window_state.ends_with("SANDBOX="));
 
     // Verify `SandboxLaunchRegistry` recorded the registered desktop instance,
     // and transition it to `ExecVerified` via `reconcile_process_trees()` (R3/R5.2)
@@ -1180,6 +1186,9 @@ fn n3b_legacy_script_fields_cannot_replace_current_approval() {
         script_source: None,
         desktop_sandbox_compat_no_sandbox: false,
         extra_deny_read_write_paths: vec![],
+        block_external_bypasses: true,
+        allow_loopback_oauth_callback: false,
+        isolated_browser_profile_dir: None,
     };
     assert_eq!(req.validate().unwrap_err().code, "invalid_script_launch_contract");
 
@@ -1261,4 +1270,129 @@ fn n3c_unsupported_shell_script_never_enters_discovery_approvals() {
     let manifest = discovery.approved_manifest(&snap).unwrap();
     assert!(manifest.script_combos.is_empty());
     assert!(!manifest.targets.contains_key(script.to_str().unwrap()));
+}
+
+#[test]
+fn container_sockets_and_cross_product_webcache_are_denied_and_controlled_browser_stays_out_of_ai_catalog() {
+    use claude_watch_runtime::{
+        commands::SystemRunner,
+        native,
+        target_discovery::{select_controlled_browser, DiscoveryHandle, DiscoveryInputs},
+    };
+
+    let (tmp, _) = make_temp_store("cw-controlled-browser-contracts");
+    let home = fs::canonicalize(&tmp.0).unwrap();
+
+    // 1. Docker / OrbStack / Colima / Podman sockets and cross-product webcache isolation.
+    let claude_denies =
+        DesktopManagedEntrySpec::target_deny_read_write_paths(LaunchTarget::ClaudeCli, false, &home);
+    let openai_denies = DesktopManagedEntrySpec::target_deny_read_write_paths(
+        LaunchTarget::ChatgptDesktop,
+        true,
+        &home,
+    );
+    for denies in [&claude_denies, &openai_denies] {
+        assert!(denies.contains(&"/var/run/docker.sock".to_string()));
+        assert!(denies.contains(&"/private/var/run/docker.sock".to_string()));
+        assert!(denies.contains(&home.join(".docker/run").to_string_lossy().into_owned()));
+        assert!(denies.contains(&home.join(".orbstack/run").to_string_lossy().into_owned()));
+        assert!(denies.contains(&home.join(".colima").to_string_lossy().into_owned()));
+        assert!(denies.contains(
+            &home
+                .join(".local/share/containers/podman")
+                .to_string_lossy()
+                .into_owned()
+        ));
+    }
+    let openai_webcache = home
+        .join(".cache/io.darwin.webcache/openai")
+        .to_string_lossy()
+        .into_owned();
+    let claude_webcache = home
+        .join(".cache/io.darwin.webcache/claude")
+        .to_string_lossy()
+        .into_owned();
+    assert!(claude_denies.contains(&openai_webcache));
+    assert!(!claude_denies.contains(&claude_webcache));
+    assert!(openai_denies.contains(&claude_webcache));
+    assert!(!openai_denies.contains(&openai_webcache));
+
+    // 2. Empty isolated home reports `controlled_browser_unavailable`.
+    assert_eq!(
+        select_controlled_browser(&home).unwrap_err().code,
+        "controlled_browser_unavailable"
+    );
+
+    // 3. Stage Brave and Google Chrome in isolated `~/Applications`; Chrome wins priority,
+    //    both browser executables + Chromium versioned helpers enter `ApprovedDiscoveryManifest`,
+    //    and personal Chrome NEVER enters `desktop_specs` or `Sampler`'s unmanaged AI catalog!
+    let apps_dir = home.join("Applications");
+    let stage_browser = |bundle_name: &str, bundle_id: &str, exe_name: &str| -> (PathBuf, PathBuf) {
+        let bundle = apps_dir.join(bundle_name);
+        let macos = bundle.join("Contents/MacOS");
+        let helper_macos = bundle
+            .join("Contents/Frameworks")
+            .join(format!("{exe_name} Framework.framework/Versions/131.0.6778.205/Helpers"))
+            .join(format!("{exe_name} Helper (Renderer).app/Contents/MacOS"));
+        fs::create_dir_all(&macos).unwrap();
+        fs::create_dir_all(&helper_macos).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+  <key>CFBundleExecutable</key><string>{exe_name}</string>
+</dict></plist>"#
+            ),
+        )
+        .unwrap();
+        let main_exe = macos.join(exe_name);
+        fs::write(&main_exe, format!("#!/bin/sh\necho {exe_name}\n")).unwrap();
+        fs::set_permissions(&main_exe, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let helper_exe = helper_macos.join(format!("{exe_name} Helper (Renderer)"));
+        fs::write(&helper_exe, format!("#!/bin/sh\necho {exe_name}-renderer\n")).unwrap();
+        fs::set_permissions(&helper_exe, fs::Permissions::from_mode(0o755)).unwrap();
+        (
+            fs::canonicalize(&main_exe).unwrap(),
+            fs::canonicalize(&helper_exe).unwrap(),
+        )
+    };
+
+    let (brave_exe, brave_helper) =
+        stage_browser("Brave Browser.app", "com.brave.Browser", "Brave Browser");
+    assert_eq!(select_controlled_browser(&home).unwrap().bundle_id, "com.brave.Browser");
+
+    let (chrome_exe, chrome_helper) =
+        stage_browser("Google Chrome.app", "com.google.Chrome", "Google Chrome");
+    let selected = select_controlled_browser(&home).unwrap();
+    assert_eq!(selected.app_name, "Google Chrome");
+    assert_eq!(selected.bundle_id, "com.google.Chrome");
+    assert_eq!(selected.executable, chrome_exe);
+
+    let discovery = DiscoveryHandle::new(DiscoveryInputs::for_home(&home));
+    let runner = SystemRunner::new(native::built_observer_path().unwrap()).unwrap();
+    let snap = discovery.refresh(&runner, native::now());
+    assert!(
+        snap.targets.is_empty(),
+        "personal host browsers must never become AI targets: {:?}",
+        snap.targets
+    );
+    let trusted_ai_paths = snap.process_paths(false);
+    assert!(
+        trusted_ai_paths.desktop_catalog.unwrap_or_default().is_empty(),
+        "personal host browsers must never enter Sampler desktop_catalog"
+    );
+
+    let manifest = discovery.approved_manifest(&snap).unwrap();
+    assert!(
+        manifest.desktop_specs.is_empty(),
+        "browsers must not be added to AI desktop_specs"
+    );
+    assert!(manifest.targets.contains_key(chrome_exe.to_str().unwrap()));
+    assert!(manifest.targets.contains_key(brave_exe.to_str().unwrap()));
+    assert!(manifest.children.contains_key(chrome_helper.to_str().unwrap()));
+    assert!(manifest.children.contains_key(brave_helper.to_str().unwrap()));
 }

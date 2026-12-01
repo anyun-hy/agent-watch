@@ -17,15 +17,48 @@ pub const KEYCHAIN_MACH_SERVICES: [&str; 5] = [
     "com.apple.security.agent",
 ];
 
+pub const DEFAULT_LOCAL_PROXY_DENY_PORTS: [u16; 9] = [
+    7890, 7891, 7897, 9090, 9097, 1080, 1087, 6152, 6153,
+];
+
 #[cfg(test)]
 pub fn capabilities(gateway: SocketAddr, denied_ports: &[u16]) -> Result<CapabilitySet, String> {
     capabilities_with_denied_paths(gateway, denied_ports, &[])
 }
 
+#[cfg(test)]
 pub fn capabilities_with_denied_paths(
     gateway: SocketAddr,
     denied_ports: &[u16],
     extra_deny_read_write_paths: &[String],
+) -> Result<CapabilitySet, String> {
+    capabilities_for_target(gateway, denied_ports, extra_deny_read_write_paths, false)
+}
+
+#[cfg(test)]
+pub fn capabilities_for_target(
+    gateway: SocketAddr,
+    denied_ports: &[u16],
+    extra_deny_read_write_paths: &[String],
+    isolate_host_process_list: bool,
+) -> Result<CapabilitySet, String> {
+    capabilities_for_request(
+        gateway,
+        denied_ports,
+        extra_deny_read_write_paths,
+        isolate_host_process_list,
+        false,
+        false,
+    )
+}
+
+pub fn capabilities_for_request(
+    gateway: SocketAddr,
+    denied_ports: &[u16],
+    extra_deny_read_write_paths: &[String],
+    isolate_host_process_list: bool,
+    block_external_bypasses: bool,
+    allow_loopback_oauth_callback: bool,
 ) -> Result<CapabilitySet, String> {
     if gateway.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
         || gateway.port() == 0
@@ -54,6 +87,27 @@ pub fn capabilities_with_denied_paths(
         "(allow network-bind (subpath \"/var/folders\") (subpath \"/private/var/folders\") (subpath \"/tmp\") (subpath \"/private/tmp\"))",
     )
     .map_err(|error| error.to_string())?;
+
+    if isolate_host_process_list {
+        caps.add_platform_rule("(deny process-info*)")
+            .map_err(|error| error.to_string())?;
+        caps.add_platform_rule("(allow process-info* (target self))")
+            .map_err(|error| error.to_string())?;
+        caps.add_platform_rule("(allow process-info* (target same-sandbox))")
+            .map_err(|error| error.to_string())?;
+    }
+
+    if block_external_bypasses {
+        for rule in [
+            "(deny lsopen)",
+            "(deny appleevent-send)",
+            "(deny mach-lookup (global-name \"com.apple.virtualization.virtualmachine\"))",
+            "(deny mach-lookup (global-name \"com.apple.vmnet\"))",
+        ] {
+            caps.add_platform_rule(rule)
+                .map_err(|error| error.to_string())?;
+        }
+    }
 
     let mut deny_subpaths = BTreeSet::new();
     for raw in extra_deny_read_write_paths {
@@ -84,14 +138,50 @@ pub fn capabilities_with_denied_paths(
         .map_err(|error| error.to_string())?;
     }
 
+    // nono emits `(allow network...)` / `(deny network...)` platform rules AFTER
+    // its `ProxyOnly` section in exact insertion order. When OAuth loopback
+    // callbacks are enabled, permit ephemeral localhost TCP first, then deny
+    // common local proxy ports + explicit denied ports, and finally re-affirm
+    // outbound access to the Watch gateway port.
+    if allow_loopback_oauth_callback {
+        for rule in [
+            "(allow network-bind (local tcp \"localhost:*\"))",
+            "(allow network-inbound (local tcp \"localhost:*\"))",
+            "(allow network-outbound (remote tcp \"localhost:*\"))",
+        ] {
+            caps.add_platform_rule(rule)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+
     // Seatbelt only accepts `localhost` or `*` here, not a literal IP. Its
     // localhost grant includes more than the configured 127.0.0.1 spelling.
     // Production therefore requires the system broker to reserve this port
     // on BOTH IPv4 and IPv6 wildcard listeners, with no port sharing. The
     // application is configured for 127.0.0.1; IPv6 is reserved, not forwarded.
+    let mut effective_denied_ports = Vec::new();
+    if allow_loopback_oauth_callback {
+        for port in DEFAULT_LOCAL_PROXY_DENY_PORTS {
+            if port != gateway.port() && !effective_denied_ports.contains(&port) {
+                effective_denied_ports.push(port);
+            }
+        }
+    }
     for &port in denied_ports.iter().filter(|port| **port != 0) {
+        if !effective_denied_ports.contains(&port) {
+            effective_denied_ports.push(port);
+        }
+    }
+    for port in effective_denied_ports {
         caps.add_platform_rule(format!(
             "(deny network-outbound (remote tcp \"localhost:{port}\"))"
+        ))
+        .map_err(|error| error.to_string())?;
+    }
+    if allow_loopback_oauth_callback {
+        caps.add_platform_rule(format!(
+            "(allow network-outbound (remote tcp \"localhost:{}\"))",
+            gateway.port()
         ))
         .map_err(|error| error.to_string())?;
     }
@@ -269,6 +359,79 @@ mod tests {
         }
         assert!(capabilities("127.0.0.1:18789".parse().unwrap(), &[18789]).is_err());
         assert!(capabilities("127.0.0.1:18789".parse().unwrap(), &[7890]).is_ok());
+
+        let desktop_caps = capabilities_for_target(
+            "127.0.0.1:18789".parse().unwrap(),
+            &[7890],
+            &["/Applications/Agent Watch.app".into()],
+            true,
+        )
+        .unwrap();
+        let desktop_rules = desktop_caps.platform_rules().join("\n");
+        assert!(desktop_rules.contains("(deny process-info*)"));
+        assert!(desktop_rules.contains("(allow process-info* (target same-sandbox))"));
+        assert!(desktop_rules.contains("(deny file-read* file-write* (subpath \"/Applications/Agent Watch.app\"))"));
+
+        let cli_caps = capabilities_for_target(
+            "127.0.0.1:18789".parse().unwrap(),
+            &[7890],
+            &[],
+            false,
+        )
+        .unwrap();
+        assert!(!cli_caps.platform_rules().join("\n").contains("(deny process-info*)"));
+
+        let hardened_cli_caps = capabilities_for_request(
+            "127.0.0.1:18789".parse().unwrap(),
+            &[19999],
+            &["/var/run/docker.sock".into()],
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        let rules = hardened_cli_caps.platform_rules();
+        assert!(rules.iter().any(|r| r == "(deny lsopen)"));
+        assert!(rules.iter().any(|r| r == "(deny appleevent-send)"));
+        assert!(rules.iter().any(|r| {
+            r == "(deny mach-lookup (global-name \"com.apple.virtualization.virtualmachine\"))"
+        }));
+        assert!(rules
+            .iter()
+            .any(|r| r == "(deny mach-lookup (global-name \"com.apple.vmnet\"))"));
+
+        let bind_idx = rules
+            .iter()
+            .position(|r| r == "(allow network-bind (local tcp \"localhost:*\"))")
+            .expect("oauth loopback bind");
+        let inbound_idx = rules
+            .iter()
+            .position(|r| r == "(allow network-inbound (local tcp \"localhost:*\"))")
+            .expect("oauth loopback inbound");
+        let wildcard_out_idx = rules
+            .iter()
+            .position(|r| r == "(allow network-outbound (remote tcp \"localhost:*\"))")
+            .expect("oauth loopback outbound");
+        for denied_port in [7890u16, 7891, 7897, 9090, 9097, 1080, 1087, 6152, 6153, 19999] {
+            let deny_idx = rules
+                .iter()
+                .position(|r| {
+                    r == &format!("(deny network-outbound (remote tcp \"localhost:{denied_port}\"))")
+                })
+                .unwrap_or_else(|| panic!("missing deny for port {denied_port}"));
+            assert!(
+                bind_idx < deny_idx && inbound_idx < deny_idx && wildcard_out_idx < deny_idx,
+                "loopback wildcard rules must precede proxy port deny {denied_port}"
+            );
+            let gw_allow_idx = rules
+                .iter()
+                .rposition(|r| r == "(allow network-outbound (remote tcp \"localhost:18789\"))")
+                .expect("final gateway allow");
+            assert!(
+                deny_idx < gw_allow_idx,
+                "gateway port allow must follow proxy port denies"
+            );
+        }
     }
 
     #[test]

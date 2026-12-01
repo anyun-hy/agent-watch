@@ -44,6 +44,8 @@ pub struct Config {
     pub auto_update: bool,
     pub auto_check_on_open: bool,
     pub return_to_overview_after_launch: bool,
+    #[serde(default = "default_true")]
+    pub block_external_bypasses: bool,
     pub expected_egress: Vec<String>,
     pub expected_resolvers: Vec<String>,
     /// Legacy prelaunch history policy. It never permits changing a running session's IP.
@@ -105,6 +107,7 @@ impl Default for Config {
             auto_update: false,
             auto_check_on_open: true,
             return_to_overview_after_launch: false,
+            block_external_bypasses: true,
             expected_egress: Vec::new(),
             expected_resolvers: Vec::new(),
             allow_ip_change: true,
@@ -122,17 +125,30 @@ impl Default for Config {
         }
     }
 }
+fn default_true() -> bool {
+    true
+}
+
 fn invalid(detail: &str) -> CoreError {
     CoreError::new("invalid_config", detail)
 }
 
 impl Config {
     pub fn default_for_new_install() -> Self {
-        Self {
+        let mut cfg = Self {
             schema: 2,
             network_backend: Some(NetworkBackendKind::Seatbelt),
             ..Self::default()
+        };
+        let mut approved = Vec::with_capacity(4);
+        for criterion in ["cn", "dns", "ip", "webrtc"] {
+            let key = format!("gpt_close_{criterion}");
+            cfg.policy_actions.insert(key.clone(), "force".into());
+            approved.push(key);
         }
+        approved.sort();
+        cfg.gpt_force_approved_v1 = approved;
+        cfg
     }
 
     pub fn effective_network_backend(&self) -> NetworkBackendKind {
@@ -834,5 +850,48 @@ mod protection_tests {
         assert!(customized.require_stun_for(LaunchTarget::ChatgptDesktop));
         assert!(customized.require_pinned_rules_for(LaunchTarget::ClaudeDesktop));
         assert!(!customized.require_pinned_rules_for(LaunchTarget::CodexDesktop));
+    }
+
+    #[test]
+    fn new_install_defaults_both_claude_and_openai_to_force_across_all_residence_drift_codes() {
+        let new_install = Config::default_for_new_install();
+        assert_eq!(new_install.schema, 2);
+        for code in [
+            "egress_ip_changed",
+            "egress_country_cn",
+            "egress_country_changed",
+            "egress_city_changed",
+            "egress_asn_changed",
+            "egress_hosting_risk",
+            "dns_egress_changed",
+            "webrtc_egress_changed",
+        ] {
+            assert_eq!(new_install.close_action(code, Provider::Claude), "force", "{code}");
+            assert_eq!(new_install.close_action(code, Provider::Chatgpt), "force", "{code}");
+            assert_eq!(new_install.close_action(code, Provider::Codex), "force", "{code}");
+        }
+        let roundtripped = Config::from_value(new_install.value().unwrap()).unwrap();
+        assert_eq!(roundtripped, new_install);
+    }
+
+    #[test]
+    fn block_external_bypasses_defaults_true_and_supports_explicit_toggle() {
+        assert!(Config::default().block_external_bypasses);
+        assert!(Config::default_for_new_install().block_external_bypasses);
+        let legacy_missing = Config::from_value(json!({"schema": 1})).unwrap();
+        assert!(legacy_missing.block_external_bypasses);
+
+        let explicit_off = Config::from_value(json!({"block_external_bypasses": false})).unwrap();
+        assert!(!explicit_off.block_external_bypasses);
+        assert_eq!(
+            Config::from_value(explicit_off.value().unwrap()).unwrap(),
+            explicit_off
+        );
+        assert_eq!(
+            Config::from_value(json!({"block_external_bypasses": "no"}))
+                .unwrap_err()
+                .code,
+            "invalid_config"
+        );
     }
 }

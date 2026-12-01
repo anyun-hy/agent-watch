@@ -413,6 +413,9 @@ fn controlled_launch_and_evidence_types_roundtrip_and_validate() {
         script_source: None,
         desktop_sandbox_compat_no_sandbox: false,
         extra_deny_read_write_paths: vec![],
+        block_external_bypasses: true,
+        allow_loopback_oauth_callback: false,
+        isolated_browser_profile_dir: None,
     };
     req.validate().unwrap();
     let raw = serde_json::to_value(&req).unwrap();

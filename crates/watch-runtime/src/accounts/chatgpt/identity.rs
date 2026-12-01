@@ -197,7 +197,35 @@ pub fn read<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<Value> {
     store.paths.require_owner(uid)?;
     let source = match current_source(store, runner)? {
         Ok(s) => s,
-        Err(info) => return Ok(info),
+        Err(info) => {
+            // Offline whitelist credential-bundle fallback: inspect `~/.codex/auth.json`
+            // directly without starting `ChatGPT.app` or exposing any token values.
+            let reading = crate::accounts::chatgpt_bundle::inspect_codex_auth(
+                store,
+                &store.paths.home.join(".codex"),
+            );
+            if reading.login_state == "logged_in" {
+                if let Some(email) = reading.email.clone() {
+                    let bundle_state = crate::accounts::chatgpt_bundle::read_bundle_state(store);
+                    let tok = crate::accounts::chatgpt_bundle::offline_chatgpt_source_token(
+                        store,
+                        Some(&email),
+                    );
+                    return Ok(json!({
+                        "state": "logged_in",
+                        "detail": "已从本机 ~/.codex/auth.json 离线核对 ChatGPT 账号（无需打开桌面端，可直接保存至槽位）。",
+                        "email": email,
+                        "display_name": reading.display_name,
+                        "plan_type": reading.plan_type,
+                        "device_id_short": reading.device_id_short,
+                        "slot": bundle_state.active_slot,
+                        "source_token": tok,
+                        "offline_bundle": true
+                    }));
+                }
+            }
+            return Ok(info);
+        }
     };
     let Some(directory) = login::directory(store, source.profile).1 else {
         return Ok(notice("unknown", "当前资料目录不可读。"));
@@ -252,8 +280,19 @@ pub fn read<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<Value> {
             let digest = super::super::hex_digest(
                 Sha256::digest(public_facts.to_string().as_bytes()).as_slice(),
             );
-            json!({"state":"logged_in","detail":"已从当前桌面资料核对 ChatGPT 账号。",
-                "email":email,"source_token":digest,"slot":source.slot,"profile":source.profile,"process":id})
+            let local_auth = crate::accounts::chatgpt_bundle::inspect_codex_auth(store, &home);
+            json!({
+                "state":"logged_in",
+                "detail":"已从当前桌面资料核对 ChatGPT 账号。",
+                "email":email,
+                "display_name": local_auth.display_name,
+                "plan_type": local_auth.plan_type,
+                "device_id_short": local_auth.device_id_short,
+                "source_token":digest,
+                "slot":source.slot,
+                "profile":source.profile,
+                "process":id
+            })
         }
     })
 }

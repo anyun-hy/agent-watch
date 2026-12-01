@@ -200,10 +200,12 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 .selected_node_id
                 .as_deref()
                 .and_then(|id| nodes.iter().find(|n| n.id == id).cloned());
+            let active_phys_iface = managed_vpn::detect_active_physical_interface();
             Ok(Some(json!({
                 "status": "ok",
                 "mode": mode.as_str(),
                 "managed_config": managed,
+                "active_physical_interface": active_phys_iface,
                 "runtime": runtime_state,
                 "core": core_info,
                 "service": service,
@@ -211,6 +213,30 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "selected_node": selected_node,
                 "node_count": nodes.len(),
                 "nodes": nodes,
+            })))
+        }
+        "egress-route" => {
+            request.require_apply()?;
+            let relay_via_host = request.flag("relay-via-host-vpn");
+            let saved = config_store.set_managed_vpn_relay_via_host_vpn(relay_via_host)?;
+            native::notify_channel_update();
+            let active_phys = managed_vpn::detect_active_physical_interface();
+            let msg = if relay_via_host {
+                "已切换为「借道本机前置隧道（纯海外落地 IP 模式）」。".to_string()
+            } else {
+                format!(
+                    "已切换为「直走硬件网卡{}单跳直出（绕开外置 TUN 零套娃）」。",
+                    active_phys
+                        .as_deref()
+                        .map(|i| format!(" ({i}) "))
+                        .unwrap_or_else(|| " ".into())
+                )
+            };
+            Ok(Some(json!({
+                "status": "ok",
+                "managed_config": saved.managed_vpn,
+                "active_physical_interface": active_phys,
+                "message": msg,
             })))
         }
         "nodes" => {
@@ -321,9 +347,23 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             };
 
             if preview_only {
-                let text = text_payload.ok_or_else(|| {
-                    CoreError::new("invalid_vpn_profile", "预览模式仅支持本地文本片段，远程订阅请直接导入")
-                })?;
+                if let Some(url) = remote_url.filter(|u| !u.trim().is_empty()) {
+                    let (resolved_label, quota, summaries) = vault.preview_remote_subscription(
+                        &url,
+                        label_override.as_deref(),
+                        provider,
+                    )?;
+                    return Ok(Some(json!({
+                        "status": "ok",
+                        "preview": true,
+                        "remote": true,
+                        "subscription_label": resolved_label,
+                        "quota": quota,
+                        "count": summaries.len(),
+                        "nodes": summaries,
+                    })));
+                }
+                let text = text_payload.unwrap_or_default();
                 let parsed = parse_nodes_from_text(&text, provider, Some("preview"))?;
                 let summaries: Vec<_> = parsed.iter().map(|n| n.redacted_summary(None)).collect();
                 return Ok(Some(json!({

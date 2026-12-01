@@ -1245,6 +1245,7 @@ impl SandboxLaunchRegistry {
         let expected_uid = guard.verifier.expected_uid;
         let inst_ids: Vec<String> = guard.instances.keys().cloned().collect();
 
+        let mut tree_changed = false;
         for inst_id in inst_ids {
             let Some(inst) = guard.instances.get(&inst_id).cloned() else {
                 continue;
@@ -1326,6 +1327,7 @@ impl SandboxLaunchRegistry {
                             m.verified_executable = Some(canon_main);
                             m.state = ManagedInstanceState::ExecVerified;
                             m.updated_at = now;
+                            tree_changed = true;
                         } else if m.state == ManagedInstanceState::ExecVerified
                             && m.exec_identity.as_ref() != Some(&tok)
                         {
@@ -1447,11 +1449,15 @@ impl SandboxLaunchRegistry {
                 if !main_alive_and_matching && valid_children.is_empty() {
                     m.state = ManagedInstanceState::Exited;
                     m.updated_at = now;
+                    tree_changed = true;
                 }
                 std::mem::replace(&mut m.controlled_subtree_pids, valid_children.clone())
             } else {
                 Vec::new()
             };
+            if old_children != valid_children {
+                tree_changed = true;
+            }
             for old_child in old_children {
                 if !valid_children.contains(&old_child) {
                     guard.pid_to_instance.remove(&old_child);
@@ -1466,6 +1472,9 @@ impl SandboxLaunchRegistry {
         guard.visibility_tokens.retain(|_, token| token.audit_token.as_ref().is_some_and(|audit|
             claude_watch_system::process_audit_token_matches(token.pid, token.uid, token.start_seconds, token.start_microseconds, audit)));
         Self::rebuild_image_approvals(&mut guard);
+        if tree_changed {
+            guard.changes.publish();
+        }
         let out: Vec<ManagedLaunchInstance> = guard.instances.values().cloned().collect();
         drop(guard);
         self.persist_instances();

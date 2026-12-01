@@ -8,8 +8,9 @@ use crate::storage::{sha256, StateStore};
 use claude_watch_core::{
     error::{CoreError, Result},
     vpn_profile::{
-        parse_nodes_from_text, parse_subscription_userinfo, ManagedVpnProviderKind, NodeProbeStats,
-        NormalizedOutboundNode, RedactedNodeSummary, SubscriptionQuota,
+        normalize_node_display_name, parse_nodes_from_text, parse_subscription_userinfo,
+        ManagedVpnProviderKind, NodeProbeStats, NormalizedOutboundNode, RedactedNodeSummary,
+        SubscriptionQuota,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -112,27 +113,60 @@ impl VpnVaultStore {
         Self { storage }
     }
 
+    const BLOB_KEY: &'static str = "vpn-vault-v1";
+
     pub fn path(&self) -> PathBuf {
+        crate::encrypted_vault::blob_path(&self.storage, Self::BLOB_KEY)
+            .unwrap_or_else(|_| self.legacy_path())
+    }
+
+    pub fn legacy_path(&self) -> PathBuf {
         self.storage.paths.watch().join("vpn-vault.json")
     }
 
     pub fn load(&self) -> Result<VpnVault> {
-        let p = self.path();
-        if !p.exists() {
-            return Ok(VpnVault::default());
+        let mut vault = match crate::encrypted_vault::read_blob_json::<VpnVault>(
+            &self.storage,
+            Self::BLOB_KEY,
+        ) {
+            Ok(Some(v)) => v,
+            Err(e) => return Err(e),
+            Ok(None) => {
+                let p = self.legacy_path();
+                if !p.exists() {
+                    return Ok(VpnVault::default());
+                }
+                let val = self.storage.read_json(&p, json!({}))?;
+                let migrated: VpnVault = serde_json::from_value(val).map_err(|_| {
+                    CoreError::new("vpn_vault_corrupted", "内置 VPN 私密凭据库格式无效")
+                })?;
+                if self.save_locked(&migrated).is_ok() {
+                    crate::encrypted_vault::scrub_and_remove_file(&p);
+                }
+                migrated
+            }
+        };
+        let mut repaired = false;
+        for node in &mut vault.nodes {
+            let clean = normalize_node_display_name(&node.name);
+            if !clean.is_empty() && clean != node.name {
+                node.name = clean;
+                repaired = true;
+            }
         }
-        let val = self.storage.read_json(&p, json!({}))?;
-        let vault: VpnVault = serde_json::from_value(val)
-            .map_err(|_| CoreError::new("vpn_vault_corrupted", "内置 VPN 私密凭据库格式无效"))?;
+        if repaired {
+            let _ = self.save_locked(&vault);
+        }
         Ok(vault)
     }
 
     fn save_locked(&self, vault: &VpnVault) -> Result<()> {
-        let dir = self.storage.paths.watch();
-        self.storage.private_dir(&dir)?;
-        let val = serde_json::to_value(vault)
-            .map_err(|_| CoreError::new("vpn_vault_encode_failed", "内置 VPN 凭据序列化失败"))?;
-        self.storage.atomic_json(&self.path(), &val)
+        crate::encrypted_vault::write_blob_json(&self.storage, Self::BLOB_KEY, vault)?;
+        let legacy = self.legacy_path();
+        if legacy.exists() {
+            crate::encrypted_vault::scrub_and_remove_file(&legacy);
+        }
+        Ok(())
     }
 
     pub fn node_by_id(&self, id: &str) -> Result<Option<NormalizedOutboundNode>> {
@@ -310,6 +344,38 @@ impl VpnVaultStore {
             CoreError::new("vpn_service_unconfigured", "尚未配置自带 VPN 服务接入地址")
         })?;
         self.sync_from_url_with_fetcher(&service, now_secs, fetch_remote_text)
+    }
+
+    pub fn preview_remote_subscription(
+        &self,
+        url: &str,
+        label: Option<&str>,
+        provider_kind: ManagedVpnProviderKind,
+    ) -> Result<(String, Option<SubscriptionQuota>, Vec<RedactedNodeSummary>)> {
+        let parsed_url = validate_service_url(url, false)?;
+        let clean_url = parsed_url.as_str().to_string();
+        let fallback_label = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                parsed_url
+                    .host_str()
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or("远程订阅")
+                    .to_string()
+            });
+        let resp = fetch_remote_subscription(&clean_url)?;
+        let final_label = if label.map(str::trim).filter(|s| !s.is_empty()).is_some() {
+            fallback_label
+        } else {
+            resp.profile_title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(fallback_label)
+        };
+        let parsed = parse_nodes_from_text(&resp.body, provider_kind, Some("preview"))?;
+        let summaries: Vec<_> = parsed.iter().map(|n| n.redacted_summary(None)).collect();
+        Ok((final_label, Some(resp.quota), summaries))
     }
 
     pub fn import_remote_subscription(

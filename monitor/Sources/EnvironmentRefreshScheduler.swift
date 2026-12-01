@@ -1,62 +1,88 @@
 import Foundation
 
-/// Debounces snapshot-derived proxy context before starting a costly
-/// environment observation. Empty/transient contexts never count as a change.
+/// Event-driven coordinator for full environment synchronization.
+/// Triggers once on initial verified context and thereafter only when the
+/// composite network context (proxy/node/selector-chain/epoch/exit-IP) changes
+/// or an explicit refresh is requested — never on a periodic timer.
 struct EnvironmentRefreshScheduler {
-    static let interval: TimeInterval = 60
-    enum Trigger: Equatable { case initial, changed, interval, retry }
+    enum Trigger: Equatable { case initial, changed, manual, retry }
     private(set) var stableContext: String?
-    private var candidateContext: String?
-    private var consecutiveCandidateCount = 0
-    private var candidateSample: Date?
-    private var expiresAt: Date?
-    var nextCheck: Date? { inFlight ? nil : retryAfter ?? expiresAt }
+    private var refreshRequested = false
     private var retryAfter: Date?
+    private var retryContext: String?
     private var failures = 0
     private(set) var inFlight = false
     var isInFlight: Bool { inFlight }
+    var nextCheck: Date? { inFlight ? nil : retryAfter }
 
     mutating func requestRefresh() {
-        expiresAt = nil
+        refreshRequested = true
+        retryAfter = nil
+        retryContext = nil
+    }
+
+    /// Adopts an enriched key describing the already-verified network state
+    /// without firing a duplicate observation round.
+    mutating func adoptEquivalentContext(_ context: String) {
+        guard !context.isEmpty, stableContext != nil, !inFlight, !refreshRequested, retryAfter == nil else {
+            return
+        }
+        stableContext = context
     }
 
     mutating func claim(context: String?, now: Date, switcherBusy: Bool, observedAt: Date? = nil) -> Trigger? {
+        _ = observedAt
         guard !inFlight, !switcherBusy else { return nil }
-        guard let context, !context.isEmpty else {
-            candidateContext = nil; candidateSample = nil; consecutiveCandidateCount = 0
+        guard let context, !context.isEmpty else { return nil }
+        let trigger: Trigger
+        if refreshRequested {
+            trigger = stableContext == nil ? .initial : .manual
+        } else if let retryAfter {
+            if let retryContext, context != retryContext {
+                self.retryAfter = nil
+                self.retryContext = nil
+                failures = 0
+                if stableContext == nil {
+                    trigger = .initial
+                } else if stableContext != context {
+                    trigger = .changed
+                } else {
+                    return nil
+                }
+            } else {
+                guard now >= retryAfter else { return nil }
+                trigger = .retry
+            }
+        } else if stableContext == nil {
+            trigger = .initial
+        } else if stableContext != context {
+            trigger = .changed
+        } else {
             return nil
         }
-        let sample = observedAt ?? now
-        if context != candidateContext {
-            candidateContext = context; candidateSample = sample; consecutiveCandidateCount = 1
-        } else if candidateSample.map({ sample > $0 }) ?? true {
-            candidateSample = sample; consecutiveCandidateCount = 2
-        }
-        guard consecutiveCandidateCount >= 2 else { return nil }
-        let trigger: Trigger
-        if let retryAfter {
-            guard now >= retryAfter else { return nil }
-            trigger = .retry
-        } else if stableContext == nil { trigger = .initial }
-        else if stableContext != context { trigger = .changed }
-        else if expiresAt.map({ now >= $0 }) ?? true { trigger = .interval }
-        else { return nil }
         inFlight = true
+        refreshRequested = false
         return trigger
     }
 
-    mutating func complete(context: String?, accepted: Bool, now: Date, validUntil: Double? = nil) {
+    mutating func complete(context: String?, accepted: Bool, now: Date, validUntil: Double? = nil, superseded: Bool = false) {
+        _ = validUntil
         inFlight = false
+        if superseded {
+            retryAfter = nil
+            retryContext = nil
+            failures = 0
+            return
+        }
         guard accepted, let context, !context.isEmpty else {
             failures += 1
+            retryContext = context
             retryAfter = now.addingTimeInterval(min(30, Double(5 * (1 << min(failures - 1, 2)))))
             return
         }
         stableContext = context
-        candidateContext = context
-        consecutiveCandidateCount = max(consecutiveCandidateCount, 2)
-        expiresAt = validUntil.flatMap { $0.isFinite ? Date(timeIntervalSince1970: $0) : nil } ?? now.addingTimeInterval(Self.interval)
         retryAfter = nil
+        retryContext = nil
         failures = 0
     }
 }

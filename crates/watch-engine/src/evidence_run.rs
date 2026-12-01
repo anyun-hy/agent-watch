@@ -199,6 +199,54 @@ fn session_inputs(store: &StateStore, path: &std::path::Path) -> Value {
     }
 }
 
+/// Extracts only the authoritative `(context_id, egress_ip, vpn_epoch, chain)`
+/// fields from `channel-supervision.json` so routine status/heartbeat/flow
+/// publications on `"io.local.watchpanel.channel_update"` do NOT wake DNS/WebRTC
+/// background probing when `(context_id, egress_ip)` has not changed.
+fn channel_network_key(store: &StateStore) -> Value {
+    let frame = claude_watch_runtime::channel_policy_status::read_frame(store);
+    serde_json::json!([
+        frame.pointer("/live_egress/ip"),
+        frame.pointer("/live_egress/context_id"),
+        frame.pointer("/live_egress/vpn_epoch_id"),
+        frame.pointer("/live_egress/selected_node"),
+        frame.pointer("/live_egress/proxy_chain"),
+        frame.pointer("/vpn_supervision/current_epoch"),
+        frame.pointer("/egress/claude/ip"),
+        frame.pointer("/egress/openai/ip"),
+    ])
+}
+
+fn should_invalidate_on_event(
+    store: &StateStore,
+    event: claude_watch_system::network_events::NetworkEventKind,
+    sessions: &mut std::collections::BTreeMap<std::path::PathBuf, Value>,
+    last_channel_network: &mut Value,
+) -> bool {
+    use claude_watch_system::network_events::NetworkEventKind;
+    match event {
+        NetworkEventKind::Timeout => false,
+        NetworkEventKind::WatchedFileChanged(path) if sessions.contains_key(&path) => {
+            let next = session_inputs(store, &path);
+            let previous = sessions.get_mut(&path).unwrap();
+            let changed = next != *previous;
+            *previous = next;
+            changed
+        }
+        NetworkEventKind::DarwinNotification(name)
+            if name == "io.local.watchpanel.channel_update"
+                || name.ends_with(".channel-update")
+                || name.ends_with(".channel_update") =>
+        {
+            let next = channel_network_key(store);
+            let changed = next != *last_channel_network;
+            *last_channel_network = next;
+            changed
+        }
+        _ => true,
+    }
+}
+
 pub struct EvidenceWorker {
     cancel: UnixStream,
     worker: thread::JoinHandle<()>,
@@ -251,10 +299,12 @@ pub fn spawn(paths: Paths, stop: Arc<AtomicBool>) -> Result<EvidenceWorker> {
             let mut last_report = String::new();
             let mut last_report_at = Instant::now();
             let mut failures = 0;
+            let mut last_channel_network;
             while !stop.load(Ordering::Acquire) {
                 let _ = server.poll(&store, &mut system);
                 let started = Instant::now();
                 let outcome = background_evidence::refresh_supervised_sessions(&store, &mut system);
+                last_channel_network = channel_network_key(&store);
                 let (status, code, count) = match &outcome {
                     Ok(v) => (
                         v["status"].as_str().unwrap_or("incomplete"),
@@ -313,17 +363,12 @@ pub fn spawn(paths: Paths, stop: Arc<AtomicBool>) -> Result<EvidenceWorker> {
                     let mut invalidated = ready == Some(1)
                         && server.poll_with_update(&store, &mut system).ok().flatten() == Some(true);
                     for event in events {
-                        use claude_watch_system::network_events::NetworkEventKind;
-                        match event {
-                            NetworkEventKind::Timeout => {}
-                            NetworkEventKind::WatchedFileChanged(path) if sessions.contains_key(&path) => {
-                                let next = session_inputs(&store, &path);
-                                let previous = sessions.get_mut(&path).unwrap();
-                                invalidated |= next != *previous;
-                                *previous = next;
-                            }
-                            _ => invalidated = true,
-                        }
+                        invalidated |= should_invalidate_on_event(
+                            &store,
+                            event,
+                            &mut sessions,
+                            &mut last_channel_network,
+                        );
                     }
                     if invalidated || deadline.is_some_and(|end| Instant::now() >= end) { break; }
                 }
@@ -349,5 +394,84 @@ mod tests {
         assert_eq!(next_review_delay(&mut failures, false, None, 100.0), None, "idle waits for a state change");
         assert_eq!(next_review_delay(&mut failures, false, Some(108.0), 100.0), Some(Duration::from_secs(8)));
         assert_eq!(next_review_delay(&mut failures, true, None, 100.0).unwrap(), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn channel_update_notification_only_invalidates_when_context_or_egress_ip_changes() {
+        use claude_watch_system::network_events::NetworkEventKind;
+        use serde_json::json;
+
+        let root = std::env::temp_dir().join(format!("cw-evrun-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+        let frame_path = store.paths.watch().join("state/channel-supervision.json");
+
+        store
+            .atomic_json(
+                &frame_path,
+                &json!({
+                    "published_at": 100.0,
+                    "live_egress": {
+                        "ip": "106.154.12.34",
+                        "context_id": "ctx-1",
+                        "vpn_epoch_id": "boot:1",
+                        "selected_node": "JP-05",
+                        "proxy_chain": ["AI", "JP-05"]
+                    }
+                }),
+            )
+            .unwrap();
+
+        let mut sessions = std::collections::BTreeMap::new();
+        let mut last_channel = channel_network_key(&store);
+
+        // Heartbeat / timestamp-only publication on unchanged `(context_id, ip)` MUST NOT invalidate!
+        store
+            .atomic_json(
+                &frame_path,
+                &json!({
+                    "published_at": 115.0,
+                    "live_egress": {
+                        "ip": "106.154.12.34",
+                        "context_id": "ctx-1",
+                        "vpn_epoch_id": "boot:1",
+                        "selected_node": "JP-05",
+                        "proxy_chain": ["AI", "JP-05"]
+                    }
+                }),
+            )
+            .unwrap();
+        assert!(!should_invalidate_on_event(
+            &store,
+            NetworkEventKind::DarwinNotification("io.local.watchpanel.channel_update".into()),
+            &mut sessions,
+            &mut last_channel,
+        ));
+
+        // Actual IP rotation MUST invalidate immediately!
+        store
+            .atomic_json(
+                &frame_path,
+                &json!({
+                    "published_at": 116.0,
+                    "live_egress": {
+                        "ip": "106.154.99.88",
+                        "context_id": "ctx-1",
+                        "vpn_epoch_id": "boot:1",
+                        "selected_node": "JP-05",
+                        "proxy_chain": ["AI", "JP-05"]
+                    }
+                }),
+            )
+            .unwrap();
+        assert!(should_invalidate_on_event(
+            &store,
+            NetworkEventKind::DarwinNotification("io.local.watchpanel.channel_update".into()),
+            &mut sessions,
+            &mut last_channel,
+        ));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

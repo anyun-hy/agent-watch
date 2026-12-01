@@ -819,6 +819,10 @@ pub enum SupervisionEvent {
         local_guard: Value,
         observed_at: f64,
     },
+    LiveEgressUpdated {
+        snapshot: crate::egress_watch::LiveEgressSnapshot,
+        observed_at: f64,
+    },
     VpnObservationUpdated {
         observation: VpnObservation,
         observed_at: f64,
@@ -1049,6 +1053,9 @@ pub struct ChannelSupervisor {
     config_blocking_reason: Option<String>,
     saved_policy_version: PolicyVersion,
     latest_egress: BTreeMap<String, Value>,
+    latest_live_egress: Option<crate::egress_watch::LiveEgressSnapshot>,
+    last_recorded_history_ip: Option<String>,
+    session_baseline_geo: BTreeMap<String, (Option<String>, Option<String>)>,
     latest_local_guard: Value,
     latest_environment_at: Option<f64>,
     process_dispatcher: Option<crate::process_disposition::ProcessDispositionDispatcher>,
@@ -1139,6 +1146,9 @@ impl ChannelSupervisor {
             config_blocking_reason,
             saved_policy_version,
             latest_egress: BTreeMap::new(),
+            latest_live_egress: None,
+            last_recorded_history_ip: None,
+            session_baseline_geo: BTreeMap::new(),
             latest_local_guard: Value::Null,
             latest_environment_at: None,
             process_dispatcher: None,
@@ -1273,6 +1283,244 @@ impl ChannelSupervisor {
             .filter_map(|raw| Egress::fresh(raw, now, session::GUARD_EGRESS_TTL))
             .max_by(|a, b| a.observed_at.total_cmp(&b.observed_at))
             .map(|e| (e.ip, e.country))
+            .or_else(|| {
+                self.latest_live_egress
+                    .as_ref()
+                    .filter(|snap| {
+                        snap.observed_at.is_finite()
+                            && snap.observed_at > 0.0
+                            && (now - snap.observed_at) <= session::GUARD_EGRESS_TTL
+                    })
+                    .map(|snap| (snap.ip.clone(), snap.country.clone()))
+            })
+    }
+
+    pub fn latest_live_egress(&self) -> Option<&crate::egress_watch::LiveEgressSnapshot> {
+        self.latest_live_egress.as_ref()
+    }
+
+    fn record_live_egress_ip_if_changed(&mut self, raw_ip: &str, observed_at: f64) {
+        let Some(clean_ip) = claude_watch_core::network::public_unicast(raw_ip) else {
+            return;
+        };
+        let history_path = self.storage.paths.base().join("ip-history.json");
+        if self.last_recorded_history_ip.is_none() {
+            if let Ok(existing) = self.storage.read_json(&history_path, json!([])) {
+                self.last_recorded_history_ip = existing
+                    .as_array()
+                    .and_then(|arr| arr.last())
+                    .and_then(|v| v.get("ip"))
+                    .and_then(Value::as_str)
+                    .and_then(claude_watch_core::network::public_unicast);
+            }
+        }
+        if self.last_recorded_history_ip.as_deref() == Some(clean_ip.as_str()) {
+            return;
+        }
+        self.last_recorded_history_ip = Some(clean_ip.clone());
+
+        let stamp = if observed_at.is_finite() && observed_at > 0.0 {
+            observed_at
+        } else {
+            crate::native::now()
+        };
+        let _lock = self.storage.lock("observations", None).ok();
+        let current = self.storage.read_json(&history_path, json!([])).unwrap_or_else(|_| json!([]));
+        let cutoff = stamp - 172_800.0;
+        let mut updated: Vec<Value> = current
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["time"].as_f64().is_some_and(|at| at >= cutoff))
+            .cloned()
+            .collect();
+        let duplicate_tail = updated.last().is_some_and(|last| {
+            last["ip"].as_str() == Some(clean_ip.as_str())
+                && last["time"]
+                    .as_f64()
+                    .is_some_and(|t| (stamp - t).abs() < 1.0)
+        });
+        if !duplicate_tail {
+            updated.push(json!({"time": stamp, "ip": clean_ip}));
+            updated.sort_by(|a, b| {
+                a["time"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .total_cmp(&b["time"].as_f64().unwrap_or(0.0))
+            });
+            let overflow = updated.len().saturating_sub(2_048);
+            updated.drain(..overflow);
+            if self.storage.atomic_json(&history_path, &json!(updated)).is_ok() {
+                crate::native::notify_channel_update();
+            }
+        }
+    }
+
+    fn sync_live_egress_from_raw(
+        &mut self,
+        raw: &Value,
+        audit_opt: Option<&Value>,
+        now: f64,
+    ) {
+        let candidate = if let Some(families) = raw.get("families").and_then(Value::as_object) {
+            families.values().next().unwrap_or(raw)
+        } else {
+            raw
+        };
+        let Some(exit) = Egress::parse(candidate, now) else {
+            return;
+        };
+        let prev_same_ip = self
+            .latest_live_egress
+            .as_ref()
+            .filter(|prev| prev.ip == exit.ip);
+        let audit_lookup_meta = audit_opt
+            .and_then(|a| a.pointer("/display_facts/online/lookup/data"))
+            .filter(|v| v.is_object())
+            .map(crate::egress_watch::extract_geo_metadata_from_lookup);
+
+        let city = candidate
+            .get("city")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| audit_lookup_meta.as_ref().and_then(|m| m.city.clone()))
+            .or_else(|| {
+                audit_opt
+                    .and_then(|a| a.pointer("/display_facts/online/geo/city"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| prev_same_ip.and_then(|p| p.city.clone()));
+
+        let asn = claude_watch_core::slot_passport::normalize_asn(
+            candidate.get("asn").and_then(Value::as_str),
+        )
+        .or_else(|| audit_lookup_meta.as_ref().and_then(|m| m.asn.clone()))
+        .or_else(|| {
+            claude_watch_core::slot_passport::normalize_asn(
+                audit_opt
+                    .and_then(|a| a.pointer("/display_facts/online/asn/asn"))
+                    .and_then(Value::as_str),
+            )
+        })
+        .or_else(|| prev_same_ip.and_then(|p| p.asn.clone()));
+
+        let is_hosting = candidate.get("is_hosting") == Some(&Value::Bool(true))
+            || candidate.get("hosting") == Some(&Value::Bool(true))
+            || candidate.get("is_datacenter") == Some(&Value::Bool(true))
+            || audit_lookup_meta.as_ref().is_some_and(|m| m.is_hosting)
+            || audit_opt
+                .and_then(|a| a.pointer("/display_facts/online/geo/hosting"))
+                == Some(&Value::Bool(true))
+            || audit_opt
+                .and_then(|a| a.pointer("/display_facts/online/geo/is_datacenter"))
+                == Some(&Value::Bool(true))
+            || prev_same_ip.is_some_and(|p| p.is_hosting);
+
+        let vpn_mode = match self.config.effective_vpn_source_mode() {
+            claude_watch_core::vpn_profile::VpnSourceMode::Managed => "managed".to_string(),
+            claude_watch_core::vpn_profile::VpnSourceMode::External => "external".to_string(),
+        };
+        let obs = self.latest_vpn_observation.as_ref();
+        let selected_node = obs
+            .and_then(|o| o.selected_node.known().cloned())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if self.config.effective_vpn_source_mode()
+                    == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+                {
+                    self.config
+                        .managed_vpn
+                        .as_ref()
+                        .map(|m| m.selected_node_name.clone())
+                        .filter(|s| !s.trim().is_empty())
+                } else {
+                    None
+                }
+            });
+        let proxy_chain = obs
+            .and_then(|o| o.proxy_chain.known().cloned())
+            .unwrap_or_default();
+        let context_id = candidate
+            .get("context_id")
+            .and_then(Value::as_str)
+            .or_else(|| audit_opt.and_then(|a| a.get("context_id").and_then(Value::as_str)))
+            .or_else(|| self.latest_local_guard.get("context_id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let vpn_epoch_id = crate::egress_watch::format_vpn_epoch_id(obs.map(|o| &o.epoch));
+
+        let snap = crate::egress_watch::LiveEgressSnapshot {
+            ip: exit.ip.clone(),
+            country: exit.country,
+            city,
+            asn,
+            is_hosting,
+            observed_at: exit.observed_at,
+            vpn_mode,
+            selected_node,
+            proxy_chain,
+            context_id,
+            vpn_epoch_id,
+        };
+        self.record_live_egress_ip_if_changed(&exit.ip, exit.observed_at);
+        self.latest_live_egress = Some(snap);
+    }
+
+    fn record_session_baseline_geo(
+        &mut self,
+        session_id: &str,
+        baseline_ip: &str,
+        audit_opt: Option<&Value>,
+        egress_opt: Option<&Value>,
+    ) {
+        if session_id.trim().is_empty() {
+            return;
+        }
+        let live_match = self
+            .latest_live_egress
+            .as_ref()
+            .filter(|snap| snap.ip == baseline_ip);
+        let audit_meta = audit_opt
+            .and_then(|a| a.pointer("/display_facts/online/lookup/data"))
+            .filter(|v| v.is_object())
+            .map(crate::egress_watch::extract_geo_metadata_from_lookup);
+        let city = egress_opt
+            .and_then(|e| e.get("city").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| audit_meta.as_ref().and_then(|m| m.city.clone()))
+            .or_else(|| {
+                audit_opt
+                    .and_then(|a| a.pointer("/display_facts/online/geo/city"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| live_match.and_then(|l| l.city.clone()));
+        let asn = claude_watch_core::slot_passport::normalize_asn(
+            egress_opt.and_then(|e| e.get("asn").and_then(Value::as_str)),
+        )
+        .or_else(|| audit_meta.as_ref().and_then(|m| m.asn.clone()))
+        .or_else(|| {
+            claude_watch_core::slot_passport::normalize_asn(
+                audit_opt
+                    .and_then(|a| a.pointer("/display_facts/online/asn/asn"))
+                    .and_then(Value::as_str),
+            )
+        })
+        .or_else(|| live_match.and_then(|l| l.asn.clone()));
+        if city.is_some() || asn.is_some() {
+            self.session_baseline_geo
+                .insert(session_id.to_string(), (city, asn));
+        }
     }
 
     fn maybe_emit_vpn_transition_event(&mut self, now: f64) {
@@ -1418,6 +1666,7 @@ impl ChannelSupervisor {
         value["egress"] = json!(self.latest_egress.iter().filter_map(|(family, raw)|
             Egress::fresh(raw, now, session::GUARD_EGRESS_TTL).map(|egress| (family, egress)))
             .collect::<BTreeMap<_, _>>());
+        value["live_egress"] = json!(self.latest_live_egress);
         value["vpn_supervision"] = json!({
             "captured_at": now,
             "network_backend": self.config.effective_network_backend(),
@@ -1442,6 +1691,9 @@ impl ChannelSupervisor {
         let mut content = value.clone();
         content["captured_at"] = Value::Null;
         content["vpn_supervision"]["captured_at"] = Value::Null;
+        if content["live_egress"].is_object() {
+            content["live_egress"]["observed_at"] = Value::Null;
+        }
         if let Some(families) = content["families"].as_object_mut() {
             for state in families.values_mut() { state["updated_at"] = Value::Null; }
         }
@@ -1839,6 +2091,7 @@ impl ChannelSupervisor {
     ) -> Result<ChannelMonitorSnapshot> {
         let source_at = match &event {
             SupervisionEvent::EnvironmentUpdated { observed_at, .. }
+            | SupervisionEvent::LiveEgressUpdated { observed_at, .. }
             | SupervisionEvent::VpnObservationUpdated { observed_at, .. }
             | SupervisionEvent::VpnObservationUnavailable { observed_at, .. }
             | SupervisionEvent::ProcessInventoryUpdated { observed_at, .. }
@@ -1957,6 +2210,7 @@ impl ChannelSupervisor {
                 local_guard,
                 ..
             } => {
+                self.sync_live_egress_from_raw(&egress, None, now);
                 let measured_family = egress["family"].as_str().unwrap_or("*");
                 if let Some(families) = egress["families"].as_object() {
                     for (family, evidence) in families {
@@ -1996,6 +2250,16 @@ impl ChannelSupervisor {
                                 track.consecutive_local_guard_unknown.saturating_add(1);
                         }
                     }
+                    self.evaluate_family(&family, now)?;
+                }
+            }
+            SupervisionEvent::LiveEgressUpdated { snapshot, .. } => {
+                self.record_live_egress_ip_if_changed(&snapshot.ip, snapshot.observed_at.max(now));
+                self.latest_live_egress = Some(snapshot);
+                self.latest_environment_at = Some(source_at);
+                self.maybe_emit_vpn_transition_event(now);
+                let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
+                for family in family_ids {
                     self.evaluate_family(&family, now)?;
                 }
             }
@@ -2382,6 +2646,32 @@ impl ChannelSupervisor {
                         let _ = sessions.mark_failure(
                             Some(&s.session_id), now, &code, "已确认 VPN 实际状态与保存预期不符", true,
                         );
+                        session = sessions.load(now)?;
+                    }
+                    // Sandboxed processes (`protected_pids`) are already cut off at the
+                    // loopback gateway and stay preserved; however, if an active/locked
+                    // session has any non-sandboxed (`unprotected_pids`) member, terminate
+                    // it so bare processes can never transmit outside the expected VPN.
+                    let has_unprotected_member = self
+                        .coverage_scopes
+                        .get(family)
+                        .is_some_and(|scope| {
+                            !scope.unprotected_pids.is_empty()
+                                && self.tracks.get(family).is_some_and(|t| {
+                                    t.processes
+                                        .iter()
+                                        .any(|p| scope.unprotected_pids.contains(&p.pid))
+                                })
+                        });
+                    if has_unprotected_member {
+                        self.update_process_intent(
+                            family,
+                            session.as_ref(),
+                            Some("egress_ip_changed"),
+                            now + crate::process_disposition::INTENT_TTL,
+                            false,
+                            now,
+                        );
                     }
                 }
                 return Ok(());
@@ -2460,12 +2750,164 @@ impl ChannelSupervisor {
             && evidence_valid
             && path_matches_err.is_none();
 
+        if let Some(s) = session.as_ref().filter(|s| s.state == Phase::Active) {
+            if !self.session_baseline_geo.contains_key(&s.session_id) {
+                self.record_session_baseline_geo(&s.session_id, &s.baseline.ip, None, Some(&latest_egress));
+            }
+        }
+        let observed_live = self
+            .latest_live_egress
+            .as_ref()
+            .filter(|snap| {
+                snap.observed_at.is_finite()
+                    && snap.observed_at > 0.0
+                    && (now - snap.observed_at) <= session::GUARD_EGRESS_TTL
+            })
+            .cloned();
+        let resolve_observed_geo = |ip: &str| -> (Option<String>, Option<String>, bool) {
+            let live_for_ip = observed_live.as_ref().filter(|l| l.ip == ip);
+            let city = latest_egress
+                .get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| live_for_ip.and_then(|l| l.city.clone()));
+            let asn = claude_watch_core::slot_passport::normalize_asn(
+                latest_egress.get("asn").and_then(Value::as_str),
+            )
+            .or_else(|| live_for_ip.and_then(|l| l.asn.clone()));
+            let hosting = latest_egress.get("is_hosting") == Some(&Value::Bool(true))
+                || latest_egress.get("hosting") == Some(&Value::Bool(true))
+                || latest_egress.get("is_datacenter") == Some(&Value::Bool(true))
+                || live_for_ip.is_some_and(|l| l.is_hosting);
+            (city, asn, hosting)
+        };
+        let resolve_expected_geo = |s: &session::Session| -> (Option<String>, Option<String>) {
+            let extra_city = s
+                .extra
+                .get("baseline_city")
+                .or_else(|| s.extra.get("city"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            let extra_asn = claude_watch_core::slot_passport::normalize_asn(
+                s.extra
+                    .get("baseline_asn")
+                    .or_else(|| s.extra.get("asn"))
+                    .and_then(Value::as_str),
+            );
+            let mem = self.session_baseline_geo.get(&s.session_id);
+            let prod = if family == "claude" { "claude" } else { "chatgpt" };
+            let slot_passport = ["A", "B"]
+                .into_iter()
+                .find_map(|slot| crate::slot_passport_store::read_slot_passport(&self.storage, prod, slot))
+                .filter(|p| p.bound_ip.as_deref().is_none_or(|bip| bip == s.baseline.ip));
+            let expected_city = extra_city
+                .or_else(|| mem.and_then(|(c, _)| c.clone()))
+                .or_else(|| slot_passport.as_ref().and_then(|p| p.bound_city.clone()));
+            let expected_asn = extra_asn
+                .or_else(|| mem.and_then(|(_, a)| a.clone()))
+                .or_else(|| slot_passport.as_ref().and_then(|p| p.bound_asn.clone()));
+            (expected_city, expected_asn)
+        };
+        let evaluate_exit_drift = |exit_ip: &str,
+                                   exit_country: &str,
+                                   exit_at: f64,
+                                   s_opt: Option<&session::Session>|
+         -> Vec<(String, f64)> {
+            let mut risks = Vec::new();
+            let exp_deadline = exit_at + session::GUARD_EGRESS_TTL;
+            let (obs_city, obs_asn, obs_hosting) = resolve_observed_geo(exit_ip);
+            if exit_country.eq_ignore_ascii_case("CN") {
+                risks.push(("egress_country_cn".to_owned(), exp_deadline));
+            }
+            if obs_hosting {
+                risks.push(("egress_hosting_risk".to_owned(), exp_deadline));
+            }
+            if let Some(s) = s_opt.filter(|s| matches!(s.state, Phase::Active | Phase::Locked)) {
+                if !s.baseline.country.trim().is_empty()
+                    && !exit_country.eq_ignore_ascii_case(s.baseline.country.trim())
+                    && !exit_country.eq_ignore_ascii_case("CN")
+                {
+                    risks.push(("egress_country_changed".to_owned(), exp_deadline));
+                }
+                let (exp_city, exp_asn) = resolve_expected_geo(s);
+                if let (Some(ec), Some(oc)) = (
+                    claude_watch_core::slot_passport::normalize_city_key(exp_city.as_deref()),
+                    claude_watch_core::slot_passport::normalize_city_key(obs_city.as_deref()),
+                ) {
+                    if ec != oc {
+                        risks.push(("egress_city_changed".to_owned(), exp_deadline));
+                    }
+                }
+                if let (Some(ea), Some(oa)) = (
+                    claude_watch_core::slot_passport::normalize_asn(exp_asn.as_deref()),
+                    claude_watch_core::slot_passport::normalize_asn(obs_asn.as_deref()),
+                ) {
+                    if ea != oa {
+                        risks.push(("egress_asn_changed".to_owned(), exp_deadline));
+                    }
+                }
+                if exit_ip != s.baseline.ip {
+                    risks.push(("egress_ip_changed".to_owned(), exp_deadline));
+                }
+                let extra = serde_json::to_value(&s.extra).unwrap_or(Value::Null);
+                let drift = receipts_store.probe_drift_risk_for_network(
+                    &extra,
+                    Some(s.context_id.as_str()),
+                    Some(exit_ip),
+                    now,
+                );
+                if drift["state"] == "risk" {
+                    if let (Some(code), Some(at)) =
+                        (drift["reason"]["code"].as_str(), drift["observed_at"].as_f64())
+                    {
+                        risks.push((code.to_owned(), at + session::RISK_EVIDENCE_TTL));
+                    }
+                }
+            }
+            risks
+        };
+
+        // Fail-closed fast path: if `LiveEgressUpdated` already observed a newer exit
+        // (e.g. from EgressWatch sentinel or PreDialEgressGate) that violates an active
+        // session's residence invariants BEFORE per-family `ControlledPathEvidence` refreshes,
+        // enforce the drift immediately!
+        let live_fast_drift: Vec<(String, f64)> = match (&observed_live, session.as_ref()) {
+            (Some(live), s_opt)
+                if fresh_exit
+                    .as_ref()
+                    .is_none_or(|fe| live.observed_at >= fe.observed_at) =>
+            {
+                evaluate_exit_drift(&live.ip, &live.country, live.observed_at, s_opt)
+            }
+            _ => Vec::new(),
+        };
+
         // Check if there is an active risk on the current session or environment,
         // or if key evidence (egress / local_guard / path) has expired while a session is active.
         let mut risk_code: Option<String> = None;
         let mut observed_risk_deadline = f64::INFINITY;
         let mut evidence_expired_or_missing = false;
-        if self.latest_local_guard["proxy"] == "fail"
+        let priority = |code: &str| match self.config.close_action(code, provider).as_str() {
+            "force" => 3,
+            "close" => 2,
+            _ => 1,
+        };
+        if !live_fast_drift.is_empty() {
+            if let Some((code, deadline)) = live_fast_drift.into_iter().reduce(|selected, next| {
+                if priority(&next.0) > priority(&selected.0) {
+                    next
+                } else {
+                    selected
+                }
+            }) {
+                risk_code = Some(code);
+                observed_risk_deadline = deadline;
+            }
+        } else if self.latest_local_guard["proxy"] == "fail"
             || (tun_required_by_guard && self.latest_local_guard["tun"] == "fail")
         {
             risk_code = Some("proxy_or_tun_failed".into());
@@ -2510,29 +2952,12 @@ impl ChannelSupervisor {
                 risk_code = Some("egress_evidence_expired".into());
                 evidence_expired_or_missing = true;
             } else {
-                // Independent observations retain their own configured action.
-                // A warn-only IP change must not hide a current DNS force (or
-                // vice versa); a stored lock reason is never process evidence.
-                let mut risks = Vec::new();
-                if exit.country == "CN" { risks.push(("egress_country_cn".to_owned(), exit.observed_at + session::GUARD_EGRESS_TTL)); }
-                if let Some(s) = session.as_ref().filter(|s| matches!(s.state, Phase::Active | Phase::Locked)) {
-                    if exit.ip != s.baseline.ip { risks.push(("egress_ip_changed".to_owned(), exit.observed_at + session::GUARD_EGRESS_TTL)); }
-                    let extra = serde_json::to_value(&s.extra).unwrap_or(Value::Null);
-                    let drift = receipts_store.probe_drift_risk_for_network(
-                        &extra,
-                        Some(s.context_id.as_str()),
-                        Some(exit.ip.as_str()),
-                        now,
-                    );
-                    if drift["state"] == "risk" {
-                        if let (Some(code),Some(at)) = (drift["reason"]["code"].as_str(),drift["observed_at"].as_f64()) {
-                            risks.push((code.to_owned(), at + session::RISK_EVIDENCE_TTL));
-                        }
-                    }
-                }
-                let priority = |code: &str| match self.config.close_action(code, provider).as_str() {
-                    "force" => 3, "close" => 2, _ => 1,
-                };
+                let risks = evaluate_exit_drift(
+                    &exit.ip,
+                    &exit.country,
+                    exit.observed_at,
+                    session.as_ref(),
+                );
                 if let Some((code, deadline)) = risks.into_iter().reduce(|selected, next| {
                     if priority(&next.0) > priority(&selected.0) { next } else { selected }
                 }) {
@@ -2550,37 +2975,81 @@ impl ChannelSupervisor {
         // Only a current observation can create process authority. A locked
         // session's stored reason may continue a network revocation but cannot
         // start a force action. Independently recheck an already-issued risk.
-        let process_evidence_current = local_guard_ok && evidence_valid && path_matches_err.is_none();
-        let mut process_risk = risk_code.as_deref().filter(|code|
-            !evidence_expired_or_missing && !code.starts_with("vpn_") && PolicyCatalog::criterion_for(code).is_some()).map(str::to_owned);
+        let live_evidence_current = observed_live.is_some() && !evidence_expired_or_missing;
+        let process_evidence_current =
+            (local_guard_ok && evidence_valid && path_matches_err.is_none()) || live_evidence_current;
+        let is_known_egress_residence_code = |code: &str| {
+            matches!(
+                code,
+                "egress_ip_changed"
+                    | "egress_country_cn"
+                    | "egress_country_changed"
+                    | "egress_city_changed"
+                    | "egress_asn_changed"
+                    | "egress_hosting_risk"
+            )
+        };
+        let mut process_risk = risk_code
+            .as_deref()
+            .filter(|code| {
+                !evidence_expired_or_missing
+                    && !code.starts_with("vpn_")
+                    && (PolicyCatalog::criterion_for(code).is_some()
+                        || is_known_egress_residence_code(code))
+            })
+            .map(str::to_owned);
         if process_risk.is_none() && process_evidence_current {
-            if let (Some(exit), Some(s), Some(intent)) = (fresh_exit.as_ref(), session.as_ref(),
-                self.tracks.get(family).and_then(|t| t.process_fence.as_ref()).and_then(|fence| fence.current()))
-            {
+            let active_exit_pair = fresh_exit
+                .as_ref()
+                .map(|e| (e.ip.clone(), e.country.clone(), e.observed_at))
+                .or_else(|| {
+                    observed_live
+                        .as_ref()
+                        .map(|l| (l.ip.clone(), l.country.clone(), l.observed_at))
+                });
+            if let (Some((exit_ip, exit_country, exit_at)), Some(s), Some(intent)) = (
+                active_exit_pair.as_ref(),
+                session.as_ref(),
+                self.tracks
+                    .get(family)
+                    .and_then(|t| t.process_fence.as_ref())
+                    .and_then(|fence| fence.current()),
+            ) {
                 if intent.session_id == s.session_id {
+                    let current_risks =
+                        evaluate_exit_drift(exit_ip, exit_country, *exit_at, Some(s));
                     let drift = receipts_store.probe_drift_risk_for_network(
                         &serde_json::to_value(&s.extra).unwrap_or(Value::Null),
                         Some(s.context_id.as_str()),
-                        Some(exit.ip.as_str()),
+                        Some(exit_ip.as_str()),
                         now,
                     );
-                    let still_observed = match intent.risk_code.as_str() {
-                        "egress_ip_changed" => exit.ip != s.baseline.ip,
-                        "egress_country_cn" => exit.country == "CN",
-                        other => drift["state"] == "risk" && drift["reason"]["code"] == other,
-                    };
+                    let still_observed = current_risks
+                        .iter()
+                        .any(|(code, _)| code == &intent.risk_code)
+                        || (drift["state"] == "risk" && drift["reason"]["code"] == intent.risk_code);
                     if still_observed {
-                        if !matches!(intent.risk_code.as_str(),"egress_ip_changed" | "egress_country_cn") {
-                            observed_risk_deadline = drift["observed_at"].as_f64()
-                                .map_or(0.0,|at|at + session::RISK_EVIDENCE_TTL);
+                        if !is_known_egress_residence_code(&intent.risk_code) {
+                            observed_risk_deadline = drift["observed_at"]
+                                .as_f64()
+                                .map_or(0.0, |at| at + session::RISK_EVIDENCE_TTL);
                         }
                         process_risk = Some(intent.risk_code);
                     }
                 }
             }
         }
+        let exit_ttl_deadline = fresh_exit
+            .as_ref()
+            .map(|exit| exit.observed_at + session::GUARD_EGRESS_TTL)
+            .or_else(|| {
+                observed_live
+                    .as_ref()
+                    .map(|live| live.observed_at + session::GUARD_EGRESS_TTL)
+            })
+            .unwrap_or(f64::INFINITY);
         let process_deadline = self.latest_environment_at.map(|at| at + crate::process_disposition::INTENT_TTL)
-            .unwrap_or(0.0).min(fresh_exit.as_ref().map(|exit| exit.observed_at + session::GUARD_EGRESS_TTL).unwrap_or(f64::INFINITY))
+            .unwrap_or(0.0).min(exit_ttl_deadline)
             .min(observed_risk_deadline);
         if process_risk.is_none() { self.cancel_process_intent(family, now); }
 
@@ -2959,6 +3428,7 @@ impl ChannelSupervisor {
         }
         if Egress::fresh(&egress, now, session::GUARD_EGRESS_TTL).is_some() {
             self.latest_egress.insert(family.to_string(), egress.clone());
+            self.sync_live_egress_from_raw(&egress, Some(&audit), now);
         }
 
         // Case 1: Recovering an existing revoked channel via `verify_channel_recovery_with_vpn_epoch`
@@ -3045,6 +3515,12 @@ impl ChannelSupervisor {
                             restored.context_id = context_id.to_string();
                             restored.baseline = exit;
                             restored.reason = None;
+                            self.record_session_baseline_geo(
+                                &restored.session_id,
+                                &restored.baseline.ip,
+                                Some(&audit),
+                                Some(&egress),
+                            );
                             return self.commit_channel_recovery(
                                 family, &sessions, s, &restored, recovered_permit, requested_at, now,
                             );
@@ -3074,6 +3550,12 @@ impl ChannelSupervisor {
             }
             match sessions.begin_channel_verified(&receipts_store, &audit, &egress, &processes, now) {
                 Ok(adopted) => {
+                    self.record_session_baseline_geo(
+                        &adopted.session_id,
+                        &adopted.baseline.ip,
+                        Some(&audit),
+                        Some(&egress),
+                    );
                     return self.commit_channel_adoption(family, &sessions, &adopted, now);
                 }
                 Err(_) => return self.record_async_audit_failure(family, None, "initial_audit_rejected", now),

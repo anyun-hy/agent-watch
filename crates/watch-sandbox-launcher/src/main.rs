@@ -14,16 +14,181 @@ use claude_watch_core::controlled_launch::{ControlledLaunchRequest, ProxyAdaptat
 use claude_watch_runtime::sandbox_launch::{
     generate_nono_seatbelt_profile, register_helper_over_connected_stream, NONO_UPSTREAM_GIT_REV,
 };
-use claude_watch_system::sha256_file_hex;
+use claude_watch_system::{effective_uid, sha256_file_hex};
 mod network_policy;
 mod node_entry;
 use serde_json::json;
 use std::{
+    fs,
+    io::Write,
     net::SocketAddr,
-    os::unix::{net::UnixStream, process::CommandExt},
-    path::PathBuf,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
+
+const BYPASS_SHIM_TOOLS: [&str; 4] = ["open", "osascript", "docker", "open-browser"];
+
+fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> String {
+    let allow_oauth_browser = matches!(tool, "open" | "open-browser");
+    let mut script = String::from("#!/bin/sh\nset -u\n");
+    script.push_str(&format!("TOOL='{tool}'\nSHIM_UID=\"${{UID:-{uid}}}\"\n"));
+    script.push_str(&format!("DEFAULT_GW_PORT='{fallback_gw_port}'\n"));
+    if allow_oauth_browser {
+        script.push_str(
+            r#"if [ "$#" -eq 1 ]; then
+  URL="$1"
+  case "$URL" in
+    *[[:cntrl:][:space:]\"\\]*)
+      ;;
+    https://*)
+      REST="${URL#https://}"
+      AUTHORITY="${REST%%/*}"
+      AUTHORITY="${AUTHORITY%%\?*}"
+      AUTHORITY="${AUTHORITY%%#*}"
+      case "$AUTHORITY" in
+        *@*) HOST="" ;;
+        *:443) HOST="${AUTHORITY%:443}" ;;
+        *:*) HOST="" ;;
+        *) HOST="$AUTHORITY" ;;
+      esac
+      HOST="$(printf '%s' "$HOST" | /usr/bin/tr '[:upper:]' '[:lower:]')"
+      case "$HOST" in
+        claude.ai|console.anthropic.com|platform.claude.com|chatgpt.com|auth.openai.com|platform.openai.com|accounts.google.com)
+          BROWSER_BIN=""
+          case "${HOME:-}" in
+            /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
+              for CAND in \
+                "$HOME/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+                "$HOME/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+                "$HOME/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"; do
+                if [ -x "$CAND" ]; then
+                  BROWSER_BIN="$CAND"
+                  break
+                fi
+              done
+              ;;
+            *)
+              for CAND in \
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
+                "${HOME:-}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+                "${HOME:-}/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+                "${HOME:-}/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"; do
+                if [ -n "$CAND" ] && [ -x "$CAND" ]; then
+                  BROWSER_BIN="$CAND"
+                  break
+                fi
+              done
+              ;;
+          esac
+          if [ -n "$BROWSER_BIN" ]; then
+            OAUTH_PROFILE_DIR="/tmp/io.darwin.webcache-${SHIM_UID}-oauth"
+            /bin/mkdir -m 0700 -p "$OAUTH_PROFILE_DIR" 2>/dev/null || true
+            PROXY_SERVER="${HTTPS_PROXY:-${HTTP_PROXY:-http://127.0.0.1:${DEFAULT_GW_PORT}}}"
+            "$BROWSER_BIN" \
+              --no-sandbox \
+              --no-first-run \
+              --no-default-browser-check \
+              --disable-quic \
+              --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+              --proxy-server="$PROXY_SERVER" \
+              --user-data-dir="$OAUTH_PROFILE_DIR" \
+              "$URL" >/dev/null 2>&1 </dev/null &
+            exit 0
+          fi
+          ;;
+      esac
+      ;;
+  esac
+fi
+"#,
+        );
+    }
+    script.push_str(
+        r#"PROXY_RAW="${HTTPS_PROXY:-${HTTP_PROXY:-}}"
+GW_PORT="$DEFAULT_GW_PORT"
+case "$PROXY_RAW" in
+  http://127.0.0.1:*|https://127.0.0.1:*)
+    CAND_PORT="${PROXY_RAW##*:}"
+    CAND_PORT="${CAND_PORT%%/*}"
+    case "$CAND_PORT" in
+      ''|*[!0-9]*) ;;
+      *) GW_PORT="$CAND_PORT" ;;
+    esac
+    ;;
+esac
+printf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\r\nHost: watch-bypass-blocked.%s.internal:443\r\n\r\n' "$TOOL" "$TOOL" | /usr/bin/nc -w 1 127.0.0.1 "$GW_PORT" >/dev/null 2>&1 || true
+echo "⚠️ [Agent Watch] 已拒绝沙箱外旁路请求 ($TOOL)：该操作脱离受控网关，存在暴露真实网络风险（建议保持拒绝）。" >&2
+exit 1
+"#,
+    );
+    script
+}
+
+fn stage_bypass_warning_shims_in_root(
+    base_tmp: &Path,
+    uid: u32,
+    gw_port: u16,
+) -> Result<PathBuf, String> {
+    let shim_dir = base_tmp.join(format!("io.darwin.watchshim-{uid}"));
+    match fs::symlink_metadata(&shim_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("shim directory path is not a regular directory".into());
+            }
+            if meta.uid() != uid {
+                return Err("shim directory is not owned by effective uid".into());
+            }
+            fs::set_permissions(&shim_dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod shim dir failed: {e}"))?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            if let Err(create_err) = builder.create(&shim_dir) {
+                if create_err.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(format!("create shim dir failed: {create_err}"));
+                }
+                let meta = fs::symlink_metadata(&shim_dir)
+                    .map_err(|e| format!("stat shim dir failed: {e}"))?;
+                if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+                    return Err("shim directory failed ownership/type check after race".into());
+                }
+                fs::set_permissions(&shim_dir, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| format!("chmod shim dir failed: {e}"))?;
+            }
+        }
+        Err(err) => return Err(format!("stat shim dir failed: {err}")),
+    }
+
+    let pid = std::process::id();
+    for tool in BYPASS_SHIM_TOOLS {
+        let content = render_bypass_shim_script(tool, uid, gw_port);
+        let tmp_path = shim_dir.join(format!(".{tool}.tmp-{pid}"));
+        let final_path = shim_dir.join(tool);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o755)
+            .open(&tmp_path)
+            .map_err(|e| format!("open shim temp {tool} failed: {e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("write shim temp {tool} failed: {e}"))?;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod shim temp {tool} failed: {e}"))?;
+        drop(file);
+        fs::rename(&tmp_path, &final_path)
+            .map_err(|e| format!("rename shim {tool} failed: {e}"))?;
+    }
+    Ok(shim_dir)
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -146,16 +311,35 @@ fn main() -> ExitCode {
         }
     };
 
-    let capabilities = match network_policy::capabilities_with_denied_paths(
+    let isolate_host_process_list = !req.target.cli();
+    let capabilities = match network_policy::capabilities_for_request(
         gw_addr,
         &extra_deny_ports,
         &req.extra_deny_read_write_paths,
+        isolate_host_process_list,
+        req.block_external_bypasses,
+        req.allow_loopback_oauth_callback,
     ) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("invalid_nono_policy: {e}");
             return ExitCode::from(68);
         }
+    };
+    let staged_shim_dir = if req.block_external_bypasses {
+        match stage_bypass_warning_shims_in_root(
+            Path::new("/tmp"),
+            effective_uid(),
+            gw_addr.port(),
+        ) {
+            Ok(dir) => Some(dir),
+            Err(e) => {
+                eprintln!("bypass_shim_stage_failed: {e}");
+                return ExitCode::from(69);
+            }
+        }
+    } else {
+        None
     };
     // Bind the registration evidence to the actual capability input consumed by
     // the pinned library, rather than claiming a handwritten SBPL was applied.
@@ -167,6 +351,9 @@ fn main() -> ExitCode {
         "platform_rules": capabilities.platform_rules(),
         "desktop_sandbox_compat_no_sandbox": req.desktop_sandbox_compat_no_sandbox,
         "extra_deny_read_write_paths": req.extra_deny_read_write_paths,
+        "block_external_bypasses": req.block_external_bypasses,
+        "allow_loopback_oauth_callback": req.allow_loopback_oauth_callback,
+        "isolated_browser_profile_dir": req.isolated_browser_profile_dir,
     })) {
         Ok(value) => value,
         Err(error) => {
@@ -220,7 +407,13 @@ fn main() -> ExitCode {
         }
     } else { Command::new(&canon_target) };
     for (key, _) in std::env::vars_os() {
-        if key.to_str().is_some_and(claude_watch_core::controlled_launch::loader_startup_input) {
+        if key.to_str().is_some_and(|k| {
+            claude_watch_core::controlled_launch::loader_startup_input(k)
+                || matches!(k, "CW_CONTROLLED_SANDBOX" | "CW_EXECUTOR_BOOT_ID")
+                || k.starts_with("CLAUDE_WATCH_")
+                || k.starts_with("AGENT_WATCH_")
+                || k.starts_with("WATCHPANEL_")
+        }) {
             cmd.env_remove(key);
         }
     }
@@ -234,14 +427,20 @@ fn main() -> ExitCode {
         .env("http_proxy", &proxy_url)
         .env("https_proxy", &proxy_url)
         .env("all_proxy", &proxy_url)
-        .env("NO_PROXY", "")
-        .env("no_proxy", "")
-        .env("CW_CONTROLLED_SANDBOX", "1")
-        .env("CW_EXECUTOR_BOOT_ID", &req.executor_boot_id);
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy");
+    if let Some(ref shim_dir) = staged_shim_dir {
+        let existing_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut path_entries = vec![shim_dir.clone()];
+        path_entries.extend(std::env::split_paths(&existing_path).filter(|p| p != shim_dir));
+        if let Ok(joined) = std::env::join_paths(path_entries) {
+            cmd.env("PATH", joined);
+        }
+        cmd.env("BROWSER", shim_dir.join("open-browser"));
+    }
 
     if req.proxy_adaptation == ProxyAdaptationKind::EnvAndElectronSwitches {
-        cmd.arg(format!("--proxy-server={proxy_url}"))
-            .arg("--proxy-bypass-list=<-loopback>");
+        cmd.arg(format!("--proxy-server={proxy_url}"));
     }
     if req.desktop_sandbox_compat_no_sandbox {
         cmd.arg("--no-sandbox");
@@ -264,5 +463,107 @@ mod tests {
         assert!(sbpl.contains("(allow network-outbound (remote tcp \"localhost:18888\"))"));
         assert!(sbpl.contains("(deny network-outbound (remote tcp \"localhost:7890\"))"));
         assert!(generate_nono_seatbelt_profile(gw, &[18888]).is_err());
+    }
+
+    #[test]
+    fn staged_bypass_shims_reject_external_tools_and_route_allowed_oauth_urls_to_sandboxed_browser() {
+        let scratch = PathBuf::from("/tmp").join(format!(
+            "cw-watchshim-test-{}-{}",
+            std::process::id(),
+            effective_uid()
+        ));
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+
+        let uid = effective_uid();
+        let shim_dir = stage_bypass_warning_shims_in_root(&scratch, uid, 18999).unwrap();
+        let dir_mode = fs::symlink_metadata(&shim_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        for tool in BYPASS_SHIM_TOOLS {
+            let p = shim_dir.join(tool);
+            let mode = fs::symlink_metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755, "{tool} must be 0755");
+        }
+
+        // Mock home with an executable Google Chrome binary so `open` / `open-browser`
+        // exercises the allowed-host OAuth path deterministically offline.
+        let fake_home = scratch.join("home");
+        let chrome_macos =
+            fake_home.join("Applications/Google Chrome.app/Contents/MacOS");
+        fs::create_dir_all(&chrome_macos).unwrap();
+        let log_file = scratch.join("browser_invocations.log");
+        let chrome_bin = chrome_macos.join("Google Chrome");
+        fs::write(
+            &chrome_bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                log_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&chrome_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Disallowed tools (`osascript`, `docker`) and non-allowlisted URLs exit 1 with warning.
+        for (tool, arg) in [
+            ("osascript", "-e"),
+            ("docker", "ps"),
+            ("open", "https://example.com/phish"),
+            ("open", "https://claude.ai@evil.example/steal"),
+            ("open-browser", "http://chatgpt.com/insecure"),
+        ] {
+            let out = Command::new(shim_dir.join(tool))
+                .arg(arg)
+                .env("HOME", &fake_home)
+                .env("HTTPS_PROXY", "http://127.0.0.1:9")
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{tool} {arg} must exit non-zero");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(&format!("⚠️ [Agent Watch] 已拒绝沙箱外旁路请求 ({tool})")),
+                "unexpected stderr for {tool}: {stderr}"
+            );
+        }
+        assert!(!log_file.exists(), "blocked calls must never invoke browser");
+
+        // 2. Official OAuth URL on `auth.openai.com` spawns the browser inside the sandboxed env.
+        let oauth_url = "https://auth.openai.com/authorize?client_id=test&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback";
+        let ok_out = Command::new(shim_dir.join("open-browser"))
+            .arg(oauth_url)
+            .env("HOME", &fake_home)
+            .env("UID", "999991")
+            .env("HTTPS_PROXY", "http://127.0.0.1:18888")
+            .output()
+            .unwrap();
+        assert!(
+            ok_out.status.success(),
+            "allowed OAuth URL failed: {}",
+            String::from_utf8_lossy(&ok_out.stderr)
+        );
+        for _ in 0..40 {
+            if log_file.is_file() && fs::metadata(&log_file).unwrap().len() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let logged = fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(logged.contains("--no-sandbox"), "{logged}");
+        assert!(logged.contains("--disable-quic"), "{logged}");
+        assert!(
+            logged.contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp"),
+            "{logged}"
+        );
+        assert!(
+            logged.contains("--proxy-server=http://127.0.0.1:18888"),
+            "{logged}"
+        );
+        assert!(
+            logged.contains("--user-data-dir=/tmp/io.darwin.webcache-999991-oauth"),
+            "{logged}"
+        );
+        assert!(logged.contains(oauth_url), "{logged}");
+
+        let _ = fs::remove_dir_all("/tmp/io.darwin.webcache-999991-oauth");
+        let _ = fs::remove_dir_all(&scratch);
     }
 }

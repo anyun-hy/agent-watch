@@ -1,0 +1,838 @@
+//! Persistent `0600` store and authoritative launch-gate integration for per-slot
+//! IP, ISP/ASN, city, VPN node, and host environment bindings (`SlotEnvironmentPassport`).
+//!
+//! Stored inside `~/Library/Application Support/ClaudeWatch/slot-bindings.json`, which is
+//! itself protected by kernel Seatbelt `(deny file-read* file-write*)` against all AI clients.
+
+use crate::{
+    config_store::ConfigStore,
+    ip_intel_collector::host_system_timezone,
+    managed_vpn,
+    native,
+    storage::StateStore,
+    vpn_vault::VpnVaultStore,
+};
+use claude_watch_core::{
+    error::{CoreError, Result},
+    network::public_unicast,
+    processes::LaunchTarget,
+    region::locale_for,
+    slot_passport::{
+        evaluate_slot_passport, ipv4_or_v6_prefixes, normalize_asn, validate_no_sibling_collision,
+        LiveSlotObservation, SlotEnvironmentPassport, SlotIpPolicy, SlotPassportVerdict,
+    },
+    vpn_profile::VpnSourceMode,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SlotBindingsDoc {
+    schema: u32,
+    bindings: BTreeMap<String, SlotEnvironmentPassport>,
+}
+
+const SLOT_BINDINGS_KEY: &str = "slot-bindings-v1";
+
+fn legacy_store_path(store: &StateStore) -> PathBuf {
+    store.paths.base().join("slot-bindings.json")
+}
+
+fn normalize_product(raw: &str) -> Result<&'static str> {
+    match raw.trim() {
+        "claude" => Ok("claude"),
+        "chatgpt" | "openai" => Ok("chatgpt"),
+        _ => Err(CoreError::new("invalid_product", "产品标识必须为 claude 或 chatgpt")),
+    }
+}
+
+fn normalize_slot(raw: &str) -> Result<&'static str> {
+    match raw.trim() {
+        "A" => Ok("A"),
+        "B" => Ok("B"),
+        _ => Err(CoreError::new("invalid_account", "账号槽位必须为 A 或 B")),
+    }
+}
+
+fn sibling_slot(slot: &str) -> &'static str {
+    if slot == "A" { "B" } else { "A" }
+}
+
+fn key_for(product: &str, slot: &str) -> String {
+    format!("{product}:{slot}")
+}
+
+fn load_doc(store: &StateStore) -> SlotBindingsDoc {
+    if let Ok(Some(doc)) =
+        crate::encrypted_vault::read_blob_json::<SlotBindingsDoc>(store, SLOT_BINDINGS_KEY)
+    {
+        return doc;
+    }
+    let legacy = legacy_store_path(store);
+    if store.guarded(&legacy).is_ok() && legacy.is_file() {
+        if let Some(doc) = store
+            .read_json(&legacy, json!({}))
+            .ok()
+            .and_then(|v| serde_json::from_value::<SlotBindingsDoc>(v).ok())
+        {
+            if crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &doc).is_ok() {
+                crate::encrypted_vault::scrub_and_remove_file(&legacy);
+            }
+            return doc;
+        }
+    }
+    SlotBindingsDoc {
+        schema: 1,
+        bindings: BTreeMap::new(),
+    }
+}
+
+fn save_doc(store: &StateStore, doc: &SlotBindingsDoc) -> Result<()> {
+    let mut next = doc.clone();
+    next.schema = 1;
+    crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &next)?;
+    let legacy = legacy_store_path(store);
+    if legacy.exists() {
+        crate::encrypted_vault::scrub_and_remove_file(&legacy);
+    }
+    Ok(())
+}
+
+pub fn read_slot_passport(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+) -> Option<SlotEnvironmentPassport> {
+    let prod = normalize_product(product).ok()?;
+    let sl = normalize_slot(slot).ok()?;
+    load_doc(store)
+        .bindings
+        .get(&key_for(prod, sl))
+        .filter(|p| p.enabled)
+        .cloned()
+}
+
+pub fn read_slot_passport_value(store: &StateStore, product: &str, slot: &str) -> Option<Value> {
+    read_slot_passport(store, product, slot).and_then(|p| serde_json::to_value(p).ok())
+}
+
+/// Builds a `LiveSlotObservation` from an optional in-flight `audit` + `egress` pair
+/// (during controlled launch) or from the latest recorded detection + runtime state.
+pub fn collect_live_observation(
+    store: &StateStore,
+    audit_override: Option<&Value>,
+    egress_override: Option<&Value>,
+) -> LiveSlotObservation {
+    let last_detect = store
+        .read_json(
+            &store.paths.base().join("last-environment-detection.json"),
+            Value::Null,
+        )
+        .unwrap_or(Value::Null);
+    let confirmed_env = store
+        .read_json(
+            &store.paths.base().join("confirmed-environment.json"),
+            Value::Null,
+        )
+        .unwrap_or(Value::Null);
+    let source_audit = audit_override.unwrap_or(&last_detect);
+
+    let egress_ip = egress_override
+        .and_then(|e| e.get("ip").and_then(Value::as_str))
+        .or_else(|| {
+            source_audit
+                .pointer("/egress_reference/ip")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            source_audit
+                .pointer("/display_facts/online/trace/ip")
+                .and_then(Value::as_str)
+        })
+        .and_then(public_unicast);
+
+    let last_detect_ip = last_detect
+        .pointer("/egress_reference/ip")
+        .or_else(|| last_detect.pointer("/display_facts/online/trace/ip"))
+        .and_then(Value::as_str)
+        .and_then(public_unicast);
+    let can_use_last_detect =
+        audit_override.is_none() || (egress_ip.is_some() && egress_ip == last_detect_ip);
+
+    let egress_country = egress_override
+        .and_then(|e| e.get("country").and_then(Value::as_str))
+        .or_else(|| {
+            source_audit
+                .pointer("/egress_reference/country")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            source_audit
+                .pointer("/display_facts/online/geo/country")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            source_audit
+                .pointer("/display_facts/online/trace/loc")
+                .and_then(Value::as_str)
+        })
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+
+    fn city_from_doc(doc: &Value) -> Option<&str> {
+        [
+            "/display_facts/online/geo/city",
+            "/ip_intel/data/city",
+            "/ip_intel/data/location/city",
+            "/display_facts/online/ip_intel/data/city",
+            "/display_facts/online/ip_intel/data/location/city",
+        ]
+        .into_iter()
+        .find_map(|ptr| doc.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+    }
+    let egress_city = egress_override
+        .and_then(|e| e.get("city").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| city_from_doc(source_audit))
+        .or_else(|| can_use_last_detect.then(|| city_from_doc(&last_detect)).flatten())
+        .map(str::to_owned);
+
+    let asn_from_val = |v: &Value| -> Option<String> {
+        v.as_str()
+            .map(str::to_owned)
+            .or_else(|| v.as_u64().filter(|&n| n > 0).map(|n| format!("AS{n}")))
+            .or_else(|| v.as_i64().filter(|&n| n > 0).map(|n| format!("AS{n}")))
+    };
+    let asn_from_doc = |doc: &Value| -> Option<String> {
+        [
+            "/display_facts/online/asn/number",
+            "/display_facts/online/asn/asn",
+            "/ip_intel/data/asn/asn",
+            "/display_facts/online/ip_intel/data/asn/asn",
+        ]
+        .into_iter()
+        .find_map(|ptr| doc.pointer(ptr).and_then(asn_from_val))
+    };
+    let raw_asn = egress_override
+        .and_then(|e| e.get("asn"))
+        .and_then(asn_from_val)
+        .or_else(|| asn_from_doc(source_audit))
+        .or_else(|| can_use_last_detect.then(|| asn_from_doc(&last_detect)).flatten());
+    let egress_asn = normalize_asn(raw_asn.as_deref());
+
+    let doc_is_hosting = |doc: &Value| -> bool {
+        [
+            "/display_facts/online/geo/hosting",
+            "/display_facts/online/geo/is_datacenter",
+            "/display_facts/online/geo/proxy",
+            "/display_facts/online/geo/tor",
+            "/ip_intel/data/is_datacenter",
+            "/ip_intel/data/is_proxy",
+            "/ip_intel/data/is_vpn",
+            "/ip_intel/data/is_tor",
+            "/display_facts/online/ip_intel/data/is_datacenter",
+            "/display_facts/online/ip_intel/data/is_proxy",
+            "/display_facts/online/ip_intel/data/is_vpn",
+            "/display_facts/online/ip_intel/data/is_tor",
+        ]
+        .into_iter()
+        .any(|ptr| doc.pointer(ptr).and_then(Value::as_bool) == Some(true))
+            || [
+                "/ip_intel/data/company/type",
+                "/ip_intel/data/asn/type",
+                "/display_facts/online/ip_intel/data/company/type",
+                "/display_facts/online/ip_intel/data/asn/type",
+            ]
+            .into_iter()
+            .any(|ptr| {
+                doc.pointer(ptr)
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("hosting"))
+            })
+    };
+    let is_hosting = egress_override
+        .and_then(|e| e.get("is_hosting").or_else(|| e.get("hosting")))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            doc_is_hosting(source_audit) || (can_use_last_detect && doc_is_hosting(&last_detect))
+        });
+
+    let system_timezone = source_audit
+        .pointer("/display_facts/local/timezone")
+        .and_then(Value::as_str)
+        .or_else(|| confirmed_env.pointer("/values/timezone").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(host_system_timezone);
+
+    let system_locale = source_audit
+        .pointer("/display_facts/local/locale")
+        .and_then(Value::as_str)
+        .or_else(|| confirmed_env.pointer("/values/locale").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let cfg = (ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .ok();
+    let is_managed = cfg
+        .as_ref()
+        .is_some_and(|c| c.effective_vpn_source_mode() == VpnSourceMode::Managed);
+    let vpn_mode = if is_managed { "managed" } else { "external" }.to_string();
+
+    let (active_node_name, active_managed_node_id) = if is_managed {
+        let rt = managed_vpn::read_runtime_state(store);
+        let sel_id = rt.node_id.or_else(|| {
+            cfg.as_ref()
+                .and_then(|c| c.managed_vpn.as_ref())
+                .and_then(|m| m.selected_node_id.clone())
+        });
+        let vault_name = sel_id.as_deref().and_then(|id| {
+            VpnVaultStore::new(store.clone())
+                .load()
+                .ok()
+                .and_then(|d| d.nodes.into_iter().find(|n| n.id == id).map(|n| n.name))
+        });
+        (rt.node_name.or(vault_name), sel_id)
+    } else {
+        let api = source_audit
+            .pointer("/display_facts/local/tag/api")
+            .or_else(|| last_detect.pointer("/display_facts/local/tag/api"));
+        let mode = api
+            .and_then(|a| a.get("mode"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let node = if mode == "global" {
+            api.and_then(|a| a.get("global_node")).and_then(Value::as_str)
+        } else {
+            api.and_then(|a| a.get("selected_node"))
+                .and_then(Value::as_str)
+        };
+        (
+            node.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            None,
+        )
+    };
+
+    LiveSlotObservation {
+        egress_ip,
+        egress_country,
+        egress_city,
+        egress_asn,
+        is_hosting,
+        system_timezone,
+        system_locale,
+        vpn_mode,
+        active_node_name,
+        active_managed_node_id,
+    }
+}
+
+/// Binds an account slot (`A` or `B`) to the current live network & environment
+/// (with optional UI `ip_intel` city/ASN/ISP hints or explicit overrides), enforcing
+/// cross-slot IP & VPN-node non-collision.
+pub fn bind_slot_passport(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+    input: &Value,
+) -> Result<Value> {
+    let prod = normalize_product(product)?;
+    let sl = normalize_slot(slot)?;
+    let _op = store.lock("operation", None)?;
+
+    let mut doc = load_doc(store);
+    let existing = doc.bindings.get(&key_for(prod, sl)).cloned();
+    let last_detect = store
+        .read_json(
+            &store.paths.base().join("last-environment-detection.json"),
+            Value::Null,
+        )
+        .unwrap_or(Value::Null);
+    let confirmed_env = store
+        .read_json(
+            &store.paths.base().join("confirmed-environment.json"),
+            Value::Null,
+        )
+        .unwrap_or(Value::Null);
+    let live = collect_live_observation(store, None, None);
+    if input
+        .get("is_hosting")
+        .and_then(Value::as_bool)
+        .unwrap_or(live.is_hosting)
+    {
+        return Err(CoreError::new(
+            "slot_hosting_forbidden",
+            "宿主网络异常：当前出口命中云机房/数据中心/代理标记，不符合真实家庭宽带常驻轨迹，禁止绑定为常驻槽位。",
+        ));
+    }
+    let ip_policy = SlotIpPolicy::parse(input.get("ip_policy").and_then(Value::as_str));
+
+    let raw_ip = input
+        .get("bound_ip")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(live.egress_ip)
+        .or_else(|| {
+            confirmed_env
+                .pointer("/values/ip")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    let bound_ip = match raw_ip {
+        Some(ip) => Some(
+            public_unicast(&ip)
+                .ok_or_else(|| CoreError::new("invalid_ip", "绑定的出口 IP 必须为有效公网单播地址"))?,
+        ),
+        None => {
+            return Err(CoreError::new(
+                "slot_bind_missing_egress",
+                "尚未检测到当前出口公网 IP，请先点击「检测环境」取得当前出口后再绑定槽位。",
+            ));
+        }
+    };
+
+    let bound_country = input
+        .get("bound_country")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| s.len() == 2)
+        .or(live.egress_country)
+        .or_else(|| {
+            confirmed_env
+                .pointer("/values/country")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| s.len() == 2)
+        })
+        .ok_or_else(|| {
+            CoreError::new(
+                "slot_bind_missing_country",
+                "尚未识别当前出口所属国家/地区，请先执行一次环境检测再绑定。",
+            )
+        })?;
+    if bound_country == "CN" {
+        return Err(CoreError::new(
+            "slot_bind_cn_forbidden",
+            "禁止将中国大陆（CN）出口绑定为受保护 AI 账号槽位环境。",
+        ));
+    }
+
+    let same_existing_country = existing
+        .as_ref()
+        .is_some_and(|p| p.bound_country.eq_ignore_ascii_case(&bound_country));
+    let same_existing_ip = existing
+        .as_ref()
+        .is_some_and(|p| p.bound_ip == bound_ip);
+
+    let bound_city = input
+        .get("bound_city")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(live.egress_city)
+        .or_else(|| {
+            same_existing_country
+                .then(|| existing.as_ref().and_then(|p| p.bound_city.clone()))
+                .flatten()
+        });
+
+    let bound_asn = normalize_asn(
+        input
+            .get("bound_asn")
+            .and_then(Value::as_str)
+            .or(live.egress_asn.as_deref()),
+    )
+    .or_else(|| {
+        same_existing_country
+            .then(|| existing.as_ref().and_then(|p| p.bound_asn.clone()))
+            .flatten()
+    });
+
+    let detected_isp = [
+        "/display_facts/online/asn/organization",
+        "/ip_intel/data/company_name",
+        "/ip_intel/data/asOrganization",
+        "/display_facts/online/ip_intel/data/company_name",
+        "/display_facts/online/ip_intel/data/asOrganization",
+    ]
+    .into_iter()
+    .find_map(|ptr| {
+        last_detect
+            .pointer(ptr)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+
+    let bound_isp = input
+        .get("bound_isp")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(detected_isp)
+        .map(|s| s.chars().take(96).collect::<String>())
+        .or_else(|| {
+            (same_existing_ip || same_existing_country)
+                .then(|| existing.as_ref().and_then(|p| p.bound_isp.clone()))
+                .flatten()
+        });
+
+    let bound_timezone = input
+        .get("bound_timezone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(live.system_timezone)
+        .or_else(|| {
+            confirmed_env
+                .pointer("/values/timezone")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            same_existing_country
+                .then(|| existing.as_ref().map(|p| p.bound_timezone.clone()))
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+
+    let bound_locale = input
+        .get("bound_locale")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(live.system_locale)
+        .or_else(|| {
+            confirmed_env
+                .pointer("/values/locale")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            same_existing_country
+                .then(|| existing.as_ref().map(|p| p.bound_locale.clone()))
+                .flatten()
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| locale_for(&bound_country).unwrap_or("en_US").into());
+
+    let vpn_mode = input
+        .get("vpn_mode")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "external" | "managed"))
+        .unwrap_or(&live.vpn_mode)
+        .to_string();
+
+    let bound_node_name = input
+        .get("bound_node_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(live.active_node_name);
+
+    let bound_managed_node_id = input
+        .get("bound_managed_node_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(live.active_managed_node_id);
+
+    let (bound_cidr24, bound_cidr16) = bound_ip
+        .as_deref()
+        .and_then(ipv4_or_v6_prefixes)
+        .map(|(a, b)| (Some(a), Some(b)))
+        .unwrap_or((None, None));
+
+    let passport = SlotEnvironmentPassport {
+        schema: 1,
+        product: prod.into(),
+        slot: sl.into(),
+        enabled: true,
+        ip_policy,
+        bound_ip: bound_ip.clone(),
+        bound_cidr24,
+        bound_cidr16,
+        bound_country: bound_country.clone(),
+        bound_city: bound_city.clone(),
+        bound_asn: bound_asn.clone(),
+        bound_isp,
+        bound_timezone,
+        bound_locale,
+        vpn_mode,
+        bound_node_name: bound_node_name.clone(),
+        bound_managed_node_id,
+        updated_at: native::now(),
+    };
+
+    let sibling = doc.bindings.get(&key_for(prod, sibling_slot(sl)));
+    validate_no_sibling_collision(&passport, sibling)?;
+
+    doc.bindings.insert(key_for(prod, sl), passport.clone());
+    save_doc(store, &doc)?;
+
+    let loc_label = [
+        Some(bound_country.as_str()),
+        bound_city.as_deref(),
+        bound_asn.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+
+    Ok(json!({
+        "status": "ok",
+        "product": prod,
+        "slot": sl,
+        "slot_passport": passport,
+        "message": format!(
+            "已为 {} 槽位 {} 绑定专属防封环境（{} · IP {}）。启动前将按此设定强制逐项核验。",
+            if prod == "claude" { "Claude" } else { "ChatGPT / Codex" },
+            sl,
+            loc_label,
+            bound_ip.unwrap_or_default()
+        ),
+    }))
+}
+
+pub fn unbind_slot_passport(store: &StateStore, product: &str, slot: &str) -> Result<Value> {
+    let prod = normalize_product(product)?;
+    let sl = normalize_slot(slot)?;
+    let _op = store.lock("operation", None)?;
+    let mut doc = load_doc(store);
+    doc.bindings.remove(&key_for(prod, sl));
+    save_doc(store, &doc)?;
+    Ok(json!({
+        "status": "ok",
+        "product": prod,
+        "slot": sl,
+        "slot_passport": Value::Null,
+        "message": format!("已解除槽位 {sl} 的专属 IP 与环境绑定（恢复使用全局环境设置）。"),
+    }))
+}
+
+pub fn check_slot_passport(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+    extra_obs: Option<&Value>,
+) -> Result<Value> {
+    let prod = normalize_product(product)?;
+    let sl = normalize_slot(slot)?;
+    let doc = load_doc(store);
+    let mut obs = collect_live_observation(store, None, None);
+    if let Some(extra) = extra_obs {
+        if obs.egress_city.is_none() {
+            obs.egress_city = extra
+                .get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        if obs.egress_asn.is_none() {
+            obs.egress_asn = normalize_asn(extra.get("asn").and_then(Value::as_str));
+        }
+        if !obs.is_hosting
+            && extra
+                .get("is_hosting")
+                .or_else(|| extra.get("hosting"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            obs.is_hosting = true;
+        }
+    }
+    let sibling = doc.bindings.get(&key_for(prod, sibling_slot(sl)));
+    let Some(passport) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
+        return Ok(json!({
+            "status": "ok",
+            "product": prod,
+            "slot": sl,
+            "configured": false,
+            "passed": true,
+            "verdict": SlotPassportVerdict {
+                configured: false,
+                passed: true,
+                ip_policy: "none".into(),
+                subnet_note: None,
+                blockers: Vec::new(),
+                summary: "当前槽位未配置专属环境（沿用全局环境设置）".into(),
+            },
+            "observation": obs,
+        }));
+    };
+    let verdict = evaluate_slot_passport(passport, &obs, sibling);
+    Ok(json!({
+        "status": "ok",
+        "product": prod,
+        "slot": sl,
+        "configured": true,
+        "passed": verdict.passed,
+        "slot_passport": passport,
+        "verdict": verdict,
+        "observation": obs,
+    }))
+}
+
+/// Resolves which slot (`A` or `B`) is currently active for `target` and enforces its
+/// `SlotEnvironmentPassport` (if enabled) inside the Rust controlled-launch gate!
+pub fn verify_launch_slot_passport_gate(
+    store: &StateStore,
+    target: LaunchTarget,
+    explicit_slot: Option<&str>,
+    audit: &Value,
+    egress: &Value,
+) -> Result<()> {
+    let is_openai = matches!(
+        target,
+        LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli
+    );
+    let prod = if is_openai { "chatgpt" } else { "claude" };
+    let resolved_slot: Option<String> = if let Some(s) = explicit_slot {
+        Some(s.to_owned())
+    } else if is_openai {
+        crate::accounts::chatgpt_bundle::read_bundle_state(store)
+            .active_slot
+            .or_else(|| {
+                crate::accounts::chatgpt::selection(store)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.slot.label().to_string())
+            })
+    } else {
+        store
+            .read_json(&store.paths.accounts().join("state.json"), Value::Null)
+            .ok()
+            .and_then(|v| v.get("current").and_then(Value::as_str).map(str::to_owned))
+    };
+
+    let Some(slot_id) = resolved_slot.as_deref().and_then(|s| normalize_slot(s).ok()) else {
+        return Ok(());
+    };
+    let doc = load_doc(store);
+    let Some(passport) = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled) else {
+        return Ok(());
+    };
+    let sibling = doc.bindings.get(&key_for(prod, sibling_slot(slot_id)));
+    let obs = collect_live_observation(store, Some(audit), Some(egress));
+    let verdict = evaluate_slot_passport(passport, &obs, sibling);
+    if !verdict.passed {
+        return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Paths;
+    use uuid::Uuid;
+
+    #[test]
+    fn bind_slot_passport_persists_blocks_sibling_collision_and_evaluates_live_observation() {
+        let root = std::env::temp_dir().join(format!("cw-slot-passport-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+
+        // Write simulated `last-environment-detection.json` for JP Tokyo KDDI
+        store
+            .atomic_json(
+                &store.paths.base().join("last-environment-detection.json"),
+                &json!({
+                    "egress_reference": { "ip": "106.154.12.34", "country": "JP" },
+                    "display_facts": {
+                        "local": {
+                            "timezone": "Asia/Tokyo",
+                            "locale": "en_JP",
+                            "tag": { "api": { "mode": "rule", "selected_node": "🇯🇵 日本家宽 01" } }
+                        },
+                        "online": {
+                            "geo": { "country": "JP", "city": "Tokyo" },
+                            "asn": { "asn": "AS2516" }
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+
+        let res_a = bind_slot_passport(
+            &store,
+            "claude",
+            "A",
+            &json!({ "ip_policy": "same_isp_city" }),
+        )
+        .unwrap();
+        assert_eq!(res_a["status"], "ok");
+        assert_eq!(res_a["slot_passport"]["bound_city"], "Tokyo");
+        assert_eq!(res_a["slot_passport"]["bound_asn"], "AS2516");
+
+        // Attempting to bind Slot B while still on Slot A's IP/node MUST fail with `slot_ip_collision`!
+        let err_b = bind_slot_passport(&store, "claude", "B", &json!({})).unwrap_err();
+        assert_eq!(err_b.code, "slot_ip_collision");
+
+        // Check Slot A passes on same-ISP Tokyo redial (`106.154.99.8`)
+        store
+            .atomic_json(
+                &store.paths.base().join("last-environment-detection.json"),
+                &json!({
+                    "egress_reference": { "ip": "106.154.99.8", "country": "JP" },
+                    "display_facts": {
+                        "local": {
+                            "timezone": "Asia/Tokyo",
+                            "locale": "en_JP",
+                            "tag": { "api": { "mode": "rule", "selected_node": "🇯🇵 日本家宽 01" } }
+                        },
+                        "online": {
+                            "geo": { "country": "JP", "city": "Tokyo" },
+                            "asn": { "asn": "2516" }
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        let chk_ok = check_slot_passport(&store, "claude", "A", None).unwrap();
+        assert_eq!(chk_ok["passed"], true);
+
+        // Hosting / datacenter fallback MUST fail `check_slot_passport` with `slot_hosting_forbidden`!
+        let chk_hosting = check_slot_passport(
+            &store,
+            "claude",
+            "A",
+            Some(&json!({ "is_hosting": true })),
+        )
+        .unwrap();
+        assert_eq!(chk_hosting["passed"], false);
+        assert_eq!(chk_hosting["verdict"]["blockers"][0]["code"], "slot_hosting_forbidden");
+
+        // Unbind cleans up cleanly
+        let unb = unbind_slot_passport(&store, "claude", "A").unwrap();
+        assert_eq!(unb["status"], "ok");
+        assert!(read_slot_passport(&store, "claude", "A").is_none());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

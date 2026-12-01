@@ -7,12 +7,15 @@ struct DesktopAccountCapture: Decodable {
     let detail: String
     var display_name: String?
     var email: String?
+    var plan_type: String?
+    var device_id_short: String?
     var slot: String?
     var source_token: String?
+    var offline_bundle: Bool?
     var observedAt = Date()
 
     enum CodingKeys: String, CodingKey {
-        case state, detail, display_name, email, slot, source_token
+        case state, detail, display_name, email, plan_type, device_id_short, slot, source_token, offline_bundle
     }
 
     var label: String? {

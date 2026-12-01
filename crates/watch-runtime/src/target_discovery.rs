@@ -35,6 +35,186 @@ pub const BUNDLED_CLI_ENTRIES: [&str; 4] = [
     "Contents/Resources/CodexCLI.app/Contents/MacOS/codex",
     "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
 ];
+pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 5] = [
+    "Contents/Resources/codex-cli/bin/codex-exec-server",
+    "Contents/Resources/codex-cli/bin/codex-code-mode-host",
+    "Contents/Resources/cua_node/bin/node",
+    "Contents/Resources/rg",
+    "Contents/Resources/codex-cli/codex-path/rg",
+];
+
+pub const CONTROLLED_BROWSER_CANDIDATES: [(&str, &str, &str); 3] = [
+    ("Google Chrome", "Google Chrome.app", "com.google.Chrome"),
+    ("Microsoft Edge", "Microsoft Edge.app", "com.microsoft.edgemac"),
+    ("Brave Browser", "Brave Browser.app", "com.brave.Browser"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlledBrowserSpec {
+    pub app_name: String,
+    pub bundle_id: String,
+    pub bundle_path: PathBuf,
+    pub executable: PathBuf,
+    pub fingerprint: String,
+}
+
+fn read_standalone_bundle_info_plist(plist: &Path) -> Option<serde_json::Value> {
+    let meta = fs::metadata(plist).ok()?;
+    if !meta.is_file() || meta.len() > 512 * 1024 {
+        return None;
+    }
+    if let Ok(bytes) = fs::read(plist) {
+        if let Ok(json_val) = crate::storage::strict_json(&bytes) {
+            if json_val.is_object() {
+                return Some(json_val);
+            }
+        }
+        if let Some(xml_val) = parse_xml_plist_bundle_strings(&bytes) {
+            return Some(xml_val);
+        }
+    }
+    let out = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "xml1", "-o", "-"])
+        .arg(plist)
+        .output()
+        .ok()?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    parse_xml_plist_bundle_strings(&out.stdout)
+}
+
+fn resolve_controlled_browser_bundle(
+    bundle_candidate: &Path,
+    app_name: &str,
+    expected_bundle_id: &str,
+) -> Option<ControlledBrowserSpec> {
+    let canon_bundle = fs::canonicalize(bundle_candidate).ok()?;
+    let info = read_standalone_bundle_info_plist(&canon_bundle.join("Contents/Info.plist"))?;
+    if info["CFBundleIdentifier"].as_str() != Some(expected_bundle_id) {
+        return None;
+    }
+    let exe = info["CFBundleExecutable"].as_str().unwrap_or("");
+    if exe.is_empty()
+        || exe.len() > 256
+        || exe.contains(['/', '\\'])
+        || matches!(exe, "." | "..")
+        || exe.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let canon_exe = fs::canonicalize(canon_bundle.join("Contents/MacOS").join(exe)).ok()?;
+    if !canon_exe.starts_with(canon_bundle.join("Contents/MacOS")) || !executable_file(&canon_exe) {
+        return None;
+    }
+    let fingerprint = claude_watch_system::sha256_file_hex(&canon_exe)?;
+    Some(ControlledBrowserSpec {
+        app_name: app_name.to_string(),
+        bundle_id: expected_bundle_id.to_string(),
+        bundle_path: canon_bundle,
+        executable: canon_exe,
+        fingerprint,
+    })
+}
+
+fn discover_browser_helper_executables(canon_bundle: &Path) -> Vec<PathBuf> {
+    let mut helpers = BTreeSet::new();
+    let mut record_exec = |candidate: PathBuf| {
+        if let Ok(canon) = fs::canonicalize(candidate) {
+            if canon.starts_with(canon_bundle) && executable_file(&canon) {
+                helpers.insert(canon);
+            }
+        }
+    };
+    let scan_helper_app = |app_dir: &Path, record: &mut dyn FnMut(PathBuf)| {
+        if let Ok(entries) = fs::read_dir(app_dir.join("Contents/MacOS")) {
+            for entry in entries.take(64).flatten() {
+                record(entry.path());
+            }
+        }
+    };
+    let scan_helpers_dir = |helpers_dir: &Path, record: &mut dyn FnMut(PathBuf)| {
+        let Ok(entries) = fs::read_dir(helpers_dir) else {
+            return;
+        };
+        for entry in entries.take(64).flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|ext| ext == "app") {
+                scan_helper_app(&p, record);
+            } else {
+                record(p);
+            }
+        }
+    };
+    if let Ok(entries) = fs::read_dir(canon_bundle.join("Contents/Frameworks")) {
+        for entry in entries.take(64).flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|ext| ext == "app") {
+                scan_helper_app(&p, &mut record_exec);
+            } else if p.extension().is_some_and(|ext| ext == "framework") {
+                let current_helpers = p.join("Versions/Current/Helpers");
+                if current_helpers.is_dir() {
+                    scan_helpers_dir(&current_helpers, &mut record_exec);
+                }
+                if let Ok(versions) = fs::read_dir(p.join("Versions")) {
+                    for ver in versions.take(16).flatten() {
+                        let ver_helpers = ver.path().join("Helpers");
+                        if ver_helpers.is_dir() {
+                            scan_helpers_dir(&ver_helpers, &mut record_exec);
+                        }
+                    }
+                }
+            } else {
+                record_exec(p);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(canon_bundle.join("Contents/Helpers")) {
+        for entry in entries.take(64).flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|ext| ext == "app") {
+                scan_helper_app(&p, &mut record_exec);
+            } else {
+                record_exec(p);
+            }
+        }
+    }
+    helpers.into_iter().collect()
+}
+
+fn controlled_browser_roots_for_home(home: &Path) -> Vec<PathBuf> {
+    let resolved = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut roots = Vec::new();
+    if let Some(custom) = std::env::var_os("CW_APPLICATIONS_DIR").map(PathBuf::from) {
+        if custom.is_absolute() {
+            roots.push(custom);
+        }
+    }
+    if !isolated_home(&resolved) {
+        roots.push(PathBuf::from("/Applications"));
+    }
+    roots.push(resolved.join("Applications"));
+    roots
+}
+
+/// Selects a verified installed Chromium browser (`Google Chrome`, `Microsoft Edge`,
+/// or `Brave Browser`) from `/Applications` and `~/Applications` without registering
+/// personal browsers as unmanaged AI targets in `Sampler`.
+pub fn select_controlled_browser(home: &Path) -> Result<ControlledBrowserSpec> {
+    let roots = controlled_browser_roots_for_home(home);
+    for (app_name, bundle_name, bundle_id) in CONTROLLED_BROWSER_CANDIDATES {
+        for root in &roots {
+            let candidate = root.join(bundle_name);
+            if let Some(spec) = resolve_controlled_browser_bundle(&candidate, app_name, bundle_id) {
+                return Ok(spec);
+            }
+        }
+    }
+    Err(CoreError::new(
+        "controlled_browser_unavailable",
+        "未在 /Applications 或 ~/Applications 中找到受支持的原版浏览器（Google Chrome / Microsoft Edge / Brave Browser）",
+    ))
+}
 pub trait ApplicationRegistry: Send + Sync {
     fn locations(
         &self,
@@ -1229,6 +1409,50 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                     }
                 }
             }
+            for relative in EXTRA_BUNDLED_CHILD_ENTRIES {
+                let file = bundle.join(relative);
+                self.watch(&file);
+                if let Ok(child) = fs::canonicalize(&file) {
+                    self.watch(&child);
+                    if child.starts_with(bundle)
+                        && executable_file(&child)
+                        && !record.child_executables.contains(&child)
+                    {
+                        record.child_executables.push(child);
+                    }
+                }
+            }
+            if id == "com.anthropic.claudefordesktop" {
+                let embedded_root = self
+                    .inputs
+                    .home
+                    .join("Library/Application Support/Claude/claude-code");
+                if embedded_root.is_dir() {
+                    if let Ok(canon_root) = fs::canonicalize(&embedded_root) {
+                        for ver_dir in self.entries(&canon_root) {
+                            if !ver_dir.is_dir() {
+                                continue;
+                            }
+                            let direct_bin = ver_dir.join("claude");
+                            for cand in std::iter::once(direct_bin).chain(
+                                self.entries(&ver_dir)
+                                    .into_iter()
+                                    .flat_map(|sub| [sub.clone(), sub.join("claude"), sub.join("bin/claude")]),
+                            ) {
+                                if let Ok(canon_bin) = fs::canonicalize(&cand) {
+                                    if canon_bin.starts_with(&canon_root)
+                                        && executable_file(&canon_bin)
+                                        && !record.child_executables.contains(&canon_bin)
+                                    {
+                                        self.watch(&canon_bin);
+                                        record.child_executables.push(canon_bin);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             for relative in BUNDLED_CLI_ENTRIES {
                 let file = bundle.join(relative);
                 self.watch(&file);
@@ -2126,6 +2350,38 @@ impl DiscoveryHandle {
             cache
                 .bound_sources
                 .insert(target.as_str().into(), record.source_id.clone());
+        }
+        let mut browser_roots = cache.inputs.application_roots.clone();
+        for extra_root in controlled_browser_roots_for_home(&cache.inputs.home) {
+            if !browser_roots.contains(&extra_root) {
+                browser_roots.push(extra_root);
+            }
+        }
+        let mut seen_browser_bundles = BTreeSet::new();
+        for (app_name, bundle_name, bundle_id) in CONTROLLED_BROWSER_CANDIDATES {
+            for root in &browser_roots {
+                let Some(browser) =
+                    resolve_controlled_browser_bundle(&root.join(bundle_name), app_name, bundle_id)
+                else {
+                    continue;
+                };
+                if !seen_browser_bundles.insert(browser.bundle_path.clone()) {
+                    continue;
+                }
+                let Ok(main_sha) = cache.fingerprint(&browser.executable) else {
+                    continue;
+                };
+                let mut helper_hashes = BTreeMap::new();
+                for helper in discover_browser_helper_executables(&browser.bundle_path) {
+                    if let Ok(helper_sha) = cache.fingerprint(&helper) {
+                        helper_hashes.insert(helper.to_string_lossy().into_owned(), helper_sha);
+                    }
+                }
+                let main_text = browser.executable.to_string_lossy().into_owned();
+                manifest.targets.insert(main_text.clone(), main_sha.clone());
+                manifest.children.insert(main_text, main_sha);
+                manifest.children.extend(helper_hashes);
+            }
         }
         cache.fingerprints.retain(|path, _| {
             manifest

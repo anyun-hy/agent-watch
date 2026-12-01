@@ -14,6 +14,8 @@ struct EnvironmentAtlasPlate: View {
     var geoCity: String? = nil
     var ispSummary: String? = nil
     var nativeBadge: String? = nil
+    var liveEgress: LiveEgressModel? = nil
+    var syncingEnvironment: Bool = false
 
     @State private var ipCopied = false
     @State private var ipMasked = false
@@ -24,29 +26,59 @@ struct EnvironmentAtlasPlate: View {
         guard let raw = egress?.current, !raw.isEmpty, raw != "unknown" else { return nil }
         return raw
     }
-    private var currentExitIP: String? {
+    private var receiptExitIP: String? {
         if let ip = result.egress_reference?.ip, !ip.isEmpty { return ip }
         guard let raw = egressValue else { return nil }
         let first = raw.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (first?.isEmpty == false) ? first : nil
     }
+    private var activeLiveEgress: LiveEgressModel? {
+        guard let live = liveEgress else { return nil }
+        let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ip.isEmpty else { return nil }
+        if ip != receiptExitIP || live.observed_at >= result.observed_at {
+            return live
+        }
+        return nil
+    }
+    private var liveOverrideChangedIP: Bool {
+        guard let live = activeLiveEgress else { return false }
+        return live.ip.trimmingCharacters(in: .whitespacesAndNewlines) != receiptExitIP
+    }
+    private var currentExitIP: String? {
+        if let live = activeLiveEgress {
+            return live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return receiptExitIP
+    }
     /// Earliest continuous timestamp observed for the current exit IP from backend `ip-history.json`.
     private var ipStableSince: Double? {
-        guard let row = ipHistoryRow else { return nil }
-        if let entries = row.history_entries {
-            if let current = entries.first(where: { $0.role == "current" }), let ts = current.first_seen ?? current.confirmed_at, ts > 0 {
-                return ts
+        guard let ip = currentExitIP else { return nil }
+        if let row = ipHistoryRow {
+            if let entries = row.history_entries {
+                if let current = entries.first(where: { $0.role == "current" }),
+                   (current.ip.isEmpty || current.ip == ip),
+                   let ts = current.first_seen ?? current.confirmed_at, ts > 0 {
+                    return ts
+                }
+                if let matched = entries.first(where: { $0.ip == ip }),
+                   let ts = matched.first_seen ?? matched.confirmed_at, ts > 0 {
+                    return ts
+                }
             }
-            if let ip = currentExitIP, let matched = entries.first(where: { $0.ip == ip }), let ts = matched.first_seen ?? matched.confirmed_at, ts > 0 {
+            if let confirmedIP = row.confirmed_ip, confirmedIP == ip, let ts = row.confirmed_at, ts > 0 {
                 return ts
             }
         }
-        if let ip = currentExitIP, let confirmedIP = row.confirmed_ip, confirmedIP == ip, let ts = row.confirmed_at, ts > 0 {
-            return ts
+        if liveOverrideChangedIP, let liveTs = activeLiveEgress?.observed_at, liveTs > 0 {
+            return liveTs
         }
         return nil
     }
     private var place: String {
+        if let live = activeLiveEgress, !live.country.isEmpty {
+            return live.country
+        }
         // Use the country label already formatted by the producer, not the
         // timezone city or the IP registrant's administrative address.
         guard let raw = egressValue else { return "出口未取得" }
@@ -56,6 +88,28 @@ struct EnvironmentAtlasPlate: View {
         return country
     }
     private var modeAndNode: String? {
+        if let live = activeLiveEgress {
+            let modeRaw = live.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let modeTitle: String? = {
+                switch modeRaw {
+                case "global": return "全局模式"
+                case "rule": return "规则模式"
+                case "managed": return "独立内置 VPN"
+                case "" : return nil
+                default: return modeRaw
+                }
+            }()
+            let chainText: String? = {
+                let cleaned = live.proxy_chain.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if !cleaned.isEmpty { return cleaned.joined(separator: " → ") }
+                if let node = live.selected_node?.trimmingCharacters(in: .whitespacesAndNewlines), !node.isEmpty {
+                    return node
+                }
+                return nil
+            }()
+            let combined = [modeTitle, chainText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            if !combined.isEmpty { return combined }
+        }
         let local = result.display_facts?.local
         let api = local?.tag?.api
         guard let mode = api?.mode ?? local?.rules?.actual_mode, !mode.isEmpty else { return nil }
@@ -65,13 +119,30 @@ struct EnvironmentAtlasPlate: View {
     }
     private var accent: Color { p.color(0x9CDACB, 0x216C64) }
     private var note: String {
+        if activeLiveEgress != nil { return "实时事件直推" }
         if historical { return "历史样本" }
         if egress?.state == "cached" { return "上次有效采样" }
         if egress?.sample_reused == true { return "复用采样" }
         return "本轮观测"
     }
+    private var effectiveCity: String? {
+        if let geoCity, !geoCity.isEmpty { return geoCity }
+        if let liveCity = activeLiveEgress?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !liveCity.isEmpty {
+            return liveCity
+        }
+        return nil
+    }
+    private var effectiveObservedAt: Double {
+        if let live = activeLiveEgress, live.observed_at.isFinite, live.observed_at > 0 {
+            return max(result.observed_at, live.observed_at)
+        }
+        return result.observed_at
+    }
 
     private var countryCode: String? {
+        if let live = activeLiveEgress, !live.country.isEmpty {
+            return CountryIdentity.code(live.country, country: live.country)
+        }
         // Country already supplied by the egress receipt; no city lookup.
         let raw = result.display_facts?.online?.geo?.country ?? result.egress_reference?.country
         return CountryIdentity.code(raw, country: raw)
@@ -83,9 +154,9 @@ struct EnvironmentAtlasPlate: View {
                     exitPlate.frame(minWidth: compact ? 260 : 280, maxWidth: .infinity)
                     AtlasRegionPlate(
                         code: countryCode,
-                        city: geoCity,
+                        city: effectiveCity,
                         coordinate: geoCoordinate,
-                        historical: historical,
+                        historical: historical && activeLiveEgress == nil,
                         p: p
                     )
                     .frame(width: compact ? 250 : 300)
@@ -94,9 +165,9 @@ struct EnvironmentAtlasPlate: View {
                     exitPlate
                     AtlasRegionPlate(
                         code: countryCode,
-                        city: geoCity,
+                        city: effectiveCity,
                         coordinate: geoCoordinate,
-                        historical: historical,
+                        historical: historical && activeLiveEgress == nil,
                         p: p
                     )
                     .frame(height: 170)
@@ -114,7 +185,7 @@ struct EnvironmentAtlasPlate: View {
         if let cc = countryCode {
             let flag = EnvironmentRegionCatalog.flag(for: cc)
             let zhName = Locale(identifier: "zh_Hans").localizedString(forRegionCode: cc) ?? cc
-            if let city = geoCity, !city.isEmpty, city.lowercased() != zhName.lowercased() {
+            if let city = effectiveCity, !city.isEmpty, city.lowercased() != zhName.lowercased() {
                 return "\(flag) \(zhName) · \(city) (\(cc))"
             }
             return "\(flag) \(zhName) (\(cc))"
@@ -139,9 +210,10 @@ struct EnvironmentAtlasPlate: View {
             HStack(spacing: 8) {
                 AtlasCaption(text: "当前实测出口", tint: accent)
                 Spacer(minLength: 4)
-                Text(note + " · " + (egress?.statusLabel ?? "未取得"))
+                let statusBadge = liveOverrideChangedIP ? "已实时切换" : (egress?.statusLabel ?? "未取得")
+                Text(note + " · " + statusBadge)
                     .font(WatchTypography.small.weight(.semibold))
-                    .foregroundStyle(historical ? p.secondary : accent)
+                    .foregroundStyle((historical && activeLiveEgress == nil) ? p.secondary : accent)
             }
             if let ip = currentExitIP {
                 HStack(alignment: .center, spacing: 8) {
@@ -234,13 +306,22 @@ struct EnvironmentAtlasPlate: View {
             }
             Divider().padding(.vertical, compact ? 1 : 2)
             if let modeAndNode { Label(modeAndNode, systemImage: "arrow.triangle.branch").lineLimit(1) }
+            if liveOverrideChangedIP || syncingEnvironment {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(liveOverrideChangedIP ? "实时出口已推送 · 正在同步详细环境项…" : "正在同步详细环境项…")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.blue)
+                }
+            }
             HStack(spacing: 14) {
-                if let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
+                if !liveOverrideChangedIP,
+                   let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
                     TimelineView(.everyMinute) { clock in
                         Label(exitClock(zone, clock.date), systemImage: "clock")
                     }
                 }
-                Text("采样于 " + environmentSummaryTime(result.observed_at))
+                Text("采样于 " + environmentSummaryTime(effectiveObservedAt))
             }
             if !compact, let previousObserved, previousObserved > 0 { Text("上一轮 " + environmentSummaryTime(previousObserved)) }
         }.font(WatchTypography.caption).foregroundStyle(p.secondary)

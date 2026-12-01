@@ -35,7 +35,13 @@ pub const CRITERIA: &[PolicyCriterion] = &[
     },
     PolicyCriterion {
         id: "cn",
-        codes: &["egress_country_cn"],
+        codes: &[
+            "egress_country_cn",
+            "egress_country_changed",
+            "egress_city_changed",
+            "egress_asn_changed",
+            "egress_hosting_risk",
+        ],
         combines: &[],
         default_action: None,
     },

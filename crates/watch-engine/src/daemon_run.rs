@@ -12,8 +12,8 @@ use claude_watch_core::channel::ChannelMonitorSnapshot;
 use claude_watch_runtime::{
     alert_gate::AlertGate,
     channel_enforcer::{
-        register_production_enforcer, unregister_production_enforcer, ChannelEnforcer,
-        LocalTunnelEnforcer,
+        register_production_enforcer, unregister_production_enforcer, BypassBlockedNotice,
+        ChannelEnforcer, LocalTunnelEnforcer,
     },
     channel_supervisor::{AsyncAuditRequest, ChannelSupervisor, SupervisionEvent},
     channel_diagnostics::ChannelDiagnostics,
@@ -57,13 +57,11 @@ use std::{
 struct ActiveGuardState {
     active_families: std::sync::Mutex<std::collections::BTreeSet<String>>,
     needs_immediate_probe: AtomicBool,
-    has_active_managed: AtomicBool,
 }
 
 impl ActiveGuardState {
     fn update_families(&self, families: Vec<String>) -> bool {
         let next: std::collections::BTreeSet<String> = families.into_iter().collect();
-        self.has_active_managed.store(!next.is_empty(), Ordering::Release);
         let mut guard = self.active_families.lock().unwrap_or_else(|e| e.into_inner());
         let added = next.iter().any(|family| !guard.contains(family));
         *guard = next;
@@ -83,10 +81,6 @@ impl ActiveGuardState {
 
     fn active_families(&self) -> std::collections::BTreeSet<String> {
         self.active_families.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    fn has_active_managed(&self) -> bool {
-        self.has_active_managed.load(Ordering::Acquire)
     }
 }
 
@@ -163,6 +157,10 @@ pub struct ProductionChannelStack {
     process_disposition_worker: Option<thread::JoinHandle<()>>,
     pub sandbox_registration_worker: Option<claude_watch_system::ListenerWorker>,
     pub vpn_observer_worker: Option<thread::JoinHandle<()>>,
+    mihomo_stream_worker: Option<thread::JoinHandle<()>>,
+    egress_watch_handle: Option<Arc<claude_watch_runtime::egress_watch::EgressWatchHandle>>,
+    egress_watch_worker: Option<thread::JoinHandle<()>>,
+    pre_dial_gate: Option<Arc<claude_watch_runtime::egress_watch::PreDialEgressGate>>,
     pub last_policy_version: Option<PolicyVersion>,
     activate_local_interception: bool,
     local_proxy_worker: Option<claude_watch_system::ListenerWorker>,
@@ -475,13 +473,15 @@ mod m5_tests {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_vpn_observation_worker(
     storage: StateStore,
     packaged_backend: Option<NetworkBackendKind>,
     stop: Arc<AtomicBool>,
     event_tx: Sender<SupervisionEvent>,
     lease_watchdog: thread::Thread,
-    active_guard: Arc<ActiveGuardState>,
+    enforcer: Arc<LocalTunnelEnforcer>,
+    pre_dial_gate: Option<Arc<claude_watch_runtime::egress_watch::PreDialEgressGate>>,
     custom_reader: Option<Arc<dyn VpnSourceReader>>,
 ) -> Result<(thread::JoinHandle<()>, UnixStream)> {
     const STEADY_STATE_VPN_CHECK_INTERVAL: Duration = Duration::from_secs(15);
@@ -604,7 +604,6 @@ fn spawn_vpn_observation_worker(
                     timeout = Some(timeout.map_or(managed_wait, |budget| budget.min(managed_wait)));
                 } else if !first && awaiting_revision.is_none() && custom_reader.is_none()
                     && expectation.configured
-                    && active_guard.has_active_managed()
                     && observer.observed_listener_pid().is_some()
                 {
                     let steady_wait = last_steady_check.map_or(STEADY_STATE_VPN_CHECK_INTERVAL, |at| {
@@ -711,7 +710,7 @@ fn spawn_vpn_observation_worker(
                             sync_config_event(&mut invalidation, &mut refresh);
                         }
                         NetworkEventKind::DarwinNotification(name)
-                            if name == "io.local.claudewatch.channel-update" =>
+                            if name == claude_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION =>
                         {
                             // Ignore self-triggered supervision publications unless `config.json`
                             // itself changed (e.g., dual-mode switch or opt-in policy update).
@@ -741,6 +740,19 @@ fn spawn_vpn_observation_worker(
                     }
                 }
                 if wake { invalidation = Some("system_wake".into()); }
+                // 0ms Pre-Debounce Gate: engage `LocalTunnelEnforcer` transition hold and cut
+                // active sockets immediately BEFORE any route/controller check or Managed VPN
+                // reconcile so 0 bytes leak across a changing route or VPN selector!
+                if let Some(ref hold_reason) = invalidation {
+                    let _ = enforcer.set_transition_hold(hold_reason, Duration::from_secs(5), now);
+                    if let Some(ref gate) = pre_dial_gate {
+                        gate.invalidate();
+                    }
+                } else if requested_refresh {
+                    if let Some(ref gate) = pre_dial_gate {
+                        gate.invalidate();
+                    }
+                }
                 // Managed isolated VPN mode (`watch-vpn-core` non-TUN loopback tunnel):
                 // supervise our own child process directly and publish authoritative
                 // `VpnObservation` into the exact same `ChannelSupervisor` pipeline.
@@ -858,10 +870,12 @@ fn spawn_vpn_observation_worker(
                     };
 
                     let desired_rev = node.fingerprint_digest();
+                    let desired_iface = managed_vpn::resolve_outbound_interface(&storage);
                     let still_healthy = !wake
                         && managed_proc.as_mut().is_some_and(|p| {
                             p.node_id() == node.id
                                 && p.node_revision() == desired_rev
+                                && p.outbound_interface() == desired_iface.as_deref()
                                 && p.is_healthy()
                         });
 
@@ -905,7 +919,11 @@ fn spawn_vpn_observation_worker(
                             ..ManagedVpnRuntimeState::default()
                         },
                     );
-                    match ManagedVpnProcess::start(&core, &node) {
+                    match ManagedVpnProcess::start_on_interface(
+                        &core,
+                        &node,
+                        desired_iface.clone(),
+                    ) {
                         Ok(mut proc) => {
                             let pid = proc.pid();
                             watcher.set_watched_pids(&[pid]);
@@ -920,6 +938,7 @@ fn spawn_vpn_observation_worker(
                                     node_id: Some(node.id.clone()),
                                     node_name: Some(node.name.clone()),
                                     protocol_label: Some(node.protocol_label()),
+                                    outbound_interface: proc.outbound_interface().map(str::to_owned),
                                     upstream_endpoint: Some(proc.upstream_endpoint()),
                                     started_at: Some(proc.started_at()),
                                     updated_at: now,
@@ -1075,6 +1094,7 @@ fn spawn_vpn_observation_worker(
                                 retry_after = None;
                                 last_steady_check = Some(Instant::now());
                                 sync_watched_pid(&mut watcher, &observer);
+                                let _ = enforcer.clear_transition_hold();
                                 // Renewed in place: fall through without invalidating so lease
                                 // renewal and explicit refresh requests in this round still run.
                                 invalidation = None;
@@ -1100,7 +1120,6 @@ fn spawn_vpn_observation_worker(
                 let steady_due = !source_changed
                     && awaiting_revision.is_none()
                     && custom_reader.is_none()
-                    && active_guard.has_active_managed()
                     && observer.observed_listener_pid().is_some()
                     && last_steady_check.is_none_or(|at| at.elapsed() >= STEADY_STATE_VPN_CHECK_INTERVAL);
                 if !refresh && !due && !steady_due && !retry && !requested_refresh && ready != Some(1) { continue; }
@@ -1412,6 +1431,174 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
 
     let lease_watchdog = enforcer.spawn_lease_watchdog(stop.clone(), native::now)?;
 
+    let live_production_watch = activate_local_interception && custom_vpn_reader.is_none();
+    let pre_dial_gate = if live_production_watch {
+        use claude_watch_runtime::egress_watch::{
+            format_vpn_epoch_id, LiveEgressSnapshot, PreDialEgressGate,
+        };
+        use claude_watch_runtime::network_client::{NetworkClient, UreqTransport};
+        let trace_probe_store = storage.clone();
+        let trace_probe = Arc::new(move |proxy_url: &str| -> Result<(String, String, f64)> {
+            let client = NetworkClient::new(Arc::new(UreqTransport), None)
+                .map_err(|e| CoreError::new(&e.code, &e.detail))?
+                .with_state_store(trace_probe_store.clone())
+                .with_timeout(Duration::from_secs(3))
+                .with_connect_timeout(Duration::from_millis(1500));
+            let receipt = client.fast_egress_via(Some(proxy_url));
+            let data = receipt
+                .data
+                .ok_or_else(|| CoreError::new("pre_dial_trace_failed", "拨号前出口快速核验未完成"))?;
+            let ip = data["ip"]
+                .as_str()
+                .and_then(claude_watch_core::network::public_unicast)
+                .ok_or_else(|| CoreError::new("pre_dial_trace_invalid", "拨号前出口 IP 无效"))?;
+            let cc = data["country"]
+                .as_str()
+                .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+                .ok_or_else(|| CoreError::new("pre_dial_trace_invalid", "拨号前出口国家无效"))?
+                .to_string();
+            let at = data["observed_at"].as_f64().unwrap_or_else(native::now);
+            Ok((ip, cc, at))
+        });
+
+        let baseline_store = storage.clone();
+        let baseline_lookup =
+            Arc::new(move |family: &str, expected_sid: Option<&str>| -> Option<(String, String)> {
+                let spec = PolicyCatalog::family(family)?;
+                let s = claude_watch_runtime::session_store::SessionStore::for_family(baseline_store.clone(), spec.id)
+                    .load(native::now())
+                    .ok()??;
+                if !matches!(s.state, claude_watch_core::session::Phase::Active | claude_watch_core::session::Phase::Locked) {
+                    return None;
+                }
+                if expected_sid.is_some_and(|sid| sid != s.session_id) {
+                    return None;
+                }
+                Some((s.baseline.ip, s.baseline.country))
+            });
+
+        let ctrl_store = storage.clone();
+        let ctrl_cache: Arc<std::sync::Mutex<Option<(Instant, Option<claude_watch_core::vpn::VpnEpoch>, std::result::Result<(), String>)>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let controller_check = Arc::new(
+            move |input: &claude_watch_runtime::channel_enforcer::PreDialCheckInput|
+                  -> std::result::Result<(), String> {
+                if let Ok(guard) = ctrl_cache.lock() {
+                    if let Some((at, ref ep, ref res)) = *guard {
+                        if at.elapsed() < Duration::from_millis(80) && *ep == input.vpn_epoch {
+                            return res.clone();
+                        }
+                    }
+                }
+                let cfg = ConfigStore {
+                    storage: ctrl_store.clone(),
+                }
+                .load()
+                .ok();
+                let is_external = cfg.as_ref().is_some_and(|c| {
+                    c.effective_vpn_source_mode()
+                        == claude_watch_core::vpn_profile::VpnSourceMode::External
+                });
+                let result = if is_external {
+                    let proxy_mode = cfg
+                        .as_ref()
+                        .map(|c| c.proxy_mode.as_str())
+                        .unwrap_or("tag");
+                    let proxy_group = cfg
+                        .as_ref()
+                        .map(|c| c.proxy_group.as_str())
+                        .unwrap_or("");
+                    let stored_obs = ctrl_store
+                        .read_json(&ctrl_store.paths.base().join("vpn-observation.json"), Value::Null)
+                        .ok()
+                        .and_then(|v| serde_json::from_value::<claude_watch_core::vpn::VpnObservation>(v).ok());
+                    match (
+                        stored_obs.filter(|o| Some(&o.epoch) == input.vpn_epoch.as_ref()),
+                        resolve_vpn_controller_credentials(&ctrl_store, proxy_mode).ok(),
+                    ) {
+                        (Some(expected_obs), Some(creds)) => {
+                            claude_watch_runtime::vpn_observer::verify_controller_matches_observation(
+                                creds,
+                                proxy_group,
+                                &expected_obs,
+                            )
+                        }
+                        _ => Ok(()),
+                    }
+                } else {
+                    Ok(())
+                };
+                if let Ok(mut guard) = ctrl_cache.lock() {
+                    *guard = Some((Instant::now(), input.vpn_epoch.clone(), result.clone()));
+                }
+                result
+            },
+        );
+
+        let drift_tx = event_tx.clone();
+        let drift_store = storage.clone();
+        let drift_sink = Arc::new(
+            move |input: &claude_watch_runtime::channel_enforcer::PreDialCheckInput,
+                  ip: &str,
+                  country: &str,
+                  observed_at: f64,
+                  _reason: &str| {
+                let cfg = ConfigStore {
+                    storage: drift_store.clone(),
+                }
+                .load()
+                .unwrap_or_default();
+                let vpn_mode = match cfg.effective_vpn_source_mode() {
+                    claude_watch_core::vpn_profile::VpnSourceMode::Managed => "managed".to_string(),
+                    claude_watch_core::vpn_profile::VpnSourceMode::External => "external".to_string(),
+                };
+                let net_res = NetworkClient::new(Arc::new(UreqTransport), None);
+                let meta = match net_res {
+                    Ok(net) => {
+                        let net = net.with_state_store(drift_store.clone());
+                        claude_watch_runtime::egress_watch::resolve_ip_geo_metadata(
+                            &drift_store,
+                            &net,
+                            Some(&input.upstream_endpoint),
+                            "",
+                            ip,
+                            observed_at,
+                        )
+                    }
+                    Err(_) => Default::default(),
+                };
+                let _ = drift_tx.send(SupervisionEvent::LiveEgressUpdated {
+                    snapshot: LiveEgressSnapshot {
+                        ip: ip.to_string(),
+                        country: country.to_string(),
+                        city: meta.city,
+                        asn: meta.asn,
+                        is_hosting: meta.is_hosting,
+                        observed_at,
+                        vpn_mode,
+                        selected_node: None,
+                        proxy_chain: Vec::new(),
+                        context_id: None,
+                        vpn_epoch_id: format_vpn_epoch_id(input.vpn_epoch.as_ref()),
+                    },
+                    observed_at,
+                });
+            },
+        );
+
+        let gate = PreDialEgressGate::with_callbacks(
+            trace_probe,
+            baseline_lookup,
+            Some(controller_check),
+            Some(drift_sink),
+        );
+        let gate_for_enforcer = gate.clone();
+        enforcer.set_pre_dial_verifier(move |input| gate_for_enforcer.verify_before_dial(input))?;
+        Some(gate)
+    } else {
+        None
+    };
+
     let (vpn_observer_worker, vpn_wake_handle) =
         if activate_local_interception || custom_vpn_reader.is_some() {
             let (worker, wake) = spawn_vpn_observation_worker(
@@ -1420,13 +1607,141 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 stop.clone(),
                 event_tx.clone(),
                 lease_watchdog.thread().clone(),
-                active_guard.clone(),
+                enforcer.clone(),
+                pre_dial_gate.clone(),
                 custom_vpn_reader,
             )?;
             (Some(worker), Some(wake))
         } else {
             (None, None)
         };
+
+    let mihomo_stream_worker = if live_production_watch {
+        if let Some(ref wake) = vpn_wake_handle {
+            if let Ok(wake_clone) = wake.try_clone() {
+                let stream_store = storage.clone();
+                let stream_enforcer = enforcer.clone();
+                let stream_gate = pre_dial_gate.clone();
+                claude_watch_runtime::vpn_observer::spawn_mihomo_log_stream_watcher(
+                    stop.clone(),
+                    move || {
+                        let cfg = ConfigStore {
+                            storage: stream_store.clone(),
+                        }
+                        .load()
+                        .ok()?;
+                        if cfg.effective_vpn_source_mode()
+                            != claude_watch_core::vpn_profile::VpnSourceMode::External
+                        {
+                            return None;
+                        }
+                        resolve_vpn_controller_credentials(&stream_store, &cfg.proxy_mode).ok()
+                    },
+                    move || {
+                        let _ = stream_enforcer.set_transition_hold(
+                            "mihomo_log_stream",
+                            Duration::from_secs(3),
+                            native::now(),
+                        );
+                        if let Some(ref gate) = stream_gate {
+                            gate.invalidate();
+                        }
+                        use std::io::Write as _;
+                        let _ = (&wake_clone).write(b"R");
+                    },
+                )
+                .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let (egress_watch_handle, egress_watch_worker) = if live_production_watch {
+        use claude_watch_runtime::egress_watch::{spawn_egress_watch_worker, ActiveUpstreamTarget};
+        use claude_watch_runtime::network_client::{NetworkClient, UreqTransport};
+        let probe_store = storage.clone();
+        let meta_store = storage.clone();
+        let watch_tx = event_tx.clone();
+        let watch_gate = pre_dial_gate.clone();
+        let drop_enforcer = enforcer.clone();
+        let drop_gate = pre_dial_gate.clone();
+        let drop_active = active_guard.clone();
+        let (ew_handle, ew_worker) = spawn_egress_watch_worker(
+            stop.clone(),
+            None,
+            move |proxy_url: &str| {
+                let client = NetworkClient::new(Arc::new(UreqTransport), None)
+                    .map_err(|e| CoreError::new(&e.code, &e.detail))?
+                    .with_state_store(probe_store.clone())
+                    .with_timeout(Duration::from_secs(3))
+                    .with_connect_timeout(Duration::from_millis(1500));
+                let receipt = client.fast_egress_via(Some(proxy_url));
+                let data = receipt
+                    .data
+                    .ok_or_else(|| CoreError::new("egress_watch_trace_failed", "出口采样未完成"))?;
+                let ip = data["ip"]
+                    .as_str()
+                    .and_then(claude_watch_core::network::public_unicast)
+                    .ok_or_else(|| CoreError::new("egress_watch_trace_invalid", "出口 IP 无效"))?;
+                let cc = data["country"]
+                    .as_str()
+                    .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+                    .ok_or_else(|| CoreError::new("egress_watch_trace_invalid", "出口国家无效"))?
+                    .to_string();
+                let at = data["observed_at"].as_f64().unwrap_or_else(native::now);
+                Ok((ip, cc, at))
+            },
+            move |target: &ActiveUpstreamTarget, ip: &str, observed_at: f64| {
+                let Ok(net) = NetworkClient::new(Arc::new(UreqTransport), None) else {
+                    return Default::default();
+                };
+                let net = net.with_state_store(meta_store.clone());
+                claude_watch_runtime::egress_watch::resolve_ip_geo_metadata(
+                    &meta_store,
+                    &net,
+                    Some(&target.upstream_endpoint),
+                    target.context_id.as_deref().unwrap_or(""),
+                    ip,
+                    observed_at,
+                )
+            },
+            move |snap, target| {
+                if let Some(ref gate) = watch_gate {
+                    gate.record_verified_sample(
+                        &target.upstream_endpoint,
+                        target.vpn_epoch.as_ref(),
+                        &snap.ip,
+                        &snap.country,
+                        snap.observed_at,
+                    );
+                }
+                let observed_at = snap.observed_at;
+                let _ = watch_tx.send(SupervisionEvent::LiveEgressUpdated {
+                    snapshot: snap,
+                    observed_at,
+                });
+            },
+            move |reason| {
+                let _ = drop_enforcer.set_transition_hold(
+                    reason,
+                    Duration::from_secs(3),
+                    native::now(),
+                );
+                if let Some(ref gate) = drop_gate {
+                    gate.invalidate();
+                }
+                drop_active.request_immediate_probe();
+            },
+        )?;
+        (Some(Arc::new(ew_handle)), Some(ew_worker))
+    } else {
+        (None, None)
+    };
 
     let (audit_req_tx, async_audit_worker) =
         ChannelSupervisor::spawn_async_audit_worker(stop.clone(), event_tx.clone(), run_audit)?;
@@ -1463,6 +1778,10 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         process_disposition_worker,
         sandbox_registration_worker,
         vpn_observer_worker,
+        mihomo_stream_worker,
+        egress_watch_handle,
+        egress_watch_worker,
+        pre_dial_gate,
         last_policy_version: Some(initial_policy_version),
         activate_local_interception,
         local_proxy_worker: None,
@@ -1652,33 +1971,54 @@ impl ProductionChannelStack {
         self.enforcer.configure_seatbelt_backend_with_identity_gate(report, now)
     }
 
-    fn deliver_event_at(&mut self, event: SupervisionEvent, delivered_at: f64) -> Result<()> {
+    fn deliver_event_at(&mut self, mut event: SupervisionEvent, delivered_at: f64) -> Result<()> {
         if matches!(&event, SupervisionEvent::PolicyUpdated { .. } | SupervisionEvent::ExecutorRestarted { .. }) {
             self.backend_refresh_requested = true;
         }
-        if let SupervisionEvent::ProcessInventoryUpdated { family, desktops, processes, .. } = &event {
+        if let SupervisionEvent::ProcessInventoryUpdated { family, desktops, processes, .. } = &mut event {
             if let Some(reg) = &self.sandbox_registry {
                 let auto_adopt = self.supervisor.config().auto_adopt_desktop_for_family(family);
-                let vpn_mode = self.supervisor.config().effective_vpn_source_mode();
                 let verified_tokens = reg.verified_family_tokens(family, delivered_at);
+                for verified in &verified_tokens {
+                    if !processes
+                        .iter()
+                        .any(|existing| existing.same_verified_kernel_identity(verified))
+                    {
+                        processes.push(verified.clone());
+                    }
+                    if verified.role == claude_watch_core::processes::ProcessRole::DesktopMain
+                        && !desktops.iter().any(|(d, _, _)| {
+                            d.pid == verified.pid
+                                && d.start_seconds == verified.start_seconds
+                                && d.start_microseconds == verified.start_microseconds
+                        })
+                    {
+                        desktops.push((
+                            claude_watch_core::session::Desktop {
+                                pid: verified.pid,
+                                start_seconds: verified.start_seconds,
+                                start_microseconds: verified.start_microseconds,
+                            },
+                            true,
+                            format!(
+                                "u{}:{}:{}",
+                                verified.uid, verified.start_seconds, verified.start_microseconds
+                            ),
+                        ));
+                    }
+                }
                 let mut protected_pids: Vec<u32> = processes
                     .iter()
                     .filter(|token| {
                         verified_tokens
                             .iter()
                             .any(|verified| verified.same_verified_kernel_identity(token))
-                            || (auto_adopt
-                                && vpn_mode == claude_watch_core::vpn_profile::VpnSourceMode::External
-                                && token.role.desktop())
                     })
                     .map(|t| t.pid)
                     .collect();
                 protected_pids.sort_unstable();
                 protected_pids.dedup();
-                if auto_adopt
-                    && vpn_mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed
-                    && self.activate_local_interception
-                {
+                if auto_adopt && self.activate_local_interception {
                     for (desktop, _is_main, _) in desktops {
                         if protected_pids.contains(&desktop.pid) {
                             continue;
@@ -1763,6 +2103,13 @@ impl ProductionChannelStack {
         }
         let prev_vpn_epoch = self.supervisor.latest_vpn_observation().map(|o| o.epoch.clone());
         let prev_vpn_healthy = self.supervisor.latest_vpn_observation().is_some_and(|o| o.source_error.is_none());
+        let clears_hold = matches!(
+            &event,
+            SupervisionEvent::VpnObservationUpdated { .. }
+                | SupervisionEvent::VpnObservationUnavailable { .. }
+                | SupervisionEvent::LiveEgressUpdated { .. }
+                | SupervisionEvent::EnvironmentUpdated { .. }
+        );
         let trigger_hint = matches!(
             &event,
             SupervisionEvent::PolicyUpdated { .. }
@@ -1771,9 +2118,61 @@ impl ProductionChannelStack {
                 | SupervisionEvent::LeaseExpired { woke_from_sleep: true, .. }
         );
         self.supervisor.handle_queued_event(event, delivered_at)?;
+        if clears_hold {
+            let _ = self.enforcer.clear_transition_hold();
+        }
         let next_vpn_epoch = self.supervisor.latest_vpn_observation().map(|o| o.epoch.clone());
         let next_vpn_healthy = self.supervisor.latest_vpn_observation().is_some_and(|o| o.source_error.is_none());
         let vpn_changed = next_vpn_epoch != prev_vpn_epoch || next_vpn_healthy != prev_vpn_healthy;
+        if vpn_changed {
+            if let Some(ref gate) = self.pre_dial_gate {
+                gate.invalidate();
+            }
+        }
+        if let Some(ref ew) = self.egress_watch_handle {
+            let cfg = self.supervisor.config();
+            let is_managed = cfg.effective_vpn_source_mode()
+                == claude_watch_core::vpn_profile::VpnSourceMode::Managed;
+            let obs = self.supervisor.latest_vpn_observation();
+            let ep = obs
+                .and_then(|o| o.upstream_endpoint.clone())
+                .unwrap_or_else(|| self.supervisor.upstream_endpoint().to_string());
+            let target = if claude_watch_core::config::valid_loopback_proxy(&ep)
+                && (!is_managed || next_vpn_healthy)
+            {
+                let selected_node = obs
+                    .and_then(|o| o.selected_node.known().cloned())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        is_managed
+                            .then(|| {
+                                cfg.managed_vpn
+                                    .as_ref()
+                                    .map(|m| m.selected_node_name.clone())
+                                    .filter(|s| !s.trim().is_empty())
+                            })
+                            .flatten()
+                    });
+                let proxy_chain = obs
+                    .and_then(|o| o.proxy_chain.known().cloned())
+                    .unwrap_or_default();
+                Some(claude_watch_runtime::egress_watch::ActiveUpstreamTarget {
+                    upstream_endpoint: ep,
+                    vpn_mode: if is_managed {
+                        "managed".into()
+                    } else {
+                        "external".into()
+                    },
+                    selected_node,
+                    proxy_chain,
+                    context_id: None,
+                    vpn_epoch: obs.map(|o| o.epoch.clone()),
+                })
+            } else {
+                None
+            };
+            ew.update_target(target, trigger_hint || vpn_changed);
+        }
         let families_added = self.active_guard.update_families(self.supervisor.active_managed_families());
         if trigger_hint || vpn_changed || families_added {
             self.active_guard.request_immediate_probe();
@@ -1951,6 +2350,10 @@ impl ProductionChannelStack {
         if let Some(worker) = self.target_refresh_worker { let _ = worker.join(); }
         drop(self.vpn_wake_handle);
         if let Some(worker) = self.vpn_observer_worker { let _ = worker.join(); }
+        if let Some(worker) = self.mihomo_stream_worker { let _ = worker.join(); }
+        if let Some(ref ew) = self.egress_watch_handle { ew.request_immediate_probe(); }
+        drop(self.egress_watch_handle);
+        if let Some(worker) = self.egress_watch_worker { let _ = worker.join(); }
     }
 }
 
@@ -2062,7 +2465,14 @@ fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option
             if let Some(stream) = &mut sampling_wake { let _ = stream.read(&mut [0; 256]); }
             break;
         }
-        let change = events.iter().any(|event| !matches!(event, NetworkEventKind::Timeout));
+        let change = events.iter().any(|event| {
+            !matches!(event, NetworkEventKind::Timeout)
+                && !matches!(
+                    event,
+                    NetworkEventKind::DarwinNotification(name)
+                        if name == claude_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION
+                )
+        });
         network_changed |= change;
         let expired = Instant::now() >= deadline;
         let Some(source) = source else {
@@ -2233,6 +2643,61 @@ fn ensure_default_auto_update_enabled<R, T, M>(
     let _ = store.atomic_bytes(&marker, b"1\n", 0o600);
 }
 
+fn install_bypass_blocked_handler(
+    enforcer: &LocalTunnelEnforcer,
+    storage: StateStore,
+    alerts: Option<Arc<AlertDispatcher>>,
+) -> Result<()> {
+    const ALERT_COOLDOWN_SECONDS: f64 = 15.0;
+    let last_alert_by_key: std::sync::Mutex<std::collections::BTreeMap<(String, String), f64>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    enforcer.set_bypass_blocked_sink(move |notice: BypassBlockedNotice| {
+        let valid_pid = (notice.pid > 1 && notice.pid <= i32::MAX as u32).then_some(notice.pid);
+        let valid_family = PolicyCatalog::family(&notice.family).map(|_| notice.family.clone());
+        let _ = EventStore::new(storage.clone()).append(
+            "external-bypass-blocked",
+            EventFields {
+                operation: Some(notice.tool.clone()),
+                family: valid_family,
+                pid: valid_pid,
+                status: Some("blocked".into()),
+                code: Some("external_bypass_blocked".into()),
+                ..Default::default()
+            },
+            notice.observed_at,
+        );
+        if let Some(ref dispatcher) = alerts {
+            let should_alert = {
+                let mut guard = last_alert_by_key
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let key = (notice.family.clone(), notice.tool.clone());
+                let allow = guard
+                    .get(&key)
+                    .is_none_or(|prev| notice.observed_at - *prev >= ALERT_COOLDOWN_SECONDS);
+                if allow {
+                    guard.insert(key, notice.observed_at);
+                    if guard.len() > 64 {
+                        guard.clear();
+                    }
+                }
+                allow
+            };
+            if should_alert {
+                dispatcher.enqueue(Alert {
+                    title: "Agent Watch：已拒绝沙箱外旁路请求".into(),
+                    message: format!(
+                        "受控进程尝试调用外部 {}（脱离受控网关，可能暴露真实网络；建议保持拒绝），已自动拦截。",
+                        notice.tool
+                    ),
+                    severity: Severity::Warning,
+                });
+            }
+        }
+        native::notify_channel_update();
+    })
+}
+
 pub fn run(request: &Request, paths: Paths) -> Result<Value> {
     request.require_apply()?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -2384,9 +2849,9 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                     let collector_owner_pid = guard_producer.pid;
                     let collector_active = guard_active;
                     let enforcer = channel_stack.enforcer.clone();
+                    install_bypass_blocked_handler(&enforcer, store.clone(), guard_alerts.clone())?;
                     let collector = thread::Builder::new().name("watch-guard-collector".into())
                         .spawn(move || -> Result<()> {
-                            const ACTIVE_EGRESS_RECHECK_INTERVAL: Duration = Duration::from_secs(600);
                             let controller = Controller::new(store.clone());
                             let network = host.network.clone();
                             let mut runtime = DesktopRuntime {
@@ -2406,14 +2871,12 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                                 let Some((observed_at, round)) = collector_rounds.take() else { break; };
                                 let active_set = collector_active.active_families();
                                 let immediate = collector_active.take_immediate_probe();
-                                let recheck_due = !active_set.is_empty()
-                                    && (active_set != last_probed_families
-                                        || last_probed_at.is_none_or(|at| at.elapsed() >= ACTIVE_EGRESS_RECHECK_INTERVAL));
+                                let families_changed = !active_set.is_empty() && active_set != last_probed_families;
                                 let should_probe = last_probed_at.is_none()
                                     || immediate
                                     || last_was_unknown
                                     || round.is_err()
-                                    || recheck_due;
+                                    || families_changed;
                                 if should_probe {
                                     let probe_families: Vec<&str> = if active_set.is_empty() {
                                         families.clone()
@@ -2800,7 +3263,7 @@ mod tests {
         expectation.expected_node = Some("US-West-01".into());
         expectation.expected_chain = vec!["AI-Group".into(), "US-West-01".into()];
         config.vpn_expectation = Some(expectation);
-        ConfigStore { storage: storage.clone() }.save(config.value().unwrap()).unwrap();
+        storage.atomic_json(&storage.paths.config(), &config.value().unwrap()).unwrap();
         let resources = storage.paths.watch().join("runtime");
         std::fs::create_dir_all(&resources).unwrap();
         std::fs::write(resources.join("components.json"), json!({"network_backend":"seatbelt"}).to_string()).unwrap();
@@ -3073,11 +3536,9 @@ mod tests {
         exp.running_mode = Some("rule".into());
         exp.expected_node = Some("JP-01".into());
         cfg.vpn_expectation = Some(exp);
-        ConfigStore {
-            storage: store.clone(),
-        }
-        .save(cfg.value().unwrap())
-        .unwrap();
+        store
+            .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+            .unwrap();
 
         let runtime_dir = store.paths.watch().join("runtime");
         std::fs::create_dir_all(&runtime_dir).unwrap();
@@ -3292,7 +3753,7 @@ mod r1_tests {
         let root = PathBuf::from("/tmp").join(format!("cwr1-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         fs::create_dir_all(&root).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
-        ConfigStore { storage: store.clone() }.save(Config::default_for_new_install().value().unwrap()).unwrap();
+        store.atomic_json(&store.paths.config(), &Config::default_for_new_install().value().unwrap()).unwrap();
         let runtime = store.paths.watch().join("runtime");
         fs::create_dir_all(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
@@ -3392,6 +3853,7 @@ mod r1_tests {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(20));
         }
+        thread::sleep(Duration::from_millis(80));
         let modified = fs::metadata(&entry).unwrap().modified().unwrap();
         thread::sleep(Duration::from_millis(1200));
         assert_eq!(fs::metadata(&entry).unwrap().modified().unwrap(), modified,
@@ -3459,7 +3921,7 @@ mod r1_tests {
         exp.proxy_mode = "clash-verge".into();
         exp.proxy_url = "http://127.0.0.1:17890".into();
         cfg.vpn_expectation = Some(exp);
-        ConfigStore { storage: store.clone() }.save(cfg.value().unwrap()).unwrap();
+        store.atomic_json(&store.paths.config(), &cfg.value().unwrap()).unwrap();
 
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3470,7 +3932,8 @@ mod r1_tests {
             stop.clone(),
             tx,
             thread::current(),
-            Arc::new(ActiveGuardState::default()),
+            Arc::new(LocalTunnelEnforcer::new("vpn-wake-fixture")),
+            None,
             Some(reader.clone()),
         )
         .unwrap();

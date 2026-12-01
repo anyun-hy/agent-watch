@@ -278,14 +278,21 @@ impl VpnObservationState {
             self.cached_rules_digest = None;
         }
 
-        // Invalidate cached rules_digest BEFORE reusing it if source_instance or source_revision
-        // changed compared to either the previous observation or the cached entry itself.
+        // Invalidate cached rules_digest BEFORE reusing it if source_instance or base config
+        // revision changed compared to either the previous observation or the cached entry itself.
+        // Selector-only changes (`|sel:...`) rotate `VpnEpoch` via `effective_fields_equal`
+        // without discarding a still-valid `/rules` digest when the rule table itself did not reload.
+        fn base_rev(rev: &Option<String>) -> Option<&str> {
+            rev.as_deref()
+                .map(|s| s.split("|sel:").next().unwrap_or(""))
+                .filter(|s| !s.is_empty())
+        }
         let source_identity_changed = self.current.as_ref().is_some_and(|prev| {
             prev.source_instance != sample.source_instance
-                || prev.source_revision != sample.source_revision
+                || base_rev(&prev.source_revision) != base_rev(&sample.source_revision)
         }) || self.cached_rules_digest.as_ref().is_some_and(|cached| {
             cached.source_instance != sample.source_instance
-                || cached.source_revision != sample.source_revision
+                || base_rev(&cached.source_revision) != base_rev(&sample.source_revision)
         });
         if source_identity_changed {
             self.cached_rules_digest = None;
@@ -710,29 +717,71 @@ fn read_kernel_listeners_checked<R: ReadRunner + ?Sized>(runner: &R, timeout: Du
     })
 }
 
+fn compose_controller_source_revision(
+    revision: Option<String>,
+    selectors_digest: &str,
+) -> Option<String> {
+    let sel = selectors_digest.trim();
+    match (revision.filter(|r| !r.trim().is_empty()), sel.is_empty()) {
+        (Some(rev), false) => Some(format!("{rev}|sel:{sel}")),
+        (None, false) => Some(format!("sel:{sel}")),
+        (rev, true) => rev,
+    }
+}
+
+fn is_yaml_credential_candidate(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
+
 pub fn vpn_controller_config_paths(home: &std::path::Path, proxy_mode: &str) -> Vec<std::path::PathBuf> {
-    match proxy_mode {
-        "tag" => vec![
+    let tag_paths = || {
+        vec![
             home.join("Library/Application Support/com.tag.lab.v2/config.yaml"),
             home.join("Library/Application Support/com.tag.lab.v2/verge.yaml"),
             home.join("Library/Application Support/com.tag.lab/mihomo/runtime.yaml"),
-        ],
-        "clash-verge" | "clash" => vec![
+            home.join("Library/Application Support/com.tag.lab.v2/profiles.yaml"),
+            home.join("Library/Application Support/com.tag.lab.v2/cache.db"),
+            home.join("Library/Application Support/com.tag.lab.v2/cache.db-wal"),
+            home.join("Library/Application Support/com.tag.lab.v2/cache.db-shm"),
+            home.join("Library/Application Support/com.tag.lab/mihomo/cache.db"),
+            home.join("Library/Application Support/com.tag.lab/mihomo/cache.db-wal"),
+            home.join("Library/Application Support/com.tag.lab/mihomo/cache.db-shm"),
+        ]
+    };
+    let clash_paths = || {
+        vec![
             home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
             home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml"),
+            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles.yaml"),
+            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db"),
+            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db-wal"),
+            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db-shm"),
             home.join(".config/clash-verge/clash-verge.yaml"),
+            home.join(".config/clash-verge/profiles.yaml"),
+            home.join(".config/clash-verge/cache.db"),
+            home.join(".config/clash-verge/cache.db-wal"),
+            home.join(".config/clash-verge/cache.db-shm"),
             home.join(".config/clash/config.yaml"),
-        ],
-        _ => vec![
-            home.join("Library/Application Support/com.tag.lab.v2/config.yaml"),
-            home.join("Library/Application Support/com.tag.lab.v2/verge.yaml"),
-            home.join("Library/Application Support/com.tag.lab/mihomo/runtime.yaml"),
-            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
-            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml"),
-            home.join(".config/clash-verge/clash-verge.yaml"),
-            home.join(".config/clash/config.yaml"),
+            home.join(".config/clash/profiles.yaml"),
+            home.join(".config/clash/cache.db"),
+            home.join(".config/clash/cache.db-wal"),
+            home.join(".config/clash/cache.db-shm"),
             home.join(".config/mihomo/config.yaml"),
-        ],
+            home.join(".config/mihomo/cache.db"),
+            home.join(".config/mihomo/cache.db-wal"),
+            home.join(".config/mihomo/cache.db-shm"),
+        ]
+    };
+    match proxy_mode {
+        "tag" => tag_paths(),
+        "clash-verge" | "clash" => clash_paths(),
+        _ => {
+            let mut combined = tag_paths();
+            combined.extend(clash_paths());
+            combined
+        }
     }
 }
 
@@ -756,7 +805,7 @@ pub fn resolve_vpn_controller_credentials(
         .into_iter()
         .find(|p| p.exists() && std::os::unix::net::UnixStream::connect(p).is_ok());
 
-    for path in &candidates {
+    for path in candidates.iter().filter(|p| is_yaml_credential_candidate(p)) {
         if let Ok(Some(bytes)) = storage.read_bytes(path, claude_watch_core::tag_config::CONFIG_LIMIT) {
             if let Ok(text) = String::from_utf8(bytes) {
                 if let Ok(mut creds) = claude_watch_core::tag_config::controller_credentials(&text) {
@@ -1054,14 +1103,29 @@ impl HttpControllerVpnReader {
                 };
                 if let Some(ref reason) = listener_error {
                     consistency = ObservationConsistency::Unavailable(reason.clone());
+                } else if snap.load_balance_active {
+                    consistency =
+                        ObservationConsistency::Unavailable("vpn_load_balance_forbidden".into());
                 }
-                let source_error = listener_error.or_else(|| match &consistency {
-                    ObservationConsistency::Unavailable(reason) => Some(reason.clone()), _ => None,
-                });
+                let source_error = listener_error
+                    .or_else(|| {
+                        snap.load_balance_active
+                            .then(|| "vpn_load_balance_forbidden".to_string())
+                    })
+                    .or_else(|| match &consistency {
+                        ObservationConsistency::Unavailable(reason) => Some(reason.clone()),
+                        _ => None,
+                    });
+                let composed_revision =
+                    compose_controller_source_revision(snap.revision, &snap.selectors_digest);
                 VpnObservation {
                     source: self.source_name.clone(),
-                    source_instance: verified_instance,
-                    source_revision: snap.revision,
+                    source_instance: if snap.load_balance_active {
+                        None
+                    } else {
+                        verified_instance
+                    },
+                    source_revision: composed_revision,
                     upstream_endpoint: snap.upstream_endpoint,
                     upstream_protocol: snap.upstream_protocol,
                     running_mode: ObservedField::Known(snap.running_mode),
@@ -1222,11 +1286,20 @@ impl HttpControllerVpnReader {
         {
             return Err(CoreError::new(reason, "稳态 VPN 观测状态未确认"));
         }
+        let composed_revision =
+            compose_controller_source_revision(snap.revision, &snap.selectors_digest);
+        if snap.load_balance_active {
+            consistency = ObservationConsistency::Unavailable("vpn_load_balance_forbidden".into());
+        }
         let (seconds, micros) = expected_birth;
         Ok(VpnObservation {
             source: self.source_name.clone(),
-            source_instance: Some(format!("pid:{expected_pid}:{seconds}:{micros}")),
-            source_revision: snap.revision,
+            source_instance: if snap.load_balance_active {
+                None
+            } else {
+                Some(format!("pid:{expected_pid}:{seconds}:{micros}"))
+            },
+            source_revision: composed_revision,
             upstream_endpoint: snap.upstream_endpoint,
             upstream_protocol: snap.upstream_protocol,
             running_mode: ObservedField::Known(snap.running_mode),
@@ -1246,7 +1319,9 @@ impl HttpControllerVpnReader {
             observed_at: now,
             valid_until: now + DEFAULT_VPN_OBSERVATION_TTL_SECONDS,
             consistency,
-            source_error: None,
+            source_error: snap
+                .load_balance_active
+                .then(|| "vpn_load_balance_forbidden".to_string()),
             sample_seq,
             epoch,
         })
@@ -1462,6 +1537,312 @@ impl VpnObserver {
             }
         }
     }
+}
+
+/// Evaluates a single line from Mihomo's read-only `GET /logs?level=info` stream.
+/// Returns `true` immediately when a config reload, selector/URLTest/Fallback transition,
+/// or a changed outbound `using <Group>[<Hop>]` chain is observed, while ignoring
+/// repetitive traffic lines whose resolved chain has not changed.
+pub fn classify_mihomo_log_line_wake(
+    raw_line: &str,
+    seen_using_by_group: &mut std::collections::BTreeMap<String, String>,
+) -> bool {
+    let trimmed = raw_line.trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    let payload = serde_json::from_str::<serde_json::Value>(trimmed)
+        .ok()
+        .and_then(|v| v.get("payload").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| trimmed.to_string());
+    let lower = payload.to_ascii_lowercase();
+
+    for keyword in [
+        "parse config",
+        "initial configuration",
+        "reloading",
+        "reload config",
+        "selector",
+        "urltest",
+        "url-test",
+        "fallback",
+        "loadbalance",
+        "load-balance",
+        "changed to",
+        "update proxy",
+    ] {
+        if lower.contains(keyword) {
+            seen_using_by_group.clear();
+            return true;
+        }
+    }
+
+    if let Some((_, rhs)) = payload.rsplit_once(" using ") {
+        let chain_expr = rhs.trim();
+        if !chain_expr.is_empty() && chain_expr.len() <= 512 {
+            let root = chain_expr
+                .split('[')
+                .next()
+                .unwrap_or(chain_expr)
+                .trim()
+                .to_string();
+            if seen_using_by_group.len() >= 128 && !seen_using_by_group.contains_key(&root) {
+                seen_using_by_group.clear();
+            }
+            if let Some(prev) = seen_using_by_group.insert(root, chain_expr.to_string()) {
+                if prev != chain_expr {
+                    return true;
+                }
+            }
+            if matches!(chain_expr, "DIRECT" | "REJECT" | "REJECT-DROP")
+                && (lower.contains("anthropic.com")
+                    || lower.contains("claude.ai")
+                    || lower.contains("openai.com")
+                    || lower.contains("chatgpt.com"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+enum ControllerStream {
+    Unix(std::os::unix::net::UnixStream),
+    Tcp(std::net::TcpStream),
+}
+
+impl ControllerStream {
+    fn connect(creds: &claude_watch_core::tag_config::Credentials) -> std::io::Result<Self> {
+        if let Some(sock) = creds.unix_socket() {
+            if let Ok(stream) = std::os::unix::net::UnixStream::connect(sock) {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                return Ok(Self::Unix(stream));
+            }
+        }
+        let stream = std::net::TcpStream::connect_timeout(&creds.endpoint(), Duration::from_secs(1))?;
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        Ok(Self::Tcp(stream))
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        match self {
+            Self::Unix(s) => s.write_all(bytes),
+            Self::Tcp(s) => s.write_all(bytes),
+        }
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read as _;
+        match self {
+            Self::Unix(s) => s.read(buf),
+            Self::Tcp(s) => s.read(buf),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Self::Unix(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            Self::Tcp(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
+/// Spawns a read-only Mihomo `/logs?level=info` streaming watcher that operates
+/// whether AI apps are open or closed, invoking `on_wake` in `<5ms` whenever
+/// Mihomo logs a config reload, group/URLTest/Fallback switch, or outbound chain change.
+pub fn spawn_mihomo_log_stream_watcher<R, W>(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    resolve_creds: R,
+    mut on_wake: W,
+) -> Result<std::thread::JoinHandle<()>>
+where
+    R: Fn() -> Option<claude_watch_core::tag_config::Credentials> + Send + 'static,
+    W: FnMut() + Send + 'static,
+{
+    let path = "/logs?level=info";
+    if !claude_watch_core::tag_config::is_allowed_stream_path(path) {
+        return Err(CoreError::new("stream_path_disallowed", "控制接口日志流路径未允许"));
+    }
+    std::thread::Builder::new()
+        .name("watch-mihomo-log-stream".into())
+        .spawn(move || {
+            use std::sync::atomic::Ordering;
+            let mut backoff = Duration::from_millis(300);
+            while !stop.load(Ordering::Acquire) {
+                let Some(creds) = resolve_creds() else {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                };
+
+                let mut stream = match ControllerStream::connect(&creds) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        let deadline = Instant::now() + backoff;
+                        while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        backoff = (backoff * 2).min(Duration::from_secs(5));
+                        continue;
+                    }
+                };
+
+                let mut req = format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: keep-alive\r\n"
+                );
+                if let Some(auth) = creds.authorization() {
+                    req.push_str(&format!("Authorization: {auth}\r\n"));
+                }
+                req.push_str("\r\n");
+
+                if stream.write_all(req.as_bytes()).is_err() {
+                    stream.shutdown();
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
+                    continue;
+                }
+
+                // Read HTTP response header before streaming lines
+                let mut head = Vec::with_capacity(256);
+                let mut one = [0u8; 1];
+                let mut header_ok = false;
+                let head_deadline = Instant::now() + Duration::from_secs(2);
+                while !stop.load(Ordering::Acquire)
+                    && Instant::now() < head_deadline
+                    && head.len() < 8192
+                {
+                    match stream.read(&mut one) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            head.push(one[0]);
+                            if head.ends_with(b"\r\n\r\n") {
+                                header_ok = String::from_utf8_lossy(&head)
+                                    .lines()
+                                    .next()
+                                    .and_then(|l| l.split_whitespace().nth(1))
+                                    == Some("200");
+                                break;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(_) => break,
+                    }
+                }
+                if !header_ok {
+                    stream.shutdown();
+                    let deadline = Instant::now() + backoff.max(Duration::from_secs(1));
+                    while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
+                    continue;
+                }
+
+                backoff = Duration::from_millis(300);
+                let mut seen_using = std::collections::BTreeMap::new();
+                let mut line_buf = Vec::with_capacity(512);
+                let mut chunk = [0u8; 1024];
+                let mut last_wake = Option::<Instant>::None;
+
+                while !stop.load(Ordering::Acquire) {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            for &b in &chunk[..n] {
+                                if b == b'\n' {
+                                    if let Ok(line) = std::str::from_utf8(&line_buf) {
+                                        if classify_mihomo_log_line_wake(line, &mut seen_using) {
+                                            let debounced = last_wake.is_some_and(|at| {
+                                                at.elapsed() < Duration::from_millis(25)
+                                            });
+                                            if !debounced {
+                                                last_wake = Some(Instant::now());
+                                                on_wake();
+                                            }
+                                        }
+                                    }
+                                    line_buf.clear();
+                                } else if b != b'\r' && line_buf.len() < 4096 {
+                                    line_buf.push(b);
+                                }
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(_) => break,
+                    }
+                }
+                stream.shutdown();
+            }
+        })
+        .map_err(|_| CoreError::new("mihomo_log_stream_spawn_failed", "Mihomo 实时日志流监听启动失败"))
+}
+
+/// Fast synchronous (~1–2ms over local Unix socket / loopback) pre-dial check verifying
+/// that the local VPN controller's current mode, selector digest across all groups,
+/// resolved node/chain, and `load_balance_active == false` still match `expected`.
+pub fn verify_controller_matches_observation(
+    creds: claude_watch_core::tag_config::Credentials,
+    group: &str,
+    expected: &VpnObservation,
+) -> std::result::Result<(), String> {
+    let parsed_proxy = expected
+        .upstream_endpoint
+        .as_deref()
+        .and_then(normalize_loopback_http_endpoint)
+        .and_then(|u| Url::parse(&u).ok());
+    let expected_host = parsed_proxy
+        .as_ref()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "127.0.0.1".into());
+    let expected_port = parsed_proxy.as_ref().and_then(Url::port);
+
+    let client = crate::local_http::Client::new(creds);
+    let deadline = Instant::now() + Duration::from_millis(600);
+    let (snap, consistency) = client
+        .observe_fast_vpn_state_before(group, &expected_host, expected_port, false, deadline)
+        .map_err(|_| "controller_unreachable_before_dial".to_string())?;
+    if !consistency.is_consistent() {
+        return Err("controller_inconsistent_before_dial".into());
+    }
+    if snap.load_balance_active {
+        return Err("vpn_load_balance_forbidden".into());
+    }
+    if expected.running_mode != ObservedField::Known(snap.running_mode) {
+        return Err("vpn_mode_changed_before_dial".into());
+    }
+    if expected.selected_node != snap.selected_node || expected.proxy_chain != snap.proxy_chain {
+        return Err("vpn_node_changed_before_dial".into());
+    }
+    let composed_rev = compose_controller_source_revision(snap.revision, &snap.selectors_digest);
+    if expected.source_revision.is_some()
+        && composed_rev.is_some()
+        && expected.source_revision != composed_rev
+    {
+        return Err("vpn_selectors_changed_before_dial".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -34,12 +34,17 @@ pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
         ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
-            | ("account", Some("switch" | "save" | "recover"))
+            | ("account", Some("switch" | "save" | "bind-env" | "unbind-env" | "recover"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
     ) || matches!(
         request.command.as_str(),
-        "restore-settings" | "services" | "launch" | "dns-leak-record" | "webrtc-risk-record"
+        "restore-settings"
+            | "services"
+            | "launch"
+            | "browser-launch"
+            | "dns-leak-record"
+            | "webrtc-risk-record"
     ) || (request.command == "update" && request.flag("recover"));
     if writes {
         request.require_apply()
@@ -639,7 +644,11 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         && !confirm_baseline
         && !matches!(
             request.command.as_str(),
-            "launch" | "guard-tick" | "dns-leak-record" | "webrtc-risk-record"
+            "launch"
+                | "browser-launch"
+                | "guard-tick"
+                | "dns-leak-record"
+                | "webrtc-risk-record"
         )
     {
         return Ok(None);
@@ -757,6 +766,21 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             json!({"status":"ok","receipt":receipts.record_webrtc(&probe_val,&local,expected,native::now())?}),
         )));
     }
+    if request.command == "browser-launch" {
+        let product = request.value("product").unwrap_or("");
+        let slot = request.value("slot").unwrap_or("");
+        let url = request.value("url");
+        let network = host.network.clone();
+        let receipt = claude_watch_runtime::controlled_browser::launch_controlled_browser(
+            &storage,
+            &mut host,
+            &network,
+            product,
+            slot,
+            url,
+        )?;
+        return Ok(Some(OperationOutcome::Receipt(receipt)));
+    }
     let authority = if request.flag("apply") || request.command == "guard-tick" {
         Authority::ExplicitPermit
     } else {
@@ -773,9 +797,11 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     if account_action && request.value("product") == Some("chatgpt") {
         let slot = claude_watch_runtime::accounts::chatgpt::Slot::parse(request.target.as_deref())?;
         desktop.select_chatgpt_account_client()?;
+        let launch_after = !request.flag("no-launch");
         let mut runtime = DesktopRuntime { desktop: &mut desktop, network: host.network.clone(),
             system: &mut host, storage: storage.clone(), started: Instant::now(), cli: None };
-        let result = Controller::new(storage).switch_chatgpt_account(&mut runtime, slot)?;
+        let result = Controller::new(storage)
+            .switch_chatgpt_account_with_options(&mut runtime, slot, launch_after)?;
         return Ok(Some(OperationOutcome::Receipt(result)));
     }
     if account_action {
@@ -799,16 +825,22 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         let mut accounts = AccountStore::new(storage, native);
         return Ok(Some(OperationOutcome::Receipt(
             match request.action.as_deref() {
-                Some("switch") => accounts
-                    .switch(
-                        request
-                            .target
-                            .as_deref()
-                            .ok_or_else(|| CoreError::new("invalid_account", "需要账号 A 或 B"))?,
-                        &config,
-                        request.flag("ack-unverified-version"),
-                    )?
-                    .value(),
+                Some("switch") => {
+                    let launch_after = !request.flag("no-launch");
+                    let mut val = accounts
+                        .switch_with_options(
+                            request
+                                .target
+                                .as_deref()
+                                .ok_or_else(|| CoreError::new("invalid_account", "需要账号 A 或 B"))?,
+                            &config,
+                            request.flag("ack-unverified-version"),
+                            launch_after,
+                        )?
+                        .value();
+                    val["launched"] = json!(launch_after);
+                    val
+                }
                 Some("recover") => {
                     accounts.recover()?;
                     json!({"status":"ok","accounts":accounts.status()?.value()})

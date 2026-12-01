@@ -115,9 +115,9 @@ impl<O: AccountOs> AccountStore<O> {
                     || archive != journal.pointer("/previous/current").and_then(Value::as_str).unwrap_or("A")
                 { return Err(err("recovery_conflict", "原活动资料尚未确认归档")); }
                 Self::valid(archive)?;
-                self.storage.guarded(&self.profile(archive))?;
+                self.storage.guarded(&self.slot(archive))?;
                 self.validate(archive)?;
-                if fingerprint_path(&self.profile(archive))?.as_deref() != Some(before.as_str()) {
+                if self.slot_profile_fingerprint(archive)?.as_deref() != Some(before.as_str()) {
                     return Err(err("recovery_conflict", "存档与原活动资料不一致，保留备份"));
                 }
             } else if journal["phase"] != "launching" || journal.pointer("/records/archive").is_some() {

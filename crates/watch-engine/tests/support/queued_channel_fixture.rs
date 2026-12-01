@@ -158,6 +158,9 @@ impl Target {
             script_source: None,
             desktop_sandbox_compat_no_sandbox: false,
             extra_deny_read_write_paths: vec![],
+            block_external_bypasses: true,
+            allow_loopback_oauth_callback: false,
+            isolated_browser_profile_dir: None,
         };
         let mut child = Command::new(helper)
             .env_clear()

@@ -92,7 +92,7 @@ fn published_marker_finishes_the_lagging_journal_without_rolling_back() {
     f.recover_without_process_actions().unwrap();
     assert_eq!(f.state(), state);
     assert_eq!(fs::read_to_string(f.store.storage.paths.active().join("Cookie")).unwrap(), "saved-B");
-    assert_eq!(fs::read_to_string(f.store.profile_path("A").unwrap().join("Cookie")).unwrap(), "live-A");
+    assert_eq!(String::from_utf8(f.store.read_slot_file_decrypted("A", "Cookie").unwrap().unwrap()).unwrap(), "live-A");
     assert!(!work.exists()); assert!(!f.store.storage.paths.journal().exists());
     f.recover_without_process_actions().unwrap();
 }
@@ -102,7 +102,7 @@ fn a_failure_before_marker_publication_still_rolls_back() {
     f.recover_without_process_actions().unwrap();
     assert_eq!(f.state()["current"], "A");
     assert_eq!(fs::read_to_string(f.store.storage.paths.active().join("Cookie")).unwrap(), "live-A");
-    assert_eq!(fs::read_to_string(f.store.profile_path("A").unwrap().join("Cookie")).unwrap(), "older-A");
+    assert_eq!(String::from_utf8(f.store.read_slot_file_decrypted("A", "Cookie").unwrap().unwrap()).unwrap(), "older-A");
 }
 #[test]
 fn automatic_recovery_handles_an_error_immediately_after_marker_write() {
@@ -138,7 +138,7 @@ fn first_initialization_without_an_old_profile_can_finish_launching_phase() {
 fn first_save_preserves_the_archived_live_profile() {
     let mut f = Fixture::new(false, true); f.interrupt("state_saved");
     f.recover_without_process_actions().unwrap();
-    assert_eq!(fs::read_to_string(f.store.profile_path("A").unwrap().join("Cookie")).unwrap(), "live-A");
+    assert_eq!(String::from_utf8(f.store.read_slot_file_decrypted("A", "Cookie").unwrap().unwrap()).unwrap(), "live-A");
     assert_eq!(f.state()["current"], "B");
 }
 #[test]
@@ -172,9 +172,9 @@ fn an_early_phase_cannot_claim_marker_commit_authority() {
 }
 #[test]
 fn changed_backups_or_archive_keep_the_recovery_evidence() {
-    for name in ["previous-active/Cookie", "previous-slot/profile/Cookie", "archive"] {
+    for name in ["previous-active/Cookie", "previous-slot/c0.dat", "archive"] {
         let mut f = Fixture::new(true, true); f.interrupt("state_saved");
-        let path = if name == "archive" { f.store.profile_path("A").unwrap().join("Cookie") }
+        let path = if name == "archive" { f.store.storage.paths.accounts().join("A/c0.dat") }
             else { f.work().join(name) };
         fs::write(path, "external change").unwrap(); f.assert_preserved_on_conflict();
     }
@@ -183,7 +183,7 @@ fn changed_backups_or_archive_keep_the_recovery_evidence() {
 fn missing_archive_or_backup_does_not_discard_the_remaining_data() {
     for archive in [true, false] {
         let mut f = Fixture::new(true, true); f.interrupt("state_saved");
-        fs::remove_dir_all(if archive { f.store.profile_path("A").unwrap() }
+        fs::remove_dir_all(if archive { f.store.storage.paths.accounts().join("A") }
             else { f.work().join("previous-active") }).unwrap();
         f.assert_preserved_on_conflict();
     }

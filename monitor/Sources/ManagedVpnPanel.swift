@@ -225,6 +225,7 @@ struct VpnNodesPage: View {
     private var managedTunnelSummaryContent: some View {
         let running = store.runtime?.state == "running"
         let node = store.selectedNode
+        let physIface = store.runtime?.outbound_interface ?? store.activePhysicalInterface
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "lock.shield.fill")
@@ -234,12 +235,20 @@ struct VpnNodesPage: View {
                     .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text(node?.name ?? store.runtime?.node_name ?? "未选定节点")
+                        Text(node?.cleanDisplayName ?? store.runtime?.node_name ?? "未选定节点")
                             .font(WatchTypography.bodyStrong)
                         Badge(
                             text: running ? "独立隧道运行中" : (store.runtime?.state == "error" ? "隧道异常（已阻断）" : "核验连接中"),
                             color: running ? p.mint : p.amber
                         )
+                        if store.relayViaHostVpn {
+                            Badge(text: "链式借道前置隧道", color: p.blue)
+                        } else {
+                            Badge(
+                                text: "单跳直出\(physIface.map { " (\($0))" } ?? "") · 绕开外置 TUN",
+                                color: p.mint
+                            )
+                        }
                     }
                     HStack(spacing: 8) {
                         if let ip = node?.probe?.egress_ip {
@@ -258,6 +267,30 @@ struct VpnNodesPage: View {
                     .foregroundStyle(p.secondary)
                 }
                 Spacer(minLength: 8)
+                Menu {
+                    Button {
+                        Task { await store.setRelayViaHostVpn(false) }
+                    } label: {
+                        Label(
+                            "硬件网卡单跳直出（推荐 · 零二次中转）",
+                            systemImage: store.relayViaHostVpn ? "circle" : "checkmark.circle.fill"
+                        )
+                    }
+                    Button {
+                        Task { await store.setRelayViaHostVpn(true) }
+                    } label: {
+                        Label(
+                            "借道本机前置隧道（仅纯海外裸家宽使用）",
+                            systemImage: store.relayViaHostVpn ? "checkmark.circle.fill" : "circle"
+                        )
+                    }
+                } label: {
+                    Label("出站路径", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(store.busy)
+
                 if let node {
                     let probing = store.probingNodeIDs.contains(node.id)
                     Button {
@@ -539,7 +572,7 @@ struct VpnNodesPage: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(node.name).font(WatchTypography.bodyStrong).lineLimit(1)
+                    Text(node.cleanDisplayName).font(WatchTypography.bodyStrong).lineLimit(1)
                     Badge(text: node.protocol_label, color: node.reality ? p.blue : p.secondary)
                     if isLive {
                         Badge(text: "使用中", color: p.mint)
@@ -678,7 +711,7 @@ private struct ManagedVpnImportSheet: View {
 
     @State private var subscriptionLabel = ""
     @State private var rawText = ""
-    @State private var previewNodes: [ManagedVpnNode] = []
+    @State private var previewPayload: ManagedVpnImportPreviewPayload?
     @State private var previewError: String?
     @State private var previewing = false
 
@@ -687,12 +720,28 @@ private struct ManagedVpnImportSheet: View {
         return trimmed.hasPrefix("https://") && !trimmed.contains("\n") && !trimmed.contains(" ")
     }
 
+    private func quotaText(_ q: ManagedVpnQuotaPreview) -> String? {
+        var parts: [String] = []
+        if let total = q.total_bytes, total > 0 {
+            let used = (q.upload_bytes ?? 0) + (q.download_bytes ?? 0)
+            let usedGB = Double(used) / 1_073_741_824.0
+            let totalGB = Double(total) / 1_073_741_824.0
+            parts.append(String(format: "流量 %.1f / %.1f GB", usedGB, totalGB))
+        }
+        if let exp = q.expire_at, exp > 0 {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd"
+            parts.append("到期 \(f.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("导入独立 VPN 节点或订阅").font(WatchTypography.pageTitle)
-                    Text("粘贴 HTTPS 订阅链接（保存订阅组与流量配额）、Clash YAML 节点或分享链接。")
+                    Text("粘贴 HTTPS 订阅链接（支持先拉取预览再导入）、Clash YAML 节点或分享链接。")
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 Spacer()
@@ -706,49 +755,62 @@ private struct ManagedVpnImportSheet: View {
 
             TextEditor(text: $rawText)
                 .font(WatchTypography.mono)
-                .frame(height: 165)
+                .frame(height: 155)
                 .padding(6)
                 .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
 
             HStack(spacing: 10) {
-                if !isRemoteURL {
-                    Button(previewing ? "解析中…" : "预览解析结果") {
-                        Task {
-                            previewing = true
-                            previewError = nil
-                            let result = await store.previewImport(text: rawText, provider: "custom")
-                            previewing = false
-                            switch result {
-                            case .success(let nodes):
-                                previewNodes = nodes
-                            case .failure(let error):
-                                previewNodes = []
-                                previewError = error.localizedDescription
-                            }
+                Button(previewing ? (isRemoteURL ? "拉取解析中…" : "解析中…") : (isRemoteURL ? "拉取并预览订阅" : "预览解析结果")) {
+                    Task {
+                        previewing = true
+                        previewError = nil
+                        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let result = await store.previewImport(
+                            text: isRemoteURL ? nil : trimmed,
+                            url: isRemoteURL ? trimmed : nil,
+                            label: isRemoteURL ? subscriptionLabel : nil,
+                            provider: "custom"
+                        )
+                        previewing = false
+                        switch result {
+                        case .success(let payload):
+                            previewPayload = payload
+                        case .failure(let error):
+                            previewPayload = nil
+                            previewError = error.localizedDescription
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(previewing || rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .buttonStyle(.bordered)
+                .disabled(previewing || rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Text("自动过滤流量/到期信息行；支持 Clash vmess/Reality 自动纠偏。")
+                Text("自动解码 Unicode 国旗并过滤流量/到期伪节点；支持 Clash vmess/Reality 自动纠偏。")
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
                 Spacer()
             }
 
             if let err = previewError {
                 InlineNotice(title: "解析失败", detail: err, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-            } else if !previewNodes.isEmpty {
+            } else if let payload = previewPayload, !payload.nodes.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("解析预览（共 \(previewNodes.count) 个可用节点，密钥已脱敏）：")
-                        .font(WatchTypography.captionStrong)
+                    HStack(spacing: 8) {
+                        Text("解析预览（共 \(payload.nodes.count) 个可用节点，密钥已脱敏）")
+                            .font(WatchTypography.captionStrong)
+                        if let label = payload.subscription_label, !label.isEmpty {
+                            Badge(text: label, color: p.blue)
+                        }
+                        if let q = payload.quota, let qText = quotaText(q) {
+                            Text(qText).font(WatchTypography.small).foregroundStyle(p.mint)
+                        }
+                        Spacer()
+                    }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(previewNodes) { node in
+                            ForEach(payload.nodes) { node in
                                 HStack(spacing: 8) {
                                     Badge(text: node.protocol_label, color: p.blue)
-                                    Text(node.name).font(WatchTypography.captionStrong)
+                                    Text(node.cleanDisplayName).font(WatchTypography.captionStrong)
                                     Text(node.server_masked).font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
                                     Spacer()
                                 }
@@ -757,7 +819,7 @@ private struct ManagedVpnImportSheet: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 120)
+                    .frame(maxHeight: 135)
                 }
             }
 
