@@ -1577,6 +1577,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
     fn setup_watchdog_state(&self, _: &Config) -> Result<Value> {
         ServiceSystem::watchdog_state(self)
     }
+    fn setup_updater_state(&self, _: &Config) -> Result<Value> {
+        ServiceSystem::service_job(self, "updater")
+    }
     fn packaged_backend(&self) -> Option<claude_watch_core::channel::NetworkBackendKind> {
         let mut directories = vec![self.storage.paths.watch().join("runtime"), self.storage.paths.base().join("bin")];
         if let Ok(exe) = std::env::current_exe() {

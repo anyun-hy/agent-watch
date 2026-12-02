@@ -181,23 +181,64 @@ pub fn collect_live_observation(
         .map(|s| s.trim().to_ascii_uppercase())
         .filter(|s| !s.is_empty());
 
-    fn city_from_doc(doc: &Value) -> Option<&str> {
+    fn authoritative_geo_city(doc: &Value) -> Option<&str> {
+        doc.pointer("/display_facts/online/geo/city")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    fn fallback_ip_intel_city(doc: &Value) -> Option<&str> {
         [
-            "/display_facts/online/geo/city",
-            "/ip_intel/data/city",
             "/ip_intel/data/location/city",
-            "/display_facts/online/ip_intel/data/city",
             "/display_facts/online/ip_intel/data/location/city",
+            "/ip_intel/data/city",
+            "/display_facts/online/ip_intel/data/city",
         ]
         .into_iter()
-        .find_map(|ptr| doc.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+        .find_map(|ptr| {
+            doc.pointer(ptr)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+    }
+    fn region_from_doc(doc: &Value) -> Option<&str> {
+        [
+            "/display_facts/online/geo/region",
+            "/display_facts/online/geo/regionName",
+            "/ip_intel/data/location/state",
+            "/ip_intel/data/region",
+            "/display_facts/online/ip_intel/data/location/state",
+            "/display_facts/online/ip_intel/data/region",
+        ]
+        .into_iter()
+        .find_map(|ptr| {
+            doc.pointer(ptr)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
     }
     let egress_city = egress_override
         .and_then(|e| e.get("city").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| city_from_doc(source_audit))
-        .or_else(|| can_use_last_detect.then(|| city_from_doc(&last_detect)).flatten())
+        .or_else(|| authoritative_geo_city(source_audit))
+        .or_else(|| can_use_last_detect.then(|| authoritative_geo_city(&last_detect)).flatten())
+        .or_else(|| fallback_ip_intel_city(source_audit))
+        .or_else(|| can_use_last_detect.then(|| fallback_ip_intel_city(&last_detect)).flatten())
+        .map(str::to_owned);
+
+    let egress_region = egress_override
+        .and_then(|e| {
+            e.get("region")
+                .or_else(|| e.get("state"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| region_from_doc(source_audit))
+        .or_else(|| can_use_last_detect.then(|| region_from_doc(&last_detect)).flatten())
         .map(str::to_owned);
 
     let asn_from_val = |v: &Value| -> Option<String> {
@@ -327,6 +368,7 @@ pub fn collect_live_observation(
         egress_ip,
         egress_country,
         egress_city,
+        egress_region,
         egress_asn,
         is_hosting,
         system_timezone,
@@ -436,16 +478,39 @@ pub fn bind_slot_passport(
         .as_ref()
         .is_some_and(|p| p.bound_ip == bound_ip);
 
-    let bound_city = input
-        .get("bound_city")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or(live.egress_city)
+    // Authoritative-first rule: prefer Rust's live authoritative `egress_city` over UI
+    // `ip_intel` ward-level strings (e.g. `Hatsudai`), falling back to `input.bound_city`
+    // only when `live.egress_city` is absent.
+    let bound_city = live
+        .egress_city
+        .or_else(|| {
+            input
+                .get("bound_city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
         .or_else(|| {
             same_existing_country
                 .then(|| existing.as_ref().and_then(|p| p.bound_city.clone()))
+                .flatten()
+        });
+
+    let bound_region = live
+        .egress_region
+        .or_else(|| {
+            input
+                .get("bound_region")
+                .or_else(|| input.get("region"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            same_existing_country
+                .then(|| existing.as_ref().and_then(|p| p.bound_region.clone()))
                 .flatten()
         });
 
@@ -576,6 +641,7 @@ pub fn bind_slot_passport(
         bound_cidr16,
         bound_country: bound_country.clone(),
         bound_city: bound_city.clone(),
+        bound_region,
         bound_asn: bound_asn.clone(),
         bound_isp,
         bound_timezone,
@@ -647,6 +713,15 @@ pub fn check_slot_passport(
         if obs.egress_city.is_none() {
             obs.egress_city = extra
                 .get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        if obs.egress_region.is_none() {
+            obs.egress_region = extra
+                .get("region")
+                .or_else(|| extra.get("state"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -832,6 +907,152 @@ mod tests {
         let unb = unbind_slot_passport(&store, "claude", "A").unwrap();
         assert_eq!(unb["status"], "ok");
         assert!(read_slot_passport(&store, "claude", "A").is_none());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bind_slot_passport_prefers_authoritative_online_geo_city_over_ui_ward_and_passes_launch_gate() {
+        let root = std::env::temp_dir().join(format!("cw-slot-city-align-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+
+        let detection_doc = json!({
+            "egress_reference": { "ip": "222.10.88.38", "country": "JP" },
+            "ip_intel": {
+                "data": {
+                    "city": "Hatsudai",
+                    "location": { "city": "Tokyo", "state": "Tokyo" }
+                }
+            },
+            "display_facts": {
+                "local": {
+                    "timezone": "Asia/Tokyo",
+                    "locale": "en_JP",
+                    "tag": { "api": { "mode": "rule", "selected_node": "🇯🇵 日本家宽 01" } }
+                },
+                "online": {
+                    "geo": { "country": "JP", "city": "Tokyo" },
+                    "asn": { "asn": "AS2516" }
+                }
+            }
+        });
+        store
+            .atomic_json(
+                &store.paths.base().join("last-environment-detection.json"),
+                &detection_doc,
+            )
+            .unwrap();
+
+        // Frontend sends ipapi.is ward `Hatsudai` + `bound_region: "Tokyo"`;
+        // Rust MUST store authoritative `bound_city = "Tokyo"` and `bound_region = "Tokyo"`.
+        let res = bind_slot_passport(
+            &store,
+            "claude",
+            "A",
+            &json!({
+                "ip_policy": "same_isp_city",
+                "bound_city": "Hatsudai",
+                "bound_region": "Tokyo"
+            }),
+        )
+        .unwrap();
+        assert_eq!(res["status"], "ok");
+        assert_eq!(res["slot_passport"]["bound_city"], "Tokyo");
+        assert_eq!(res["slot_passport"]["bound_region"], "Tokyo");
+
+        let persisted = read_slot_passport(&store, "claude", "A").unwrap();
+        assert_eq!(persisted.bound_city.as_deref(), Some("Tokyo"));
+        assert_eq!(persisted.bound_region.as_deref(), Some("Tokyo"));
+
+        // Controlled launch preflight on the same IP `222.10.88.38` passes!
+        verify_launch_slot_passport_gate(
+            &store,
+            LaunchTarget::ClaudeDesktop,
+            Some("A"),
+            &detection_doc,
+            &json!({ "ip": "222.10.88.38", "country": "JP" }),
+        )
+        .unwrap();
+
+        // Even if a pre-existing legacy binding had `bound_city = "Hatsudai"` when `online.geo.city`
+        // was temporarily absent, `check_slot_passport` (with `extra_obs.region`) and
+        // `verify_launch_slot_passport_gate` pass on both same-IP and Tokyo broadband redial!
+        store
+            .atomic_json(
+                &store.paths.base().join("last-environment-detection.json"),
+                &json!({
+                    "egress_reference": { "ip": "222.10.88.38", "country": "JP" },
+                    "display_facts": {
+                        "local": {
+                            "timezone": "Asia/Tokyo",
+                            "locale": "en_JP",
+                            "tag": { "api": { "mode": "rule", "selected_node": "🇯🇵 日本家宽 01" } }
+                        },
+                        "online": {
+                            "geo": { "country": "JP" },
+                            "asn": { "asn": "AS2516" }
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        let ward_bound = bind_slot_passport(
+            &store,
+            "claude",
+            "A",
+            &json!({
+                "ip_policy": "same_isp_city",
+                "bound_city": "Hatsudai",
+                "bound_region": "Tokyo"
+            }),
+        )
+        .unwrap();
+        assert_eq!(ward_bound["slot_passport"]["bound_city"], "Hatsudai");
+        assert_eq!(ward_bound["slot_passport"]["bound_region"], "Tokyo");
+
+        let extra_chk = check_slot_passport(
+            &store,
+            "claude",
+            "A",
+            Some(&json!({ "city": "Shibuya", "region": "Tokyo" })),
+        )
+        .unwrap();
+        assert_eq!(extra_chk["passed"], true);
+        assert_eq!(extra_chk["observation"]["egress_region"], "Tokyo");
+
+        verify_launch_slot_passport_gate(
+            &store,
+            LaunchTarget::ClaudeDesktop,
+            Some("A"),
+            &detection_doc,
+            &json!({ "ip": "222.10.88.38", "country": "JP" }),
+        )
+        .unwrap();
+
+        let redial_audit = json!({
+            "egress_reference": { "ip": "222.10.91.12", "country": "JP" },
+            "display_facts": {
+                "local": {
+                    "timezone": "Asia/Tokyo",
+                    "locale": "en_JP",
+                    "tag": { "api": { "mode": "rule", "selected_node": "🇯🇵 日本家宽 01" } }
+                },
+                "online": {
+                    "geo": { "country": "JP", "city": "Tokyo" },
+                    "asn": { "asn": "AS2516" }
+                }
+            }
+        });
+        verify_launch_slot_passport_gate(
+            &store,
+            LaunchTarget::ClaudeDesktop,
+            Some("A"),
+            &redial_audit,
+            &json!({ "ip": "222.10.91.12", "country": "JP" }),
+        )
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(root);
     }

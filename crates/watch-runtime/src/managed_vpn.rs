@@ -1025,11 +1025,62 @@ fn verify_egress_via_proxy_bounded(
                 }
             }
             Err(err) => {
-                last_err = err.to_string().chars().take(120).collect();
+                last_err =
+                    format_proxy_probe_error(&err.to_string(), attempt_timeout.as_secs().max(1));
             }
         }
     }
     Err(CoreError::new("managed_vpn_connectivity_failed", &last_err))
+}
+
+pub(crate) fn format_proxy_probe_error(raw: &str, timeout_secs: u64) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("timeout: global")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("operation timed out")
+    {
+        format!("连接或握手超时（{timeout_secs}s）")
+    } else if lower.contains("connection reset") || lower.contains("reset by peer") {
+        "远端重置连接".into()
+    } else if lower.contains("connection refused") {
+        "远端拒绝连接".into()
+    } else if lower.contains("unexpected eof")
+        || lower.contains("broken pipe")
+        || lower.contains("connection closed")
+        || lower.contains("eof")
+    {
+        "远端提前断开连接（协议或混淆可能不匹配）".into()
+    } else if lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("ssl")
+        || lower.contains("handshake")
+    {
+        "TLS 握手失败".into()
+    } else if lower.contains("dns")
+        || lower.contains("failed to lookup")
+        || lower.contains("nodename nor servname")
+        || lower.contains("resolve")
+    {
+        "域名解析失败".into()
+    } else if lower.contains("network is unreachable")
+        || lower.contains("host is unreachable")
+        || lower.contains("no route to host")
+    {
+        "网络路由不可达".into()
+    } else if lower.contains("proxy")
+        || lower.contains("http status: 502")
+        || lower.contains("http status: 503")
+    {
+        "本地代理隧道握手失败".into()
+    } else {
+        let trimmed: String = raw.trim().chars().take(96).collect();
+        if trimmed.is_empty() {
+            "连通测试失败".into()
+        } else {
+            trimmed
+        }
+    }
 }
 
 fn parse_cf_trace_text(text: &str) -> Option<(String, Option<String>)> {
@@ -1106,7 +1157,7 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
                 }
             }
             Err(err) => {
-                last_err = err.to_string().chars().take(120).collect();
+                last_err = format_proxy_probe_error(&err.to_string(), 8);
             }
         }
     }
@@ -1258,6 +1309,23 @@ client-fingerprint: chrome
         assert_eq!(
             parse_scutil_nwi_physical_interface(nwi_sample).as_deref(),
             Some("en0")
+        );
+
+        assert_eq!(
+            format_proxy_probe_error("timeout: global", 8),
+            "连接或握手超时（8s）"
+        );
+        assert_eq!(
+            format_proxy_probe_error("io: Connection reset by peer (os error 54)", 8),
+            "远端重置连接"
+        );
+        assert_eq!(
+            format_proxy_probe_error("io: Connection refused (os error 61)", 5),
+            "远端拒绝连接"
+        );
+        assert_eq!(
+            format_proxy_probe_error("io: unexpected EOF during handshake", 8),
+            "远端提前断开连接（协议或混淆可能不匹配）"
         );
 
         fs::remove_dir_all(root).unwrap();

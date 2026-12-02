@@ -2,6 +2,19 @@
 
 该摘要根据现有源码和版本发布记录整理。后续版本遵循语义化版本（SemVer）：缺陷修复递增 patch，功能/品牌升级递增 minor，破坏性架构变更递增 major。
 
+## 4.5.7 — 2026-12-02
+
+- **重构「VPN 与节点」外置/内置双工作区与 TAG 实时联动下拉选择**：
+  - 解耦顶栏「工作区视图切换」与「实际流量模式切换」，彻底消除复用外部 VPN 时下方平铺 32 个内置节点与满屏蓝色按钮的混排干扰。
+  - **外置 VPN 工作区**：新增本机 TAG / Clash 实时运行态 4 宫格透视卡（[vpn_observer.rs](crates/watch-runtime/src/vpn_observer.rs) 只读枚举控制器实时模式、策略组与递归展开后的真实落地节点），将原本 3 个无标签手输框升级为带标签的 **三级联动下拉 `Picker`（模式 → 策略组 → 节点）** 与 **「⟳ 一键填入当前 TAG 实测状态」**。
+  - **内置独立 VPN 工作区**：升级为紧凑隧道主控台 + 单行订阅配额条 + 对标 Surge / Clash Verge 的 **自适应 2～3 列可点击节点卡片网格**（[ManagedVpnPanel.swift](monitor/Sources/ManagedVpnPanel.swift)，直接点击卡片选定/切换节点，消除单列 700px 空白断层）。
+- **修复内置 VPN Shadowsocks `obfs` / `v2ray-plugin` 节点测速超时（`timeout: global`）**：
+  - [vpn_profile.rs](crates/watch-core/src/vpn_profile.rs) 新增 Clash 多行/行内 `{mode: http, host: ...}` 嵌套选项与 `ss://?plugin=...` 解析，对接随包 `watch-vpn-core`（`sing-box`）内置进程内 `obfs-local` 与 `v2ray-plugin` 插件，并在直绑物理网卡模式下启用 `ipv4_only` DNS 策略；[managed_vpn.rs](crates/watch-runtime/src/managed_vpn.rs) 与 [vpn_dispatch.rs](crates/watch-engine/src/vpn_dispatch.rs) 新增测速报错中文化与旧版订阅首次测速自动静默补齐 `plugin` 参数。
+- **统一「槽位专属绑定」与「受控启动预检」权威城市数据源，消除同 IP 误报跨城瞬移**：
+  - [slot_passport.rs](crates/watch-core/src/slot_passport.rs)、[slot_passport_store.rs](crates/watch-runtime/src/slot_passport_store.rs) 与 [CockpitAccountSheets.swift](monitor/Sources/CockpitAccountSheets.swift) 统一以 Rust 权威出口城市为准（不再由前端 `ipapi.is` 街道/町丁名如 `Hatsudai` 覆盖 `Tokyo`），新增「同公网 IP 直接放行」铁律与家宽重拨换 IP 时的 `city` / `region`（一级行政区）+ 同 `ASN` 协同校验。
+- **修复首次初始化检查第 7 步「环境策略与守护激活」死锁（`stale_plan`）**：
+  - 修复 [onboarding.rs](crates/watch-runtime/src/onboarding.rs) 与 [macos.rs](crates/watch-runtime/src/macos.rs) 在处理 `confirmed-protection:` 预览与写入时，仅从系统补读 `watchdog` 状态而遗漏补读 `updater`（`io.local.claudewatch.update`）注册状态的问题：当第 4 步已开启 `auto_update` 注册定时更新任务而环境审计回执 `display_facts.local.updater` 为 `null` 时，避免预览误生成重复 `"updater"` 动作导致确认复核阶段恒报 `确认期间守护计划或证据发生变化，请重新预览`。
+
 ## 4.5.6 — 2026-12-01
 
 - **统一双产品驾驶舱（Cockpit）账号与受控启动闭环**：

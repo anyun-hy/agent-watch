@@ -252,6 +252,10 @@ pub struct NormalizedOutboundNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<TransportConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_opts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_note: Option<String>,
 }
 
@@ -365,6 +369,15 @@ pub fn is_informational_pseudo_node(name: &str) -> bool {
 impl NormalizedOutboundNode {
     pub fn protocol_label(&self) -> String {
         let mut parts = vec![self.protocol.label().to_string()];
+        if self.protocol == OutboundProtocol::Shadowsocks {
+            if let Some(ref plugin) = self.plugin {
+                match plugin.as_str() {
+                    "obfs-local" => parts.push("Obfs".into()),
+                    "v2ray-plugin" => parts.push("V2Ray".into()),
+                    _ => {}
+                }
+            }
+        }
         if let Some(ref tls) = self.tls {
             if tls.reality.is_some() {
                 parts.push("Reality".into());
@@ -528,6 +541,22 @@ impl NormalizedOutboundNode {
                 }
             }
         }
+        if let Some(ref plugin) = self.plugin {
+            if self.protocol != OutboundProtocol::Shadowsocks {
+                return Err(invalid("仅 Shadowsocks 节点支持 plugin 配置"));
+            }
+            if !matches!(plugin.as_str(), "obfs-local" | "v2ray-plugin") {
+                return Err(invalid(format!("不支持的 Shadowsocks 插件：{plugin}")));
+            }
+        }
+        if let Some(ref opts) = self.plugin_opts {
+            if self.plugin.is_none() {
+                return Err(invalid("指定 plugin_opts 时必须同时提供 plugin"));
+            }
+            if opts.len() > 512 || opts.chars().count() > 512 || opts.chars().any(char::is_control) {
+                return Err(invalid("Shadowsocks 插件参数过长或包含控制字符"));
+            }
+        }
         Ok(())
     }
 
@@ -561,6 +590,14 @@ impl NormalizedOutboundNode {
                 h.update(b"|sid:");
                 h.update(r.short_id.as_bytes());
             }
+        }
+        if let Some(ref plugin) = self.plugin {
+            h.update(b"|plugin:");
+            h.update(plugin.as_bytes());
+        }
+        if let Some(ref opts) = self.plugin_opts {
+            h.update(b"|plugin_opts:");
+            h.update(opts.as_bytes());
         }
         let digest = h.finalize();
         let mut out = String::with_capacity(64);
@@ -723,6 +760,11 @@ pub fn compile_singbox_config_with_interface(
     }
     let server_is_ip = node.server.parse::<IpAddr>().is_ok();
 
+    let dns_strategy = if clean_iface.is_some() {
+        "ipv4_only"
+    } else {
+        "prefer_ipv4"
+    };
     let mut outbounds = vec![outbound, json!({ "type": "block", "tag": "block" })];
     let dns = if server_is_ip {
         json!({
@@ -734,7 +776,7 @@ pub fn compile_singbox_config_with_interface(
                 }
             ],
             "final": "dns-remote",
-            "strategy": "prefer_ipv4"
+            "strategy": dns_strategy
         })
     } else if let Some(iface) = clean_iface {
         outbounds.push(json!({
@@ -768,7 +810,7 @@ pub fn compile_singbox_config_with_interface(
                 }
             ],
             "final": "dns-remote",
-            "strategy": "prefer_ipv4"
+            "strategy": dns_strategy
         })
     } else {
         // Only used to resolve the remote proxy server's own hostname before tunneling.
@@ -794,7 +836,7 @@ pub fn compile_singbox_config_with_interface(
                 }
             ],
             "final": "dns-remote",
-            "strategy": "prefer_ipv4"
+            "strategy": dns_strategy
         })
     };
 
@@ -887,6 +929,11 @@ pub fn compile_singbox_batch_probe_config_with_interface(
     }
 
     outbounds.push(json!({ "type": "block", "tag": "block" }));
+    let dns_strategy = if clean_iface.is_some() {
+        "ipv4_only"
+    } else {
+        "prefer_ipv4"
+    };
     let dns = if bootstrap_domains.is_empty() {
         json!({
             "servers": [
@@ -897,7 +944,7 @@ pub fn compile_singbox_batch_probe_config_with_interface(
                 }
             ],
             "final": "dns-remote",
-            "strategy": "prefer_ipv4"
+            "strategy": dns_strategy
         })
     } else if let Some(iface) = clean_iface {
         outbounds.push(json!({
@@ -931,7 +978,7 @@ pub fn compile_singbox_batch_probe_config_with_interface(
                 }
             ],
             "final": "dns-remote",
-            "strategy": "prefer_ipv4"
+            "strategy": dns_strategy
         })
     } else {
         outbounds.push(json!({ "type": "direct", "tag": "direct-dns-bootstrap" }));
@@ -955,7 +1002,7 @@ pub fn compile_singbox_batch_probe_config_with_interface(
                 }
             ],
             "final": "dns-remote",
-            "strategy": "prefer_ipv4"
+            "strategy": dns_strategy
         })
     };
 
@@ -1019,6 +1066,16 @@ fn build_singbox_outbound(node: &NormalizedOutboundNode) -> Result<Value> {
                 "password".into(),
                 json!(node.password.clone().unwrap_or_default()),
             );
+            if let Some(ref plugin) = node.plugin {
+                if !plugin.is_empty() {
+                    obj.insert("plugin".into(), json!(plugin));
+                    if let Some(ref opts) = node.plugin_opts {
+                        if !opts.is_empty() {
+                            obj.insert("plugin_opts".into(), json!(opts));
+                        }
+                    }
+                }
+            }
         }
         OutboundProtocol::Hysteria2 => {
             obj.insert("type".into(), json!("hysteria2"));
@@ -1444,6 +1501,8 @@ fn parse_single_uri(
                 udp: true,
                 tls,
                 transport,
+                plugin: None,
+                plugin_opts: None,
                 protocol_note: None,
             })
         }
@@ -1490,6 +1549,8 @@ fn parse_single_uri(
                     reality: None,
                 }),
                 transport: parse_uri_transport(&query),
+                plugin: None,
+                plugin_opts: None,
                 protocol_note: None,
             })
         }
@@ -1531,6 +1592,8 @@ fn parse_single_uri(
                     reality: None,
                 }),
                 transport: None,
+                plugin: None,
+                plugin_opts: None,
                 protocol_note: None,
             })
         }
@@ -1573,6 +1636,8 @@ fn parse_single_uri(
                     reality: None,
                 }),
                 transport: None,
+                plugin: None,
+                plugin_opts: None,
                 protocol_note: None,
             })
         }
@@ -1613,6 +1678,8 @@ fn parse_single_uri(
                 udp: protocol == OutboundProtocol::Socks5,
                 tls,
                 transport: None,
+                plugin: None,
+                plugin_opts: None,
                 protocol_note: None,
             })
         }
@@ -1719,8 +1786,151 @@ fn parse_vmess_uri(
             reality: None,
         }),
         transport,
+        plugin: None,
+        plugin_opts: None,
         protocol_note: None,
     })
+}
+
+fn parse_ss_sip003_plugin(raw_decoded: &str) -> Result<(Option<String>, Option<String>)> {
+    let trimmed = raw_decoded.trim();
+    if trimmed.is_empty() {
+        return Ok((None, None));
+    }
+    let (raw_name, raw_opts) = match trimmed.split_once(';') {
+        Some((n, o)) => (n.trim(), Some(o.trim())),
+        None => (trimmed, None),
+    };
+    match raw_name.to_ascii_lowercase().as_str() {
+        "obfs" | "obfs-local" | "simple-obfs" => {
+            let opts = match raw_opts.filter(|s| !s.is_empty()) {
+                Some(o) => {
+                    let mut mode: Option<String> = None;
+                    let mut host: Option<String> = None;
+                    let mut extras: Vec<String> = Vec::new();
+                    for part in o.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some((k, v)) = part.split_once('=') {
+                            let kl = k.trim().to_ascii_lowercase();
+                            let vt = v.trim();
+                            match kl.as_str() {
+                                "obfs" | "mode" => {
+                                    let ml = vt.to_ascii_lowercase();
+                                    if matches!(ml.as_str(), "http" | "tls") {
+                                        mode = Some(ml);
+                                    }
+                                }
+                                "obfs-host" | "host" => {
+                                    if !vt.is_empty() {
+                                        host = Some(vt.to_string());
+                                    }
+                                }
+                                _ => extras.push(format!("{kl}={vt}")),
+                            }
+                        } else {
+                            extras.push(part.to_string());
+                        }
+                    }
+                    let final_mode = mode.unwrap_or_else(|| "http".into());
+                    let mut parts = vec![format!("obfs={final_mode}")];
+                    if let Some(h) = host {
+                        parts.push(format!("obfs-host={h}"));
+                    }
+                    parts.extend(extras);
+                    Some(parts.join(";"))
+                }
+                None => Some("obfs=http".into()),
+            };
+            Ok((Some("obfs-local".into()), opts))
+        }
+        "v2ray-plugin" => {
+            let opts = raw_opts
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            Ok((Some("v2ray-plugin".into()), opts))
+        }
+        other => Err(invalid(format!("不支持的 Shadowsocks 插件：{other}"))),
+    }
+}
+
+fn build_clash_ss_plugin(
+    flat: &BTreeMap<String, String>,
+    nested: &BTreeMap<String, BTreeMap<String, String>>,
+) -> std::result::Result<(Option<String>, Option<String>), ()> {
+    let Some(raw_plugin) = flat.get("plugin").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return Ok((None, None));
+    };
+    // If `plugin` itself is a semicolon SIP003 string (e.g. JSON import), delegate directly.
+    if raw_plugin.contains(';') {
+        return parse_ss_sip003_plugin(raw_plugin).map_err(|_| ());
+    }
+    let opts_map = nested
+        .get("plugin-opts")
+        .or_else(|| nested.get("plugin_opts"));
+    let flat_opts = flat
+        .get("plugin_opts")
+        .or_else(|| flat.get("plugin-opts"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+
+    match raw_plugin.to_ascii_lowercase().as_str() {
+        "obfs" | "obfs-local" | "simple-obfs" => {
+            let plugin_opts = if let Some(opts) = opts_map {
+                let mode = opts
+                    .get("mode")
+                    .or_else(|| opts.get("obfs"))
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|m| matches!(m.as_str(), "http" | "tls"))
+                    .unwrap_or_else(|| "http".into());
+                let host = opts
+                    .get("host")
+                    .or_else(|| opts.get("obfs-host"))
+                    .map(|s| s.trim())
+                    .unwrap_or("");
+                if host.is_empty() {
+                    Some(format!("obfs={mode}"))
+                } else {
+                    Some(format!("obfs={mode};obfs-host={host}"))
+                }
+            } else if let Some(raw_opts) = flat_opts {
+                parse_ss_sip003_plugin(&format!("obfs-local;{raw_opts}"))
+                    .map_err(|_| ())?
+                    .1
+            } else {
+                Some("obfs=http".into())
+            };
+            Ok((Some("obfs-local".into()), plugin_opts))
+        }
+        "v2ray-plugin" => {
+            let plugin_opts = if let Some(opts) = opts_map {
+                let mut parts = Vec::new();
+                let mode = opts
+                    .get("mode")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "websocket".into());
+                parts.push(format!("mode={mode}"));
+                if opts.get("tls").is_some_and(|v| parse_yaml_bool(v)) {
+                    parts.push("tls".into());
+                }
+                if let Some(host) = opts.get("host").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    parts.push(format!("host={host}"));
+                }
+                if let Some(path) = opts.get("path").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                    parts.push(format!("path={path}"));
+                }
+                if let Some(mux) = opts.get("mux") {
+                    if !parse_yaml_bool(mux) {
+                        parts.push("mux=0".into());
+                    }
+                }
+                (!parts.is_empty()).then(|| parts.join(";"))
+            } else {
+                flat_opts.map(str::to_owned)
+            };
+            Ok((Some("v2ray-plugin".into()), plugin_opts))
+        }
+        _ => Err(()),
+    }
 }
 
 fn parse_ss_uri(
@@ -1732,7 +1942,27 @@ fn parse_ss_uri(
         Some((l, r)) => (l, Some(percent_decode(r))),
         None => (rest, None),
     };
-    let main = main.split_once('?').map(|(l, _)| l).unwrap_or(main);
+    let (main, query_raw) = match main.split_once('?') {
+        Some((l, q)) => (l, Some(q)),
+        None => (main, None),
+    };
+    let (plugin, plugin_opts) = if let Some(q) = query_raw {
+        let mut raw_plugin_val = None;
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("plugin") {
+                    raw_plugin_val = Some(percent_decode(v));
+                    break;
+                }
+            }
+        }
+        match raw_plugin_val {
+            Some(decoded) => parse_ss_sip003_plugin(&decoded).ok()?,
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
     let (userinfo_raw, hostport) = if let Some((l, r)) = main.rsplit_once('@') {
         let userinfo = decode_base64_utf8(l).unwrap_or_else(|| percent_decode(l));
         (userinfo, r.to_string())
@@ -1765,6 +1995,8 @@ fn parse_ss_uri(
         udp: true,
         tls: None,
         transport: None,
+        plugin,
+        plugin_opts,
         protocol_note: None,
     })
 }
@@ -1788,6 +2020,23 @@ fn parse_uri_transport(query: &BTreeMap<String, String>) -> Option<TransportConf
             .cloned()
             .unwrap_or_default(),
     })
+}
+
+fn insert_flow_nested_map(
+    cur_nested: &mut BTreeMap<String, BTreeMap<String, String>>,
+    key: String,
+    sub_flat: BTreeMap<String, String>,
+    sub_nested: BTreeMap<String, BTreeMap<String, String>>,
+) {
+    let entry = cur_nested.entry(key).or_default();
+    for (sk, sv) in sub_flat {
+        entry.insert(sk, sv);
+    }
+    for (nk, nmap) in sub_nested {
+        for (sk, sv) in nmap {
+            entry.insert(format!("{nk}.{sk}"), sv);
+        }
+    }
 }
 
 /// Parse Clash / Mihomo YAML either as a full subscription (`proxies:`) or as a
@@ -1847,6 +2096,10 @@ fn parse_clash_yaml(
                     if let Some((k, v)) = split_yaml_kv(after) {
                         if v.is_empty() {
                             active_nested = Some(k);
+                        } else if v.starts_with('{') && v.ends_with('}') {
+                            if let Some((sf, sn)) = parse_flow_yaml_map(&v) {
+                                insert_flow_nested_map(&mut cur_nested, k, sf, sn);
+                            }
                         } else {
                             cur_flat.insert(k, v);
                         }
@@ -1858,12 +2111,26 @@ fn parse_clash_yaml(
                 let base_indent = item_indent.unwrap_or(0) + 2;
                 if indent > base_indent {
                     if let Some(ref parent) = active_nested {
-                        cur_nested.entry(parent.clone()).or_default().insert(k, v);
+                        if v.starts_with('{') && v.ends_with('}') {
+                            if let Some((sf, _)) = parse_flow_yaml_map(&v) {
+                                let entry = cur_nested.entry(parent.clone()).or_default();
+                                for (sk, sv) in sf {
+                                    entry.insert(format!("{k}.{sk}"), sv);
+                                }
+                            }
+                        } else {
+                            cur_nested.entry(parent.clone()).or_default().insert(k, v);
+                        }
                         continue;
                     }
                 }
                 if v.is_empty() {
                     active_nested = Some(k);
+                } else if v.starts_with('{') && v.ends_with('}') {
+                    active_nested = None;
+                    if let Some((sf, sn)) = parse_flow_yaml_map(&v) {
+                        insert_flow_nested_map(&mut cur_nested, k, sf, sn);
+                    }
                 } else {
                     active_nested = None;
                     cur_flat.insert(k, v);
@@ -1905,12 +2172,26 @@ fn parse_clash_yaml(
             let root_indent = base_indent.unwrap_or(0);
             if indent > root_indent {
                 if let Some(ref parent) = active_nested {
-                    cur_nested.entry(parent.clone()).or_default().insert(k, v);
+                    if v.starts_with('{') && v.ends_with('}') {
+                        if let Some((sf, _)) = parse_flow_yaml_map(&v) {
+                            let entry = cur_nested.entry(parent.clone()).or_default();
+                            for (sk, sv) in sf {
+                                entry.insert(format!("{k}.{sk}"), sv);
+                            }
+                        }
+                    } else {
+                        cur_nested.entry(parent.clone()).or_default().insert(k, v);
+                    }
                     continue;
                 }
             }
             if v.is_empty() {
                 active_nested = Some(k);
+            } else if v.starts_with('{') && v.ends_with('}') {
+                active_nested = None;
+                if let Some((sf, sn)) = parse_flow_yaml_map(&v) {
+                    insert_flow_nested_map(&mut cur_nested, k, sf, sn);
+                }
             } else {
                 active_nested = None;
                 cur_flat.insert(k, v);
@@ -2115,6 +2396,12 @@ fn build_node_from_clash_maps(
         _ => None,
     };
 
+    let (plugin, plugin_opts) = if protocol == OutboundProtocol::Shadowsocks {
+        build_clash_ss_plugin(flat, nested).ok()?
+    } else {
+        (None, None)
+    };
+
     let secret_seed = uuid
         .as_deref()
         .or(password.as_deref())
@@ -2139,6 +2426,8 @@ fn build_node_from_clash_maps(
         udp,
         tls,
         transport,
+        plugin,
+        plugin_opts,
         protocol_note,
     })
 }
@@ -2154,14 +2443,20 @@ fn parse_flow_yaml_map(
             continue;
         };
         if v.starts_with('{') && v.ends_with('}') {
-            if let Some((sub, _)) = parse_flow_yaml_map(&v) {
-                nested.insert(k, sub);
+            if let Some((sub, sub_nested)) = parse_flow_yaml_map(&v) {
+                let mut merged = sub;
+                for (nk, nmap) in sub_nested {
+                    for (sk, sv) in nmap {
+                        merged.insert(format!("{nk}.{sk}"), sv);
+                    }
+                }
+                nested.insert(k, merged);
             }
         } else {
             flat.insert(k, v);
         }
     }
-    (!flat.is_empty()).then_some((flat, nested))
+    (!flat.is_empty() || !nested.is_empty()).then_some((flat, nested))
 }
 
 fn split_top_level_commas(s: &str) -> Vec<&str> {
@@ -2555,6 +2850,126 @@ vless://00000000-0000-4000-8000-000000000009@edge.example.org:443?security=tls&s
             single_hop["dns"]["servers"][2]["address"],
             "https://1.12.12.12/dns-query"
         );
+        assert_eq!(single_hop["dns"]["strategy"], "ipv4_only");
         assert_eq!(single_hop["route"]["final"], "block");
+
+        let batch_single_hop = compile_singbox_batch_probe_config_with_interface(
+            &[(19101, &nodes[0]), (19102, &nodes[1])],
+            Some("en0"),
+        )
+        .unwrap();
+        assert_eq!(batch_single_hop["dns"]["strategy"], "ipv4_only");
+        assert_eq!(batch["dns"]["strategy"], "prefer_ipv4");
+    }
+
+    #[test]
+    fn parses_and_compiles_shadowsocks_obfs_and_v2ray_plugin_across_clash_and_sip003() {
+        let clash_yaml = r#"
+proxies:
+  - name: 🇯🇵 日本家宽 11丨3x JP
+    type: ss
+    server: jp-edge.example.com
+    port: 18443
+    cipher: aes-256-gcm
+    password: ss-secret-password
+    udp: true
+    plugin: obfs
+    plugin-opts: {mode: http, host: www.bing.com}
+  - name: 🇸🇬 新加坡 V2Ray WS
+    type: ss
+    server: sg-edge.example.com
+    port: 443
+    cipher: chacha20-ietf-poly1305
+    password: ss-v2-password
+    plugin: v2ray-plugin
+    plugin-opts: {mode: websocket, tls: true, host: cdn.example.com, path: /v2ws, mux: false}
+  - name: 🇺🇸 美国多行 Obfs
+    type: ss
+    server: us-edge.example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: ss-us-password
+    plugin: simple-obfs
+    plugin-opts:
+      mode: tls
+      obfs-host: cloudflare.com
+"#;
+        let nodes = parse_nodes_from_text(
+            clash_yaml,
+            ManagedVpnProviderKind::Custom,
+            Some("sub-abcdef"),
+        )
+        .unwrap();
+        assert_eq!(nodes.len(), 3);
+
+        // 1. Inline `{mode: http, host: ...}` obfs
+        assert_eq!(nodes[0].protocol, OutboundProtocol::Shadowsocks);
+        assert_eq!(nodes[0].plugin.as_deref(), Some("obfs-local"));
+        assert_eq!(
+            nodes[0].plugin_opts.as_deref(),
+            Some("obfs=http;obfs-host=www.bing.com")
+        );
+        assert_eq!(nodes[0].protocol_label(), "Shadowsocks · Obfs");
+
+        let compiled_obfs =
+            compile_singbox_config_with_interface(&nodes[0], 19301, Some("en0")).unwrap();
+        assert_eq!(compiled_obfs["outbounds"][0]["type"], "shadowsocks");
+        assert_eq!(compiled_obfs["outbounds"][0]["plugin"], "obfs-local");
+        assert_eq!(
+            compiled_obfs["outbounds"][0]["plugin_opts"],
+            "obfs=http;obfs-host=www.bing.com"
+        );
+        assert_eq!(compiled_obfs["dns"]["strategy"], "ipv4_only");
+
+        // 2. Inline `v2ray-plugin`
+        assert_eq!(nodes[1].plugin.as_deref(), Some("v2ray-plugin"));
+        assert_eq!(
+            nodes[1].plugin_opts.as_deref(),
+            Some("mode=websocket;tls;host=cdn.example.com;path=/v2ws;mux=0")
+        );
+        assert_eq!(nodes[1].protocol_label(), "Shadowsocks · V2Ray");
+
+        // 3. Multi-line `simple-obfs`
+        assert_eq!(nodes[2].plugin.as_deref(), Some("obfs-local"));
+        assert_eq!(
+            nodes[2].plugin_opts.as_deref(),
+            Some("obfs=tls;obfs-host=cloudflare.com")
+        );
+
+        // Fingerprint digest changes when plugin/plugin_opts change, while node id stays stable.
+        let mut plain_clone = nodes[0].clone();
+        plain_clone.plugin = None;
+        plain_clone.plugin_opts = None;
+        assert_ne!(nodes[0].fingerprint_digest(), plain_clone.fingerprint_digest());
+
+        // 4. SIP003 `ss://` URI with URL-encoded `?plugin=...`
+        let ss_uris = "\
+ss://YWVzLTI1Ni1nY206c3Mtc2VjcmV0LXBhc3N3b3Jk@jp-edge.example.com:18443?plugin=simple-obfs%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com#JP%20SIP003
+ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzcy12Mi1wYXNzd29yZA@sg-edge.example.com:443?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Btls%3Bhost%3Dcdn.example.com%3Bpath%3D%2Fv2ws#SG%20SIP003
+";
+        let uri_nodes =
+            parse_nodes_from_text(ss_uris, ManagedVpnProviderKind::Custom, None).unwrap();
+        assert_eq!(uri_nodes.len(), 2);
+        assert_eq!(uri_nodes[0].plugin.as_deref(), Some("obfs-local"));
+        assert_eq!(
+            uri_nodes[0].plugin_opts.as_deref(),
+            Some("obfs=http;obfs-host=www.bing.com")
+        );
+        assert_eq!(uri_nodes[0].protocol_label(), "Shadowsocks · Obfs");
+        assert_eq!(uri_nodes[1].plugin.as_deref(), Some("v2ray-plugin"));
+        assert_eq!(
+            uri_nodes[1].plugin_opts.as_deref(),
+            Some("mode=websocket;tls;host=cdn.example.com;path=/v2ws")
+        );
+        assert_eq!(uri_nodes[1].protocol_label(), "Shadowsocks · V2Ray");
+
+        // 5. Validation strictly rejects arbitrary plugin binaries or control characters.
+        let mut bad = nodes[0].clone();
+        bad.plugin = Some("/bin/sh".into());
+        assert!(bad.validate().is_err());
+
+        let mut bad_opts = nodes[0].clone();
+        bad_opts.plugin_opts = Some("obfs=http\nmalicious=1".into());
+        assert!(bad_opts.validate().is_err());
     }
 }

@@ -206,6 +206,8 @@ struct EnvironmentTraceFacts: Decodable {
 struct EnvironmentGeoFacts: Decodable {
     var ip: String?
     var country: String?
+    var city: String? = nil
+    var region: String? = nil
     var timezone: String?
 }
 struct EnvironmentLocalFacts: Decodable {
@@ -423,6 +425,7 @@ struct SlotPassportModel: Codable, Equatable {
     let bound_cidr16: String?
     let bound_country: String
     let bound_city: String?
+    var bound_region: String? = nil
     let bound_asn: String?
     let bound_isp: String?
     let bound_timezone: String
@@ -445,6 +448,20 @@ struct SlotPassportModel: Codable, Equatable {
         ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return parts.joined(separator: " · ")
     }
+}
+
+struct LiveSlotObservationModel: Codable, Equatable {
+    var egress_ip: String? = nil
+    var egress_country: String? = nil
+    var egress_city: String? = nil
+    var egress_region: String? = nil
+    var egress_asn: String? = nil
+    var is_hosting: Bool? = nil
+    var system_timezone: String? = nil
+    var system_locale: String? = nil
+    var vpn_mode: String? = nil
+    var active_node_name: String? = nil
+    var active_managed_node_id: String? = nil
 }
 
 struct SlotPassportBlockerModel: Codable, Equatable, Identifiable {
@@ -473,6 +490,7 @@ struct SlotPassportCheckResponse: Codable, Equatable {
     let passed: Bool
     let slot_passport: SlotPassportModel?
     let verdict: SlotPassportVerdictModel
+    var observation: LiveSlotObservationModel? = nil
 }
 
 struct SwitcherAccountSlot: Decodable, Identifiable {
@@ -1439,19 +1457,26 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var policySyncState: PolicySyncState?
     var policySyncPendingApply: Bool { policySyncState == .pendingApply }
 
-    func syncVpnExpectationDraftFromSaved() {
-        guard let raw = savedSettings["vpn_expectation"] as? [String: Any],
-              let data = try? JSONSerialization.data(withJSONObject: raw),
-              let decoded = try? JSONDecoder().decode(VpnExpectationModel.self, from: data) else {
-            vpnExpectationDraft = VpnExpectationModel(
-                configured: false,
-                proxy_mode: savedSettings["proxy_mode"] as? String ?? "auto",
-                proxy_url: savedSettings["proxy_url"] as? String ?? "",
-                proxy_group: savedSettings["proxy_group"] as? String ?? ""
-            )
-            return
+    var savedVpnExpectationModel: VpnExpectationModel {
+        if let raw = savedSettings["vpn_expectation"] as? [String: Any],
+           let data = try? JSONSerialization.data(withJSONObject: raw),
+           let decoded = try? JSONDecoder().decode(VpnExpectationModel.self, from: data) {
+            return decoded
         }
-        vpnExpectationDraft = decoded
+        return VpnExpectationModel(
+            configured: false,
+            proxy_mode: savedSettings["proxy_mode"] as? String ?? "auto",
+            proxy_url: savedSettings["proxy_url"] as? String ?? "",
+            proxy_group: savedSettings["proxy_group"] as? String ?? ""
+        )
+    }
+
+    var hasUnsavedVpnExpectationChanges: Bool {
+        vpnExpectationDraft != savedVpnExpectationModel
+    }
+
+    func syncVpnExpectationDraftFromSaved() {
+        vpnExpectationDraft = savedVpnExpectationModel
     }
 
     func updateVpnExpectationDraft(
@@ -2084,33 +2109,55 @@ final class SwitcherStore: ObservableObject {
         _ product: MonitoredProduct,
         slot: String,
         ipPolicy: String,
-        ipIntelReport: IpIntelReport? = nil
+        ipIntelReport: IpIntelReport? = nil,
+        liveObservation: LiveSlotObservationModel? = nil
     ) async -> Result<String, Error> {
         let prodArg = product == .claude ? "claude" : "chatgpt"
-        if isFixture {
+        if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已为槽位 \(slot) 绑定专属环境（\(ipPolicy == "same_isp_city" ? "家宽同城同运营商" : "静态精确锁 IP")）。"
             accountFeedback[product] = msg
             return .success(msg)
         }
         do {
             var payload: [String: Any] = ["ip_policy": ipPolicy]
-            let liveIP = currentEnvironment?.egress_reference?.ip
+            let liveIP = liveObservation?.egress_ip ?? currentEnvironment?.egress_reference?.ip
+            let obsCity = liveObservation?.egress_city?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let geoCity = currentEnvironment?.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasAuthoritativeCity = (obsCity?.isEmpty == false) || (geoCity?.isEmpty == false)
             if let r = ipIntelReport, r.isComplete, (liveIP == nil || r.ip == liveIP) {
-                if let city = r.city, !city.isEmpty { payload["bound_city"] = city }
+                if !hasAuthoritativeCity,
+                   let city = r.city?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !city.isEmpty {
+                    payload["bound_city"] = city
+                }
+                if let region = r.region?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !region.isEmpty {
+                    payload["bound_region"] = region
+                }
                 if let asn = r.asn { payload["bound_asn"] = "AS\(asn)" }
                 if let isp = r.company_name ?? r.asOrganization, !isp.isEmpty { payload["bound_isp"] = isp }
             }
+            if payload["bound_region"] == nil,
+               let region = (liveObservation?.egress_region ?? currentEnvironment?.display_facts?.online?.geo?.region)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !region.isEmpty {
+                payload["bound_region"] = region
+            }
             let body = try JSONSerialization.data(withJSONObject: payload)
-            let data = try await Task.detached(priority: .userInitiated) {
-                try SwitcherCommandRunner.run(["account", "bind-env", slot, "--product", prodArg, "--apply"], input: body)
-            }.value
+            let data = try await accountCommand(
+                ["account", "bind-env", slot, "--product", prodArg, "--apply"],
+                input: body
+            )
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             let msg = (raw["message"] as? String) ?? "已保存槽位 \(slot) 专属环境绑定。"
             accountFeedback[product] = msg
             if product == .claude {
-                let st = try await Task.detached { try SwitcherCommandRunner.run(["status"]) }.value
+                let st = try await accountCommand(["status"])
                 try consumeStatus(st)
+            } else if isFixture {
+                let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
+                consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
             } else {
                 await readChatGPTAccounts()
             }
@@ -2122,22 +2169,23 @@ final class SwitcherStore: ObservableObject {
 
     func unbindSlotPassport(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
         let prodArg = product == .claude ? "claude" : "chatgpt"
-        if isFixture {
+        if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已解除槽位 \(slot) 专属绑定。"
             accountFeedback[product] = msg
             return .success(msg)
         }
         do {
-            let data = try await Task.detached(priority: .userInitiated) {
-                try SwitcherCommandRunner.run(["account", "unbind-env", slot, "--product", prodArg, "--apply"])
-            }.value
+            let data = try await accountCommand(["account", "unbind-env", slot, "--product", prodArg, "--apply"])
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             let msg = (raw["message"] as? String) ?? "已解除槽位 \(slot) 专属环境绑定。"
             accountFeedback[product] = msg
             if product == .claude {
-                let st = try await Task.detached { try SwitcherCommandRunner.run(["status"]) }.value
+                let st = try await accountCommand(["status"])
                 try consumeStatus(st)
+            } else if isFixture {
+                let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
+                consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
             } else {
                 await readChatGPTAccounts()
             }
@@ -2149,16 +2197,29 @@ final class SwitcherStore: ObservableObject {
 
     func checkSlotPassport(_ product: MonitoredProduct, slot: String) async -> SlotPassportCheckResponse? {
         let prodArg = product == .claude ? "claude" : "chatgpt"
-        if isFixture {
+        if isFixture && accountCommandFixture == nil {
+            let envGeo = currentEnvironment?.display_facts?.online?.geo
+            let obs = LiveSlotObservationModel(
+                egress_ip: currentEnvironment?.egress_reference?.ip ?? envGeo?.ip,
+                egress_country: currentEnvironment?.egress_reference?.country ?? envGeo?.country,
+                egress_city: envGeo?.city,
+                egress_region: envGeo?.region,
+                egress_asn: nil,
+                is_hosting: false,
+                system_timezone: TimeZone.current.identifier,
+                system_locale: Locale.current.identifier,
+                vpn_mode: "external",
+                active_node_name: nil,
+                active_managed_node_id: nil
+            )
             return SlotPassportCheckResponse(
                 status: "ok", product: prodArg, slot: slot, configured: false, passed: true, slot_passport: nil,
-                verdict: .init(configured: false, passed: true, ip_policy: "none", subnet_note: nil, blockers: [], summary: "未配置槽位专属绑定")
+                verdict: .init(configured: false, passed: true, ip_policy: "none", subnet_note: nil, blockers: [], summary: "未配置槽位专属绑定"),
+                observation: obs
             )
         }
         do {
-            let data = try await Task.detached(priority: .userInitiated) {
-                try SwitcherCommandRunner.run(["account", "check-slot", slot, "--product", prodArg])
-            }.value
+            let data = try await accountCommand(["account", "check-slot", slot, "--product", prodArg])
             return try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
         } catch {
             return nil

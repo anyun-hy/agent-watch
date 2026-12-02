@@ -62,6 +62,9 @@ impl RepairSystem for Fake {
         if a["id"] == "watchdog" {
             self.local["watchdog"] = json!({"target":a["after"],"registered":!a["after"].is_null()});
         }
+        if a["id"] == "updater" {
+            self.local["updater"] = json!({"registered":a["after"]});
+        }
         self.applied.push(a.clone());
         Ok(())
     }
@@ -91,6 +94,7 @@ impl RepairSystem for Fake {
 }
 impl OnboardingSystem for Fake {
     fn setup_watchdog_state(&self, _: &Config) -> Result<Value> { Ok(self.local["watchdog"].clone()) }
+    fn setup_updater_state(&self, _: &Config) -> Result<Value> { Ok(self.local["updater"].clone()) }
     fn packaged_backend(&self) -> Option<claude_watch_core::channel::NetworkBackendKind> { self.packaged_backend }
     fn vpn_observation(&self, _: &claude_watch_core::vpn::VpnExpectation) -> Result<claude_watch_core::vpn::VpnObservation> {
         self.vpn_reads.set(self.vpn_reads.get() + 1);
@@ -224,6 +228,80 @@ fn protection_preview_reuses_confirmed_environment_without_resampling() {
     assert_eq!(after["vpn_observation"], approved["vpn_observation"]);
     let saved = onboarding::setup_config(&store, &f).unwrap();
     assert!(saved.guard_enabled && saved.timezone_watchdog);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn confirmed_protection_apply_succeeds_when_updater_is_registered_and_audit_omits_service_facts() {
+    let (home, store) = store();
+    let mut f = seatbelt_fake();
+    f.local["timezone"] = json!("Asia/Tokyo");
+    f.baseline = "format=2\ntimezone=Asia/Tokyo\n".into();
+    // Step 4: save environment with auto_update=true (the production default),
+    // which registers io.local.claudewatch.update on the host.
+    let mut options = json!({
+        "apply_environment": false,
+        "enable_policy": true,
+        "guard_enabled": false,
+        "timezone_watchdog": false,
+        "auto_update": true,
+    });
+    let c = onboarding::detect(
+        &store,
+        &f,
+        "auto",
+        true,
+        &claude_watch_runtime::region_catalog::load_system_catalog(),
+    )
+    .unwrap();
+    let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
+    onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, p["id"].as_str().unwrap(), None).unwrap();
+    assert_eq!(f.local["updater"]["registered"], json!(true));
+
+    // Real AuditSystem::local_for_target never populates `watchdog` or `updater`
+    // inside `last-environment-detection.json`.
+    let approved = store
+        .read_json(&store.paths.base().join("confirmed-environment.json"), Value::Null)
+        .unwrap();
+    let mut audit_local = f.local.clone();
+    if let Some(obj) = audit_local.as_object_mut() {
+        obj.remove("watchdog");
+        obj.remove("updater");
+    }
+    let observation = Uuid::new_v4().to_string();
+    let audit = json!({
+        "schema": 1,
+        "observation_id": observation,
+        "observed_at": 99.9,
+        "expires_at": 129.9,
+        "policy": approved["policy"],
+        "context": f.local["context"],
+        "context_transition": {"state": "stable"},
+        "facts": {"state": "ok"},
+        "blocked": ["guard"],
+        "egress_reference": approved["values"],
+        "display_facts": {"local": audit_local, "network": f.network},
+    });
+    store
+        .atomic_json(&store.paths.base().join("last-environment-detection.json"), &audit)
+        .unwrap();
+
+    // Step 7: preview and apply confirmed-protection with auto_update=true.
+    let id = format!("{}{observation}", onboarding::CONFIRMED_PROTECTION_PREFIX);
+    options["guard_enabled"] = json!(true);
+    options["timezone_watchdog"] = json!(true);
+    let plan = onboarding::preview(&store, &f, &id, &options, None).unwrap();
+    let action_ids: Vec<&str> = plan["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(action_ids, vec!["watchdog"], "already-registered updater must not be re-planned");
+    onboarding::apply(&store, &mut f, &id, &options, plan["id"].as_str().unwrap(), None)
+        .expect("confirmed-protection apply must not fail with stale_plan");
+    let saved = onboarding::setup_config(&store, &f).unwrap();
+    assert!(saved.guard_enabled && saved.timezone_watchdog && saved.auto_update);
     fs::remove_dir_all(home).unwrap();
 }
 

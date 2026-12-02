@@ -226,3 +226,136 @@ impl PolicyCatalog {
         actions
     }
 }
+
+/// Baseline residence expectation for an active session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResidenceBaseline<'a> {
+    pub ip: Option<&'a str>,
+    pub country: Option<&'a str>,
+    pub city: Option<&'a str>,
+    pub region: Option<&'a str>,
+    pub asn: Option<&'a str>,
+}
+
+/// Live observed egress attributes evaluated against `ResidenceBaseline`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResidenceObservation<'a> {
+    pub ip: Option<&'a str>,
+    pub country: Option<&'a str>,
+    pub city: Option<&'a str>,
+    pub region: Option<&'a str>,
+    pub asn: Option<&'a str>,
+    pub is_hosting: bool,
+}
+
+/// Evaluates canonical residence drift risk codes (`egress_country_cn`,
+/// `egress_hosting_risk`, `egress_country_changed`, `egress_city_changed`,
+/// `egress_asn_changed`, `egress_ip_changed`) with a Same-IP guard so ward-vs-city
+/// GeoIP granularity differences (`Hatsudai` vs `Tokyo`) on the exact same public IP
+/// never trigger `egress_city_changed`.
+pub fn evaluate_egress_residence(
+    baseline: &ResidenceBaseline<'_>,
+    live: &ResidenceObservation<'_>,
+) -> Vec<&'static str> {
+    use crate::slot_passport::{geo_locations_compatible, normalize_asn, normalize_city_key};
+
+    let mut codes = Vec::new();
+    let base_ip = baseline.ip.map(str::trim).filter(|s| !s.is_empty());
+    let live_ip = live.ip.map(str::trim).filter(|s| !s.is_empty());
+    let base_cc = baseline.country.map(str::trim).filter(|s| !s.is_empty());
+    let live_cc = live.country.map(str::trim).filter(|s| !s.is_empty());
+
+    if live_cc.is_some_and(|cc| cc.eq_ignore_ascii_case("CN")) {
+        codes.push("egress_country_cn");
+    }
+    if live.is_hosting {
+        codes.push("egress_hosting_risk");
+    }
+    if let (Some(bcc), Some(lcc)) = (base_cc, live_cc) {
+        if !lcc.eq_ignore_ascii_case(bcc) && !lcc.eq_ignore_ascii_case("CN") {
+            codes.push("egress_country_changed");
+        }
+    }
+
+    let same_ip = matches!((base_ip, live_ip), (Some(b), Some(l)) if b == l);
+    if !same_ip
+        && normalize_city_key(baseline.city).is_some()
+        && normalize_city_key(live.city).is_some()
+        && !geo_locations_compatible(baseline.city, baseline.region, live.city, live.region)
+    {
+        codes.push("egress_city_changed");
+    }
+
+    if let (Some(ba), Some(la)) = (normalize_asn(baseline.asn), normalize_asn(live.asn)) {
+        if ba != la {
+            codes.push("egress_asn_changed");
+        }
+    }
+    if let (Some(b), Some(l)) = (base_ip, live_ip) {
+        if b != l {
+            codes.push("egress_ip_changed");
+        }
+    }
+    codes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_egress_residence_suppresses_ward_vs_city_variance_on_same_ip_but_flags_cross_city_jump() {
+        let baseline = ResidenceBaseline {
+            ip: Some("222.10.88.38"),
+            country: Some("JP"),
+            city: Some("Hatsudai"),
+            region: Some("Tokyo"),
+            asn: Some("AS2516"),
+        };
+
+        // Exact same public IP (`222.10.88.38`): `Hatsudai` vs `Tokyo` MUST NOT trigger `egress_city_changed`!
+        let same_ip_live = ResidenceObservation {
+            ip: Some("222.10.88.38"),
+            country: Some("JP"),
+            city: Some("Tokyo"),
+            region: None,
+            asn: Some("AS2516"),
+            is_hosting: false,
+        };
+        assert!(
+            evaluate_egress_residence(&baseline, &same_ip_live).is_empty(),
+            "same public IP must never trigger egress_city_changed on ward vs city GeoIP strings"
+        );
+
+        // Redial within Tokyo (`222.10.91.12`): `egress_ip_changed` only, NOT `egress_city_changed`
+        let metro_redial = ResidenceObservation {
+            ip: Some("222.10.91.12"),
+            country: Some("JP"),
+            city: Some("Tokyo"),
+            region: Some("Tokyo"),
+            asn: Some("AS2516"),
+            is_hosting: false,
+        };
+        assert_eq!(
+            evaluate_egress_residence(&baseline, &metro_redial),
+            vec!["egress_ip_changed"]
+        );
+
+        // Real cross-city jump (`Tokyo` -> `Osaka` on a different IP) MUST trigger `egress_city_changed`
+        let osaka_jump = ResidenceObservation {
+            ip: Some("133.200.10.5"),
+            country: Some("JP"),
+            city: Some("Osaka"),
+            region: Some("Osaka"),
+            asn: Some("AS2516"),
+            is_hosting: false,
+        };
+        let codes = evaluate_egress_residence(&baseline, &osaka_jump);
+        assert!(codes.contains(&"egress_city_changed"));
+        assert!(codes.contains(&"egress_ip_changed"));
+        assert_eq!(
+            PolicyCatalog::criterion_for("egress_city_changed").map(|c| c.id),
+            Some("cn")
+        );
+    }
+}

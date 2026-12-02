@@ -885,6 +885,251 @@ struct SwitcherStoreTests {
                    "invalid slot identifier is rejected before invoking CLI")
         }
 
+        // ManagedVpnStatusPayload.external_controller, VpnExpectation dirty tracking & SlotPassport authoritative city contracts
+        do {
+            let vpnJson = Data(#"""
+            {
+              "status": "ok",
+              "mode": "external",
+              "managed_config": {"relay_via_host_vpn": false},
+              "active_physical_interface": "en0",
+              "runtime": {"schema": 1, "mode": "external", "state": "inactive", "pid": null, "node_id": null, "node_name": null, "protocol_label": null, "outbound_interface": "en0", "upstream_endpoint": null, "started_at": null, "updated_at": null, "error_code": null, "error_message": null},
+              "core": {"available": true, "source": "bundled", "sha256_prefix": "abcdef012345", "error_code": null, "message": null},
+              "service": {"configured": false, "label": "", "host": "", "has_token": false, "last_synced_at": null, "last_error": null, "notice": null},
+              "subscriptions": [],
+              "selected_node": null,
+              "node_count": 1,
+              "nodes": [{
+                "id": "jp-11",
+                "name": "🇯🇵 日本家宽 11丨3x JP",
+                "provider_kind": "subscription",
+                "source_id": "sub-1",
+                "protocol": "shadowsocks",
+                "protocol_label": "Shadowsocks · Obfs",
+                "server_masked": "222.10.*.*",
+                "port": 443,
+                "sni": null,
+                "fingerprint": null,
+                "flow": null,
+                "reality": false,
+                "protocol_note": null,
+                "probe": {"latency_ms": 86, "egress_ip": "222.10.88.38", "country": "JP", "region": "Tokyo", "isp": "KDDI", "checked_at": 1700000000, "error": null}
+              }],
+              "external_controller": {
+                "available": true,
+                "client_label": "TAG (Mihomo)",
+                "current_mode": "global",
+                "tun_enabled": true,
+                "active_group": "GLOBAL",
+                "active_node": "🇯🇵 日本家宽 11丨3x JP",
+                "groups": [
+                  {
+                    "name": "GLOBAL",
+                    "kind": "Selector",
+                    "now": "🇯🇵 日本家宽 11丨3x JP",
+                    "resolved_leaf": "🇯🇵 日本家宽 11丨3x JP",
+                    "nodes": ["🇯🇵 日本家宽 11丨3x JP", "🇺🇸 美国-家宽 01丨5x US"]
+                  },
+                  {
+                    "name": "🧲 海外AI",
+                    "kind": "Selector",
+                    "now": "🙂 TAGSS",
+                    "resolved_leaf": "🇯🇵 日本家宽 11丨3x JP",
+                    "nodes": ["🇯🇵 日本家宽 11丨3x JP"]
+                  }
+                ]
+              }
+            }
+            """#.utf8)
+            let decodedVpn = try JSONDecoder().decode(ManagedVpnStatusPayload.self, from: vpnJson)
+            expect(decodedVpn.external_controller?.available == true &&
+                   decodedVpn.external_controller?.client_label == "TAG (Mihomo)" &&
+                   decodedVpn.external_controller?.current_mode == "global" &&
+                   decodedVpn.external_controller?.tun_enabled == true &&
+                   decodedVpn.external_controller?.active_group == "GLOBAL" &&
+                   decodedVpn.external_controller?.groups.count == 2 &&
+                   decodedVpn.external_controller?.groups[1].resolved_leaf == "🇯🇵 日本家宽 11丨3x JP",
+                   "ManagedVpnStatusPayload decodes external_controller groups and resolved_leaf")
+            expect(decodedVpn.nodes.first?.compactProtocolLabel == "SS · Obfs",
+                   "ManagedVpnNode.compactProtocolLabel shortens Shadowsocks · Obfs to SS · Obfs")
+
+            let vpnStore = ManagedVpnStore(isFixture: true)
+            expect(vpnStore.externalController?.available == true, "fixture ManagedVpnStore provides sample externalController")
+            vpnStore.applyStatus(decodedVpn)
+            expect(vpnStore.externalController == decodedVpn.external_controller && vpnStore.nodes.count == 1,
+                   "ManagedVpnStore.applyStatus updates externalController and nodes")
+
+            // VpnExpectation dirty state tracking
+            let expStore = SwitcherStore(isFixture: true)
+            await expStore.load()
+            expect(!expStore.hasUnsavedVpnExpectationChanges, "initial VPN expectation draft matches saved baseline")
+            expStore.text(Setting.country).wrappedValue = "JP"
+            expect(!expStore.hasUnsavedVpnExpectationChanges && expStore.hasUnsavedSettings,
+                   "unrelated ordinary draft does not mark VPN expectation dirty")
+            expStore.updateVpnExpectationDraft(
+                proxyGroup: "GLOBAL",
+                runningMode: "global",
+                expectedNode: "🇯🇵 日本家宽 11丨3x JP",
+                requireTun: .some(true)
+            )
+            expect(expStore.hasUnsavedVpnExpectationChanges, "updating VPN expectation draft marks it dirty")
+            await expStore.confirmAndSaveVpnExpectation()
+            expect(!expStore.hasUnsavedVpnExpectationChanges && expStore.savedVpnExpectationModel.configured,
+                   "saving VPN expectation clears dirty flag while keeping configured baseline")
+
+            // SlotPassport authoritative city resolution & bind-env stdin contract
+            let passportStore = SwitcherStore(isFixture: true)
+            await passportStore.load()
+
+            var envObj = try JSONSerialization.jsonObject(with: SwitcherStore.fixtureCurrentEnvironment()) as! [String: Any]
+            envObj["egress_reference"] = [
+                "ip": "222.10.88.38",
+                "country": "JP",
+                "timezone": "Asia/Tokyo",
+                "checked_at": 1700000000.0,
+                "context_id": "fixture-context-0001"
+            ]
+            envObj["display_facts"] = [
+                "online": [
+                    "trace": ["ip": "222.10.88.38", "loc": "JP"],
+                    "geo": ["ip": "222.10.88.38", "country": "JP", "city": "Tokyo", "region": "Tokyo", "timezone": "Asia/Tokyo"]
+                ]
+            ]
+            let envWithGeoCity = try JSONDecoder().decode(
+                CurrentEnvironmentReceipt.self,
+                from: JSONSerialization.data(withJSONObject: envObj)
+            )
+            let bg = try JSONDecoder().decode(BackgroundServiceReceipt.self, from: SwitcherStore.fixtureBackground())
+            passportStore.loadReviewReceipts(envWithGeoCity, background: bg)
+            expect(passportStore.currentEnvironment?.display_facts?.online?.geo?.city == "Tokyo" &&
+                   passportStore.currentEnvironment?.display_facts?.online?.geo?.region == "Tokyo",
+                   "EnvironmentGeoFacts decodes city and region")
+
+            let wardReport = IpIntelReport(
+                schema: 1,
+                status: "complete",
+                ip: "222.10.88.38",
+                country: "Japan",
+                countryCode: "JP",
+                region: "Tokyo",
+                city: "Hatsudai",
+                asn: 2516,
+                asOrganization: "KDDI CORPORATION",
+                company_name: "KDDI CORPORATION",
+                score: IpScoreSummary(value: 95, tier: "excellent", label: "极佳", factors: [])
+            )
+            expect(wardReport.isComplete, "fixture IpIntelReport with Hatsudai ward and Tokyo region is complete")
+
+            let checkSlotWire = Data(#"""
+            {
+              "status": "ok",
+              "product": "claude",
+              "slot": "A",
+              "configured": false,
+              "passed": true,
+              "slot_passport": null,
+              "verdict": {
+                "configured": false,
+                "passed": true,
+                "ip_policy": "none",
+                "subnet_note": null,
+                "blockers": [],
+                "summary": "当前槽位未配置专属环境"
+              },
+              "observation": {
+                "egress_ip": "222.10.88.38",
+                "egress_country": "JP",
+                "egress_city": "Tokyo",
+                "egress_region": "Tokyo",
+                "egress_asn": "AS2516",
+                "is_hosting": false,
+                "system_timezone": "Asia/Tokyo",
+                "system_locale": "ja_JP",
+                "vpn_mode": "external",
+                "active_node_name": "🇯🇵 日本家宽 11丨3x JP",
+                "active_managed_node_id": null
+              }
+            }
+            """#.utf8)
+
+            var recordedBindPayload: [String: Any]?
+            var recordedCommands: [[String]] = []
+            passportStore.accountCommandFixture = { args, input in
+                recordedCommands.append(args)
+                if args.starts(with: ["account", "check-slot"]) {
+                    return checkSlotWire
+                }
+                if args.starts(with: ["account", "bind-env"]) {
+                    recordedBindPayload = try JSONSerialization.jsonObject(with: input ?? Data()) as? [String: Any]
+                    return Data(#"{"status":"ok","product":"claude","slot":"A","message":"已绑定槽位 A"}"#.utf8)
+                }
+                return SwitcherStore.fixtureStatus()
+            }
+
+            let checkedObs = await passportStore.checkSlotPassport(.claude, slot: "A")
+            expect(checkedObs?.observation?.egress_city == "Tokyo" &&
+                   checkedObs?.observation?.egress_region == "Tokyo" &&
+                   checkedObs?.observation?.egress_asn == "AS2516" &&
+                   recordedCommands.last == ["account", "check-slot", "A", "--product", "claude"],
+                   "checkSlotPassport queries watch-engine account check-slot and decodes LiveSlotObservationModel")
+
+            expect(SlotPassportBindSheet.resolveDisplayCity(
+                liveObservation: checkedObs?.observation,
+                environment: passportStore.currentEnvironment,
+                liveReport: wardReport
+            ) == "Tokyo", "SlotPassportBindSheet prefers Rust liveObservation.egress_city over IpIntel ward Hatsudai")
+            expect(SlotPassportBindSheet.resolveDisplayCity(
+                liveObservation: nil,
+                environment: passportStore.currentEnvironment,
+                liveReport: wardReport
+            ) == "Tokyo", "SlotPassportBindSheet falls back to online.geo.city before IpIntel report")
+            expect(SlotPassportBindSheet.resolveDisplayCity(
+                liveObservation: nil,
+                environment: nil,
+                liveReport: wardReport
+            ) == "Tokyo", "SlotPassportBindSheet prefers IpIntel region (Tokyo) over ward city (Hatsudai) when Rust geo is absent")
+
+            let bindRes = await passportStore.bindSlotPassport(
+                .claude,
+                slot: "A",
+                ipPolicy: "same_isp_city",
+                ipIntelReport: wardReport,
+                liveObservation: checkedObs?.observation
+            )
+            if case .failure(let err) = bindRes {
+                expect(false, "bindSlotPassport should succeed in fixture command test: \(err)")
+            }
+            expect(recordedBindPayload?["bound_city"] == nil &&
+                   recordedBindPayload?["bound_region"] as? String == "Tokyo" &&
+                   recordedBindPayload?["bound_asn"] as? String == "AS2516" &&
+                   recordedBindPayload?["ip_policy"] as? String == "same_isp_city",
+                   "bindSlotPassport omits ipIntelReport.city (Hatsudai) when online.geo.city exists, while passing bound_region=Tokyo")
+
+            // When online.geo.city and liveObservation.egress_city are both absent, fallback city & region are sent
+            envObj["display_facts"] = [
+                "online": [
+                    "trace": ["ip": "222.10.88.38", "loc": "JP"],
+                    "geo": ["ip": "222.10.88.38", "country": "JP", "timezone": "Asia/Tokyo"]
+                ]
+            ]
+            let envWithoutGeoCity = try JSONDecoder().decode(
+                CurrentEnvironmentReceipt.self,
+                from: JSONSerialization.data(withJSONObject: envObj)
+            )
+            passportStore.loadReviewReceipts(envWithoutGeoCity, background: bg)
+            recordedBindPayload = nil
+            _ = await passportStore.bindSlotPassport(
+                .claude,
+                slot: "A",
+                ipPolicy: "same_isp_city",
+                ipIntelReport: wardReport,
+                liveObservation: nil
+            )
+            expect(recordedBindPayload?["bound_city"] as? String == "Hatsudai" &&
+                   recordedBindPayload?["bound_region"] as? String == "Tokyo",
+                   "bindSlotPassport forwards ipIntelReport city + region only when authoritative Rust geo city is absent")
+        }
+
         print("SwitcherStore: \(checks) isolated assertions passed")
     }
 }

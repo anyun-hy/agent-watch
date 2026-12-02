@@ -1783,15 +1783,37 @@ struct SlotPassportBindSheet: View {
     @State private var saving = false
     @State private var refreshing = false
     @State private var errorText: String?
+    @State private var liveObservation: LiveSlotObservationModel?
 
     private var productTitle: String { product == .claude ? "Claude" : "ChatGPT / Codex" }
     private var siblingSlotID: String { slotID == "A" ? "B" : "A" }
 
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func resolveDisplayCity(
+        liveObservation: LiveSlotObservationModel?,
+        environment: CurrentEnvironmentReceipt?,
+        liveReport: IpIntelReport?
+    ) -> String {
+        nonEmpty(liveObservation?.egress_city)
+            ?? nonEmpty(environment?.display_facts?.online?.geo?.city)
+            ?? nonEmpty(liveReport?.region)
+            ?? nonEmpty(liveReport?.city)
+            ?? "自动采集"
+    }
+
     private var liveIP: String? {
-        store.currentEnvironment?.egress_reference?.ip
+        Self.nonEmpty(liveObservation?.egress_ip) ?? Self.nonEmpty(store.currentEnvironment?.egress_reference?.ip)
     }
     private var liveCountry: String? {
-        store.currentEnvironment?.egress_reference?.country ?? store.currentEnvironment?.display_facts?.online?.geo?.country
+        Self.nonEmpty(liveObservation?.egress_country)
+            ?? Self.nonEmpty(store.currentEnvironment?.egress_reference?.country)
+            ?? Self.nonEmpty(store.currentEnvironment?.display_facts?.online?.geo?.country)
     }
     private var liveReport: IpIntelReport? {
         guard let r = monitor?.ipIntel.currentReport, r.isComplete else { return nil }
@@ -1799,13 +1821,21 @@ struct SlotPassportBindSheet: View {
         return r
     }
     private var liveCity: String {
-        liveReport?.city ?? "自动采集"
+        Self.resolveDisplayCity(
+            liveObservation: liveObservation,
+            environment: store.currentEnvironment,
+            liveReport: liveReport
+        )
     }
     private var liveASN: String {
+        if let obsASN = Self.nonEmpty(liveObservation?.egress_asn) { return obsASN }
         if let asn = liveReport?.asn { return "AS\(asn)" }
         return "自动采集"
     }
     private var liveNode: String {
+        if let obsNode = Self.nonEmpty(liveObservation?.active_node_name) {
+            return ManagedVpnNode.normalizeEscapedUnicode(obsNode)
+        }
         if monitor?.managedVpn.mode == .managed {
             return monitor?.managedVpn.selectedNode?.cleanDisplayName ?? monitor?.managedVpn.runtime?.node_name ?? "内置 VPN 当前节点"
         }
@@ -1814,7 +1844,12 @@ struct SlotPassportBindSheet: View {
         return (raw?.isEmpty == false) ? raw! : "外部 VPN 当前节点"
     }
     private var liveTimezone: String {
-        TimeZone.current.identifier
+        Self.nonEmpty(liveObservation?.system_timezone) ?? TimeZone.current.identifier
+    }
+
+    private func reloadLiveObservation() async {
+        let resp = await store.checkSlotPassport(product, slot: slotID)
+        liveObservation = resp?.observation
     }
 
     private var collidesWithSibling: Bool {
@@ -1840,6 +1875,7 @@ struct SlotPassportBindSheet: View {
                         errorText = nil
                         monitor?.ipIntel.queryCurrentExit(force: true)
                         _ = await store.detectCurrentEnvironment()
+                        await reloadLiveObservation()
                         refreshing = false
                     }
                 } label: {
@@ -1932,7 +1968,13 @@ struct SlotPassportBindSheet: View {
                     Task {
                         saving = true
                         errorText = nil
-                        switch await store.bindSlotPassport(product, slot: slotID, ipPolicy: ipPolicy, ipIntelReport: liveReport) {
+                        switch await store.bindSlotPassport(
+                            product,
+                            slot: slotID,
+                            ipPolicy: ipPolicy,
+                            ipIntelReport: liveReport,
+                            liveObservation: liveObservation
+                        ) {
                         case .success:
                             saving = false
                             onClose()
@@ -1960,6 +2002,9 @@ struct SlotPassportBindSheet: View {
             if liveReport == nil {
                 monitor?.ipIntel.queryCurrentExit(force: false)
             }
+        }
+        .task {
+            await reloadLiveObservation()
         }
     }
 

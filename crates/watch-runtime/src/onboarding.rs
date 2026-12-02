@@ -49,6 +49,9 @@ pub trait OnboardingSystem: RepairSystem {
     fn setup_watchdog_state(&self, config: &Config) -> Result<Value> {
         Ok(self.local(config)?["watchdog"].clone())
     }
+    fn setup_updater_state(&self, config: &Config) -> Result<Value> {
+        Ok(self.local(config)?["updater"].clone())
+    }
     fn packaged_backend(&self) -> Option<NetworkBackendKind> { None }
     fn vpn_observation(&self, _expectation: &VpnExpectation) -> Result<VpnObservation> {
         Err(err("vpn_observation_unavailable", "当前运行组件无法读取 VPN 监督预期"))
@@ -516,6 +519,7 @@ pub fn preview<S: OnboardingSystem>(
     };
     if id.starts_with(CONFIRMED_PROTECTION_PREFIX) {
         local["watchdog"] = system.setup_watchdog_state(&cfg)?;
+        local["updater"] = system.setup_updater_state(&cfg)?;
     }
     preview_checked(id, options, merge, &c, &cfg, &local)
 }
@@ -606,6 +610,7 @@ fn apply_inner<S: OnboardingSystem>(
     let (c, before, network, local) = if protection_only {
         let (c, cfg, network, mut local) = confirmed_protection_reference(store, system, candidate_id)?;
         local["watchdog"] = system.setup_watchdog_state(&cfg)?;
+        local["updater"] = system.setup_updater_state(&cfg)?;
         (c, cfg, network, local)
     } else {
         checked_candidate(store, system, candidate_id)?

@@ -7,16 +7,21 @@
 use claude_watch_core::{
     cli::Request,
     error::{CoreError, Result},
-    vpn_profile::{parse_nodes_from_text, ManagedVpnProviderKind, VpnSourceMode},
+    vpn_profile::{
+        parse_nodes_from_text, ManagedVpnProviderKind, NormalizedOutboundNode, OutboundProtocol,
+        VpnSourceMode,
+    },
 };
 use claude_watch_runtime::{
     config_store::ConfigStore,
     managed_vpn,
     native,
     storage::{Paths, StateStore},
+    vpn_observer,
     vpn_vault::VpnVaultStore,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -176,6 +181,75 @@ fn read_stdin_text(limit: usize) -> Result<String> {
     String::from_utf8(buf).map_err(|_| CoreError::new("invalid_input", "输入不是有效的 UTF-8 文本"))
 }
 
+fn maybe_auto_sync_legacy_ss_subscriptions(
+    vault: &VpnVaultStore,
+    targets: &mut [NormalizedOutboundNode],
+) -> bool {
+    let candidate_subs: BTreeSet<String> = targets
+        .iter()
+        .filter(|n| n.protocol == OutboundProtocol::Shadowsocks && n.plugin.is_none())
+        .filter_map(|n| n.source_id.as_deref())
+        .filter(|sid| sid.starts_with("sub-"))
+        .map(str::to_owned)
+        .collect();
+    if candidate_subs.is_empty() {
+        return false;
+    }
+    let Ok(snapshot) = vault.load() else {
+        return false;
+    };
+    let now_secs = native::now().max(0.0) as u64;
+    let mut synced_subs = BTreeSet::new();
+    for sub_id in candidate_subs {
+        if !snapshot.subscriptions.iter().any(|s| s.id == sub_id) {
+            continue;
+        }
+        let ss_in_sub: Vec<&NormalizedOutboundNode> = snapshot
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.source_id.as_deref() == Some(sub_id.as_str())
+                    && n.protocol == OutboundProtocol::Shadowsocks
+            })
+            .collect();
+        if !ss_in_sub.is_empty() && ss_in_sub.iter().all(|n| n.plugin.is_none()) {
+            if vault.sync_subscription(&sub_id, now_secs).is_ok() {
+                synced_subs.insert(sub_id);
+            }
+        }
+    }
+    if synced_subs.is_empty() {
+        return false;
+    }
+    let Ok(refreshed) = vault.load() else {
+        return false;
+    };
+    for target in targets.iter_mut() {
+        let Some(sid) = target.source_id.as_deref() else {
+            continue;
+        };
+        if !synced_subs.contains(sid) {
+            continue;
+        }
+        if let Some(updated) = refreshed
+            .nodes
+            .iter()
+            .find(|n| n.id == target.id)
+            .or_else(|| {
+                refreshed
+                    .nodes
+                    .iter()
+                    .find(|n| n.source_id.as_deref() == Some(sid) && n.name == target.name)
+            })
+            .or_else(|| refreshed.nodes.iter().find(|n| n.name == target.name))
+        {
+            *target = updated.clone();
+        }
+    }
+    native::notify_channel_update();
+    true
+}
+
 pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
     if request.command != "vpn" {
         return Ok(None);
@@ -201,6 +275,14 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 .as_deref()
                 .and_then(|id| nodes.iter().find(|n| n.id == id).cloned());
             let active_phys_iface = managed_vpn::detect_active_physical_interface();
+            let external_proxy_mode = cfg
+                .vpn_expectation
+                .as_ref()
+                .map(|e| e.proxy_mode.as_str())
+                .filter(|m| !m.trim().is_empty() && *m != "managed-vpn")
+                .unwrap_or(cfg.proxy_mode.as_str());
+            let external_controller =
+                vpn_observer::inspect_external_controller_options(&storage, external_proxy_mode);
             Ok(Some(json!({
                 "status": "ok",
                 "mode": mode.as_str(),
@@ -213,6 +295,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "selected_node": selected_node,
                 "node_count": nodes.len(),
                 "nodes": nodes,
+                "external_controller": external_controller,
             })))
         }
         "egress-route" => {
@@ -484,6 +567,9 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let node = vault
                 .node_by_id(id)?
                 .ok_or_else(|| CoreError::new("vpn_node_not_found", "未找到指定的内置 VPN 节点"))?;
+            let mut single = [node];
+            let _ = maybe_auto_sync_legacy_ss_subscriptions(&vault, &mut single);
+            let [node] = single;
             let stats = managed_vpn::probe_managed_node(&storage, &node)?;
             Ok(Some(json!({
                 "status": "ok",
@@ -519,6 +605,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     }
                 }
             }
+            let _ = maybe_auto_sync_legacy_ss_subscriptions(&vault, &mut targets);
             let results = managed_vpn::probe_managed_nodes_batch(&storage, &targets)?;
             let rows: Vec<Value> = results
                 .iter()
@@ -739,5 +826,95 @@ mod tests {
             Some("Node-A"),
         );
         assert!(managed_ready.verified_ready);
+    }
+
+    #[test]
+    fn vpn_status_exposes_external_controller_options_when_live_or_offline() {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!("cw-vpn-ext-{}", &uuid::Uuid::new_v4().to_string()[..8]));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths::new(&root).unwrap();
+        let req = Request::parse(&["vpn".into(), "status".into()]).unwrap();
+
+        // 1. Offline fallback when no controller config exists in isolated temp home
+        let offline_resp = dispatch(&req, paths.clone()).unwrap().unwrap();
+        assert!(offline_resp["external_controller"].is_object());
+        assert!(offline_resp["external_controller"]["groups"].is_array());
+
+        // 2. Live Unix-socket controller configured under isolated temp home
+        let sock_path = root.join("mihomo.sock");
+        if let Ok(listener) = UnixListener::bind(&sock_path) {
+            let can_connect_local = std::os::unix::net::UnixStream::connect(&sock_path).is_ok();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let srv = std::thread::spawn(move || {
+                let _ = listener.set_nonblocking(true);
+                while !stop_srv.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                            let mut buf = [0u8; 2048];
+                            let n = stream.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                continue;
+                            }
+                            let req_str = String::from_utf8_lossy(&buf[..n]);
+                            let body = if req_str.contains("GET /proxies") {
+                                r#"{"proxies":{"GLOBAL":{"type":"Selector","now":"🇯🇵 日本家宽 11丨3x JP","all":["🇯🇵 日本家宽 11丨3x JP","DIRECT"]},"🇯🇵 日本家宽 11丨3x JP":{"type":"Shadowsocks"}}}"#
+                            } else {
+                                r#"{"mode":"global","mixed-port":7897,"tun":{"enable":false}}"#
+                            };
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            let tag_dir = root.join("Library/Application Support/com.tag.lab.v2");
+            std::fs::create_dir_all(&tag_dir).unwrap();
+            std::fs::write(
+                tag_dir.join("config.yaml"),
+                format!(
+                    "external-controller-unix: {}\nsecret: \"\"\n",
+                    sock_path.display()
+                ),
+            )
+            .unwrap();
+
+            let live_resp = dispatch(&req, paths).unwrap().unwrap();
+            stop.store(true, Ordering::Release);
+            let _ = srv.join();
+
+            if can_connect_local {
+                let ext = &live_resp["external_controller"];
+                assert_eq!(ext["available"], true);
+                assert_eq!(ext["client_label"], "TAG (Mihomo)");
+                assert_eq!(ext["current_mode"], "global");
+                assert_eq!(ext["tun_enabled"], false);
+                assert_eq!(ext["active_group"], "GLOBAL");
+                assert_eq!(ext["active_node"], "🇯🇵 日本家宽 11丨3x JP");
+                let groups = ext["groups"].as_array().unwrap();
+                assert_eq!(groups.len(), 1);
+                assert_eq!(groups[0]["name"], "GLOBAL");
+                assert_eq!(groups[0]["resolved_leaf"], "🇯🇵 日本家宽 11丨3x JP");
+                assert_eq!(groups[0]["nodes"], json!(["🇯🇵 日本家宽 11丨3x JP"]));
+            }
+        }
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

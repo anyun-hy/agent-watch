@@ -1845,6 +1845,355 @@ pub fn verify_controller_matches_observation(
     Ok(())
 }
 
+fn offline_external_controller_options() -> serde_json::Value {
+    serde_json::json!({
+        "available": false,
+        "client_label": "外部客户端未就绪",
+        "current_mode": serde_json::Value::Null,
+        "tun_enabled": serde_json::Value::Null,
+        "active_group": serde_json::Value::Null,
+        "active_node": serde_json::Value::Null,
+        "groups": [],
+    })
+}
+
+fn is_builtin_non_proxy_leaf(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_uppercase().as_str(),
+        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE"
+    )
+}
+
+fn is_controller_group_entry(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
+    if obj.get("all").and_then(serde_json::Value::as_array).is_some() {
+        return true;
+    }
+    let Some(kind) = obj.get("type").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let norm: String = kind
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        norm.as_str(),
+        "selector" | "urltest" | "fallback" | "loadbalance" | "relay"
+    )
+}
+
+fn collect_group_leaf_nodes(
+    proxies_map: &serde_json::Map<String, serde_json::Value>,
+    group_name: &str,
+    depth: usize,
+    visited_groups: &mut std::collections::BTreeSet<String>,
+    seen_leaves: &mut std::collections::BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if depth > 6 || out.len() >= 512 {
+        return;
+    }
+    let Some(obj) = proxies_map
+        .get(group_name)
+        .and_then(serde_json::Value::as_object)
+    else {
+        return;
+    };
+    let Some(all) = obj.get("all").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    if !visited_groups.insert(group_name.to_string()) {
+        return;
+    }
+    for item in all {
+        let Some(child_name) = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if is_builtin_non_proxy_leaf(child_name)
+            || claude_watch_core::vpn_profile::is_informational_pseudo_node(child_name)
+        {
+            continue;
+        }
+        if let Some(child_obj) = proxies_map
+            .get(child_name)
+            .and_then(serde_json::Value::as_object)
+        {
+            if is_controller_group_entry(child_obj) {
+                if depth < 6 {
+                    collect_group_leaf_nodes(
+                        proxies_map,
+                        child_name,
+                        depth + 1,
+                        visited_groups,
+                        seen_leaves,
+                        out,
+                    );
+                }
+            } else if child_obj
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+            {
+                if seen_leaves.insert(child_name.to_string()) {
+                    out.push(child_name.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn external_group_sort_rank(name: &str) -> u8 {
+    if name == "GLOBAL" {
+        return 0;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("ai")
+        || lower.contains("claude")
+        || lower.contains("gpt")
+        || lower.contains("openai")
+    {
+        return 1;
+    }
+    2
+}
+
+pub(crate) fn build_external_controller_options_payload(
+    client_label: &str,
+    preferred_group: Option<&str>,
+    configs: &serde_json::Value,
+    proxies_payload: &serde_json::Value,
+    kernel_tun: Option<bool>,
+) -> serde_json::Value {
+    let Some(proxies) = proxies_payload.get("proxies").filter(|v| v.is_object()) else {
+        return offline_external_controller_options();
+    };
+    let Some(proxies_map) = proxies.as_object() else {
+        return offline_external_controller_options();
+    };
+
+    let current_mode = configs
+        .get("mode")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|m| matches!(m.as_str(), "global" | "rule" | "direct"));
+
+    let config_tun = configs
+        .get("tun")
+        .and_then(|t| t.get("enable"))
+        .and_then(serde_json::Value::as_bool);
+    let tun_enabled = match (config_tun, kernel_tun) {
+        (Some(false), _) => Some(false),
+        (Some(true), Some(active)) => Some(active),
+        (Some(true), None) => Some(true),
+        (None, active) => active,
+    };
+
+    struct GroupEntry {
+        name: String,
+        kind: Option<String>,
+        now: Option<String>,
+        resolved_leaf: Option<String>,
+        nodes: Vec<String>,
+    }
+
+    let mut group_entries: Vec<GroupEntry> = Vec::new();
+    for (group_name, val) in proxies_map {
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if !is_controller_group_entry(obj) {
+            continue;
+        }
+        let mut visited_groups = std::collections::BTreeSet::new();
+        let mut seen_leaves = std::collections::BTreeSet::new();
+        let mut nodes = Vec::new();
+        collect_group_leaf_nodes(
+            proxies_map,
+            group_name,
+            0,
+            &mut visited_groups,
+            &mut seen_leaves,
+            &mut nodes,
+        );
+        let resolved_leaf = claude_watch_core::tag_config::resolve_chain(proxies, group_name)
+            .and_then(|v| v.first().cloned());
+        if let Some(ref leaf) = resolved_leaf {
+            if !is_builtin_non_proxy_leaf(leaf)
+                && !claude_watch_core::vpn_profile::is_informational_pseudo_node(leaf)
+                && seen_leaves.insert(leaf.clone())
+            {
+                nodes.push(leaf.clone());
+            }
+        }
+        if nodes.is_empty() {
+            continue;
+        }
+        let kind = obj
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let now = obj
+            .get("now")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        group_entries.push(GroupEntry {
+            name: group_name.clone(),
+            kind,
+            now,
+            resolved_leaf,
+            nodes,
+        });
+    }
+
+    group_entries.sort_by(|a, b| {
+        external_group_sort_rank(&a.name)
+            .cmp(&external_group_sort_rank(&b.name))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let pref = preferred_group.map(str::trim).filter(|s| !s.is_empty());
+    let active_group = match current_mode.as_deref() {
+        Some("global") => group_entries
+            .iter()
+            .find(|g| g.name == "GLOBAL")
+            .or_else(|| group_entries.first())
+            .map(|g| g.name.clone()),
+        Some("rule") => pref
+            .filter(|p| *p != "GLOBAL")
+            .and_then(|p| group_entries.iter().find(|g| g.name == p))
+            .or_else(|| {
+                group_entries
+                    .iter()
+                    .find(|g| external_group_sort_rank(&g.name) == 1)
+            })
+            .or_else(|| {
+                pref.and_then(|p| group_entries.iter().find(|g| g.name == p))
+            })
+            .or_else(|| group_entries.first())
+            .map(|g| g.name.clone()),
+        _ => group_entries.first().map(|g| g.name.clone()),
+    };
+
+    let active_node = if current_mode.as_deref() == Some("direct") {
+        Some("DIRECT".to_string())
+    } else {
+        active_group
+            .as_deref()
+            .and_then(|g| {
+                claude_watch_core::tag_config::resolve_chain(proxies, g)
+                    .and_then(|v| v.first().cloned())
+            })
+            .or_else(|| {
+                claude_watch_core::tag_config::resolve_chain(proxies, "GLOBAL")
+                    .and_then(|v| v.first().cloned())
+            })
+    };
+
+    let groups_json: Vec<serde_json::Value> = group_entries
+        .into_iter()
+        .map(|g| {
+            serde_json::json!({
+                "name": g.name,
+                "kind": g.kind,
+                "now": g.now,
+                "resolved_leaf": g.resolved_leaf,
+                "nodes": g.nodes,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "available": true,
+        "client_label": client_label,
+        "current_mode": current_mode,
+        "tun_enabled": tun_enabled,
+        "active_group": active_group,
+        "active_node": active_node,
+        "groups": groups_json,
+    })
+}
+
+/// Bounded (`<= 600ms`), strictly read-only inspection of the local TAG / Clash / Mihomo
+/// controller to populate UI selector options and live external VPN status.
+pub fn inspect_external_controller_options(
+    storage: &StateStore,
+    proxy_mode: &str,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_millis(600);
+    let Ok(creds) = resolve_vpn_controller_credentials(storage, proxy_mode) else {
+        return offline_external_controller_options();
+    };
+    let sock_str = creds
+        .unix_socket()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    let client_label = if proxy_mode.eq_ignore_ascii_case("tag") || sock_str.contains("tag") {
+        "TAG (Mihomo)"
+    } else if proxy_mode.eq_ignore_ascii_case("clash-verge") || sock_str.contains("clash-verge") {
+        "Clash Verge (Mihomo)"
+    } else if proxy_mode.eq_ignore_ascii_case("clash") {
+        "Clash (Mihomo)"
+    } else if storage
+        .paths
+        .home
+        .join("Library/Application Support/com.tag.lab.v2")
+        .exists()
+    {
+        "TAG (Mihomo)"
+    } else if storage
+        .paths
+        .home
+        .join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev")
+        .exists()
+    {
+        "Clash Verge (Mihomo)"
+    } else {
+        "Clash / Mihomo"
+    };
+
+    let client = Client::new(creds).with_timeout(Duration::from_millis(500));
+    if Instant::now() >= deadline {
+        return offline_external_controller_options();
+    }
+    let Ok(configs) = client.get("/configs") else {
+        return offline_external_controller_options();
+    };
+    if Instant::now() >= deadline {
+        return offline_external_controller_options();
+    }
+    let Ok(proxies_payload) = client.get("/proxies") else {
+        return offline_external_controller_options();
+    };
+    let kernel_tun = if Instant::now() < deadline {
+        sample_macos_kernel_tun_active(deadline)
+    } else {
+        None
+    };
+    let preferred_group = (crate::config_store::ConfigStore {
+        storage: storage.clone(),
+    })
+    .load()
+    .ok()
+    .and_then(|cfg| {
+        cfg.vpn_expectation
+            .map(|e| e.proxy_group)
+            .filter(|g| !g.trim().is_empty())
+            .or_else(|| (!cfg.proxy_group.trim().is_empty()).then_some(cfg.proxy_group))
+    });
+
+    build_external_controller_options_payload(
+        client_label,
+        preferred_group.as_deref(),
+        &configs,
+        &proxies_payload,
+        kernel_tun,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{kernel_listener_owner, CommandEvidence};
@@ -2011,5 +2360,95 @@ mod tests {
 
         assert_eq!(obs.tun_enabled, ObservedField::Known(false));
         assert!(matches!(compare_vpn(&expectation, &obs, now), VpnMatch::Mismatched { .. }));
+    }
+
+    #[test]
+    fn external_controller_options_recursively_expands_leaf_nodes_skips_utility_groups_and_sorts() {
+        let configs = serde_json::json!({
+            "mode": "rule",
+            "tun": { "enable": true }
+        });
+        let proxies = serde_json::json!({
+            "proxies": {
+                "GLOBAL": {
+                    "type": "Selector",
+                    "now": "🙂 TAGSS",
+                    "all": ["DIRECT", "🧲 海外AI", "🙂 TAGSS", "🎯 绕过代理"]
+                },
+                "🧲 海外AI": {
+                    "type": "Selector",
+                    "now": "🙂 TAGSS",
+                    "all": ["🙂 TAGSS", "🇺🇸 美国原生 01"]
+                },
+                "🙂 TAGSS": {
+                    "type": "URLTest",
+                    "now": "🇯🇵 日本家宽 11丨3x JP",
+                    "all": [
+                        "剩余流量：286.1 GB",
+                        "🇯🇵 日本家宽 05丨3x JP",
+                        "🇯🇵 日本家宽 11丨3x JP",
+                        "DIRECT"
+                    ]
+                },
+                "🎯 绕过代理": {
+                    "type": "Selector",
+                    "now": "DIRECT",
+                    "all": ["DIRECT", "REJECT"]
+                },
+                "🚧 屏蔽访问": {
+                    "type": "Selector",
+                    "now": "REJECT",
+                    "all": ["REJECT", "PASS"]
+                },
+                "🇯🇵 日本家宽 05丨3x JP": { "type": "Shadowsocks" },
+                "🇯🇵 日本家宽 11丨3x JP": { "type": "Shadowsocks" },
+                "🇺🇸 美国原生 01": { "type": "Trojan" }
+            }
+        });
+
+        let out = super::build_external_controller_options_payload(
+            "TAG (Mihomo)",
+            None,
+            &configs,
+            &proxies,
+            Some(true),
+        );
+        assert_eq!(out["available"], true);
+        assert_eq!(out["client_label"], "TAG (Mihomo)");
+        assert_eq!(out["current_mode"], "rule");
+        assert_eq!(out["tun_enabled"], true);
+        assert_eq!(out["active_group"], "🧲 海外AI");
+        assert_eq!(out["active_node"], "🇯🇵 日本家宽 11丨3x JP");
+
+        let groups = out["groups"].as_array().unwrap();
+        // Pure utility groups (`🎯 绕过代理`, `🚧 屏蔽访问`) are excluded.
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0]["name"], "GLOBAL");
+        assert_eq!(groups[1]["name"], "🧲 海外AI");
+        assert_eq!(groups[2]["name"], "🙂 TAGSS");
+
+        // Nested groups are expanded to deduplicated leaf nodes, excluding DIRECT/REJECT/group names/pseudo-nodes.
+        let ai_nodes: Vec<&str> = groups[1]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            ai_nodes,
+            vec!["🇯🇵 日本家宽 05丨3x JP", "🇯🇵 日本家宽 11丨3x JP", "🇺🇸 美国原生 01"]
+        );
+        assert_eq!(groups[1]["now"], "🙂 TAGSS");
+        assert_eq!(groups[1]["resolved_leaf"], "🇯🇵 日本家宽 11丨3x JP");
+
+        // Offline fallback shape contract
+        let offline = super::offline_external_controller_options();
+        assert_eq!(offline["available"], false);
+        assert_eq!(offline["client_label"], "外部客户端未就绪");
+        assert!(offline["current_mode"].is_null());
+        assert!(offline["tun_enabled"].is_null());
+        assert!(offline["active_group"].is_null());
+        assert!(offline["active_node"].is_null());
+        assert_eq!(offline["groups"].as_array().unwrap().len(), 0);
     }
 }

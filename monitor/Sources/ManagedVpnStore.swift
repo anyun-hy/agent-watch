@@ -81,6 +81,12 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
 
     var isBuiltinService: Bool { provider_kind == "builtin_service" }
 
+    var compactProtocolLabel: String {
+        protocol_label
+            .replacingOccurrences(of: "Shadowsocks", with: "SS")
+            .replacingOccurrences(of: "Hysteria2", with: "Hy2")
+    }
+
     var cleanDisplayName: String {
         Self.normalizeEscapedUnicode(name)
             .replacingOccurrences(of: "\u{1F1F9}\u{1F1FC}", with: "[TW]")
@@ -214,6 +220,25 @@ struct ManagedVpnSubscription: Codable, Equatable, Identifiable {
     let last_error: String?
 }
 
+struct ExternalVpnGroupOption: Codable, Equatable, Identifiable {
+    var id: String { name }
+    let name: String
+    let kind: String?
+    let now: String?
+    let resolved_leaf: String?
+    let nodes: [String]
+}
+
+struct ExternalVpnControllerInfo: Codable, Equatable {
+    let available: Bool
+    let client_label: String?
+    let current_mode: String?
+    let tun_enabled: Bool?
+    let active_group: String?
+    let active_node: String?
+    let groups: [ExternalVpnGroupOption]
+}
+
 struct ManagedVpnStatusPayload: Codable, Equatable {
     let status: String
     let mode: String
@@ -226,6 +251,7 @@ struct ManagedVpnStatusPayload: Codable, Equatable {
     let selected_node: ManagedVpnNode?
     let node_count: Int
     let nodes: [ManagedVpnNode]
+    var external_controller: ExternalVpnControllerInfo? = nil
 }
 
 struct ManagedVpnQuotaPreview: Codable, Equatable {
@@ -267,6 +293,7 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var subscriptions: [ManagedVpnSubscription] = []
     @Published private(set) var selectedNode: ManagedVpnNode?
     @Published private(set) var nodes: [ManagedVpnNode] = []
+    @Published private(set) var externalController: ExternalVpnControllerInfo? = nil
     @Published private(set) var busy = false
     @Published private(set) var batchProbing = false
     @Published private(set) var probingNodeIDs: Set<String> = []
@@ -282,6 +309,37 @@ final class ManagedVpnStore: ObservableObject {
             self.core = ManagedVpnCoreStatus(available: true, source: "fixture", sha256_prefix: "fixture00000", error_code: nil, message: nil)
             self.service = ManagedVpnServiceSummary(configured: false, label: "", host: "", has_token: false, last_synced_at: nil, last_error: nil, notice: nil)
             self.runtime = ManagedVpnRuntimeInfo(schema: 1, mode: "external", state: "inactive", pid: nil, node_id: nil, node_name: nil, protocol_label: nil, upstream_endpoint: nil, started_at: nil, updated_at: nil, error_code: nil, error_message: nil)
+            self.externalController = ExternalVpnControllerInfo(
+                available: true,
+                client_label: "TAG (Mihomo)",
+                current_mode: "global",
+                tun_enabled: true,
+                active_group: "GLOBAL",
+                active_node: "🇯🇵 日本家宽 11丨3x JP",
+                groups: [
+                    ExternalVpnGroupOption(
+                        name: "GLOBAL",
+                        kind: "Selector",
+                        now: "🇯🇵 日本家宽 11丨3x JP",
+                        resolved_leaf: "🇯🇵 日本家宽 11丨3x JP",
+                        nodes: ["🇯🇵 日本家宽 11丨3x JP", "🇯🇵 日本家宽 01丨3x JP", "🇺🇸 美国-家宽 01丨5x US", "🇰🇷 韩国家宽 01丨5x KR"]
+                    ),
+                    ExternalVpnGroupOption(
+                        name: "🧲 海外AI",
+                        kind: "Selector",
+                        now: "🙂 TAGSS",
+                        resolved_leaf: "🇯🇵 日本家宽 11丨3x JP",
+                        nodes: ["🇯🇵 日本家宽 11丨3x JP", "🇯🇵 日本家宽 01丨3x JP", "🇺🇸 美国-家宽 01丨5x US"]
+                    ),
+                    ExternalVpnGroupOption(
+                        name: "🙂 TAGSS",
+                        kind: "Selector",
+                        now: "🇯🇵 日本家宽 11丨3x JP",
+                        resolved_leaf: "🇯🇵 日本家宽 11丨3x JP",
+                        nodes: ["🇯🇵 日本家宽 11丨3x JP", "🇯🇵 日本家宽 01丨3x JP", "🇺🇸 美国-家宽 01丨5x US"]
+                    )
+                ]
+            )
         }
     }
 
@@ -619,7 +677,7 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
-    private func applyStatus(_ payload: ManagedVpnStatusPayload) {
+    func applyStatus(_ payload: ManagedVpnStatusPayload) {
         mode = ManagedVpnMode(rawValue: payload.mode) ?? .external
         relayViaHostVpn = payload.managed_config?.relay_via_host_vpn ?? false
         activePhysicalInterface = payload.runtime.outbound_interface ?? payload.active_physical_interface
@@ -629,6 +687,7 @@ final class ManagedVpnStore: ObservableObject {
         subscriptions = payload.subscriptions ?? []
         selectedNode = payload.selected_node
         nodes = payload.nodes
+        externalController = payload.external_controller
     }
 
     private func runCommand(_ args: [String], input: Data? = nil) async throws -> Data {
