@@ -16,6 +16,7 @@ struct EnvironmentAtlasPlate: View {
     var nativeBadge: String? = nil
     var liveEgress: LiveEgressModel? = nil
     var syncingEnvironment: Bool = false
+    var leakChecks: LeakCheckStore? = nil
 
     @State private var ipCopied = false
     @State private var ipMasked = false
@@ -350,11 +351,37 @@ struct EnvironmentAtlasPlate: View {
     }
 
     private var plot: some View {
-        let okCount = result.count("ok") + result.count("info") + result.count("cached")
-        let issueCount = result.count("fail") + result.count("warn")
-        let pendingCount = result.count("unknown")
+        var okCount = result.count("ok") + result.count("info") + result.count("cached")
+        var issueCount = result.count("fail") + result.count("warn")
+        var pendingCount = result.count("unknown")
+        var syntheticTotal = 0
+        if let local = result.display_facts?.local {
+            syntheticTotal += 1
+            let mode = local.tag?.api?.mode ?? local.rules?.actual_mode ?? ""
+            if mode.isEmpty {
+                pendingCount += 1
+            } else if mode == "rule" && (local.rules?.missing_domains?.count ?? 0) > 0 {
+                issueCount += 1
+            } else if mode == "global" || mode == "rule" {
+                okCount += 1
+            } else {
+                pendingCount += 1
+            }
+        }
+        if let rtc = leakChecks?.rtc {
+            syntheticTotal += 1
+            switch rtc.verdict.state {
+            case .matched:
+                okCount += 1
+            case .difference:
+                issueCount += 1
+            case .incomplete, .unconfigured, .cancelled, .idle, .running:
+                pendingCount += 1
+            }
+        }
+        let totalItems = result.rows.count + syntheticTotal
         return HStack(spacing: 16) {
-            AtlasCaption(text: "系统核对 · \(result.rows.count) 项" + (historical ? "（历史）" : ""), tint: p.secondary)
+            AtlasCaption(text: "系统核对 · \(totalItems) 项" + (historical ? "（历史）" : ""), tint: p.secondary)
             HStack(spacing: 5) {
                 Circle().fill(historical ? p.secondary : accent).frame(width: 6, height: 6)
                 Text("正常 \(okCount)").font(WatchTypography.captionStrong)
@@ -538,9 +565,10 @@ enum AtlasSubject: String, CaseIterable, Identifiable {
         case .other: []
         }
     }
-    func summary(_ rows: [EnvironmentCheckRow], historical: Bool, rtc: LeakCheckState?) -> String {
+    func summary(_ rows: [EnvironmentCheckRow], extraCount: Int = 0, historical: Bool, rtc: LeakCheckState?) -> String {
         // Surface exceptions; do not duplicate every tile in a collapsed group's label.
-        var lines: [String] = rows.isEmpty ? [] : ["\(rows.count) 项" + (historical ? " · 历史样本" : "")]
+        let total = rows.count + extraCount
+        var lines: [String] = total == 0 ? [] : ["\(total) 项" + (historical ? " · 历史样本" : "")]
         if !historical {
             lines += rows.filter { ["warn", "fail", "unknown", "cached"].contains($0.state) }
                 .map { $0.name + "：" + $0.statusLabel }

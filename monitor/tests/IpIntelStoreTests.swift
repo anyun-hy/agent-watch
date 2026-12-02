@@ -36,6 +36,28 @@ struct IpIntelStoreTests {
         expect(store.currentReport?.is_datacenter == true, "datacenter IP profile decoded")
         expect((store.currentReport?.score?.value ?? 100) < 80, "datacenter IP receives itemized deduction")
 
-        print("IpIntelStoreTests: 14 assertions passed")
+        // 3. BGP Routing Topology & Per-Node Network Address contracts
+        expect(PanoramaFocusSection.allCases.contains(.bgpTopology), "PanoramaFocusSection includes BGP 路由拓扑 tab")
+        expect(PanoramaFocusSection.bgpTopology.rawValue == "BGP 路由拓扑", "BGP tab title matches exact Chinese label")
+        store.queryBgpTopology(ip: "8.8.8.8", date: nil, force: false)
+        let bgp = store.currentBgpReport
+        expect(bgp?.isComplete == true, "fixture BGP topology loads cleanly")
+        expect(bgp?.origin?.asn == 2516 && bgp?.origin?.short_address.contains("Tokyo") == true, "Origin AS includes network address")
+        let zayoCount = (bgp?.secondUpstreams ?? []).filter { $0.asn == 6461 }.count
+        expect(zayoCount == 1, "Second-hop Tier-1 Zayo AS6461 is deduplicated")
+        expect((bgp?.allNodesOrdered ?? []).allSatisfy { !$0.registered_address.isEmpty && !$0.short_address.isEmpty },
+               "Every topology node exposes non-empty short and registered network addresses")
+
+        // 4. Canonical City & UpdateStatusReceipt release_notes / archive_size contracts
+        expect(SlotPassportModel.canonicalDisplayCity(countryCode: "JP", region: nil, rawCity: "Hatsudai") == "Tokyo",
+               "Hatsudai ward normalizes to canonical city Tokyo even when region is nil")
+        let updateJson = """
+        {"status":"staged","version":"4.5.8","build":512,"current_version":"4.5.7","current_build":511,"release_notes":"- 新增 BGP 路由拓扑与网络所属地址","archive_size":15728640,"staged_dir":"/tmp"}
+        """.data(using: .utf8)!
+        let decodedUpdate = try? JSONDecoder().decode(UpdateStatusReceipt.self, from: updateJson)
+        expect(decodedUpdate?.isAvailable == true && decodedUpdate?.validStagedDir == "/tmp" && decodedUpdate?.archiveSizeLabel == "15.0 MB" && decodedUpdate?.release_notes?.contains("BGP") == true,
+               "UpdateStatusReceipt decodes staged status, staged_dir, release_notes, and archive_size")
+
+        print("IpIntelStoreTests: 22 assertions passed")
     }
 }

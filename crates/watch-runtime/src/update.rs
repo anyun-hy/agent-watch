@@ -102,6 +102,33 @@ pub enum VerifiedUpdateStage {
     },
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReleaseMetadata {
+    pub notes: Option<String>,
+    pub archive_size: Option<u64>,
+}
+
+pub fn parse_verified_manifest_metadata(payload: &[u8]) -> ReleaseMetadata {
+    let Ok(v) = crate::storage::strict_json(payload) else {
+        return ReleaseMetadata::default();
+    };
+    let notes = v
+        .get("notes")
+        .or_else(|| v.get("release_notes"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(8000).collect::<String>());
+    let archive_size = v
+        .get("archive_size")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0 && *n <= MAX_ARCHIVE);
+    ReleaseMetadata {
+        notes,
+        archive_size,
+    }
+}
+
 pub fn update_status_path(storage: &crate::storage::StateStore) -> PathBuf {
     storage.paths.watch().join("state/update-status.json")
 }
@@ -115,6 +142,88 @@ pub fn read_update_status(storage: &crate::storage::StateStore) -> Value {
     storage
         .read_json(&update_status_path(storage), Value::Null)
         .unwrap_or(Value::Null)
+}
+
+pub fn update_progress_path(storage: &crate::storage::StateStore) -> PathBuf {
+    storage.paths.watch().join("state/update-progress.json")
+}
+
+pub fn record_update_progress(storage: &crate::storage::StateStore, value: &Value) {
+    let _ = storage.private_dir(&storage.paths.watch().join("state"));
+    let _ = storage.atomic_json(&update_progress_path(storage), value);
+}
+
+pub fn read_update_progress(storage: &crate::storage::StateStore) -> Value {
+    storage
+        .read_json(&update_progress_path(storage), Value::Null)
+        .unwrap_or(Value::Null)
+}
+
+pub fn fetch_github_release_notes_fallback(
+    source_url: &str,
+    version: &str,
+    proxy_url: Option<&str>,
+) -> Option<String> {
+    if !source_url.starts_with("https://github.com/anyun-hy/agent-watch/") {
+        return None;
+    }
+    let clean_ver = version.trim().trim_start_matches('v');
+    if clean_ver.is_empty()
+        || !clean_ver
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    let api_url =
+        format!("https://api.github.com/repos/anyun-hy/agent-watch/releases/tags/v{clean_ver}");
+    for candidate_proxy in [proxy_url, None] {
+        let mut builder = ureq::Agent::config_builder()
+            .max_redirects(2)
+            .http_status_as_error(false)
+            .timeout_connect(Some(std::time::Duration::from_secs(3)))
+            .timeout_global(Some(std::time::Duration::from_secs(4)));
+        if let Some(p) = candidate_proxy {
+            let Ok(proxy) = ureq::Proxy::new(p) else {
+                continue;
+            };
+            builder = builder.proxy(Some(proxy));
+        } else {
+            builder = builder.proxy(None);
+        }
+        let agent: ureq::Agent = builder.build().into();
+        let Ok(resp) = agent
+            .get(&api_url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "AgentWatchUpdater/1")
+            .call()
+        else {
+            continue;
+        };
+        if resp.status().as_u16() != 200 {
+            continue;
+        }
+        let mut raw = String::new();
+        if resp
+            .into_body()
+            .into_reader()
+            .take(65536)
+            .read_to_string(&mut raw)
+            .is_ok()
+        {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(body) = val
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(body.chars().take(6000).collect());
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn is_newer_release(
@@ -422,17 +531,100 @@ pub struct ConfiguredTransport {
 impl Transport for ConfiguredTransport {
     fn get(&mut self, url: &str, limit: u64) -> Result<Vec<u8>> {
         if let Some(proxy) = self.proxy_url.as_deref() {
-            match fetch_https_bounded(url, limit, Some(proxy)) {
+            match fetch_https_bounded_streaming(url, limit, Some(proxy), None, None) {
                 Ok(bytes) => return Ok(bytes),
                 Err(error) if error.code == "update_download_failed" => {}
                 Err(error) => return Err(error),
             }
         }
-        fetch_https_bounded(url, limit, None)
+        fetch_https_bounded_streaming(url, limit, None, None, None)
+    }
+}
+
+/// Progress-reporting HTTPS transport writing live download telemetry to
+/// `state/update-progress.json` for modal UI progress display.
+pub struct ProgressConfiguredTransport {
+    pub proxy_url: Option<String>,
+    pub storage: crate::storage::StateStore,
+    pub total_bytes_hint: Option<u64>,
+}
+impl Transport for ProgressConfiguredTransport {
+    fn get(&mut self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let is_archive = limit > 3_000_000;
+        if !is_archive {
+            record_update_progress(
+                &self.storage,
+                &serde_json::json!({
+                    "schema": 1,
+                    "phase": "checking",
+                    "percent": 5,
+                    "downloaded_bytes": 0,
+                    "total_bytes": self.total_bytes_hint,
+                    "updated_at": crate::native::now(),
+                    "message": "正在读取并核验 RSA 签名更新清单…"
+                }),
+            );
+        }
+        let progress_store = is_archive.then_some(&self.storage);
+        let result = if let Some(proxy) = self.proxy_url.as_deref() {
+            match fetch_https_bounded_streaming(
+                url,
+                limit,
+                Some(proxy),
+                progress_store,
+                self.total_bytes_hint,
+            ) {
+                Ok(bytes) => Ok(bytes),
+                Err(error) if error.code == "update_download_failed" => {
+                    fetch_https_bounded_streaming(
+                        url,
+                        limit,
+                        None,
+                        progress_store,
+                        self.total_bytes_hint,
+                    )
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            fetch_https_bounded_streaming(
+                url,
+                limit,
+                None,
+                progress_store,
+                self.total_bytes_hint,
+            )
+        };
+        if is_archive && result.is_ok() {
+            let len = result.as_ref().map(|b| b.len() as u64).unwrap_or(0);
+            record_update_progress(
+                &self.storage,
+                &serde_json::json!({
+                    "schema": 1,
+                    "phase": "verifying",
+                    "percent": 88,
+                    "downloaded_bytes": len,
+                    "total_bytes": Some(len),
+                    "updated_at": crate::native::now(),
+                    "message": "下载完成，正在执行整包 SHA-256 与全文件清单核验…"
+                }),
+            );
+        }
+        result
     }
 }
 
 fn fetch_https_bounded(url: &str, limit: u64, proxy_url: Option<&str>) -> Result<Vec<u8>> {
+    fetch_https_bounded_streaming(url, limit, proxy_url, None, None)
+}
+
+fn fetch_https_bounded_streaming(
+    url: &str,
+    limit: u64,
+    proxy_url: Option<&str>,
+    progress_storage: Option<&crate::storage::StateStore>,
+    total_hint: Option<u64>,
+) -> Result<Vec<u8>> {
     if !safe_https(url) {
         return Err(err("unsafe_update_url", "更新地址必须是 HTTPS"));
     }
@@ -483,11 +675,74 @@ fn fetch_https_bounded(url: &str, limit: u64, proxy_url: Option<&str>) -> Result
         if status != 200 {
             return Err(err("update_download_failed", "更新源未返回完整内容"));
         }
-        let r = response.into_body().into_reader();
-        let mut v = Vec::new();
-        r.take(limit + 1).read_to_end(&mut v).map_err(io)?;
-        if v.len() as u64 > limit {
-            return Err(err("oversize_release", "下载内容过大"));
+        let header_total = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|n| *n > 0 && *n <= limit)
+            .or(total_hint);
+
+        let mut reader = response.into_body().into_reader().take(limit + 1);
+        let mut v = Vec::with_capacity(
+            header_total
+                .and_then(|n| usize::try_from(n.min(64 * 1024 * 1024)).ok())
+                .unwrap_or(65536),
+        );
+        let mut chunk = [0u8; 65536];
+        let mut last_emit = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(200))
+            .unwrap_or_else(std::time::Instant::now);
+
+        if let Some(store) = progress_storage {
+            record_update_progress(
+                store,
+                &serde_json::json!({
+                    "schema": 1,
+                    "phase": "downloading",
+                    "percent": 8,
+                    "downloaded_bytes": 0,
+                    "total_bytes": header_total,
+                    "updated_at": crate::native::now(),
+                    "message": "已连接发布源，开始下载完整更新包…"
+                }),
+            );
+        }
+
+        loop {
+            let n = reader.read(&mut chunk).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            v.extend_from_slice(&chunk[..n]);
+            if v.len() as u64 > limit {
+                return Err(err("oversize_release", "下载内容过大"));
+            }
+            if let Some(store) = progress_storage {
+                if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+                    last_emit = std::time::Instant::now();
+                    let downloaded = v.len() as u64;
+                    let pct = header_total
+                        .filter(|t| *t > 0)
+                        .map(|t| {
+                            let ratio = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
+                            (10.0 + ratio * 74.0).round() as u64
+                        })
+                        .unwrap_or(45);
+                    record_update_progress(
+                        store,
+                        &serde_json::json!({
+                            "schema": 1,
+                            "phase": "downloading",
+                            "percent": pct,
+                            "downloaded_bytes": downloaded,
+                            "total_bytes": header_total,
+                            "updated_at": crate::native::now(),
+                            "message": "正在下载已签名完整更新包…"
+                        }),
+                    );
+                }
+            }
         }
         return Ok(v);
     }
@@ -508,7 +763,11 @@ pub struct Updater<O, T> {
     pub transport: T,
 }
 impl<O: UpdateOs, T: Transport> Updater<O, T> {
-    fn fetch_verified_manifest(&mut self, url: &str, key: &str) -> Result<Release> {
+    fn fetch_verified_manifest_with_meta(
+        &mut self,
+        url: &str,
+        key: &str,
+    ) -> Result<(Release, ReleaseMetadata)> {
         check_configured(url, key)?;
         let envelope = self.transport.get(url, 3_000_000)?;
         let e = crate::storage::strict_json(&envelope)
@@ -530,7 +789,14 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
         if payload.len() > 2_000_000 || signature.len() > 8192 {
             return Err(err("invalid_release", "更新清单格式错误"));
         }
-        verify_manifest(&payload, &signature, key, &self.os.architecture()?)
+        let release = verify_manifest(&payload, &signature, key, &self.os.architecture()?)?;
+        let meta = parse_verified_manifest_metadata(&payload);
+        Ok((release, meta))
+    }
+
+    fn fetch_verified_manifest(&mut self, url: &str, key: &str) -> Result<Release> {
+        self.fetch_verified_manifest_with_meta(url, key)
+            .map(|(release, _)| release)
     }
 
     /// Downloads, verifies (RSA + archive SHA-256 + per-file SHA-256 + component
@@ -595,7 +861,7 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
     }
 
     pub fn check(&mut self, url: &str, key: &str, apply: bool) -> Result<Value> {
-        let release = self.fetch_verified_manifest(url, key)?;
+        let (release, meta) = self.fetch_verified_manifest_with_meta(url, key)?;
         let current = self.os.installed_version(&self.paths.app)?;
         let current_build = self.os.installed_build(&self.paths.app)?;
         if !is_newer_release(&current, current_build, &release.version, release.build)? {
@@ -613,6 +879,8 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
                 "build": release.build,
                 "current_version": current,
                 "current_build": current_build,
+                "release_notes": meta.notes,
+                "archive_size": meta.archive_size,
                 "apply_required": true,
                 "message": match release.build {
                     Some(b) => format!("发现新版本 {} (Build {})", release.version, b),

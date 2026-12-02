@@ -905,8 +905,21 @@ struct MandatoryLaunchPreflightSheet: View {
             let names = eval.rows.filter { eval.blocked.contains($0.id) }.map(\.name)
             return names.isEmpty ? "当前启动安全门禁尚未全部满足。" : "阻断项待修复：\(names.joined(separator: "、"))"
         }
-        if let sc = slotCheck, sc.configured, !sc.passed {
-            return sc.verdict.summary
+        let evalIP = eval.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if evalIP.isEmpty && !store.isFixture {
+            return "尚未读取到当前实测出口公网 IP，请点击「重新检查」。"
+        }
+        if resolvedTargetSlotID != nil && slotCheck == nil && !store.isFixture {
+            return "正在读取槽位专属通行证与当前实测出口环境…"
+        }
+        if let sc = slotCheck, sc.configured {
+            if !sc.passed {
+                return sc.verdict.summary
+            }
+            let obsIP = sc.observation?.egress_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if obsIP.isEmpty && !store.isFixture {
+                return "槽位专属核验尚未读取到当前实测公网 IP，请点击「重新检查」。"
+            }
         }
         if product == .claude {
             let now = Date().timeIntervalSince1970
@@ -1066,13 +1079,16 @@ struct MandatoryLaunchPreflightSheet: View {
         .background(p.background)
         .foregroundStyle(p.text)
         .task {
-            if let s = resolvedTargetSlotID {
-                slotCheck = await store.checkSlotPassport(product, slot: s)
-            }
-            if activeEvaluation == nil || activeEvaluation?.ready != true || (slotCheck?.configured == true && slotCheck?.passed == false) {
-                await runLivePreflightCheck()
+            if store.isFixture {
+                if let s = resolvedTargetSlotID {
+                    slotCheck = await store.checkSlotPassport(product, slot: s, liveIntel: monitor?.ipIntel.currentReport)
+                }
+                if activeEvaluation == nil {
+                    await runLivePreflightCheck()
+                }
             } else {
-                await store.refreshBackground(maximumAge: 3)
+                // Always run a real-time live preflight probe when opening the launch safety modal!
+                await runLivePreflightCheck()
             }
         }
     }
@@ -1081,13 +1097,17 @@ struct MandatoryLaunchPreflightSheet: View {
         guard !checking else { return }
         checking = true
         actionError = nil
-        monitor?.leakChecks.start(.dns)
-        monitor?.leakChecks.start(.webrtc)
+        monitor?.leakChecks.forceRefresh(.dns)
+        monitor?.leakChecks.forceRefresh(.webrtc)
         monitor?.ipIntel.queryCurrentExit(force: true)
         _ = await store.detectCurrentEnvironment()
         await store.refreshBackground()
         if let s = resolvedTargetSlotID {
-            slotCheck = await store.checkSlotPassport(product, slot: s)
+            slotCheck = await store.checkSlotPassport(
+                product,
+                slot: s,
+                liveIntel: monitor?.ipIntel.currentReport
+            )
         } else {
             slotCheck = nil
         }
@@ -1296,15 +1316,42 @@ struct MandatoryLaunchPreflightSheet: View {
         let dev = isFresh ? "启动时生成全新 ID" : (slotObj?.device_id_short.map { "#\($0)" } ?? "独立隔离")
         let slotTag = targetSlotID.map { "槽位 \($0)" } ?? "本机原位"
 
+        if checking || store.readingEnvironment {
+            return AnyView(
+                preflightRow(
+                    title: "⑤ 槽位专属通行证与设备指纹硬隔离",
+                    state: .loading,
+                    summary: "实时读取中…",
+                    detail: "正在实时读取当前出口公网 IP、所属城市与运营商 ASN 并逐项核验槽位 \(slotTag)…"
+                )
+            )
+        }
+
         if let sc = slotCheck, sc.configured, let pp = sc.slot_passport {
-            let blocked = !sc.passed
+            let obsIP = sc.observation?.egress_ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let missingIP = obsIP.isEmpty && !store.isFixture
+            let blocked = !sc.passed || missingIP
+            let obsCC = (sc.observation?.egress_country ?? pp.bound_country).trimmingCharacters(in: .whitespacesAndNewlines)
+            let obsCity = SlotPassportModel.canonicalDisplayCity(
+                countryCode: obsCC,
+                region: sc.observation?.egress_region ?? pp.bound_region,
+                rawCity: sc.observation?.egress_city ?? pp.bound_city
+            )
+            let obsASN = sc.observation?.egress_asn ?? pp.bound_asn
+            let verifiedBadge = [
+                obsIP.isEmpty ? nil : obsIP,
+                obsCC.isEmpty ? nil : obsCC,
+                obsCity,
+                obsASN
+            ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+
             let canAutoSwitchManagedNode = blocked
                 && pp.vpn_mode == "managed"
                 && (pp.bound_managed_node_id?.isEmpty == false)
                 && monitor != nil
             return AnyView(
                 HStack(spacing: 10) {
-                    gateStatusIcon(checking ? .loading : (blocked ? .blocked : .ok))
+                    gateStatusIcon(blocked ? .blocked : .ok)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text("⑤ 槽位专属通行证与设备指纹硬隔离").font(WatchTypography.captionStrong)
@@ -1320,13 +1367,13 @@ struct MandatoryLaunchPreflightSheet: View {
                                 .controlSize(.mini)
                                 .disabled(checking || monitor.managedVpn.busy)
                             }
-                            Text(blocked ? "专属环境不符" : "\(slotTag) · \(pp.bound_country) · \(dev)")
+                            Text(blocked ? (missingIP ? "未读到出口 IP" : "专属环境不符") : verifiedBadge)
                                 .font(WatchTypography.monoSmall)
                                 .foregroundStyle(blocked ? p.amber : p.mint)
                         }
                         Text(blocked
-                             ? sc.verdict.summary
-                             : "目标账号：\(label) · \(sc.verdict.subnet_note ?? pp.summaryBadgeText) · 保险箱已内核级禁读")
+                             ? (missingIP ? "尚未读取到当前实测公网 IP，请点击右上角「重新检查」后再启动。" : sc.verdict.summary)
+                             : "目标账号：\(label) · \(slotTag) 实测匹配（\(sc.verdict.subnet_note ?? pp.policyShortLabel)）· \(dev) 保险箱已禁读")
                             .font(WatchTypography.small)
                             .foregroundStyle(blocked ? p.amber : p.secondary)
                             .lineLimit(2)
@@ -1338,11 +1385,13 @@ struct MandatoryLaunchPreflightSheet: View {
             )
         }
 
+        let unconfiguredIP = (slotCheck?.observation?.egress_ip ?? activeEvaluation?.egress_reference?.ip ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return AnyView(
             preflightRow(
                 title: "⑤ 挂载账号槽位与设备指纹隔离",
                 state: .ok,
-                summary: "\(slotTag) · \(dev)",
+                summary: unconfiguredIP.isEmpty ? "\(slotTag) · \(dev)" : "\(unconfiguredIP) · \(slotTag) · \(dev)",
                 detail: "目标账号：\(label) · Seatbelt 已内核级封锁保险箱与跨产品凭据"
             )
         )
@@ -1800,10 +1849,18 @@ struct SlotPassportBindSheet: View {
         environment: CurrentEnvironmentReceipt?,
         liveReport: IpIntelReport?
     ) -> String {
-        nonEmpty(liveObservation?.egress_city)
-            ?? nonEmpty(environment?.display_facts?.online?.geo?.city)
+        let cc = nonEmpty(liveObservation?.egress_country)
+            ?? nonEmpty(environment?.egress_reference?.country)
+            ?? nonEmpty(environment?.display_facts?.online?.geo?.country)
+            ?? nonEmpty(liveReport?.countryCode)
+        let reg = nonEmpty(liveObservation?.egress_region)
+            ?? nonEmpty(environment?.display_facts?.online?.geo?.region)
             ?? nonEmpty(liveReport?.region)
+        let rawCity = nonEmpty(liveObservation?.egress_city)
+            ?? nonEmpty(environment?.display_facts?.online?.geo?.city)
             ?? nonEmpty(liveReport?.city)
+        return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: rawCity)
+            ?? reg
             ?? "自动采集"
     }
 

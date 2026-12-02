@@ -233,6 +233,17 @@ impl AuditStore {
         target: claude_watch_core::processes::LaunchTarget,
         options: AuditOptions,
     ) -> Result<(Value, Option<crate::guard_diagnostics::GuardRound>)> {
+        self.collect_environment_with_stun(system, zones, target, options, false)
+    }
+
+    pub fn collect_environment_with_stun<S: AuditSystem>(
+        &self,
+        system: &mut S,
+        zones: &ZoneCatalog,
+        target: claude_watch_core::processes::LaunchTarget,
+        options: AuditOptions,
+        force_refresh_stun: bool,
+    ) -> Result<(Value, Option<crate::guard_diagnostics::GuardRound>)> {
         if options.launch {
             return Err(CoreError::new(
                 "invalid_audit_scope",
@@ -240,7 +251,7 @@ impl AuditStore {
             ));
         }
         let mut capture = crate::guard_diagnostics::GuardCapture::default();
-        let audit = self.collect_inner(
+        let (audit, _) = self.collect_inner_with_probe_and_stun(
             system,
             zones,
             AuditScope::Full,
@@ -248,6 +259,8 @@ impl AuditStore {
             options,
             Some(&mut capture),
             true,
+            force_refresh_stun,
+            None::<fn()>,
         )?;
         let round = capture
             .before
@@ -291,9 +304,38 @@ impl AuditStore {
         zones: &ZoneCatalog,
         scope: AuditScope,
         target: claude_watch_core::processes::LaunchTarget,
+        options: AuditOptions,
+        guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
+        preview: bool,
+        probe: Option<P>,
+    ) -> Result<(Value, Option<T>)>
+    where
+        S: AuditSystem,
+        P: FnOnce() -> T + Send,
+        T: Send,
+    {
+        self.collect_inner_with_probe_and_stun(
+            system,
+            zones,
+            scope,
+            target,
+            options,
+            guard_capture,
+            preview,
+            false,
+            probe,
+        )
+    }
+    fn collect_inner_with_probe_and_stun<S, P, T>(
+        &self,
+        system: &mut S,
+        zones: &ZoneCatalog,
+        scope: AuditScope,
+        target: claude_watch_core::processes::LaunchTarget,
         mut options: AuditOptions,
         mut guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
         preview: bool,
+        force_refresh_stun: bool,
         probe: Option<P>,
     ) -> Result<(Value, Option<T>)>
     where
@@ -329,7 +371,7 @@ impl AuditStore {
         // A launch must not read a cached UDP observation: re-probe first so the
         // gate judges a fresh round.  The periodic environment view skips this
         // and reuses the receipt, which is what keeps the STUN row stable.
-        let refresh_stun = options.launch
+        let refresh_stun = (options.launch || force_refresh_stun)
             && scope == AuditScope::Full
             && options.online
             && config.online_enabled

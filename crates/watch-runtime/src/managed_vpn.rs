@@ -968,8 +968,8 @@ fn verify_egress_via_proxy_bounded(
     let mut last_err = String::from("远端代理握手或出口连通超时");
     for (url, is_trace) in [
         ("https://1.1.1.1/cdn-cgi/trace", true),
+        ("https://1.0.0.1/cdn-cgi/trace", true),
         ("https://www.cloudflare.com/cdn-cgi/trace", true),
-        ("https://checkip.amazonaws.com", false),
     ] {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -1111,14 +1111,15 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
         .map_err(|_| CoreError::new("managed_vpn_probe_failed", "本地代理地址无效"))?;
     let agent = ureq::Agent::config_builder()
         .proxy(Some(proxy))
-        .timeout_global(Some(Duration::from_secs(8)))
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(6)))
         .build()
         .new_agent();
 
     let mut last_err = String::from("连通测试超时或握手失败");
     for url in [
         "https://1.1.1.1/cdn-cgi/trace",
-        "https://www.cloudflare.com/cdn-cgi/trace",
+        "https://1.0.0.1/cdn-cgi/trace",
     ] {
         let cold_start = Instant::now();
         match agent.get(url).call() {
@@ -1157,7 +1158,7 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
                 }
             }
             Err(err) => {
-                last_err = format_proxy_probe_error(&err.to_string(), 8);
+                last_err = format_proxy_probe_error(&err.to_string(), 6);
             }
         }
     }

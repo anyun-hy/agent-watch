@@ -13,7 +13,6 @@ struct MonitorView: View {
     @FocusState private var focusedPage: Page?
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var showProxyDetails = false
-    @State private var confirmUpdateInstall = false
     @State private var confirmRecoveryAction: GlobalRecoveryKind?
 
     private enum GlobalRecoveryKind: Identifiable {
@@ -90,28 +89,47 @@ struct MonitorView: View {
                     .padding(.horizontal, 20).padding(.bottom, 12)
                 }
                 if let available = switcher.updateStatus, available.isAvailable, !switcher.updateRecoveryRequired {
+                    let readyToRestart = store.isUpdateReadyToRestart
+                    let bannerTint = readyToRestart ? p.mint : p.blue
                     HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: "arrow.down.circle.fill")
+                        Image(systemName: readyToRestart ? "checkmark.seal.fill" : "arrow.down.circle.fill")
                             .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(p.blue)
+                            .foregroundStyle(bannerTint)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("发现新版本 \(available.versionLabel)")
+                            Text(readyToRestart ? "新版本 \(available.versionLabel) 已下载校验完毕 · 等待重启生效" : "发现新版本 \(available.versionLabel)")
                                 .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                            Text(available.message ?? "已完成签名校验，可原地升级并保留全部配置、账号与初始化状态（无需重新初始化）。")
-                                .font(WatchTypography.caption)
-                                .foregroundStyle(p.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            Text(
+                                readyToRestart
+                                    ? "更新包已完成 RSA 签名与全文件哈希校验，账号与配置将 100% 保留；点击右侧按钮立即重启完成升级。"
+                                    : (available.message ?? "已完成签名校验，可原地升级并保留全部配置、账号与初始化状态（无需重新初始化）。")
+                            )
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        Button("下载并安装更新…") {
-                            confirmUpdateInstall = true
+                        if readyToRestart {
+                            Button("查看更新内容") {
+                                store.showUpdateSheet = true
+                            }
+                            .buttonStyle(.bordered)
+                            Button("立即重启软件") {
+                                Task { await store.restartToApplyStagedUpdate() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.mint)
+                            .disabled(store.restartingForUpdate || switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture)
+                        } else {
+                            Button("查看更新说明与升级…") {
+                                store.showUpdateSheet = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture)
                     }
                     .padding(12)
-                    .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.blue.opacity(0.25), lineWidth: 1))
+                    .background(bannerTint.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(bannerTint.opacity(0.28), lineWidth: 1))
                     .padding(.horizontal, 20).padding(.bottom, 12)
                 }
                 if switcher.setupRecoveryRequired || switcher.updateRecoveryRequired {
@@ -184,9 +202,18 @@ struct MonitorView: View {
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("Agent Watch")
         .toolbar {
-            MonitorRefreshToolbar(automatic: $store.automatic, refreshing: store.refreshing, p: p) {
-                if let refreshAction { refreshAction() }
-                else { store.refresh(manual: true) }
+            MonitorRefreshToolbar(
+                automatic: $store.automatic,
+                refreshing: store.refreshing || store.switcher.readingEnvironment,
+                p: p
+            ) {
+                if let refreshAction {
+                    refreshAction()
+                } else if store.page == .environment {
+                    store.triggerFullEnvironmentScan()
+                } else {
+                    store.refresh(manual: true)
+                }
             }
         }
         .foregroundStyle(p.text)
@@ -211,17 +238,8 @@ struct MonitorView: View {
             Task { await store.refreshNotificationAccess() }
         }
         .onChange(of: store.page) { _, page in if restoresNavigation { savedPage = page.rawValue } }
-        .confirmationDialog(
-            "下载并安装更新 \(switcher.updateStatus?.versionLabel ?? "")",
-            isPresented: $confirmUpdateInstall,
-            titleVisibility: .visible
-        ) {
-            Button("下载并安装更新") {
-                Task { await store.installAvailableUpdate() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将从已验签发布源下载完整更新并保留全部配置、账号与初始化状态（无需重新初始化）。替换期间将短暂关闭监控窗口，如核心网关组件变动将请求一次管理员授权，完成后自动重开新版。")
+        .sheet(isPresented: $store.showUpdateSheet) {
+            AppUpdateCenterSheet(store: store, p: p)
         }
         .alert(
             confirmRecoveryAction == .update ? "恢复整包更新" : "恢复未完成变更",
@@ -327,7 +345,11 @@ struct MonitorView: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button {
-                        Task { await store.checkForUpdates() }
+                        if switcher.updateStatus?.isAvailable == true {
+                            store.showUpdateSheet = true
+                        } else {
+                            Task { await store.checkForUpdates() }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             if store.checkingForUpdate {

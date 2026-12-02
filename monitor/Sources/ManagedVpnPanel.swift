@@ -1082,6 +1082,33 @@ struct VpnNodesPage: View {
 
                     Spacer(minLength: 8)
 
+                    Button {
+                        let targetIds = filteredNodes.map(\.id)
+                        Task { await store.probeBatch(ids: targetIds) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if store.batchProbing {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                            Text(
+                                store.batchProbing
+                                    ? "正在测速…"
+                                    : (filteredNodes.count == store.nodes.count
+                                        ? "一键测速 (\(filteredNodes.count))"
+                                        : "测速当前 (\(filteredNodes.count))")
+                            )
+                            .font(WatchTypography.captionStrong)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.blue)
+                    .controlSize(.small)
+                    .disabled(store.busy || store.batchProbing || filteredNodes.isEmpty)
+                    .help("并发实测列表内节点的热连接转发延迟与真实出口 IP")
+
                     Toggle("按延迟排序", isOn: $sortByLatency)
                         .toggleStyle(.checkbox)
                         .controlSize(.small)

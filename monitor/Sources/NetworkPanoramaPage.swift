@@ -44,6 +44,8 @@ struct NetworkPanoramaPage: View {
                 embeddedTabBar
                 if store.panoramaFocus == .ipIntel {
                     ipIntelligenceModule
+                } else if store.panoramaFocus == .bgpTopology {
+                    BgpTopologyView(store: store, ipIntel: ipIntel, p: p)
                 } else if store.panoramaFocus == .aiEndpoints {
                     aiEndpointsModule
                 } else if store.panoramaFocus == .leaks {
@@ -52,6 +54,9 @@ struct NetworkPanoramaPage: View {
             } else {
                 if store.panoramaFocus == .all || store.panoramaFocus == .ipIntel {
                     ipIntelligenceModule
+                }
+                if store.panoramaFocus == .bgpTopology {
+                    BgpTopologyView(store: store, ipIntel: ipIntel, p: p)
                 }
                 if store.panoramaFocus == .all || store.panoramaFocus == .aiEndpoints {
                     aiEndpointsModule
@@ -175,21 +180,36 @@ struct NetworkPanoramaPage: View {
                 .font(WatchTypography.mono)
                 .frame(minWidth: 210, maxWidth: 270)
                 .onSubmit {
-                    store.panoramaFocus = .ipIntel
+                    if store.panoramaFocus != .bgpTopology {
+                        store.panoramaFocus = .ipIntel
+                    }
                     ipIntel.submitCustomOrCurrent()
+                    if store.panoramaFocus == .bgpTopology {
+                        ipIntel.queryBgpTopology(ip: ipIntel.selectedIP, date: ipIntel.selectedBgpDate, force: true)
+                    }
                 }
             Button(ipIntel.queryInput.trimmingCharacters(in: .whitespaces).isEmpty ? "查当前出口" : "查此 IP") {
-                store.panoramaFocus = .ipIntel
+                if store.panoramaFocus != .bgpTopology {
+                    store.panoramaFocus = .ipIntel
+                }
                 ipIntel.submitCustomOrCurrent()
+                if store.panoramaFocus == .bgpTopology {
+                    ipIntel.queryBgpTopology(ip: ipIntel.selectedIP, date: ipIntel.selectedBgpDate, force: true)
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(ipIntel.isRunning)
+            .disabled(ipIntel.isRunning || ipIntel.bgpRunning)
 
             if !ipIntel.currentExitIP.isEmpty && !ipIntel.selectedIP.isEmpty && ipIntel.selectedIP != ipIntel.currentExitIP {
                 Button("切回当前出口") {
-                    store.panoramaFocus = .ipIntel
+                    if store.panoramaFocus != .bgpTopology {
+                        store.panoramaFocus = .ipIntel
+                    }
                     ipIntel.focusAndQuery(ipIntel.currentExitIP)
+                    if store.panoramaFocus == .bgpTopology {
+                        ipIntel.queryBgpTopology(ip: ipIntel.currentExitIP, date: ipIntel.selectedBgpDate, force: false)
+                    }
                 }
                 .buttonStyle(.borderless)
                 .font(WatchTypography.small)
@@ -470,12 +490,15 @@ struct NetworkPanoramaPage: View {
                     store.panoramaFocus = store.panoramaFocus == .ipIntel ? .all : .ipIntel
                 }
             } label: {
+                let passed = (scoreVal ?? 0) >= 80 && !ipIntel.isRunning
                 kpiCard(
                     index: "01 · 出口纯净度",
                     title: scoreVal.map { "\($0) / 100 · \(report?.score?.label ?? "")" } ?? (ipIntel.isRunning ? "正在评估…" : "待扫描"),
                     subtitle: report.map { "\($0.usage?.native_label ?? "待核验") · \($0.usage?.label ?? $0.ip ?? "")" } ?? "多源风控与滥用率评估",
                     symbol: "shield.lefthalf.filled.badge.checkmark",
                     tint: scoreColor,
+                    passed: passed,
+                    passedLabel: "已达标",
                     selected: store.panoramaFocus == .ipIntel
                 )
             }
@@ -489,12 +512,15 @@ struct NetworkPanoramaPage: View {
                 let endpoints = effectiveAIState.result?.endpoints ?? []
                 let okCount = endpoints.filter { $0.status == "responded" && ($0.httpStatus == 200 || $0.httpStatus == 401) }.count
                 let colo = endpoints.compactMap(\.colo).first(where: { !$0.isEmpty }) ?? report?.edge_trace?.colo ?? ""
+                let passed = !effectiveAIState.running && !endpoints.isEmpty && okCount == endpoints.count
                 kpiCard(
                     index: "02 · AI 全端点连通",
                     title: effectiveAIState.running ? "正在并发探测…" : (endpoints.isEmpty ? aiVerdict.title : "\(okCount)/\(endpoints.count) 端点正常响应"),
                     subtitle: !colo.isEmpty ? "Cloudflare 落地 \(colo) · \(effectiveAIState.result?.exitIP ?? "已响应")" : aiVerdict.detail,
                     symbol: "sparkles.rectangle.stack",
                     tint: aiColor,
+                    passed: passed,
+                    passedLabel: "全通",
                     selected: store.panoramaFocus == .aiEndpoints
                 )
             }
@@ -507,12 +533,15 @@ struct NetworkPanoramaPage: View {
             } label: {
                 let resolvers = (leakChecks.dns.displayResult?.observations ?? []).filter { $0.kind == "resolver" }
                 let countries = Array(Set(resolvers.compactMap(\.country))).sorted().joined(separator: "/")
+                let passed = !leakChecks.dns.running && dnsVerdict.state == .matched
                 kpiCard(
                     index: "03 · DNS 递归防泄漏",
                     title: leakChecks.dns.running ? "正在检测…" : dnsVerdict.title,
                     subtitle: resolvers.isEmpty ? dnsVerdict.detail : "观测 \(resolvers.count) 个递归出口\(countries.isEmpty ? "" : " [\(countries)]") · 含 ECS 核验",
                     symbol: "server.rack",
                     tint: dnsColor,
+                    passed: passed,
+                    passedLabel: "已通过",
                     selected: store.panoramaFocus == .leaks
                 )
             }
@@ -525,12 +554,15 @@ struct NetworkPanoramaPage: View {
             } label: {
                 let obs = leakChecks.rtc.displayResult?.observations ?? []
                 let srflx = obs.filter { $0.kind == "srflx" }
+                let passed = !leakChecks.rtc.running && rtcVerdict.state == .matched
                 kpiCard(
                     index: "04 · WebRTC 与双栈网卡",
                     title: leakChecks.rtc.running ? "正在检测…" : rtcVerdict.title,
                     subtitle: srflx.isEmpty ? rtcVerdict.detail : "STUN 公网候选 \(Set(srflx.map(\.address)).count) 个 · 含本机双栈路由核对",
                     symbol: "antenna.radiowaves.left.and.right",
                     tint: rtcColor,
+                    passed: passed,
+                    passedLabel: "已通过",
                     selected: store.panoramaFocus == .leaks
                 )
             }
@@ -538,25 +570,47 @@ struct NetworkPanoramaPage: View {
         }
     }
 
-    private func kpiCard(index: String, title: String, subtitle: String, symbol: String, tint: Color, selected: Bool = false) -> some View {
+    private func kpiCard(
+        index: String,
+        title: String,
+        subtitle: String,
+        symbol: String,
+        tint: Color,
+        passed: Bool = false,
+        passedLabel: String = "已通过",
+        selected: Bool = false
+    ) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: symbol)
+                Image(systemName: passed ? "checkmark.circle.fill" : symbol)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(passed ? p.mint : tint)
                 Text(index)
                     .font(WatchTypography.small.weight(.semibold))
-                    .foregroundStyle(p.secondary)
+                    .foregroundStyle(passed ? p.text.opacity(0.85) : p.secondary)
                 Spacer(minLength: 0)
                 if selected {
                     Text("已展开")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(p.blue)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.blue.opacity(0.12), in: Capsule())
+                } else if passed {
+                    HStack(spacing: 3) {
+                        Circle().fill(p.mint).frame(width: 5, height: 5)
+                        Text(passedLabel)
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(p.mint)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(p.mint.opacity(0.14), in: Capsule())
                 }
             }
             Text(title)
                 .font(WatchTypography.bodyStrong)
-                .foregroundStyle(p.text)
+                .foregroundStyle(passed ? p.mint : p.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Text(subtitle)
@@ -567,10 +621,16 @@ struct NetworkPanoramaPage: View {
         }
         .padding(13)
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-        .background(selected ? p.blue.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 11))
+        .background(
+            selected ? p.blue.opacity(0.06) : (passed ? p.mint.opacity(0.05) : p.surface),
+            in: RoundedRectangle(cornerRadius: 11)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(selected ? p.blue : tint.opacity(0.32), lineWidth: selected ? 1.5 : 1)
+                .strokeBorder(
+                    selected ? p.blue : (passed ? p.mint.opacity(0.52) : tint.opacity(0.32)),
+                    lineWidth: selected ? 1.5 : 1
+                )
         )
     }
 
@@ -708,9 +768,19 @@ struct NetworkPanoramaPage: View {
             }
             HStack(spacing: 8) {
                 CountryFlag(code: r.countryCode)
-                let place = [r.country, r.region, r.city]
+                let normCity = SlotPassportModel.canonicalDisplayCity(
+                    countryCode: r.countryCode,
+                    region: r.region,
+                    rawCity: r.city
+                )
+                let rawPlace = [r.country, r.region, normCity]
                     .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
+                let place = rawPlace.reduce(into: [String]()) { acc, part in
+                    if !acc.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) {
+                        acc.append(part)
+                    }
+                }
                 Text(place.isEmpty ? "归属地待确认" : place.joined(separator: " · "))
                     .font(WatchTypography.bodyStrong)
                 if let org = r.company_name ?? r.asOrganization, !org.isEmpty {

@@ -174,6 +174,8 @@ def main() -> int:
     parser.add_argument("--manifest-output", required=True, type=Path, help="Output path for signed manifest JSON")
     parser.add_argument("--private-key", required=True, type=Path, help="RSA private key PEM path")
     parser.add_argument("--public-key", type=Path, help="Optional RSA public key PEM path for self-verification")
+    parser.add_argument("--notes", default="", help="Optional release notes text embedded in signed manifest")
+    parser.add_argument("--notes-file", type=Path, help="Optional UTF-8 markdown/text file of release notes")
     args = parser.parse_args()
 
     if not SEMVER_RE.match(args.version):
@@ -189,9 +191,14 @@ def main() -> int:
 
     entries = collect_bundle_entries(args.app)
     archive_sha = write_deterministic_zip(args.archive_output, entries)
+    archive_size = args.archive_output.stat().st_size
     files_map = {arc_name: sha256_bytes(data) for arc_name, data in entries}
 
-    manifest_obj = {
+    notes_text = args.notes.strip()
+    if args.notes_file is not None and args.notes_file.is_file():
+        notes_text = args.notes_file.read_text(encoding="utf-8").strip()
+
+    manifest_obj: dict[str, object] = {
         "schema": 1,
         "runtime_schema": 2,
         "admin_abi": 1,
@@ -200,8 +207,11 @@ def main() -> int:
         "architecture": args.architecture,
         "archive_url": args.archive_url,
         "archive_sha256": archive_sha,
+        "archive_size": archive_size,
         "files": files_map,
     }
+    if notes_text:
+        manifest_obj["notes"] = notes_text[:6000]
     payload_bytes = json.dumps(manifest_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     signature_bytes = sign_and_verify(payload_bytes, args.private_key, args.public_key)
 

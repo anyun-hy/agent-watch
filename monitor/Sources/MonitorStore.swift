@@ -44,6 +44,19 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var checkingForUpdate = false
     @Published private(set) var updateCheckNote: String?
     @Published private(set) var updateCheckFailed = false
+    @Published var showUpdateSheet = false
+    @Published private(set) var installingUpdate = false
+    @Published private(set) var restartingForUpdate = false
+    @Published private(set) var updateProgress: UpdateProgressModel? = nil
+    private var updateProgressTask: Task<Void, Never>?
+
+    var stagedUpdateDirectory: String? {
+        updateProgress?.validStagedDir ?? switcher.updateStatus?.validStagedDir
+    }
+
+    var isUpdateReadyToRestart: Bool {
+        stagedUpdateDirectory != nil && !installingUpdate && !restartingForUpdate
+    }
     private var referenceQueryRunning = false
     private var referenceQueriesEnabled = false
     private var started = false
@@ -98,6 +111,7 @@ final class MonitorStore: ObservableObject {
         self.switcher.onWebRTCRiskRecorded = { [weak self] in
             guard let self, !self.initializing else { return }
             self.refreshBackgroundIfNeeded(at: Date())
+            self.requestEnvironmentRefreshAfterDNS()
         }
         self.switcher.onBackgroundUpdated = { [weak self] in
             self?.connectionEvidenceUpdated.send()
@@ -165,6 +179,8 @@ final class MonitorStore: ObservableObject {
                     }
                     if self.automatic && !self.initializing {
                         self.ipIntel.refreshIfStaleOnWake()
+                        self.leakChecks.autoLoadIfNeeded(.dns)
+                        self.leakChecks.autoLoadIfNeeded(.webrtc)
                     }
                 }
             }
@@ -244,19 +260,170 @@ final class MonitorStore: ObservableObject {
             updateCheckFailed = true
             updateCheckNote = switcher.message.isEmpty ? "检查更新失败，请稍后重试。" : switcher.message
         } else if let available = switcher.updateStatus, available.isAvailable {
+            if let dir = available.validStagedDir {
+                updateProgress = UpdateProgressModel(
+                    phase: "ready_to_restart",
+                    percent: 100,
+                    downloaded_bytes: available.archive_size,
+                    total_bytes: available.archive_size,
+                    stage_dir: dir,
+                    updated_at: Date().timeIntervalSince1970,
+                    message: "更新包已下载并通过全部校验，点击「立即重启软件」即可完成更新。",
+                    error_code: nil
+                )
+            } else {
+                updateProgress = nil
+            }
             updateCheckNote = "发现新版本 \(available.versionLabel)"
+            showUpdateSheet = true
         } else {
             updateCheckNote = switcher.message.isEmpty ? "当前已是最新版本。" : switcher.message
         }
     }
-    func installAvailableUpdate() async {
-        guard !switcher.isFixture else { return }
+
+    private static var updateProgressFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ClaudeWatch/state/update-progress.json")
+    }
+
+    /// Phase 1: Download & cryptographically verify the signed update archive into
+    /// a private staging directory (`0% -> 100%`), keeping the running app untouched
+    /// until the user explicitly clicks "立即重启软件".
+    func stageAvailableUpdate() async {
+        guard !switcher.isFixture, !installingUpdate, !restartingForUpdate else { return }
+        installingUpdate = true
         updateCheckFailed = false
-        await switcher.perform(["update", "--apply", "--detach", "--relaunch"], refresh: false)
+        showUpdateSheet = true
+        let startedAt = Date().timeIntervalSince1970
+        updateProgress = UpdateProgressModel(
+            phase: "checking",
+            percent: 5,
+            downloaded_bytes: 0,
+            total_bytes: switcher.updateStatus?.archive_size,
+            stage_dir: nil,
+            updated_at: startedAt,
+            message: "正在连接已验签发布源读取版本清单…",
+            error_code: nil
+        )
+        updateProgressTask?.cancel()
+        let progressURL = Self.updateProgressFileURL
+        updateProgressTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard let self else { break }
+                if let data = try? Data(contentsOf: progressURL),
+                   let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
+                   (decoded.updated_at ?? 0) >= startedAt - 2.0 {
+                    self.updateProgress = decoded
+                }
+            }
+        }
+
+        await switcher.perform(["update", "--stage-only", "--apply"], refresh: false)
+        updateProgressTask?.cancel()
+        updateProgressTask = nil
+        installingUpdate = false
+
         if switcher.failure {
             updateCheckFailed = true
-            updateCheckNote = switcher.message.isEmpty ? "下载或安装更新未完成，请重试。" : switcher.message
+            let errMsg = switcher.message.isEmpty ? "下载或核验更新包未完成，请重试。" : switcher.message
+            updateCheckNote = errMsg
+            updateProgress = UpdateProgressModel(
+                phase: "failed",
+                percent: updateProgress?.percent ?? 0,
+                downloaded_bytes: updateProgress?.downloaded_bytes,
+                total_bytes: updateProgress?.total_bytes,
+                stage_dir: nil,
+                updated_at: Date().timeIntervalSince1970,
+                message: errMsg,
+                error_code: "update_stage_failed"
+            )
+            return
         }
+
+        // Read final persisted progress or synthesize 100% ready state from `switcher.updateStatus`.
+        if let data = try? Data(contentsOf: progressURL),
+           let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
+           decoded.phase == "ready_to_restart" {
+            updateProgress = decoded
+        } else if let dir = switcher.updateStatus?.validStagedDir {
+            let sz = switcher.updateStatus?.archive_size
+            updateProgress = UpdateProgressModel(
+                phase: "ready_to_restart",
+                percent: 100,
+                downloaded_bytes: sz,
+                total_bytes: sz,
+                stage_dir: dir,
+                updated_at: Date().timeIntervalSince1970,
+                message: "更新包已下载并通过全部签名与哈希校验，请点击「立即重启软件」完成升级。",
+                error_code: nil
+            )
+        }
+    }
+
+    /// Phase 2: Executed ONLY when the user manually clicks "立即重启软件" after
+    /// staging reaches 100%. Hands off to the verified staged installer in a detached
+    /// session to quit this window, atomically swap the app bundle, and relaunch.
+    func restartToApplyStagedUpdate() async {
+        guard !switcher.isFixture, !restartingForUpdate, !installingUpdate else { return }
+        guard let stageDir = stagedUpdateDirectory else {
+            await stageAvailableUpdate()
+            return
+        }
+        restartingForUpdate = true
+        updateCheckFailed = false
+        showUpdateSheet = true
+        let startedAt = Date().timeIntervalSince1970
+        updateProgress = UpdateProgressModel(
+            phase: "installing",
+            percent: 100,
+            downloaded_bytes: updateProgress?.downloaded_bytes ?? switcher.updateStatus?.archive_size,
+            total_bytes: updateProgress?.total_bytes ?? switcher.updateStatus?.archive_size,
+            stage_dir: stageDir,
+            updated_at: startedAt,
+            message: "正在关闭当前监控窗口、替换新版应用并自动重新启动…",
+            error_code: nil
+        )
+        updateProgressTask?.cancel()
+        let progressURL = Self.updateProgressFileURL
+        updateProgressTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard let self else { break }
+                if let data = try? Data(contentsOf: progressURL),
+                   let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
+                   (decoded.updated_at ?? 0) >= startedAt - 2.0 {
+                    self.updateProgress = decoded
+                }
+            }
+        }
+        await switcher.perform(
+            ["update", "--install-staged", stageDir, "--apply", "--detach", "--relaunch"],
+            refresh: false
+        )
+        if switcher.failure {
+            updateProgressTask?.cancel()
+            updateProgressTask = nil
+            restartingForUpdate = false
+            updateCheckFailed = true
+            let errMsg = switcher.message.isEmpty ? "启动替换与重启流程失败，请重试。" : switcher.message
+            updateCheckNote = errMsg
+            updateProgress = UpdateProgressModel(
+                phase: "failed",
+                percent: 100,
+                downloaded_bytes: updateProgress?.downloaded_bytes,
+                total_bytes: updateProgress?.total_bytes,
+                stage_dir: stageDir,
+                updated_at: Date().timeIntervalSince1970,
+                message: errMsg,
+                error_code: "update_restart_failed"
+            )
+            return
+        }
+        try? await Task.sleep(nanoseconds: 12_000_000_000)
+        updateProgressTask?.cancel()
+        updateProgressTask = nil
+        restartingForUpdate = false
     }
     private func readNotificationAccess(_ reader: () async -> WatchNotificationAccess) async {
         notificationRequestGeneration += 1
@@ -348,6 +515,24 @@ final class MonitorStore: ObservableObject {
     func handleChannelUpdate() {
         if automatic || initializing { refresh() }
     }
+    func triggerFullEnvironmentScan() {
+        refresh(manual: true)
+        guard !switcher.isFixture else { return }
+        ipIntel.queryCurrentExit(force: true)
+        if panoramaFocus == .bgpTopology || ipIntel.currentBgpReport != nil {
+            ipIntel.queryBgpTopology(ip: nil, date: ipIntel.selectedBgpDate, force: true)
+        }
+        aiChecks.start(.all)
+        leakChecks.forceRefresh(.dns)
+        leakChecks.forceRefresh(.webrtc)
+        if !switcher.readingEnvironment && !switcher.busy {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.switcher.detectCurrentEnvironment(refreshStun: true)
+            }
+        }
+    }
+
     func refresh(manual: Bool = false) {
         guard !switcher.isFixture else { return }
         if manual { refreshBackgroundIfNeeded(at: Date(), force: true) }
@@ -396,15 +581,19 @@ final class MonitorStore: ObservableObject {
         // observation. Otherwise a recovered sampler can leave a fresh
         // receipt marked incomplete until an unrelated later clock tick.
         advanceClock(at: now)
+        var liveExitChanged = false
         if let currentLive = liveEgress {
             let liveIP = currentLive.ip.trimmingCharacters(in: .whitespacesAndNewlines)
             if !liveIP.isEmpty {
                 let previousLiveIP = lastObservedLiveExitIP
                 lastObservedLiveExitIP = liveIP
+                if let previousLiveIP, previousLiveIP != liveIP {
+                    liveExitChanged = true
+                }
                 if !initializing {
                     ipIntel.noteLiveExit(liveIP)
                 }
-                if automatic, let previousLiveIP, previousLiveIP != liveIP {
+                if automatic, liveExitChanged {
                     switcher.invalidateCurrentEnvironmentRequest()
                 }
                 if !hadLiveEgress,
@@ -416,6 +605,15 @@ final class MonitorStore: ObservableObject {
             }
         }
         if automatic && transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
+        if !initializing && !switcher.isFixture {
+            if automatic && (transition == .changed || liveExitChanged) && currentDiagnosticContext() != nil {
+                leakChecks.forceRefresh(.dns)
+                leakChecks.forceRefresh(.webrtc)
+            } else if automatic && currentDiagnosticContext() != nil {
+                leakChecks.autoLoadIfNeeded(.dns)
+                leakChecks.autoLoadIfNeeded(.webrtc)
+            }
+        }
         if automatic && !initializing {
             refreshEnvironmentIfNeeded()
         }

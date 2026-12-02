@@ -3,6 +3,7 @@ import Foundation
 enum PanoramaFocusSection: String, CaseIterable, Identifiable {
     case all = "系统检测与设置"
     case ipIntel = "IP 深度画像"
+    case bgpTopology = "BGP 路由拓扑"
     case aiEndpoints = "AI 端点与协议栈"
     case leaks = "DNS / WebRTC 取证"
     var id: String { rawValue }

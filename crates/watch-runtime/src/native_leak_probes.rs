@@ -31,10 +31,11 @@ const HTTP_TRACE_TIMEOUT: Duration = Duration::from_millis(3500);
 const GEOIP_TIMEOUT: Duration = Duration::from_millis(2200);
 const GEO_CACHE_TTL_SECS: f64 = 1800.0;
 
-const STUN_SERVERS: [(&str, u16); 3] = [
+const STUN_SERVERS: [(&str, u16); 4] = [
     ("stun.cloudflare.com", 3478),
     ("stun.l.google.com", 19302),
     ("stun1.l.google.com", 19302),
+    ("stun2.l.google.com", 19302),
 ];
 
 #[derive(Clone, Debug)]

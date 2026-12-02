@@ -275,6 +275,155 @@ private final class IpIntelRunner: @unchecked Sendable {
     }
 }
 
+// MARK: - BGP Routing Topology & Network Address Attribution Models
+
+struct BgpTopologyNode: Codable, Equatable, Identifiable {
+    var id: String { "\(role):\(asn)" }
+    let asn: Int
+    let asn_label: String
+    let holder: String
+    let as_name: String
+    let org_name: String
+    let role: String
+    let is_tier1: Bool
+    let country_code: String
+    let country_zh: String
+    let rir: String
+    let short_address: String
+    let registered_address: String
+    let network_scope: String
+    let primary_prefix: String?
+    let route_count: Int?
+    let share_percent: Double?
+    let abuse_mailbox: String?
+}
+
+struct BgpTopologyEdge: Codable, Equatable, Identifiable {
+    var id: String { "\(layer):\(from_asn)->\(to_asn)" }
+    let from_asn: Int
+    let to_asn: Int
+    let layer: Int
+    let route_count: Int
+    let share_percent: Double
+}
+
+struct BgpSnapshotOption: Codable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let date: String
+    let active: Bool
+}
+
+struct BgpTopologyReport: Codable, Equatable {
+    let schema: Int?
+    let status: String
+    let ip: String?
+    let prefix: String?
+    let queryTime: String?
+    let snapshotDate: String?
+    let isHistorical: Bool?
+    let totalRoutes: Int?
+    let totalDirectUpstreams: Int?
+    let snapshots: [BgpSnapshotOption]?
+    let origin: BgpTopologyNode?
+    let directUpstreams: [BgpTopologyNode]?
+    let secondUpstreams: [BgpTopologyNode]?
+    let edges: [BgpTopologyEdge]?
+    let queriedAt: Double?
+    let finishedAt: Double?
+    let transport: String?
+    let error: String?
+
+    var isComplete: Bool { status == "complete" && origin != nil }
+
+    var allNodesOrdered: [BgpTopologyNode] {
+        var list: [BgpTopologyNode] = []
+        if let o = origin { list.append(o) }
+        list.append(contentsOf: directUpstreams ?? [])
+        list.append(contentsOf: secondUpstreams ?? [])
+        return list
+    }
+
+    static func failure(ip: String, message: String) -> BgpTopologyReport {
+        let now = Date().timeIntervalSince1970
+        return BgpTopologyReport(
+            schema: 1, status: "error", ip: ip, prefix: nil, queryTime: nil,
+            snapshotDate: nil, isHistorical: false, totalRoutes: nil, totalDirectUpstreams: nil,
+            snapshots: nil, origin: nil, directUpstreams: nil, secondUpstreams: nil, edges: nil,
+            queriedAt: now, finishedAt: now, transport: nil, error: message
+        )
+    }
+}
+
+final class BgpTopologyRunner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let active = process
+        lock.unlock()
+        if active?.isRunning == true {
+            active?.terminate()
+        }
+    }
+
+    func run(ip: String?, date: String?) -> BgpTopologyReport {
+        let queryIP = ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let queryDate = date?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let engine = Bundle.main.url(forResource: "watch-engine", withExtension: nil),
+              FileManager.default.isExecutableFile(atPath: engine.path) else {
+            return .failure(ip: queryIP, message: "找不到 Rust 权威路由引擎组件（watch-engine）。")
+        }
+        let task = Process()
+        let out = Pipe()
+        task.executableURL = engine
+        var args = ["bgp-topology"]
+        if !queryIP.isEmpty { args += ["--ip", queryIP] }
+        if !queryDate.isEmpty && queryDate != "live" { args += ["--date", queryDate] }
+        task.arguments = args
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            return .failure(ip: queryIP, message: "BGP 拓扑查询已取消")
+        }
+        process = task
+        do {
+            try task.run()
+        } catch {
+            process = nil
+            lock.unlock()
+            return .failure(ip: queryIP, message: "启动 BGP 路由拓扑引擎失败")
+        }
+        lock.unlock()
+
+        let killer = DispatchWorkItem { [weak self] in self?.cancel() }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 25, execute: killer)
+        let bytes = out.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        killer.cancel()
+
+        lock.lock()
+        process = nil
+        let wasCancelled = cancelled
+        lock.unlock()
+
+        if wasCancelled {
+            return .failure(ip: queryIP, message: "BGP 路由拓扑查询已取消或超过时限")
+        }
+        guard bytes.count <= 2_097_152,
+              let decoded = try? JSONDecoder().decode(BgpTopologyReport.self, from: bytes) else {
+            return .failure(ip: queryIP, message: "BGP 路由拓扑回执解析失败")
+        }
+        return decoded
+    }
+}
+
 @MainActor
 final class IpIntelStore: ObservableObject {
     @Published var queryInput = ""
@@ -286,6 +435,10 @@ final class IpIntelStore: ObservableObject {
     @Published private(set) var ipapiKeyMasked: String?
     @Published private(set) var ipapiKeyFeedback: String?
     @Published private(set) var savingKey = false
+    @Published private(set) var bgpReports: [String: BgpTopologyReport] = [:]
+    @Published private(set) var bgpRunning = false
+    @Published private(set) var bgpErrorMessage: String?
+    @Published var selectedBgpDate: String? = nil
 
     var selectedIP: String { customQueryIP ?? currentExitIP }
 
@@ -295,6 +448,8 @@ final class IpIntelStore: ObservableObject {
     private var activeGeneration: UUID?
     private var activeQueryTargetIP: String?
     private var activeQueryIsCustom = false
+    private var bgpRunner: BgpTopologyRunner?
+    private var activeBgpGeneration: UUID?
 
     init(isFixture: Bool = false) {
         #if UI_REVIEW
@@ -424,6 +579,10 @@ final class IpIntelStore: ObservableObject {
         runner?.cancel()
         runner = nil
         isRunning = false
+        activeBgpGeneration = nil
+        bgpRunner?.cancel()
+        bgpRunner = nil
+        bgpRunning = false
     }
 
     func loadIpapiKeyStatus() {
@@ -573,13 +732,129 @@ final class IpIntelStore: ObservableObject {
         }
     }
 
+    var currentBgpReport: BgpTopologyReport? {
+        let ip = selectedIP
+        guard !ip.isEmpty else { return nil }
+        let dateKey = selectedBgpDate ?? "live"
+        return bgpReports["\(ip)#\(dateKey)"] ?? (dateKey == "live" ? bgpReports["\(ip)#live"] : nil)
+    }
+
+    func queryBgpTopology(ip: String? = nil, date: String? = nil, force: Bool = false) {
+        let targetIP = (ip ?? (selectedIP.isEmpty ? nil : selectedIP))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDate = (date == nil || date == "live" || date?.isEmpty == true) ? nil : date
+        selectedBgpDate = normalizedDate
+        let dateKey = normalizedDate ?? "live"
+
+        if isFixture {
+            let resolved = (targetIP?.isEmpty == false) ? targetIP! : (currentExitIP.isEmpty ? "203.0.113.88" : currentExitIP)
+            bgpReports["\(resolved)#\(dateKey)"] = Self.fixtureBgpTopology(for: resolved, date: normalizedDate)
+            bgpErrorMessage = nil
+            return
+        }
+
+        if !force, let resolved = targetIP, !resolved.isEmpty,
+           let cached = bgpReports["\(resolved)#\(dateKey)"],
+           cached.isComplete,
+           let ts = cached.finishedAt,
+           Date().timeIntervalSince1970 - ts < (normalizedDate == nil ? 600 : 86400) {
+            bgpErrorMessage = nil
+            return
+        }
+
+        bgpRunner?.cancel()
+        let nextRunner = BgpTopologyRunner()
+        let gen = UUID()
+        bgpRunner = nextRunner
+        activeBgpGeneration = gen
+        bgpRunning = true
+        bgpErrorMessage = nil
+
+        Task { [weak self] in
+            let report = await Task.detached(priority: .utility) {
+                nextRunner.run(ip: targetIP, date: normalizedDate)
+            }.value
+            guard let self, self.activeBgpGeneration == gen else { return }
+            self.activeBgpGeneration = nil
+            self.bgpRunner = nil
+            self.bgpRunning = false
+
+            if report.isComplete, let resolved = report.ip, let canonical = LeakIPAddress(resolved)?.canonical {
+                self.bgpReports["\(canonical)#\(dateKey)"] = report
+                if (targetIP == nil || targetIP?.isEmpty == true) && self.currentExitIP.isEmpty {
+                    self.currentExitIP = canonical
+                }
+                self.bgpErrorMessage = nil
+            } else {
+                self.bgpErrorMessage = report.error ?? "未取得权威 BGP 路由拓扑数据"
+            }
+        }
+    }
+
     func loadFixture() {
         let sample = Self.fixtureReport(for: "203.0.113.88")
         reports["203.0.113.88"] = sample
         reports["8.8.8.8"] = Self.fixtureReport(for: "8.8.8.8", datacenter: true)
+        bgpReports["203.0.113.88#live"] = Self.fixtureBgpTopology(for: "203.0.113.88", date: nil)
+        bgpReports["8.8.8.8#live"] = Self.fixtureBgpTopology(for: "8.8.8.8", date: nil)
         if currentExitIP.isEmpty {
             currentExitIP = "203.0.113.88"
         }
+    }
+
+    static func fixtureBgpTopology(for ip: String, date: String?) -> BgpTopologyReport {
+        let now = Date().timeIntervalSince1970
+        let snapDate = date ?? "2026-12-02"
+        let origin = BgpTopologyNode(
+            asn: 2516, asn_label: "AS2516", holder: "KDDI CORPORATION", as_name: "KDDI",
+            org_name: "KDDI CORPORATION", role: "origin", is_tier1: false,
+            country_code: "JP", country_zh: "日本", rir: "APNIC",
+            short_address: "Chiyoda-ku, Tokyo · JP",
+            registered_address: "Garden Air Tower, 3-10-10 Iidabashi, Chiyoda-ku, Tokyo 102-8460, Japan",
+            network_scope: "日本自治域源起点 · 宣告网段 222.10.0.0/16",
+            primary_prefix: "222.10.0.0/16", route_count: 331, share_percent: 100.0, abuse_mailbox: "abuse@dion.ne.jp"
+        )
+        let directs: [BgpTopologyNode] = [
+            .init(asn: 1299, asn_label: "AS1299", holder: "TWELVE99 Arelion Sweden AB", as_name: "TWELVE99", org_name: "Arelion Sweden AB", role: "direct_upstream", is_tier1: true, country_code: "SE", country_zh: "瑞典", rir: "RIPE", short_address: "Solna, Stockholm · SE", registered_address: "Evenemangsgatan 2C, SE-169 79 Solna, Stockholm, Sweden", network_scope: "Tier-1 全球免结算骨干网 · Solna, Stockholm · SE", primary_prefix: nil, route_count: 74, share_percent: 22.4, abuse_mailbox: "abuse@twelve99.net"),
+            .init(asn: 3356, asn_label: "AS3356", holder: "Level 3 Parent, LLC", as_name: "LEVEL3", org_name: "Level 3 Parent, LLC (Lumen)", role: "direct_upstream", is_tier1: true, country_code: "US", country_zh: "美国", rir: "ARIN", short_address: "Monroe, LA / Broomfield, CO · US", registered_address: "100 CenturyLink Drive, Monroe, LA 71203, United States", network_scope: "Tier-1 全球免结算骨干网 · Monroe, LA · US", primary_prefix: nil, route_count: 57, share_percent: 17.2, abuse_mailbox: "abuse@level3.com"),
+            .init(asn: 174, asn_label: "AS174", holder: "Cogent Communications", as_name: "COGENT-174", org_name: "Cogent Communications", role: "direct_upstream", is_tier1: true, country_code: "US", country_zh: "美国", rir: "ARIN", short_address: "Washington, DC · US", registered_address: "2450 N Street NW, Washington, DC 20037, United States", network_scope: "Tier-1 全球免结算骨干网 · Washington, DC · US", primary_prefix: nil, route_count: 44, share_percent: 13.3, abuse_mailbox: "abuse@cogentco.com"),
+            .init(asn: 3257, asn_label: "AS3257", holder: "GTT-BACKBONE GTT Communications", as_name: "GTT-BACKBONE", org_name: "GTT Communications Inc.", role: "direct_upstream", is_tier1: true, country_code: "US", country_zh: "美国", rir: "ARIN", short_address: "McLean, VA · US", registered_address: "7900 Tysons One Place, Suite 1450, McLean, VA 22102, United States", network_scope: "Tier-1 全球免结算骨干网 · McLean, VA · US", primary_prefix: nil, route_count: 28, share_percent: 8.5, abuse_mailbox: "abuse@gtt.net")
+        ]
+        let seconds: [BgpTopologyNode] = [
+            .init(asn: 9002, asn_label: "AS9002", holder: "RETN-AS RETN Limited", as_name: "RETN-AS", org_name: "RETN Limited", role: "second_upstream", is_tier1: false, country_code: "GB", country_zh: "英国", rir: "RIPE", short_address: "Canary Wharf, London · GB", registered_address: "5 Harbour Exchange Square, London E14 9GE, United Kingdom", network_scope: "英国区域传输/上游自治域 · Canary Wharf, London · GB", primary_prefix: nil, route_count: 19, share_percent: 5.7, abuse_mailbox: nil),
+            .init(asn: 2914, asn_label: "AS2914", holder: "NTT America, Inc.", as_name: "NTT-LTD-2914", org_name: "NTT America, Inc.", role: "second_upstream", is_tier1: true, country_code: "US", country_zh: "美国", rir: "ARIN", short_address: "Plano, TX · US", registered_address: "7500 Windrose Ave, Plano, TX 75024, United States", network_scope: "Tier-1 全球免结算骨干网 · Plano, TX · US", primary_prefix: nil, route_count: 24, share_percent: 7.3, abuse_mailbox: nil),
+            .init(asn: 6461, asn_label: "AS6461", holder: "Zayo Bandwidth", as_name: "ZAYO-6461", org_name: "Zayo Bandwidth", role: "second_upstream", is_tier1: true, country_code: "US", country_zh: "美国", rir: "ARIN", short_address: "Boulder, CO · US", registered_address: "1821 30th Street, Unit A, Boulder, CO 80301, United States", network_scope: "Tier-1 全球免结算骨干网 · Boulder, CO · US", primary_prefix: nil, route_count: 31, share_percent: 9.4, abuse_mailbox: nil),
+            .init(asn: 34549, asn_label: "AS34549", holder: "MEER-AS meerfarbig GmbH & Co. KG", as_name: "MEER-AS", org_name: "meerfarbig GmbH & Co. KG", role: "second_upstream", is_tier1: false, country_code: "DE", country_zh: "德国", rir: "RIPE", short_address: "Frankfurt am Main · DE", registered_address: "Mainzer Landstrasse, 60327 Frankfurt am Main, Germany", network_scope: "德国区域传输/上游自治域 · Frankfurt am Main · DE", primary_prefix: nil, route_count: 14, share_percent: 4.2, abuse_mailbox: nil),
+            .init(asn: 48362, asn_label: "AS48362", holder: "TKSWF-AS Stadtwerke Feldkirch", as_name: "TKSWF-AS", org_name: "Stadtwerke Feldkirch", role: "second_upstream", is_tier1: false, country_code: "AT", country_zh: "奥地利", rir: "RIPE", short_address: "Feldkirch · AT", registered_address: "Leusbündtweg 49, 6800 Feldkirch, Austria", network_scope: "奥地利区域传输/上游自治域 · Feldkirch · AT", primary_prefix: nil, route_count: 11, share_percent: 3.3, abuse_mailbox: nil),
+            .init(asn: 12779, asn_label: "AS12779", holder: "ITGATE IT.Gate S.p.A.", as_name: "ITGATE", org_name: "IT.Gate S.p.A.", role: "second_upstream", is_tier1: false, country_code: "IT", country_zh: "意大利", rir: "RIPE", short_address: "Torino · IT", registered_address: "Corso Unione Sovietica 612/3D, 10135 Torino, Italy", network_scope: "意大利区域传输/上游自治域 · Torino · IT", primary_prefix: nil, route_count: 9, share_percent: 2.7, abuse_mailbox: nil),
+            .init(asn: 34927, asn_label: "AS34927", holder: "iFog-GmbH iFog GmbH", as_name: "IFOG-AS", org_name: "iFog GmbH", role: "second_upstream", is_tier1: false, country_code: "CH", country_zh: "瑞士", rir: "RIPE", short_address: "Chur / Zurich · CH", registered_address: "Sinergia, Comercialstrasse 20, 7000 Chur, Switzerland", network_scope: "瑞士区域传输/上游自治域 · Chur / Zurich · CH", primary_prefix: nil, route_count: 8, share_percent: 2.4, abuse_mailbox: nil)
+        ]
+        let edges: [BgpTopologyEdge] = [
+            .init(from_asn: 2516, to_asn: 1299, layer: 1, route_count: 74, share_percent: 22.4),
+            .init(from_asn: 2516, to_asn: 3356, layer: 1, route_count: 57, share_percent: 17.2),
+            .init(from_asn: 2516, to_asn: 174, layer: 1, route_count: 44, share_percent: 13.3),
+            .init(from_asn: 2516, to_asn: 3257, layer: 1, route_count: 28, share_percent: 8.5),
+            .init(from_asn: 1299, to_asn: 34549, layer: 2, route_count: 14, share_percent: 4.2),
+            .init(from_asn: 1299, to_asn: 48362, layer: 2, route_count: 11, share_percent: 3.3),
+            .init(from_asn: 1299, to_asn: 34927, layer: 2, route_count: 8, share_percent: 2.4),
+            .init(from_asn: 3356, to_asn: 2914, layer: 2, route_count: 24, share_percent: 7.3),
+            .init(from_asn: 3356, to_asn: 6461, layer: 2, route_count: 16, share_percent: 4.8),
+            .init(from_asn: 174, to_asn: 6461, layer: 2, route_count: 15, share_percent: 4.5),
+            .init(from_asn: 3257, to_asn: 9002, layer: 2, route_count: 19, share_percent: 5.7),
+            .init(from_asn: 3257, to_asn: 12779, layer: 2, route_count: 9, share_percent: 2.7)
+        ]
+        let snapshots: [BgpSnapshotOption] = [
+            .init(id: "live", label: "当前实时", date: "2026-12-02", active: date == nil),
+            .init(id: "7d", label: "7 天前", date: "2026-11-25", active: date == "2026-11-25"),
+            .init(id: "30d", label: "30 天前", date: "2026-11-02", active: date == "2026-11-02"),
+            .init(id: "90d", label: "90 天前", date: "2026-09-03", active: date == "2026-09-03")
+        ]
+        return BgpTopologyReport(
+            schema: 1, status: "complete", ip: ip, prefix: "222.10.0.0/16",
+            queryTime: "\(snapDate)T00:00:00", snapshotDate: snapDate, isHistorical: date != nil,
+            totalRoutes: 331, totalDirectUpstreams: 5, snapshots: snapshots,
+            origin: origin, directUpstreams: directs, secondUpstreams: seconds, edges: edges,
+            queriedAt: now - 0.6, finishedAt: now, transport: "HTTPS CONNECT via http://127.0.0.1:7890", error: nil
+        )
     }
 
     static func fixtureReport(for ip: String, datacenter: Bool = false) -> IpIntelReport {

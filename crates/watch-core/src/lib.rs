@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod audit;
+pub mod bgp_topology;
 pub mod channel;
 pub mod cli;
 pub mod config;

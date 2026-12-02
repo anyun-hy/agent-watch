@@ -120,8 +120,11 @@ impl EvidenceSystem for NativeEvidence {
         .is_some_and(|c| {
             c.effective_vpn_source_mode() == claude_watch_core::vpn_profile::VpnSourceMode::Managed
         });
-        let managed_ep =
-            claude_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage);
+        let managed_ep = if is_managed {
+            claude_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage)
+        } else {
+            None
+        };
         let managed_addr = managed_ep
             .as_deref()
             .and_then(|ep| {

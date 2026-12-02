@@ -18,8 +18,9 @@ use claude_watch_core::{
     processes::LaunchTarget,
     region::locale_for,
     slot_passport::{
-        evaluate_slot_passport, ipv4_or_v6_prefixes, normalize_asn, validate_no_sibling_collision,
-        LiveSlotObservation, SlotEnvironmentPassport, SlotIpPolicy, SlotPassportVerdict,
+        canonical_city, evaluate_slot_passport, ipv4_or_v6_prefixes, normalize_asn,
+        validate_no_sibling_collision, LiveSlotObservation, SlotEnvironmentPassport, SlotIpPolicy,
+        SlotPassportVerdict,
     },
     vpn_profile::VpnSourceMode,
 };
@@ -64,19 +65,47 @@ fn key_for(product: &str, slot: &str) -> String {
     format!("{product}:{slot}")
 }
 
+fn normalize_doc_cities(doc: &mut SlotBindingsDoc) -> bool {
+    let mut changed = false;
+    for passport in doc.bindings.values_mut() {
+        let next_city = canonical_city(
+            Some(passport.bound_country.as_str()),
+            passport.bound_region.as_deref(),
+            passport.bound_city.as_deref(),
+        );
+        if let Some(ref norm) = next_city {
+            if passport.bound_city.as_deref() != Some(norm.as_str()) {
+                passport.bound_city = Some(norm.clone());
+                if passport.bound_region.is_none()
+                    && passport.bound_country.eq_ignore_ascii_case("JP")
+                    && norm == "Tokyo"
+                {
+                    passport.bound_region = Some("Tokyo".into());
+                }
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn load_doc(store: &StateStore) -> SlotBindingsDoc {
-    if let Ok(Some(doc)) =
+    if let Ok(Some(mut doc)) =
         crate::encrypted_vault::read_blob_json::<SlotBindingsDoc>(store, SLOT_BINDINGS_KEY)
     {
+        if normalize_doc_cities(&mut doc) {
+            let _ = crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &doc);
+        }
         return doc;
     }
     let legacy = legacy_store_path(store);
     if store.guarded(&legacy).is_ok() && legacy.is_file() {
-        if let Some(doc) = store
+        if let Some(mut doc) = store
             .read_json(&legacy, json!({}))
             .ok()
             .and_then(|v| serde_json::from_value::<SlotBindingsDoc>(v).ok())
         {
+            normalize_doc_cities(&mut doc);
             if crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &doc).is_ok() {
                 crate::encrypted_vault::scrub_and_remove_file(&legacy);
             }
@@ -219,16 +248,6 @@ pub fn collect_live_observation(
                 .filter(|s| !s.is_empty())
         })
     }
-    let egress_city = egress_override
-        .and_then(|e| e.get("city").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| authoritative_geo_city(source_audit))
-        .or_else(|| can_use_last_detect.then(|| authoritative_geo_city(&last_detect)).flatten())
-        .or_else(|| fallback_ip_intel_city(source_audit))
-        .or_else(|| can_use_last_detect.then(|| fallback_ip_intel_city(&last_detect)).flatten())
-        .map(str::to_owned);
-
     let egress_region = egress_override
         .and_then(|e| {
             e.get("region")
@@ -240,6 +259,23 @@ pub fn collect_live_observation(
         .or_else(|| region_from_doc(source_audit))
         .or_else(|| can_use_last_detect.then(|| region_from_doc(&last_detect)).flatten())
         .map(str::to_owned);
+
+    let raw_egress_city = egress_override
+        .and_then(|e| e.get("city").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| authoritative_geo_city(source_audit))
+        .or_else(|| can_use_last_detect.then(|| authoritative_geo_city(&last_detect)).flatten())
+        .or_else(|| fallback_ip_intel_city(source_audit))
+        .or_else(|| can_use_last_detect.then(|| fallback_ip_intel_city(&last_detect)).flatten())
+        .map(str::to_owned);
+
+    let egress_city = canonical_city(
+        egress_country.as_deref(),
+        egress_region.as_deref(),
+        raw_egress_city.as_deref(),
+    )
+    .or(raw_egress_city);
 
     let asn_from_val = |v: &Value| -> Option<String> {
         v.as_str()
@@ -478,25 +514,6 @@ pub fn bind_slot_passport(
         .as_ref()
         .is_some_and(|p| p.bound_ip == bound_ip);
 
-    // Authoritative-first rule: prefer Rust's live authoritative `egress_city` over UI
-    // `ip_intel` ward-level strings (e.g. `Hatsudai`), falling back to `input.bound_city`
-    // only when `live.egress_city` is absent.
-    let bound_city = live
-        .egress_city
-        .or_else(|| {
-            input
-                .get("bound_city")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            same_existing_country
-                .then(|| existing.as_ref().and_then(|p| p.bound_city.clone()))
-                .flatten()
-        });
-
     let bound_region = live
         .egress_region
         .or_else(|| {
@@ -513,6 +530,29 @@ pub fn bind_slot_passport(
                 .then(|| existing.as_ref().and_then(|p| p.bound_region.clone()))
                 .flatten()
         });
+
+    let raw_bound_city = live
+        .egress_city
+        .or_else(|| {
+            input
+                .get("bound_city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            same_existing_country
+                .then(|| existing.as_ref().and_then(|p| p.bound_city.clone()))
+                .flatten()
+        });
+
+    let bound_city = canonical_city(
+        Some(&bound_country),
+        bound_region.as_deref(),
+        raw_bound_city.as_deref(),
+    )
+    .or(raw_bound_city);
 
     let bound_asn = normalize_asn(
         input
@@ -710,13 +750,20 @@ pub fn check_slot_passport(
     let doc = load_doc(store);
     let mut obs = collect_live_observation(store, None, None);
     if let Some(extra) = extra_obs {
-        if obs.egress_city.is_none() {
-            obs.egress_city = extra
-                .get("city")
+        if obs.egress_ip.is_none() {
+            obs.egress_ip = extra
+                .get("ip")
+                .or_else(|| extra.get("egress_ip"))
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
+                .and_then(public_unicast);
+        }
+        if obs.egress_country.is_none() {
+            obs.egress_country = extra
+                .get("country")
+                .or_else(|| extra.get("egress_country"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| s.len() == 2);
         }
         if obs.egress_region.is_none() {
             obs.egress_region = extra
@@ -727,6 +774,20 @@ pub fn check_slot_passport(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
         }
+        if obs.egress_city.is_none() {
+            obs.egress_city = extra
+                .get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        obs.egress_city = canonical_city(
+            obs.egress_country.as_deref(),
+            obs.egress_region.as_deref(),
+            obs.egress_city.as_deref(),
+        )
+        .or(obs.egress_city);
         if obs.egress_asn.is_none() {
             obs.egress_asn = normalize_asn(extra.get("asn").and_then(Value::as_str));
         }
@@ -1009,7 +1070,7 @@ mod tests {
             }),
         )
         .unwrap();
-        assert_eq!(ward_bound["slot_passport"]["bound_city"], "Hatsudai");
+        assert_eq!(ward_bound["slot_passport"]["bound_city"], "Tokyo");
         assert_eq!(ward_bound["slot_passport"]["bound_region"], "Tokyo");
 
         let extra_chk = check_slot_passport(
@@ -1020,6 +1081,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(extra_chk["passed"], true);
+        assert_eq!(extra_chk["observation"]["egress_city"], "Tokyo");
         assert_eq!(extra_chk["observation"]["egress_region"], "Tokyo");
 
         verify_launch_slot_passport_gate(

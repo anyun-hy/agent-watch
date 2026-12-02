@@ -110,19 +110,13 @@ struct SwitcherPage: View {
             if section == .environment {
                 EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
                     if store.readingEnvironment { store.cancelCurrentDetection() }
-                    else {
+                    else if let monitor {
+                        monitor.triggerFullEnvironmentScan()
+                    } else {
                         Task {
-                            _ = await store.detectCurrentEnvironment()
-                            monitor?.ipIntel.queryCurrentExit(force: true)
-                            monitor?.aiChecks.start(.all)
-                            let dnsRowOk = store.currentEnvironment?.rows.first(where: { $0.id == "dns" })?.state == "ok"
-                            let stunRowOk = store.currentEnvironment?.rows.first(where: { $0.id == "stun" })?.state == "ok"
-                            if !dnsRowOk || monitor?.leakChecks.dns.verdict.state != .matched {
-                                monitor?.leakChecks.start(.dns)
-                            }
-                            if !stunRowOk || monitor?.leakChecks.rtc.verdict.state != .matched {
-                                monitor?.leakChecks.start(.webrtc)
-                            }
+                            _ = await store.detectCurrentEnvironment(refreshStun: true)
+                            leakChecks?.forceRefresh(.dns)
+                            leakChecks?.forceRefresh(.webrtc)
                         }
                     }
                 }
@@ -175,14 +169,21 @@ struct SwitcherPage: View {
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
     private func exitGeoCity(_ result: CurrentEnvironmentReceipt) -> String? {
+        let cc = result.egress_reference?.country ?? result.display_facts?.online?.geo?.country
+        let reg = matchedExitIntel(result)?.region ?? result.display_facts?.online?.geo?.region
         if let report = matchedExitIntel(result) {
-            if let city = report.city, !city.isEmpty { return city }
+            if let city = report.city, !city.isEmpty {
+                return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: city)
+            }
             if let geoCity = report.geo_consistency?.sources.first(where: { !$0.city.isEmpty })?.city {
-                return geoCity
+                return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: geoCity)
             }
         }
         if let liveCity = monitor?.liveEgress?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !liveCity.isEmpty {
-            return liveCity
+            return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: liveCity)
+        }
+        if let envCity = result.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !envCity.isEmpty {
+            return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: envCity)
         }
         return nil
     }
@@ -255,7 +256,8 @@ struct SwitcherPage: View {
                                                       ispSummary: exitIspSummary(result),
                                                       nativeBadge: exitNativeBadge(result),
                                                       liveEgress: monitor?.liveEgress,
-                                                      syncingEnvironment: store.readingEnvironment)
+                                                      syncingEnvironment: store.readingEnvironment,
+                                                      leakChecks: leakChecks)
                                     .frame(minWidth: 460, maxWidth: .infinity)
                                 sessionInspector.frame(minWidth: 400, maxWidth: 540)
                             }
@@ -268,7 +270,8 @@ struct SwitcherPage: View {
                                                       ispSummary: exitIspSummary(result),
                                                       nativeBadge: exitNativeBadge(result),
                                                       liveEgress: monitor?.liveEgress,
-                                                      syncingEnvironment: store.readingEnvironment)
+                                                      syncingEnvironment: store.readingEnvironment,
+                                                      leakChecks: leakChecks)
                                 sessionInspector
                             }
                         }
@@ -402,13 +405,35 @@ struct SwitcherPage: View {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(subjects) { subject in
                         let rows = checks.sections[subject] ?? []
-                        let issueCount = rows.filter { ["fail", "warn"].contains($0.state) }.count
-                        let unknownCount = rows.filter { $0.state == "unknown" }.count
+                        let hasModeTile = (subject == .exit && result.display_facts?.local != nil)
+                        let hasRtcTile = (subject == .leaks && leakChecks != nil)
+                        let extraCount = (hasModeTile ? 1 : 0) + (hasRtcTile ? 1 : 0)
+                        let totalTileCount = rows.count + extraCount
+                        let modeIssue: Int = {
+                            guard hasModeTile, let local = result.display_facts?.local else { return 0 }
+                            let m = local.tag?.api?.mode ?? local.rules?.actual_mode ?? ""
+                            return (m == "rule" && (local.rules?.missing_domains?.count ?? 0) > 0) ? 1 : 0
+                        }()
+                        let modeUnknown: Int = {
+                            guard hasModeTile, let local = result.display_facts?.local else { return 0 }
+                            let m = local.tag?.api?.mode ?? local.rules?.actual_mode ?? ""
+                            return (m.isEmpty || (m != "global" && m != "rule")) ? 1 : 0
+                        }()
+                        let rtcIssue: Int = {
+                            guard hasRtcTile, let rtc = leakChecks?.rtc else { return 0 }
+                            return rtc.verdict.state == .difference ? 1 : 0
+                        }()
+                        let rtcUnknown: Int = {
+                            guard hasRtcTile, let rtc = leakChecks?.rtc else { return 0 }
+                            return (rtc.verdict.state != .matched && rtc.verdict.state != .difference) ? 1 : 0
+                        }()
+                        let issueCount = rows.filter { ["fail", "warn"].contains($0.state) }.count + modeIssue + rtcIssue
+                        let unknownCount = rows.filter { $0.state == "unknown" }.count + modeUnknown + rtcUnknown
                         let badgeText: String = {
-                            if historical { return "\(rows.count) 项 · 历史" }
+                            if historical { return "\(totalTileCount) 项 · 历史" }
                             if issueCount > 0 { return "\(issueCount) 项待处理" }
                             if unknownCount > 0 { return "\(unknownCount) 项待确认" }
-                            return "\(rows.count) 项正常"
+                            return "\(totalTileCount) 项正常"
                         }()
                         let badgeColor: Color = historical ? p.secondary : issueCount > 0 ? p.red : unknownCount > 0 ? p.amber : p.mint
                         DisclosureGroup {
@@ -433,7 +458,7 @@ struct SwitcherPage: View {
                                     .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(subject.rawValue).font(WatchTypography.bodyStrong)
-                                    Text(subject.summary(rows, historical: historical, rtc: leakChecks?.rtc))
+                                    Text(subject.summary(rows, extraCount: extraCount, historical: historical, rtc: leakChecks?.rtc))
                                         .font(WatchTypography.small)
                                         .foregroundStyle(p.secondary)
                                         .lineLimit(1)

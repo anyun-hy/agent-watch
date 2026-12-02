@@ -11,6 +11,7 @@ use claude_watch_core::{
     vpn_profile::VpnSourceMode,
 };
 use claude_watch_runtime::{
+    bgp_topology_collector::collect_bgp_topology,
     config_store::ConfigStore,
     ip_intel_collector::collect_ip_intel,
     managed_vpn,
@@ -48,7 +49,7 @@ pub fn resolve_controlled_proxy(storage: &StateStore) -> std::result::Result<Str
 }
 
 pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
-    if request.command != "ip-intel" {
+    if request.command != "ip-intel" && request.command != "bgp-topology" {
         return Ok(None);
     }
     let storage = StateStore::new(paths);
@@ -59,6 +60,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "schema": 1,
                 "status": "error",
                 "query": request.value("ip").unwrap_or(""),
+                "ip": request.value("ip").unwrap_or(""),
                 "error": reason,
             })));
         }
@@ -66,5 +68,12 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
     let client = NetworkClient::new(Arc::new(UreqTransport), Some(active_proxy))
         .map_err(|error| CoreError::new(&error.code, &error.detail))?
         .with_state_store(storage);
+    if request.command == "bgp-topology" {
+        return Ok(Some(collect_bgp_topology(
+            &client,
+            request.value("ip"),
+            request.value("date"),
+        )));
+    }
     Ok(Some(collect_ip_intel(&client, request.value("ip"), None)))
 }

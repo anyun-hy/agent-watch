@@ -673,8 +673,17 @@ impl<T: Transport> NetworkClient<T> {
         url: &str,
     ) -> Option<Receipt> {
         if let Some(good) = &entry.good {
-            let ttl = if matches!(kind, "ripe-asn" | "peeringdb-asn") {
+            let ttl = if matches!(
+                kind,
+                "ripe-asn" | "peeringdb-asn" | "ripe-as-overview" | "ripe-asn-whois"
+            ) {
                 86400.0
+            } else if kind == "ripe-bgp-state" {
+                if url.contains("timestamp=") {
+                    86400.0
+                } else {
+                    900.0
+                }
             } else {
                 CACHE_TTL.as_secs_f64()
             };
@@ -797,6 +806,23 @@ impl<T: Transport> NetworkClient<T> {
                 Ok(mut v) if v.is_object() => {
                     if matches!(kind, "lookup" | "ipapi") {
                         enrich_lookup_top_level(&mut v);
+                    } else if kind == "ripe-bgp-state" {
+                        // Compact verbose RIPE RIS `community` arrays so disk cache stays <30 KB.
+                        if let Some(arr) = v
+                            .pointer_mut("/data/bgp_state")
+                            .and_then(Value::as_array_mut)
+                        {
+                            for item in arr.iter_mut() {
+                                if let Some(obj) = item.as_object_mut() {
+                                    let pfx = obj.get("target_prefix").cloned().unwrap_or(Value::Null);
+                                    let path = obj.get("path").cloned().unwrap_or(Value::Null);
+                                    obj.clear();
+                                    obj.insert("target_prefix".into(), pfx);
+                                    obj.insert("path".into(), path);
+                                }
+                            }
+                        }
+                        out.raw = "{}".into();
                     }
                     out.data = Some(v);
                 }
@@ -896,13 +922,18 @@ impl<T: Transport> NetworkClient<T> {
                     return Self::waiting_unknown(kind, query, &public_url, &code);
                 }
             };
+            let body_cap = if kind == "ripe-bgp-state" {
+                2 * 1024 * 1024
+            } else {
+                MAX_BODY
+            };
             let mut receipt = self.request_with_wire_url(
                 kind,
                 query,
                 public_url.clone(),
                 wire_url.clone(),
                 redact_secret.as_deref(),
-                MAX_BODY,
+                body_cap,
             );
             let mut entries = self.cache.entries.lock().expect("cache lock");
             let entry = entries.get_mut(&key).expect("entry");
@@ -1020,6 +1051,93 @@ impl<T: Transport> NetworkClient<T> {
             "https://stat.ripe.net/data/rpki-validation/data.json?resource=AS{asn}&prefix={cidr}"
         );
         self.cached(format!("ripe-rpki:{query}"), "ripe-rpki", &query, url)
+    }
+
+    /// Official RIPE RIS global BGP routing table state (`bgp-state`) for an IP or CIDR prefix,
+    /// with optional historical UTC date (`YYYY-MM-DD`).
+    pub fn ripe_bgp_state(&self, resource: &str, date_ymd: Option<&str>) -> Receipt {
+        let clean_res = public_unicast(resource)
+            .or_else(|| valid_cidr_prefix(resource))
+            .unwrap_or_default();
+        if clean_res.is_empty() {
+            return Receipt::error(
+                "ripe-bgp-state",
+                resource,
+                "",
+                now(),
+                "invalid_resource",
+                "仅允许公网 IP 或合法 CIDR 前缀",
+            );
+        }
+        let clean_date = date_ymd
+            .map(str::trim)
+            .filter(|d| !d.is_empty());
+        if let Some(d) = clean_date {
+            let valid = d.len() == 10
+                && d.as_bytes()[4] == b'-'
+                && d.as_bytes()[7] == b'-'
+                && d.bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+            if !valid {
+                return Receipt::error(
+                    "ripe-bgp-state",
+                    resource,
+                    "",
+                    now(),
+                    "invalid_date",
+                    "历史快照日期格式必须为 YYYY-MM-DD",
+                );
+            }
+        }
+        let (query, url) = match clean_date {
+            Some(d) => (
+                format!("{clean_res}@{d}"),
+                format!(
+                    "https://stat.ripe.net/data/bgp-state/data.json?resource={clean_res}&timestamp={d}T00:00:00"
+                ),
+            ),
+            None => (
+                clean_res.clone(),
+                format!("https://stat.ripe.net/data/bgp-state/data.json?resource={clean_res}"),
+            ),
+        };
+        self.cached(
+            format!("ripe-bgp-state:{query}"),
+            "ripe-bgp-state",
+            &query,
+            url,
+        )
+    }
+
+    /// Official RIPEstat Autonomous System holder overview (`as-overview`).
+    pub fn ripe_as_overview(&self, asn: u32) -> Receipt {
+        if asn == 0 {
+            return Receipt::error("ripe-as-overview", "0", "", now(), "invalid_asn", "ASN 无效");
+        }
+        let query = format!("AS{asn}");
+        let url = format!("https://stat.ripe.net/data/as-overview/data.json?resource=AS{asn}");
+        self.cached(
+            format!("ripe-as-overview:{asn}"),
+            "ripe-as-overview",
+            &query,
+            url,
+        )
+    }
+
+    /// Official RIPEstat multi-RIR Autonomous System WHOIS record (`aut-num` / `ASNumber` postal address & RIR).
+    pub fn ripe_asn_whois(&self, asn: u32) -> Receipt {
+        if asn == 0 {
+            return Receipt::error("ripe-asn-whois", "0", "", now(), "invalid_asn", "ASN 无效");
+        }
+        let query = format!("AS{asn}");
+        let url = format!("https://stat.ripe.net/data/whois/data.json?resource=AS{asn}");
+        self.cached(
+            format!("ripe-asn-whois:{asn}"),
+            "ripe-asn-whois",
+            &query,
+            url,
+        )
     }
 
     /// Encrypted DNS-over-HTTPS PTR (`in-addr.arpa` / `ip6.arpa`) lookup through the active proxy.

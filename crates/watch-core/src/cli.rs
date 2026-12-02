@@ -52,7 +52,7 @@ impl Request {
             "protection" => (&["preview", "apply"], &["apply"], &["plan-id"]),
             "environment" => (
                 &[],
-                &["online", "record", "apply", "confirm-baseline"],
+                &["online", "record", "apply", "confirm-baseline", "refresh-stun"],
                 &["mode", "ip", "node"],
             ),
             "dns-leak-record" | "webrtc-risk-record" => (&[], &["apply"], &[]),
@@ -140,7 +140,7 @@ impl Request {
             ),
             "update" => (
                 &[],
-                &["apply", "auto", "recover", "relaunch", "detach"],
+                &["apply", "auto", "recover", "relaunch", "detach", "stage-only"],
                 &["install-staged"],
             ),
             "app-install" => (&[], &["apply"], &["source"]),
@@ -177,6 +177,7 @@ impl Request {
             "snapshot" => (&[], &["full", "without-channel-events"], &[]),
             "ai-probe" => (&[], &[], &["service"]),
             "ip-intel" => (&[], &[], &["ip"]),
+            "bgp-topology" => (&[], &[], &["ip", "date"]),
             "dns-probe" => (&[], &[], &[]),
             "server-reference" => (&[], &[], &["host", "ip"]),
             "coffee" => (

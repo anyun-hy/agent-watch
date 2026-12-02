@@ -337,13 +337,16 @@ impl VpnVaultStore {
     }
 
     /// Synchronize nodes from the configured built-in VPN service endpoint.
-    /// Fetches directly via system network (never blocked by an unstarted tunnel).
+    /// Tries reachable local loopback proxies first, then falls back to direct HTTPS.
     pub fn sync_builtin_service(&self, now_secs: u64) -> Result<Value> {
         let vault = self.load()?;
         let service = vault.builtin_service.ok_or_else(|| {
             CoreError::new("vpn_service_unconfigured", "尚未配置自带 VPN 服务接入地址")
         })?;
-        self.sync_from_url_with_fetcher(&service, now_secs, fetch_remote_text)
+        let proxies = candidate_subscription_proxies(&self.storage);
+        self.sync_from_url_with_fetcher(&service, now_secs, |u, tok| {
+            fetch_remote_text_via(u, tok, &proxies)
+        })
     }
 
     pub fn preview_remote_subscription(
@@ -365,7 +368,8 @@ impl VpnVaultStore {
                     .unwrap_or("远程订阅")
                     .to_string()
             });
-        let resp = fetch_remote_subscription(&clean_url)?;
+        let proxies = candidate_subscription_proxies(&self.storage);
+        let resp = fetch_remote_subscription_via(&clean_url, &proxies)?;
         let final_label = if label.map(str::trim).filter(|s| !s.is_empty()).is_some() {
             fallback_label
         } else {
@@ -399,6 +403,7 @@ impl VpnVaultStore {
                     .unwrap_or("远程订阅")
                     .to_string()
             });
+        let proxies = candidate_subscription_proxies(&self.storage);
         self.apply_subscription_fetch(
             &sub_id,
             &clean_url,
@@ -406,7 +411,7 @@ impl VpnVaultStore {
             label.map(str::trim).filter(|s| !s.is_empty()).is_some(),
             provider_kind,
             now_secs,
-            fetch_remote_subscription,
+            |u| fetch_remote_subscription_via(u, &proxies),
         )
     }
 
@@ -415,7 +420,10 @@ impl VpnVaultStore {
         sub_id: &str,
         now_secs: u64,
     ) -> Result<(RedactedSubscriptionSummary, Vec<RedactedNodeSummary>)> {
-        self.sync_subscription_with_fetcher(sub_id, now_secs, fetch_remote_subscription)
+        let proxies = candidate_subscription_proxies(&self.storage);
+        self.sync_subscription_with_fetcher(sub_id, now_secs, |u| {
+            fetch_remote_subscription_via(u, &proxies)
+        })
     }
 
     pub fn sync_subscription_with_fetcher<F>(
@@ -628,11 +636,83 @@ pub struct RemoteSubscriptionResponse {
     pub profile_title: Option<String>,
 }
 
-fn fetch_remote_subscription(url: &str) -> Result<RemoteSubscriptionResponse> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REMOTE_FETCH_TIMEOUT))
-        .build()
-        .new_agent();
+fn loopback_proxy_reachable(proxy_url: &str) -> bool {
+    if !claude_watch_core::config::valid_loopback_proxy(proxy_url) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(proxy_url) else {
+        return false;
+    };
+    let Some(port) = parsed.port() else {
+        return false;
+    };
+    let addr: std::net::SocketAddr = match parsed.host_str() {
+        Some("127.0.0.1") | Some("localhost") => {
+            match format!("127.0.0.1:{port}").parse() {
+                Ok(a) => a,
+                Err(_) => return false,
+            }
+        }
+        Some("::1") | Some("[::1]") => match format!("[::1]:{port}").parse() {
+            Ok(a) => a,
+            Err(_) => return false,
+        },
+        _ => return false,
+    };
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(60)).is_ok()
+}
+
+pub(crate) fn candidate_subscription_proxies(storage: &StateStore) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && !candidates.iter().any(|c| c == trimmed)
+            && loopback_proxy_reachable(trimmed)
+        {
+            candidates.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(ep) = crate::managed_vpn::active_upstream_endpoint(storage) {
+        push_unique(&ep);
+    }
+    if let Ok(cfg) = storage.read_json(&storage.paths.config(), Value::Null) {
+        if let Some(p) = cfg.get("proxy_url").and_then(Value::as_str) {
+            push_unique(p);
+        }
+        if let Some(p) = cfg
+            .pointer("/vpn_expectation/proxy_url")
+            .and_then(Value::as_str)
+        {
+            push_unique(p);
+        }
+    }
+    push_unique("http://127.0.0.1:7897");
+    push_unique("http://127.0.0.1:7890");
+    candidates
+}
+
+fn fetch_remote_subscription_once(
+    url: &str,
+    proxy_url: Option<&str>,
+) -> Result<RemoteSubscriptionResponse> {
+    let mut builder = ureq::Agent::config_builder()
+        .max_redirects(3)
+        .timeout_connect(Some(Duration::from_secs(if proxy_url.is_some() { 5 } else { 6 })))
+        .timeout_global(Some(if proxy_url.is_some() {
+            Duration::from_secs(10)
+        } else {
+            REMOTE_FETCH_TIMEOUT
+        }));
+    if let Some(p) = proxy_url {
+        let proxy = ureq::Proxy::new(p)
+            .map_err(|_| CoreError::new("vpn_service_fetch_failed", "本地代理格式无效"))?;
+        builder = builder.proxy(Some(proxy));
+    } else {
+        builder = builder.proxy(None);
+    }
+    let agent = builder.build().new_agent();
     let response = agent
         .get(url)
         .header("User-Agent", "ClashMetaForMac/2.0 AgentWatch/4.5")
@@ -678,12 +758,50 @@ fn fetch_remote_subscription(url: &str) -> Result<RemoteSubscriptionResponse> {
     })
 }
 
-fn fetch_remote_text(url: &str, token: &str) -> Result<String> {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REMOTE_FETCH_TIMEOUT))
-        .build()
-        .new_agent();
-    let mut req = agent.get(url).header("User-Agent", "AgentWatch/4.3 (clash-meta)");
+fn fetch_remote_subscription_via(
+    url: &str,
+    proxies: &[String],
+) -> Result<RemoteSubscriptionResponse> {
+    let mut last_err: Option<CoreError> = None;
+    for proxy in proxies {
+        match fetch_remote_subscription_once(url, Some(proxy.as_str())) {
+            Ok(resp) => return Ok(resp),
+            Err(err) => {
+                if err.code == "vpn_service_oversize" || err.code == "vpn_service_invalid" {
+                    return Err(err);
+                }
+                last_err = Some(err);
+            }
+        }
+    }
+    match fetch_remote_subscription_once(url, None) {
+        Ok(resp) => Ok(resp),
+        Err(direct_err) => Err(last_err.unwrap_or(direct_err)),
+    }
+}
+
+fn fetch_remote_text_once(
+    url: &str,
+    token: &str,
+    proxy_url: Option<&str>,
+) -> Result<String> {
+    let mut builder = ureq::Agent::config_builder()
+        .max_redirects(3)
+        .timeout_connect(Some(Duration::from_secs(if proxy_url.is_some() { 5 } else { 6 })))
+        .timeout_global(Some(if proxy_url.is_some() {
+            Duration::from_secs(10)
+        } else {
+            REMOTE_FETCH_TIMEOUT
+        }));
+    if let Some(p) = proxy_url {
+        let proxy = ureq::Proxy::new(p)
+            .map_err(|_| CoreError::new("vpn_service_fetch_failed", "本地代理格式无效"))?;
+        builder = builder.proxy(Some(proxy));
+    } else {
+        builder = builder.proxy(None);
+    }
+    let agent = builder.build().new_agent();
+    let mut req = agent.get(url).header("User-Agent", "AgentWatch/4.5 (clash-meta)");
     if !token.trim().is_empty() {
         req = req
             .header("Authorization", &format!("Bearer {}", token.trim()))
@@ -710,6 +828,25 @@ fn fetch_remote_text(url: &str, token: &str) -> Result<String> {
     }
     String::from_utf8(buf)
         .map_err(|_| CoreError::new("vpn_service_invalid", "远程节点响应不是有效 UTF-8 文本"))
+}
+
+fn fetch_remote_text_via(url: &str, token: &str, proxies: &[String]) -> Result<String> {
+    let mut last_err: Option<CoreError> = None;
+    for proxy in proxies {
+        match fetch_remote_text_once(url, token, Some(proxy.as_str())) {
+            Ok(body) => return Ok(body),
+            Err(err) => {
+                if err.code == "vpn_service_oversize" || err.code == "vpn_service_invalid" {
+                    return Err(err);
+                }
+                last_err = Some(err);
+            }
+        }
+    }
+    match fetch_remote_text_once(url, token, None) {
+        Ok(body) => Ok(body),
+        Err(direct_err) => Err(last_err.unwrap_or(direct_err)),
+    }
 }
 
 fn sanitize_fetch_error(raw: &str) -> String {

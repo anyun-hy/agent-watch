@@ -281,7 +281,14 @@ pub fn evaluate_egress_residence(
     if !same_ip
         && normalize_city_key(baseline.city).is_some()
         && normalize_city_key(live.city).is_some()
-        && !geo_locations_compatible(baseline.city, baseline.region, live.city, live.region)
+        && !geo_locations_compatible(
+            base_cc,
+            baseline.city,
+            baseline.region,
+            live_cc,
+            live.city,
+            live.region,
+        )
     {
         codes.push("egress_city_changed");
     }

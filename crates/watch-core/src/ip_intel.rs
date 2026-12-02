@@ -880,10 +880,21 @@ pub fn evaluate_ip_intelligence(input: &IpIntelInput<'_>) -> Value {
         .iter()
         .find_map(|g| (!g.region.is_empty()).then(|| g.region.clone()))
         .unwrap_or_default();
-    let city = geo_sources
+    let raw_city = geo_sources
         .iter()
         .find_map(|g| (!g.city.is_empty()).then(|| g.city.clone()))
         .unwrap_or_default();
+    let consensus_peer_city = geo_sources
+        .iter()
+        .filter(|g| g.source == "ipinfo.io" || g.source == "ipquery.io")
+        .find_map(|g| (!g.city.is_empty()).then(|| g.city.clone()));
+    let city = crate::slot_passport::canonical_city(
+        (!country_code.is_empty()).then_some(country_code.as_str()),
+        (!region.is_empty()).then_some(region.as_str()),
+        (!raw_city.is_empty()).then_some(raw_city.as_str()),
+    )
+    .or(consensus_peer_city)
+    .unwrap_or(raw_city);
     let timezone = geo_sources
         .iter()
         .find_map(|g| (!g.timezone.is_empty()).then(|| g.timezone.clone()))
@@ -1772,6 +1783,7 @@ mod tests {
             source_statuses: &json!({}),
         });
         assert_eq!(out["rir"], "APNIC");
+        assert_eq!(out["city"], "Tokyo");
         assert_eq!(out["company_network"], "106.128.0.0/10 · 细分 106.178.135.0/24 (KDDI-NET)");
         assert_eq!(out["allocation_status"], "ALLOCATED PORTABLE");
         assert_eq!(out["asn_allocated"], "2024-04-17");

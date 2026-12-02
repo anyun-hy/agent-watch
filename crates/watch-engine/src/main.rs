@@ -73,6 +73,24 @@ fn bounded_input(limit: usize) -> Result<Value> {
     }
     claude_watch_runtime::storage::strict_json(&data)
 }
+fn optional_bounded_input(limit: usize) -> Option<Value> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return None;
+    }
+    let mut data = Vec::new();
+    if std::io::stdin()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .is_err()
+    {
+        return None;
+    }
+    if data.is_empty() || data.len() > limit {
+        return None;
+    }
+    claude_watch_runtime::storage::strict_json(&data).ok()
+}
 fn export_new(path: &Path, data: &[u8]) -> Result<()> {
     let path = if path.is_absolute() {
         path.to_path_buf()
@@ -233,8 +251,12 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         ("account", Some("check-slot")) => {
             let product = request.value("product").unwrap_or("claude");
             let slot = request.target.as_deref().unwrap_or("");
+            let extra = optional_bounded_input(8192);
             claude_watch_runtime::slot_passport_store::check_slot_passport(
-                &storage, product, slot, None,
+                &storage,
+                product,
+                slot,
+                extra.as_ref(),
             )
             .map(Some)
         }

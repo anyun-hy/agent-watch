@@ -30,6 +30,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Resolve release metadata
         id: meta
@@ -131,6 +133,19 @@ jobs:
           trap 'rm -f "$KEY_FILE"' EXIT
           printf '%s\n' "$PRIVATE_KEY_PEM" > "$KEY_FILE"
           mkdir -p release-assets
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -Fxv "$TAG" | head -n 1 || true)
+          {
+            echo "### Agent Watch v${APP_VERSION} (Build ${BUILD_NUMBER})"
+            echo ""
+            if [[ -n "$PREV_TAG" ]]; then
+              git log --no-merges --pretty=format:"- %s" "${PREV_TAG}..HEAD" | head -n 25
+              echo ""
+            else
+              git log --no-merges -n 10 --pretty=format:"- %s"
+              echo ""
+            fi
+          } > "$NOTES_FILE"
           ARCHIVE_URL="https://github.com/${REPO}/releases/download/${TAG}/${UPDATE_ZIP}"
           python3 tools/package-release-update.py \
             --app "monitor/build/Agent Watch.app" \
@@ -141,7 +156,8 @@ jobs:
             --archive-output "release-assets/${UPDATE_ZIP}" \
             --manifest-output "release-assets/release-manifest.json" \
             --private-key "$KEY_FILE" \
-            --public-key "crates/watch-core/src/default_release_public_key.pem"
+            --public-key "crates/watch-core/src/default_release_public_key.pem" \
+            --notes-file "$NOTES_FILE"
           cp "monitor/dist/${{ steps.meta.outputs.dmg_name }}" "release-assets/"
           cp "monitor/dist/${{ steps.meta.outputs.dmg_name }}.sha256" "release-assets/"
 
@@ -155,16 +171,16 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease || false }}
         run: |
           set -euo pipefail
-          NOTES="Agent Watch v${APP_VERSION} (Build ${BUILD_NUMBER}, macOS arm64 Seatbelt)."
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
           elif [[ "$PRERELEASE" == "true" ]]; then
             gh release create "$TAG" release-assets/* \
               --title "Agent Watch v${APP_VERSION} (Build ${BUILD_NUMBER})" \
-              --notes "$NOTES" \
+              --notes-file "$NOTES_FILE" \
               --prerelease
           else
             gh release create "$TAG" release-assets/* \
               --title "Agent Watch v${APP_VERSION} (Build ${BUILD_NUMBER})" \
-              --notes "$NOTES"
+              --notes-file "$NOTES_FILE"
           fi

@@ -1142,14 +1142,31 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     }
                     geo = json!({"ip":ip,"country":country,"timezone":timezone,
                         "country_source":"ipapi.is lookup","timezone_source":"ipapi.is lookup"});
-                    if let Some(city) = data
+                    let raw_region = data
+                        .get("region")
+                        .or_else(|| data.pointer("/location/state"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(reg) = raw_region {
+                        geo["region"] = json!(reg);
+                    }
+                    let raw_city = data
                         .get("city")
                         .or_else(|| data.pointer("/location/city"))
                         .and_then(Value::as_str)
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        geo["city"] = json!(city);
+                        .filter(|s| !s.is_empty());
+                    if let Some(norm_city) = claude_watch_core::slot_passport::canonical_city(
+                        country.as_deref(),
+                        raw_region,
+                        raw_city,
+                    ) {
+                        if let Some(rc) = raw_city.filter(|rc| !rc.eq_ignore_ascii_case(&norm_city))
+                        {
+                            geo["ward"] = json!(rc);
+                        }
+                        geo["city"] = json!(norm_city);
                     }
                     let is_dc = data.get("is_datacenter").and_then(Value::as_bool) == Some(true)
                         || data.get("hosting").and_then(Value::as_bool) == Some(true)
@@ -1242,13 +1259,27 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             if bound && country.as_deref() == trace["loc"].as_str() {
                                 geo = json!({"ip":ip,"country":country,"timezone":data.get("timezone").cloned().unwrap_or(Value::Null),
                                     "country_source":"ipinfo.io geoip fallback","timezone_source":"ipinfo.io geoip fallback"});
-                                if let Some(city) = data
+                                let fb_region = data
+                                    .get("region")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                if let Some(reg) = fb_region {
+                                    geo["region"] = json!(reg);
+                                }
+                                let fb_city = data
                                     .get("city")
                                     .and_then(Value::as_str)
                                     .map(str::trim)
-                                    .filter(|s| !s.is_empty())
+                                    .filter(|s| !s.is_empty());
+                                if let Some(norm_city) =
+                                    claude_watch_core::slot_passport::canonical_city(
+                                        country.as_deref(),
+                                        fb_region,
+                                        fb_city,
+                                    )
                                 {
-                                    geo["city"] = json!(city);
+                                    geo["city"] = json!(norm_city);
                                 }
                                 geo_sampled_at = Some(fallback.finished_at);
                             } else if country.is_some() && returned_ip.is_some() {

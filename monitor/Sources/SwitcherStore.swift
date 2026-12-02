@@ -350,6 +350,26 @@ struct BackgroundServiceRow: Decodable, Identifiable {
     }
 }
 struct PolicyIssue: Decodable, Identifiable { let id, title, detail: String }
+struct UpdateProgressModel: Decodable, Equatable {
+    let phase: String
+    let percent: Int?
+    let downloaded_bytes: UInt64?
+    let total_bytes: UInt64?
+    var stage_dir: String? = nil
+    let updated_at: Double?
+    let message: String?
+    let error_code: String?
+
+    var validStagedDir: String? {
+        guard let dir = stage_dir?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !dir.isEmpty,
+              FileManager.default.fileExists(atPath: dir) else {
+            return nil
+        }
+        return dir
+    }
+}
+
 struct UpdateStatusReceipt: Decodable, Equatable {
     let checked_at: Double?
     let status: String
@@ -357,14 +377,35 @@ struct UpdateStatusReceipt: Decodable, Equatable {
     let build: Int?
     let current_version: String?
     let current_build: Int?
+    var release_notes: String? = nil
+    var archive_size: UInt64? = nil
+    var staged_dir: String? = nil
+    var stage_dir: String? = nil
     let source_builtin: Bool?
     let message: String?
 
-    var isAvailable: Bool { status == "available" && !(version ?? "").isEmpty }
+    var isAvailable: Bool {
+        (status == "available" || status == "staged") && !(version ?? "").isEmpty
+    }
+    var validStagedDir: String? {
+        let raw = (staged_dir ?? stage_dir)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty, FileManager.default.fileExists(atPath: raw) else { return nil }
+        return raw
+    }
     var versionLabel: String {
         guard let version, !version.isEmpty else { return "" }
         if let build { return "v\(version) (Build \(build))" }
         return "v\(version)"
+    }
+    var currentVersionLabel: String {
+        guard let current_version, !current_version.isEmpty else { return "" }
+        if let current_build { return "v\(current_version) (Build \(current_build))" }
+        return "v\(current_version)"
+    }
+    var archiveSizeLabel: String? {
+        guard let bytes = archive_size, bytes > 0 else { return nil }
+        let mb = Double(bytes) / (1024.0 * 1024.0)
+        return String(format: "%.1f MB", mb)
     }
 }
 struct BackgroundServiceReceipt: Decodable {
@@ -439,10 +480,63 @@ struct SlotPassportModel: Codable, Equatable {
         ip_policy == "same_isp_city" ? "家宽同城同网重拨" : "静态锁死单 IP"
     }
 
+    static func canonicalDisplayCity(
+        countryCode: String?,
+        region: String?,
+        rawCity: String?
+    ) -> String? {
+        let cc = countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        let reg = region?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let city = rawCity?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch cc {
+        case "SG": return "Singapore"
+        case "HK": return "Hong Kong"
+        case "MO": return "Macau"
+        default: break
+        }
+        let regLower = reg.lowercased()
+        let cityCompact = city.lowercased().filter { $0.isLetter || $0.isNumber }
+        if cc == "JP" {
+            let tokyoWards: Set<String> = [
+                "hatsudai", "shibuya", "shinjuku", "nishishinjuku", "kabukicho",
+                "minato", "roppongi", "akasaka", "shinbashi", "odaiba",
+                "chiyoda", "marunouchi", "otemachi", "iidabashi", "akihabara",
+                "chuo", "ginza", "nihonbashi", "shinagawa", "meguro", "ebisu",
+                "setagaya", "shimokitazawa", "ota", "haneda", "nakano", "suginami",
+                "toshima", "ikebukuro", "bunkyo", "taito", "ueno", "asakusa",
+                "sumida", "koto", "kita", "arakawa", "itabashi", "nerima",
+                "adachi", "katsushika", "edogawa", "yoyogi", "sasazuka", "kichijoji"
+            ]
+            if regLower == "tokyo" || regLower == "tokyo-to" || tokyoWards.contains(cityCompact) {
+                return "Tokyo"
+            }
+        } else if cc == "KR" {
+            for m in ["Seoul", "Busan", "Incheon", "Daegu", "Daejeon", "Gwangju", "Ulsan"] {
+                if regLower.hasPrefix(m.lowercased()) { return m }
+            }
+        } else if cc == "TW" {
+            for m in ["New Taipei", "Taipei", "Taoyuan", "Taichung", "Tainan", "Kaohsiung"] {
+                if regLower.hasPrefix(m.lowercased()) { return m }
+            }
+        }
+        guard !city.isEmpty else { return nil }
+        for suffix in ["-to", "-shi", "-si", " Metropolis", " Prefecture", " Special City", " City"] {
+            if city.count > suffix.count && city.lowercased().hasSuffix(suffix.lowercased()) {
+                let base = String(city.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !base.isEmpty { return base }
+            }
+        }
+        return city
+    }
+
+    var canonicalCityDisplay: String? {
+        Self.canonicalDisplayCity(countryCode: bound_country, region: bound_region, rawCity: bound_city)
+    }
+
     var summaryBadgeText: String {
         let parts = [
             bound_country,
-            bound_city,
+            canonicalCityDisplay,
             bound_asn,
             bound_ip
         ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -1613,7 +1707,7 @@ final class SwitcherStore: ObservableObject {
             message = error.localizedDescription
         }
     }
-    func detectCurrentEnvironment() async -> Bool {
+    func detectCurrentEnvironment(refreshStun: Bool = false) async -> Bool {
         guard !busy && !readingEnvironment else { return false }
         readingEnvironment = true; detectionError = ""
         let activityToken = beginActivity("读取系统、检测出口并核对环境…")
@@ -1625,9 +1719,12 @@ final class SwitcherStore: ObservableObject {
             if isFixture, fixtureEnvironmentReadDelayNanoseconds > 0 {
                 try await Task.sleep(nanoseconds: fixtureEnvironmentReadDelayNanoseconds)
             }
+            var cmdArgs = ["environment", "--online", "--record", "--mode", "auto"]
+            if refreshStun { cmdArgs.append("--refresh-stun") }
+            let finalArgs = cmdArgs
             let data = isFixture ? Self.fixtureCurrentEnvironment(settings: savedSettings, initialization: fullInitializationFixture,
                 dnsReceipt: initializationDNSReceipt, webRTCReceipt: initializationWebRTCReceipt) : try await Task.detached {
-                try SwitcherCommandRunner.run(["environment", "--online", "--record", "--mode", "auto"], cancellation: cancellation)
+                try SwitcherCommandRunner.run(finalArgs, cancellation: cancellation)
             }.value
             try checkedSetupResult(data)
             let result = try JSONDecoder().decode(CurrentEnvironmentReceipt.self, from: data)
@@ -2195,17 +2292,27 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    func checkSlotPassport(_ product: MonitoredProduct, slot: String) async -> SlotPassportCheckResponse? {
+    func checkSlotPassport(
+        _ product: MonitoredProduct,
+        slot: String,
+        liveIntel: IpIntelReport? = nil
+    ) async -> SlotPassportCheckResponse? {
         let prodArg = product == .claude ? "claude" : "chatgpt"
+        let envGeo = currentEnvironment?.display_facts?.online?.geo
+        let envIP = currentEnvironment?.egress_reference?.ip ?? envGeo?.ip
         if isFixture && accountCommandFixture == nil {
-            let envGeo = currentEnvironment?.display_facts?.online?.geo
+            let normCity = SlotPassportModel.canonicalDisplayCity(
+                countryCode: currentEnvironment?.egress_reference?.country ?? envGeo?.country,
+                region: envGeo?.region ?? liveIntel?.region,
+                rawCity: envGeo?.city ?? liveIntel?.city
+            )
             let obs = LiveSlotObservationModel(
-                egress_ip: currentEnvironment?.egress_reference?.ip ?? envGeo?.ip,
+                egress_ip: envIP,
                 egress_country: currentEnvironment?.egress_reference?.country ?? envGeo?.country,
-                egress_city: envGeo?.city,
-                egress_region: envGeo?.region,
-                egress_asn: nil,
-                is_hosting: false,
+                egress_city: normCity,
+                egress_region: envGeo?.region ?? liveIntel?.region,
+                egress_asn: liveIntel?.asn.map { "AS\($0)" },
+                is_hosting: liveIntel?.is_datacenter ?? false,
                 system_timezone: TimeZone.current.identifier,
                 system_locale: Locale.current.identifier,
                 vpn_mode: "external",
@@ -2219,7 +2326,26 @@ final class SwitcherStore: ObservableObject {
             )
         }
         do {
-            let data = try await accountCommand(["account", "check-slot", slot, "--product", prodArg])
+            var extra: [String: Any] = [:]
+            if let ip = envIP, !ip.isEmpty { extra["ip"] = ip }
+            if let cc = currentEnvironment?.egress_reference?.country ?? envGeo?.country, !cc.isEmpty {
+                extra["country"] = cc
+            }
+            if let reg = envGeo?.region, !reg.isEmpty { extra["region"] = reg }
+            if let c = envGeo?.city, !c.isEmpty { extra["city"] = c }
+            if let r = liveIntel, r.isComplete, (envIP == nil || r.ip == envIP) {
+                if extra["region"] == nil, let reg = r.region, !reg.isEmpty { extra["region"] = reg }
+                if extra["city"] == nil, let c = r.city, !c.isEmpty { extra["city"] = c }
+                if let asn = r.asn { extra["asn"] = "AS\(asn)" }
+                if r.is_datacenter == true || r.is_proxy == true || r.is_tor == true {
+                    extra["is_hosting"] = true
+                }
+            }
+            let inputData = extra.isEmpty ? nil : (try? JSONSerialization.data(withJSONObject: extra))
+            let data = try await accountCommand(
+                ["account", "check-slot", slot, "--product", prodArg],
+                input: inputData
+            )
             return try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
         } catch {
             return nil
@@ -2576,7 +2702,14 @@ final class SwitcherStore: ObservableObject {
                     }
                 }
                 if args.first == "logs" { operationLog = raw["message"] as? String ?? "暂无操作记录" }
-                if args.first == "update", let decoded = try? JSONDecoder().decode(UpdateStatusReceipt.self, from: data) {
+                if args.first == "update", !args.contains("--install-staged"),
+                   var decoded = try? JSONDecoder().decode(UpdateStatusReceipt.self, from: data) {
+                    if decoded.release_notes == nil, decoded.version == updateStatus?.version {
+                        decoded.release_notes = updateStatus?.release_notes
+                    }
+                    if decoded.archive_size == nil, decoded.version == updateStatus?.version {
+                        decoded.archive_size = updateStatus?.archive_size
+                    }
                     updateStatus = decoded
                 }
                 if (args.starts(with: ["config", "set"]) || args.starts(with: ["config", "vpn-expectation-save"])) && !failure {

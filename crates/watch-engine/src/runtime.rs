@@ -457,7 +457,13 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 );
             }
             let (audit, guard_diagnostics) = if environment {
-                store.collect_environment(&mut host, &zones, request.launch_target(), options)?
+                store.collect_environment_with_stun(
+                    &mut host,
+                    &zones,
+                    request.launch_target(),
+                    options,
+                    request.flag("refresh-stun"),
+                )?
             } else if scope == AuditScope::Full {
                 (
                     store.collect_launch_preview(&mut host, &zones, request.launch_target(), options)?,

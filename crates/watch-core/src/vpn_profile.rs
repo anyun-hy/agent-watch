@@ -783,7 +783,7 @@ pub fn compile_singbox_config_with_interface(
             "type": "direct",
             "tag": "direct-dns-bootstrap",
             "bind_interface": iface,
-            "connect_timeout": "4s"
+            "connect_timeout": "3s"
         }));
         json!({
             "servers": [
@@ -794,12 +794,17 @@ pub fn compile_singbox_config_with_interface(
                 },
                 {
                     "tag": "dns-bootstrap",
-                    "address": "https://223.5.5.5/dns-query",
+                    "address": "udp://223.5.5.5",
+                    "detour": "direct-dns-bootstrap"
+                },
+                {
+                    "tag": "dns-bootstrap-secondary",
+                    "address": "udp://119.29.29.29",
                     "detour": "direct-dns-bootstrap"
                 },
                 {
                     "tag": "dns-bootstrap-backup",
-                    "address": "https://1.12.12.12/dns-query",
+                    "address": "https://223.5.5.5/dns-query",
                     "detour": "direct-dns-bootstrap"
                 }
             ],
@@ -934,16 +939,18 @@ pub fn compile_singbox_batch_probe_config_with_interface(
     } else {
         "prefer_ipv4"
     };
+    // Batch probe never couples DNS to `probe-out-0` (which would create a single point of
+    // failure if node 0 is offline). Probe requests hit pure-IP endpoints (`1.1.1.1` / `1.0.0.1`),
+    // so only `bootstrap_domains` (`node.server` hostnames) require bootstrap resolution.
     let dns = if bootstrap_domains.is_empty() {
         json!({
             "servers": [
                 {
-                    "tag": "dns-remote",
-                    "address": "https://1.1.1.1/dns-query",
-                    "detour": "probe-out-0"
+                    "tag": "dns-block",
+                    "address": "rcode://refused"
                 }
             ],
-            "final": "dns-remote",
+            "final": "dns-block",
             "strategy": dns_strategy
         })
     } else if let Some(iface) = clean_iface {
@@ -951,24 +958,23 @@ pub fn compile_singbox_batch_probe_config_with_interface(
             "type": "direct",
             "tag": "direct-dns-bootstrap",
             "bind_interface": iface,
-            "connect_timeout": "4s"
+            "connect_timeout": "3s"
         }));
         json!({
             "servers": [
                 {
-                    "tag": "dns-remote",
-                    "address": "https://1.1.1.1/dns-query",
-                    "detour": "probe-out-0"
-                },
-                {
                     "tag": "dns-bootstrap",
-                    "address": "https://223.5.5.5/dns-query",
+                    "address": "udp://223.5.5.5",
                     "detour": "direct-dns-bootstrap"
                 },
                 {
                     "tag": "dns-bootstrap-backup",
-                    "address": "https://1.12.12.12/dns-query",
+                    "address": "https://223.5.5.5/dns-query",
                     "detour": "direct-dns-bootstrap"
+                },
+                {
+                    "tag": "dns-block",
+                    "address": "rcode://refused"
                 }
             ],
             "rules": [
@@ -977,7 +983,7 @@ pub fn compile_singbox_batch_probe_config_with_interface(
                     "server": "dns-bootstrap"
                 }
             ],
-            "final": "dns-remote",
+            "final": "dns-block",
             "strategy": dns_strategy
         })
     } else {
@@ -985,14 +991,13 @@ pub fn compile_singbox_batch_probe_config_with_interface(
         json!({
             "servers": [
                 {
-                    "tag": "dns-remote",
-                    "address": "https://1.1.1.1/dns-query",
-                    "detour": "probe-out-0"
-                },
-                {
                     "tag": "dns-bootstrap",
                     "address": "local",
                     "detour": "direct-dns-bootstrap"
+                },
+                {
+                    "tag": "dns-block",
+                    "address": "rcode://refused"
                 }
             ],
             "rules": [
@@ -1001,7 +1006,7 @@ pub fn compile_singbox_batch_probe_config_with_interface(
                     "server": "dns-bootstrap"
                 }
             ],
-            "final": "dns-remote",
+            "final": "dns-block",
             "strategy": dns_strategy
         })
     };
@@ -2844,11 +2849,15 @@ vless://00000000-0000-4000-8000-000000000009@edge.example.org:443?security=tls&s
         assert_eq!(single_hop["outbounds"][2]["bind_interface"], "en0");
         assert_eq!(
             single_hop["dns"]["servers"][1]["address"],
-            "https://223.5.5.5/dns-query"
+            "udp://223.5.5.5"
         );
         assert_eq!(
             single_hop["dns"]["servers"][2]["address"],
-            "https://1.12.12.12/dns-query"
+            "udp://119.29.29.29"
+        );
+        assert_eq!(
+            single_hop["dns"]["servers"][3]["address"],
+            "https://223.5.5.5/dns-query"
         );
         assert_eq!(single_hop["dns"]["strategy"], "ipv4_only");
         assert_eq!(single_hop["route"]["final"], "block");
@@ -2859,7 +2868,10 @@ vless://00000000-0000-4000-8000-000000000009@edge.example.org:443?security=tls&s
         )
         .unwrap();
         assert_eq!(batch_single_hop["dns"]["strategy"], "ipv4_only");
+        assert_eq!(batch_single_hop["dns"]["final"], "dns-block");
+        assert!(!batch_single_hop["dns"].to_string().contains("probe-out-0"));
         assert_eq!(batch["dns"]["strategy"], "prefer_ipv4");
+        assert!(!batch["dns"].to_string().contains("probe-out-0"));
     }
 
     #[test]

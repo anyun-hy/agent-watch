@@ -42,13 +42,24 @@ final class LeakCheckStore: ObservableObject {
         if let provider = automaticContextProvider { return provider() }
         return contextProvider?()
     }
-    func start(_ kind: LeakKind) { start(kind, force: false) }
+    func start(_ kind: LeakKind, force: Bool = false) {
+        runCheck(kind, force: force)
+    }
+    func forceRefresh(_ kind: LeakKind) {
+        runCheck(kind, force: true)
+    }
     func autoLoadIfNeeded(_ kind: LeakKind) {
         guard !isFixture, evidenceTransport == nil else { return }
-        guard state(kind).result == nil, !state(kind).running, currentContext() != nil else { return }
-        start(kind, force: false)
+        guard !state(kind).running, currentContext() != nil else { return }
+        if let res = state(kind).result {
+            let age = Date().timeIntervalSince1970 - res.finishedAt
+            guard age > 900 || state(kind).verdict.state != .matched else { return }
+            runCheck(kind, force: true)
+            return
+        }
+        runCheck(kind, force: false)
     }
-    private func start(_ kind: LeakKind, force: Bool) {
+    private func runCheck(_ kind: LeakKind, force: Bool) {
         guard !state(kind).running else { return }
         guard let context = currentContext(), !context.isEmpty else {
             fail(kind, code: "context_unavailable", detail: "当前代理上下文不可用，请等待后台采样就绪。")

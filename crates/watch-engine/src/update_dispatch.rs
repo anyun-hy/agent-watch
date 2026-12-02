@@ -11,7 +11,9 @@ use claude_watch_runtime::{
     release_native::{FixedCommand, FixedCommandExecutor, NativeRelease, SystemExecutor},
     storage::{Paths, StateStore},
     update::{
-        record_update_status, ConfiguredTransport, UpdatePaths, Updater, VerifiedUpdateStage,
+        fetch_github_release_notes_fallback, read_update_status, record_update_progress,
+        record_update_status, ConfiguredTransport, ProgressConfiguredTransport, UpdatePaths,
+        Updater, VerifiedUpdateStage,
     },
 };
 use serde_json::{json, Value};
@@ -71,7 +73,7 @@ fn validate_staged_dir(base: &Path, raw: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn sweep_stale_update_stages(base: &Path) {
-    let max_age = Duration::from_secs(30 * 60);
+    let max_age = Duration::from_secs(2 * 60 * 60);
     let Ok(entries) = fs::read_dir(base) else {
         return;
     };
@@ -109,9 +111,30 @@ fn install_verified_app(
     stage_dir: &Path,
     relaunch: bool,
 ) -> Result<Value> {
+    record_update_progress(
+        storage,
+        &json!({
+            "schema": 1,
+            "phase": "installing",
+            "percent": 92,
+            "updated_at": native::now(),
+            "message": "正在原子替换应用与后台网关组件（保留全部账号、槽位与 VPN 配置）…"
+        }),
+    );
     let staged_app = stage_dir.join("payload/app").join(APP_NAME);
     if !staged_app.is_dir() {
         let _ = fs::remove_dir_all(stage_dir);
+        record_update_progress(
+            storage,
+            &json!({
+                "schema": 1,
+                "phase": "failed",
+                "percent": 92,
+                "error_code": "release_incomplete",
+                "updated_at": native::now(),
+                "message": "已校验的更新应用目录缺失"
+            }),
+        );
         return Err(CoreError::new(
             "release_incomplete",
             "已校验的更新应用目录缺失",
@@ -141,6 +164,17 @@ fn install_verified_app(
     let identity = match install_result {
         Ok(identity) => identity,
         Err(error) => {
+            record_update_progress(
+                storage,
+                &json!({
+                    "schema": 1,
+                    "phase": "failed",
+                    "percent": 92,
+                    "error_code": error.code,
+                    "updated_at": native::now(),
+                    "message": format!("应用更新替换未完成：{}", error.message),
+                }),
+            );
             record_update_status(
                 storage,
                 &json!({
@@ -155,6 +189,16 @@ fn install_verified_app(
         }
     };
     let now = native::now();
+    record_update_progress(
+        storage,
+        &json!({
+            "schema": 1,
+            "phase": "relaunching",
+            "percent": 100,
+            "updated_at": now,
+            "message": "应用与后台更新完成，正在重新打开新版 Agent Watch…"
+        }),
+    );
     record_update_status(
         storage,
         &json!({
@@ -282,6 +326,24 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
     if let Some(raw_stage) = request.value("install-staged") {
         request.require_apply()?;
         let stage_dir = validate_staged_dir(&paths.base(), raw_stage)?;
+        if request.flag("detach") {
+            record_update_progress(
+                &storage,
+                &json!({
+                    "schema": 1,
+                    "phase": "installing",
+                    "percent": 95,
+                    "stage_dir": stage_dir.display().to_string(),
+                    "updated_at": native::now(),
+                    "message": "正在退出当前窗口、替换新版应用并自动重新启动…"
+                }),
+            );
+            spawn_detached_staged_install(&paths, &stage_dir, request.flag("relaunch"))?;
+            return Ok(Some(json!({
+                "status": "installing",
+                "message": "正在重启软件并应用已校验的新版本（保留全部配置与账号）…"
+            })));
+        }
         // Give the parent GUI IPC response a brief window to flush before stopping the app.
         std::thread::sleep(Duration::from_millis(350));
         return Ok(Some(install_verified_app(
@@ -328,31 +390,60 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
 
     sweep_stale_update_stages(&paths.base());
 
-    let mut updater = Updater {
-        paths: UpdatePaths {
-            base: paths.base(),
-            app: PathBuf::from("/Applications").join(APP_NAME),
-            watch: paths.watch(),
-            backend: paths.watch().join("claude-watch.sh"),
-        },
-        os: NativeRelease::production(&paths.home, uid),
-        transport: ConfiguredTransport {
-            proxy_url: preferred_update_proxy(&config),
-        },
-    };
+    let proxy_candidate = preferred_update_proxy(&config);
 
     // Unattended scheduled checks (`--auto`) and read-only checks (no `--apply`)
     // never pop administrator dialogs or interrupt an open GUI; they check the
     // signed manifest and persist the redacted status for UI display.
     if !request.flag("apply") || request.flag("auto") {
+        let mut updater = Updater {
+            paths: UpdatePaths {
+                base: paths.base(),
+                app: PathBuf::from("/Applications").join(APP_NAME),
+                watch: paths.watch(),
+                backend: paths.watch().join("claude-watch.sh"),
+            },
+            os: NativeRelease::production(&paths.home, uid),
+            transport: ConfiguredTransport {
+                proxy_url: proxy_candidate.clone(),
+            },
+        };
         let mut receipt = updater.check(&source.url, &source.public_key, false)?;
         receipt["source_builtin"] = json!(source.is_builtin);
+        if receipt["status"] == "available"
+            && receipt["release_notes"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            if let Some(ver) = receipt["version"].as_str() {
+                if let Some(notes) = fetch_github_release_notes_fallback(
+                    &source.url,
+                    ver,
+                    proxy_candidate.as_deref(),
+                ) {
+                    receipt["release_notes"] = json!(notes);
+                }
+            }
+        }
         if request.flag("auto") && receipt["status"] == "available" {
             receipt["interactive_install_required"] = json!(true);
             receipt["message"] = json!(format!(
                 "{}；请在 Agent Watch 界面点击「下载并安装更新」完成替换",
                 receipt["message"].as_str().unwrap_or("发现新版本")
             ));
+        }
+        let prev_status = read_update_status(&storage);
+        let retained_staged_dir = prev_status
+            .get("staged_dir")
+            .and_then(Value::as_str)
+            .filter(|dir| {
+                prev_status.get("version") == receipt.get("version")
+                    && prev_status.get("build") == receipt.get("build")
+                    && validate_staged_dir(&paths.base(), dir).is_ok()
+            })
+            .map(str::to_owned);
+        if let Some(ref dir) = retained_staged_dir {
+            receipt["staged_dir"] = json!(dir);
         }
         record_update_status(
             &storage,
@@ -364,6 +455,9 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "build": receipt["build"],
                 "current_version": receipt["current_version"],
                 "current_build": receipt["current_build"],
+                "release_notes": receipt["release_notes"],
+                "archive_size": receipt["archive_size"],
+                "staged_dir": retained_staged_dir,
                 "source_builtin": source.is_builtin,
                 "message": receipt["message"]
             }),
@@ -371,11 +465,47 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         return Ok(Some(receipt));
     }
 
+    let size_hint = read_update_status(&storage)
+        .get("archive_size")
+        .and_then(Value::as_u64);
+    let mut updater = Updater {
+        paths: UpdatePaths {
+            base: paths.base(),
+            app: PathBuf::from("/Applications").join(APP_NAME),
+            watch: paths.watch(),
+            backend: paths.watch().join("claude-watch.sh"),
+        },
+        os: NativeRelease::production(&paths.home, uid),
+        transport: ProgressConfiguredTransport {
+            proxy_url: proxy_candidate,
+            storage: storage.clone(),
+            total_bytes_hint: size_hint,
+        },
+    };
+
     // Interactive apply: download and cryptographically verify the signed release
     // FIRST while the running app stays untouched, then hand off to the single
     // authoritative `AppLifecycle::apply` (preserving all user data and updating
     // Seatbelt root gateway component pins atomically).
-    match updater.fetch_and_verify_staging(&source.url, &source.public_key)? {
+    let stage_outcome = updater.fetch_and_verify_staging(&source.url, &source.public_key);
+    let stage = match stage_outcome {
+        Ok(s) => s,
+        Err(error) => {
+            record_update_progress(
+                &storage,
+                &json!({
+                    "schema": 1,
+                    "phase": "failed",
+                    "percent": 0,
+                    "error_code": error.code,
+                    "updated_at": native::now(),
+                    "message": error.message,
+                }),
+            );
+            return Err(error);
+        }
+    };
+    match stage {
         VerifiedUpdateStage::Current {
             current_version,
             current_build,
@@ -404,13 +534,86 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         VerifiedUpdateStage::Available {
             stage_dir,
             release,
+            current_version,
+            current_build,
             ..
         } => {
+            if request.flag("stage-only") {
+                let stage_str = stage_dir.display().to_string();
+                let prev = read_update_status(&storage);
+                let total_bytes = prev.get("archive_size").and_then(Value::as_u64);
+                record_update_progress(
+                    &storage,
+                    &json!({
+                        "schema": 1,
+                        "phase": "ready_to_restart",
+                        "percent": 100,
+                        "downloaded_bytes": total_bytes,
+                        "total_bytes": total_bytes,
+                        "stage_dir": stage_str,
+                        "version": release.version,
+                        "build": release.build,
+                        "updated_at": native::now(),
+                        "message": "更新包已下载并通过全部签名与文件哈希校验，请点击「立即重启软件」完成更新。"
+                    }),
+                );
+                record_update_status(
+                    &storage,
+                    &json!({
+                        "schema": 1,
+                        "checked_at": native::now(),
+                        "status": "available",
+                        "version": release.version,
+                        "build": release.build,
+                        "current_version": current_version,
+                        "current_build": current_build,
+                        "release_notes": prev.get("release_notes").cloned().unwrap_or(Value::Null),
+                        "archive_size": prev.get("archive_size").cloned().unwrap_or(Value::Null),
+                        "staged_dir": stage_str,
+                        "source_builtin": source.is_builtin,
+                        "message": "新版本更新包已下载就绪，点击「立即重启软件」即可完成升级"
+                    }),
+                );
+                return Ok(Some(json!({
+                    "status": "staged",
+                    "stage_dir": stage_str,
+                    "staged_dir": stage_str,
+                    "version": release.version,
+                    "build": release.build,
+                    "current_version": current_version,
+                    "current_build": current_build,
+                    "release_notes": prev.get("release_notes").cloned().unwrap_or(Value::Null),
+                    "archive_size": prev.get("archive_size").cloned().unwrap_or(Value::Null),
+                    "source_builtin": source.is_builtin,
+                    "message": "更新包已下载并通过全部校验，点击「立即重启软件」即可生效。"
+                })));
+            }
+            record_update_progress(
+                &storage,
+                &json!({
+                    "schema": 1,
+                    "phase": "installing",
+                    "percent": 88,
+                    "updated_at": native::now(),
+                    "message": "签名与全文件哈希校验通过，准备替换应用并自动重开新版…"
+                }),
+            );
             if request.flag("detach") {
                 if let Err(error) =
                     spawn_detached_staged_install(&paths, &stage_dir, request.flag("relaunch"))
                 {
                     let _ = fs::remove_dir_all(&stage_dir);
+                    record_update_progress(
+                        &storage,
+                        &json!({
+                            "schema": 1,
+                            "phase": "failed",
+                            "percent": 88,
+                            "error_code": error.code,
+                            "updated_at": native::now(),
+                            "message": error.message,
+                        }),
+                    );
                     return Err(error);
                 }
                 return Ok(Some(json!({

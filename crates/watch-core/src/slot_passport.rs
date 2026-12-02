@@ -143,17 +143,23 @@ pub fn normalize_city_key(raw: Option<&str>) -> Option<String> {
     for suffix in [
         "-to",
         "-shi",
+        "-si",
         "-ku",
+        "-gu",
         "-fu",
+        " special city",
+        " metropolitan city",
         " city",
         " prefecture",
         " metropolis",
         " ward",
+        " district",
         "都",
         "市",
         "府",
         "県",
         "县",
+        "区",
     ] {
         if let Some(stripped) = lower.strip_suffix(suffix) {
             let trimmed = stripped.trim();
@@ -170,44 +176,214 @@ pub fn normalize_city_key(raw: Option<&str>) -> Option<String> {
     (!compact.is_empty()).then_some(compact)
 }
 
-/// Checks whether bound and observed city/region pairs belong to the same city or
-/// metropolitan region (e.g. ward `Hatsudai` within prefecture `Tokyo` vs `Tokyo`),
+fn is_tokyo_ward_or_neighborhood(compact_key: &str) -> bool {
+    matches!(
+        compact_key,
+        "hatsudai"
+            | "shibuya"
+            | "shinjuku"
+            | "nishishinjuku"
+            | "kabukicho"
+            | "minato"
+            | "roppongi"
+            | "akasaka"
+            | "shinbashi"
+            | "odaiba"
+            | "chiyoda"
+            | "marunouchi"
+            | "otemachi"
+            | "iidabashi"
+            | "akihabara"
+            | "kanda"
+            | "chuo"
+            | "ginza"
+            | "nihonbashi"
+            | "tsukiji"
+            | "shinagawa"
+            | "osaki"
+            | "gotanda"
+            | "meguro"
+            | "ebisu"
+            | "daikanyama"
+            | "setagaya"
+            | "shimokitazawa"
+            | "sangenjaya"
+            | "ota"
+            | "kamata"
+            | "haneda"
+            | "nakano"
+            | "suginami"
+            | "koenji"
+            | "ogikubo"
+            | "toshima"
+            | "ikebukuro"
+            | "bunkyo"
+            | "hongou"
+            | "taito"
+            | "ueno"
+            | "asakusa"
+            | "sumida"
+            | "kinshicho"
+            | "oshiage"
+            | "koto"
+            | "toyosu"
+            | "ariake"
+            | "kita"
+            | "akabane"
+            | "arakawa"
+            | "nippori"
+            | "itabashi"
+            | "nerima"
+            | "adachi"
+            | "kitasenju"
+            | "katsushika"
+            | "edogawa"
+            | "kasai"
+            | "yoyogi"
+            | "sasazuka"
+            | "harajuku"
+            | "omotesando"
+            | "aoyama"
+            | "kichijoji"
+            | "mitaka"
+            | "musashino"
+    )
+}
+
+fn clean_municipality_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for (suffix, keep) in [
+        ("-to", ""),
+        ("-shi", ""),
+        ("-si", ""),
+        (" Metropolis", ""),
+        (" Prefecture", ""),
+        (" Special City", ""),
+        (" Metropolitan City", ""),
+        (" City", ""),
+    ] {
+        if trimmed.len() > suffix.len()
+            && trimmed[trimmed.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            let base = trimmed[..trimmed.len() - suffix.len()].trim();
+            if !base.is_empty() {
+                return format!("{base}{keep}");
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
+/// Normalizes provider-specific GeoIP location fields into a canonical municipal/metropolitan
+/// city name so micro-neighborhood/street labels from `ipapi.is` (e.g. `Hatsudai` inside
+/// `state: Tokyo`) never masquerade as distinct cities or conflict with city-level providers
+/// (`ipinfo.io` / `ipquery.io` returning `Tokyo`).
+pub fn canonical_city(
+    country_code: Option<&str>,
+    region: Option<&str>,
+    raw_city: Option<&str>,
+) -> Option<String> {
+    let cc = country_code
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+    let reg = region.map(str::trim).filter(|s| !s.is_empty());
+    let city = raw_city.map(str::trim).filter(|s| !s.is_empty());
+
+    match cc.as_deref() {
+        Some("SG") => return Some("Singapore".into()),
+        Some("HK") => return Some("Hong Kong".into()),
+        Some("MO") => return Some("Macau".into()),
+        _ => {}
+    }
+
+    let reg_key = normalize_city_key(reg);
+    let city_key = normalize_city_key(city);
+
+    match cc.as_deref() {
+        Some("JP") => {
+            if reg_key.as_deref() == Some("tokyo")
+                || reg_key.as_deref() == Some("东京都")
+                || reg_key.as_deref() == Some("東京")
+                || city_key.as_deref().is_some_and(is_tokyo_ward_or_neighborhood)
+            {
+                return Some("Tokyo".into());
+            }
+            if reg_key.as_deref() == Some("osaka") {
+                if let Some(ck) = city_key.as_deref() {
+                    if matches!(
+                        ck,
+                        "osaka" | "umeda" | "namba" | "shinsaibashi" | "tennoji" | "yodogawa" | "naniwa"
+                    ) {
+                        return Some("Osaka".into());
+                    }
+                } else {
+                    return Some("Osaka".into());
+                }
+            }
+        }
+        Some("KR") => {
+            if let Some(rk) = reg_key.as_deref() {
+                let metro = match rk {
+                    "seoul" => Some("Seoul"),
+                    "busan" => Some("Busan"),
+                    "incheon" => Some("Incheon"),
+                    "daegu" => Some("Daegu"),
+                    "daejeon" => Some("Daejeon"),
+                    "gwangju" => Some("Gwangju"),
+                    "ulsan" => Some("Ulsan"),
+                    _ => None,
+                };
+                if let Some(m) = metro {
+                    return Some(m.into());
+                }
+            }
+        }
+        Some("TW") => {
+            if let Some(rk) = reg_key.as_deref() {
+                let metro = match rk {
+                    "taipei" => Some("Taipei"),
+                    "newtaipei" => Some("New Taipei"),
+                    "taoyuan" => Some("Taoyuan"),
+                    "taichung" => Some("Taichung"),
+                    "tainan" => Some("Tainan"),
+                    "kaohsiung" => Some("Kaohsiung"),
+                    _ => None,
+                };
+                if let Some(m) = metro {
+                    return Some(m.into());
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(c) = city {
+        return Some(clean_municipality_display(c));
+    }
+    None
+}
+
+/// Checks whether bound and observed city/region pairs belong to the same canonical city,
 /// while strictly rejecting real cross-city jumps (`Tokyo` -> `Osaka`, `Los Angeles` -> `New York`).
 pub fn geo_locations_compatible(
+    bound_country: Option<&str>,
     bound_city: Option<&str>,
     bound_region: Option<&str>,
+    obs_country: Option<&str>,
     obs_city: Option<&str>,
     obs_region: Option<&str>,
 ) -> bool {
-    let bc = normalize_city_key(bound_city);
-    let br = normalize_city_key(bound_region);
-    if bc.is_none() && br.is_none() {
+    let bc = canonical_city(bound_country, bound_region, bound_city)
+        .and_then(|s| normalize_city_key(Some(&s)));
+    let Some(exp_city) = bc else {
         return true;
-    }
-    let oc = normalize_city_key(obs_city);
-    let or = normalize_city_key(obs_region);
-
-    if let (Some(c1), Some(c2)) = (bc.as_deref(), oc.as_deref()) {
-        if c1 == c2 {
-            return true;
-        }
-    }
-    if let (Some(r1), Some(r2)) = (br.as_deref(), or.as_deref()) {
-        if r1 == r2 {
-            return true;
-        }
-    }
-    if let (Some(c2), Some(r1)) = (oc.as_deref(), br.as_deref()) {
-        if c2 == r1 {
-            return true;
-        }
-    }
-    if let (Some(r2), Some(c1)) = (or.as_deref(), bc.as_deref()) {
-        if r2 == c1 {
-            return true;
-        }
-    }
-    false
+    };
+    let oc = canonical_city(obs_country, obs_region, obs_city)
+        .and_then(|s| normalize_city_key(Some(&s)));
+    let Some(cur_city) = oc else {
+        return false;
+    };
+    exp_city == cur_city
 }
 
 pub fn cities_or_regions_compatible(
@@ -215,8 +391,10 @@ pub fn cities_or_regions_compatible(
     obs: &LiveSlotObservation,
 ) -> bool {
     geo_locations_compatible(
+        Some(passport.bound_country.as_str()),
         passport.bound_city.as_deref(),
         passport.bound_region.as_deref(),
+        obs.egress_country.as_deref(),
         obs.egress_city.as_deref(),
         obs.egress_region.as_deref(),
     )
@@ -397,90 +575,73 @@ pub fn evaluate_slot_passport(
                 }
             }
             SlotIpPolicy::SameIspCity => {
-                let country_matched =
-                    expected_cc.is_empty() || live_cc.as_deref() == Some(expected_cc.as_str());
-                let same_ip_fast_pass = passport.bound_ip.as_deref().map(str::trim) == Some(cur_ip)
-                    && country_matched
-                    && !obs.is_hosting;
-
-                if same_ip_fast_pass {
-                    // Same-IP Identity Fast-Pass: public IP has not changed, country matches,
-                    // and exit is non-hosting. Enforce ASN only when both ASNs are known and
-                    // differ; never fail city on GeoIP ward-vs-city string variance.
-                    if let (Some(exp_asn), Some(cur_asn)) = (
-                        normalize_asn(passport.bound_asn.as_deref()),
-                        normalize_asn(obs.egress_asn.as_deref()),
-                    ) {
-                        if cur_asn != exp_asn {
-                            blockers.push(SlotPassportBlocker {
-                                code: "slot_asn_changed".into(),
-                                field: "asn".into(),
-                                expected: exp_asn.clone(),
-                                observed: cur_asn.clone(),
-                                detail: format!(
-                                    "宽带运营商变化阻断：槽位 {} 绑定运营商为 {}，当前为 {}（真实家庭重拨不会跨运营商）。",
-                                    passport.slot, exp_asn, cur_asn
-                                ),
-                            });
-                        }
-                    }
-                    if blockers.is_empty() {
-                        subnet_note = Some("同城同运营商 · IP 未变".into());
-                    }
-                } else {
-                    // Check ASN continuity (strictly forbid ISP / datacenter jumps)
-                    if let Some(exp_asn) = normalize_asn(passport.bound_asn.as_deref()) {
-                        let cur_asn = normalize_asn(obs.egress_asn.as_deref());
-                        if cur_asn.as_deref() != Some(exp_asn.as_str()) {
-                            blockers.push(SlotPassportBlocker {
-                                code: "slot_asn_changed".into(),
-                                field: "asn".into(),
-                                expected: exp_asn.clone(),
-                                observed: cur_asn.clone().unwrap_or_else(|| "未识别 ASN".into()),
-                                detail: format!(
-                                    "宽带运营商变化阻断：槽位 {} 绑定运营商为 {}，当前为 {}（真实家庭重拨不会跨运营商）。",
-                                    passport.slot,
-                                    exp_asn,
-                                    cur_asn.unwrap_or_else(|| "未识别".into())
-                                ),
-                            });
-                        }
-                    }
-                    // Check City / Region continuity (strictly forbid impossible travel, e.g. Tokyo -> Osaka)
-                    if !cities_or_regions_compatible(passport, obs) {
-                        let exp_display = passport
-                            .bound_city
-                            .as_deref()
-                            .or(passport.bound_region.as_deref())
-                            .unwrap_or("");
-                        let cur_display = obs
-                            .egress_city
-                            .as_deref()
-                            .or(obs.egress_region.as_deref())
-                            .unwrap_or("未识别城市");
+                // Always verify ASN continuity (never skip when IP is unchanged)
+                if let Some(exp_asn) = normalize_asn(passport.bound_asn.as_deref()) {
+                    let cur_asn = normalize_asn(obs.egress_asn.as_deref());
+                    if cur_asn.as_deref() != Some(exp_asn.as_str()) {
                         blockers.push(SlotPassportBlocker {
-                            code: "slot_city_impossible_travel".into(),
-                            field: "city".into(),
-                            expected: exp_display.to_owned(),
-                            observed: cur_display.to_owned(),
+                            code: "slot_asn_changed".into(),
+                            field: "asn".into(),
+                            expected: exp_asn.clone(),
+                            observed: cur_asn.clone().unwrap_or_else(|| "未识别 ASN".into()),
                             detail: format!(
-                                "跨城瞬移阻断：槽位 {} 固定城市为「{exp_display}」，当前出口位于「{cur_display}」，禁止跨城跳变启动！",
-                                passport.slot
+                                "宽带运营商变化阻断：槽位 {} 绑定运营商为 {}，当前为 {}（真实家庭重拨不会跨运营商）。",
+                                passport.slot,
+                                exp_asn,
+                                cur_asn.unwrap_or_else(|| "未识别".into())
                             ),
                         });
                     }
-                    // Subnet proximity note when IP rotated cleanly within same ISP + City/Metro
-                    if blockers.is_empty() {
-                        if passport.bound_ip.as_deref().map(str::trim) == Some(cur_ip) {
-                            subnet_note = Some("同城同运营商 · IP 未变".into());
-                        } else if let Some((c24, c16)) = ipv4_or_v6_prefixes(cur_ip) {
-                            if passport.bound_cidr24.as_deref() == Some(c24.as_str()) {
-                                subnet_note = Some(format!("同 /24 局端网段正常重拨（{c24}）"));
-                            } else if passport.bound_cidr16.as_deref() == Some(c16.as_str()) {
-                                subnet_note = Some(format!("同 /16 运营商大段正常重拨（{c16}）"));
-                            } else {
-                                subnet_note = Some("同城同运营商局端地址池正常重拨".into());
-                            }
+                }
+                // Always verify canonical City continuity (never skip city verification!)
+                let exp_canonical = canonical_city(
+                    Some(passport.bound_country.as_str()),
+                    passport.bound_region.as_deref(),
+                    passport.bound_city.as_deref(),
+                );
+                let cur_canonical = canonical_city(
+                    obs.egress_country.as_deref(),
+                    obs.egress_region.as_deref(),
+                    obs.egress_city.as_deref(),
+                );
+                if let Some(ref exp_city) = exp_canonical {
+                    match cur_canonical.as_deref() {
+                        None => blockers.push(SlotPassportBlocker {
+                            code: "slot_city_unconfirmed".into(),
+                            field: "city".into(),
+                            expected: exp_city.clone(),
+                            observed: "未采样".into(),
+                            detail: format!(
+                                "尚未读取到当前出口所属城市（槽位 {} 要求固定于「{exp_city}」），请先完成实时预检。",
+                                passport.slot
+                            ),
+                        }),
+                        Some(cur_city) if !cities_or_regions_compatible(passport, obs) => {
+                            blockers.push(SlotPassportBlocker {
+                                code: "slot_city_impossible_travel".into(),
+                                field: "city".into(),
+                                expected: exp_city.clone(),
+                                observed: cur_city.to_owned(),
+                                detail: format!(
+                                    "跨城瞬移阻断：槽位 {} 固定城市为「{exp_city}」，当前出口位于「{cur_city}」，禁止跨城跳变启动！",
+                                    passport.slot
+                                ),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                // Subnet proximity note when all real checks pass
+                if blockers.is_empty() {
+                    if passport.bound_ip.as_deref().map(str::trim) == Some(cur_ip) {
+                        subnet_note = Some("同城同运营商 · IP 未变".into());
+                    } else if let Some((c24, c16)) = ipv4_or_v6_prefixes(cur_ip) {
+                        if passport.bound_cidr24.as_deref() == Some(c24.as_str()) {
+                            subnet_note = Some(format!("同 /24 局端网段正常重拨（{c24}）"));
+                        } else if passport.bound_cidr16.as_deref() == Some(c16.as_str()) {
+                            subnet_note = Some(format!("同 /16 运营商大段正常重拨（{c16}）"));
+                        } else {
+                            subnet_note = Some("同城同运营商局端地址池正常重拨".into());
                         }
                     }
                 }
@@ -679,9 +840,32 @@ mod tests {
     }
 
     #[test]
-    fn hatsudai_ward_vs_tokyo_same_ip_fast_pass_and_metro_redial_pass_while_cross_city_blocks() {
-        // (a) Unchanged IP `222.10.88.38` with legacy `bound_city = "Hatsudai"` (`bound_region = None`)
-        // and `obs.egress_city = "Tokyo"` MUST pass via Same-IP Identity Fast-Pass!
+    fn canonical_city_normalizes_hatsudai_ward_to_tokyo_and_enforces_real_verification() {
+        assert_eq!(
+            canonical_city(Some("JP"), Some("Tokyo"), Some("Hatsudai")).as_deref(),
+            Some("Tokyo")
+        );
+        assert_eq!(
+            canonical_city(Some("JP"), None, Some("Hatsudai")).as_deref(),
+            Some("Tokyo")
+        );
+        assert_eq!(
+            canonical_city(Some("KR"), Some("Seoul"), Some("Gangnam-gu")).as_deref(),
+            Some("Seoul")
+        );
+        assert_eq!(
+            canonical_city(Some("TW"), Some("Taipei"), Some("Da'an")).as_deref(),
+            Some("Taipei")
+        );
+        assert_eq!(
+            canonical_city(Some("SG"), Some("Central Singapore"), Some("Queenstown")).as_deref(),
+            Some("Singapore")
+        );
+        assert_eq!(
+            canonical_city(Some("US"), Some("California"), Some("Los Angeles")).as_deref(),
+            Some("Los Angeles")
+        );
+
         let mut passport = sample_jp_passport("A", SlotIpPolicy::SameIspCity);
         passport.bound_ip = Some("222.10.88.38".into());
         passport.bound_cidr24 = Some("222.10.88.0/24".into());
@@ -693,8 +877,8 @@ mod tests {
             egress_ip: Some("222.10.88.38".into()),
             egress_country: Some("JP".into()),
             egress_city: Some("Tokyo".into()),
-            egress_region: None,
-            egress_asn: None, // even when ASN was not re-sampled on lightweight preflight
+            egress_region: Some("Tokyo".into()),
+            egress_asn: Some("AS2516".into()),
             is_hosting: false,
             system_timezone: Some("Asia/Tokyo".into()),
             system_locale: Some("en_JP".into()),
@@ -705,22 +889,36 @@ mod tests {
         let same_ip_verdict = evaluate_slot_passport(&passport, &same_ip_obs, None);
         assert!(
             same_ip_verdict.passed,
-            "unchanged IP 222.10.88.38 must pass despite Hatsudai vs Tokyo: {same_ip_verdict:?}"
+            "Hatsudai normalized to Tokyo with matching AS2516 must pass: {same_ip_verdict:?}"
         );
         assert_eq!(
             same_ip_verdict.subnet_note.as_deref(),
             Some("同城同运营商 · IP 未变")
         );
 
-        // If both ASNs are known on same IP and actually differ, ASN check still blocks!
+        // Missing ASN or missing City MUST NOT silently pass even when IP matches!
+        let mut missing_city_obs = same_ip_obs.clone();
+        missing_city_obs.egress_city = None;
+        missing_city_obs.egress_region = None;
+        let missing_city = evaluate_slot_passport(&passport, &missing_city_obs, None);
+        assert!(!missing_city.passed);
+        assert_eq!(missing_city.blockers[0].code, "slot_city_unconfirmed");
+
         let mut asn_mismatch_obs = same_ip_obs.clone();
         asn_mismatch_obs.egress_asn = Some("AS16509".into());
         let asn_mismatch = evaluate_slot_passport(&passport, &asn_mismatch_obs, None);
         assert!(!asn_mismatch.passed);
         assert_eq!(asn_mismatch.blockers[0].code, "slot_asn_changed");
 
-        // (b) Redialed IP `222.10.91.12` with `bound_city = "Hatsudai", bound_region = "Tokyo", bound_asn = "AS2516"`
-        // and `obs = Tokyo / AS2516` MUST pass via Metro / Region Co-Verification!
+        // Even if IP string were identical, cross-city observation (`Osaka`) MUST block!
+        let mut same_ip_osaka = same_ip_obs.clone();
+        same_ip_osaka.egress_city = Some("Osaka".into());
+        same_ip_osaka.egress_region = Some("Osaka".into());
+        let osaka_same_ip = evaluate_slot_passport(&passport, &same_ip_osaka, None);
+        assert!(!osaka_same_ip.passed);
+        assert_eq!(osaka_same_ip.blockers[0].code, "slot_city_impossible_travel");
+
+        // Redialed IP `222.10.91.12` within Tokyo AS2516 passes cleanly
         passport.bound_region = Some("Tokyo".into());
         let redial_obs = LiveSlotObservation {
             egress_ip: Some("222.10.91.12".into()),
@@ -736,13 +934,10 @@ mod tests {
             active_managed_node_id: None,
         };
         let redial_verdict = evaluate_slot_passport(&passport, &redial_obs, None);
-        assert!(
-            redial_verdict.passed,
-            "redialed IP 222.10.91.12 within Tokyo AS2516 must pass: {redial_verdict:?}"
-        );
+        assert!(redial_verdict.passed);
         assert!(redial_verdict.subnet_note.unwrap().contains("/16"));
 
-        // Reverse direction (`bound_city = "Tokyo"` vs `obs = Hatsudai, region = Tokyo`) also passes!
+        // Reverse direction (`bound_city = "Tokyo"` vs `obs = Hatsudai, region = Tokyo`) passes!
         let mut reverse_passport = passport.clone();
         reverse_passport.bound_city = Some("Tokyo".into());
         reverse_passport.bound_region = None;
@@ -751,14 +946,7 @@ mod tests {
         reverse_obs.egress_region = Some("Tokyo".into());
         assert!(evaluate_slot_passport(&reverse_passport, &reverse_obs, None).passed);
 
-        // (c) Real cross-city jump (`Tokyo` -> `Osaka` on same `AS2516`, or `Los Angeles` -> `New York`) MUST block!
-        let mut osaka_obs = redial_obs.clone();
-        osaka_obs.egress_city = Some("Osaka".into());
-        osaka_obs.egress_region = Some("Osaka".into());
-        let osaka_verdict = evaluate_slot_passport(&passport, &osaka_obs, None);
-        assert!(!osaka_verdict.passed);
-        assert_eq!(osaka_verdict.blockers[0].code, "slot_city_impossible_travel");
-
+        // Real cross-city jump (`Los Angeles` -> `New York`) MUST block!
         let mut us_passport = passport.clone();
         us_passport.bound_country = "US".into();
         us_passport.bound_city = Some("Los Angeles".into());
