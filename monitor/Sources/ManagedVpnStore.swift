@@ -77,7 +77,7 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
     let flow: String?
     let reality: Bool
     let protocol_note: String?
-    let probe: ManagedVpnNodeProbe?
+    var probe: ManagedVpnNodeProbe?
 
     var isBuiltinService: Bool { provider_kind == "builtin_service" }
 
@@ -276,6 +276,18 @@ struct ManagedVpnProbeResponse: Codable, Equatable {
     let id: String
     let name: String
     let probe: ManagedVpnNodeProbe
+}
+
+struct ManagedVpnBatchProbeRow: Codable, Equatable {
+    let id: String
+    let probe: ManagedVpnNodeProbe
+}
+
+struct ManagedVpnBatchProbeResponse: Codable, Equatable {
+    let status: String
+    let count: Int
+    let results: [ManagedVpnBatchProbeRow]
+    let message: String?
 }
 
 /// Thin UI state adapter for `watch-engine vpn ...`.
@@ -554,22 +566,34 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
-    func probeNode(id: String) async {
-        guard !isFixture else { return }
+    func probeNode(id: String, silent: Bool = false) async {
+        guard !isFixture, !probingNodeIDs.contains(id) else { return }
         probingNodeIDs.insert(id)
-        errorMessage = nil
+        if !silent {
+            errorMessage = nil
+        }
         defer { probingNodeIDs.remove(id) }
         do {
             let data = try await runCommand(["vpn", "probe", "--id", id])
-            _ = try? JSONDecoder().decode(ManagedVpnProbeResponse.self, from: data)
-            await refresh()
+            if let decoded = try? JSONDecoder().decode(ManagedVpnProbeResponse.self, from: data) {
+                applyProbeUpdates([decoded.id: decoded.probe])
+            } else {
+                await refresh()
+            }
         } catch {
-            errorMessage = extractErrorMessage(error)
+            if !silent {
+                errorMessage = extractErrorMessage(error)
+            }
         }
     }
 
+    func refreshSelectedNodeLatency(silent: Bool = false) async {
+        guard let id = selectedNodeID, !busy, !batchProbing else { return }
+        await probeNode(id: id, silent: silent)
+    }
+
     func probeBatch(ids: [String]) async {
-        guard !isFixture, !batchProbing else { return }
+        guard !isFixture, !batchProbing, !ids.isEmpty else { return }
         batchProbing = true
         errorMessage = nil
         let targetIDs = ids
@@ -581,10 +605,41 @@ final class ManagedVpnStore: ObservableObject {
         do {
             let body = try JSONSerialization.data(withJSONObject: ["ids": targetIDs])
             let data = try await runCommand(["vpn", "probe-batch"], input: body)
-            setStatusMessage(extractMessage(from: data) ?? "已完成并发测速", warning: false)
-            await refresh()
+            if let decoded = try? JSONDecoder().decode(ManagedVpnBatchProbeResponse.self, from: data) {
+                var map: [String: ManagedVpnNodeProbe] = [:]
+                var reachable = 0
+                for row in decoded.results {
+                    map[row.id] = row.probe
+                    if row.probe.latency_ms != nil {
+                        reachable += 1
+                    }
+                }
+                applyProbeUpdates(map)
+                setStatusMessage(
+                    "已完成 \(decoded.count) 个节点并发测速（\(reachable) 个连通）",
+                    warning: reachable == 0 && decoded.count > 0
+                )
+            } else {
+                setStatusMessage(extractMessage(from: data) ?? "已完成并发测速", warning: false)
+                await refresh()
+            }
         } catch {
             errorMessage = extractErrorMessage(error)
+        }
+    }
+
+    private func applyProbeUpdates(_ updates: [String: ManagedVpnNodeProbe]) {
+        guard !updates.isEmpty else { return }
+        var updatedNodes = nodes
+        for idx in updatedNodes.indices {
+            if let nextProbe = updates[updatedNodes[idx].id] {
+                updatedNodes[idx].probe = nextProbe
+            }
+        }
+        nodes = updatedNodes
+        if var sel = selectedNode, let nextProbe = updates[sel.id] {
+            sel.probe = nextProbe
+            selectedNode = sel
         }
     }
 

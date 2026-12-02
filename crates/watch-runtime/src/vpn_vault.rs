@@ -242,13 +242,7 @@ impl VpnVaultStore {
     }
 
     pub fn record_probe_stats(&self, node_id: &str, stats: NodeProbeStats) -> Result<()> {
-        let _lock = self.storage.lock("vpn-vault", None)?;
-        let mut vault = self.load()?;
-        if vault.nodes.iter().any(|n| n.id == node_id) {
-            vault.probe_stats.insert(node_id.to_string(), stats);
-            self.save_locked(&vault)?;
-        }
-        Ok(())
+        self.record_probe_stats_batch(&[(node_id.to_string(), stats)])
     }
 
     pub fn record_probe_stats_batch(&self, updates: &[(String, NodeProbeStats)]) -> Result<()> {
@@ -262,7 +256,20 @@ impl VpnVaultStore {
         let mut changed = false;
         for (node_id, stats) in updates {
             if valid_ids.contains(node_id) {
-                vault.probe_stats.insert(node_id.clone(), stats.clone());
+                let mut merged = stats.clone();
+                if let (Some(new_ip), Some(prev)) =
+                    (merged.egress_ip.as_deref(), vault.probe_stats.get(node_id))
+                {
+                    if prev.egress_ip.as_deref() == Some(new_ip) {
+                        if merged.region.is_none() {
+                            merged.region = prev.region.clone();
+                        }
+                        if merged.isp.is_none() {
+                            merged.isp = prev.isp.clone();
+                        }
+                    }
+                }
+                vault.probe_stats.insert(node_id.clone(), merged);
                 changed = true;
             }
         }

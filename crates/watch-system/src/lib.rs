@@ -1467,3 +1467,44 @@ pub fn active_interface_addresses() -> Vec<InterfaceAddress> {
     out
 }
 
+/// Bind an IPv4 socket directly to a hardware interface (e.g. `en0`) via `IP_BOUND_IF`
+/// so DNS bootstrap queries bypass virtual `utun` / Fake-IP interceptors without privilege.
+#[cfg(target_os = "macos")]
+pub fn bind_ipv4_socket_to_interface(
+    io: &impl AsRawFd,
+    interface_name: &str,
+) -> std::io::Result<()> {
+    const MACOS_IP_BOUND_IF: libc::c_int = 25;
+    let c_name = std::ffi::CString::new(interface_name)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid interface name"))?;
+    let if_index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+    if if_index == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let rc = unsafe {
+        libc::setsockopt(
+            io.as_raw_fd(),
+            libc::IPPROTO_IP,
+            MACOS_IP_BOUND_IF,
+            (&if_index as *const libc::c_uint).cast(),
+            std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn bind_ipv4_socket_to_interface(
+    _io: &impl AsRawFd,
+    _interface_name: &str,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "bind_ipv4_socket_to_interface is only supported on macOS",
+    ))
+}
+
+

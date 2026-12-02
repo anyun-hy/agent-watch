@@ -883,8 +883,8 @@ pub fn compile_singbox_batch_probe_config_with_interface(
     entries: &[(u16, &NormalizedOutboundNode)],
     physical_interface: Option<&str>,
 ) -> Result<Value> {
-    if entries.is_empty() || entries.len() > 32 {
-        return Err(invalid("批量测速节点数量必须在 1–32 之间"));
+    if entries.is_empty() || entries.len() > 64 {
+        return Err(invalid("批量测速节点数量必须在 1–64 之间"));
     }
     let clean_iface = physical_interface
         .map(str::trim)
@@ -918,7 +918,7 @@ pub fn compile_singbox_batch_probe_config_with_interface(
         let mut outbound = build_singbox_outbound(node)?;
         if let Some(obj) = outbound.as_object_mut() {
             obj.insert("tag".into(), json!(out_tag));
-            obj.insert("connect_timeout".into(), json!("5s"));
+            obj.insert("connect_timeout".into(), json!("2s"));
             if let Some(iface) = clean_iface {
                 obj.insert("bind_interface".into(), json!(iface));
             }
@@ -2867,11 +2867,22 @@ vless://00000000-0000-4000-8000-000000000009@edge.example.org:443?security=tls&s
             Some("en0"),
         )
         .unwrap();
+        assert_eq!(batch_single_hop["outbounds"][0]["connect_timeout"], "2s");
         assert_eq!(batch_single_hop["dns"]["strategy"], "ipv4_only");
         assert_eq!(batch_single_hop["dns"]["final"], "dns-block");
         assert!(!batch_single_hop["dns"].to_string().contains("probe-out-0"));
         assert_eq!(batch["dns"]["strategy"], "prefer_ipv4");
         assert!(!batch["dns"].to_string().contains("probe-out-0"));
+
+        // Verify 64-node single-batch compilation succeeds and 65 rejects cleanly
+        let sixty_four: Vec<(u16, &NormalizedOutboundNode)> =
+            (0..64u16).map(|i| (20000 + i, &nodes[0])).collect();
+        let compiled_64 =
+            compile_singbox_batch_probe_config_with_interface(&sixty_four, Some("en0")).unwrap();
+        assert_eq!(compiled_64["inbounds"].as_array().unwrap().len(), 64);
+        let sixty_five: Vec<(u16, &NormalizedOutboundNode)> =
+            (0..65u16).map(|i| (20100 + i, &nodes[0])).collect();
+        assert!(compile_singbox_batch_probe_config_with_interface(&sixty_five, Some("en0")).is_err());
     }
 
     #[test]

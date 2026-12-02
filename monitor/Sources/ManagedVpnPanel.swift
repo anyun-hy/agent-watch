@@ -793,6 +793,62 @@ struct VpnNodesPage: View {
             compactSubscriptionsBar
             managedNodeGridSection
         }
+        .task(id: store.selectedNodeID) {
+            guard !store.isFixture, store.selectedNodeID != nil else { return }
+            await store.refreshSelectedNodeLatency(silent: true)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !Task.isCancelled else { break }
+                await store.refreshSelectedNodeLatency(silent: true)
+            }
+        }
+    }
+
+    private func outboundRouteMenuPill(physIface: String?) -> some View {
+        let tint = store.relayViaHostVpn ? p.blue : p.mint
+        let title = store.relayViaHostVpn
+            ? "借道前置隧道"
+            : "单跳直出\(physIface.map { " (\($0))" } ?? "")"
+
+        return Menu {
+            Button {
+                Task { await store.setRelayViaHostVpn(false) }
+            } label: {
+                Label(
+                    "硬件网卡单跳直出（推荐 · 零二次中转）",
+                    systemImage: store.relayViaHostVpn ? "circle" : "checkmark.circle.fill"
+                )
+            }
+            Button {
+                Task { await store.setRelayViaHostVpn(true) }
+            } label: {
+                Label(
+                    "借道本机前置隧道（仅纯海外裸家宽使用）",
+                    systemImage: store.relayViaHostVpn ? "checkmark.circle.fill" : "circle"
+                )
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(tint)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(tint.opacity(0.85))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.12), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(store.busy)
+        .help("点击切换内置 VPN 出口发包路径")
     }
 
     private var managedConsoleCard: some View {
@@ -800,6 +856,7 @@ struct VpnNodesPage: View {
         let running = store.runtime?.state == "running"
         let node = store.selectedNode
         let physIface = store.runtime?.outbound_interface ?? store.activePhysicalInterface
+        let selectedProbing = node.map { store.probingNodeIDs.contains($0.id) } ?? false
         let dotColor: Color = {
             if isManagedActive {
                 return running ? p.mint : p.amber
@@ -820,13 +877,19 @@ struct VpnNodesPage: View {
                                 .foregroundStyle(p.text)
                                 .lineLimit(1)
 
-                            if store.relayViaHostVpn {
-                                Badge(text: "借道前置隧道", color: p.blue)
-                            } else {
-                                Badge(
-                                    text: "单跳直出\(physIface.map { " (\($0))" } ?? "")",
-                                    color: p.mint
-                                )
+                            outboundRouteMenuPill(physIface: physIface)
+
+                            if let ms = node?.probe?.latency_ms {
+                                let c = latencyColor(ms)
+                                Text("\(ms) ms")
+                                    .font(WatchTypography.monoSmall.weight(.semibold))
+                                    .foregroundStyle(c)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(c.opacity(0.12), in: Capsule())
+                            } else if selectedProbing {
+                                ProgressView()
+                                    .controlSize(.mini)
                             }
                         }
 
@@ -834,6 +897,7 @@ struct VpnNodesPage: View {
                             if let ip = node?.probe?.egress_ip, !ip.isEmpty {
                                 Text("出口 \(ip)" + (node?.probe?.country.map { " [\($0)]" } ?? ""))
                                     .font(WatchTypography.monoSmall)
+                                    .foregroundStyle(p.mint)
                             } else if let masked = node?.server_masked, !masked.isEmpty {
                                 Text("入口 \(masked)")
                                     .font(WatchTypography.monoSmall)
@@ -842,11 +906,7 @@ struct VpnNodesPage: View {
                                     .font(WatchTypography.small)
                             }
 
-                            if let ms = node?.probe?.latency_ms {
-                                Text("RTT \(ms)ms")
-                                    .font(WatchTypography.monoSmall)
-                                    .foregroundStyle(latencyColor(ms))
-                            } else if let err = node?.probe?.error, !err.isEmpty {
+                            if node?.probe?.latency_ms == nil, let err = node?.probe?.error, !err.isEmpty {
                                 Text("测速：\(err)")
                                     .font(WatchTypography.small)
                                     .foregroundStyle(p.amber)
@@ -865,44 +925,23 @@ struct VpnNodesPage: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 8) {
-                        Menu {
-                            Button {
-                                Task { await store.setRelayViaHostVpn(false) }
-                            } label: {
-                                Label(
-                                    "硬件网卡单跳直出（推荐 · 零二次中转）",
-                                    systemImage: store.relayViaHostVpn ? "circle" : "checkmark.circle.fill"
-                                )
-                            }
-                            Button {
-                                Task { await store.setRelayViaHostVpn(true) }
-                            } label: {
-                                Label(
-                                    "借道本机前置隧道（仅纯海外裸家宽使用）",
-                                    systemImage: store.relayViaHostVpn ? "checkmark.circle.fill" : "circle"
-                                )
-                            }
-                        } label: {
-                            Label("出站路径", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-                        }
-                        .menuStyle(.borderedButton)
-                        .controlSize(.small)
-                        .fixedSize()
-                        .disabled(store.busy)
-
                         Button {
-                            let ids = filteredNodes.map(\.id)
-                            Task { await store.probeBatch(ids: ids) }
+                            Task { await store.refreshSelectedNodeLatency(silent: false) }
                         } label: {
-                            if store.batchProbing {
-                                Label("测速中…", systemImage: "hourglass")
-                            } else {
-                                Text("⚡ 批量测速")
+                            HStack(spacing: 4) {
+                                if selectedProbing {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                Text(selectedProbing ? "测速中…" : "刷新延迟")
                             }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(store.batchProbing || filteredNodes.isEmpty)
+                        .disabled(node == nil || selectedProbing || store.batchProbing)
+                        .help("立即复测当前选定节点的毫秒级转发延迟与出口 IP（停留本页每 20 秒自动刷新）")
 
                         if store.mode != .managed {
                             Button("启用独立内置隧道") {
@@ -1027,38 +1066,40 @@ struct VpnNodesPage: View {
                     .help(err)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
-            Button("↻ 更新") {
-                Task { await store.syncSubscription(id: sub.id) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(store.busy)
-
-            if showImportButton {
-                Button("＋ 导入…") {
-                    showImportSheet = true
+            HStack(spacing: 8) {
+                Button("↻ 更新订阅") {
+                    Task { await store.syncSubscription(id: sub.id) }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(store.busy)
-            }
 
-            Menu {
-                Button("删除订阅及关联节点…", role: .destructive) {
-                    pendingDeleteSubscription = sub
+                if showImportButton {
+                    Button("＋ 导入节点") {
+                        showImportSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.busy)
                 }
-            } label: {
-                Text("⋯")
-                    .font(WatchTypography.bodyStrong)
-                    .foregroundStyle(p.secondary)
-                    .frame(width: 22, height: 22)
+
+                Menu {
+                    Button("删除订阅及关联节点…", role: .destructive) {
+                        pendingDeleteSubscription = sub
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.secondary)
+                        .frame(width: 22, height: 22)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(store.busy)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .disabled(store.busy)
         }
     }
 
@@ -1143,12 +1184,12 @@ struct VpnNodesPage: View {
                         p: p
                     )
                 } else {
-                    Text("直接点击任意节点卡片即可选定或切换节点；右侧 ⚡ 可单独复测热连接延迟。")
+                    Text("点击任意节点卡片即可切换候选或启用节点；当前选定节点延迟会自动短周期刷新，也可点上方「一键测速」并发实测全部节点。")
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
 
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 260, maximum: 380), spacing: 10)],
+                        columns: [GridItem(.adaptive(minimum: 285, maximum: 400), spacing: 10)],
                         spacing: 10
                     ) {
                         ForEach(filteredNodes) { node in
@@ -1265,6 +1306,7 @@ struct VpnNodesPage: View {
                         .font(WatchTypography.monoSmall)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
 
                 Spacer(minLength: 4)

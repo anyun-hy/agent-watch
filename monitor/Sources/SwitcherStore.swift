@@ -823,7 +823,7 @@ enum SwitcherCommandRunner {
             if first == "account" || args.contains("--apply") {
                 return .mutatingTransaction
             }
-            if first == "setup" || first == "update" || first == "launch" || first == "environment" || first == "diagnose-proxy" || (first == "vpn" && args.contains("probe")) {
+            if first == "setup" || first == "update" || first == "launch" || first == "environment" || first == "diagnose-proxy" || (first == "vpn" && (args.contains("probe") || args.contains("probe-batch"))) {
                 return .longRunningInteractive
             }
             return .readOnlyQuery

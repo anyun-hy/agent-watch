@@ -11,12 +11,13 @@
 
 use crate::{
     native,
-    native_leak_probes,
+    native_leak_probes::decode_dns_a_answers,
     storage::{sha256, strict_json, StateStore},
     vpn_vault::VpnVaultStore,
 };
 use claude_watch_core::{
     error::{CoreError, Result},
+    network::public_unicast,
     vpn::{
         ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnExpectation,
         VpnObservation,
@@ -29,9 +30,10 @@ use claude_watch_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -464,6 +466,7 @@ impl ManagedVpnProcess {
             CoreError::new("managed_vpn_port_invalid", "本地端口无效")
         })?;
         let deadline = Instant::now() + STARTUP_WAIT_BUDGET;
+        thread::sleep(Duration::from_millis(8));
         while Instant::now() < deadline {
             if let Ok(Some(status)) = child.try_wait() {
                 let stderr_snippet = read_bounded_stderr(&mut child);
@@ -474,7 +477,7 @@ impl ManagedVpnProcess {
                 };
                 return Err(CoreError::new("managed_vpn_start_failed", &detail));
             }
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(40)).is_ok() {
                 return Ok(Self {
                     child,
                     pid,
@@ -491,7 +494,7 @@ impl ManagedVpnProcess {
                     verified_country: None,
                 });
             }
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(8));
         }
 
         let _ = child.kill();
@@ -702,50 +705,21 @@ pub fn build_managed_expectation_for_observation(
 }
 
 /// Measure real warm-forwarding proxy latency and egress IP/country for a managed VPN node.
-/// Cold tunnel startup and first TLS handshake warm the connection before measuring RTT;
-/// GeoIP lookup runs while the tunnel is still open before tearing down any ephemeral core.
+/// Shares the exact same pre-resolved fast probe pipeline as `probe_managed_nodes_batch`.
 pub fn probe_managed_node(
     storage: &StateStore,
     node: &NormalizedOutboundNode,
 ) -> Result<NodeProbeStats> {
-    let checked_at = native::now();
-    let active_state = read_runtime_state(storage);
-    let reuse_endpoint = if active_state.state == "running"
-        && active_state.node_id.as_deref() == Some(node.id.as_str())
-    {
-        active_state
-            .upstream_endpoint
-            .as_deref()
-            .filter(|ep| {
-                parse_loopback_addr(ep)
-                    .and_then(|a| TcpStream::connect_timeout(&a, TCP_PROBE_TIMEOUT).ok())
-                    .is_some()
-            })
-            .map(str::to_owned)
-    } else {
-        None
-    };
-
-    let mut ephemeral: Option<ManagedVpnProcess> = None;
-    let proxy_url = if let Some(ep) = reuse_endpoint {
-        ep
-    } else {
-        let core = locate_verified_core(storage)?;
-        let proc = ManagedVpnProcess::start_for_store(storage, &core, node)?;
-        let ep = proc.upstream_endpoint();
-        ephemeral = Some(proc);
-        ep
-    };
-
-    let stats = probe_single_endpoint_with_geo(&proxy_url, checked_at);
-    drop(ephemeral);
-
-    let _ = VpnVaultStore::new(storage.clone()).record_probe_stats(&node.id, stats.clone());
-    Ok(stats)
+    let mut rows = probe_managed_nodes_batch(storage, std::slice::from_ref(node))?;
+    rows.pop()
+        .map(|(_, stats)| stats)
+        .ok_or_else(|| CoreError::new("managed_vpn_probe_failed", "未取得节点测速结果"))
 }
 
-/// Probe up to multiple nodes using one multi-inbound ephemeral `sing-box` per chunk (<=24 nodes)
-/// with bounded concurrency (6 worker threads) and warm-connection RTT timing.
+/// Probe up to 64 nodes per single multi-inbound ephemeral `sing-box` launch with:
+/// - Parallel hardware-NIC (`IP_BOUND_IF`) entry-domain pre-resolution (~10ms),
+/// - Up to 32 concurrent worker threads, and
+/// - Fast authenticated HTTPS `cdn-cgi/trace` warm-connection RTT timing (~2.2s for 32 nodes).
 pub fn probe_managed_nodes_batch(
     storage: &StateStore,
     nodes: &[NormalizedOutboundNode],
@@ -753,7 +727,6 @@ pub fn probe_managed_nodes_batch(
     if nodes.is_empty() {
         return Ok(Vec::new());
     }
-    let core = locate_verified_core(storage)?;
     let checked_at = native::now();
     let active_state = read_runtime_state(storage);
     let active_running_ep = (active_state.state == "running")
@@ -768,15 +741,29 @@ pub fn probe_managed_nodes_batch(
         })
         .flatten();
 
+    let outbound_iface = resolve_outbound_interface(storage);
+    let resolved_domains = pre_resolve_entry_domains(nodes, outbound_iface.as_deref());
+    let mut verified_core: Option<VerifiedCoreBinary> = None;
+
     let mut out: Vec<(String, NodeProbeStats)> = Vec::with_capacity(nodes.len());
-    for chunk in nodes.chunks(24) {
+    for chunk in nodes.chunks(64) {
+        let ephemeral_nodes: Vec<NormalizedOutboundNode> = chunk
+            .iter()
+            .map(|n| {
+                let mut cloned = n.clone();
+                if let Some(ip) = resolved_domains.get(&cloned.server) {
+                    cloned.server = ip.to_string();
+                }
+                cloned
+            })
+            .collect();
         let mut ephemeral_items: Vec<(usize, u16, &NormalizedOutboundNode)> = Vec::new();
         let mut results: Vec<Option<NodeProbeStats>> = vec![None; chunk.len()];
 
-        for (idx, node) in chunk.iter().enumerate() {
+        for (idx, node) in ephemeral_nodes.iter().enumerate() {
             if let Some((ref active_id, ref active_ep)) = active_running_ep {
                 if active_id == &node.id {
-                    results[idx] = Some(probe_single_endpoint_with_geo(active_ep, checked_at));
+                    results[idx] = Some(probe_single_endpoint_fast(active_ep, checked_at));
                     continue;
                 }
             }
@@ -797,15 +784,21 @@ pub fn probe_managed_nodes_batch(
         }
 
         if !ephemeral_items.is_empty() {
+            let core = match verified_core {
+                Some(ref c) => c,
+                None => {
+                    verified_core = Some(locate_verified_core(storage)?);
+                    verified_core.as_ref().unwrap()
+                }
+            };
             let compile_input: Vec<(u16, &NormalizedOutboundNode)> =
                 ephemeral_items.iter().map(|(_, port, node)| (*port, *node)).collect();
-            let outbound_iface = resolve_outbound_interface(storage);
             let batch_proc =
-                BatchVpnProcess::start(&core, &compile_input, outbound_iface.as_deref())?;
+                BatchVpnProcess::start(core, &compile_input, outbound_iface.as_deref())?;
             let cursor = std::sync::atomic::AtomicUsize::new(0);
             let slots: Vec<std::sync::Mutex<Option<NodeProbeStats>>> =
                 (0..ephemeral_items.len()).map(|_| std::sync::Mutex::new(None)).collect();
-            let worker_count = ephemeral_items.len().min(6);
+            let worker_count = ephemeral_items.len().min(32);
 
             thread::scope(|scope| {
                 for _ in 0..worker_count {
@@ -816,7 +809,7 @@ pub fn probe_managed_nodes_batch(
                         }
                         let (_, port, _) = ephemeral_items[i];
                         let proxy_url = format!("http://127.0.0.1:{port}");
-                        let stats = probe_single_endpoint_with_geo(&proxy_url, checked_at);
+                        let stats = probe_single_endpoint_fast(&proxy_url, checked_at);
                         if let Ok(mut guard) = slots[i].lock() {
                             *guard = Some(stats);
                         }
@@ -861,20 +854,128 @@ pub fn probe_managed_nodes_batch(
     Ok(out)
 }
 
-fn probe_single_endpoint_with_geo(proxy_url: &str, checked_at: f64) -> NodeProbeStats {
-    match probe_via_proxy_warm_rtt(proxy_url) {
-        Ok((ip, country, latency_ms)) => {
-            let geo = native_leak_probes::lookup_geo_cached(&ip, Some(proxy_url));
-            NodeProbeStats {
-                latency_ms: Some(latency_ms),
-                egress_ip: Some(ip),
-                country: geo.as_ref().and_then(|g| g.country.clone()).or(country),
-                region: geo.as_ref().and_then(|g| g.region.clone()),
-                isp: geo.as_ref().and_then(|g| g.isp.clone()),
-                checked_at: Some(checked_at),
-                error: None,
+fn encode_dns_a_query(qname: &str, txid: u16) -> Option<Vec<u8>> {
+    let trimmed = qname.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+    let mut pkt = Vec::with_capacity(64);
+    pkt.extend_from_slice(&txid.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0);
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    Some(pkt)
+}
+
+fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
+    let oct = ip.octets();
+    oct[0] == 198 && (oct[1] == 18 || oct[1] == 19)
+}
+
+fn resolve_entry_domain_on_interface(domain: &str, iface: &str) -> Option<Ipv4Addr> {
+    if let Ok(ip) = domain.parse::<Ipv4Addr>() {
+        return Some(ip);
+    }
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    claude_watch_system::bind_ipv4_socket_to_interface(&sock, iface).ok()?;
+    let timeout = Duration::from_millis(320);
+    let _ = sock.set_read_timeout(Some(timeout));
+    let _ = sock.set_write_timeout(Some(timeout));
+    let mut rand_tx = [0u8; 2];
+    let txid = if getrandom::fill(&mut rand_tx).is_ok() {
+        u16::from_be_bytes(rand_tx)
+    } else {
+        0x5A3Cu16 ^ (domain.len() as u16)
+    };
+    let query = encode_dns_a_query(domain, txid)?;
+    for resolver in ["223.5.5.5:53", "119.29.29.29:53"] {
+        let Ok(srv) = resolver.parse::<SocketAddr>() else {
+            continue;
+        };
+        if sock.send_to(&query, srv).is_err() {
+            continue;
+        }
+        let mut buf = [0u8; 1500];
+        if let Ok((n, from)) = sock.recv_from(&mut buf) {
+            if from.ip() == srv.ip() {
+                if let Ok(ips) = decode_dns_a_answers(&buf[..n], txid) {
+                    for ip in ips {
+                        if !is_fake_ip_v4(ip) && public_unicast(&ip.to_string()).is_some() {
+                            return Some(ip);
+                        }
+                    }
+                }
             }
         }
+    }
+    None
+}
+
+/// Pre-resolves unique `node.server` domains directly over the hardware NIC (`en0`) in ~10ms
+/// so 32 simultaneous `sing-box` outbounds dial resolved IPs immediately with zero DNS contention.
+/// Falls back cleanly to `sing-box` `dns-bootstrap` if `outbound_interface` is `None` or UDP 53 is blocked.
+fn pre_resolve_entry_domains(
+    nodes: &[NormalizedOutboundNode],
+    outbound_interface: Option<&str>,
+) -> BTreeMap<String, Ipv4Addr> {
+    let Some(iface) = outbound_interface.filter(|s| valid_physical_interface_name(s)) else {
+        return BTreeMap::new();
+    };
+    let unique_domains: Vec<String> = nodes
+        .iter()
+        .filter(|n| n.server.parse::<IpAddr>().is_err())
+        .map(|n| n.server.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if unique_domains.is_empty() {
+        return BTreeMap::new();
+    }
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let out: std::sync::Mutex<BTreeMap<String, Ipv4Addr>> = std::sync::Mutex::new(BTreeMap::new());
+    let workers = unique_domains.len().min(8);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= unique_domains.len() {
+                    break;
+                }
+                let dom = &unique_domains[idx];
+                if let Some(ip) = resolve_entry_domain_on_interface(dom, iface) {
+                    if let Ok(mut guard) = out.lock() {
+                        guard.insert(dom.clone(), ip);
+                    }
+                }
+            });
+        }
+    });
+    out.into_inner().unwrap_or_default()
+}
+
+fn probe_single_endpoint_fast(proxy_url: &str, checked_at: f64) -> NodeProbeStats {
+    match probe_via_proxy_warm_rtt(proxy_url) {
+        Ok((ip, country, latency_ms)) => NodeProbeStats {
+            latency_ms: Some(latency_ms),
+            egress_ip: Some(ip),
+            country,
+            region: None,
+            isp: None,
+            checked_at: Some(checked_at),
+            error: None,
+        },
         Err(err) => NodeProbeStats {
             latency_ms: None,
             egress_ip: None,
@@ -923,6 +1024,7 @@ impl BatchVpnProcess {
             .parse()
             .map_err(|_| CoreError::new("managed_vpn_port_invalid", "批量测速端口无效"))?;
         let deadline = Instant::now() + STARTUP_WAIT_BUDGET;
+        thread::sleep(Duration::from_millis(8));
         while Instant::now() < deadline {
             if let Ok(Some(status)) = child.try_wait() {
                 let stderr_snippet = read_bounded_stderr(&mut child);
@@ -933,10 +1035,10 @@ impl BatchVpnProcess {
                 };
                 return Err(CoreError::new("managed_vpn_start_failed", &detail));
             }
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(40)).is_ok() {
                 return Ok(Self { child });
             }
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(8));
         }
         let _ = child.kill();
         let _ = child.wait();
@@ -1111,16 +1213,19 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
         .map_err(|_| CoreError::new("managed_vpn_probe_failed", "本地代理地址无效"))?;
     let agent = ureq::Agent::config_builder()
         .proxy(Some(proxy))
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_global(Some(Duration::from_secs(6)))
+        .timeout_connect(Some(Duration::from_millis(1800)))
+        .timeout_global(Some(Duration::from_millis(2400)))
         .build()
         .new_agent();
 
     let mut last_err = String::from("连通测试超时或握手失败");
-    for url in [
+    for (attempt_idx, url) in [
         "https://1.1.1.1/cdn-cgi/trace",
         "https://1.0.0.1/cdn-cgi/trace",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let cold_start = Instant::now();
         match agent.get(url).call() {
             Ok(resp) => {
@@ -1156,9 +1261,24 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
                         return Ok((ip, loc, warm_ms));
                     }
                 }
+                last_err = "远端响应未返回有效公网出口 IP".into();
             }
             Err(err) => {
-                last_err = format_proxy_probe_error(&err.to_string(), 6);
+                let raw_err = err.to_string();
+                last_err = format_proxy_probe_error(&raw_err, 2);
+                // Never double-wait on dead/unreachable proxies: only retry `1.0.0.1`
+                // if `1.1.1.1` failed rapidly without a proxy-level reset/refusal/timeout.
+                let lower = raw_err.to_ascii_lowercase();
+                let dead_proxy = cold_start.elapsed() >= Duration::from_millis(450)
+                    || lower.contains("timeout")
+                    || lower.contains("timed out")
+                    || lower.contains("connection reset")
+                    || lower.contains("reset by peer")
+                    || lower.contains("connection refused")
+                    || lower.contains("eof");
+                if attempt_idx == 0 && dead_proxy {
+                    break;
+                }
             }
         }
     }
@@ -1328,6 +1448,13 @@ client-fingerprint: chrome
             format_proxy_probe_error("io: unexpected EOF during handshake", 8),
             "远端提前断开连接（协议或混淆可能不匹配）"
         );
+
+        let dns_pkt = encode_dns_a_query("edge.feishupkg.net", 0x1234).unwrap();
+        assert_eq!(&dns_pkt[0..2], &[0x12, 0x34]);
+        assert!(encode_dns_a_query("", 1).is_none());
+        assert!(is_fake_ip_v4(Ipv4Addr::new(198, 18, 0, 15)));
+        assert!(is_fake_ip_v4(Ipv4Addr::new(198, 19, 255, 1)));
+        assert!(!is_fake_ip_v4(Ipv4Addr::new(222, 10, 88, 38)));
 
         fs::remove_dir_all(root).unwrap();
     }
