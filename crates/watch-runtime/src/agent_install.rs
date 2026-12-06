@@ -154,38 +154,26 @@ fn ensure_agent_logs(store: &StateStore, uid: u32) -> Result<()> {
 }
 
 fn agent_status_summary(text: &str) -> (String, String) {
-    let scoped = text.lines().any(|line| line.trim_end().ends_with(" = {"));
-    let mut depth = 0usize;
     let mut state = None;
     let mut exit = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line == "}" {
-            depth = depth.saturating_sub(1);
-            continue;
-        }
-        if (!scoped && depth == 0) || (scoped && depth == 1) {
-            if let Some(value) = line.strip_prefix("state = ") {
-                if value.len() <= 64
-                    && value
-                        .bytes()
-                        .all(|v| v.is_ascii_alphanumeric() || b"_- ".contains(&v))
-                {
-                    state = Some(value.to_owned());
-                }
-            }
-            if let Some(value) = line.strip_prefix("last exit code = ") {
-                if value.len() <= 64
-                    && value
-                        .bytes()
-                        .all(|v| v.is_ascii_alphanumeric() || b"_-() ".contains(&v))
-                {
-                    exit = Some(value.to_owned());
-                }
+    for line in crate::commands::launchctl_root_lines(text) {
+        if let Some(value) = line.strip_prefix("state = ") {
+            if value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|v| v.is_ascii_alphanumeric() || b"_- ".contains(&v))
+            {
+                state = Some(value.to_owned());
             }
         }
-        if line.ends_with(" = {") {
-            depth += 1;
+        if let Some(value) = line.strip_prefix("last exit code = ") {
+            if value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|v| v.is_ascii_alphanumeric() || b"_-() ".contains(&v))
+            {
+                exit = Some(value.to_owned());
+            }
         }
     }
     (
@@ -773,5 +761,30 @@ pub fn commit<E: FixedCommandExecutor>(
     match recover(store, uid, executor) {
         Ok(value) => Ok(value),
         Err(error) => Ok(json!({"status":"ok","cleanup_pending":true,"cleanup_error":error.code})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_status_summary;
+
+    #[test]
+    fn status_summary_reads_last_exit_code_after_lwcr_nested_block() {
+        let sample = "\
+gui/501/io.local.claudewatch.agent = {
+\tstate = running
+\tLWCR = {
+\t\t\"reqs\" => {
+\t\t\t\"signing-identifier\" => \"com.apple.zsh\"
+\t\t}
+\t}
+\tpid = 66915
+\tlast exit code = 0
+\tresource coalition = {
+\t\tstate = active
+\t}
+}
+";
+        assert_eq!(agent_status_summary(sample), ("running".into(), "0".into()));
     }
 }

@@ -207,19 +207,19 @@ struct VpnNodesPage: View {
         return HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
-                    Text(Page.vpn.rawValue).font(WatchTypography.pageTitle)
+                    Text(tr(Page.vpn.rawValue)).font(WatchTypography.pageTitle)
                     Badge(text: badge.text, color: badge.color)
                 }
-                Text("按通道模式独立展示工作区：外部模式专注 TAG 联动监督，内置模式采用多列卡片网格与单行配额条。")
+                Text(tr("按通道模式独立展示工作区：外部模式专注 TAG 联动监督，内置模式采用多列卡片网格与单行配额条。"))
                     .font(WatchTypography.caption)
                     .foregroundStyle(p.secondary)
             }
             Spacer(minLength: 12)
             HStack(spacing: 4) {
-                workspaceTabButton(title: "复用本机外部 VPN", active: workspaceTab == .external) {
+                workspaceTabButton(title: tr("复用本机外部 VPN"), active: workspaceTab == .external) {
                     workspaceTab = .external
                 }
-                workspaceTabButton(title: "独立内置 VPN 隧道", active: workspaceTab == .managed) {
+                workspaceTabButton(title: tr("独立内置 VPN 隧道"), active: workspaceTab == .managed) {
                     workspaceTab = .managed
                 }
             }
@@ -1109,17 +1109,17 @@ struct VpnNodesPage: View {
         Surface(p, padding: 14) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            regionPill(code: "ALL", title: "全部 (\(store.nodes.count))")
-                            ForEach(availableRegions, id: \.code) { item in
-                                regionPill(
-                                    code: item.code,
-                                    title: "\(ManagedVpnNode.regionLabel(item.code)) (\(item.count))"
-                                )
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                regionPill(code: "ALL", title: "\(tr("全部")) (\(store.nodes.count))")
+                                ForEach(availableRegions, id: \.code) { item in
+                                    regionPill(
+                                        code: item.code,
+                                        title: "\(tr(ManagedVpnNode.regionLabel(item.code))) (\(item.count))"
+                                    )
+                                }
                             }
                         }
-                    }
 
                     Spacer(minLength: 8)
 
@@ -1135,11 +1135,11 @@ struct VpnNodesPage: View {
                                     .font(.system(size: 10.5, weight: .bold))
                             }
                             Text(
-                                store.batchProbing
+                                tr(store.batchProbing
                                     ? "正在测速…"
                                     : (filteredNodes.count == store.nodes.count
                                         ? "一键测速 (\(filteredNodes.count))"
-                                        : "测速当前 (\(filteredNodes.count))")
+                                        : "测速当前 (\(filteredNodes.count))"))
                             )
                             .font(WatchTypography.captionStrong)
                         }
@@ -1267,10 +1267,10 @@ struct VpnNodesPage: View {
                         .foregroundStyle(latencyColor(ms))
                 } else if let err = node.probe?.error, !err.isEmpty {
                     let shortTag = (err.contains("超时") || err.localizedCaseInsensitiveContains("timeout")) ? "超时" : "异常"
-                    Text(shortTag)
+                    Text(tr(shortTag))
                         .font(WatchTypography.small.weight(.medium))
                         .foregroundStyle(p.amber)
-                        .help(err)
+                        .help(tr(err))
                 } else {
                     Text("--")
                         .font(WatchTypography.monoSmall)
@@ -1296,11 +1296,11 @@ struct VpnNodesPage: View {
                         .foregroundStyle(p.mint)
                         .lineLimit(1)
                 } else if let err = node.probe?.error, !err.isEmpty {
-                    Text(err)
+                    Text(tr(err))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.amber)
                         .lineLimit(1)
-                        .help(err)
+                        .help(tr(err))
                 } else {
                     Text(node.server_masked)
                         .font(WatchTypography.monoSmall)

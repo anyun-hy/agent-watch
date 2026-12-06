@@ -23,7 +23,7 @@ struct ProcessActivityPage: View {
                     let processes = snapshot.processes.filter { product == nil || $0.product == product }
                     let groups = Dictionary(grouping: processes, by: \.componentKey)
                     HStack(spacing: 8) {
-                        Label("后台进程采样 · " + timeText(snapshot.capturedAt, date: true), systemImage: "clock")
+                        Label(tr("后台进程采样") + " · " + timeText(snapshot.capturedAt, date: true), systemImage: "clock")
                         Badge(text: store.live ? "本轮采样" : "上次采样", color: store.live ? p.blue : p.secondary)
                         Spacer()
                         if !embedded, let product {
@@ -48,7 +48,7 @@ struct ProcessActivityPage: View {
                         }
                     }
                 } else {
-                    Text(store.error ?? "等待首次进程采样。").font(WatchTypography.body).foregroundStyle(p.secondary)
+                    Text(tr(store.error ?? "等待首次进程采样。")).font(WatchTypography.body).foregroundStyle(p.secondary)
                     if let product { PageLink(title: "查看该应用连接", p: p) { store.showConnections(product) } }
                 }
             }
@@ -72,12 +72,12 @@ private struct ProcessComponentRow: View {
     var body: some View {
         DisclosureGroup(isExpanded: $rawExpanded) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("原始进程信息，仅用于故障排查；应用与组件身份不依赖 PID 数字显示。")
-                    .font(.caption).foregroundStyle(p.secondary)
+                Text(tr("原始进程信息，仅用于故障排查；应用与组件身份不依赖 PID 数字显示。"))
+                    .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 ForEach(records) { process in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("PID \(process.pid) · \(process.started) · 会话登记：\(process.authorized == true ? "已登记" : "未登记或未采样")")
-                        Text(evidence(process)).foregroundStyle(p.secondary)
+                        Text(tr("PID \(process.pid) · \(process.started) · 会话登记：\(process.authorized == true ? "已登记" : "未登记或未采样")"))
+                        Text(tr(evidence(process))).foregroundStyle(p.secondary)
                     }.font(WatchTypography.mono).textSelection(.enabled)
                 }
             }.padding(.top, 10).padding(.bottom, 12)
@@ -86,9 +86,9 @@ private struct ProcessComponentRow: View {
                 InspectorIcon(name: symbol, color: first.runtimeRole == "mcp" ? InspectorStyle(p: p).location : p.blue)
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(first.componentName).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                    Text(first.productDisplay + " · " + (first.runtimeRole == "mcp" ? "工具组件" : first.sourceRole == .child ? "应用关联组件" : first.sourceDisplay))
-                        .font(.caption).foregroundStyle(p.secondary)
+                    Text(tr(first.componentName)).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                    Text(first.productDisplay + " · " + tr(first.runtimeRole == "mcp" ? "工具组件" : first.sourceRole == .child ? "应用关联组件" : first.sourceDisplay))
+                        .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 Spacer(minLength: 0)
                 Text(verbatim: String(first.pid) + (records.count > 1 ? " +\(records.count - 1)" : ""))
@@ -282,7 +282,7 @@ struct EventTimelinePage: View {
     private var controls: some View {
         HStack(spacing: 12) {
             Picker("类型", selection: $filter) {
-                ForEach(filters, id: \.self) { Text($0).tag($0) }
+                ForEach(filters, id: \.self) { Text(tr($0)).tag($0) }
             }
             .pickerStyle(.menu).fixedSize()
 
@@ -506,12 +506,12 @@ struct EventTimelineRow: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(detailText)
+                Text(tr(detailText))
                 if let explanation = event.explanation, !explanation.isEmpty, explanation != event.detail {
-                    Text(explanation)
+                    Text(tr(explanation))
                 }
                 if let raw = event.rawDetail, !raw.isEmpty, raw != event.detail {
-                    Text("原始记录").font(WatchTypography.small)
+                    Text(tr("原始记录")).font(WatchTypography.small)
                     Text(raw).font(WatchTypography.mono)
                 }
             }.font(WatchTypography.caption).foregroundStyle(p.secondary).textSelection(.enabled)
@@ -519,14 +519,14 @@ struct EventTimelineRow: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(timestamp).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).fixedSize()
-                Label(statusLabel, systemImage: statusSymbol)
+                Label(tr(statusLabel), systemImage: statusSymbol)
                     .font(WatchTypography.caption).foregroundStyle(statusColor).frame(minWidth: 54, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(event.title.isEmpty ? "未命名事件" : event.title)
+                    Text(tr(event.title.isEmpty ? "未命名事件" : event.title))
                         .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                         .lineLimit(expanded ? nil : 1)
                     if !compact && !expanded && !event.detail.isEmpty {
-                        Text(event.detail)
+                        Text(tr(event.detail))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                             .lineLimit(1)
@@ -534,7 +534,7 @@ struct EventTimelineRow: View {
                 }
                 Spacer(minLength: 0)
                 if !compact, !event.category.isEmpty {
-                    Text(categoryLabel).font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr(categoryLabel)).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }.padding(.vertical, compact ? 4 : 7)
         }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
@@ -608,14 +608,14 @@ private struct EventBurstRow: View {
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(p.blue.opacity(0.1), in: Capsule())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(first.title)（同秒批量动作）")
+                    Text(tr("\(first.title)（同秒批量动作）"))
                         .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                     if !first.detail.isEmpty {
-                        Text(first.detail).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
+                        Text(tr(first.detail)).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
-                Text("网络").font(WatchTypography.small).foregroundStyle(p.secondary)
+                Text(tr("网络")).font(WatchTypography.small).foregroundStyle(p.secondary)
             }
             .padding(.vertical, 7)
         }

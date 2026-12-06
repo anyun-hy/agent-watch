@@ -96,6 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/generate-ai-policy-swift.py --check
+          python3 tools/generate-i18n.py --check
           cargo test -p claude-watch-core
           cargo test -p claude-watch-runtime --test update_contracts --test update_permissions_regressions
 
@@ -135,10 +136,13 @@ jobs:
           mkdir -p release-assets
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -Fxv "$TAG" | head -n 1 || true)
+          TAG_BODY=$(git tag -l --format='%(contents)' "$TAG" | sed '/^[[:space:]]*$/d' || true)
           {
             echo "### Agent Watch v${APP_VERSION} (Build ${BUILD_NUMBER})"
             echo ""
-            if [[ -n "$PREV_TAG" ]]; then
+            if [[ -n "$TAG_BODY" ]] && [[ $(printf '%s\n' "$TAG_BODY" | wc -l) -ge 2 || "$TAG_BODY" == *"-"* ]]; then
+              printf '%s\n' "$TAG_BODY"
+            elif [[ -n "$PREV_TAG" ]]; then
               git log --no-merges --pretty=format:"- %s" "${PREV_TAG}..HEAD" | head -n 25
               echo ""
             else

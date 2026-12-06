@@ -102,7 +102,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         popover.delegate = self
         if let button = item.button {
             button.image = StatusBarIconRenderer.render(status: .idle)
-            button.toolTip = "Agent Watch · 正在读取后台状态（左键详情卡片，右键菜单）"
+            button.toolTip = tr("Agent Watch · 正在读取后台状态（左键详情卡片，右键菜单）")
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -151,6 +151,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         store.switcher.$backgroundError.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         store.switcher.$updateStatus.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         store.$channelSubscription.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
+        WatchDisplayPreferences.shared.$revision.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
 
         syncTrayStatus()
     }
@@ -172,7 +173,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func computeIconStatus() -> (TrayIconStatus, String) {
         guard let store else {
-            return (.idle, "Agent Watch（左键详情卡片，右键菜单）")
+            return (.idle, tr("Agent Watch（左键详情卡片，右键菜单）"))
         }
         let session = store.switcher.sessionDisplay
         let anyBlockedOrFailed = MonitoredProduct.allCases.contains { product in
@@ -204,14 +205,14 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             badge = .idle
         }
 
-        var parts = ["Agent Watch · \(session.title)"]
+        var parts = ["Agent Watch · \(tr(session.title))"]
         if let ip = Self.resolveActiveEgress(store.switcher)?.ip {
-            parts.append("出口 \(ip)")
+            parts.append("\(tr("出口")) \(ip)")
         }
         if updateAvailable, let label = store.switcher.updateStatus?.versionLabel, !label.isEmpty {
-            parts.append("有新版 \(label)")
+            parts.append("\(tr("有新版")) \(label)")
         }
-        parts.append("左键详情 / 右键菜单")
+        parts.append(tr("左键详情 / 右键菜单"))
         return (badge, parts.joined(separator: " · "))
     }
 
@@ -376,36 +377,36 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        let titleText = store.map { "Agent Watch · \($0.switcher.sessionDisplay.title)" }
-            ?? "Agent Watch 正在后台守护"
+        let titleText = store.map { "Agent Watch · \(tr($0.switcher.sessionDisplay.title))" }
+            ?? tr("Agent Watch 正在后台守护")
         let status = NSMenuItem(title: titleText, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
 
         if let store, let ip = Self.resolveActiveEgress(store.switcher)?.ip {
-            let egressItem = NSMenuItem(title: "当前出口：\(ip)", action: nil, keyEquivalent: "")
+            let egressItem = NSMenuItem(title: tr("当前出口：\(ip)"), action: nil, keyEquivalent: "")
             egressItem.isEnabled = false
             menu.addItem(egressItem)
         }
 
         menu.addItem(.separator())
 
-        let refresh = NSMenuItem(title: "立即刷新状态", action: #selector(refreshNow), keyEquivalent: "r")
+        let refresh = NSMenuItem(title: tr("立即刷新状态"), action: #selector(refreshNow), keyEquivalent: "r")
         refresh.target = self
         menu.addItem(refresh)
 
         if Self.mainWindowVisible() {
-            let hide = NSMenuItem(title: "隐藏主窗口", action: #selector(hideMainWindow), keyEquivalent: "")
+            let hide = NSMenuItem(title: tr("隐藏主窗口"), action: #selector(hideMainWindow), keyEquivalent: "")
             hide.target = self
             menu.addItem(hide)
         } else {
-            let show = NSMenuItem(title: "打开主窗口", action: #selector(showMainWindow), keyEquivalent: "")
+            let show = NSMenuItem(title: tr("打开主窗口"), action: #selector(showMainWindow), keyEquivalent: "")
             show.target = self
             menu.addItem(show)
         }
 
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 Agent Watch", action: #selector(quitFromMenu), keyEquivalent: "q")
+        let quit = NSMenuItem(title: tr("退出 Agent Watch"), action: #selector(quitFromMenu), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
         return menu

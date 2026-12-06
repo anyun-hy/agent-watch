@@ -5,6 +5,7 @@ import UserNotifications
 struct MonitorView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject private var switcher: SwitcherStore
+    @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
     let startMonitoring: Bool
     let restoresNavigation: Bool
     let refreshAction: (() -> Void)?
@@ -37,22 +38,22 @@ struct MonitorView: View {
     private var p: Palette { Palette(dark: dark) }
     private var statusTint: Color { store.error != nil ? p.amber : !store.automatic ? p.secondary : store.live ? p.mint : p.amber }
     private var statusTitle: String {
-        if store.error != nil { return "本次同步未完成" }
-        return !store.automatic && store.snapshot != nil ? "界面同步已暂停" : store.heroTitle
+        if store.error != nil { return tr("本次同步未完成") }
+        return !store.automatic && store.snapshot != nil ? tr("界面同步已暂停") : tr(store.heroTitle)
     }
     private var statusDetail: String {
-        if store.error != nil { return "当前状态未能确认，可手动刷新重试。已有记录保留为上次采样。" }
-        if !store.automatic { return "后台监控独立运行。手动刷新可更新当前显示。" }
-        guard let snapshot = store.snapshot else { return "正在读取后台状态与网络快照。" }
-        if !store.live { return snapshot.health.detail }
+        if store.error != nil { return tr("当前状态未能确认，可手动刷新重试。已有记录保留为上次采样。") }
+        if !store.automatic { return tr("后台监控独立运行。手动刷新可更新当前显示。") }
+        guard let snapshot = store.snapshot else { return tr("正在读取后台状态与网络快照。") }
+        if !store.live { return tr(snapshot.health.detail) }
         return snapshot.health.mode == "ACTIVE"
-            ? "正在观察当前会话及关联进程的活动。"
-            : "正在观察 AI 应用进程、后台活动与代理入口。"
+            ? tr("正在观察当前会话及关联进程的活动。")
+            : tr("正在观察 AI 应用进程、后台活动与代理入口。")
     }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            sidebar.navigationSplitViewColumnWidth(min: 172, ideal: 188, max: 228)
+            sidebar.navigationSplitViewColumnWidth(min: 184, ideal: 204, max: 244)
         } detail: {
             VStack(spacing: 0) {
                 if !store.page.isManualCheck { pageHeader }
@@ -283,11 +284,11 @@ struct MonitorView: View {
                 Image(systemName: page.symbol)
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(p.blue)
                     .frame(width: 18, height: 18).accessibilityHidden(true)
-                Text(page.sidebarTitle).font(selected ? WatchTypography.bodyStrong : WatchTypography.body)
+                Text(tr(page.sidebarTitle)).font(selected ? WatchTypography.bodyStrong : WatchTypography.body)
                     .lineLimit(1).minimumScaleFactor(0.85)
             }
             .foregroundStyle(p.text)
-            .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
+            .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
             .background(selected ? p.color(0x3D5164, 0xE8EFF5) : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
@@ -297,14 +298,15 @@ struct MonitorView: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
+        let effLang = displayPrefs.effectiveLanguage
+        return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {
                     AnyunApexMark(size: 22, color: p.mint, ribbonColor: p.blue)
                     Text("Agent Watch").font(WatchTypography.section).lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                Text("Claude · ChatGPT / Codex 专属护航")
+                Text(tr("Claude · ChatGPT / Codex 专属护航"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -314,12 +316,12 @@ struct MonitorView: View {
                 Section {
                     ForEach(Page.primaryPages, id: \.self) { page in navRow(page) }
                 } header: {
-                    Text("日常使用").foregroundStyle(p.secondary)
+                    Text(tr("日常使用")).foregroundStyle(p.secondary)
                 }
                 Section {
                     ForEach(Page.monitorPages, id: \.self) { page in navRow(page) }
                 } header: {
-                    Text("运行监控").foregroundStyle(p.secondary)
+                    Text(tr("运行监控")).foregroundStyle(p.secondary)
                 }
             }.listStyle(.sidebar).scrollContentBackground(.hidden)
             .onMoveCommand { direction in
@@ -331,12 +333,14 @@ struct MonitorView: View {
                 focusedPage = pages[next]
                 store.page = pages[next]
             }
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 Divider()
                 HStack(spacing: 7) {
                     Circle().fill(store.live ? p.mint : p.amber).frame(width: 6, height: 6)
-                    Text(store.live ? (store.automatic ? "采集后台心跳正常" : "上次后台心跳正常") : store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对")
+                    Text(tr(store.live ? (store.automatic ? "采集后台心跳正常" : "上次后台心跳正常") : store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对"))
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 HStack(spacing: 6) {
                     Text(appVersionLabel.isEmpty ? "Agent Watch" : appVersionLabel)
@@ -359,36 +363,87 @@ struct MonitorView: View {
                                     ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
                                     .font(.system(size: 11, weight: .medium))
                             }
-                            Text(store.checkingForUpdate ? "检查中…"
-                                 : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新")
+                            Text(tr(store.checkingForUpdate ? "检查中…"
+                                 : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新"))
                                 .font(WatchTypography.small)
                         }
                         .foregroundStyle(switcher.updateStatus?.isAvailable == true ? p.blue : p.text)
                     }
                     .buttonStyle(.borderless)
                     .disabled(store.checkingForUpdate || switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture)
-                    .help("从已验签发布源检查 Agent Watch 新版本")
+                    .help(tr("从已验签发布源检查 Agent Watch 新版本"))
                 }
-                Text("© 2026 Anyun")
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary.opacity(0.85))
-                    .lineLimit(1)
                 if let note = store.updateCheckNote, switcher.updateStatus?.isAvailable != true {
-                    Text(note)
+                    Text(tr(note))
                         .font(WatchTypography.small)
                         .foregroundStyle(store.updateCheckFailed ? p.amber : p.secondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack {
-                    Text(dark ? "深色外观" : "浅色外观").font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    Spacer()
+                HStack(spacing: 6) {
+                    Menu {
+                        ForEach(WatchLanguage.allCases) { lang in
+                            Button {
+                                displayPrefs.language = lang
+                            } label: {
+                                Label(
+                                    lang.menuTitle(currentEffective: effLang),
+                                    systemImage: displayPrefs.language == lang ? "checkmark" : "globe"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(effLang.shortBadge)
+                                .font(WatchTypography.small)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(p.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(tr("切换界面显示语言（实时生效）"))
+
+                    Spacer(minLength: 2)
+
+                    Menu {
+                        ForEach(WatchFontScale.allCases) { scale in
+                            Button {
+                                displayPrefs.fontScale = scale
+                            } label: {
+                                Label(
+                                    scale.title(in: effLang),
+                                    systemImage: displayPrefs.fontScale == scale ? "checkmark" : "textformat.size"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "textformat.size")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(displayPrefs.fontScale.shortTitle(in: effLang))
+                                .font(WatchTypography.small)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(p.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(tr("切换界面文字大小档位（⌘+ / ⌘-）"))
+
                     Button { dark.toggle() } label: {
-                        Image(systemName: dark ? "sun.max" : "moon").font(.system(size: 14)).frame(width: 25, height: 24)
-                    }.buttonStyle(.borderless).help("切换浅色与深色外观")
-                        .accessibilityLabel("切换外观")
+                        Image(systemName: dark ? "sun.max" : "moon")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.secondary)
+                            .frame(width: 24, height: 22)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(tr("切换浅色与深色外观"))
+                    .accessibilityLabel(tr("切换外观"))
                 }
-            }.padding(.horizontal, 15).padding(.bottom, 15)
+            }.padding(.horizontal, 15).padding(.bottom, 14)
         }
         .background(p.sidebar)
     }
@@ -396,8 +451,8 @@ struct MonitorView: View {
     private var pageHeader: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(store.page.rawValue).font(WatchTypography.pageTitle)
-                Text(pageCaption).font(WatchTypography.body).foregroundStyle(p.secondary)
+                Text(tr(store.page.rawValue)).font(WatchTypography.pageTitle)
+                Text(tr(pageCaption)).font(WatchTypography.body).foregroundStyle(p.secondary)
             }
             Spacer(minLength: 12)
         }.padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 18)
@@ -409,16 +464,16 @@ struct MonitorView: View {
         HStack(spacing: 10) {
             HStack(spacing: 5) {
                 AnyunApexMark(size: 12, color: p.mint.opacity(0.88), ribbonColor: p.blue.opacity(0.88))
-                Text("Crafted by Anyun · © 2026 Anyun")
+                Text("© 2026 Anyun")
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
             }
             if store.error != nil {
                 Text("·").foregroundStyle(p.border)
-                Label("本次同步未完成", systemImage: "exclamationmark.triangle").foregroundStyle(p.amber)
+                Label(tr("本次同步未完成"), systemImage: "exclamationmark.triangle").foregroundStyle(p.amber)
             } else if !store.automatic {
                 Text("·").foregroundStyle(p.border)
-                Label("自动检测与刷新已暂停", systemImage: "pause.circle")
+                Label(tr("自动检测与刷新已暂停"), systemImage: "pause.circle")
             }
             Spacer()
             pageSampleTime.monospacedDigit()
@@ -437,9 +492,9 @@ struct MonitorView: View {
             SampleTimestamp(source: store.switcher, label: "后台状态读取") { $0.background?.observed_at }
         case .network:
             let display = store.graphDisplay(for: store.networkSelection.product)
-            Text(display.sample.map { (display.isHistorical ? "历史连接采样于 " : "连接采样于 ") + timeText($0.observedAt) } ?? "等待连接采样")
+            Text(display.sample.map { tr(display.isHistorical ? "历史连接采样于 " : "连接采样于 ") + timeText($0.observedAt) } ?? tr("等待连接采样"))
         case .events:
-            Text(store.snapshot.map { "后台快照 " + timeText($0.capturedAt) } ?? "等待后台快照")
+            Text(store.snapshot.map { tr("后台快照 ") + timeText($0.capturedAt) } ?? tr("等待后台快照"))
         }
     }
 
@@ -499,10 +554,10 @@ struct MonitorView: View {
 
 func modeName(_ mode: String) -> String {
     switch mode {
-    case "global": return "全局模式"
-    case "rule": return "规则模式"
-    case "direct": return "直连模式"
-    default: return "待确认"
+    case "global": return tr("全局模式")
+    case "rule": return tr("规则模式")
+    case "direct": return tr("直连模式")
+    default: return tr("待确认")
     }
 }
 
@@ -512,7 +567,7 @@ private struct SampleTimestamp<Source: ObservableObject>: View {
     let timestamp: (Source) -> Double?
 
     var body: some View {
-        Text(timestamp(source).flatMap { $0.isFinite && $0 > 0 ? label + " " + timeText($0) : nil } ?? "等待" + label)
+        Text(timestamp(source).flatMap { $0.isFinite && $0 > 0 ? tr(label) + " " + timeText($0) : nil } ?? tr("等待" + label))
     }
 }
 
@@ -615,6 +670,7 @@ struct ClaudeWatchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store: MonitorStore
     @StateObject private var initialization: FirstRunInitialization
+    @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
     @MainActor init() {
         let store = MonitorStore()
         let storage = InitializationStorage()
@@ -626,6 +682,8 @@ struct ClaudeWatchApp: App {
     var body: some Scene {
         WindowGroup("Agent Watch") {
             MonitorEntryView(store: store, initialization: initialization)
+                .environment(\.locale, displayPrefs.activeLocale)
+                .id("\(displayPrefs.effectiveLanguage.rawValue)-\(displayPrefs.fontScale.rawValue)")
                 .onAppear {
                     delegate.attachStatusBar(store: store, initialization: initialization)
                 }
@@ -635,19 +693,19 @@ struct ClaudeWatchApp: App {
                     store.page = page
                 }
         }
-            .defaultSize(width: 1240, height: 820)
+            .defaultSize(width: 1280, height: 840)
             .windowStyle(.titleBar)
             .windowToolbarStyle(.unifiedCompact)
             .commands {
                 CommandGroup(replacing: .appInfo) {
-                    Button("关于 Agent Watch") {
+                    Button(tr("关于 Agent Watch")) {
                         let paragraph = NSMutableParagraphStyle()
                         paragraph.alignment = .center
                         paragraph.lineSpacing = 3
                         let credits = NSAttributedString(
-                            string: "Designed & Engineered by Anyun\nCrafted by Anyun · Claude & ChatGPT / Codex 原生安全护航",
+                            string: tr("Claude · ChatGPT / Codex 专属护航"),
                             attributes: [
-                                .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
                                 .foregroundColor: NSColor.secondaryLabelColor,
                                 .paragraphStyle: paragraph,
                             ]
@@ -659,26 +717,46 @@ struct ClaudeWatchApp: App {
                         ])
                     }
                     Divider()
-                    Button("检查更新…") {
+                    Button(tr("检查更新…")) {
                         Task { await store.checkForUpdates() }
                     }
                     .disabled(!initialization.entered || store.checkingForUpdate || store.switcher.busy || store.switcher.hasUnsavedSettings)
                 }
                 CommandGroup(replacing: .appSettings) {
-                    Button("保护与设置…") {
+                    Button(tr("保护与设置…")) {
                         store.page = .protection
                     }
                     .keyboardShortcut(",", modifiers: .command)
                     .disabled(!initialization.entered)
                 }
                 CommandGroup(replacing: .newItem) {}
-                CommandMenu("页面") {
+                CommandMenu(tr("页面")) {
                     ForEach(Array(Page.orderedPages.enumerated()), id: \.element) { index, page in
-                        if index < 10 {
-                            Button(page.rawValue) { store.page = page }
-                                .keyboardShortcut(KeyEquivalent(Character(index == 9 ? "0" : String(index + 1))), modifiers: .command)
-                        } else { Button(page.rawValue) { store.page = page } }
+                        if index < 9 {
+                            Button(tr(page.rawValue)) { store.page = page }
+                                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                        } else { Button(tr(page.rawValue)) { store.page = page } }
                     }.disabled(!initialization.entered)
+                }
+                CommandMenu(tr("显示与语言")) {
+                    Button(tr("放大字号")) {
+                        displayPrefs.stepFontScaleUp()
+                    }
+                    .keyboardShortcut("+", modifiers: .command)
+                    Button(tr("缩小字号")) {
+                        displayPrefs.stepFontScaleDown()
+                    }
+                    .keyboardShortcut("-", modifiers: .command)
+                    Button(tr("恢复标准字号")) {
+                        displayPrefs.resetFontScale()
+                    }
+                    .keyboardShortcut("0", modifiers: .command)
+                    Divider()
+                    ForEach(WatchLanguage.allCases) { lang in
+                        Button(lang.menuTitle(currentEffective: displayPrefs.effectiveLanguage)) {
+                            displayPrefs.language = lang
+                        }
+                    }
                 }
             }
     }

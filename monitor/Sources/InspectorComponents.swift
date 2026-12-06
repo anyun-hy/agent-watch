@@ -57,8 +57,8 @@ struct InspectorHeading<Actions: View>: View {
     var body: some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(WatchTypography.pageTitle).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(WatchTypography.body).foregroundStyle(p.secondary)
+                Text(tr(title)).font(WatchTypography.pageTitle).accessibilityAddTraits(.isHeader)
+                Text(tr(subtitle)).font(WatchTypography.body).foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
@@ -86,9 +86,9 @@ struct InspectorStatus: View {
             }.frame(width: 40, height: 40)
                 .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
             VStack(alignment: .leading, spacing: 5) {
-                Text(source).font(WatchTypography.small).foregroundStyle(p.secondary)
-                Text(verdict.title).font(WatchTypography.title).foregroundStyle(p.text)
-                Text(verdict.detail).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(tr(source)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                Text(tr(verdict.title)).font(WatchTypography.title).foregroundStyle(p.text)
+                Text(tr(verdict.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -107,7 +107,7 @@ struct SamplingEvidence: View {
 
     var body: some View {
         let time = timestamp.flatMap { $0.isFinite && $0 > 0 ? timeText($0, date: true) : nil }
-        Label(source + "　·　" + (time.map { timeLabel + " " + $0 } ?? "等待采样"), systemImage: "clock")
+        Label(tr(source) + "　·　" + (time.map { tr(timeLabel) + " " + $0 } ?? tr("等待采样")), systemImage: "clock")
             .font(WatchTypography.caption).foregroundStyle(p.secondary).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
     }

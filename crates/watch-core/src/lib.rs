@@ -14,6 +14,8 @@ pub mod controlled_launch;
 pub mod error;
 pub mod evidence;
 pub mod guard_event;
+pub mod i18n;
+pub mod i18n_catalog;
 pub mod ip_intel;
 pub mod json_value;
 pub mod network;

@@ -99,6 +99,7 @@ struct StatusBarPopoverView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var switcher: SwitcherStore
     @ObservedObject var initialization: FirstRunInitialization
+    @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
     @AppStorage("darkAppearance") private var dark = false
 
     let isMainWindowVisible: () -> Bool
@@ -143,28 +144,28 @@ struct StatusBarPopoverView: View {
             let nodeName = managed.selectedNode?.name
                 ?? store.proxy?.selectedNode
                 ?? managed.runtime?.node_name
-                ?? "待选定节点"
+                ?? tr("待选定节点")
             if managed.runtime?.state == "running" || store.proxy?.entryState == "verified" {
-                return "内置 VPN · \(nodeName)"
+                return tr("内置 VPN · \(nodeName)")
             }
-            return "内置 VPN · \(nodeName)（核验中）"
+            return tr("内置 VPN · \(nodeName)（核验中）")
         }
         guard let proxy = store.proxy else {
-            return store.proxyError ?? "等待后台代理采样"
+            return tr(store.proxyError ?? "等待后台代理采样")
         }
         let mode = modeName(proxy.mode)
         let rawNode = proxy.mode == "global" ? proxy.globalNode : proxy.selectedNode
         let activeNode = rawNode.isEmpty ? nil : rawNode
         if proxy.selectionDiffers {
-            return "外部 VPN · \(mode) · 节点偏离预期"
+            return tr("外部 VPN · \(mode) · 节点偏离预期")
         }
         if let activeNode {
-            return "外部 VPN · \(mode) · \(activeNode)"
+            return tr("外部 VPN · \(mode) · \(activeNode)")
         }
         let endpoint = proxy.endpoint
             .replacingOccurrences(of: "http://", with: "")
             .replacingOccurrences(of: "https://", with: "")
-        return "外部 VPN · \(endpoint) · \(mode)"
+        return tr("外部 VPN · \(endpoint) · \(mode)")
     }
 
     private var proxyStatusColor: Color {
@@ -199,10 +200,12 @@ struct StatusBarPopoverView: View {
             footerSection
         }
         .padding(14)
-        .frame(width: 368)
+        .frame(width: 380)
         .background(p.background)
         .foregroundStyle(p.text)
         .font(WatchTypography.caption)
+        .environment(\.locale, displayPrefs.activeLocale)
+        .id("\(displayPrefs.effectiveLanguage.rawValue)-\(displayPrefs.fontScale.rawValue)")
         .preferredColorScheme(dark ? .dark : .light)
     }
 
@@ -223,7 +226,7 @@ struct StatusBarPopoverView: View {
                 }
                 HStack(spacing: 5) {
                     Circle().fill(sessionColor).frame(width: 6, height: 6)
-                    Text(session.title)
+                    Text(tr(session.title))
                         .font(WatchTypography.small.weight(.medium))
                         .foregroundStyle(sessionColor)
                         .lineLimit(1)
@@ -419,8 +422,8 @@ struct StatusBarPopoverView: View {
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if let slotTag {
-                    Text(slotTag)
-                        .font(.system(size: 10, weight: .medium))
+                    Text(tr(slotTag))
+                        .font(WatchTypography.custom(11.5, weight: .medium))
                         .foregroundStyle(p.blue)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
@@ -429,7 +432,7 @@ struct StatusBarPopoverView: View {
                 Spacer(minLength: 6)
                 HStack(spacing: 5) {
                     Circle().fill(status.color).frame(width: 5, height: 5)
-                    Text(status.label)
+                    Text(tr(status.label))
                         .font(WatchTypography.small)
                         .foregroundStyle(status.color)
                         .lineLimit(1)
@@ -487,7 +490,7 @@ struct StatusBarPopoverView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(p.blue)
                             .frame(width: 14)
-                        Text(title)
+                        Text(tr(title))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.text)
                             .lineLimit(1)

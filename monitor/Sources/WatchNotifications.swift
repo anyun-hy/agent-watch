@@ -23,25 +23,25 @@ enum WatchNotificationAccess: Equatable {
 
     var label: String {
         switch self {
-        case .unknown: return "系统权限待核对"
-        case .notDetermined: return "系统授权待确认"
-        case .denied: return "系统未授权"
-        case .allowed: return "系统已授权"
-        case .quiet: return "系统仅允许静默通知"
-        case .noBanner: return "系统横幅未启用"
+        case .unknown: return tr("系统权限待核对")
+        case .notDetermined: return tr("系统授权待确认")
+        case .denied: return tr("系统未授权")
+        case .allowed: return tr("系统已授权")
+        case .quiet: return tr("系统仅允许静默通知")
+        case .noBanner: return tr("系统横幅未启用")
         }
     }
     var notice: String? {
         switch self {
-        case .denied: return "系统通知当前未获授权，提醒无法送达；保护判断不依赖通知。"
-        case .notDetermined: return "系统通知尚未完成授权；保护判断不依赖通知。"
-        case .quiet: return "系统当前只允许静默通知；保护判断不依赖通知。"
-        case .noBanner: return "系统通知横幅未启用；保护判断不依赖通知。"
+        case .denied: return tr("系统通知当前未获授权，提醒无法送达；保护判断不依赖通知。")
+        case .notDetermined: return tr("系统通知尚未完成授权；保护判断不依赖通知。")
+        case .quiet: return tr("系统当前只允许静默通知；保护判断不依赖通知。")
+        case .noBanner: return tr("系统通知横幅未启用；保护判断不依赖通知。")
         case .unknown, .allowed: return nil
         }
     }
     static func summary(mode: String?, access: Self) -> String {
-        let modeText = mode.map { "软件：" + $0 } ?? "软件状态待读取"
+        let modeText = mode.map { tr("软件：") + tr($0) } ?? tr("软件状态待读取")
         return modeText + " · " + access.label
     }
 }
@@ -59,7 +59,9 @@ enum WatchNotificationWorker {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let center = UNUserNotificationCenter.current()
-        let severity = arguments[2], destination = arguments[3], title = arguments[4], message = arguments[5]
+        let severity = arguments[2], destination = arguments[3]
+        let title = WatchL10n.translate(arguments[4])
+        let message = WatchL10n.translate(arguments[5])
         func finish(_ status: Int32) {
             if status != 0 { fputs("notification_unavailable\n", stderr) }
             exit(status)

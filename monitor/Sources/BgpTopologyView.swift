@@ -251,10 +251,10 @@ struct BgpTopologyView: View {
     private func topologyHeaderHeadline(_ r: BgpTopologyReport) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("BGP 路由拓扑")
-                    .font(.system(size: 17, weight: .bold))
+                Text(tr("BGP 路由拓扑"))
+                    .font(WatchTypography.title)
                     .foregroundStyle(p.text)
-                Text("\(r.prefix ?? "—") · \(r.totalRoutes ?? 0) 条观测路径")
+                Text(tr("\(r.prefix ?? "—") · \(r.totalRoutes ?? 0) 条观测路径"))
                     .font(WatchTypography.mono)
                     .foregroundStyle(p.secondary)
                 if let ip = r.ip, !ip.isEmpty {
@@ -264,7 +264,7 @@ struct BgpTopologyView: View {
                     )
                 }
             }
-            Text("卡片内第二行展示 RIR 权威登记的自治系统网络所属地；点击任意卡片可在下方展开完整通信地址。")
+            Text(tr("卡片内第二行展示 RIR 权威登记的自治系统网络所属地；点击任意卡片可在下方展开完整通信地址。"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
         }
@@ -284,11 +284,11 @@ struct BgpTopologyView: View {
                             .font(WatchTypography.monoSmall.weight(.bold))
                             .foregroundStyle(p.text)
                         Text(
-                            snap.id == "live"
+                            tr(snap.id == "live"
                                 ? "当前 · \(r.totalDirectUpstreams ?? (r.directUpstreams?.count ?? 0)) 上游"
-                                : snap.label
+                                : snap.label)
                         )
-                        .font(.system(size: 10.5))
+                        .font(WatchTypography.small)
                         .foregroundStyle(isSelected ? p.blue : p.secondary)
                     }
                     .padding(.horizontal, 11)
@@ -355,22 +355,22 @@ struct BgpTopologyView: View {
                     }
                     Spacer(minLength: 2)
                     if isOrigin {
-                        Text("源起点")
-                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(tr("源起点"))
+                            .font(WatchTypography.custom(11, weight: .semibold))
                             .foregroundStyle(originGreen)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(originGreen.opacity(0.14), in: Capsule())
                     } else if isTier1 {
                         Text("Tier 1")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(WatchTypography.custom(11, weight: .semibold))
                             .foregroundStyle(tier1Blue)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(tier1Blue.opacity(0.14), in: Capsule())
                     } else if !node.rir.isEmpty {
                         Text(node.rir)
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .font(WatchTypography.custom(11, weight: .medium, design: .monospaced))
                             .foregroundStyle(p.secondary)
                     }
                 }
@@ -383,10 +383,10 @@ struct BgpTopologyView: View {
 
                 HStack(spacing: 4) {
                     Image(systemName: "mappin.and.ellipse")
-                        .font(.system(size: 9))
+                        .font(.system(size: 9.5))
                         .foregroundStyle(isOrigin ? originGreen : (isTier1 ? tier1Blue : p.secondary))
-                    Text(node.short_address)
-                        .font(.system(size: 10.5))
+                    Text(tr(node.short_address))
+                        .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -600,12 +600,12 @@ struct BgpTopologyView: View {
                     } label: {
                         HStack(alignment: .center, spacing: 10) {
                             Text(
-                                node.role == "origin" ? "源 AS"
-                                    : (node.role == "direct_upstream" ? "直接上游" : "二级上游")
+                                tr(node.role == "origin" ? "源 AS"
+                                    : (node.role == "direct_upstream" ? "直接上游" : "二级上游"))
                             )
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(WatchTypography.custom(11, weight: .semibold))
                             .foregroundStyle(node.role == "origin" ? p.mint : (node.is_tier1 ? p.blue : p.secondary))
-                            .frame(width: 54, alignment: .leading)
+                            .frame(width: 64, alignment: .leading)
 
                             HStack(spacing: 5) {
                                 Text(node.asn_label)
@@ -613,7 +613,7 @@ struct BgpTopologyView: View {
                                     .foregroundStyle(p.text)
                                 if node.is_tier1 {
                                     Text("T1")
-                                        .font(.system(size: 9, weight: .bold))
+                                        .font(WatchTypography.custom(10.5, weight: .bold))
                                         .foregroundStyle(p.blue)
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 1)
@@ -628,7 +628,7 @@ struct BgpTopologyView: View {
                                 .lineLimit(1)
                                 .frame(width: 210, alignment: .leading)
 
-                            Text(node.registered_address)
+                            Text(tr(node.registered_address))
                                 .font(WatchTypography.caption)
                                 .foregroundStyle(p.secondary)
                                 .lineLimit(1)

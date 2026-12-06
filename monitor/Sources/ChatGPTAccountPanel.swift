@@ -79,9 +79,9 @@ struct AccountSlotCard: View {
                         .font(WatchTypography.bodyStrong)
                         .foregroundStyle(p.text)
                         .lineLimit(2)
-                        .help("保存时的账号：" + name)
+                        .help(tr("保存时的账号：") + name)
                 }
-                Text(summary)
+                Text(tr(summary))
                     .font(WatchTypography.caption)
                     .foregroundStyle(filled ? p.secondary : p.secondary.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
@@ -100,7 +100,7 @@ struct AccountSlotCard: View {
                                 .accessibilityHidden(true)
                         }
                         if let actionTitle {
-                            Text(actionTitle)
+                            Text(tr(actionTitle))
                                 .font(filled ? WatchTypography.captionStrong : WatchTypography.caption)
                         }
                         if filled {
@@ -250,23 +250,23 @@ struct DesktopAccountControls: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("当前桌面账号").font(WatchTypography.caption).foregroundStyle(p.secondary)
-                Text(accountText).font(WatchTypography.bodyStrong).textSelection(.enabled)
+                Text(tr(accountText)).font(WatchTypography.bodyStrong).textSelection(.enabled)
                 if let capture, capture.canSave {
-                    Text("读取于 " + capture.observedAt.formatted(date: .omitted, time: .standard))
+                    Text(tr("读取于 ") + capture.observedAt.formatted(date: .omitted, time: .standard))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }
             if let capture, !capture.canSave, !capture.detail.isEmpty {
-                Text(capture.detail).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(tr(capture.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 if product == .claude, capture.state == "access_required" {
                     Button("打开辅助功能设置") { store.openClaudeWatchAccessibilitySettings() }.buttonStyle(.borderless)
                 }
             }
             if let feedback = store.accountFeedback[product] {
-                Text(feedback).font(WatchTypography.caption).textSelection(.enabled)
+                Text(tr(feedback)).font(WatchTypography.caption).textSelection(.enabled)
             }
         }
-        .alert("将 " + name + " 账号保存到哪个槽位？", isPresented: Binding(
+        .alert(tr("将 \(name) 账号保存到哪个槽位？"), isPresented: Binding(
             get: { saveChoice != nil && saveChoice?.source_token == capture?.source_token },
             set: { if !$0 { saveChoice = nil } }
         ), presenting: saveChoice) { reading in
@@ -276,21 +276,21 @@ struct DesktopAccountControls: View {
         } message: { reading in
             let label = reading.label ?? name
             if store.hasUnsavedSettings {
-                Text("已读取「" + label + "」。请先保存或撤销工具设置，再加载账号。")
+                Text(tr("已读取「\(label)」。请先保存或撤销工具设置，再加载账号。"))
             } else if product == .claude && store.accounts?.recovery_required == true {
-                Text("已读取「" + label + "」。请先恢复未完成的账号切换，再加载账号。")
+                Text(tr("已读取「\(label)」。请先恢复未完成的账号切换，再加载账号。"))
             } else if product == .claude, let conflict = store.accounts?.legacy_conflict {
-                Text("已读取「" + label + "」。" + conflict.message + "，请先核对资料冲突后再保存。")
+                Text(tr("已读取「\(label)」。\(conflict.message)，请先核对资料冲突后再保存。"))
             } else if product == .openAI, let slot = reading.slot {
-                Text("「" + label + "」正在使用槽位 " + slot + "。选另一个空槽会把这份资料改存到那里。")
+                Text(tr("「\(label)」正在使用槽位 \(slot)。选另一个空槽会把这份资料改存到那里。"))
             } else {
-                Text("当前账号为「" + label + "」。已有其他账号的槽位会保留原资料。")
+                Text(tr("当前账号为「\(label)」。已有其他账号的槽位会保留原资料。"))
             }
         }
     }
 
     private func saveButton(_ slot: String, reading: DesktopAccountCapture) -> some View {
-        Button("保存到 " + slot) {
+        Button(tr("保存到 \(slot)")) {
             guard let token = reading.source_token else { return }
             Task { await store.saveManualAccount(product, to: slot, expectedToken: token) }
         }
@@ -372,7 +372,7 @@ struct ProductVersionsSection: View {
                         }
                     }
                     if !pruneMessage.isEmpty {
-                        Text(pruneMessage).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                        Text(tr(pruneMessage)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                             .textSelection(.enabled)
                     }
                 }
@@ -395,9 +395,9 @@ struct ProductVersionsSection: View {
     private var desktopRow: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Text(desktopTitle).font(WatchTypography.bodyStrong)
+                Text(tr(desktopTitle)).font(WatchTypography.bodyStrong)
                 let versionText = SwitcherStore.formattedVersion(info.desktop.selected_version, build: info.desktop.selected_build)
-                Text(versionText.isEmpty ? (info.desktop.installs.isEmpty ? "未检测到安装" : "版本未确认") : versionText)
+                Text(versionText.isEmpty ? tr(info.desktop.installs.isEmpty ? "未检测到安装" : "版本未确认") : versionText)
                     .font(WatchTypography.mono).foregroundStyle(p.secondary)
                 Spacer(minLength: 4)
                 if info.desktop.multiple_versions {
@@ -409,7 +409,7 @@ struct ProductVersionsSection: View {
             if info.desktop.multiple_versions {
                 ForEach(info.desktop.installs) { install in
                     let ver = SwitcherStore.formattedVersion(install.version, build: install.build_version)
-                    Text("\(install.selected ? "当前" : "副本") · \(ver.isEmpty ? "版本未知" : ver) · \(install.path)")
+                    Text("\(tr(install.selected ? "当前" : "副本")) · \(ver.isEmpty ? tr("版本未知") : ver) · \(install.path)")
                         .font(WatchTypography.small).foregroundStyle(p.amber).textSelection(.enabled)
                 }
             } else if !info.desktop.selected_path.isEmpty {
@@ -425,12 +425,12 @@ struct ProductVersionsSection: View {
     private var embeddedCLIRow: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Text(embeddedTitle).font(WatchTypography.bodyStrong)
+                Text(tr(embeddedTitle)).font(WatchTypography.bodyStrong)
                 if info.embedded_cli.present {
-                    Text(info.embedded_cli.latest.isEmpty ? "已内置" : info.embedded_cli.latest)
+                    Text(info.embedded_cli.latest.isEmpty ? tr("已内置") : info.embedded_cli.latest)
                         .font(WatchTypography.mono).foregroundStyle(p.secondary)
                     if !info.embedded_cli.source_label.isEmpty {
-                        Text("· " + info.embedded_cli.source_label)
+                        Text("· " + tr(info.embedded_cli.source_label))
                             .font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
                 } else {
@@ -458,11 +458,11 @@ struct ProductVersionsSection: View {
     private var standaloneCLIRow: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Text(standaloneTitle).font(WatchTypography.bodyStrong)
+                Text(tr(standaloneTitle)).font(WatchTypography.bodyStrong)
                 if !info.standalone_cli.selected_version.isEmpty {
                     Text(info.standalone_cli.selected_version).font(WatchTypography.mono).foregroundStyle(p.secondary)
                     if !info.standalone_cli.selected_source_label.isEmpty {
-                        Text("· " + info.standalone_cli.selected_source_label)
+                        Text("· " + tr(info.standalone_cli.selected_source_label))
                             .font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
                 } else if info.standalone_cli.installs.isEmpty {
@@ -479,9 +479,9 @@ struct ProductVersionsSection: View {
             }
             if info.standalone_cli.multiple_versions {
                 ForEach(info.standalone_cli.installs) { install in
-                    let label = install.source_label.isEmpty ? install.source_kind : install.source_label
+                    let label = tr(install.source_label.isEmpty ? install.source_kind : install.source_label)
                     let ver = install.version.isEmpty ? label : "\(install.version)（\(label)）"
-                    Text("\(install.selected ? "当前" : "其他来源") · \(ver) · \(install.path)")
+                    Text("\(tr(install.selected ? "当前" : "其他来源")) · \(ver) · \(install.path)")
                         .font(WatchTypography.small).foregroundStyle(p.amber).textSelection(.enabled)
                 }
             } else if !info.standalone_cli.selected_path.isEmpty {

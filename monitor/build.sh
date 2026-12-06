@@ -66,6 +66,7 @@ python3 "$REPOSITORY_ROOT/tools/write-build-identity.py" capture --root "$REPOSI
 # The UI policy rows are generated from Rust. A stale checked-in table must fail
 # before we compile or sign an app with mismatched action defaults.
 python3 "$REPOSITORY_ROOT/tools/generate-ai-policy-swift.py" --check
+python3 "$REPOSITORY_ROOT/tools/generate-i18n.py" --check
 # The engine's own manifest carries the version and digest of each component.
 RUST_COMPONENTS_DIR="$ROOT/build/rust-components"
 "$REPOSITORY_ROOT/tools/build-rust-components.sh" --output "$RUST_COMPONENTS_DIR"
@@ -177,6 +178,11 @@ mkdir -p "$APP/Contents/Resources/Icons"
 mkdir -p "$APP/Contents/Resources/Identity"
 cp -R "$ROOT/Resources/Identity/brands" "$ROOT/Resources/Identity/flags" "$ROOT/Resources/Identity/SOURCES.json" "$ROOT/Resources/Identity/FLAG-ICONS-LICENSE.txt" "$APP/Contents/Resources/Identity/"
 cp "$ROOT"/Resources/Icons/graph-*.png "$ROOT/Resources/Icons/LICENSE" "$ROOT/Resources/Icons/SOURCES.txt" "$APP/Contents/Resources/Icons/"
+for CW_LPROJ in "$ROOT"/Resources/*.lproj; do
+  if [[ -d "$CW_LPROJ" ]]; then
+    cp -R "$CW_LPROJ" "$APP/Contents/Resources/"
+  fi
+done
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -187,6 +193,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>AgentWatch</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundleLocalizations</key>
+<array>
+  <string>zh-Hans</string>
+  <string>zh-Hant</string>
+  <string>en</string>
+  <string>ja</string>
+  <string>ko</string>
+</array>
 <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
 <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
 <key>LSMinimumSystemVersion</key><string>$CW_MACOS_MINIMUM</string>

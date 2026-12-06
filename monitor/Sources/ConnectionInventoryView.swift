@@ -38,12 +38,12 @@ struct ConnectionInventoryView: View {
                     } label: {
                         HStack(spacing: 10) {
                             InspectorIcon(name: purpose.symbol, color: tint(purpose)).frame(width: 18)
-                            Text(purpose.title).font(.body.weight(.medium)).foregroundStyle(p.text)
+                            Text(tr(purpose.title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                             Spacer()
                             Text(display.countsAvailable
-                                 ? "\(items.count) 项 · \(items.reduce(0) { $0 + $1.flows.count }) 条连接"
+                                 ? tr("\(items.count) 项 · \(items.reduce(0) { $0 + $1.flows.count }) 条连接")
                                  : "—")
-                                .font(.caption).foregroundStyle(p.secondary).monospacedDigit()
+                                .font(WatchTypography.caption).foregroundStyle(p.secondary).monospacedDigit()
                         }.padding(.vertical, 6)
                     }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                 }
@@ -75,44 +75,44 @@ private struct ConnectionServiceRow: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(group.note).font(.callout).foregroundStyle(p.secondary)
+                Text(tr(group.note)).font(WatchTypography.body).foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(group.routes, id: \.self) { route in
-                    Label(route, systemImage: "point.3.connected.trianglepath.dotted")
-                        .font(.callout).foregroundStyle(p.blue).textSelection(.enabled)
+                    Label(tr(route), systemImage: "point.3.connected.trianglepath.dotted")
+                        .font(WatchTypography.body).foregroundStyle(p.blue).textSelection(.enabled)
                 }
                 if group.routes.isEmpty && group.purpose != .local {
-                    Text("代理链尚未关联；不会据此认定直连或安全。").font(.caption).foregroundStyle(p.secondary)
+                    Text(tr("代理链尚未关联；不会据此认定直连或安全。")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 ForEach(group.endpoints, id: \.self) { endpoint in
-                    Text(endpoint).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    Text(endpoint).font(WatchTypography.mono).textSelection(.enabled)
                 }
                 if group.purpose == .platform {
-                    Button("在连接图查看此服务") { store.selectNetworkFlow(group.representative, product: store.networkSelection.product) }
-                        .buttonStyle(.link).font(.callout)
+                    Button(tr("在连接图查看此服务")) { store.selectNetworkFlow(group.representative, product: store.networkSelection.product) }
+                        .buttonStyle(.link).font(WatchTypography.body)
                 }
                 DisclosureGroup(isExpanded: $rawExpanded) {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(group.flows) { flow in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: "PID \(flow.pid) · \(flow.transport) · \(flow.local) → \(flow.peer)")
-                                Text(flow.reason)
-                            }.font(.system(.caption, design: .monospaced)).foregroundStyle(p.secondary)
+                                Text(tr(flow.reason))
+                            }.font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         }
                     }.padding(.top, 8)
-                } label: { Text("原始 socket 记录（\(group.flows.count)）").font(.caption).foregroundStyle(p.secondary) }
+                } label: { Text(tr("原始 socket 记录（\(group.flows.count)）")).font(WatchTypography.caption).foregroundStyle(p.secondary) }
                     .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
             }.padding(.top, 10).padding(.bottom, 6)
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(group.name).font(.body.weight(.medium)).foregroundStyle(p.text)
-                    Text("\(group.flows.count) 条连接" + (group.routes.count > 1 ? " · \(group.routes.count) 条代理链" : ""))
-                        .font(.caption).foregroundStyle(p.secondary).monospacedDigit()
+                    Text(tr(group.name)).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                    Text(tr("\(group.flows.count) 条连接" + (group.routes.count > 1 ? " · \(group.routes.count) 条代理链" : "")))
+                        .font(WatchTypography.caption).foregroundStyle(p.secondary).monospacedDigit()
                 }
                 Spacer(minLength: 10)
-                Text(group.status).font(.caption.weight(.medium)).foregroundStyle(tint)
+                Text(tr(group.status)).font(WatchTypography.captionStrong).foregroundStyle(tint)
             }.padding(.vertical, 12)
         }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
             .overlay(alignment: .bottom) { Rectangle().fill(p.border.opacity(0.5)).frame(height: 0.5) }

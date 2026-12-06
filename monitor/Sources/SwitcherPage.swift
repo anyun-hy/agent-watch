@@ -73,9 +73,9 @@ struct SwitcherPage: View {
             .task(id: section) {
                 if !store.loaded { await store.load() }
             }
-            .alert(pendingTitle, isPresented: $confirmation) {
+            .alert(tr(pendingTitle), isPresented: $confirmation) {
                 Button("取消", role: .cancel) {}
-                Button(pendingAction, role: pendingDestructive ? .destructive : nil) {
+                Button(tr(pendingAction), role: pendingDestructive ? .destructive : nil) {
                     Task {
                         if applyingSetup { await store.applyEnvironment() }
                         else { await store.perform(pendingArguments) }
@@ -84,7 +84,7 @@ struct SwitcherPage: View {
                             returnToOverviewAfterSwitch { finished() }
                     }
                 }
-            } message: { Text(pendingMessage) }
+            } message: { Text(tr(pendingMessage)) }
             .sheet(isPresented: $showReview) { changeReview }
             .sheet(isPresented: $showEnvironmentAdjustment) {
                 EnvironmentSettingsSheet(
@@ -98,11 +98,11 @@ struct SwitcherPage: View {
     private var header: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(section.rawValue).font(WatchTypography.pageTitle)
+                Text(tr(section.rawValue)).font(WatchTypography.pageTitle)
                     .accessibilityAddTraits(.isHeader)
-                Text(section.caption).font(WatchTypography.body).foregroundStyle(p.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(tr(section.caption)).font(WatchTypography.body).foregroundStyle(p.secondary).fixedSize(horizontal: false, vertical: true)
                 if section != .environment && store.busy {
-                    Label(store.activity.isEmpty ? "正在读取…" : store.activity, systemImage: "hourglass")
+                    Label(tr(store.activity.isEmpty ? "正在读取…" : store.activity), systemImage: "hourglass")
                         .font(WatchTypography.caption).foregroundStyle(p.blue)
                 }
             }
@@ -342,7 +342,7 @@ struct SwitcherPage: View {
                     Spacer(minLength: 8)
                 }
                 DisclosureGroup("检测范围与数据来源") {
-                    Text(result.message).padding(.top, 6)
+                    Text(tr(result.message)).padding(.top, 6)
                     Text("本次检测会请求出口、DNS、STUN 与服务响应，不携带账号凭据，也不保存候选为目标。受控启动的联网预检有独立开关。")
                     Text("DNS 与 UDP/STUN 为受控启动必检；国家相同不能替代实际出口与代理路径校验。WebRTC 检测只覆盖应用内 WebView，不能用来替其他应用作出无泄漏保证。")
                 }.font(WatchTypography.caption).foregroundStyle(p.secondary)
@@ -367,7 +367,7 @@ struct SwitcherPage: View {
                     .foregroundStyle(isManaged ? p.mint : p.blue)
                 Text(isManaged ? "受检通道：独立内置 VPN 隧道" : "受检通道：复用本机外部 VPN")
                     .font(WatchTypography.captionStrong)
-                Text("· \(nodeLabel)")
+                Text("· \(tr(nodeLabel))")
                     .font(WatchTypography.caption)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -457,8 +457,8 @@ struct SwitcherPage: View {
                                     .padding(.vertical, 3)
                                     .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(subject.rawValue).font(WatchTypography.bodyStrong)
-                                    Text(subject.summary(rows, extraCount: extraCount, historical: historical, rtc: leakChecks?.rtc))
+                                    Text(tr(subject.rawValue)).font(WatchTypography.bodyStrong)
+                                    Text(tr(subject.summary(rows, extraCount: extraCount, historical: historical, rtc: leakChecks?.rtc)))
                                         .font(WatchTypography.small)
                                         .foregroundStyle(p.secondary)
                                         .lineLimit(1)
@@ -507,7 +507,7 @@ struct SwitcherPage: View {
                             Spacer(minLength: 8)
                             Badge(text: channel?.protectionScopeLabel ?? session.title, color: tint)
                         }
-                        Text(session.detail.hasPrefix(session.title) ? session.detail : (session.title + " · " + session.detail))
+                        Text(tr(session.detail.hasPrefix(session.title) ? session.detail : (session.title + " · " + session.detail)))
                             .font(WatchTypography.caption)
                             .foregroundStyle(session.tone == "danger" ? p.red : session.tone == "warning" ? p.amber : p.secondary)
                             .lineLimit(2)
@@ -574,8 +574,8 @@ struct SwitcherPage: View {
         }()
 
         let countryDisplay: String = {
-            guard !savedCC.isEmpty else { return "未配置" }
-            let name = Locale(identifier: "zh_Hans").localizedString(forRegionCode: savedCC) ?? savedCC
+            guard !savedCC.isEmpty else { return tr("未配置") }
+            let name = WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: savedCC) ?? savedCC
             return "\(EnvironmentRegionCatalog.flag(for: savedCC)) \(name) (\(savedCC))"
         }()
 
@@ -649,13 +649,13 @@ struct SwitcherPage: View {
 
                 // Contextual delta hint ONLY when something differs (zero clutter when aligned)
                 if regionSwitched {
-                    let liveName = Locale(identifier: "zh_Hans").localizedString(forRegionCode: liveCC) ?? liveCC
+                    let liveName = WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: liveCC) ?? liveCC
                     let targetLocale = EnvironmentRegionCatalog.defaultLocale(for: liveCC)
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.right.circle.fill").foregroundStyle(p.blue)
-                        Text("当前实测出口已变为 \(EnvironmentRegionCatalog.flag(for: liveCC)) \(liveName) (\(liveCC))"
+                        Text(tr("当前实测出口已变为 \(EnvironmentRegionCatalog.flag(for: liveCC)) \(liveName) (\(liveCC))"
                              + (liveTZ.isEmpty ? "" : " · 时区 \(savedTZ) → \(liveTZ)")
-                             + " · 格式 \(savedLocale) → \(targetLocale)")
+                             + " · 格式 \(savedLocale) → \(targetLocale)"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
                     }
@@ -663,10 +663,10 @@ struct SwitcherPage: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
                 } else if !localDriftRows.isEmpty {
-                    let summary = localDriftRows.map { "\($0.name)：\($0.current ?? $0.statusLabel)" }.joined(separator: "　·　")
+                    let summary = localDriftRows.map { "\(tr($0.name))：\(tr($0.current ?? $0.statusLabel))" }.joined(separator: "　·　")
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.amber)
-                        Text("检测到本机设置与目标环境不一致：\(summary)")
+                        Text(tr("检测到本机设置与目标环境不一致：\(summary)"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
                     }
@@ -676,7 +676,7 @@ struct SwitcherPage: View {
                 } else if ipChangedOnly {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill").foregroundStyle(p.amber)
-                        Text("出口地区仍为 \(savedCC)，但出口 IP 已变更为 \(liveIP)" + (savedIP.map { "（原记录 \($0)）" } ?? "") + "。")
+                        Text(tr("出口地区仍为 \(savedCC)，但出口 IP 已变更为 \(liveIP)" + (savedIP.map { "（原记录 \($0)）" } ?? "") + "。"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
                     }
@@ -690,10 +690,10 @@ struct SwitcherPage: View {
 
     private func settingChip(label: String, value: String, mono: Bool) -> some View {
         HStack(spacing: 5) {
-            Text(label)
+            Text(tr(label))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
-            Text(value)
+            Text(tr(value))
                 .font(mono ? WatchTypography.monoSmall : WatchTypography.captionStrong)
                 .foregroundStyle(p.text)
                 .lineLimit(1)
@@ -837,12 +837,12 @@ struct SwitcherPage: View {
                                       systemImage: expired ? "clock" : result.ready ? "checkmark.circle.fill" : "exclamationmark.triangle")
                                     .foregroundStyle(expired ? p.secondary : result.ready ? p.mint : p.amber)
                             }
-                            Text("环境采样于 " + timeLabel(result.observed_at) + " · 受控启动时将独立重新核验")
+                            Text(tr("环境采样于 " + timeLabel(result.observed_at) + " · 受控启动时将独立重新核验"))
                                 .font(WatchTypography.small).foregroundStyle(p.secondary)
                             ForEach(result.rows.filter { result.blocked.contains($0.id) }) { row in
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Label(row.name + " · " + row.statusLabel, systemImage: row.statusSymbol).font(WatchTypography.bodyStrong)
-                                    Text(row.detail).font(WatchTypography.caption)
+                                    Label(tr(row.name) + " · " + tr(row.statusLabel), systemImage: row.statusSymbol).font(WatchTypography.bodyStrong)
+                                    Text(tr(row.detail)).font(WatchTypography.caption)
                                     if row.id == "ip_history" {
                                         HStack(spacing: 8) {
                                             Button {
@@ -873,11 +873,11 @@ struct SwitcherPage: View {
                     Text("尚未取得与当前环境同轮的 \(launchProduct.title) 启动要求预览。点击右上角「重新核验条件」或直接启动时将独立检查。")
                         .font(WatchTypography.body).foregroundStyle(p.secondary)
                     if !store.detectionError.isEmpty {
-                        Text("本轮采样未完成：" + store.detectionError).font(WatchTypography.caption).foregroundStyle(p.amber)
+                        Text(tr("本轮采样未完成：") + tr(store.detectionError)).font(WatchTypography.caption).foregroundStyle(p.amber)
                     }
                 }
                 if session.tone == "danger" || session.tone == "warning" {
-                    Text(session.detail).font(WatchTypography.caption).foregroundStyle(session.tone == "danger" ? p.red : p.amber)
+                    Text(tr(session.detail)).font(WatchTypography.caption).foregroundStyle(session.tone == "danger" ? p.red : p.amber)
                 }
                 if !store.webRTCReceiptError.isEmpty && (selectedPolicyPreview?.ready != true || !isTransientReceiptMessage(store.webRTCReceiptError)) {
                     InlineNotice(title: "WebRTC 当前保护判定未提交", detail: store.webRTCReceiptError,
@@ -891,23 +891,23 @@ struct SwitcherPage: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Label(expired ? "历史预检已过期，不代表当前环境" : "历史预检记录", systemImage: expired ? "clock.badge.exclamationmark" : "clock")
                                         .foregroundStyle(expired ? p.secondary : p.amber)
-                                    Text("采样于 " + timeLabel(result.observed_at)).font(WatchTypography.small).foregroundStyle(p.secondary)
-                                    Text(result.message).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                                    Text(tr("采样于 ") + timeLabel(result.observed_at)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                                    Text(tr(result.message)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                                 }
                             }
                         } else {
                             Text("暂无实际启动预检记录。").font(WatchTypography.caption).foregroundStyle(p.secondary)
                         }
                         if !store.auditOperationMessage.isEmpty {
-                            Text("本次启动预检结果：" + store.auditOperationMessage)
+                            Text(tr("本次启动预检结果：") + tr(store.auditOperationMessage))
                                 .font(WatchTypography.caption).foregroundStyle(store.failure ? p.amber : p.secondary)
                         }
                     }.padding(.top, 8)
                 }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                 ForEach(store.background?.policy_issues ?? []) { issue in
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(issue.title, systemImage: "info.circle").font(WatchTypography.bodyStrong)
-                        Text(issue.detail).font(WatchTypography.caption)
+                        Label(tr(issue.title), systemImage: "info.circle").font(WatchTypography.bodyStrong)
+                        Text(tr(issue.detail)).font(WatchTypography.caption)
                     }.foregroundStyle(p.amber)
                 }
             }
@@ -919,8 +919,8 @@ struct SwitcherPage: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             readiness()
             Divider().frame(height: 14)
-            Label(session.title, systemImage: session.symbol)
-                .help(session.detail).accessibilityHint(session.detail)
+            Label(tr(session.title), systemImage: session.symbol)
+                .help(tr(session.detail)).accessibilityHint(tr(session.detail))
             Spacer(minLength: 4)
             PageLink(title: "查看代理与连接", p: p) { openNetwork(product) }.fixedSize()
         }.font(WatchTypography.bodyStrong)
@@ -1020,7 +1020,7 @@ struct SwitcherPage: View {
                         }
                     }
                     ForEach(store.policyWarnings, id: \.self) {
-                        Text($0).font(WatchTypography.small).foregroundStyle(p.amber)
+                        Text(tr($0)).font(WatchTypography.small).foregroundStyle(p.amber)
                     }
                 }
                 .disabled(store.busy || !store.loaded)
@@ -1030,11 +1030,11 @@ struct SwitcherPage: View {
                 // Sub-panel C: 运行中异常处置策略（按当前所选 AI 应用独立配置）
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline) {
-                        Label(policy.title, systemImage: "bolt.shield")
+                        Label(tr(policy.title), systemImage: "bolt.shield")
                             .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                         Spacer()
                     }
-                    Text(policy.subtitle)
+                    Text(tr(policy.subtitle))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(spacing: 0) {
@@ -1054,9 +1054,9 @@ struct SwitcherPage: View {
                 // Sub-panel D: 当前 AI 应用卡片底部一体化保存栏
                 HStack(alignment: .center, spacing: 12) {
                     Label(
-                        store.hasUnsavedSettings
+                        tr(store.hasUnsavedSettings
                             ? "当前有未保存的 \(policyProduct.title) 保护策略修改"
-                            : (channelState(policyProduct)?.policy_sync_label_zh ?? "当前应用保护策略已同步"),
+                            : (channelState(policyProduct)?.policy_sync_label_zh ?? "当前应用保护策略已同步")),
                         systemImage: store.hasUnsavedSettings ? "pencil.circle.fill" : "checkmark.circle"
                     )
                     .font(WatchTypography.caption)
@@ -1088,7 +1088,7 @@ struct SwitcherPage: View {
                 .background(p.elevated, in: RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(gate.title).font(WatchTypography.captionStrong).foregroundStyle(p.text)
+                    Text(tr(gate.title)).font(WatchTypography.captionStrong).foregroundStyle(p.text)
                     if skippedInManaged {
                         Text("内置 VPN 不适用")
                             .font(WatchTypography.small)
@@ -1096,20 +1096,20 @@ struct SwitcherPage: View {
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(p.elevated, in: RoundedRectangle(cornerRadius: 4))
                     } else if let badge = gate.badge {
-                        Text(badge)
+                        Text(tr(badge))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.blue)
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(p.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
                     }
                 }
-                Text(skippedInManaged ? "独立内置 VPN 模式下流量直通内置隧道，自动跳过外部 TAG 规则表核验" : gate.detail)
+                Text(tr(skippedInManaged ? "独立内置 VPN 模式下流量直通内置隧道，自动跳过外部 TAG 规则表核验" : gate.detail))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            Toggle(gate.title, isOn: store.flag(gate.setting, fallback: gate.fallback))
+            Toggle(tr(gate.title), isOn: store.flag(gate.setting, fallback: gate.fallback))
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
@@ -1132,10 +1132,10 @@ struct SwitcherPage: View {
         let actionTint: Color = selected == "force" ? p.red : selected == "close" ? p.amber : p.blue
         return HStack(spacing: 12) {
             Circle().fill(actionTint).frame(width: 6, height: 6)
-            Text(criterion.title).font(WatchTypography.body)
+            Text(tr(criterion.title)).font(WatchTypography.body)
             Spacer(minLength: 8)
-            Picker(criterion.title, selection: store.choice(policy.setting(criterion))) {
-                ForEach(policy.actions) { Text($0.title).tag($0.id) }
+            Picker(tr(criterion.title), selection: store.choice(policy.setting(criterion))) {
+                ForEach(policy.actions) { Text(tr($0.title)).tag($0.id) }
             }
             .labelsHidden()
             .frame(width: 150)
@@ -1169,7 +1169,7 @@ struct SwitcherPage: View {
                     SectionHeading(title: "后台守护与通道摘要", p: p)
                     Spacer(minLength: 8)
                     if let result = store.background {
-                        Text(result.evidenceSummary + " · " + timeLabel(result.observed_at))
+                        Text(tr(result.evidenceSummary) + " · " + timeLabel(result.observed_at))
                             .font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
                 }
@@ -1213,7 +1213,7 @@ struct SwitcherPage: View {
                     if vpnMode == .managed, let node = monitor?.managedVpn.selectedNode {
                         Text("· \(node.name)").font(WatchTypography.caption).foregroundStyle(p.secondary).lineLimit(1)
                     } else if vpnMode == .external {
-                        Text("· \(store.savedVpnExpectationSummary)").font(WatchTypography.caption).foregroundStyle(p.secondary).lineLimit(1)
+                        Text("· \(tr(store.savedVpnExpectationSummary))").font(WatchTypography.caption).foregroundStyle(p.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 8)
                     PageLink(title: "前往 VPN 与节点管理", p: p) {
@@ -1230,24 +1230,24 @@ struct SwitcherPage: View {
         return DisclosureGroup {
             VStack(alignment: .leading, spacing: 7) {
                 if let summary = service.evidenceSummary {
-                    Text(summary).font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr(summary)).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
                 if let desired = service.desired {
-                    Text("保存设置：" + (desired ? "开启" : "关闭") + " · 实际状态见回读结果")
+                    Text(tr("保存设置：" + (desired ? "开启" : "关闭") + " · 实际状态见回读结果"))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
                 if let successful = service.last_success_at {
-                    Text("最近有效巡检：" + timeLabel(successful)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("最近有效巡检：") + timeLabel(successful)).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
                 if let checked = service.last_checked {
-                    Text("最近检查：" + timeLabel(checked)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("最近检查：") + timeLabel(checked)).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
                 HStack {
                     serviceControls(service, descriptor)
                 }
                 .controlSize(.small)
                 .disabled(store.busy || store.hasUnsavedSettings)
-                Text("来源：" + service.source).font(WatchTypography.small).foregroundStyle(p.secondary)
+                Text(tr("来源：") + tr(service.source)).font(WatchTypography.small).foregroundStyle(p.secondary)
             }
             .padding(.top, 8)
         } label: {
@@ -1258,11 +1258,11 @@ struct SwitcherPage: View {
                         .foregroundStyle(p.blue)
                         .frame(width: 24, height: 24)
                         .background(p.elevated, in: RoundedRectangle(cornerRadius: 6))
-                    Text(service.title).font(WatchTypography.bodyStrong).lineLimit(1)
+                    Text(tr(service.title)).font(WatchTypography.bodyStrong).lineLimit(1)
                     Spacer(minLength: 4)
                     Badge(text: stale ? "上次状态" : service.statusLabel, color: tint)
                 }
-                Text(service.detail)
+                Text(tr(service.detail))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -1304,23 +1304,13 @@ struct SwitcherPage: View {
                                     confirm("导入原版资料", "将导入原版 A/B 存档与工具设置，原版资料及原版保镖保留。请先核对预览。", ["account", "import", "--apply"], action: "导入资料")
                                 }
                             }.disabled(store.busy || store.hasUnsavedSettings)
-                            if let importPreview { Text(importPreview).textSelection(.enabled).font(WatchTypography.caption) }
+                            if let importPreview { Text(tr(importPreview)).textSelection(.enabled).font(WatchTypography.caption) }
                         }
                     }
                     .padding(.top, 12)
                 }
                 .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
             }
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-                AnyunApexMark(size: 13, color: p.mint.opacity(0.85), ribbonColor: p.blue.opacity(0.85))
-                Text("Agent Watch · Crafted by Anyun · © 2026 Anyun")
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 4)
-            .padding(.bottom, 8)
         }
     }
 
@@ -1342,12 +1332,12 @@ struct SwitcherPage: View {
                               toggle, enable: service.desired != true)
             }
         } else {
-            Label(descriptor.note ?? "此服务由本工具单独管理。", systemImage: "link")
+            Label(tr(descriptor.note ?? "此服务由本工具单独管理。"), systemImage: "link")
                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
         }
     }
     private func serviceButton(_ title: String, _ setting: FlagSetting, enable: Bool) -> some View {
-        Button(title) { Task { await store.previewProtection(setting.key, enable: enable); showReview = store.plan != nil } }
+        Button(tr(title)) { Task { await store.previewProtection(setting.key, enable: enable); showReview = store.plan != nil } }
     }
     private func sessionGuardCard(_ evidence: SessionProtectionEvidence, product: MonitoredProduct = .claude) -> some View {
         let session = evidence.session
@@ -1358,19 +1348,19 @@ struct SwitcherPage: View {
                 Surface(p) {
                     VStack(alignment: .leading, spacing: 9) {
                         if let baseline = session.baseline {
-                            Text("会话基准：" + egressText(baseline)).font(WatchTypography.caption)
+                            Text(tr("会话基准：") + egressText(baseline)).font(WatchTypography.caption)
                         }
                         if let current = session.current {
-                            Text((session.state == "locked" ? "阻断时出口：" : "最近核验出口：") + egressText(current)).font(WatchTypography.caption)
+                            Text(tr(session.state == "locked" ? "阻断时出口：" : "最近核验出口：") + egressText(current)).font(WatchTypography.caption)
                         }
                         if let reason = session.reason, session.state != "idle" {
-                            Text((session.state == "locked" ? "触发原因：" : "检测情况：") + reason.detail).font(WatchTypography.caption).foregroundStyle(sessionGuardTint(value))
+                            Text(tr(session.state == "locked" ? "触发原因：" : "检测情况：") + tr(reason.detail)).font(WatchTypography.caption).foregroundStyle(sessionGuardTint(value))
                             if let observed = reason.observed_at {
-                                Text("原因时间：" + timeLabel(observed)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                                Text(tr("原因时间：") + timeLabel(observed)).font(WatchTypography.small).foregroundStyle(p.secondary)
                             }
                         }
                         if let locked = session.locked_at {
-                            Text("锁存时间：" + timeLabel(locked)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                            Text(tr("锁存时间：") + timeLabel(locked)).font(WatchTypography.small).foregroundStyle(p.secondary)
                         }
                         Text("明确风险时按 \(product.title) 已配置策略立即处置；未知状态不会宣称已完成检测。").font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
@@ -1473,12 +1463,12 @@ struct SwitcherPage: View {
             }.frame(maxHeight: 300)
 
             if !store.message.isEmpty && store.failure {
-                Text(store.message).font(WatchTypography.caption).foregroundStyle(p.amber).textSelection(.enabled)
+                Text(tr(store.message)).font(WatchTypography.caption).foregroundStyle(p.amber).textSelection(.enabled)
             }
             HStack {
                 Button("取消") { showReview = false }.disabled(store.busy)
                 Spacer()
-                Button(confirmButtonTitle) {
+                Button(tr(confirmButtonTitle)) {
                     Task { await store.applyPreview(); if !store.failure { showReview = false } }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1489,11 +1479,11 @@ struct SwitcherPage: View {
     private func changeRow(_ action: SwitcherRepairAction) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text(action.title).font(WatchTypography.bodyStrong)
+                Text(tr(action.title)).font(WatchTypography.bodyStrong)
                 Spacer()
                 Badge(text: action.scope == "administrator" ? "管理员" : action.scope == "preferences" ? "系统偏好" : action.scope == "application" ? "应用" : "本工具", color: action.scope == "administrator" ? p.amber : p.blue)
             }
-            Text(action.detail ?? "具体值未返回，请重新生成预览。").font(WatchTypography.caption).foregroundStyle(p.secondary).textSelection(.enabled)
+            Text(tr(action.detail ?? "具体值未返回，请重新生成预览。")).font(WatchTypography.caption).foregroundStyle(p.secondary).textSelection(.enabled)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
     }
     private func timeLabel(_ epoch: Double) -> String { Date(timeIntervalSince1970: epoch).formatted(date: .numeric, time: .shortened) }
@@ -1567,9 +1557,9 @@ struct EnvironmentCheckTile: View {
                         .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
-                            Text(row.name).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                            Text(tr(row.name)).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                             Spacer(minLength: 0)
-                            Label(stale ? "历史样本" : row.statusLabel, systemImage: stale ? "clock" : row.statusSymbol)
+                            Label(tr(stale ? "历史样本" : row.statusLabel), systemImage: stale ? "clock" : row.statusSymbol)
                                 .font(WatchTypography.small).foregroundStyle(tint)
                                 .padding(.horizontal, 6).padding(.vertical, 3)
                                 .background(tint.opacity(0.10), in: Capsule())
@@ -1577,15 +1567,15 @@ struct EnvironmentCheckTile: View {
                                 .font(.system(size: 11, weight: .medium)).foregroundStyle(p.secondary)
                                 .accessibilityHidden(true)
                         }
-                        Text(value).font(WatchTypography.caption).foregroundStyle(p.text)
+                        Text(tr(value)).font(WatchTypography.caption).foregroundStyle(p.text)
                             .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                         if let note = changeNote {
-                            Label(note, systemImage: "arrow.triangle.2.circlepath")
+                            Label(tr(note), systemImage: "arrow.triangle.2.circlepath")
                                 .font(WatchTypography.small).foregroundStyle(p.blue)
                                 .lineLimit(1)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(p.blue.opacity(0.10), in: Capsule())
-                                .accessibilityLabel("与上一轮相比有变化，" + note)
+                                .accessibilityLabel(tr("与上一轮相比有变化，") + tr(note))
                         }
                         if !stale, let flags, !flags.isEmpty {
                             HStack(spacing: 6) {
@@ -1596,15 +1586,15 @@ struct EnvironmentCheckTile: View {
                                         .monospacedDigit()
                                 }
                             }.accessibilityElement(children: .combine)
-                                .accessibilityLabel("DNS 递归出口国家：" + flags.joined(separator: "、"))
+                                .accessibilityLabel(tr("DNS 递归出口国家：") + flags.joined(separator: "、"))
                         }
                         if showReference, let reference = row.reference {
-                            Text("要求：" + reference).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
+                            Text(tr("要求：") + tr(reference)).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
                         }
                         if row.id == "ip_history" && (row.state == "warn" || row.state == "fail") {
                             VStack(alignment: .leading, spacing: 4) {
                                 if let changedAt = row.changed_detected_at {
-                                    Label("变更为当前 IP：" + environmentTimelineStamp(changedAt), systemImage: "clock.arrow.circlepath")
+                                    Label(tr("变更为当前 IP：") + environmentTimelineStamp(changedAt), systemImage: "clock.arrow.circlepath")
                                         .font(WatchTypography.small).foregroundStyle(p.amber)
                                 } else {
                                     Label("与基准不一致，已拦截启动", systemImage: "hand.raised.fill")
@@ -1613,12 +1603,12 @@ struct EnvironmentCheckTile: View {
                                 if let confirmedIP = row.confirmed_ip, !confirmedIP.isEmpty {
                                     let baselineNote: String = {
                                         if let lastSeen = row.last_baseline_seen_at {
-                                            return "原基准 \(confirmedIP) · 最后在线 \(environmentTimelineStamp(lastSeen))"
+                                            return tr("原基准 \(confirmedIP) · 最后在线 \(environmentTimelineStamp(lastSeen))")
                                         }
                                         if let confirmedAt = row.confirmed_at {
-                                            return "原基准 \(confirmedIP) · 核准于 \(environmentTimelineStamp(confirmedAt))"
+                                            return tr("原基准 \(confirmedIP) · 核准于 \(environmentTimelineStamp(confirmedAt))")
                                         }
-                                        return "原基准 \(confirmedIP)"
+                                        return tr("原基准 \(confirmedIP)")
                                     }()
                                     Text(baselineNote)
                                         .font(WatchTypography.small).foregroundStyle(p.secondary)
@@ -1627,7 +1617,7 @@ struct EnvironmentCheckTile: View {
                             }
                         }
                         if let sampled = row.sampled_at {
-                            Text((row.state == "cached" ? "上次有效采样：" : (row.sample_reused == true ? "复用采样：" : "采样时间：")) + environmentSummaryTime(sampled))
+                            Text(tr(row.state == "cached" ? "上次有效采样：" : (row.sample_reused == true ? "复用采样：" : "采样时间：")) + environmentSummaryTime(sampled))
                                 .font(WatchTypography.small).foregroundStyle(p.secondary)
                         }
                         if !stale, row.id == "ip_history", row.state == "warn", let onConfirmBaseline {
@@ -1718,13 +1708,13 @@ private struct EnvironmentModeTile: View {
                 HStack(spacing: 6) {
                     Text("代理模式").font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                     Spacer(minLength: 0)
-                    Label(status.label, systemImage: status.symbol).font(WatchTypography.small).foregroundStyle(status.tint)
+                    Label(tr(status.label), systemImage: status.symbol).font(WatchTypography.small).foregroundStyle(status.tint)
                         .padding(.horizontal, 6).padding(.vertical, 3).background(status.tint.opacity(0.10), in: Capsule())
                 }
-                Text(status.value).font(WatchTypography.caption).foregroundStyle(p.text)
+                Text(tr(status.value)).font(WatchTypography.caption).foregroundStyle(p.text)
                     .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                 if let detail = rules?.detail, !detail.isEmpty, !stale, !mode.isEmpty {
-                    Text(detail).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
+                    Text(tr(detail)).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
                 }
             }
         }.frame(maxWidth: .infinity, minHeight: 48, alignment: .topLeading).padding(10)
@@ -1763,11 +1753,11 @@ private struct EnvironmentWebRTCTile: View {
                     HStack(spacing: 6) {
                         Text("WebRTC 泄漏检测").font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                         Spacer(minLength: 0)
-                        Label(status.label, systemImage: status.symbol).font(WatchTypography.small).foregroundStyle(status.tint)
+                        Label(tr(status.label), systemImage: status.symbol).font(WatchTypography.small).foregroundStyle(status.tint)
                             .padding(.horizontal, 6).padding(.vertical, 3).background(status.tint.opacity(0.10), in: Capsule())
                     }
-                    Text(status.value).font(WatchTypography.caption).foregroundStyle(p.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    if let result = state.result { Text("采样于 " + environmentSummaryTime(result.finishedAt)).font(WatchTypography.small).foregroundStyle(p.secondary) }
+                    Text(tr(status.value)).font(WatchTypography.caption).foregroundStyle(p.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    if let result = state.result { Text(tr("采样于 ") + environmentSummaryTime(result.finishedAt)).font(WatchTypography.small).foregroundStyle(p.secondary) }
                 }
             }.frame(maxWidth: .infinity, minHeight: 48, alignment: .topLeading).padding(10)
                 .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
@@ -1920,9 +1910,9 @@ struct EnvironmentCheckDetails: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 9) {
+                HStack(spacing: 9) {
                 Image(systemName: row.categorySymbol).foregroundStyle(tint)
-                Text(row.name).font(WatchTypography.bodyStrong)
+                Text(tr(row.name)).font(WatchTypography.bodyStrong)
                 Spacer(minLength: 4)
                 Button(action: togglePin) {
                     Image(systemName: pinned ? "pin.fill" : "pin")
@@ -1931,7 +1921,7 @@ struct EnvironmentCheckDetails: View {
                 Button(action: close) { Image(systemName: "xmark") }
                     .help("关闭详情（Esc）").accessibilityLabel("关闭详情")
             }.buttonStyle(.plain)
-            Label(stale ? "历史样本 · 请重新检测" : row.statusLabel, systemImage: stale ? "clock" : row.statusSymbol)
+            Label(tr(stale ? "历史样本 · 请重新检测" : row.statusLabel), systemImage: stale ? "clock" : row.statusSymbol)
                 .font(WatchTypography.caption).foregroundStyle(tint)
             ScrollView {
                 details.background(GeometryReader { geometry in
@@ -2056,10 +2046,10 @@ struct EnvironmentCheckDetails: View {
                 if row.changed_detected_at != nil || row.last_baseline_seen_at != nil {
                     HStack(spacing: 12) {
                         if let lastSeen = row.last_baseline_seen_at {
-                            Text("原基准最后在线：" + environmentTimelineStamp(lastSeen))
+                            Text(tr("原基准最后在线：") + environmentTimelineStamp(lastSeen))
                         }
                         if let changedAt = row.changed_detected_at {
-                            Text("新出口首次发现：" + environmentTimelineStamp(changedAt))
+                            Text(tr("新出口首次发现：") + environmentTimelineStamp(changedAt))
                                 .foregroundStyle(p.amber)
                         }
                     }
@@ -2073,7 +2063,7 @@ struct EnvironmentCheckDetails: View {
                         let roleColor: Color = isCurrent ? (row.state == "ok" ? p.mint : p.amber) : isBaseline ? p.blue : p.secondary
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(alignment: .center, spacing: 8) {
-                                Text(entry.label ?? entry.role ?? "记录")
+                                Text(tr(entry.label ?? entry.role ?? "记录"))
                                     .font(WatchTypography.small.weight(.medium))
                                     .foregroundStyle(roleColor)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
@@ -2092,7 +2082,7 @@ struct EnvironmentCheckDetails: View {
                                 }
                             }
                             if let stampLine = historyEntryTimeSummary(entry) {
-                                Text(stampLine)
+                                Text(tr(stampLine))
                                     .font(WatchTypography.small)
                                     .foregroundStyle(p.secondary)
                                     .monospacedDigit()
@@ -2132,15 +2122,15 @@ struct EnvironmentCheckDetails: View {
 
     private func attributeRow(_ label: String, _ val: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(label).font(WatchTypography.small).foregroundStyle(p.secondary).frame(width: 110, alignment: .leading)
-            Text(val).font(WatchTypography.caption).fixedSize(horizontal: false, vertical: true)
+            Text(tr(label)).font(WatchTypography.small).foregroundStyle(p.secondary).frame(width: 110, alignment: .leading)
+            Text(tr(val)).font(WatchTypography.caption).fixedSize(horizontal: false, vertical: true)
             Spacer()
         }
     }
     private func detail(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(WatchTypography.small).foregroundStyle(p.secondary)
-            Text(text).font(WatchTypography.caption).fixedSize(horizontal: false, vertical: true)
+            Text(tr(title)).font(WatchTypography.small).foregroundStyle(p.secondary)
+            Text(tr(text)).font(WatchTypography.caption).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -2310,7 +2300,7 @@ private struct EnvironmentSettingsSheet: View {
                         mode = item
                         Task { await requestPreview() }
                     } label: {
-                        Text(item.rawValue)
+                        Text(tr(item.rawValue))
                             .font(active ? WatchTypography.captionStrong : WatchTypography.caption)
                             .foregroundStyle(active ? p.text : p.secondary)
                             .frame(maxWidth: .infinity)
@@ -2448,7 +2438,8 @@ private struct EnvironmentSettingsSheet: View {
                     .frame(width: 70, alignment: .leading)
                 Picker("目标地区", selection: $selectedCountry) {
                     ForEach(EnvironmentRegionCatalog.presets) { opt in
-                        Text("\(opt.flag) \(opt.name) (\(opt.code))").tag(opt.code)
+                        let locName = WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: opt.code) ?? tr(opt.name)
+                        Text("\(opt.flag) \(locName) (\(opt.code))").tag(opt.code)
                     }
                 }
                 .labelsHidden()
@@ -2465,7 +2456,7 @@ private struct EnvironmentSettingsSheet: View {
                     .frame(width: 70, alignment: .leading)
                 Picker("目标时区", selection: $selectedTimezone) {
                     ForEach(selectedOption.timezones, id: \.id) { tz in
-                        Text(tz.label).tag(tz.id)
+                        Text(tr(tz.label)).tag(tz.id)
                     }
                 }
                 .labelsHidden()
@@ -2521,7 +2512,7 @@ private struct EnvironmentSettingsSheet: View {
                         .foregroundStyle(p.secondary)
                     ForEach(plan.actions) { action in
                         HStack {
-                            Text("• \(action.title)")
+                            Text("• \(tr(action.title))")
                                 .font(WatchTypography.caption)
                             Spacer()
                             Badge(
@@ -2548,24 +2539,24 @@ private struct EnvironmentSettingsSheet: View {
     private func diffLine(title: String, before: String, after: String) -> some View {
         let changed = before != after
         return HStack(spacing: 8) {
-            Text(title)
+            Text(tr(title))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
                 .frame(width: 82, alignment: .leading)
             if changed {
-                Text(before)
+                Text(tr(before))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.secondary)
                 Image(systemName: "arrow.right")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(p.blue)
-                Text(after)
+                Text(tr(after))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.blue)
                 Spacer()
                 Badge(text: "将更新", color: p.blue)
             } else {
-                Text(after)
+                Text(tr(after))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.text)
                 Spacer()

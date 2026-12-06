@@ -194,9 +194,9 @@ struct UnifiedProductAccountCard: View {
                         }
                     }
                 } else {
-                    Text(product == .openAI
+                    Text(tr(product == .openAI
                          ? (store.chatGPTAccountsError ?? (store.loaded ? "尚未读取到 ChatGPT 槽位信息。" : "正在读取账号状态…"))
-                         : (store.loaded ? "尚未读取到 Claude 槽位信息。" : "正在读取账号状态…"))
+                         : (store.loaded ? "尚未读取到 Claude 槽位信息。" : "正在读取账号状态…")))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
                 }
@@ -308,7 +308,7 @@ struct UnifiedProductAccountCard: View {
                     Text(moduleTitle).font(WatchTypography.section)
                     Badge(text: statusBadge.text, color: statusBadge.color)
                 }
-                Text(cardSubtitle)
+                Text(tr(cardSubtitle))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -387,7 +387,7 @@ struct UnifiedProductAccountCard: View {
                 Button {
                     launchRequest = .cli(product)
                 } label: {
-                    Label(cliTitle, systemImage: "terminal")
+                    Label(tr(cliTitle), systemImage: "terminal")
                 }
                 .disabled(store.busy || store.hasUnsavedSettings)
 
@@ -506,7 +506,7 @@ struct UnifiedProductAccountCard: View {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(p.blue)
-                    Text(feedback)
+                    Text(tr(feedback))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.text)
                         .textSelection(.enabled)
@@ -639,7 +639,7 @@ private struct CockpitSlotCard: View {
                         .help(name)
                 }
 
-                Text(subtitleText)
+                Text(tr(subtitleText))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(2)
@@ -682,7 +682,7 @@ private struct CockpitSlotCard: View {
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("· \(pp.policyShortLabel)")
+                Text("· \(tr(pp.policyShortLabel))")
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -944,7 +944,7 @@ struct MandatoryLaunchPreflightSheet: View {
             HStack(alignment: .top, spacing: 10) {
                 BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 22)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(request.modalTitle)
+                    Text(tr(request.modalTitle))
                         .font(WatchTypography.section)
                     Text("强制安全门禁：必须实时核验出口纯净度、隧道规则、DNS/UDP 防漏与 Seatbelt 沙箱全部通过后才解锁启动。")
                         .font(WatchTypography.small)
@@ -1065,7 +1065,7 @@ struct MandatoryLaunchPreflightSheet: View {
                         } else {
                             Image(systemName: allGatesPassed ? "checkmark.shield.fill" : "lock.fill")
                         }
-                        Text(executing ? "正在受控启动…" : request.confirmButtonTitle)
+                        Text(executing ? tr("正在受控启动…") : tr(request.confirmButtonTitle))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1223,11 +1223,11 @@ struct MandatoryLaunchPreflightSheet: View {
                         .controlSize(.mini)
                         .disabled(store.busy)
                     }
-                    Text(summary)
+                    Text(tr(summary))
                         .font(WatchTypography.monoSmall)
                         .foregroundStyle(blocked ? p.amber : p.mint)
                 }
-                Text(detail)
+                Text(tr(detail))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(2)
@@ -1367,13 +1367,13 @@ struct MandatoryLaunchPreflightSheet: View {
                                 .controlSize(.mini)
                                 .disabled(checking || monitor.managedVpn.busy)
                             }
-                            Text(blocked ? (missingIP ? "未读到出口 IP" : "专属环境不符") : verifiedBadge)
+                            Text(blocked ? tr(missingIP ? "未读到出口 IP" : "专属环境不符") : verifiedBadge)
                                 .font(WatchTypography.monoSmall)
                                 .foregroundStyle(blocked ? p.amber : p.mint)
                         }
-                        Text(blocked
+                        Text(tr(blocked
                              ? (missingIP ? "尚未读取到当前实测公网 IP，请点击右上角「重新检查」后再启动。" : sc.verdict.summary)
-                             : "目标账号：\(label) · \(slotTag) 实测匹配（\(sc.verdict.subnet_note ?? pp.policyShortLabel)）· \(dev) 保险箱已禁读")
+                             : "目标账号：\(label) · \(slotTag) 实测匹配（\(sc.verdict.subnet_note ?? pp.policyShortLabel)）· \(dev) 保险箱已禁读"))
                             .font(WatchTypography.small)
                             .foregroundStyle(blocked ? p.amber : p.secondary)
                             .lineLimit(2)
@@ -1422,13 +1422,13 @@ struct MandatoryLaunchPreflightSheet: View {
             gateStatusIcon(state)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(title).font(WatchTypography.captionStrong)
+                    Text(tr(title)).font(WatchTypography.captionStrong)
                     Spacer()
-                    Text(summary)
+                    Text(tr(summary))
                         .font(WatchTypography.monoSmall)
                         .foregroundStyle(state == .blocked ? p.amber : state == .ok ? p.mint : p.secondary)
                 }
-                Text(detail)
+                Text(tr(detail))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(2)
@@ -1485,13 +1485,13 @@ struct ProductHealthCheckSheet: View {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 6) {
                                 Circle().fill(color).frame(width: 7, height: 7)
-                                Text(item.title)
+                                Text(tr(item.title))
                                     .font(WatchTypography.captionStrong)
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
                                 Badge(text: item.summary, color: color)
                             }
-                            Text(item.detail)
+                            Text(tr(item.detail))
                                 .font(WatchTypography.small)
                                 .foregroundStyle(p.secondary)
                                 .lineLimit(3)
@@ -1684,11 +1684,11 @@ struct ProductLaunchConfigSheet: View {
 
     private func pathRow(label: String, path: String, version: String) -> some View {
         HStack(spacing: 8) {
-            Text(label)
+            Text(tr(label))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
                 .frame(width: 105, alignment: .leading)
-            Text(path)
+            Text(tr(path))
                 .font(WatchTypography.monoSmall)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -1720,7 +1720,7 @@ private struct DockAutoAdoptConfigRow: View {
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let err = state.errorMessage, !err.isEmpty {
-                    Text(err).font(WatchTypography.small).foregroundStyle(p.amber)
+                    Text(tr(err)).font(WatchTypography.small).foregroundStyle(p.amber)
                 }
             }
             Spacer()
@@ -2067,8 +2067,8 @@ struct SlotPassportBindSheet: View {
 
     private func factPill(title: String, value: String, mono: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(WatchTypography.small).foregroundStyle(p.secondary)
-            Text(value)
+            Text(tr(title)).font(WatchTypography.small).foregroundStyle(p.secondary)
+            Text(tr(value))
                 .font(mono ? WatchTypography.monoSmall : WatchTypography.captionStrong)
                 .lineLimit(1)
         }
@@ -2088,8 +2088,8 @@ struct SlotPassportBindSheet: View {
                     .foregroundStyle(selected ? p.blue : p.secondary)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(WatchTypography.captionStrong).foregroundStyle(p.text)
-                    Text(detail)
+                    Text(tr(title)).font(WatchTypography.captionStrong).foregroundStyle(p.text)
+                    Text(tr(detail))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .fixedSize(horizontal: false, vertical: true)

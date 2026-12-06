@@ -51,10 +51,10 @@ struct AIProcessCloseButton: View {
             }
             Button("取消", role: .cancel) { pending = nil }
         } message: {
-            Text(confirmationMessage)
+            Text(tr(confirmationMessage))
         }
-        .alert(control.isFixture ? "进程关闭 · 模拟结果" : "进程关闭结果", isPresented: $showingMessage) {
-            Button("知道了", role: .cancel) {}
-        } message: { Text(message) }
+        .alert(tr(control.isFixture ? "进程关闭 · 模拟结果" : "进程关闭结果"), isPresented: $showingMessage) {
+            Button(tr("知道了"), role: .cancel) {}
+        } message: { Text(tr(message)) }
     }
 }

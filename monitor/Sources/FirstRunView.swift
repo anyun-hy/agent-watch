@@ -71,12 +71,12 @@ struct FirstRunView: View {
                                                 .foregroundStyle(row.state == "ok" ? p.mint
                                                         : row.state == "fail" ? p.red : p.amber)
                                             VStack(alignment: .leading, spacing: 4) {
-                                                Text(row.id == "guard" ? row.name + "（该次采样）" : row.name).font(WatchTypography.bodyStrong)
-                                                Text(row.id == "guard" ? "采样时：" + row.detail : row.detail).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                                                Text(tr(row.id == "guard" ? row.name + "（该次采样）" : row.name)).font(WatchTypography.bodyStrong)
+                                                Text(tr(row.id == "guard" ? "采样时：" + row.detail : row.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                             }
                                             Spacer(minLength: 8)
-                                            Text(row.statusLabel).font(WatchTypography.caption)
+                                            Text(tr(row.statusLabel)).font(WatchTypography.caption)
                                                 .foregroundStyle(row.state == "ok" ? p.mint
                                                         : row.state == "fail" ? p.red : p.amber)
                                         }.accessibilityElement(children: .combine)
@@ -104,13 +104,13 @@ struct FirstRunView: View {
                                 let background = switcher.background
                                 let ready = FirstRunChecks.backendEvidenceIsCurrent(background, error: switcher.backgroundError, now: now)
                                     && background?.services.first(where: { $0.id == "guard" }).map { $0.healthy && $0.desired == true } == true
-                                Text(ready ? "保护心跳与后台身份已确认，等待第 8 项联合复核完成。"
+                                Text(tr(ready ? "保护心跳与后台身份已确认，等待第 8 项联合复核完成。"
                                     : FirstRunChecks.backgroundFailureDetail(background, error: switcher.backgroundError,
-                                        settingsEnabled: switcher.isOn(Setting.enabled) && switcher.isOn(Setting.guardEnabled), now: now))
+                                        settingsEnabled: switcher.isOn(Setting.enabled) && switcher.isOn(Setting.guardEnabled), now: now)))
                                     .font(WatchTypography.body).foregroundStyle(ready ? p.mint : p.red)
                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                 if let at = background?.observed_at, at.isFinite {
-                                    Text("状态读取时间：" + Date(timeIntervalSince1970: at).formatted(date: .omitted, time: .standard))
+                                    Text(tr("状态读取时间：") + Date(timeIntervalSince1970: at).formatted(date: .omitted, time: .standard))
                                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                                 }
                             }
@@ -160,15 +160,15 @@ struct FirstRunView: View {
     private func checkRow(_ row: InitializationRow, number: Int) -> some View {
         if row.status == .passed {
             DisclosureGroup {
-                Text(row.detail).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(tr(row.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .padding(.leading, 25)
             } label: {
                 HStack(spacing: 9) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(tint(.passed))
-                    Text("\(number). \(row.step.title)").font(WatchTypography.bodyStrong)
+                    Text("\(number). \(tr(row.step.title))").font(WatchTypography.bodyStrong)
                     Spacer()
-                    Text(row.status.title).font(WatchTypography.caption).foregroundStyle(tint(.passed))
+                    Text(tr(row.status.title)).font(WatchTypography.caption).foregroundStyle(tint(.passed))
                 }
             }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p)).padding(.horizontal, 18).padding(.vertical, 7)
         } else {
@@ -187,13 +187,13 @@ struct FirstRunView: View {
             }.frame(width: 28, height: 28).foregroundStyle(tint(row.status))
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("\(number). \(row.step.title)").font(WatchTypography.section)
+                    Text("\(number). \(tr(row.step.title))").font(WatchTypography.section)
                     Spacer(minLength: 8)
-                    Text(row.status == .authorization && initialization.approval?.action != .accessibility ? "等待确认" : row.status.title)
+                    Text(tr(row.status == .authorization && initialization.approval?.action != .accessibility ? "等待确认" : row.status.title))
                         .font(WatchTypography.caption).foregroundStyle(tint(row.status))
                 }
                 if !row.detail.isEmpty {
-                    Text(row.detail).font(WatchTypography.body).foregroundStyle(p.secondary)
+                    Text(tr(row.detail)).font(WatchTypography.body).foregroundStyle(p.secondary)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 if row.status == .running, row.step == .dns {
@@ -227,12 +227,12 @@ struct FirstRunView: View {
     }
     private func authorization(_ request: InitializationApproval) -> some View {
         VStack(alignment: .leading, spacing: 20) {
-            Label(request.title, systemImage: "lock.shield").font(WatchTypography.title)
-            Text(request.detail).font(WatchTypography.body).fixedSize(horizontal: false, vertical: true)
+            Label(tr(request.title), systemImage: "lock.shield").font(WatchTypography.title)
+            Text(tr(request.detail)).font(WatchTypography.body).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(request.changes.enumerated()), id: \.offset) { _, change in
-                        Label(change, systemImage: "arrow.right").font(WatchTypography.body)
+                        Label(tr(change), systemImage: "arrow.right").font(WatchTypography.body)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

@@ -185,13 +185,13 @@ struct EnvironmentAtlasPlate: View {
     private var localizedLocationLine: String {
         if let cc = countryCode {
             let flag = EnvironmentRegionCatalog.flag(for: cc)
-            let zhName = Locale(identifier: "zh_Hans").localizedString(forRegionCode: cc) ?? cc
-            if let city = effectiveCity, !city.isEmpty, city.lowercased() != zhName.lowercased() {
-                return "\(flag) \(zhName) · \(city) (\(cc))"
+            let regionName = WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: cc) ?? cc
+            if let city = effectiveCity, !city.isEmpty, city.lowercased() != regionName.lowercased() {
+                return "\(flag) \(regionName) · \(city) (\(cc))"
             }
-            return "\(flag) \(zhName) (\(cc))"
+            return "\(flag) \(regionName) (\(cc))"
         }
-        return place
+        return tr(place)
     }
 
     private static func maskIP(_ ip: String) -> String {
@@ -212,7 +212,7 @@ struct EnvironmentAtlasPlate: View {
                 AtlasCaption(text: "当前实测出口", tint: accent)
                 Spacer(minLength: 4)
                 let statusBadge = liveOverrideChangedIP ? "已实时切换" : (egress?.statusLabel ?? "未取得")
-                Text(note + " · " + statusBadge)
+                Text(tr(note) + " · " + tr(statusBadge))
                     .font(WatchTypography.small.weight(.semibold))
                     .foregroundStyle((historical && activeLiveEgress == nil) ? p.secondary : accent)
             }
@@ -236,7 +236,7 @@ struct EnvironmentAtlasPlate: View {
                             Image(systemName: ipCopied ? "checkmark" : "doc.on.doc")
                                 .font(.system(size: 11, weight: .semibold))
                             if ipCopied {
-                                Text("已复制").font(.system(size: 10, weight: .medium))
+                                Text(tr("已复制")).font(WatchTypography.custom(11.5, weight: .medium))
                             }
                         }
                         .foregroundStyle(ipCopied ? p.mint : p.secondary)
@@ -280,7 +280,7 @@ struct EnvironmentAtlasPlate: View {
                     }
                 }
             } else {
-                Text(place)
+                Text(tr(place))
                     .font(.system(size: compact ? 22 : 26, weight: .semibold))
                     .foregroundStyle(p.text)
             }
@@ -292,10 +292,10 @@ struct EnvironmentAtlasPlate: View {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(p.mint)
-                        Text("此 IP 已连续稳定 \(durationLabel) 未变动")
+                        Text(tr("此 IP 已连续稳定 \(durationLabel) 未变动"))
                             .font(WatchTypography.captionStrong)
                             .foregroundStyle(p.text)
-                        Text("（始于 \(Self.shortMonthDayTime(stableSince))）")
+                        Text(tr("（始于 \(Self.shortMonthDayTime(stableSince))）"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                     }
@@ -306,11 +306,11 @@ struct EnvironmentAtlasPlate: View {
                 }
             }
             Divider().padding(.vertical, compact ? 1 : 2)
-            if let modeAndNode { Label(modeAndNode, systemImage: "arrow.triangle.branch").lineLimit(1) }
+            if let modeAndNode { Label(tr(modeAndNode), systemImage: "arrow.triangle.branch").lineLimit(1) }
             if liveOverrideChangedIP || syncingEnvironment {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text(liveOverrideChangedIP ? "实时出口已推送 · 正在同步详细环境项…" : "正在同步详细环境项…")
+                    Text(tr(liveOverrideChangedIP ? "实时出口已推送 · 正在同步详细环境项…" : "正在同步详细环境项…"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.blue)
                 }
@@ -319,12 +319,12 @@ struct EnvironmentAtlasPlate: View {
                 if !liveOverrideChangedIP,
                    let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
                     TimelineView(.everyMinute) { clock in
-                        Label(exitClock(zone, clock.date), systemImage: "clock")
+                        Label(tr(exitClock(zone, clock.date)), systemImage: "clock")
                     }
                 }
-                Text("采样于 " + environmentSummaryTime(effectiveObservedAt))
+                Text(tr("采样于 ") + environmentSummaryTime(effectiveObservedAt))
             }
-            if !compact, let previousObserved, previousObserved > 0 { Text("上一轮 " + environmentSummaryTime(previousObserved)) }
+            if !compact, let previousObserved, previousObserved > 0 { Text(tr("上一轮 ") + environmentSummaryTime(previousObserved)) }
         }.font(WatchTypography.caption).foregroundStyle(p.secondary)
             .padding(compact ? 16 : 20).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -438,7 +438,7 @@ private struct AtlasRegionPlate: View {
     let p: Palette
 
     private var countryName: String {
-        code.flatMap { Locale(identifier: "zh_Hans").localizedString(forRegionCode: $0) } ?? code ?? "地区未取得"
+        code.flatMap { WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: $0) } ?? code ?? tr("地区未取得")
     }
 
     private var resolvedRegion: MKCoordinateRegion {
@@ -487,8 +487,8 @@ private struct AtlasRegionPlate: View {
 
             VStack {
                 HStack {
-                    Text("出口位置 · \(code ?? "—")")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    Text(tr("出口位置") + " · \(code ?? "—")")
+                        .font(WatchTypography.custom(11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(p.text)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -503,13 +503,13 @@ private struct AtlasRegionPlate: View {
                         Circle()
                             .fill(historical ? p.amber : p.mint)
                             .frame(width: 6, height: 6)
-                        Text(displayLocation)
+                        Text(tr(displayLocation))
                             .font(WatchTypography.captionStrong)
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if historical {
-                            Text("历史")
-                                .font(.system(size: 10, weight: .medium))
+                            Text(tr("历史"))
+                                .font(WatchTypography.custom(11.5, weight: .medium))
                                 .foregroundStyle(p.amber)
                         }
                     }
@@ -600,7 +600,7 @@ struct AtlasCaption: View {
     let text: String
     let tint: Color
     var body: some View {
-        Text(text).font(.system(size: 11, weight: .semibold, design: .monospaced))
+        Text(tr(text)).font(WatchTypography.monoSmall.weight(.semibold))
             .tracking(1.1).foregroundStyle(tint)
     }
 }

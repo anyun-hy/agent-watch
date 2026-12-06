@@ -21,7 +21,7 @@ private struct ManagedEntryReadonlyStrip: View {
             if let report = state.report {
                 Badge(text: report.entry_generated ? "已生成" : "未生成",
                       color: report.entry_generated ? p.mint : p.secondary)
-                Text("· " + report.status_label)
+                Text(tr("· " + report.status_label))
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
                     .lineLimit(1)
             } else {
@@ -62,7 +62,7 @@ struct ManagedEntryPanel: View {
                             Badge(text: state.busy ? "等待回执" : "状态未知", color: p.secondary)
                         }
                     }
-                    Text(state.errorMessage ?? state.report?.status_label ?? "关闭时不生成额外图标；开启后直接点击官方原版图标即可自动纳入保护（自动清理旧版 Controlled 入口）。")
+                    Text(tr(state.errorMessage ?? state.report?.status_label ?? "关闭时不生成额外图标；开启后直接点击官方原版图标即可自动纳入保护（自动清理旧版 Controlled 入口）。"))
                         .font(WatchTypography.small).foregroundStyle(state.errorMessage == nil ? p.secondary : p.amber)
                 }
                 Spacer(minLength: 12)
@@ -237,18 +237,18 @@ struct ConnectionGraphView: View {
                 graphToolbar
                 if store.switcher.busy { launchProgressView.frame(maxWidth: .infinity, alignment: .trailing) }
                 HStack(spacing: 10) {
-                    Text(display.detail)
+                    Text(tr(display.detail))
                         .foregroundStyle(needsAttention ? p.amber : p.secondary)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     if !backendCoversSelectedProduct && backendCoverageKnown {
-                        Text("采集器暂未覆盖此应用").foregroundStyle(p.amber)
+                        Text(tr("采集器暂未覆盖此应用")).foregroundStyle(p.amber)
                     }
                     VStack(alignment: .trailing, spacing: 3) {
-                        Text(sampleText).lineLimit(1)
-                        Text(countText).lineLimit(1)
+                        Text(tr(sampleText)).lineLimit(1)
+                        Text(tr(countText)).lineLimit(1)
                     }.foregroundStyle(p.secondary)
-                }.font(WatchTypography.small).frame(height: 34)
+                }.font(WatchTypography.small).frame(height: 36)
             }.padding(.horizontal, 23).padding(.top, 17).padding(.bottom, 7)
 
             protectionSummary
@@ -259,20 +259,20 @@ struct ConnectionGraphView: View {
             }
 
             HStack(spacing: 22) {
-                legend(.confirmed, "已确认")
-                legend(.pending, "路径未关联 / 参考路径")
-                legend(.mismatch, "路径差异")
-                legend(.configuration, "配置参考")
+                legend(.confirmed, tr("已确认"))
+                legend(.pending, tr("路径未关联 / 参考路径"))
+                legend(.mismatch, tr("路径差异"))
+                legend(.configuration, tr("配置参考"))
                 Spacer(minLength: 12)
-                Text("点击节点查看证据").font(WatchTypography.small).foregroundStyle(p.secondary)
+                Text(tr("点击节点查看证据")).font(WatchTypography.small).foregroundStyle(p.secondary)
             }.padding(.horizontal, 24).padding(.top, 2).padding(.bottom, 12)
 
             if expandedNode != nil {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "info.circle").font(.system(size: 15)).foregroundStyle(p.blue).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(detailTitle).font(WatchTypography.bodyStrong)
-                        Text(detailText).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                        Text(tr(detailTitle)).font(WatchTypography.bodyStrong)
+                        Text(tr(detailText)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                             .lineSpacing(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                     Spacer(minLength: 0)
@@ -387,11 +387,11 @@ struct ConnectionGraphView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: symbol).foregroundStyle(tint)
-                Text(text).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
+                Text(tr(text)).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
                 Spacer(minLength: 0)
             }
             if let vpnSummary = vpnSupervisionSummaryText {
-                Text(vpnSummary)
+                Text(tr(vpnSummary))
                     .font(WatchTypography.small)
                     .foregroundStyle(vpnSupervisionSummaryTint)
                     .lineLimit(2)
@@ -452,7 +452,7 @@ struct ConnectionGraphView: View {
         VStack(alignment: .trailing, spacing: 3) {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text(store.switcher.activity.isEmpty ? "正在检查启动条件…" : store.switcher.activity)
+                Text(tr(store.switcher.activity.isEmpty ? "正在检查启动条件…" : store.switcher.activity))
                     .font(WatchTypography.caption).foregroundStyle(p.secondary)
                     .lineLimit(1)
             }
@@ -661,19 +661,19 @@ struct ConnectionGraphView: View {
                     else { glyph(symbol,state:state) }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(verbatim: sourceStatus)
+                    Text(tr(title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
+                    Text(verbatim: tr(sourceStatus))
                         .font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
-                    Text(sourceGraph?.sourceLocal ?? (connectionCount > 0 ? "未归入当前路径" : (process != nil ? "运行中 · PID \(process!.pid)" : "等待连接样本")))
+                    Text(tr(sourceGraph?.sourceLocal ?? (connectionCount > 0 ? "未归入当前路径" : (process != nil ? "运行中 · PID \(process!.pid)" : "等待连接样本"))))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                         .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 84)
+            }.padding(.horizontal, 10).frame(width: width, height: 86)
                 .background(tileBackground(id, state: state))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
         }.buttonStyle(.plain)
-            .help(sourceGraph.map { $0.sourceLocal + "\n" + $0.summary } ?? (connectionCount > 0 ? "存在平台连接，但尚未归入当前显示的路径。" : (process != nil ? "进程已在运行，正在通过系统代理隧道出海。" : (store.snapshot == nil ? "正在读取进程状态" : "当前没有关联到此设备的连接样本"))))
-            .accessibilityLabel("\(title)，\(sourceStatus)，\(evidenceLabel(state))")
+            .help(tr(sourceGraph.map { $0.sourceLocal + "\n" + $0.summary } ?? (connectionCount > 0 ? "存在平台连接，但尚未归入当前显示的路径。" : (process != nil ? "进程已在运行，正在通过系统代理隧道出海。" : (store.snapshot == nil ? "正在读取进程状态" : "当前没有关联到此设备的连接样本")))))
+            .accessibilityLabel("\(tr(title))，\(tr(sourceStatus))，\(tr(evidenceLabel(state)))")
     }
 
     private func gateway(width: CGFloat) -> some View {
@@ -682,19 +682,19 @@ struct ConnectionGraphView: View {
                 glyph(gatewayIsProxy ? "router" : graph.routePresentation == "localService" ? "server" : "network",
                       state: graph.gatewayState)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(historicalTitle(gatewayNodeTitle))
+                    Text(tr(historicalTitle(gatewayNodeTitle)))
                         .font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.78)
                     Text(graph.gatewayEndpoint.replacingOccurrences(of: "http://", with: ""))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                         .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: "\(graph.gatewayTitle) · " + evidenceLabel(graph.gatewayState))
+                    Text(verbatim: "\(tr(graph.gatewayTitle)) · " + tr(evidenceLabel(graph.gatewayState)))
                         .font(WatchTypography.small).foregroundStyle(color(graph.gatewayState)).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 84)
+            }.padding(.horizontal, 10).frame(width: width, height: 86)
                 .background(tileBackground(.gateway, state: graph.gatewayState))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(graph.gatewayDetail)
-            .accessibilityLabel("\(historicalTitle(gatewayNodeTitle))，\(evidenceLabel(graph.gatewayState))，点击查看证据")
+        }.buttonStyle(.plain).help(tr(graph.gatewayDetail))
+            .accessibilityLabel("\(tr(historicalTitle(gatewayNodeTitle)))，\(tr(evidenceLabel(graph.gatewayState)))")
     }
 
     private var isManagedVpnActive: Bool {
@@ -708,16 +708,16 @@ struct ConnectionGraphView: View {
             HStack(spacing: 9) {
                 glyph("network", state: graph.groupState)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(historicalTitle(title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(groupText).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr(historicalTitle(title))).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
+                    Text(tr(groupText)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
-                    Text(evidenceLabel(graph.groupState)).font(WatchTypography.small).foregroundStyle(color(graph.groupState)).lineLimit(1)
+                    Text(tr(evidenceLabel(graph.groupState))).font(WatchTypography.small).foregroundStyle(color(graph.groupState)).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 84)
+            }.padding(.horizontal, 10).frame(width: width, height: 86)
                 .background(tileBackground(.tag, state: graph.groupState))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help("\(title)：\(groupText)\n查看分组与本次样本的关联证据")
-            .accessibilityLabel("\(title)，\(groupText)，\(evidenceLabel(graph.groupState))，点击查看证据")
+        }.buttonStyle(.plain).help(tr("\(title)：\(groupText)\n查看分组与本次样本的关联证据"))
+            .accessibilityLabel("\(tr(title))，\(tr(groupText))，\(tr(evidenceLabel(graph.groupState)))")
     }
 
     private func exitNode(width: CGFloat) -> some View {
@@ -727,25 +727,25 @@ struct ConnectionGraphView: View {
                 glyph("server", state: graph.nodeState)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(historicalTitle(title))
+                        Text(tr(historicalTitle(title)))
                             .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                        Text(evidenceLabel(graph.nodeState)).font(WatchTypography.small).foregroundStyle(color(graph.nodeState)).lineLimit(1)
+                        Text(tr(evidenceLabel(graph.nodeState))).font(WatchTypography.small).foregroundStyle(color(graph.nodeState)).lineLimit(1)
                     }
-                    Text(graph.nodeTitle).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr(graph.nodeTitle)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
                     if graph.nodeState == .confirmed || graph.nodeState == .mismatch,
                        let global = proxy?.globalNode, !global.isEmpty, global != graph.nodeTitle {
-                        Text("GLOBAL 配置：" + global).font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(tr("GLOBAL 配置：") + global).font(WatchTypography.small).foregroundStyle(p.secondary)
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Text(isManagedVpnActive ? "内置节点独立出站" : "节点出口未单独测定").font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
+                        Text(tr(isManagedVpnActive ? "内置节点独立出站" : "节点出口未单独测定")).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 84)
+            }.padding(.horizontal, 10).frame(width: width, height: 86)
                 .background(tileBackground(.node, state: graph.nodeState))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(graph.nodeTitle + "；查看此节点的出口与路由证据")
-            .accessibilityLabel("\(title)，\(graph.nodeTitle)，\(evidenceLabel(graph.nodeState))，点击查看证据")
+        }.buttonStyle(.plain).help(tr(graph.nodeTitle + "；查看此节点的出口与路由证据"))
+            .accessibilityLabel("\(tr(title))，\(graph.nodeTitle)，\(tr(evidenceLabel(graph.nodeState)))")
     }
 
     private func targetNode(width: CGFloat) -> some View {
@@ -753,20 +753,20 @@ struct ConnectionGraphView: View {
             HStack(spacing: 10) {
                 BrandLogo(brand:selectedProduct == .claude ? .claude : .chatgpt,size:20).frame(width:28,height:28)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(historicalTitle(serverTarget.title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(serverTarget.addressLine).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr(historicalTitle(serverTarget.title))).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
+                    Text(tr(serverTarget.addressLine)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         .lineLimit(2).truncationMode(.middle)
                     HStack(spacing:6) {
                         CountryFlag(code:serverTarget.regionCountryCode,width:16)
-                        Text(serverTarget.regionLine).font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(tr(serverTarget.regionLine)).font(WatchTypography.small).foregroundStyle(p.secondary)
                             .lineLimit(1).truncationMode(.tail)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 84)
+            }.padding(.horizontal, 10).frame(width: width, height: 86)
                 .background(tileBackground(.service, state: graph.targetEdgeState))
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(serverTarget.detail)
-            .accessibilityLabel("\(serverTarget.title)，\(serverTarget.addressLine)，\(serverTarget.regionLine)，点击查看证据")
+        }.buttonStyle(.plain).help(tr(serverTarget.detail))
+            .accessibilityLabel("\(tr(serverTarget.title))，\(tr(serverTarget.addressLine))，\(tr(serverTarget.regionLine))")
     }
 
     private func selectNode(_ node: GraphNodeID) {

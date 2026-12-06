@@ -808,6 +808,7 @@ enum SwitcherCommandRunner {
             )
         } else { streamsProgress = false }
         if streamsProgress { env["CW_SETUP_PROGRESS"] = "1" }
+        env["CW_UI_LANG"] = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
         task.environment = env
         return try execute(task, input: input, cancellation: cancellation, setupProgress: streamsProgress ? setupProgress : nil)
     }

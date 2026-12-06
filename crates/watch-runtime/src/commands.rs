@@ -558,36 +558,48 @@ pub struct SystemRunner {
     listeners: Option<std::sync::Arc<crate::native_listener::ListenerStream>>,
     listener_cache: Option<crate::storage::StateStore>,
 }
-/// launchctl also prints nested coalitions with their own `state` field.
-/// Only the service's root fields establish its process identity.
-pub fn loaded_agent_identity(text: &str) -> Option<(&str, u32)> {
-    let scoped = text.lines().any(|s| s.trim_end().ends_with(" = {"));
+/// Iterate over root-level lines of `launchctl print` output while skipping
+/// arbitrarily nested blocks (`foo = { ... }`, `"reqs" => { ... }`, `{ ... }`),
+/// such as `LWCR` and `resource/jetsam coalition` sections.
+pub(crate) fn launchctl_root_lines(text: &str) -> impl Iterator<Item = &str> {
+    let opens_block =
+        |line: &str| line == "{" || line.ends_with(" = {") || line.ends_with(" => {");
+    let closes_block = |line: &str| line == "}" || line == "};";
+    let scoped = text.lines().any(|s| opens_block(s.trim()));
+    let target_depth = usize::from(scoped);
     let mut depth = 0usize;
+    text.lines().filter_map(move |raw| {
+        let line = raw.trim();
+        if closes_block(line) {
+            depth = depth.saturating_sub(1);
+            return None;
+        }
+        if opens_block(line) {
+            depth += 1;
+            return None;
+        }
+        (depth == target_depth && !line.is_empty()).then_some(line)
+    })
+}
+
+/// launchctl also prints nested coalitions and LWCR dictionaries before/after
+/// `pid`. Only the service's root fields establish its process identity.
+pub fn loaded_agent_identity(text: &str) -> Option<(&str, u32)> {
     let mut state = None;
     let mut pid = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line == "}" {
-            depth = depth.saturating_sub(1);
-            continue;
-        }
-        if (!scoped && depth == 0) || (scoped && depth == 1) {
-            if let Some(v) = line.strip_prefix("state = ") {
-                if state.replace(v.trim()).is_some() {
-                    return None;
-                }
-            }
-            if let Some(v) = line.strip_prefix("pid = ") {
-                if pid
-                    .replace(v.trim().parse::<u32>().ok().filter(|v| *v > 1)?)
-                    .is_some()
-                {
-                    return None;
-                }
+    for line in launchctl_root_lines(text) {
+        if let Some(v) = line.strip_prefix("state = ") {
+            if state.replace(v.trim()).is_some() {
+                return None;
             }
         }
-        if line.ends_with(" = {") {
-            depth += 1;
+        if let Some(v) = line.strip_prefix("pid = ") {
+            if pid
+                .replace(v.trim().parse::<u32>().ok().filter(|v| *v > 1)?)
+                .is_some()
+            {
+                return None;
+            }
         }
     }
     state.zip(pid)
@@ -861,6 +873,51 @@ mod agent_identity_tests {
         )
         .is_none());
         assert!(loaded_agent_identity("state = running\npid = 123\npid = 456\n").is_none());
+    }
+
+    #[test]
+    fn lwcr_nested_arrow_dictionary_before_pid_preserves_root_depth() {
+        let macos26_print = "\
+gui/501/io.local.claudewatch.agent = {
+\tactive count = 1
+\ttype = LaunchAgent
+\tstate = running
+\tprogram = /bin/zsh
+\targuments = {
+\t\t/bin/zsh
+\t\t-f
+\t\t/Users/example/Library/Application Support/ClaudeWatch/runtime/watch-native-collector.zsh
+\t\tdaemon
+\t\t--apply
+\t}
+\tLWCR = {
+\t\t\"reqs\" => {
+\t\t\t\"signing-identifier\" => \"com.apple.zsh\"
+\t\t\t\"validation-category\" => 1
+\t\t}
+\t\t\"vers\" => 1
+\t\t\"comp\" => 1
+\t\t\"ccat\" => 0
+\t}
+\tdomain = gui/501 [100020]
+\truns = 2
+\tpid = 66915
+\tlast exit code = 0
+\tresource coalition = {
+\t\tID = 1049
+\t\tstate = active
+\t}
+\tjetsam coalition = {
+\t\tID = 1050
+\t\tstate = active
+\t}
+\tjob state = running
+}
+";
+        assert_eq!(
+            loaded_agent_identity(macos26_print),
+            Some(("running", 66915))
+        );
     }
 }
 

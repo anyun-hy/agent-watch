@@ -653,9 +653,17 @@ fn run() -> Result<EngineOutput> {
         0,
     ))
 }
+fn current_ui_language() -> claude_watch_core::i18n::UiLanguage {
+    std::env::var("CW_UI_LANG")
+        .ok()
+        .map(|v| claude_watch_core::i18n::UiLanguage::from_tag(&v))
+        .unwrap_or(claude_watch_core::i18n::UiLanguage::ZhHans)
+}
 fn emit(output: EngineOutput, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let lang = current_ui_language();
     match output {
-        EngineOutput::Receipt(value, code) => {
+        EngineOutput::Receipt(mut value, code) => {
+            claude_watch_core::i18n::localize_receipt_value(&mut value, lang);
             if writeln!(out, "{value}").is_err() {
                 4
             } else {
@@ -664,7 +672,8 @@ fn emit(output: EngineOutput, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
         EngineOutput::Cli(result) => {
             if let Some(message) = result.diagnostic {
-                let _ = writeln!(err, "{message}");
+                let localized = claude_watch_core::i18n::localize_str(&message, lang);
+                let _ = writeln!(err, "{localized}");
             }
             result.exit_code
         }
@@ -684,6 +693,7 @@ fn main() {
             }
         }
         Err(error) => {
+            let lang = current_ui_language();
             let code = if ["invalid_arguments", "unknown_command", "command_required"]
                 .contains(&error.code.as_str())
             {
@@ -691,9 +701,10 @@ fn main() {
             } else {
                 4
             };
+            let localized_msg = claude_watch_core::i18n::localize_str(&error.message, lang);
             println!(
                 "{}",
-                json!({"schema":1,"status":"error","code":error.code,"message":error.message,"grants_launch_permission":false})
+                json!({"schema":1,"status":"error","code":error.code,"message":localized_msg,"grants_launch_permission":false})
             );
             std::process::exit(code)
         }

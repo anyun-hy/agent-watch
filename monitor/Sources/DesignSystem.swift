@@ -1,16 +1,21 @@
 import SwiftUI
 
 enum WatchTypography {
-    static let pageTitle = Font.system(size: 22, weight: .semibold)
-    static let title = Font.system(size: 17, weight: .semibold)
-    static let section = Font.system(size: 14, weight: .semibold)
-    static let body = Font.system(size: 13)
-    static let bodyStrong = Font.system(size: 13, weight: .medium)
-    static let caption = Font.system(size: 12)
-    static let captionStrong = Font.system(size: 12, weight: .medium)
-    static let small = Font.system(size: 11)
-    static let mono = Font.system(size: 12, design: .monospaced)
-    static let monoSmall = Font.system(size: 11, design: .monospaced)
+    static func custom(_ base: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        let size = max(10.5, base + WatchDisplayPreferences.shared.fontDelta)
+        return Font.system(size: size, weight: weight, design: design)
+    }
+
+    static var pageTitle: Font { custom(23, weight: .semibold) }
+    static var title: Font { custom(18, weight: .semibold) }
+    static var section: Font { custom(15, weight: .semibold) }
+    static var body: Font { custom(14) }
+    static var bodyStrong: Font { custom(14, weight: .medium) }
+    static var caption: Font { custom(13) }
+    static var captionStrong: Font { custom(13, weight: .medium) }
+    static var small: Font { custom(12) }
+    static var mono: Font { custom(13, design: .monospaced) }
+    static var monoSmall: Font { custom(12, design: .monospaced) }
 }
 
 struct Palette {
@@ -57,7 +62,7 @@ struct Badge: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 5, height: 5)
-            Text(text).font(WatchTypography.small.weight(.medium)).lineLimit(1)
+            Text(tr(text)).font(WatchTypography.small.weight(.medium)).lineLimit(1)
         }.padding(.horizontal, 8).padding(.vertical, 4)
             .foregroundStyle(color).background(color.opacity(0.1), in: Capsule())
             .accessibilityElement(children: .combine)
@@ -70,9 +75,9 @@ struct SectionHeading: View {
     let p: Palette
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(WatchTypography.section).foregroundStyle(p.text).accessibilityAddTraits(.isHeader)
+            Text(tr(title)).font(WatchTypography.section).foregroundStyle(p.text).accessibilityAddTraits(.isHeader)
             if let caption {
-                Text(caption).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(tr(caption)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -87,7 +92,7 @@ struct PageLink: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Text(title)
+                Text(tr(title))
                 Image(systemName: "chevron.right").imageScale(.small)
             }
         }
@@ -116,7 +121,7 @@ struct FullWidthDisclosureStyle: DisclosureGroupStyle {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(configuration.isExpanded ? "已展开" : "已收起")
+            .accessibilityValue(tr(configuration.isExpanded ? "已展开" : "已收起"))
             if configuration.isExpanded {
                 configuration.content.padding(.leading, 18)
             }
@@ -133,13 +138,13 @@ struct DetailRow: View {
     var labelWidth: CGFloat = 128
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(title)
+            Text(tr(title))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(minWidth: labelWidth, alignment: .leading)
-            Text(value.isEmpty ? "待确认" : value)
+            Text(tr(value.isEmpty ? "待确认" : value))
                 .font(monospaced ? WatchTypography.mono : WatchTypography.body)
                 .foregroundStyle(tint ?? p.text)
                 .textSelection(.enabled)
@@ -164,9 +169,9 @@ struct InlineNotice: View {
             Image(systemName: symbol).font(.system(size: iconSize, weight: iconWeight)).foregroundStyle(iconTint ?? tint)
                 .frame(width: iconWidth).padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                Text(tr(title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                 if !detail.isEmpty {
-                    Text(detail).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr(detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -181,8 +186,8 @@ struct EmptyState: View {
         VStack(spacing: 10) {
             Image(systemName: symbol).font(.system(size: 23, weight: .regular)).foregroundStyle(p.secondary)
                 .frame(width: 44, height: 44).background(p.elevated, in: RoundedRectangle(cornerRadius: 12))
-            Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(p.text)
-            Text(detail).font(WatchTypography.body).lineSpacing(3).multilineTextAlignment(.center)
+            Text(tr(title)).font(WatchTypography.custom(16, weight: .medium)).foregroundStyle(p.text)
+            Text(tr(detail)).font(WatchTypography.body).lineSpacing(3).multilineTextAlignment(.center)
                 .foregroundStyle(p.secondary).frame(maxWidth: 480)
         }.frame(maxWidth: .infinity).padding(.vertical, 24)
     }
@@ -194,10 +199,10 @@ struct AutomaticRefreshControl: View {
     let p: Palette
     var body: some View {
         HStack(spacing: 8) {
-            Text("自动检测与刷新").font(WatchTypography.caption).foregroundStyle(p.secondary)
-            Toggle("自动检测环境并刷新后台数据", isOn: $automatic).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            Text(tr("自动检测与刷新")).font(WatchTypography.caption).foregroundStyle(p.secondary)
+            Toggle(tr("自动检测环境并刷新后台数据"), isOn: $automatic).labelsHidden().toggleStyle(.switch).controlSize(.mini)
         }.fixedSize().padding(.horizontal, 4)
-            .help("自动更新环境、DNS、WebRTC 与后台数据；关闭后保镖仍继续运行。")
+            .help(tr("自动更新环境、DNS、WebRTC 与后台数据；关闭后保镖仍继续运行。"))
     }
 }
 struct RefreshActionLabel: View {
@@ -209,7 +214,7 @@ struct RefreshActionLabel: View {
                 Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .medium)).opacity(loading ? 0 : 1)
                 if loading { ProgressView().controlSize(.small).scaleEffect(0.8).accessibilityHidden(true) }
             }.frame(width: 16, height: 16)
-            Text(title).font(WatchTypography.caption).lineLimit(1).fixedSize()
+            Text(tr(title)).font(WatchTypography.caption).lineLimit(1).fixedSize()
         }.padding(.horizontal, 10).frame(minHeight: 28)
     }
 }
@@ -222,7 +227,7 @@ struct BackgroundRefreshControl: View {
                 Image(systemName: "arrow.clockwise").opacity(refreshing ? 0 : 1)
                 if refreshing { ProgressView().controlSize(.small) }
             }.frame(width: 22, height: 22)
-        }.disabled(refreshing).accessibilityLabel(refreshing ? "正在刷新后台数据" : "刷新后台数据")
+        }.disabled(refreshing).accessibilityLabel(tr(refreshing ? "正在刷新后台数据" : "刷新后台数据"))
     }
 }
 struct EnvironmentDetectionControl: View {
@@ -231,7 +236,7 @@ struct EnvironmentDetectionControl: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) { RefreshActionLabel(title: reading ? "取消检测" : "检测环境", loading: reading) }
-            .disabled(disabled).accessibilityLabel(reading ? "取消环境检测" : "检测环境")
+            .disabled(disabled).accessibilityLabel(tr(reading ? "取消环境检测" : "检测环境"))
     }
 }
 

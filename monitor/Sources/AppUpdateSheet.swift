@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AppUpdateCenterSheet: View {
     @ObservedObject var store: MonitorStore
+    @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
     let p: Palette
 
     private var status: UpdateStatusReceipt? { store.switcher.updateStatus }
@@ -20,21 +21,21 @@ struct AppUpdateCenterSheet: View {
         if !short.isEmpty && !build.isEmpty {
             return "v\(short) (Build \(build))"
         }
-        return short.isEmpty ? "当前已安装版本" : "v\(short)"
+        return short.isEmpty ? tr("当前已安装版本") : "v\(short)"
     }
 
     private var targetVersionText: String {
         let lbl = status?.versionLabel ?? ""
-        return lbl.isEmpty ? "最新验签版本" : lbl
+        return lbl.isEmpty ? tr("最新验签版本") : lbl
     }
 
     private var noteLines: [String] {
         guard let raw = status?.release_notes?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
             return [
-                "通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验",
-                "同步升级前端原生监控界面、Rust 权威守护进程与 Seatbelt 受控网关组件",
-                "完整保留已登录的 Claude / ChatGPT 多账号槽位、专属 IP 通行证与内置 VPN 订阅"
+                tr("通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验"),
+                tr("同步升级前端原生监控界面、Rust 权威守护进程与 Seatbelt 受控网关组件"),
+                tr("完整保留已登录的 Claude / ChatGPT 多账号槽位、专属 IP 通行证与内置 VPN 订阅")
             ]
         }
         return raw
@@ -69,7 +70,7 @@ struct AppUpdateCenterSheet: View {
             let totalMB = Double(total) / (1024.0 * 1024.0)
             return String(format: "%.1f MB / %.1f MB", dlMB, totalMB)
         }
-        return String(format: "已下载 %.1f MB", dlMB)
+        return tr(String(format: "已下载 %.1f MB", dlMB))
     }
 
     var body: some View {
@@ -84,7 +85,7 @@ struct AppUpdateCenterSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        Text("Agent Watch 版本升级中心")
+                        Text(tr("Agent Watch 版本升级中心"))
                             .font(WatchTypography.pageTitle)
                             .foregroundStyle(p.text)
                         Badge(
@@ -115,12 +116,12 @@ struct AppUpdateCenterSheet: View {
             // Release Notes Section
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("本次更新内容", systemImage: "sparkles")
+                    Label(tr("本次更新内容"), systemImage: "sparkles")
                         .font(WatchTypography.bodyStrong)
                         .foregroundStyle(p.text)
                     Spacer()
                     if status?.release_notes == nil {
-                        Text("标准安全升级包")
+                        Text(tr("标准安全升级包"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                     }
@@ -131,7 +132,7 @@ struct AppUpdateCenterSheet: View {
                         ForEach(Array(noteLines.enumerated()), id: \.offset) { _, line in
                             if line.hasPrefix("#") {
                                 let clean = line.drop(while: { $0 == "#" || $0 == " " })
-                                Text(String(clean))
+                                Text(tr(String(clean)))
                                     .font(WatchTypography.captionStrong)
                                     .foregroundStyle(p.text)
                                     .padding(.top, 2)
@@ -143,7 +144,7 @@ struct AppUpdateCenterSheet: View {
                                         .fill(p.blue)
                                         .frame(width: 5, height: 5)
                                         .padding(.top, 4)
-                                    Text(cleanBullet)
+                                    Text(tr(cleanBullet))
                                         .font(WatchTypography.caption)
                                         .foregroundStyle(p.text)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -172,9 +173,10 @@ struct AppUpdateCenterSheet: View {
             bottomActionBar
         }
         .padding(22)
-        .frame(width: 604)
+        .frame(width: 640)
         .background(p.surface)
         .foregroundStyle(p.text)
+        .environment(\.locale, displayPrefs.activeLocale)
         .interactiveDismissDisabled(isLocked)
     }
 
@@ -185,39 +187,43 @@ struct AppUpdateCenterSheet: View {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(p.amber)
-                    Text("正在下载与核验更新包，完成后将停在 100% 由您手动确认重启")
+                    Text(tr("正在下载与核验更新包，完成后停在 100% 由您手动确认重启"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
                 }
             } else if store.restartingForUpdate {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text("正在关闭旧版窗口、原子替换组件并重新启动新版…")
+                    Text(tr("正在关闭旧版窗口、原子替换组件并重新启动新版…"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.mint)
+                        .lineLimit(1)
                 }
             } else if isReadyToRestart {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(p.mint)
-                    Text("更新已就绪！点击右侧按钮即可退出当前窗口并重启打开新版。")
+                    Text(tr("更新已就绪！点击右侧按钮即可退出当前窗口并重启打开新版。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.text)
                 }
             } else {
-                Text("下载与核验期间不会关闭当前软件；全部就绪后由您手动点击重启生效。")
+                Text(tr("下载与核验期间不会关闭当前软件；全部就绪后由您手动点击重启生效。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
             }
 
             Spacer(minLength: 8)
 
-            Button(isLocked ? "处理中…" : (isReadyToRestart ? "稍后重启" : "稍后再说")) {
-                store.showUpdateSheet = false
+            if !isLocked {
+                Button(tr(isReadyToRestart ? "稍后重启" : "稍后再说")) {
+                    store.showUpdateSheet = false
+                }
+                .keyboardShortcut(.cancelAction)
             }
-            .keyboardShortcut(.cancelAction)
-            .disabled(isLocked)
 
             if isReadyToRestart || store.restartingForUpdate {
                 Button {
@@ -229,7 +235,7 @@ struct AppUpdateCenterSheet: View {
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                         }
-                        Text(store.restartingForUpdate ? "正在重启软件…" : "立即重启软件并完成更新")
+                        Text(tr(store.restartingForUpdate ? "正在重启软件…" : "立即重启软件并完成更新"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -247,8 +253,8 @@ struct AppUpdateCenterSheet: View {
                         }
                         Text(
                             store.installingUpdate
-                                ? "正在下载核验 (\(Int(progressPercent))%)"
-                                : (progress?.phase == "failed" ? "重新下载更新包" : "开始下载更新包")
+                                ? "\(tr("正在下载核验")) (\(Int(progressPercent))%)"
+                                : tr(progress?.phase == "failed" ? "重新下载更新包" : "开始下载更新包")
                         )
                     }
                 }
@@ -266,10 +272,10 @@ struct AppUpdateCenterSheet: View {
                 .foregroundStyle(p.mint)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
-                Text("两步安全升级 · 零数据丢失保障")
+                Text(tr("两步安全升级 · 零数据丢失保障"))
                     .font(WatchTypography.captionStrong)
                     .foregroundStyle(p.text)
-                Text("第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A/B 槽位通行证与 VPN 订阅节点 100% 完整保留。")
+                Text(tr("第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A/B 槽位通行证与 VPN 订阅节点 100% 完整保留。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -281,35 +287,50 @@ struct AppUpdateCenterSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.mint.opacity(0.28), lineWidth: 1))
     }
 
+    private var stageTitles: [String] {
+        switch displayPrefs.effectiveLanguage {
+        case .en:
+            return ["① Verify", "② Download", "③ Checksum", "④ Restart"]
+        case .ja:
+            return ["① 署名検証", "② パッケージ取得", "③ ハッシュ照合", "④ 手動再起動"]
+        case .ko:
+            return ["① 서명 검증", "② 패키지 다운로드", "③ 해시 확인", "④ 수동 재시작"]
+        case .zhHant:
+            return ["① 清單驗簽", "② 下載整包", "③ 雜湊核驗", "④ 手動重啟"]
+        case .zhHans, .system:
+            return ["① 清单验签", "② 下载整包", "③ 哈希核验", "④ 手动重启"]
+        }
+    }
+
     private var upgradeProgressCard: some View {
         let isFailed = progress?.phase == "failed"
         let ready = isReadyToRestart && !isFailed
-        let stages = [
-            "① 清单验签",
-            "② 下载整包",
-            "③ 哈希核验",
-            "④ 手动重启生效"
-        ]
+        let stages = stageTitles
         let cardTint: Color = isFailed ? p.red : (ready ? p.mint : p.blue)
 
         return VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 ForEach(0..<stages.count, id: \.self) { idx in
                     let done = !isFailed && (activeStageIndex > idx || (store.restartingForUpdate && idx == 3))
                     let active = !isFailed && !done && activeStageIndex == idx
                     HStack(spacing: 4) {
                         Image(systemName: done ? "checkmark.circle.fill" : (active ? (ready && idx == 3 ? "hand.tap.fill" : "record.circle") : "circle"))
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(done ? p.mint : (active ? (ready ? p.mint : p.blue) : p.secondary.opacity(0.6)))
                         Text(stages[idx])
                             .font(active || done ? WatchTypography.small.weight(.semibold) : WatchTypography.small)
                             .foregroundStyle(done ? p.mint : (active ? p.text : p.secondary))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+
                     if idx < stages.count - 1 {
                         Rectangle()
                             .fill(done ? p.mint.opacity(0.55) : p.border)
+                            .frame(minWidth: 12, maxWidth: .infinity)
                             .frame(height: 1)
-                            .frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -331,8 +352,8 @@ struct AppUpdateCenterSheet: View {
                 }
                 Text(
                     ready
-                        ? "更新包已下载并通过全部签名校验（100%），请点击下方「立即重启软件并完成更新」。"
-                        : (progress?.message ?? "正在执行安全升级准备流程…")
+                        ? tr("更新包已下载并通过全部签名校验（100%），请点击下方「立即重启软件并完成更新」。")
+                        : tr(progress?.message ?? "正在执行安全升级准备流程…")
                 )
                 .font(WatchTypography.caption)
                 .foregroundStyle(isFailed ? p.red : (ready ? p.mint : p.text))
@@ -344,10 +365,14 @@ struct AppUpdateCenterSheet: View {
                     Text(bytesText)
                         .font(WatchTypography.monoSmall)
                         .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text("\(Int(progressPercent))%")
                     .font(WatchTypography.monoSmall.weight(.semibold))
                     .foregroundStyle(cardTint)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(13)

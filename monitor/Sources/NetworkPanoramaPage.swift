@@ -151,7 +151,7 @@ struct NetworkPanoramaPage: View {
                         store.panoramaFocus = sec
                     }
                 } label: {
-                    Text(sec.rawValue)
+                    Text(tr(sec.rawValue))
                         .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
                         .foregroundStyle(selected ? p.text : p.secondary)
                         .padding(.horizontal, 11)
@@ -423,17 +423,17 @@ struct NetworkPanoramaPage: View {
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(tint)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(headline)
+                    Text(tr(headline))
                         .font(WatchTypography.section)
                         .foregroundStyle(p.text)
-                    Text(summary)
+                    Text(tr(summary))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 if tzPillar.state == "warn" {
-                    Button("前往环境状态对齐时区 ↗") {
+                    Button(tr("前往环境状态对齐时区 ↗")) {
                         store.page = .environment
                     }
                     .buttonStyle(.bordered)
@@ -447,8 +447,8 @@ struct NetworkPanoramaPage: View {
                     HStack(spacing: 6) {
                         Image(systemName: icon).font(.system(size: 11)).foregroundStyle(c)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(item.title).font(WatchTypography.small.weight(.semibold)).foregroundStyle(p.text)
-                            Text(item.detail).font(.system(size: 10)).foregroundStyle(p.secondary).lineLimit(1)
+                            Text(tr(item.title)).font(WatchTypography.small.weight(.semibold)).foregroundStyle(p.text)
+                            Text(tr(item.detail)).font(WatchTypography.custom(11)).foregroundStyle(p.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 0)
                     }
@@ -585,13 +585,13 @@ struct NetworkPanoramaPage: View {
                 Image(systemName: passed ? "checkmark.circle.fill" : symbol)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(passed ? p.mint : tint)
-                Text(index)
+                Text(tr(index))
                     .font(WatchTypography.small.weight(.semibold))
                     .foregroundStyle(passed ? p.text.opacity(0.85) : p.secondary)
                 Spacer(minLength: 0)
                 if selected {
-                    Text("已展开")
-                        .font(.system(size: 10, weight: .semibold))
+                    Text(tr("已展开"))
+                        .font(WatchTypography.custom(11.5, weight: .semibold))
                         .foregroundStyle(p.blue)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -599,8 +599,8 @@ struct NetworkPanoramaPage: View {
                 } else if passed {
                     HStack(spacing: 3) {
                         Circle().fill(p.mint).frame(width: 5, height: 5)
-                        Text(passedLabel)
-                            .font(.system(size: 10, weight: .semibold))
+                        Text(tr(passedLabel))
+                            .font(WatchTypography.custom(11.5, weight: .semibold))
                     }
                     .foregroundStyle(p.mint)
                     .padding(.horizontal, 6)
@@ -608,12 +608,12 @@ struct NetworkPanoramaPage: View {
                     .background(p.mint.opacity(0.14), in: Capsule())
                 }
             }
-            Text(title)
+            Text(tr(title))
                 .font(WatchTypography.bodyStrong)
                 .foregroundStyle(passed ? p.mint : p.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-            Text(subtitle)
+            Text(tr(subtitle))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
                 .lineLimit(2)
@@ -781,7 +781,7 @@ struct NetworkPanoramaPage: View {
                         acc.append(part)
                     }
                 }
-                Text(place.isEmpty ? "归属地待确认" : place.joined(separator: " · "))
+                Text(tr(place.isEmpty ? "归属地待确认" : place.joined(separator: " · ")))
                     .font(WatchTypography.bodyStrong)
                 if let org = r.company_name ?? r.asOrganization, !org.isEmpty {
                     Text("· \(org)")
@@ -827,7 +827,7 @@ struct NetworkPanoramaPage: View {
                 .frame(width: 210, height: 16)
 
                 HStack {
-                    Text("0 高危")
+                    Text(tr("0 高危"))
                     Spacer()
                     Text("25")
                     Spacer()
@@ -835,9 +835,9 @@ struct NetworkPanoramaPage: View {
                     Spacer()
                     Text("75")
                     Spacer()
-                    Text("100 纯净")
+                    Text(tr("100 纯净"))
                 }
-                .font(.system(size: 10, design: .monospaced))
+                .font(WatchTypography.monoSmall)
                 .foregroundStyle(p.secondary)
                 .frame(width: 210)
             }
@@ -845,7 +845,7 @@ struct NetworkPanoramaPage: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(score)")
                     .font(.system(size: 28, weight: .bold, design: .monospaced))
-                Text(label)
+                Text(tr(label))
                     .font(WatchTypography.captionStrong)
             }
             .foregroundStyle(tint)
@@ -873,17 +873,17 @@ struct NetworkPanoramaPage: View {
                     ForEach(factors) { f in
                         let c = factorColor(f.status)
                         HStack(alignment: .top, spacing: 8) {
-                            Text(f.delta == 0 ? "基准" : (f.delta > 0 ? "+\(f.delta)" : "\(f.delta)"))
+                            Text(f.delta == 0 ? tr("基准") : (f.delta > 0 ? "+\(f.delta)" : "\(f.delta)"))
                                 .font(WatchTypography.small.monospaced().weight(.semibold))
                                 .foregroundStyle(c)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(c.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(f.label)
+                                Text(tr(f.label))
                                     .font(WatchTypography.captionStrong)
                                     .foregroundStyle(p.text)
-                                Text(f.detail)
+                                Text(tr(f.detail))
                                     .font(WatchTypography.small)
                                     .foregroundStyle(p.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -939,14 +939,14 @@ struct NetworkPanoramaPage: View {
                     HStack {
                         Text("逆向主机名 (DoH PTR)").font(WatchTypography.small).foregroundStyle(p.secondary)
                         Spacer()
-                        Text(nonEmpty(r.rdns) ?? "未配置反向 PTR 记录")
+                        Text(nonEmpty(r.rdns) ?? tr("未配置反向 PTR 记录"))
                             .font(WatchTypography.small.monospaced())
                             .foregroundStyle(p.text)
                             .textSelection(.enabled)
                             .lineLimit(1)
                     }
                     if let note = nonEmpty(r.rdns_note) {
-                        Text(note)
+                        Text(tr(note))
                             .font(WatchTypography.small)
                             .foregroundStyle(r.rdns_class == "residential_dialup" ? p.mint : r.rdns_class == "cloud_hosting" ? p.amber : p.secondary)
                     }
@@ -972,11 +972,11 @@ struct NetworkPanoramaPage: View {
                 } else {
                     Image(systemName: "terminal").font(.system(size: 11)).foregroundStyle(p.blue)
                 }
-                Text(name).font(WatchTypography.captionStrong)
+                Text(tr(name)).font(WatchTypography.captionStrong)
                 Spacer()
                 Badge(text: verdict.grade, color: c)
             }
-            Text(verdict.detail)
+            Text(tr(verdict.detail))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1015,7 +1015,7 @@ struct NetworkPanoramaPage: View {
                 .font(WatchTypography.mono)
 
             if let fb = ipIntel.ipapiKeyFeedback, !fb.isEmpty {
-                Text(fb)
+                Text(tr(fb))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.blue)
             }
@@ -1068,7 +1068,7 @@ struct NetworkPanoramaPage: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(minWidth: labelCol, alignment: .leading)
                     HStack(spacing: 8) {
-                        let asnText = r.asn.map { "AS\($0)" } ?? "未提供"
+                        let asnText = r.asn.map { "AS\($0)" } ?? tr("未提供")
                         Text(asnText)
                             .font(WatchTypography.bodyStrong.monospaced())
                             .textSelection(.enabled)
@@ -1257,7 +1257,7 @@ struct NetworkPanoramaPage: View {
         let tint: Color = detected ? (warnOnly ? p.amber : p.red) : p.mint
         let badgeText = detected ? (detail.map { "已命中 · \($0)" } ?? "已检测到") : cleanLabel
         return HStack(spacing: 8) {
-            Text(label).font(WatchTypography.caption).foregroundStyle(p.secondary)
+            Text(tr(label)).font(WatchTypography.caption).foregroundStyle(p.secondary)
             Spacer(minLength: 6)
             Badge(text: badgeText, color: tint)
         }
@@ -1373,7 +1373,7 @@ struct NetworkPanoramaPage: View {
             BrandLogo(brand: brand, size: 18)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(ep.label ?? ep.url)
+                    Text(tr(ep.label ?? ep.url))
                         .font(WatchTypography.bodyStrong)
                     if let colo = nonEmpty(ep.colo) {
                         Badge(text: "POP: \(colo)\(nonEmpty(ep.coloCity).map { " · \($0)" } ?? "")", color: p.blue)
@@ -1417,7 +1417,7 @@ struct NetworkPanoramaPage: View {
                     text: code > 0 ? "HTTP \(code)" : (ep.status == "timeout" ? "超时" : "异常"),
                     color: tint
                 )
-                Text(ep.elapsedMs.map { String(format: "%.0f ms", $0) } ?? ep.message)
+                Text(ep.elapsedMs.map { String(format: "%.0f ms", $0) } ?? tr(ep.message))
                     .font(WatchTypography.small.monospacedDigit())
                     .foregroundStyle(p.secondary)
             }
@@ -1545,7 +1545,7 @@ struct NetworkPanoramaPage: View {
                     Spacer()
                     Badge(text: state.running ? "检测中…" : state.verdict.title, color: tint)
                 }
-                Text(cleanVerdictDetail(state.verdict.detail, finishedAt: result?.finishedAt))
+                Text(tr(cleanVerdictDetail(state.verdict.detail, finishedAt: result?.finishedAt)))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1560,7 +1560,7 @@ struct NetworkPanoramaPage: View {
                                 .font(WatchTypography.captionStrong)
                                 .foregroundStyle(p.text)
                         }
-                        Text(ecsNote ?? "claude.ai 与 chatgpt.com 的 A / AAAA / HTTPS(65) 记录均在本地 0ms 拦截，建连时直达远端代理节点解析；Claude 不会发起 TXT 查询。")
+                        Text(tr(ecsNote ?? "claude.ai 与 chatgpt.com 的 A / AAAA / HTTPS(65) 记录均在本地 0ms 拦截，建连时直达远端代理节点解析；Claude 不会发起 TXT 查询。"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1575,7 +1575,7 @@ struct NetworkPanoramaPage: View {
                         Image(systemName: isGood ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                             .foregroundStyle(isGood ? p.mint : p.amber)
                             .font(.system(size: 12))
-                        Text(ecsNote)
+                        Text(tr(ecsNote))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1650,7 +1650,7 @@ struct NetworkPanoramaPage: View {
                     Spacer()
                     Badge(text: state.running ? "检测中…" : state.verdict.title, color: tint)
                 }
-                Text(state.verdict.detail)
+                Text(tr(state.verdict.detail))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1695,7 +1695,7 @@ struct NetworkPanoramaPage: View {
                                         .font(WatchTypography.small.monospaced())
                                         .textSelection(.enabled)
                                     Spacer()
-                                    Text(localItem.source)
+                                    Text(tr(localItem.source))
                                         .font(WatchTypography.small)
                                         .foregroundStyle(p.secondary)
                                 }
@@ -1733,7 +1733,7 @@ struct NetworkPanoramaPage: View {
                 }
                 Spacer()
                 if let suffix {
-                    Text(suffix).font(WatchTypography.small).foregroundStyle(p.blue)
+                    Text(tr(suffix)).font(WatchTypography.small).foregroundStyle(p.blue)
                 }
             }
             CountryLine(
@@ -1744,7 +1744,7 @@ struct NetworkPanoramaPage: View {
                 organization: item.isp,
                 p: p
             )
-            Text(item.source)
+            Text(tr(item.source))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
         }
@@ -1798,8 +1798,8 @@ struct NetworkPanoramaPage: View {
                 .padding(.vertical, 3)
                 .background(p.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(WatchTypography.section)
-                Text(subtitle).font(WatchTypography.small).foregroundStyle(p.secondary)
+                Text(tr(title)).font(WatchTypography.section)
+                Text(tr(subtitle)).font(WatchTypography.small).foregroundStyle(p.secondary)
             }
             Spacer(minLength: 8)
             trailing()
@@ -1809,12 +1809,12 @@ struct NetworkPanoramaPage: View {
 
     private func kvBadgeRow(key: String, text: String, badge: String, badgeColor: Color) -> some View {
         HStack(spacing: 8) {
-            Text(key)
+            Text(tr(key))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
             Spacer(minLength: 8)
             if !text.isEmpty {
-                Text(text)
+                Text(tr(text))
                     .font(WatchTypography.caption)
                     .foregroundStyle(p.text)
                     .lineLimit(1)
