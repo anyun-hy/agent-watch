@@ -27,11 +27,11 @@
 
 | 记录 | 位置 | 主要用途 |
 | --- | --- | --- |
-| Rust 事件 | `~/Library/Application Support/ClaudeWatch/switcher/*events*.jsonl` | 环境变化、许可、建连/断流阶段、实际回执、执行/落盘失败 |
-| 初始化 | `~/Library/Application Support/ClaudeWatch/logs/initialization*.jsonl` | 八项检查的开始、结果、失效、重试及具体失败代码；第 2 项保留采样/身份详细证据 |
-| 桌面入口 | `~/Library/Application Support/ClaudeWatch/logs/controlled-entry-*.jsonl` | 启动、文件/URL 交接和目标回复；仅记录数量、状态及系统错误码 |
-| 系统网关 | `/Library/Logs/ClaudeWatchGateway/events.jsonl*` | 安装准备、监听身份、句柄交接及拒绝原因；用实际二进制 SHA256 对照包组件 |
-| 重装 | `~/Library/Logs/ClaudeWatchInstaller/reinstall-*/` | `run.json` 保存各阶段结果/退出码；构建和安装输出分别保留，不受 Watch 数据重置清除 |
+| Rust 事件 | `~/Library/Application Support/AgentWatch/switcher/*events*.jsonl` | 环境变化、许可、建连/断流阶段、实际回执、执行/落盘失败 |
+| 初始化 | `~/Library/Application Support/AgentWatch/logs/initialization*.jsonl` | 八项检查的开始、结果、失效、重试及具体失败代码；第 2 项保留采样/身份详细证据 |
+| 桌面入口 | `~/Library/Application Support/AgentWatch/logs/controlled-entry-*.jsonl` | 启动、文件/URL 交接和目标回复；仅记录数量、状态及系统错误码 |
+| 系统网关 | `/Library/Logs/AgentWatchGateway/events.jsonl*` | 安装准备、监听身份、句柄交接及拒绝原因；用实际二进制 SHA256 对照包组件 |
+| 重装 | `~/Library/Logs/AgentWatchInstaller/reinstall-*/` | `run.json` 保存各阶段结果/退出码；构建和安装输出分别保留，不受 Watch 数据重置清除 |
 
 Rust 事件的 `build_identity` 包含应用版本/build、源码提交、工作树是否有修改和
 源码摘要。构建前采集，构建后重新核验；源码在编译期间变化会停止打包，避免

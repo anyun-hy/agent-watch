@@ -1,6 +1,6 @@
 //! Exact-path app replacement planning. Account, proxy, and guard state are
 //! intentionally outside this module's mutation set.
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use std::{
     fs,
     path::{Path, PathBuf},

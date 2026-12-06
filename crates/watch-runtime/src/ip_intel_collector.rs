@@ -3,13 +3,13 @@
 //! Queries `api.ipapi.is`, `ipinfo.io`, `RIPEstat` (`rir-stats-country` + `rpki-validation`),
 //! Cloudflare `/cdn-cgi/trace`, and encrypted DoH `PTR` (`in-addr.arpa` / `ip6.arpa`)
 //! concurrently through the explicit controlled proxy tunnel, then delegates all
-//! classification and scoring to `claude_watch_core::ip_intel`.
+//! classification and scoring to `agent_watch_core::ip_intel`.
 
 use crate::{
     network_client::{extract_ripe_network_info, ripe_registered_country, NetworkClient, Transport},
     storage::sha256,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     ip_intel::{evaluate_ip_intelligence, parse_cloudflare_trace, CloudflareTraceInfo, IpIntelInput},
     network::public_unicast,
 };

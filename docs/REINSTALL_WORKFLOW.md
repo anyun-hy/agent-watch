@@ -1,12 +1,12 @@
-# Claude Watch 完整重置、打包与安装流程
+# Agent Watch 完整重置、打包与安装流程
 
-本流程记录项目当前的协作方式：协作者核对范围，用户自行执行统一入口 `monitor/reinstall.sh`（内部是 Rust 引擎的 `reinstall` 子命令）完成 Claude Watch 的卸载、完整重置、打包和安装，之后再核验实际运行情况。脚本适用于此项目当前的 macOS 26 或更新系统、Apple Silicon `arm64`、Rust 候选后台；最低支持版本统一取自 `monitor/macos-minimum.txt`。每次使用前核对脚本和用户指定的目标版本。
+本流程记录项目当前的协作方式：协作者核对范围，用户自行执行统一入口 `monitor/reinstall.sh`（内部是 Rust 引擎的 `reinstall` 子命令）完成 Agent Watch 的卸载、完整重置、打包和安装，之后再核验实际运行情况。脚本适用于此项目当前的 macOS 26 或更新系统、Apple Silicon `arm64`、Rust 候选后台；最低支持版本统一取自 `monitor/macos-minimum.txt`。每次使用前核对脚本和用户指定的目标版本。
 
 流程是操作方法，不是将来操作的授权。每次按用户当次明确授权确定是否卸载、删除 Watch 数据和安装；一句明确要求“完整重置并卸载”的指令可以覆盖其中所述的清理范围，无需再逐项重复确认。提交、推送、发布以及修改 TAG 配置不包含在本流程中。
 
 ## 1. 清理前核对
 
-1. 确认当前安装的应用路径、Bundle ID `io.local.watchpanel`、版本、构建号、后台类型和实际进程；确认需要安装的新版本号。核对目标不是符号链接，且只属于 Claude Watch。
+1. 确认当前安装的应用路径、Bundle ID `io.local.watchpanel`、版本、构建号、后台类型和实际进程；确认需要安装的新版本号。核对目标不是符号链接，且只属于 Agent Watch。
 2. 检查 Watch 进程、主后台和更新任务，以及账号切换、环境初始化、服务设置、更新或后台安装等是否有正在进行或尚待恢复的事务。若有，暂停清理，先查明状态；不要强杀进程或删除锁和事务文件来绕过它。
 3. 完整重置会删除 Watch 自身保存的账号快照、配置、历史、日志和缓存，需要在新版本中重新设置。Claude 自身登录和数据、TAG 配置，以及独立原版保镖和时区守护不属于清理范围。若要借旧日志排查问题，先在清理前检查并记录必要的脱敏结论；不要擅自备份或导出数据。
 
@@ -22,16 +22,16 @@
 
 在确认服务已停止、路径身份和归属正确之后，清理 Watch 自身的以下数据和残留；不存在的项跳过：
 
-- `~/Library/Application Support/ClaudeWatch`（及旧版 `~/Library/Application Support/Claude Watch Accounts`）：包括 Watch 的设置、日志、状态和运行组件。
+- `~/Library/Application Support/AgentWatch`（及旧版 `~/Library/Application Support/ClaudeWatch`、`~/Library/Application Support/Claude Watch Accounts`）：包括 Watch 的设置、日志、状态和运行组件。
 - `~/.cache/io.darwin.prefetch` 与 `~/.cache/io.darwin.webcache`：Watch 自有的加密卡槽胶囊/通行证/VPN 凭据库与受控隔离浏览器缓存（不影响 `~/.cache` 下其他用户工具）。
 - `~/Library/Preferences/io.local.watchpanel.plist`，以及实际存在且已核实属于该应用的缓存、日志、WebKit、HTTP 存储、容器或保存状态。
-- `~/Library/LaunchAgents/io.local.claudewatch.agent.plist`、`io.local.claudewatch.update.plist` 及其对应的 Watch 用户任务；先核验任务定义，停止并清理属于本工具的项。
-- 本次卸载创建的 `~/.Trash/ClaudeWatch-removed-<标识>`：核对其来源和内容后仅清理该目录，不清空整个废纸篓。
+- `~/Library/LaunchAgents/io.local.watchpanel.agent.plist`、`io.local.watchpanel.update.plist`（及旧版 `io.local.claudewatch.*`）及其对应的 Watch 用户任务；先核验任务定义，停止并清理属于本工具的项。
+- 本次卸载创建的 `~/.Trash/AgentWatch-removed-<标识>`：核对其来源和内容后仅清理该目录，不清空整个废纸篓。
 
-检查 Watch 自己的系统时区守护和辅助组件：`system/io.local.claudewatch.timezone`、`/Library/LaunchDaemons/io.local.claudewatch.timezone.plist` 和 `/Library/Application Support/ClaudeWatch`。如果存在这些残留，确认管理员脚本的身份、权限及 `uninstall` 分支确实只处理本工具后，使用它清理；如需管理员密码，由用户在终端执行：
+检查 Watch 自己的系统时区守护和辅助组件：`system/io.local.watchpanel.timezone`、`/Library/LaunchDaemons/io.local.watchpanel.timezone.plist` 和 `/Library/Application Support/AgentWatch`（以及旧版 `io.local.claudewatch.timezone` / `/Library/Application Support/ClaudeWatch`）。如果存在这些残留，确认管理员脚本的身份、权限及 `uninstall` 分支确实只处理本工具后，使用它清理；如需管理员密码，由用户在终端执行：
 
 ```bash
-sudo '/Library/Application Support/ClaudeWatch/claude-watch-admin.sh' uninstall
+sudo '/Library/Application Support/AgentWatch/watch-admin.sh' uninstall
 ```
 
 如果仍有残留但脚本缺失，或脚本身份不匹配、残留无法解释，先报告并核实，不扩大删除范围。保留 Claude 自身登录和配置、TAG 配置、`local.claude-bodyguard`、`local.tz-watchdog` 和 `~/.claude-switcher` 等独立原版组件。不要清空整个废纸篓，也不要顺带删除项目中的其他构建产物。
@@ -72,7 +72,7 @@ bash /Users/anyun/Desktop/bash/monitor/reinstall.sh 3.0.0 314
 
 ## 6. 安装后核验
 
-完整重置后首次打开新版，先进入初始化向导。Claude Watch 保镖和时区守护起初关闭；向导先核对组件、代理、环境、权限、DNS 和 WebRTC，再展示自有守护启用预览，由用户确认并按 macOS 提示授权。向导中的检查全部真实通过且联合复核有效后，才能进入主界面；未知、超时、权限不足和失败均不能跳过。
+完整重置后首次打开新版，先进入初始化向导。Agent Watch 保镖和时区守护起初关闭；向导先核对组件、代理、环境、权限、DNS 和 WebRTC，再展示自有守护启用预览，由用户确认并按 macOS 提示授权。向导中的检查全部真实通过且联合复核有效后，才能进入主界面；未知、超时、权限不足和失败均不能跳过。
 
 初始化结果与主界面共用同一组 Store 和后台回执。首次完成后，关闭并重新打开应用或重启电脑均保留开启选择，不必重复手动启用；完整重置会清除初始化完成记录。失败时在向导内重试或保存脱敏检查记录；进入主界面不替代 Claude 的独立启动保护校验。
 
@@ -92,7 +92,7 @@ bash /Users/anyun/Desktop/bash/monitor/reinstall.sh 3.0.0 314
 
 统一命令不变，组件仍只按既有入口编译一次。构建与安装的阶段结果自动保存在：
 
-`~/Library/Logs/ClaudeWatchInstaller/reinstall-时间-标识/run.json`
+`~/Library/Logs/AgentWatchInstaller/reinstall-时间-标识/run.json`
 
 该目录不在 Watch 重置删除范围中。`run.json` 保存阶段、目标版本/构建号（格式校验后）、真实退出码、耗时和日志可用性；`build.log`、`install.log` 是终端输出的有界过滤副本。终端仍实时显示原输出，确认和密码输入继续使用原终端，输入本身不记录。编译失败时保留失败结果，不继续安装，不二次编译；日志写入失败不会替换原操作退出码。
 

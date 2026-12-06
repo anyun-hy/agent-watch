@@ -1,7 +1,7 @@
 #[path = "support/hardened_helper.rs"]
 mod hardened_helper;
 
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         BoundProcessToken, ChannelEnforcementState, ChannelPermit, ChannelPermitState, NetworkBackendKind,
     },
@@ -13,7 +13,7 @@ use claude_watch_core::{
         VpnMatch, VpnObservation,
     },
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer, TunnelStream},
     channel_supervisor::{AsyncAuditOutcome, AsyncAuditRequest, ChannelSupervisor, SupervisionEvent},
     config_store::{policy_digest, ConfigStore},
@@ -157,8 +157,8 @@ fn seed_probe_receipts(store: &StateStore, now: f64, country: &str) {
         "observation_unavailable": []
     });
     for kind in [
-        claude_watch_runtime::background_evidence::ProbeKind::Dns,
-        claude_watch_runtime::background_evidence::ProbeKind::WebRtc,
+        agent_watch_runtime::background_evidence::ProbeKind::Dns,
+        agent_watch_runtime::background_evidence::ProbeKind::WebRtc,
     ] {
         let mut val = json!({
             "kind": kind.label(),
@@ -170,14 +170,14 @@ fn seed_probe_receipts(store: &StateStore, now: f64, country: &str) {
             "observations": [{"kind": "http", "address": "1.1.1.1", "country": country}]
         });
         val["observations"].as_array_mut().unwrap().push(match kind {
-            claude_watch_runtime::background_evidence::ProbeKind::Dns => {
+            agent_watch_runtime::background_evidence::ProbeKind::Dns => {
                 json!({"kind": "resolver", "address": "8.8.8.8", "country": country})
             }
-            claude_watch_runtime::background_evidence::ProbeKind::WebRtc => {
+            agent_watch_runtime::background_evidence::ProbeKind::WebRtc => {
                 json!({"kind": "srflx", "address": "1.1.1.1", "country": country})
             }
         });
-        if kind == claude_watch_runtime::background_evidence::ProbeKind::Dns {
+        if kind == agent_watch_runtime::background_evidence::ProbeKind::Dns {
             val["externalJSON"] = json!(json!({
                 "session": "a".repeat(40),
                 "dns_servers": {"8.8.8.8": 5},
@@ -386,7 +386,7 @@ fn queued_vpn_refresh_uses_delivery_clock_without_extending_sample_expiry() {
 
 #[test]
 fn stable_vpn_cutoff_refreshes_live_execution_evidence_without_reissuing_commands() {
-    use claude_watch_core::channel::{ChannelMonitorDisplayState, PolicySyncState};
+    use agent_watch_core::channel::{ChannelMonitorDisplayState, PolicySyncState};
     let (_tmp, store, _) = setup_store_with_vpn_expectation(|_, _| {});
     let now = 1_720_000_000.0;
     let enforcer = Arc::new(LocalTunnelEnforcer::new("stable-cutoff"));
@@ -403,7 +403,7 @@ fn stable_vpn_cutoff_refreshes_live_execution_evidence_without_reissuing_command
 
     let (receipt_tx, receipt_rx) = mpsc::channel();
     enforcer.set_receipt_event_sink(move |receipt| { receipt_tx.send(receipt).unwrap(); }).unwrap();
-    let refresh_interval = claude_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE / 3.0;
+    let refresh_interval = agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE / 3.0;
     // Frequent deadline ticks refresh before expiry without publishing on every tick.
     for quarter in 1..=13 {
         supervisor.handle_event(SupervisionEvent::LeaseExpired {
@@ -416,7 +416,7 @@ fn stable_vpn_cutoff_refreshes_live_execution_evidence_without_reissuing_command
         observed_at: refresh_at, woke_from_sleep: false,
     }).unwrap();
     assert!(receipt_rx.try_recv().is_err(), "inline refresh must not queue a duplicate");
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     assert_eq!(frame["enforcement_receipts"]["claude"]["observed_at"], refresh_at);
 
     for elapsed in [4.0 + refresh_interval * 2.0 + 1.0, 4.0 + refresh_interval * 4.0 + 1.0, 210.0] {
@@ -429,7 +429,7 @@ fn stable_vpn_cutoff_refreshes_live_execution_evidence_without_reissuing_command
         assert_eq!(state.display_state, ChannelMonitorDisplayState::Blocked);
         assert_eq!(state.policy_sync_state, PolicySyncState::Applied);
         let persisted = store.read_json(&store.paths.watch().join("state/channel-supervision.json"), Value::Null).unwrap();
-        let receipt: claude_watch_core::channel::ChannelEnforcementReceipt =
+        let receipt: agent_watch_core::channel::ChannelEnforcementReceipt =
             serde_json::from_value(persisted["enforcement_receipts"]["claude"].clone()).unwrap();
         assert_eq!(receipt.observed_at, now + elapsed, "read live state, never renew a stored receipt");
         assert!(receipt.new_connections_blocked && receipt.active_flows_closed);
@@ -445,7 +445,7 @@ fn stable_vpn_cutoff_refreshes_live_execution_evidence_without_reissuing_command
         observed_at: lost_at, woke_from_sleep: false }).unwrap();
     assert_eq!(unavailable.families["claude"].display_state, ChannelMonitorDisplayState::Failed);
     let persisted = store.read_json(&store.paths.watch().join("state/channel-supervision.json"), Value::Null).unwrap();
-    let receipt: claude_watch_core::channel::ChannelEnforcementReceipt =
+    let receipt: agent_watch_core::channel::ChannelEnforcementReceipt =
         serde_json::from_value(persisted["enforcement_receipts"]["claude"].clone()).unwrap();
     assert_eq!(receipt.observed_at, lost_at);
     assert!(!receipt.interception_active);
@@ -589,9 +589,9 @@ fn v08_v09_mid_dial_vpn_epoch_change_aborts_connection_and_recovery_requires_new
 
     // V08: Mid-dial VPN epoch change aborts in-flight dial
     let enforcer_for_hook = enforcer.clone();
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     let permit: ChannelPermit = serde_json::from_value(frame["authoritative_permits"]["claude"].clone()).unwrap();
-    let command = claude_watch_core::channel::ChannelEnforcementCommand {
+    let command = agent_watch_core::channel::ChannelEnforcementCommand {
         family: permit.family.clone(), session_id: permit.session_id.clone(), policy_version: permit.policy_version.clone(),
         permit_generation: permit.permit_generation, command_seq: permit.command_seq, issued_at: permit.issued_at,
         target_executor_boot_id: frame["executor_boot_id"].as_str().map(str::to_owned),
@@ -751,7 +751,7 @@ fn v08_v09_mid_dial_vpn_epoch_change_aborts_connection_and_recovery_requires_new
 trait FamilyStateTestExt {
     fn vpn_match_or_matched(&self) -> bool;
 }
-impl FamilyStateTestExt for claude_watch_core::channel::FamilyChannelMonitorState {
+impl FamilyStateTestExt for agent_watch_core::channel::FamilyChannelMonitorState {
     fn vpn_match_or_matched(&self) -> bool {
         matches!(self.vpn_match, Some(VpnMatch::Matched))
     }
@@ -975,7 +975,7 @@ fn f01_f02_f03_gateway_revoke_and_upstream_disconnect_close_active_flows_while_p
         .unwrap();
     assert_eq!(
         blocked_snap.families["claude"].display_state,
-        claude_watch_core::channel::ChannelMonitorDisplayState::Blocked
+        agent_watch_core::channel::ChannelMonitorDisplayState::Blocked
     );
 
     stop.store(true, Ordering::Release);
@@ -1310,15 +1310,15 @@ fn r1_r2_seatbelt_missing_vpn_expectation_corrupt_config_or_legacy_migration_fai
 #[test]
 fn f02_f03_gateway_process_crash_preserves_target_for_5s_and_stalled_supervisor_lease_expiry_cuts_off_in_enforcer()
  {
-    use claude_watch_core::{
+    use agent_watch_core::{
         channel::{ChannelEnforcementCommand, ChannelPermit, PolicyVersion},
         controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind},
         processes::LaunchTarget,
     };
-    use claude_watch_runtime::sandbox_launch::{
+    use agent_watch_runtime::sandbox_launch::{
         SandboxLaunchRegistry, build_helper_verifier_from_manifest,
     };
-    use claude_watch_system::{effective_uid, inspect_process_identity, sha256_file_hex};
+    use agent_watch_system::{effective_uid, inspect_process_identity, sha256_file_hex};
     use std::{
         io::{BufRead, BufReader},
         net::{SocketAddr, TcpStream},
@@ -1328,8 +1328,8 @@ fn f02_f03_gateway_process_crash_preserves_target_for_5s_and_stalled_supervisor_
     };
     const TEST: &str = "f02_f03_gateway_process_crash_preserves_target_for_5s_and_stalled_supervisor_lease_expiry_cuts_off_in_enforcer";
     fn assert_same_lifetime(
-        current: &claude_watch_system::ProcessKernelIdentity,
-        original: &claude_watch_system::ProcessKernelIdentity,
+        current: &agent_watch_system::ProcessKernelIdentity,
+        original: &agent_watch_system::ProcessKernelIdentity,
     ) {
         // Parent death legitimately reparents the surviving target; PPID is not its identity.
         assert_eq!(
@@ -1913,15 +1913,15 @@ fn f02_f03_gateway_process_crash_preserves_target_for_5s_and_stalled_supervisor_
 /// registry/permit lifecycle, not the still-blocked production I03 dispatcher.
 #[test]
 fn r3_verified_orphan_child_retains_gateway_permission_and_survives_revocation() {
-    use claude_watch_core::{
+    use agent_watch_core::{
         channel::{ChannelEnforcementCommand, ChannelPermit, PolicyVersion},
         controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind},
         processes::LaunchTarget,
     };
-    use claude_watch_runtime::sandbox_launch::{
+    use agent_watch_runtime::sandbox_launch::{
         SandboxLaunchRegistry, build_helper_verifier_from_manifest,
     };
-    use claude_watch_system::{effective_uid, inspect_process_identity, sha256_file_hex};
+    use agent_watch_system::{effective_uid, inspect_process_identity, sha256_file_hex};
     use std::{
         io::{BufRead, BufReader},
         net::{SocketAddr, TcpStream},
@@ -2472,14 +2472,14 @@ fn single_transient_local_guard_unknown_preserves_permitted_flow_but_second_cons
         observed_at: start + 1.2,
     }).unwrap();
     assert_eq!(active_ok.families["claude"].permit_state, ChannelPermitState::Permitted);
-    assert_eq!(sessions.load(start + 1.2).unwrap().unwrap().state, claude_watch_core::session::Phase::Active);
+    assert_eq!(sessions.load(start + 1.2).unwrap().unwrap().state, agent_watch_core::session::Phase::Active);
     let active_transient = supervisor.handle_event(SupervisionEvent::EnvironmentUpdated {
         egress: fresh_eg.clone(),
         local_guard: json!({"proxy": "unknown", "tun": "unknown", "code": "proxy_listener_unavailable"}),
         observed_at: start + 1.3,
     }).unwrap();
     assert_eq!(active_transient.families["claude"].permit_state, ChannelPermitState::Permitted);
-    assert_eq!(sessions.load(start + 1.3).unwrap().unwrap().state, claude_watch_core::session::Phase::Active);
+    assert_eq!(sessions.load(start + 1.3).unwrap().unwrap().state, agent_watch_core::session::Phase::Active);
 
     // 2. Unrelated inventory event must NOT count as a second consecutive unknown!
     let snap_inv = supervisor.handle_event(SupervisionEvent::ProcessInventoryUpdated {
@@ -2708,7 +2708,7 @@ fn initial_adoption_defers_near_expiry_vpn_lease_and_promotes_without_second_aud
 
 #[test]
 fn policy_update_switching_vpn_source_mode_retires_previous_observer_boot_id() {
-    use claude_watch_core::vpn_profile::{ManagedVpnConfig, VpnSourceMode};
+    use agent_watch_core::vpn_profile::{ManagedVpnConfig, VpnSourceMode};
 
     let now = 1_800_120_000.0;
     let (_tmp, store, mut cfg) = setup_store_with_vpn_expectation(|_, _| {});
@@ -2729,7 +2729,7 @@ fn policy_update_switching_vpn_source_mode_retires_previous_observer_boot_id() {
             .unwrap();
 
     // Managed mode observer publishes `managed-boot` with `managed_vpn_node_unselected`.
-    let managed_err = claude_watch_runtime::managed_vpn::build_managed_error_observation(
+    let managed_err = agent_watch_runtime::managed_vpn::build_managed_error_observation(
         "managed_vpn_node_unselected",
         now,
         1,

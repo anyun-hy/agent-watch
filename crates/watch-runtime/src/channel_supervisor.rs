@@ -14,7 +14,7 @@ use crate::{
     session_store::SessionStore,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         evaluate_channel_supervision_with_boot_id, verify_channel_recovery_with_vpn_epoch,
         BackendCoverageScope, BoundProcessToken, ChannelEnforcementCommand,
@@ -99,7 +99,7 @@ pub const MAX_PERSISTED_EVENTS: usize = 64;
 #[cfg(test)]
 mod logging_tests {
     use super::*;
-    use claude_watch_core::processes::ProcessRole;
+    use agent_watch_core::processes::ProcessRole;
     use crate::{channel_diagnostics::ChannelDiagnostics, events::EventStore, storage::Paths};
     use std::{fs, sync::atomic::{AtomicUsize, Ordering}, time::{Duration, Instant}};
 
@@ -1063,7 +1063,7 @@ pub struct ChannelSupervisor {
     latest_vpn_observation: Option<VpnObservation>,
     latest_vpn_match: Option<VpnMatch>,
     latest_vpn_unavailable_reason: Option<String>,
-    last_audit_vpn_mode: claude_watch_core::vpn_profile::VpnSourceMode,
+    last_audit_vpn_mode: agent_watch_core::vpn_profile::VpnSourceMode,
     last_audit_node: Option<String>,
     last_audit_verdict: Option<String>,
     last_audit_egress: Option<(String, String)>,
@@ -1300,7 +1300,7 @@ impl ChannelSupervisor {
     }
 
     fn record_live_egress_ip_if_changed(&mut self, raw_ip: &str, observed_at: f64) {
-        let Some(clean_ip) = claude_watch_core::network::public_unicast(raw_ip) else {
+        let Some(clean_ip) = agent_watch_core::network::public_unicast(raw_ip) else {
             return;
         };
         let history_path = self.storage.paths.base().join("ip-history.json");
@@ -1311,7 +1311,7 @@ impl ChannelSupervisor {
                     .and_then(|arr| arr.last())
                     .and_then(|v| v.get("ip"))
                     .and_then(Value::as_str)
-                    .and_then(claude_watch_core::network::public_unicast);
+                    .and_then(agent_watch_core::network::public_unicast);
             }
         }
         if self.last_recorded_history_ip.as_deref() == Some(clean_ip.as_str()) {
@@ -1396,12 +1396,12 @@ impl ChannelSupervisor {
             })
             .or_else(|| prev_same_ip.and_then(|p| p.city.clone()));
 
-        let asn = claude_watch_core::slot_passport::normalize_asn(
+        let asn = agent_watch_core::slot_passport::normalize_asn(
             candidate.get("asn").and_then(Value::as_str),
         )
         .or_else(|| audit_lookup_meta.as_ref().and_then(|m| m.asn.clone()))
         .or_else(|| {
-            claude_watch_core::slot_passport::normalize_asn(
+            agent_watch_core::slot_passport::normalize_asn(
                 audit_opt
                     .and_then(|a| a.pointer("/display_facts/online/asn/asn"))
                     .and_then(Value::as_str),
@@ -1422,8 +1422,8 @@ impl ChannelSupervisor {
             || prev_same_ip.is_some_and(|p| p.is_hosting);
 
         let vpn_mode = match self.config.effective_vpn_source_mode() {
-            claude_watch_core::vpn_profile::VpnSourceMode::Managed => "managed".to_string(),
-            claude_watch_core::vpn_profile::VpnSourceMode::External => "external".to_string(),
+            agent_watch_core::vpn_profile::VpnSourceMode::Managed => "managed".to_string(),
+            agent_watch_core::vpn_profile::VpnSourceMode::External => "external".to_string(),
         };
         let obs = self.latest_vpn_observation.as_ref();
         let selected_node = obs
@@ -1431,7 +1431,7 @@ impl ChannelSupervisor {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 if self.config.effective_vpn_source_mode()
-                    == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+                    == agent_watch_core::vpn_profile::VpnSourceMode::Managed
                 {
                     self.config
                         .managed_vpn
@@ -1505,12 +1505,12 @@ impl ChannelSupervisor {
                     .map(str::to_owned)
             })
             .or_else(|| live_match.and_then(|l| l.city.clone()));
-        let asn = claude_watch_core::slot_passport::normalize_asn(
+        let asn = agent_watch_core::slot_passport::normalize_asn(
             egress_opt.and_then(|e| e.get("asn").and_then(Value::as_str)),
         )
         .or_else(|| audit_meta.as_ref().and_then(|m| m.asn.clone()))
         .or_else(|| {
-            claude_watch_core::slot_passport::normalize_asn(
+            agent_watch_core::slot_passport::normalize_asn(
                 audit_opt
                     .and_then(|a| a.pointer("/display_facts/online/asn/asn"))
                     .and_then(Value::as_str),
@@ -1526,8 +1526,8 @@ impl ChannelSupervisor {
     fn maybe_emit_vpn_transition_event(&mut self, now: f64) {
         let mode = self.config.effective_vpn_source_mode();
         let mode_str = match mode {
-            claude_watch_core::vpn_profile::VpnSourceMode::Managed => "managed",
-            claude_watch_core::vpn_profile::VpnSourceMode::External => "external",
+            agent_watch_core::vpn_profile::VpnSourceMode::Managed => "managed",
+            agent_watch_core::vpn_profile::VpnSourceMode::External => "external",
         };
         let obs = self.latest_vpn_observation.as_ref();
         let current_node = obs
@@ -1536,7 +1536,7 @@ impl ChannelSupervisor {
             .cloned();
         let current_match = self.compute_vpn_match(now);
         let verdict_tag = current_match.as_ref().map(|m| m.reason_code().to_string());
-        let expected_node = if mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed {
+        let expected_node = if mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed {
             self.config
                 .managed_vpn
                 .as_ref()
@@ -1717,7 +1717,7 @@ impl ChannelSupervisor {
     pub fn family_adopts_external_desktop(&self, family: &str) -> bool {
         self.config.auto_adopt_desktop_for_family(family)
             && self.config.effective_vpn_source_mode()
-                == claude_watch_core::vpn_profile::VpnSourceMode::External
+                == agent_watch_core::vpn_profile::VpnSourceMode::External
     }
 
     pub fn config_blocking_reason(&self) -> Option<&str> {
@@ -1876,11 +1876,11 @@ impl ChannelSupervisor {
             })
             .collect();
         targets.sort_by_key(|token| (if action == "force" {
-            token.role != claude_watch_core::processes::ProcessRole::Child
-        } else { token.role == claude_watch_core::processes::ProcessRole::Child }, token.pid));
+            token.role != agent_watch_core::processes::ProcessRole::Child
+        } else { token.role == agent_watch_core::processes::ProcessRole::Child }, token.pid));
         for token in targets {
             if !token.has_verified_audit_token() || target_executables.contains_key(&token.pid) { continue; }
-            let Some(actual) = claude_watch_system::inspect_process_identity(token.pid) else { continue; };
+            let Some(actual) = agent_watch_system::inspect_process_identity(token.pid) else { continue; };
             if !token.matches_process(actual.pid, actual.uid, actual.start_seconds, actual.start_microseconds, Some(&actual.audit_token)) { continue; }
             if let Some(instance) = registry.disposition_instance_id(family, token) {
                 if !verified.iter().any(|candidate| candidate.same_verified_kernel_identity(token)) {
@@ -2224,9 +2224,9 @@ impl ChannelSupervisor {
                     self.latest_egress.insert(measured_family.to_string(), egress);
                 }
                 let tun_required_by_guard = if self.config.effective_vpn_source_mode()
-                    == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+                    == agent_watch_core::vpn_profile::VpnSourceMode::Managed
                 {
-                    false
+                    self.config.managed_relays_via_host_vpn()
                 } else {
                     match self.config.vpn_expectation.as_ref() {
                         Some(exp) if exp.configured => exp.require_tun == Some(true),
@@ -2474,7 +2474,7 @@ impl ChannelSupervisor {
         observation: Option<&VpnObservation>,
     ) -> Option<VpnExpectation> {
         if self.config.effective_vpn_source_mode()
-            == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+            == agent_watch_core::vpn_profile::VpnSourceMode::Managed
         {
             let managed = self.config.managed_vpn.as_ref()?;
             let node_id = managed.selected_node_id.as_deref()?;
@@ -2495,7 +2495,7 @@ impl ChannelSupervisor {
             });
         }
         if self.config.effective_vpn_source_mode()
-            == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+            == agent_watch_core::vpn_profile::VpnSourceMode::Managed
         {
             let Some(managed) = self.config.managed_vpn.as_ref() else {
                 return Some(VpnMatch::Unknown {
@@ -2612,7 +2612,7 @@ impl ChannelSupervisor {
             .providers
             .first()
             .copied()
-            .unwrap_or(claude_watch_core::processes::Provider::Claude);
+            .unwrap_or(agent_watch_core::processes::Provider::Claude);
 
         let desktops = self
             .tracks
@@ -2679,9 +2679,9 @@ impl ChannelSupervisor {
         }
 
         let tun_required_by_guard = if self.config.effective_vpn_source_mode()
-            == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+            == agent_watch_core::vpn_profile::VpnSourceMode::Managed
         {
-            false
+            self.config.managed_relays_via_host_vpn()
         } else {
             match self.config.vpn_expectation.as_ref() {
                 Some(exp) if exp.configured => exp.require_tun == Some(true),
@@ -2695,7 +2695,7 @@ impl ChannelSupervisor {
         let evidence_valid = fresh_exit
             .as_ref()
             .is_some_and(|exit| exit.observed_at + session::GUARD_EGRESS_TTL > now);
-        let path_evidence = serde_json::from_value::<claude_watch_core::channel::ControlledPathEvidence>(latest_egress.clone());
+        let path_evidence = serde_json::from_value::<agent_watch_core::channel::ControlledPathEvidence>(latest_egress.clone());
         let expected_vpn_epoch = self
             .latest_vpn_observation
             .as_ref()
@@ -2773,7 +2773,7 @@ impl ChannelSupervisor {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .or_else(|| live_for_ip.and_then(|l| l.city.clone()));
-            let asn = claude_watch_core::slot_passport::normalize_asn(
+            let asn = agent_watch_core::slot_passport::normalize_asn(
                 latest_egress.get("asn").and_then(Value::as_str),
             )
             .or_else(|| live_for_ip.and_then(|l| l.asn.clone()));
@@ -2792,7 +2792,7 @@ impl ChannelSupervisor {
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned);
-            let extra_asn = claude_watch_core::slot_passport::normalize_asn(
+            let extra_asn = agent_watch_core::slot_passport::normalize_asn(
                 s.extra
                     .get("baseline_asn")
                     .or_else(|| s.extra.get("asn"))
@@ -2835,16 +2835,16 @@ impl ChannelSupervisor {
                 }
                 let (exp_city, exp_asn) = resolve_expected_geo(s);
                 if let (Some(ec), Some(oc)) = (
-                    claude_watch_core::slot_passport::normalize_city_key(exp_city.as_deref()),
-                    claude_watch_core::slot_passport::normalize_city_key(obs_city.as_deref()),
+                    agent_watch_core::slot_passport::normalize_city_key(exp_city.as_deref()),
+                    agent_watch_core::slot_passport::normalize_city_key(obs_city.as_deref()),
                 ) {
                     if ec != oc {
                         risks.push(("egress_city_changed".to_owned(), exp_deadline));
                     }
                 }
                 if let (Some(ea), Some(oa)) = (
-                    claude_watch_core::slot_passport::normalize_asn(exp_asn.as_deref()),
-                    claude_watch_core::slot_passport::normalize_asn(obs_asn.as_deref()),
+                    agent_watch_core::slot_passport::normalize_asn(exp_asn.as_deref()),
+                    agent_watch_core::slot_passport::normalize_asn(obs_asn.as_deref()),
                 ) {
                     if ea != oa {
                         risks.push(("egress_asn_changed".to_owned(), exp_deadline));

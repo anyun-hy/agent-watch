@@ -1,7 +1,7 @@
-use crate as claude_watch_runtime;
-use claude_watch_core::session::{self, CheckInput, Desktop, Identity, Launcher, Phase};
-use claude_watch_runtime::config_store::{canonical_policy_json, policy_digest, ConfigStore};
-use claude_watch_runtime::{
+use crate as agent_watch_runtime;
+use agent_watch_core::session::{self, CheckInput, Desktop, Identity, Launcher, Phase};
+use agent_watch_runtime::config_store::{canonical_policy_json, policy_digest, ConfigStore};
+use agent_watch_runtime::{
     session_store::SessionStore,
     storage::{strict_json, Paths, StateStore},
 };

@@ -108,7 +108,7 @@ func drawIcon(size: Int) throws -> Data {
 
     NSGraphicsContext.restoreGraphicsState()
     guard let data = bitmap.representation(using: .png, properties: [:]) else {
-        throw NSError(domain: "ClaudeWatchIcon", code: 1)
+        throw NSError(domain: "AgentWatchIcon", code: 1)
     }
     return data
 }

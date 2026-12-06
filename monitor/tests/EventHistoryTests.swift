@@ -29,7 +29,7 @@ struct EventHistoryTests {
         SwitcherCommandRunner.engine = CommandLine.arguments[1]
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("cw-history-swift-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
-        let dir = root.appendingPathComponent("Library/Application Support/ClaudeWatch/switcher")
+        let dir = root.appendingPathComponent("Library/Application Support/AgentWatch/switcher")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         SwitcherCommandRunner.home = root.path
         try "{\"id\":\"warning\",\"time\":1,\"category\":\"activity-unavailable\",\"status\":\"partial\"}\n"
@@ -64,7 +64,7 @@ struct EventHistoryTests {
         expect(savedURL == exportURL && !exportMessage.isEmpty, "diagnostic export returns destination and message")
         let exportedData = try Data(contentsOf: exportURL)
         let exportedObj = try JSONSerialization.jsonObject(with: exportedData) as? [String: Any]
-        expect(exportedObj?["kind"] as? String == "claude_watch_diagnostics", "exported valid diagnostic bundle")
+        expect(exportedObj?["kind"] as? String == "agent_watch_diagnostics", "exported valid diagnostic bundle")
         expect(exportedObj?["summary"] is [String: Any], "exported top-level summary")
         guard case .failure(let overwriteMessage) = DiagnosticExportRunner.write(to: exportURL) else {
             throw NSError(domain: "fixture", code: 8)

@@ -6,19 +6,19 @@ use super::{
     assemble_production_channel_stack, default_registration_socket_path, native,
     ProductionChannelStack, SupervisionEvent,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{ChannelEnforcementState, ChannelPermitState, CLOCK_ROLLBACK_TOLERANCE_SECONDS},
     config::Config,
     controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind},
     processes::LaunchTarget,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     channel_enforcer::ChannelEnforcer,
     config_store::ConfigStore,
     managed_entry::DesktopManagedEntrySpec,
     storage::{Paths, StateStore},
 };
-use claude_watch_system::{inspect_process_identity, sha256_file_hex};
+use agent_watch_system::{inspect_process_identity, sha256_file_hex};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -132,7 +132,7 @@ impl Target {
         image: &Path,
         target: LaunchTarget,
         upstream_port: u16,
-        epoch: claude_watch_core::vpn::VpnEpoch,
+        epoch: agent_watch_core::vpn::VpnEpoch,
     ) -> Self {
         let store = &stack.supervisor.storage;
         let gateway_port = stack.enforcer.local_proxy_port().unwrap();
@@ -282,7 +282,7 @@ fn ordinary_round_trip(ordinary: &mut TcpStream) {
 
 #[test]
 fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
-    use claude_watch_system::network_events::{NetworkEventKind, NetworkEventWatcher};
+    use agent_watch_system::network_events::{NetworkEventKind, NetworkEventWatcher};
     let root = Root(PathBuf::from("/private/tmp").join(format!(
         "cw-rdy-{}",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
@@ -348,7 +348,7 @@ fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
                 if req.family == "claude" && hold_first_claude.swap(false, Ordering::AcqRel) {
                     let cancel = req.cancellation.clone().expect("production scheduler supplies cancellation");
                     audit_started_tx.send(cancel.clone()).unwrap();
-                    let result = claude_watch_runtime::audit_process::run_json(
+                    let result = agent_watch_runtime::audit_process::run_json(
                         Command::new("/bin/sh").args(["-c", "printf '%s' \"$$\" > \"$1\"; exec /bin/sleep 30", "--"])
                             .arg(&worker_child_file), &json!({}),
                         Instant::now() + Duration::from_secs(10), &cancel);
@@ -402,11 +402,11 @@ fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
     // is protected and whether an audit may be dispatched.
     let ordinary_target = Unmanaged(Command::new("/bin/sleep").arg("60").spawn().unwrap());
     let ordinary_identity = inspect_process_identity(ordinary_target.0.id()).unwrap();
-    let ordinary_token = claude_watch_core::channel::BoundProcessToken::with_system_identity(
+    let ordinary_token = agent_watch_core::channel::BoundProcessToken::with_system_identity(
         ordinary_identity.pid, ordinary_identity.uid, ordinary_identity.start_seconds,
-        ordinary_identity.start_microseconds, claude_watch_core::processes::ProcessRole::DesktopMain)
+        ordinary_identity.start_microseconds, agent_watch_core::processes::ProcessRole::DesktopMain)
         .with_audit_token(ordinary_identity.audit_token);
-    let ordinary_desktop = (claude_watch_core::session::Desktop { pid:ordinary_identity.pid,
+    let ordinary_desktop = (agent_watch_core::session::Desktop { pid:ordinary_identity.pid,
         start_seconds:ordinary_identity.start_seconds, start_microseconds:ordinary_identity.start_microseconds },
         true, "owned-unmanaged-observation".into());
     fixture::seed_probe_receipts(&store, native::now(), "US");
@@ -427,7 +427,7 @@ fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
         assert_eq!(family.permit_state, ChannelPermitState::PendingVerification);
         assert_eq!(family.reason_code, "unmanaged_existing_processes");
         assert_eq!(family.display_label_zh, "未受保护");
-        assert_ne!(family.display_state, claude_watch_core::channel::ChannelMonitorDisplayState::Blocked);
+        assert_ne!(family.display_state, agent_watch_core::channel::ChannelMonitorDisplayState::Blocked);
     }
     thread::sleep(Duration::from_millis(75));
     assert_eq!(audit_calls.load(Ordering::SeqCst), 0, "unmanaged observations must never dispatch a full audit");
@@ -494,7 +494,7 @@ fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
     }, native::now()).unwrap();
     assert!(cancellation.is_cancelled());
     assert_eq!(audit_cancelled_rx.recv_timeout(Duration::from_secs(2)).unwrap().as_deref(), Some("audit_cancelled"));
-    assert!(!claude_watch_system::list_user_pids(claude_watch_system::effective_uid()).contains(&audit_child_pid),
+    assert!(!agent_watch_system::list_user_pids(agent_watch_system::effective_uid()).contains(&audit_child_pid),
         "removed target's real audit child must be waited for, not left alive or as a zombie");
     let removed_audit_cancel_seconds = cancellation_started.elapsed().as_secs_f64();
     assert_eq!(stack.supervisor.snapshot(native::now()).families["claude"].permit_state, ChannelPermitState::PendingVerification);
@@ -660,14 +660,14 @@ fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
     assert!(denied.active_flows_closed && denied.new_connections_blocked);
     codex.command("USE", "STILL_OPEN");
     ordinary_round_trip(&mut ordinary);
-    let notification_name = format!("io.local.claudewatch.test.lifecycle.{}", uuid::Uuid::new_v4());
+    let notification_name = format!("io.local.watchpanel.test.lifecycle.{}", uuid::Uuid::new_v4());
     let mut notifications = NetworkEventWatcher::new(&[&notification_name]);
     let preserved_since = Instant::now();
     let mut notification_max_seconds = 0.0f64;
     for seq in 2..=6 {
         thread::sleep(Duration::from_secs(1));
         let posted = Instant::now();
-        for _ in 0..64 { claude_watch_system::post_darwin_notification(&notification_name).unwrap(); }
+        for _ in 0..64 { agent_watch_system::post_darwin_notification(&notification_name).unwrap(); }
         assert!(notifications.wait(Duration::from_secs(1)).contains(
             &NetworkEventKind::DarwinNotification(notification_name.clone())));
         notification_max_seconds = notification_max_seconds.max(posted.elapsed().as_secs_f64());
@@ -803,7 +803,7 @@ fn queued_inventory_failure_keeps_other_family_and_ordinary_connections() {
     let owned_target_pids = [claude.child.id(), codex.child.id()];
     claude.finish();
     codex.finish();
-    let remaining_user_pids = claude_watch_system::list_user_pids(claude_watch_system::effective_uid());
+    let remaining_user_pids = agent_watch_system::list_user_pids(agent_watch_system::effective_uid());
     assert!(!owned_target_pids.iter().any(|pid| remaining_user_pids.contains(pid)),
         "waited fixture targets must leave neither a live process nor a zombie");
     let lifecycle = json!({"clock":"monotonic", "channel_ready_seconds":channel_ready_seconds,

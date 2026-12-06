@@ -1,8 +1,8 @@
 #[path = "support/published_events.rs"]
 mod published_events;
 
-use claude_watch_core::{channel::{BackendCoverageScope, NetworkBackendKind}, processes::Identity};
-use claude_watch_runtime::{channel_supervisor::{ChannelSupervisor, SupervisionEvent}, monitor_snapshot, sampler::Sampler, storage::{Paths, StateStore}};
+use agent_watch_core::{channel::{BackendCoverageScope, NetworkBackendKind}, processes::Identity};
+use agent_watch_runtime::{channel_supervisor::{ChannelSupervisor, SupervisionEvent}, monitor_snapshot, sampler::Sampler, storage::{Paths, StateStore}};
 use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt, sync::{Arc, Mutex}};
 #[path = "support/fixture_inventory.rs"]
@@ -20,7 +20,7 @@ fn rust_monitor_coverage_snapshot_and_events_match_wire_contract() {
     fs::set_permissions(&executable,fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(bundle.join("Contents/Info.plist"),r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>FixtureMain</string></dict></plist>"#).unwrap();
     let store = StateStore::new(Paths::new(&home).unwrap());
-    let mut supervisor = ChannelSupervisor::new_with_config(store.clone(), claude_watch_core::config::Config::default_for_new_install(), None, None, None).unwrap();
+    let mut supervisor = ChannelSupervisor::new_with_config(store.clone(), agent_watch_core::config::Config::default_for_new_install(), None, None, None).unwrap();
     let at = 1_790_000_000.;
     let scope = BackendCoverageScope {
         backend: NetworkBackendKind::Seatbelt,
@@ -32,7 +32,7 @@ fn rust_monitor_coverage_snapshot_and_events_match_wire_contract() {
     };
     supervisor.set_family_coverage_scope("claude", Some(scope.clone()), at);
     supervisor.set_family_unmanaged_pids("claude", vec![4102], at);
-    let controlled = claude_watch_core::channel::BoundProcessToken::with_system_identity(4101, 501, 100, 1, claude_watch_core::processes::ProcessRole::Cli)
+    let controlled = agent_watch_core::channel::BoundProcessToken::with_system_identity(4101, 501, 100, 1, agent_watch_core::processes::ProcessRole::Cli)
         .with_audit_token([501,501,20,501,20,4101,0,9]);
     let snapshot = supervisor.handle_event(SupervisionEvent::ProcessInventoryUpdated { family: "claude".into(), desktops:vec![], processes:vec![controlled], observed_at:at }).unwrap();
     let events = published_events::after(&store, 0);

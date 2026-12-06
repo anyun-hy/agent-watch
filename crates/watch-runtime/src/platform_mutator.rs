@@ -4,7 +4,7 @@ use crate::{
     macos_mutations::{AdminCommand, FixedMacosMutator},
     storage::StateStore,
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::Value;
 
 pub struct NativePlatformMutator {

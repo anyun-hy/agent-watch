@@ -1,12 +1,12 @@
 //! Temporary state + a mock EvidenceSystem only. No helper, network or signals.
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     policy::PolicyCatalog,
     processes::Provider,
     session::{Desktop, Phase, Reason, Session},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     background_evidence::{self, EvidenceSystem, ProbeKind},
     config_store::{policy_digest, ConfigStore},
     receipt_store::ReceiptStore,

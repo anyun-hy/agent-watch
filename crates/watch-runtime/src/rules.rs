@@ -1,7 +1,7 @@
 //! Managed routing coverage and preservation of unrelated user rules.
 //! Conservative, ownership-marked routing rules.  This module never talks to a
 //! controller and never decrypts TAG configuration; callers supply snapshots.
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::LaunchTarget,
     tag_config::{OPENAI_RULE_DOMAINS, PINNED_RULE_DOMAINS, RULE_DOMAINS},
@@ -245,7 +245,7 @@ pub fn inspect_tag_rules_for_target(
     api: &Value,
     target: LaunchTarget,
 ) -> Value {
-    let domains: &[&str] = if claude_watch_core::config::Config::is_openai_target(target) {
+    let domains: &[&str] = if agent_watch_core::config::Config::is_openai_target(target) {
         &OPENAI_RULE_DOMAINS
     } else {
         &RULE_DOMAINS

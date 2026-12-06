@@ -7,7 +7,7 @@ use crate::{
     storage::StateStore,
     target_discovery::DiscoveryHandle,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::Result,
     processes::{Identity, Kind},
 };
@@ -187,7 +187,7 @@ fn current_source<R: ReadRunner>(
 }
 
 pub fn read<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<Value> {
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     if uid == 0 {
         return Ok(notice(
             "unknown",
@@ -384,7 +384,7 @@ fn rpc(stream: UnixStream) -> Option<PublicAccount> {
     }
     send(
         &mut io,
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"claude_watch","version":"1"}}}),
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"agent_watch","version":"1"}}}),
     )?;
     let mut id = 1u64;
     for _ in 0..MAX_FRAMES {

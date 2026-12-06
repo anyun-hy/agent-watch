@@ -10,9 +10,9 @@ esac
 
 if [[ "$MODE" != swift ]]; then
   command -v cargo >/dev/null || { echo 'cargo is required; no Rust tests ran.' >&2; exit 1; }
-  cargo check --locked -p claude-watch-runtime -p claude-watch-engine
-  cargo test --locked -p claude-watch-core --lib guard_event::tests
-  cargo test --locked -p claude-watch-runtime --test lifecycle_policy_regressions
+  cargo check --locked -p agent-watch-runtime -p agent-watch-engine
+  cargo test --locked -p agent-watch-core --lib guard_event::tests
+  cargo test --locked -p agent-watch-runtime --test lifecycle_policy_regressions
 fi
 
 if [[ "$MODE" != rust ]]; then

@@ -1,4 +1,4 @@
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         evaluate_channel_supervision_with_boot_id, verify_channel_recovery_with_vpn_epoch,
         BackendCoverageScope, BoundProcessToken, ChannelEnforcementReceipt,

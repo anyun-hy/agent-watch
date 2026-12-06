@@ -17,7 +17,7 @@
 
 use crate::storage::StateStore;
 use crate::executable_verification::VerificationKey;
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{BoundProcessToken, NetworkBackendKind, PolicyVersion},
     controlled_launch::{
         AcceptedConnectionContext, ApprovedScriptCombo, ControlledLaunchRequest, ManagedInstanceState,
@@ -26,7 +26,7 @@ use claude_watch_core::{
     error::{CoreError, Result},
     processes::{LaunchTarget, ProcessRole},
 };
-use claude_watch_system::{
+use agent_watch_system::{
     attribute_loopback_tcp_peer, effective_uid, inspect_process_identity, list_descendant_pids,
     list_user_pids, sha256_bytes_hex, sha256_file_hex, verify_sandbox_helper_peer,
     SandboxPeerVerifier,
@@ -210,7 +210,7 @@ fn combo_aliases_match(combo: &ApprovedScriptCombo) -> bool {
 }
 
 struct RegistryInner {
-    changes: claude_watch_system::network_events::LocalNotifications,
+    changes: agent_watch_system::network_events::LocalNotifications,
     executor_boot_id: String,
     policy_version: PolicyVersion,
     verifier: SandboxPeerVerifier,
@@ -234,7 +234,7 @@ struct RegistryInner {
     approved_script_combos: BTreeMap<(String, String), ApprovedScriptCombo>,
     script_instances: BTreeMap<String, ScriptInstanceApproval>,
     used_nonces: BTreeMap<String, f64>,
-    endpoint_protection: Option<claude_watch_system::launchd_gateway::GatewayEndpointProtection>,
+    endpoint_protection: Option<agent_watch_system::launchd_gateway::GatewayEndpointProtection>,
 }
 
 /// Manages helper registration (`I01`), post-exec target identity promotion,
@@ -529,9 +529,9 @@ impl SandboxLaunchRegistry {
     }
 
     fn initial_script_exec_matches(guard: &RegistryInner, inst: &ManagedLaunchInstance,
-        live: &claude_watch_system::ProcessKernelIdentity) -> bool {
+        live: &agent_watch_system::ProcessKernelIdentity) -> bool {
         inst.script_entry.is_none() || guard.script_instances.get(&inst.instance_id).is_some_and(|binding|
-            claude_watch_system::bound_process_cdhash(live) == Some(binding.cdhash)
+            agent_watch_system::bound_process_cdhash(live) == Some(binding.cdhash)
                 && inst.helper_identity.as_ref().is_some_and(|tok| tok.audit_token != Some(live.audit_token)))
     }
 
@@ -627,7 +627,7 @@ impl SandboxLaunchRegistry {
 
     /// Only the OS boundary can construct this proof, after authenticating the
     /// root broker and validating the actual transferred listening descriptor.
-    pub fn set_gateway_endpoint_protection(&self, protection: Option<claude_watch_system::launchd_gateway::GatewayEndpointProtection>) {
+    pub fn set_gateway_endpoint_protection(&self, protection: Option<agent_watch_system::launchd_gateway::GatewayEndpointProtection>) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.endpoint_protection = protection;
         }
@@ -774,7 +774,7 @@ impl SandboxLaunchRegistry {
 
     fn process_verified_registration(
         &self,
-        peer: claude_watch_system::SandboxPeerIdentity,
+        peer: agent_watch_system::SandboxPeerIdentity,
         wire: SandboxHelperWireRequest,
         now: f64,
     ) -> SandboxHelperWireResponse {
@@ -910,7 +910,7 @@ impl SandboxLaunchRegistry {
         let script_checks = binding.as_ref().and_then(|c| {
             let interpreter = VerificationKey::new(&c.interpreter_path, &c.interpreter_fingerprint, 0)?;
             let package = VerificationKey::new_regular(&c.package_path, &c.package_fingerprint)?;
-            let cdhash = claude_watch_system::executable_cdhash(Path::new(&c.interpreter_path))?;
+            let cdhash = agent_watch_system::executable_cdhash(Path::new(&c.interpreter_path))?;
             (interpreter.verify() == Some(true) && package.verify() == Some(true)).then_some((interpreter, package, cdhash))
         });
 
@@ -992,9 +992,9 @@ impl SandboxLaunchRegistry {
         let instance_id = format!("sandbox-inst-{}", Uuid::new_v4());
         let family = if matches!(
             wire.request.target,
-            claude_watch_core::processes::LaunchTarget::CodexDesktop
-                | claude_watch_core::processes::LaunchTarget::CodexCli
-                | claude_watch_core::processes::LaunchTarget::ChatgptDesktop
+            agent_watch_core::processes::LaunchTarget::CodexDesktop
+                | agent_watch_core::processes::LaunchTarget::CodexCli
+                | agent_watch_core::processes::LaunchTarget::ChatgptDesktop
         ) {
             "openai".to_string()
         } else {
@@ -1064,7 +1064,7 @@ impl SandboxLaunchRegistry {
     }
 
     fn is_process_definitely_dead(pid: u32) -> bool {
-        claude_watch_system::is_process_definitely_dead(pid)
+        agent_watch_system::is_process_definitely_dead(pid)
     }
 
     fn verify_approved_child_executable_fingerprint(
@@ -1072,7 +1072,7 @@ impl SandboxLaunchRegistry {
         canon_child: &str,
         child_token: &BoundProcessToken,
         inst: &ManagedLaunchInstance,
-        child: &claude_watch_system::ProcessKernelIdentity,
+        child: &agent_watch_system::ProcessKernelIdentity,
     ) -> bool {
         if inst.script_entry.is_some() {
             return canon_child == inst.expected_executable && Self::script_approval_current(guard, inst)
@@ -1094,8 +1094,8 @@ impl SandboxLaunchRegistry {
     }
 
     fn verified_script_fork(guard: &RegistryInner, inst: &ManagedLaunchInstance,
-        child: &claude_watch_system::ProcessKernelIdentity, token: &BoundProcessToken) -> bool {
-        if !claude_watch_system::bound_fork_only(child) || child.uid != inst.uid { return false; }
+        child: &agent_watch_system::ProcessKernelIdentity, token: &BoundProcessToken) -> bool {
+        if !agent_watch_system::bound_fork_only(child) || child.uid != inst.uid { return false; }
         if let Some((exe, previous)) = guard.child_identities.get(&child.pid) {
             return exe == &inst.expected_executable && previous == token
                 && guard.pid_to_instance.get(&child.pid) == Some(&inst.instance_id);
@@ -1113,7 +1113,7 @@ impl SandboxLaunchRegistry {
                 return current.has_verified_main_protection(&guard.executor_boot_id, &guard.policy_version)
                     && current.exec_identity.as_ref().is_some_and(matches);
             }
-            if !claude_watch_system::bound_fork_only(&parent) { return false; }
+            if !agent_watch_system::bound_fork_only(&parent) { return false; }
             if guard.pid_to_instance.get(&parent.pid) == Some(&inst.instance_id)
                 && guard.child_identities.get(&parent.pid).is_some_and(|(_, token)| matches(token))
             { return true; }
@@ -1301,13 +1301,13 @@ impl SandboxLaunchRegistry {
                 let main_sha_ok = Self::image_status(&mut guard, &canon_main, &inst.expected_fingerprint) == ImageStatus::Verified;
                 if canon_main == inst.expected_executable && main_sha_ok {
                     let role = match inst.target {
-                        claude_watch_core::processes::LaunchTarget::ClaudeDesktop
-                        | claude_watch_core::processes::LaunchTarget::CodexDesktop
-                        | claude_watch_core::processes::LaunchTarget::ChatgptDesktop => {
+                        agent_watch_core::processes::LaunchTarget::ClaudeDesktop
+                        | agent_watch_core::processes::LaunchTarget::CodexDesktop
+                        | agent_watch_core::processes::LaunchTarget::ChatgptDesktop => {
                             ProcessRole::DesktopMain
                         }
-                        claude_watch_core::processes::LaunchTarget::ClaudeCli
-                        | claude_watch_core::processes::LaunchTarget::CodexCli => ProcessRole::Cli,
+                        agent_watch_core::processes::LaunchTarget::ClaudeCli
+                        | agent_watch_core::processes::LaunchTarget::CodexCli => ProcessRole::Cli,
                     };
                     let tok = BoundProcessToken::with_system_identity(
                         main_kernel.pid,
@@ -1470,7 +1470,7 @@ impl SandboxLaunchRegistry {
         guard.retained_cli_instances.retain(|id, _| live_ids.contains(id));
         guard.instance_sources.retain(|id, _| live_ids.contains(id));
         guard.visibility_tokens.retain(|_, token| token.audit_token.as_ref().is_some_and(|audit|
-            claude_watch_system::process_audit_token_matches(token.pid, token.uid, token.start_seconds, token.start_microseconds, audit)));
+            agent_watch_system::process_audit_token_matches(token.pid, token.uid, token.start_seconds, token.start_microseconds, audit)));
         Self::rebuild_image_approvals(&mut guard);
         if tree_changed {
             guard.changes.publish();
@@ -1535,8 +1535,8 @@ impl SandboxLaunchRegistry {
     }
 
     pub(crate) fn current_disposition_member(
-        &self, intent: &claude_watch_core::channel::ProcessDispositionIntent,
-        token: &BoundProcessToken, process: &claude_watch_system::ProcessKernelIdentity, now: f64,
+        &self, intent: &agent_watch_core::channel::ProcessDispositionIntent,
+        token: &BoundProcessToken, process: &agent_watch_system::ProcessKernelIdentity, now: f64,
     ) -> bool {
         let Ok(mut guard) = self.inner.lock() else { return false; };
         if guard.executor_boot_id != intent.executor_boot_id || guard.policy_version != intent.policy_version {
@@ -1548,7 +1548,7 @@ impl SandboxLaunchRegistry {
         let Some(inst) = guard.pid_to_instance.get(&token.pid).and_then(|id| guard.instances.get(id)).cloned()
         else { return false; };
         if inst.family != intent.family || intent.target_instances.get(&token.pid) != Some(&inst.instance_id)
-            || !(0.0..claude_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE).contains(&(now - inst.updated_at))
+            || !(0.0..agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE).contains(&(now - inst.updated_at))
             || !Self::script_approval_current(&mut guard, &inst)
             || Self::image_status(&mut guard, &inst.expected_executable, &inst.expected_fingerprint) != ImageStatus::Verified
         { return false; }
@@ -1569,7 +1569,7 @@ impl SandboxLaunchRegistry {
     /// the kernel lifetime and the same approved executable image. This grants
     /// no gateway membership or network permission.
     pub(crate) fn external_disposition_target_current(
-        &self, token: &BoundProcessToken, process: &claude_watch_system::ProcessKernelIdentity,
+        &self, token: &BoundProcessToken, process: &agent_watch_system::ProcessKernelIdentity,
     ) -> bool {
         let Ok(mut guard) = self.inner.lock() else { return false; };
         Self::external_disposition_target(&mut guard, token, process)
@@ -1577,7 +1577,7 @@ impl SandboxLaunchRegistry {
 
     fn external_disposition_target(
         guard: &mut RegistryInner, token: &BoundProcessToken,
-        process: &claude_watch_system::ProcessKernelIdentity,
+        process: &agent_watch_system::ProcessKernelIdentity,
     ) -> bool {
         if !token.has_verified_audit_token() || guard.pid_to_instance.contains_key(&token.pid) || token.pid <= 1
             || token.pid == std::process::id() || token.uid != guard.verifier.expected_uid
@@ -1610,7 +1610,7 @@ impl SandboxLaunchRegistry {
             if !ctx.is_valid_for_listener(&guard.executor_boot_id) {
                 return None;
             }
-            if guard.pid_to_instance.len() > claude_watch_system::MAX_TCP_PEER_CANDIDATES {
+            if guard.pid_to_instance.len() > agent_watch_system::MAX_TCP_PEER_CANDIDATES {
                 return None;
             }
             let pids: Vec<u32> = guard.pid_to_instance.keys().copied().collect();
@@ -1640,7 +1640,7 @@ impl SandboxLaunchRegistry {
                     let guard = self.inner.lock().ok()?;
                     if guard.executor_boot_id != boot_id
                         || guard.policy_version != policy_version
-                        || guard.pid_to_instance.len() > claude_watch_system::MAX_TCP_PEER_CANDIDATES
+                        || guard.pid_to_instance.len() > agent_watch_system::MAX_TCP_PEER_CANDIDATES
                     {
                         return None;
                     }
@@ -1704,13 +1704,13 @@ impl SandboxLaunchRegistry {
             }
 
             let role = match inst.target {
-                claude_watch_core::processes::LaunchTarget::ClaudeDesktop
-                | claude_watch_core::processes::LaunchTarget::CodexDesktop
-                | claude_watch_core::processes::LaunchTarget::ChatgptDesktop => {
+                agent_watch_core::processes::LaunchTarget::ClaudeDesktop
+                | agent_watch_core::processes::LaunchTarget::CodexDesktop
+                | agent_watch_core::processes::LaunchTarget::ChatgptDesktop => {
                     ProcessRole::DesktopMain
                 }
-                claude_watch_core::processes::LaunchTarget::ClaudeCli
-                | claude_watch_core::processes::LaunchTarget::CodexCli => ProcessRole::Cli,
+                agent_watch_core::processes::LaunchTarget::ClaudeCli
+                | agent_watch_core::processes::LaunchTarget::CodexCli => ProcessRole::Cli,
             };
             let verified_token = BoundProcessToken::with_system_identity(
                 kernel_id.pid,
@@ -1793,7 +1793,7 @@ impl SandboxLaunchRegistry {
         self: &Arc<Self>,
         socket_path: &Path,
         stop: Arc<AtomicBool>,
-    ) -> Result<claude_watch_system::ListenerWorker> {
+    ) -> Result<agent_watch_system::ListenerWorker> {
         if let Some(parent) = socket_path.parent() {
             let _ = std::fs::DirBuilder::new()
                 .recursive(true)
@@ -1808,8 +1808,8 @@ impl SandboxLaunchRegistry {
         listener.set_nonblocking(true).map_err(|_| CoreError::new("sandbox_registration_thread_failed", "无法配置沙箱注册监听套接字"))?;
         let reg = Arc::clone(self);
         let path_owned = socket_path.to_path_buf();
-        claude_watch_system::ListenerWorker::spawn("sandbox-helper-registration", move |cancel| {
-                while claude_watch_system::listener_readable(&listener, &cancel, &stop) {
+        agent_watch_system::ListenerWorker::spawn("sandbox-helper-registration", move |cancel| {
+                while agent_watch_system::listener_readable(&listener, &cancel, &stop) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
@@ -2067,7 +2067,7 @@ pub fn build_helper_verifier_for_path(helper_path: &Path) -> Result<SandboxPeerV
 }
 
 fn component_cdhash(path: &Path) -> Result<String> {
-    claude_watch_system::executable_cdhash(path)
+    agent_watch_system::executable_cdhash(path)
         .map(|hash| hash.iter().map(|b| format!("{b:02x}")).collect())
         .ok_or_else(|| CoreError::new("helper_signature_unavailable", "沙箱 helper 文件签名不可核验"))
 }
@@ -2079,7 +2079,7 @@ pub fn default_registration_socket_path(watch_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod approval_refresh_tests {
     use super::*;
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
 
     #[test]
     fn content_work_releases_authority_lock_and_superseded_results_cannot_commit() {
@@ -2139,9 +2139,9 @@ mod approval_refresh_tests {
         assert!(SandboxLaunchRegistry::main_identity_matches(&inst));
         let audit = live.audit_token.iter().map(u32::to_string).collect::<Vec<_>>().join(":");
         let digest = sha256_bytes_hex(audit.as_bytes());
-        assert!(claude_watch_system::process_lifetime_audit_digest_matches(live.pid, live.uid, live.start_seconds, live.start_microseconds, &digest));
-        assert!(!claude_watch_system::process_lifetime_audit_digest_matches(live.pid, live.uid, live.start_seconds+1, live.start_microseconds, &digest));
-        assert!(!claude_watch_system::process_lifetime_audit_digest_matches(live.pid, live.uid, live.start_seconds, live.start_microseconds, &"0".repeat(64)));
+        assert!(agent_watch_system::process_lifetime_audit_digest_matches(live.pid, live.uid, live.start_seconds, live.start_microseconds, &digest));
+        assert!(!agent_watch_system::process_lifetime_audit_digest_matches(live.pid, live.uid, live.start_seconds+1, live.start_microseconds, &digest));
+        assert!(!agent_watch_system::process_lifetime_audit_digest_matches(live.pid, live.uid, live.start_seconds, live.start_microseconds, &"0".repeat(64)));
         let original = inst.clone();
         inst.exec_identity.as_mut().unwrap().start_seconds += 1;
         assert!(!SandboxLaunchRegistry::main_identity_matches(&inst));

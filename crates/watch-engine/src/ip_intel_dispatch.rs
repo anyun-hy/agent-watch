@@ -4,13 +4,13 @@
 //! requests strictly route through the private `watch-vpn-core` tunnel and fail closed
 //! if the tunnel is down (never leaking over direct host routing or external proxy).
 
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     config::valid_loopback_proxy,
     error::{CoreError, Result},
     vpn_profile::VpnSourceMode,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     bgp_topology_collector::collect_bgp_topology,
     config_store::ConfigStore,
     ip_intel_collector::collect_ip_intel,

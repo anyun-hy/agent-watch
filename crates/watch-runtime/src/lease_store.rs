@@ -1,7 +1,7 @@
 //! Process-identity leases and restart-safe observation history.
 //! These records classify observations; they never authorize a desktop launch.
 use crate::storage::StateStore;
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::{self, Identity, Kind, Lease, Provider, Target},
     session::Desktop,

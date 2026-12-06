@@ -1,8 +1,8 @@
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     events::{AlertOutcome, EventStore},
     lease_store::LeaseStore,
     macos::{Authority, Mutator},
@@ -62,7 +62,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "VPN 与代理规则由外部客户端管理，Watch 不再修改外部规则文件；请在代理客户端中管理规则",
             ));
         }
-        let options = claude_watch_runtime::uninstall::Options {
+        let options = agent_watch_runtime::uninstall::Options {
             purge_accounts: request.flag("purge-accounts"),
             confirm_data_removal: request.flag("confirm-data-removal"),
             remove_managed_rules: request.flag("remove-managed-rules"),
@@ -75,17 +75,19 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         }
         let mut host = crate::runtime::host(paths, Authority::ExplicitPermit)?;
         let storage = host.storage.clone();
-        return claude_watch_runtime::uninstall::apply(&storage, options, || {
+        return agent_watch_runtime::uninstall::apply(&storage, options, || {
             let state = host.service_job("updater")?;
             let before = state["registered"].as_bool().ok_or_else(|| {
                 CoreError::new("service_unknown", "更新任务状态无法确认，未删除数据")
             })?;
             host.mutator
                 .apply(&json!({"id":"updater","before":before,"after":false}))?;
-            if std::path::Path::new(
-                "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh",
-            )
-            .exists()
+            if std::path::Path::new("/Library/Application Support/AgentWatch/watch-admin.sh")
+                .exists()
+                || std::path::Path::new(
+                    "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh",
+                )
+                .exists()
             {
                 host.mutator.administrative(AdminCommand::Uninstall)?;
             }

@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use crate::macos::Mutator;
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -16,8 +16,9 @@ use std::{
 };
 use subprocess::{Exec, Job, Redirection};
 
-const ADMIN: &str = "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh";
-const UPDATE_LABEL: &str = "io.local.claudewatch.update";
+const ADMIN: &str = "/Library/Application Support/AgentWatch/watch-admin.sh";
+const UPDATE_LABEL: &str = "io.local.watchpanel.update";
+const LEGACY_UPDATE_LABEL: &str = "io.local.claudewatch.update";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(185);
 const COMMAND_OUTPUT_LIMIT: usize = 64 * 1024;
@@ -128,7 +129,7 @@ impl MutationPaths {
 
     fn updater_plist(&self) -> PathBuf {
         self.home
-            .join("Library/LaunchAgents/io.local.claudewatch.update.plist")
+            .join("Library/LaunchAgents/io.local.watchpanel.update.plist")
     }
 }
 
@@ -338,7 +339,7 @@ impl NativeMutationRunner {
             let source = source
                 .and_then(Path::to_str)
                 .ok_or_else(|| err("invalid_mutation_paths", "系统辅助组件路径无效"))?;
-            let parent = Self::shell_quote("/Library/Application Support/ClaudeWatch");
+            let parent = Self::shell_quote("/Library/Application Support/AgentWatch");
             let incoming = Self::shell_quote(&format!("{ADMIN}.incoming"));
             let expected =
                 crate::storage::sha256(include_bytes!("../../../monitor/Resources/watch-admin.sh"));
@@ -422,10 +423,10 @@ impl NativeMutationRunner {
     /// installed, kernel-authenticated root gateway broker so the user is not
     /// repeatedly prompted for an administrator password after initial setup.
     fn try_broker_admin(&self, args: &[String]) -> bool {
-        if claude_watch_system::launchd_gateway::validate_gateway_admin_args(args).is_err() {
+        if agent_watch_system::launchd_gateway::validate_gateway_admin_args(args).is_err() {
             return false;
         }
-        if !Path::new(claude_watch_system::launchd_gateway::CONTROL_PATH).exists() {
+        if !Path::new(agent_watch_system::launchd_gateway::CONTROL_PATH).exists() {
             return false;
         }
         let engine = self.paths.watch.join("runtime/watch-engine");
@@ -438,7 +439,7 @@ impl NativeMutationRunner {
             .zip(fs::canonicalize(&engine).ok())
             .is_some_and(|(a, b)| a == b);
         if running_is_pinned {
-            return claude_watch_system::launchd_gateway::run_gateway_admin_action(args).is_ok();
+            return agent_watch_system::launchd_gateway::run_gateway_admin_action(args).is_ok();
         }
         let Some(program) = engine.to_str() else {
             return false;
@@ -507,6 +508,17 @@ impl MutationRunner for NativeMutationRunner {
         } else {
             None
         };
+        let legacy_plist = self
+            .paths
+            .home
+            .join(format!("Library/LaunchAgents/{LEGACY_UPDATE_LABEL}.plist"));
+        if legacy_plist.exists() && !legacy_plist.is_symlink() {
+            let legacy_label = format!("{domain}/{LEGACY_UPDATE_LABEL}");
+            if self.registered(&legacy_label).unwrap_or(false) {
+                let _ = Self::status("/bin/launchctl", &["bootout".into(), legacy_label]);
+            }
+            let _ = fs::remove_file(&legacy_plist);
+        }
         if self.registered(&label)? {
             Self::status("/bin/launchctl", &["bootout".into(), label.clone()])?;
         }
@@ -595,7 +607,7 @@ impl MutationRunner for NativeMutationRunner {
             }
             StateRead::Watchdog => {
                 let target =
-                    fs::read_to_string("/Library/Application Support/ClaudeWatch/timezone.target")
+                    fs::read_to_string("/Library/Application Support/AgentWatch/timezone.target")
                         .ok()
                         .map(|v| v.trim().to_owned())
                         .filter(|v| zone(v));

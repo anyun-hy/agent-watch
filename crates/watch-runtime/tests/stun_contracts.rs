@@ -1,4 +1,4 @@
-use claude_watch_runtime::stun_probe::{self, Endpoint, NativeRequester, ProbeError, Requester};
+use agent_watch_runtime::stun_probe::{self, Endpoint, NativeRequester, ProbeError, Requester};
 use std::{
     net::UdpSocket,
     sync::{
@@ -144,7 +144,7 @@ fn serve(wrong_sender: bool) -> (Endpoint, thread::JoinHandle<()>) {
         packet[1] = 1;
         packet[2..4].copy_from_slice(&12u16.to_be_bytes());
         packet.extend_from_slice(&[0, 0x20, 0, 8, 0, 1, 0, 0]);
-        let cookie = claude_watch_core::stun::COOKIE;
+        let cookie = agent_watch_core::stun::COOKIE;
         packet.extend([8u8; 4].iter().enumerate().map(|(i, v)| v ^ cookie[i]));
         if wrong_sender {
             UdpSocket::bind("127.0.0.1:0")

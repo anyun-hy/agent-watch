@@ -5,7 +5,7 @@
 //! unavailable, the engine must still be able to read the plain netstat table --
 //! otherwise every UI refresh reports "listener identity unconfirmed" while the
 //! daemon itself is healthy.
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::{ReadCommand, ReadRunner, SystemRunner},
     native,
     storage::{Paths, StateStore},

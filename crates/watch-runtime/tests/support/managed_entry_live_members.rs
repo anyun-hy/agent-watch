@@ -1,6 +1,6 @@
 use super::*;
 use crate::managed_entry_activation::{observe_entry, EntrySource, ManagedEntryActivationManager};
-use claude_watch_core::processes::Kind;
+use agent_watch_core::processes::Kind;
 
 struct OwnedDescendant(ProcessKernelIdentity, PathBuf);
 impl Drop for OwnedDescendant {
@@ -10,7 +10,7 @@ impl Drop for OwnedDescendant {
                 && live.start_microseconds == self.0.start_microseconds
                 && Path::new(&live.executable_path).starts_with(&self.1))
         {
-            let _ = claude_watch_system::signal_bound_process(&live);
+            let _ = agent_watch_system::signal_bound_process(&live);
         }
     }
 }

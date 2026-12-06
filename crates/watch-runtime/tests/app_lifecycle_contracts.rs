@@ -1,5 +1,5 @@
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_runtime::app_lifecycle::*;
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_runtime::app_lifecycle::*;
 use std::{
     fs,
     path::{Path, PathBuf},

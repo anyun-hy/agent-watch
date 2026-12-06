@@ -9,7 +9,7 @@ use crate::{
     macos::Mutator,
     storage::StateStore,
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -105,7 +105,7 @@ impl Mutator for ProxyMutationAdapter {
 /// Check if VPN write actions are allowed. Under the current architecture,
 /// VPN and proxy configuration mutations are retired and strictly rejected.
 pub fn verify_vpn_write_allowed(
-    _config: &claude_watch_core::config::Config,
+    _config: &agent_watch_core::config::Config,
     _action: &str,
 ) -> Result<()> {
     Err(err(

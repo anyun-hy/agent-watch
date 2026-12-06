@@ -1,10 +1,10 @@
 #[path = "support/fixture_inventory.rs"]
 mod fixture_inventory;
-use claude_watch_core::{
+use agent_watch_core::{
     error::Result,
     processes::{Identity, LaunchTarget},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::{Output, ReadCommand, ReadRunner, SystemRunner},
     desktop_native::NativeDesktop,
     macos::Authority,
@@ -13,7 +13,7 @@ use claude_watch_runtime::{
     storage::{Paths, StateStore},
     target_discovery::*,
 };
-use claude_watch_system::application_locations::ApplicationLocations;
+use agent_watch_system::application_locations::ApplicationLocations;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -35,9 +35,9 @@ struct Registry {
 
 #[test]
 fn published_discovery_and_runtime_metadata_survive_store_recreation() {
-    use claude_watch_core::channel::PolicyVersion;
-    use claude_watch_runtime::sandbox_launch::{read_runtime_state, SandboxLaunchRegistry};
-    use claude_watch_system::SandboxPeerVerifier;
+    use agent_watch_core::channel::PolicyVersion;
+    use agent_watch_runtime::sandbox_launch::{read_runtime_state, SandboxLaunchRegistry};
+    use agent_watch_system::SandboxPeerVerifier;
     let fixture = Fixture::new();
     let store = StateStore::new(Paths::new(&fixture.home).unwrap());
     let snapshot = DiscoverySnapshot {
@@ -475,7 +475,7 @@ fn renamed_registered_desktops_share_native_selection_and_sampler_revision() {
         start_microseconds: 1,
         start_stamp: "fixture".into(),
     };
-    let monitor = claude_watch_runtime::monitor_snapshot::assemble(
+    let monitor = agent_watch_runtime::monitor_snapshot::assemble(
         &store,
         &round,
         &json!({}),
@@ -1092,7 +1092,7 @@ fn official_script_entries_are_discovered_without_promoting_ordinary_interpreter
         && !r.launcher_supported));
     assert_eq!(
         round.match_evidence[&6103].reason,
-        claude_watch_core::processes::MatchReason::ScriptEntry
+        agent_watch_core::processes::MatchReason::ScriptEntry
     );
     assert!(
         handle
@@ -1285,7 +1285,7 @@ fn m5_review_fingerprint_failures_isolate_targets_and_do_not_block_other_source_
         let manifest = handle.approved_manifest(&snapshot)
             .expect("one unreadable image must not abort unrelated manifest updates");
         assert_eq!(manifest.targets.len(), 1);
-        assert_eq!(manifest.targets[codex.to_str().unwrap()], claude_watch_system::sha256_file_hex(&codex).unwrap());
+        assert_eq!(manifest.targets[codex.to_str().unwrap()], agent_watch_system::sha256_file_hex(&codex).unwrap());
         assert!(!manifest.targets.contains_key(old.to_str().unwrap()), "removed source must not retain approval");
         assert!(!manifest.children.contains_key(main.to_str().unwrap()));
         assert!(!manifest.children.contains_key(child.to_str().unwrap()));
@@ -1374,7 +1374,7 @@ fn unreadable_known_install_stays_pending_without_withdrawing_unrelated_family()
     assert_eq!(round.targets.len(), 1);
     assert_eq!(
         round.match_evidence[&6200].reason,
-        claude_watch_core::processes::MatchReason::InstallationPending
+        agent_watch_core::processes::MatchReason::InstallationPending
     );
     let producer = Identity {
         pid: 4000,
@@ -1385,7 +1385,7 @@ fn unreadable_known_install_stays_pending_without_withdrawing_unrelated_family()
         start_microseconds: 1,
         start_stamp: "fixture".into(),
     };
-    let monitor = claude_watch_runtime::monitor_snapshot::assemble(
+    let monitor = agent_watch_runtime::monitor_snapshot::assemble(
         &StateStore::new(Paths::new(&f.home).unwrap()),
         &round,
         &json!({}),
@@ -1615,7 +1615,7 @@ fn canonical_home_alias_and_registry_failure_reuse_current_evidence_conservative
     impl ApplicationRegistry for Query {
         fn locations(&self, id: &str) -> Result<ApplicationLocations> {
             if self.fail.load(Ordering::SeqCst) {
-                return Err(claude_watch_core::error::CoreError::new(
+                return Err(agent_watch_core::error::CoreError::new(
                     "application_registry_unavailable",
                     "fixture read failure",
                 ));

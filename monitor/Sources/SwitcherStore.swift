@@ -792,6 +792,7 @@ enum SwitcherCommandRunner {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
         env.removeValue(forKey: "BASH_ENV")
+        env.removeValue(forKey: "AGENT_WATCH_DNS_REFRESH_TOKEN")
         env.removeValue(forKey: "CLAUDE_WATCH_DNS_REFRESH_TOKEN")
         env.removeValue(forKey: "CW_SETUP_PROGRESS")
         // Any command whose slow stage the user has to sit through streams its
@@ -1435,7 +1436,7 @@ final class SwitcherStore: ObservableObject {
         guard !isFixture else { return }
         AccessibilityPermission.request()
     }
-    func openClaudeWatchAccessibilitySettings() {
+    func openAgentWatchAccessibilitySettings() {
         guard !isFixture else { return }
         guard AccessibilityPermission.openSettings() else {
             failure = true

@@ -1,10 +1,10 @@
 //! User-invoked application replacement. Preview is read-only; only --apply
 //! reaches the native lifecycle adapter. Background-only install is separate.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     app_lifecycle::{AppLifecycle, LifecycleOs, LifecyclePaths, APP_NAME},
     release_native::NativeRelease,
     storage::{Paths, StateStore},
@@ -26,11 +26,11 @@ pub fn dispatch(request: &Request, paths: Paths, uid: u32) -> Result<Option<Valu
             .ok_or_else(|| CoreError::new("invalid_source", "无法定位原生运行组件来源"))?;
         let store = StateStore::new(paths);
         let _operation = store.lock("operation", None)?;
-        let value = claude_watch_runtime::agent_install::install(
+        let value = agent_watch_runtime::agent_install::install(
             &store,
             &source,
             uid,
-            &mut claude_watch_runtime::release_native::SystemExecutor,
+            &mut agent_watch_runtime::release_native::SystemExecutor,
         )?;
         return Ok(Some(value));
     }

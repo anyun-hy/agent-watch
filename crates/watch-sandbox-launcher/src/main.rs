@@ -10,11 +10,11 @@
 //!    optional Electron `--proxy-server` switches), and directly `exec`s the target binary.
 //!    Never falls back to an unsandboxed launch if any step fails.
 
-use claude_watch_core::controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind};
-use claude_watch_runtime::sandbox_launch::{
+use agent_watch_core::controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind};
+use agent_watch_runtime::sandbox_launch::{
     generate_nono_seatbelt_profile, register_helper_over_connected_stream, NONO_UPSTREAM_GIT_REV,
 };
-use claude_watch_system::{effective_uid, sha256_file_hex};
+use agent_watch_system::{effective_uid, sha256_file_hex};
 mod network_policy;
 mod node_entry;
 use serde_json::json;
@@ -288,7 +288,7 @@ fn main() -> ExitCode {
             Err(code) => { eprintln!("{code}"); return ExitCode::from(67); }
         }
     } else {
-        if claude_watch_runtime::managed_entry::is_script_file(&canon_target) {
+        if agent_watch_runtime::managed_entry::is_script_file(&canon_target) {
             eprintln!("script_launch_contract_required");
             return ExitCode::from(65);
         }
@@ -408,8 +408,9 @@ fn main() -> ExitCode {
     } else { Command::new(&canon_target) };
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(|k| {
-            claude_watch_core::controlled_launch::loader_startup_input(k)
+            agent_watch_core::controlled_launch::loader_startup_input(k)
                 || matches!(k, "CW_CONTROLLED_SANDBOX" | "CW_EXECUTOR_BOOT_ID")
+                || k.starts_with("AGENT_WATCH_")
                 || k.starts_with("CLAUDE_WATCH_")
                 || k.starts_with("AGENT_WATCH_")
                 || k.starts_with("WATCHPANEL_")

@@ -1,10 +1,10 @@
 //! Read-only classification projection for native process control.
-use claude_watch_core::{policy::PolicyCatalog, processes::{MatchReason, ProcessRole}};
-use claude_watch_runtime::sampler::ProcessRound;
+use agent_watch_core::{policy::PolicyCatalog, processes::{MatchReason, ProcessRole}};
+use agent_watch_runtime::sampler::ProcessRound;
 use serde_json::{json, Value};
 
 pub fn value(round: &ProcessRound) -> Value {
-    let targets: Vec<_> = claude_watch_runtime::process_exit::classified_roots(round).filter_map(|target| {
+    let targets: Vec<_> = agent_watch_runtime::process_exit::classified_roots(round).filter_map(|target| {
         let family = PolicyCatalog::family_for(target.kind.provider())?;
         Some(json!({
             "identity": target.identity,
@@ -24,7 +24,7 @@ pub fn value(round: &ProcessRound) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_core::processes::{Identity, Kind, MatchEvidence, MatchReason, Target};
+    use agent_watch_core::processes::{Identity, Kind, MatchEvidence, MatchReason, Target};
 
     #[test]
     fn process_control_projection_preserves_identity_and_partial_state_without_authority() {

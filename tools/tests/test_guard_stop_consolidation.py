@@ -22,7 +22,7 @@ class GuardStopConsolidation(unittest.TestCase):
     def test_actual_results_have_a_single_dispatcher_and_ingestion_path(self):
         self.assertIn("ProcessReceiptArrived", SUPERVISOR)
         self.assertIn("pub fn ingest_process_receipt(", SUPERVISOR)
-        self.assertIn("claude_watch_system::bound_lifetime_exited", DISPOSITION)
+        self.assertIn("agent_watch_system::bound_lifetime_exited", DISPOSITION)
         self.assertIn('"partially_terminated"', DISPOSITION)
         self.assertIn('"already_exited"', DISPOSITION)
 

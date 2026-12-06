@@ -6,7 +6,7 @@ import Foundation
 /// Callers provide fixed schemas, never arbitrary error descriptions or payloads.
 final class BoundedDiagnosticLog {
     static let defaultDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ClaudeWatch/logs", isDirectory: true)
+        .appendingPathComponent("Library/Application Support/AgentWatch/logs", isDirectory: true)
     let component: String
     private let directory: URL
     private let prefix: String

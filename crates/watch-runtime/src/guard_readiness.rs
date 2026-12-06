@@ -2,14 +2,14 @@
 //! Only fixed reason codes leave this module; raw executor/VPN errors may contain
 //! paths, credentials or other data that do not belong in the first-run screen.
 use crate::channel_policy_status::{producer_is_current, StatusFrame};
-use claude_watch_core::channel::{NetworkBackendKind, PolicySyncState};
+use agent_watch_core::channel::{NetworkBackendKind, PolicySyncState};
 use serde_json::{json, Value};
 
 pub(crate) fn read(frame: &StatusFrame<'_>, backend: bool, healthy: bool, heartbeat: &Value) -> Value {
     let installation_issue = if frame.config.effective_network_backend() == NetworkBackendKind::Seatbelt {
-        let paths = [claude_watch_system::launchd_gateway::CONFIG_PATH,
-            claude_watch_system::launchd_gateway::BROKER_PATH,
-            "/Library/LaunchDaemons/io.local.claudewatch.gateway.plist"];
+        let paths = [agent_watch_system::launchd_gateway::CONFIG_PATH,
+            agent_watch_system::launchd_gateway::BROKER_PATH,
+            "/Library/LaunchDaemons/io.local.watchpanel.gateway.plist"];
         let observations: Vec<_> = paths.iter().map(std::fs::symlink_metadata).collect();
         if observations.iter().any(|v| matches!(v, Err(e) if e.kind() == std::io::ErrorKind::NotFound)) {
             Some("gateway_not_installed")
@@ -62,7 +62,7 @@ fn project(frame: &StatusFrame<'_>, backend: bool, healthy: bool, installation_i
         }
     }
     if vpn["captured_at"] == channel["captured_at"] {
-        if let (Some(expected), Ok(observation)) = (config.vpn_expectation.as_ref(), serde_json::from_value::<claude_watch_core::vpn::VpnObservation>(vpn["observation"].clone())) {
+        if let (Some(expected), Ok(observation)) = (config.vpn_expectation.as_ref(), serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(vpn["observation"].clone())) {
             let epoch_current = channel["families"].as_object().is_some_and(|families| families.iter().any(|(family, state)| {
                 let permit = &channel["authoritative_permits"][family];
                 state["producer_boot_id"] == channel["producer_boot_id"] && state["saved_policy_version"] == *policy
@@ -71,8 +71,8 @@ fn project(frame: &StatusFrame<'_>, backend: bool, healthy: bool, installation_i
                     && permit["vpn_epoch"] == json!(observation.epoch) && state["vpn_epoch"] == json!(observation.epoch)
             }));
             if epoch_current {
-                use claude_watch_core::vpn::VpnMatch;
-                match claude_watch_core::vpn::compare_vpn(expected, &observation, now) {
+                use agent_watch_core::vpn::VpnMatch;
+                match agent_watch_core::vpn::compare_vpn(expected, &observation, now) {
                     VpnMatch::Mismatched { .. } => return "vpn_expectation_mismatched",
                     VpnMatch::Stale => return "vpn_observation_stale",
                     VpnMatch::Unknown { .. } => return "vpn_observation_unknown",
@@ -104,13 +104,13 @@ fn project(frame: &StatusFrame<'_>, backend: bool, healthy: bool, installation_i
 mod tests {
     use super::*;
     use crate::channel_supervisor::ChannelSupervisor;
-    use claude_watch_core::config::Config;
+    use agent_watch_core::config::Config;
 
     fn fixture() -> (Config, Value, Value) {
         let mut config = Config::default_for_new_install();
         config.enabled = true; config.guard_enabled = true;
         config.proxy_url = "http://127.0.0.1:7890".into(); config.proxy_mode = "tag".into();
-        let mut expected = claude_watch_core::vpn::VpnExpectation::unconfigured();
+        let mut expected = agent_watch_core::vpn::VpnExpectation::unconfigured();
         expected.configured = true; expected.proxy_url = config.proxy_url.clone(); expected.proxy_mode = "tag".into();
         config.vpn_expectation = Some(expected);
         let policy = ChannelSupervisor::compute_policy_version(&config).unwrap();
@@ -151,7 +151,7 @@ mod tests {
         let p = |v: &Value, at, live| {
             project(&StatusFrame::new(v, &config, at), true, false, None, &Value::Null, &heartbeat, live)
         };
-        let receipt_ttl = claude_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE;
+        let receipt_ttl = agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE;
         assert_eq!(p(&channel,103.0,true),"gateway_identity_unverified");
         assert_ne!(p(&channel,103.0,false),"gateway_identity_unverified");
         assert_ne!(p(&channel,102.0 + receipt_ttl,true),"gateway_identity_unverified");
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn vpn_mismatch_requires_current_copublished_observation_and_epoch() {
-        use claude_watch_core::vpn::{ObservedField, ObservationConsistency, UpstreamProtocol, VpnEpoch, VpnObservation};
+        use agent_watch_core::vpn::{ObservedField, ObservationConsistency, UpstreamProtocol, VpnEpoch, VpnObservation};
         let (config, mut channel, heartbeat) = fixture();
         channel["enforcement_receipts"]["claude"]["enforcement_state"] = json!("blocked");
         channel["enforcement_receipts"]["claude"]["error_code"] = Value::Null;

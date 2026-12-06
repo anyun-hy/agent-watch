@@ -13,7 +13,7 @@ use crate::{
     storage::StateStore,
     target_discovery::{isolated_home, DiscoveredTarget, DiscoveryHandle, DiscoverySnapshot},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::LaunchTarget,
 };
@@ -639,7 +639,7 @@ fn scan_version_entries_in_root(
     root: &Path,
     allow_regular_files: bool,
 ) -> Vec<(NumericVersionKey, String, PathBuf)> {
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     let Ok(meta) = fs::symlink_metadata(root) else {
         return vec![];
     };
@@ -974,7 +974,7 @@ pub fn prune_product_cli(
         return Err(CoreError::new(running_code, running_msg));
     }
 
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     let mut pruned_versions: Vec<String> = Vec::new();
     let mut freed_bytes: u64 = 0;
 

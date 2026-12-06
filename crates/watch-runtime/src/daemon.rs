@@ -3,7 +3,7 @@ use crate::{
     monitor_snapshot,
     storage::{OperationLock, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::{normalized_stamp, Identity},
 };

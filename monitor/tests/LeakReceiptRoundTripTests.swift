@@ -49,7 +49,7 @@ struct LeakReceiptRoundTripTests {
         let cold = await store.ensureInitializationReceipt(.dns)
         expect(cold && store.dns.verdict.state == .matched, "cold start without a session successfully consumes a persisted DNS receipt")
         expect(switcher.initializationDNSReceipt?.sampled == store.dns.result?.finishedAt, "UI and initialization share the exact Rust receipt")
-        expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/ClaudeWatch/switcher/session-guard.json").path), "no session was manufactured")
+        expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/AgentWatch/switcher/session-guard.json").path), "no session was manufactured")
         store.rtcExpected = "9.9.9.9"
         let rtc = await store.ensureInitializationReceipt(.webrtc)
         expect(rtc && store.rtc.verdict.state == .matched, "diagnostic expectation cannot rewrite protective verdict")

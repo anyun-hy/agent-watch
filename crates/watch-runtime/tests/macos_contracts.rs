@@ -1,11 +1,11 @@
-use claude_watch_core::error::Result;
-use claude_watch_runtime::commands::{Output, ReadCommand, ReadRunner};
-use claude_watch_runtime::macos::*;
-use claude_watch_runtime::network_client::{
+use agent_watch_core::error::Result;
+use agent_watch_runtime::commands::{Output, ReadCommand, ReadRunner};
+use agent_watch_runtime::macos::*;
+use agent_watch_runtime::network_client::{
     NetworkClient, Request, Response, Transport, TransportError,
 };
-use claude_watch_runtime::repair::RepairSystem;
-use claude_watch_runtime::storage::{Paths, StateStore};
+use agent_watch_runtime::repair::RepairSystem;
+use agent_watch_runtime::storage::{Paths, StateStore};
 use std::{collections::HashMap, fs, sync::Arc, time::Duration};
 struct R;
 impl ReadRunner for R {
@@ -60,7 +60,7 @@ mod evidence_fixture;
 
 #[test]
 fn preflight_adapter_uses_supplied_context_and_daemon_without_gui_or_operation_reentry() {
-    use claude_watch_runtime::{
+    use agent_watch_runtime::{
         audit_store::AuditSystem, evidence_client::EvidenceServer, receipt_store::ReceiptStore,
     };
     use std::{
@@ -110,13 +110,13 @@ fn preflight_adapter_uses_supplied_context_and_daemon_without_gui_or_operation_r
         receipts.dns_status(
             "fixture-context",
             true,
-            claude_watch_runtime::native::now(),
+            agent_watch_runtime::native::now(),
             |v| v.to_string()
         )["state"],
         "ok"
     );
     assert_eq!(
-        receipts.webrtc_status("fixture-context", claude_watch_runtime::native::now())["state"],
+        receipts.webrtc_status("fixture-context", agent_watch_runtime::native::now())["state"],
         "ok"
     );
     assert!(!storage.paths.session().exists());

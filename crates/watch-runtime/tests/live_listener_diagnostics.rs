@@ -1,7 +1,7 @@
 //! Real kernel collection against an owned temporary listener, not the user's VPN.
-use claude_watch_core::tag_flow::{listener_fallback_for_port, CommandEvidence};
-use claude_watch_runtime::commands::{ReadCommand, ReadRunner, SystemRunner};
-use claude_watch_runtime::sampler::parse_process_table;
+use agent_watch_core::tag_flow::{listener_fallback_for_port, CommandEvidence};
+use agent_watch_runtime::commands::{ReadCommand, ReadRunner, SystemRunner};
+use agent_watch_runtime::sampler::parse_process_table;
 use std::collections::BTreeSet;
 use std::net::TcpListener;
 use std::time::Duration;
@@ -16,7 +16,7 @@ fn system_runner_reports_listener_evidence_without_mutation() {
     let endpoint = listener.local_addr().unwrap();
     let port = endpoint.port();
     let expected_pid = std::process::id();
-    let expected_identity = claude_watch_system::inspect_process_identity(expected_pid)
+    let expected_identity = agent_watch_system::inspect_process_identity(expected_pid)
         .expect("owned listener process must have a current kernel identity");
     assert_eq!(runner.run(ReadCommand::LsofTcpListener { port: 0 }, &[], Duration::from_secs(3), 4096)
         .err().expect("zero port must be rejected before running a command").code, "invalid_listener_port");
@@ -73,7 +73,7 @@ fn system_runner_reports_listener_evidence_without_mutation() {
         assert_eq!(first, second, "listener owner identity changed during collection");
         assert_eq!(first["uid"].as_u64(), Some(u64::from(expected_identity.uid)), "listener owner UID differs from kernel identity");
     }
-    assert_eq!(claude_watch_system::inspect_process_identity(expected_pid).as_ref(), Some(&expected_identity),
+    assert_eq!(agent_watch_system::inspect_process_identity(expected_pid).as_ref(), Some(&expected_identity),
         "listener owner birth/audit identity changed during collection");
     eprintln!("listener_collection=verified source={} stable_owners={}; scope=owned_ephemeral_listener; VPN endpoint, TAG identity and gateway protection are not asserted", fallback.source, owners.len());
 }

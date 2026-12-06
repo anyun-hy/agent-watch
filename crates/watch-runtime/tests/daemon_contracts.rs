@@ -1,5 +1,5 @@
-use claude_watch_core::processes::{Identity, Kind, Lease, Provider, Target};
-use claude_watch_runtime::{
+use agent_watch_core::processes::{Identity, Kind, Lease, Provider, Target};
+use agent_watch_runtime::{
     daemon::DaemonLease,
     lease_store::LeaseStore,
     storage::{Paths, StateStore},
@@ -57,7 +57,7 @@ fn daemon_owner_is_exclusive_and_failure_never_publishes_healthy_heartbeat() {
     .contains("|ok|GUARD"));
     let out = owner
         .publish(
-            Err(claude_watch_core::error::CoreError::new(
+            Err(agent_watch_core::error::CoreError::new(
                 "sampling_failed",
                 "fixture",
             )),
@@ -171,6 +171,6 @@ fn legacy_claude_only_lease_does_not_authorize_another_provider() {
         identity: root,
         kind: Kind::CodexMain,
     }];
-    let auth = claude_watch_core::processes::authorization(&targets, &leases, &inv, 501);
+    let auth = agent_watch_core::processes::authorization(&targets, &leases, &inv, 501);
     assert!(auth["active_pids"].as_array().unwrap().is_empty());
 }

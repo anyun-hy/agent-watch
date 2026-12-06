@@ -1,7 +1,7 @@
 //! Recoverable A/B Claude-profile storage.  This module deliberately has no
 //! concrete process implementation: callers must inject application control.
 use crate::storage::StateStore;
-use claude_watch_core::{
+use agent_watch_core::{
     account::{
         evaluate_account_ownership, AccountOwnershipObservation, AccountOwnershipState,
         LegacySwitcherAnchor,
@@ -108,15 +108,15 @@ fn io(_: std::io::Error) -> CoreError {
 /// Safe runtime wrapper around macOS APFS copy-on-write file cloning.
 /// Returns `Ok(false)` when COW is unavailable so `copy_dir` falls back to byte copy.
 pub fn clone_regular_file(source: &Path, target: &Path) -> Result<bool> {
-    claude_watch_system::anchored_files::clone_regular_file(source, target).map_err(io)
+    agent_watch_system::anchored_files::clone_regular_file(source, target).map_err(io)
 }
 
 /// Application and COW authority is injected by the eventual dispatcher.
 pub trait AccountOs {
-    fn current_desktop(&mut self) -> Result<claude_watch_core::processes::Identity> {
+    fn current_desktop(&mut self) -> Result<agent_watch_core::processes::Identity> {
         Err(err("source_unavailable", "无法核对当前 Claude 桌面实例"))
     }
-    fn current_desktop_optional(&mut self) -> Result<Option<claude_watch_core::processes::Identity>> {
+    fn current_desktop_optional(&mut self) -> Result<Option<agent_watch_core::processes::Identity>> {
         self.current_desktop().map(Some)
     }
     fn claude_version(&mut self) -> Result<Option<String>>;
@@ -817,15 +817,15 @@ impl<O: AccountOs> AccountStore<O> {
                 } else {
                     copies.push(self.copy_tree(&self.profile(target), &next)?);
                 }
-                // Anti-correlation guard: if `ant-did` exists in both active and target and
-                // accidentally matches (e.g. legacy manual copy), rotate `next/ant-did` so
-                // Slot A and Slot B never report an identical device identifier.
+                // Anti-correlation guard without synthetic spoofing: if `ant-did` accidentally
+                // matches between active and target (e.g. manual directory copy), remove the
+                // duplicate from `next` so official Claude Desktop natively generates an
+                // authentic Base64 `ant-did` (`mode 0600`) on launch.
                 let outgoing_did = fs::read_to_string(self.storage.paths.active().join("ant-did")).ok();
                 let incoming_did = fs::read_to_string(next.join("ant-did")).ok();
                 if let (Some(a), Some(b)) = (outgoing_did, incoming_did) {
                     if !a.trim().is_empty() && a.trim() == b.trim() {
-                        let fresh_did = Uuid::new_v4().to_string();
-                        let _ = self.storage.atomic_bytes(&next.join("ant-did"), fresh_did.as_bytes(), 0o600);
+                        let _ = fs::remove_file(next.join("ant-did"));
                     }
                 }
             } else if current.is_none() && target == "A" && self.storage.paths.active().exists() {
@@ -833,14 +833,10 @@ impl<O: AccountOs> AccountStore<O> {
                 // before opening Claude, while retaining a separately staged A.
                 copies.push(self.copy_tree(&self.storage.paths.active(), &next)?);
             } else {
+                // Leave `next/ant-did` absent for a fresh slot so official Claude Desktop
+                // natively creates its own authentic Base64 `ant-did` and hardware keypair.
                 fs::create_dir(&next).map_err(io)?;
                 fs::set_permissions(&next, fs::Permissions::from_mode(0o700)).map_err(io)?;
-                // Mint an isolated `ant-did` device identifier ONLY when the outgoing
-                // active profile already uses `ant-did` (real Claude Desktop installs).
-                if self.storage.paths.active().join("ant-did").is_file() {
-                    let fresh_did = Uuid::new_v4().to_string();
-                    let _ = self.storage.atomic_bytes(&next.join("ant-did"), fresh_did.as_bytes(), 0o600);
-                }
             }
             // Copy only after the confirmed quit.  For first use this becomes
             // A's snapshot even if the requested destination is B.

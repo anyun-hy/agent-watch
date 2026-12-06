@@ -3,7 +3,7 @@ use crate::{
     background_evidence::{self, EvidenceSystem},
     storage::{Paths, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     evidence::EvidenceRequest,
 };
@@ -38,7 +38,7 @@ fn read_frame(stream: &mut UnixStream, limit: usize, timeout: Duration) -> Resul
     let mut data = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        let n = claude_watch_system::read_unix_before(stream, &mut chunk, deadline).map_err(|e| {
+        let n = agent_watch_system::read_unix_before(stream, &mut chunk, deadline).map_err(|e| {
             failure(
                 if matches!(
                     e.kind(),

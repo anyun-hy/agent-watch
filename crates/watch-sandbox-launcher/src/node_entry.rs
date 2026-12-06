@@ -1,5 +1,5 @@
-use claude_watch_core::controlled_launch::{script_startup_input, ControlledLaunchRequest};
-use claude_watch_system::{
+use agent_watch_core::controlled_launch::{script_startup_input, ControlledLaunchRequest};
+use agent_watch_system::{
     anchored_files::{inherit_across_exec, unlinked_read_only_bytes, Dir},
     sha256_bytes_hex, sha256_file_hex,
 };

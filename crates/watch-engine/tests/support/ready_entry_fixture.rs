@@ -7,13 +7,13 @@ mod hardened_helper;
 #[path = "../../../watch-runtime/tests/support/published_events.rs"]
 mod published_events;
 
-use claude_watch_runtime::channel_supervisor::SupervisionEvent;
+use agent_watch_runtime::channel_supervisor::SupervisionEvent;
 use super::{
     channel_audit,
     daemon_run::{assemble_production_channel_stack_with_vpn_reader, ProductionChannelStack},
     runtime::{self, OperationOutcome},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{ChannelMonitorDisplayState, ChannelPermitState},
     cli::Request,
     config::Config,
@@ -22,7 +22,7 @@ use claude_watch_core::{
     session::{Egress, Phase, GUARD_EGRESS_TTL},
     vpn::{VpnEpoch, VpnExpectation, VpnObservation},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     audit_store::{AuditOptions, AuditStore, AuditSystem},
     channel_enforcer::{registered_production_enforcer, ChannelEnforcer, TunnelStream},
     channel_supervisor::{AsyncAuditRequest, ChannelSupervisor},
@@ -40,7 +40,7 @@ use claude_watch_runtime::{
     target_discovery::DiscoveryHandle,
     vpn_observer::VpnSourceReader,
 };
-use claude_watch_system::{inspect_process_identity, sha256_file_hex, ProcessKernelIdentity};
+use agent_watch_system::{inspect_process_identity, sha256_file_hex, ProcessKernelIdentity};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -131,7 +131,7 @@ struct ScopedReader {
     home: PathBuf,
 }
 impl ReadRunner for ScopedReader {
-    fn run(&self, command: ReadCommand, input: &[u8], timeout: Duration, limit: usize) -> Result<claude_watch_runtime::commands::Output> {
+    fn run(&self, command: ReadCommand, input: &[u8], timeout: Duration, limit: usize) -> Result<agent_watch_runtime::commands::Output> {
         if !matches!(command, ReadCommand::Observer(ObserverAction::Inventory)) {
             return self.system.run(command, input, timeout, limit);
         }
@@ -153,12 +153,12 @@ impl ReadRunner for ScopedReader {
             unavailable.push(json!({"pid":pid,"code":"identity_unavailable"}));
         }
         let bytes = serde_json::to_vec(&json!({
-            "schema":1,"status":"ok","uid":claude_watch_system::effective_uid(),
+            "schema":1,"status":"ok","uid":agent_watch_system::effective_uid(),
             "started_at":start,"finished_at":native::now(),"state":"ok","truncated":false,
             "requested_count":rows.len()+unavailable.len(),"unavailable":unavailable,"exited":[],"processes":rows,
         })).unwrap();
         assert!(bytes.len() <= limit);
-        Ok(claude_watch_runtime::commands::Output { status:0, stdout:bytes, stderr:vec![] })
+        Ok(agent_watch_runtime::commands::Output { status:0, stdout:bytes, stderr:vec![] })
     }
 }
 
@@ -181,13 +181,13 @@ pub fn fixture_launch(request: &Request, storage: &StateStore, system_runner: Ar
 
 fn step_fixture(stack: &mut ProductionChannelStack,
     system: &mut DesktopRuntime<'_, ScopedReader, FixtureTransport, FixtureSystem>)
-    -> Result<claude_watch_core::channel::ChannelMonitorSnapshot> {
-    use claude_watch_core::policy::PolicyCatalog;
+    -> Result<agent_watch_core::channel::ChannelMonitorSnapshot> {
+    use agent_watch_core::policy::PolicyCatalog;
     let specs:Vec<_>=PolicyCatalog::families().iter().filter(|family|PolicyCatalog::guard_target(family).is_some()).collect();
     let families:Vec<_>=specs.iter().map(|family|family.id).collect();
     let store=&system.storage;
     let reader=ScopedReader { system:Arc::new(SystemRunner::new(&store.paths.watch().join("runtime/watch-native-observer"))?),home:store.paths.home.clone() };
-    let mut sampler=claude_watch_runtime::sampler::Sampler::new(reader,store.paths.clone());
+    let mut sampler=agent_watch_runtime::sampler::Sampler::new(reader,store.paths.clone());
     sampler.set_discovery(DiscoveryHandle::for_home(&store.paths.home));
     let round=sampler.processes_with_system_metadata();
     let now=round.as_ref().map_or_else(|_|native::now(),|round|round.observed_at);
@@ -199,7 +199,7 @@ fn step_fixture(stack: &mut ProductionChannelStack,
     for family in specs {
         let target=PolicyCatalog::guard_target(family).unwrap();
         observations.push(match round.as_ref().ok().and_then(|round|
-            claude_watch_runtime::desktop_native::supervision_inventory(round,target.provider()).ok()) {
+            agent_watch_runtime::desktop_native::supervision_inventory(round,target.provider()).ok()) {
             Some((desktops,processes))=>SupervisionEvent::ProcessInventoryUpdated { family:family.id.into(),desktops,processes,observed_at:now },
             None=>SupervisionEvent::ProcessInventoryUnavailable { family:family.id.into(),observed_at:now },
         });
@@ -216,7 +216,7 @@ impl Drop for OwnedChild {
 }
 struct OwnedTarget(ProcessKernelIdentity);
 impl Drop for OwnedTarget {
-    fn drop(&mut self) { let _ = claude_watch_system::signal_bound_process(&self.0); }
+    fn drop(&mut self) { let _ = agent_watch_system::signal_bound_process(&self.0); }
 }
 struct Workers(Arc<AtomicBool>, Vec<thread::JoinHandle<()>>);
 impl Drop for Workers {
@@ -505,7 +505,7 @@ pub fn run_contract() {
     assert_eq!(ready["sandbox_ready"], true, "{ready}");
     assert_eq!(ready["identity_report"]["gateway_endpoint_protection_verified"], false);
     let reader = ScopedReader { system: Arc::new(SystemRunner::new(&runtime_dir.join("watch-native-observer")).unwrap()), home: home.clone() };
-    let mut native_desktop = claude_watch_runtime::desktop_native::NativeDesktop::new(
+    let mut native_desktop = agent_watch_runtime::desktop_native::NativeDesktop::new(
         reader, runtime_dir.join("watch-process-control"), Authority::ExplicitPermit,
     ).unwrap();
     native_desktop.set_discovery(DiscoveryHandle::for_home(&home));
@@ -571,7 +571,7 @@ pub fn run_contract() {
         };
         thread::sleep(Duration::from_millis(120));
         let watchdog_at = native::now();
-        assert!(watchdog_at - completed_before_delivery > claude_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS);
+        assert!(watchdog_at - completed_before_delivery > agent_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS);
         stack.enforcer.enforce_active_deadlines(watchdog_at, false).unwrap();
         assert!(sessions.load(watchdog_at).unwrap().is_none_or(|s| s.state == Phase::Ended));
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -595,7 +595,7 @@ pub fn run_contract() {
             }
             if state.permit_state == ChannelPermitState::Permitted && state.display_state == ChannelMonitorDisplayState::Forwarding {
                 if let Some((revision, adopted_epoch)) = &refresh {
-                    let vpn: Value = claude_watch_runtime::channel_policy_status::read_frame(&storage)["vpn_supervision"].clone();
+                    let vpn: Value = agent_watch_runtime::channel_policy_status::read_frame(&storage)["vpn_supervision"].clone();
                     if state.vpn_epoch != *adopted_epoch && vpn["observation"]["source_revision"] == format!("rev-{revision}") {
                         break snapshot;
                     }
@@ -642,7 +642,7 @@ pub fn run_contract() {
         assert_eq!(audit["egress"]["policy_version"], audit["policy_version"]);
         assert_eq!(audit["egress"]["via_controlled_path"], true);
         let queue_age = watchdog_at - audit["completed_at"].as_f64().unwrap();
-        assert!(queue_age > claude_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS,
+        assert!(queue_age > agent_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS,
             "expected the adopted audit to have waited past the executor's clock tolerance: {queue_age}");
         assert_eq!(audit["audit_observation_id"], adopted.audit_observation_id);
         assert_eq!(adopted.state, Phase::Active);
@@ -690,7 +690,7 @@ pub fn run_contract() {
             assert_ne!(current_audit["audit_observation_id"], audit["audit_observation_id"]);
             assert_eq!(current_audit["session_id"], adopted.session_id);
         }
-        let vpn: Value = claude_watch_runtime::channel_policy_status::read_frame(&storage)["vpn_supervision"].clone();
+        let vpn: Value = agent_watch_runtime::channel_policy_status::read_frame(&storage)["vpn_supervision"].clone();
         assert_eq!(vpn["observation"]["epoch"], json!(state.vpn_epoch));
         assert!(vpn["observation"]["valid_until"].as_f64().unwrap() > projection.captured_at);
         assert!(state.vpn_match.as_ref().is_some_and(|m| m.is_matched()));

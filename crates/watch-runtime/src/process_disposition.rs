@@ -8,7 +8,7 @@ use crate::{
     session_store::SessionStore,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         ProcessDispositionIntent, ProcessDispositionReceipt, TargetProcessDispositionResult,
     },
@@ -16,7 +16,7 @@ use claude_watch_core::{
     policy::PolicyCatalog,
     session::Phase,
 };
-use claude_watch_system::{BoundSignalResult, ProcessKernelIdentity};
+use agent_watch_system::{BoundSignalResult, ProcessKernelIdentity};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -129,8 +129,8 @@ impl ProcessIntentFence {
         // Recheck the exact kernel identity at the signal boundary. Holding
         // this short lock orders cancellation against the actual signal.
         match action {
-            "close" => Some(claude_watch_system::terminate_bound_process(target)),
-            "force" => Some(claude_watch_system::signal_bound_process(target)),
+            "close" => Some(agent_watch_system::terminate_bound_process(target)),
+            "force" => Some(agent_watch_system::signal_bound_process(target)),
             _ => None,
         }
     }
@@ -216,7 +216,7 @@ impl ProcessDispositionDispatcher {
 fn current_policy_and_session(
     storage: &StateStore,
     intent: &ProcessDispositionIntent,
-    token: &claude_watch_core::channel::BoundProcessToken,
+    token: &agent_watch_core::channel::BoundProcessToken,
     now: f64,
 ) -> bool {
     let Some(family) = PolicyCatalog::family(&intent.family) else {
@@ -264,7 +264,7 @@ fn execute(
             job.registry
                 .current_disposition_member(&job.intent, token, target, now)
         },
-        claude_watch_system::bound_lifetime_exited,
+        agent_watch_system::bound_lifetime_exited,
     )
 }
 
@@ -274,7 +274,7 @@ fn execute_batch(
     stop: &AtomicBool,
     mut before_target: impl FnMut(usize),
     mut current_member: impl FnMut(
-        &claude_watch_core::channel::BoundProcessToken,
+        &agent_watch_core::channel::BoundProcessToken,
         &ProcessKernelIdentity,
         f64,
     ) -> bool,
@@ -314,7 +314,7 @@ fn execute_batch(
                 executable_path: executable_path.clone(),
                 audit_token,
             };
-            if claude_watch_system::bound_lifetime_exited(&target) {
+            if agent_watch_system::bound_lifetime_exited(&target) {
                 result.process_state = "already_exited".into();
             } else if stop.load(Ordering::Acquire) || Instant::now() >= batch_deadline {
                 result.process_state = "cancelled".into();
@@ -367,7 +367,7 @@ fn execute_batch(
     let observed_at = native::now();
     for (index, target) in sent {
         results[index].timestamp = observed_at;
-        if !claude_watch_system::process_audit_token_matches(
+        if !agent_watch_system::process_audit_token_matches(
             target.pid,
             target.uid,
             target.start_seconds,
@@ -427,7 +427,7 @@ mod delivery_contracts;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_core::{
+    use agent_watch_core::{
         channel::{BoundProcessToken, PolicyVersion},
         config::Config,
         processes::ProcessRole,
@@ -453,7 +453,7 @@ mod tests {
         }
     }
     fn identify(child: &Owned) -> ProcessKernelIdentity {
-        claude_watch_system::inspect_process_identity(child.0.id())
+        agent_watch_system::inspect_process_identity(child.0.id())
             .expect("owned live fixture identity")
     }
     fn token(target: &ProcessKernelIdentity) -> BoundProcessToken {
@@ -520,7 +520,7 @@ mod tests {
         let registry = Arc::new(SandboxLaunchRegistry::new(
             "owned-executor",
             policy.clone(),
-            claude_watch_system::SandboxPeerVerifier {
+            agent_watch_system::SandboxPeerVerifier {
                 expected_uid: first_id.uid,
                 expected_helper_executable: "/unused/fixture".into(),
                 expected_helper_sha256: "0".repeat(64),
@@ -595,7 +595,7 @@ mod tests {
                 t == &token(&first_id) && p.audit_token == first_id.audit_token
                     || t == &token(&second_id) && p.audit_token == second_id.audit_token
             },
-            claude_watch_system::bound_lifetime_exited,
+            agent_watch_system::bound_lifetime_exited,
         )
         .unwrap();
         assert_eq!(receipt.process_execution_state, "partially_terminated");
@@ -613,7 +613,7 @@ mod tests {
             &AtomicBool::new(false),
             |_| panic!("duplicate intent"),
             |_, _, _| false,
-            claude_watch_system::bound_lifetime_exited,
+            agent_watch_system::bound_lifetime_exited,
         )
         .is_none());
         println!(

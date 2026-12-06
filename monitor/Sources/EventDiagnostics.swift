@@ -29,7 +29,7 @@ final class LeakDiagnosticTrace {
     private var lastSchedule: [String: (String, Date)] = [:]
 
     init(directory: URL? = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ClaudeWatch/logs", isDirectory: true), enabled: Bool = true,
+        .appendingPathComponent("Library/Application Support/AgentWatch/logs", isDirectory: true), enabled: Bool = true,
          recordLimit: Int = 50_000) {
         self.limit = max(1, recordLimit)
         guard enabled, let directory else { return }

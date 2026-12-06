@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use crate::storage::{sha256, StateStore};
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -314,7 +314,7 @@ pub struct EventFields {
 }
 impl EventFields {
     fn validate(&self) -> Result<()> {
-        if self.family.as_deref().is_some_and(|v| claude_watch_core::policy::PolicyCatalog::family(v).is_none()) {
+        if self.family.as_deref().is_some_and(|v| agent_watch_core::policy::PolicyCatalog::family(v).is_none()) {
             return Err(invalid("策略家族无效"));
         }
         for value in [
@@ -352,7 +352,7 @@ impl EventFields {
             return Err(invalid("事件进程身份无效"));
         }
         if [&self.run_id, &self.session_id, &self.correlation_id, &self.round_id].into_iter().flatten().any(|v| uuid::Uuid::parse_str(v).is_err()) { return Err(invalid("运行标识无效")); }
-        if self.previous_state.as_ref().is_some_and(|v| !claude_watch_core::guard_event::valid_state(v) && !matches!(v.as_str(), "running" | "degraded" | "ok" | "partial" | "empty" | "no_targets" | "failed")) { return Err(invalid("前一状态无效")); }
+        if self.previous_state.as_ref().is_some_and(|v| !agent_watch_core::guard_event::valid_state(v) && !matches!(v.as_str(), "running" | "degraded" | "ok" | "partial" | "empty" | "no_targets" | "failed")) { return Err(invalid("前一状态无效")); }
         if self.process_reason_counts.as_ref().is_some_and(|m| m.len() > 8 || m.keys().any(|k| !["inventory_partial","inventory_truncated","inventory_count_mismatch","identity_unavailable","inventory_deadline","bundle_identity_unavailable","root_arguments_unavailable","other"].contains(&k.as_str()))) { return Err(invalid("进程采样原因无效")); }
         if self.sampling_diagnostics.as_ref().is_some_and(|v| !v.valid()) { return Err(invalid("采样诊断无效")); }
         if self.reason_counts.as_ref().is_some_and(|m| m.len() > 12 || m.keys().any(|k| !matches!(k.as_str(), "process_exited" | "identity_changed" | "identity_unavailable" | "missing_target_sample" | "fd_inventory_unavailable" | "socket_deadline" | "socket_info_unavailable" | "fd_closed_during_sample" | "fd_list_truncated" | "foreign_socket_pid" | "socket_sample_partial" | "other"))) { return Err(invalid("采样原因无效")); }
@@ -645,8 +645,8 @@ impl EventStore {
             let valid = match category {
                 "sampling-state" => matches!(fields.operation.as_deref(), Some("health" | "connection")) && matches!(fields.action.as_deref(), Some("transition" | "summary")) && matches!(fields.status.as_deref(), Some("running" | "degraded" | "ok" | "partial" | "empty" | "no_targets" | "failed" | "unknown")),
                 "guard-decision" => fields.action.as_deref() == Some("post_action")
-                    && fields.status.as_deref().is_some_and(claude_watch_core::guard_event::valid_state)
-                    && fields.code.as_deref().is_some_and(claude_watch_core::guard_event::valid_reason),
+                    && fields.status.as_deref().is_some_and(agent_watch_core::guard_event::valid_state)
+                    && fields.code.as_deref().is_some_and(agent_watch_core::guard_event::valid_reason),
                 _ => fields.correlation_id.is_some() && match fields.action.as_deref() { Some("request_post_action" | "retry_post_action") => fields.status.is_none() && fields.count.is_none(), Some("result_post_action") => matches!(fields.status.as_deref(), Some("confirmed" | "failed" | "session_changed")) && fields.code.as_deref().is_none_or(|c| matches!(c, "claude_still_running" | "target_still_running" | "permission_denied" | "component_unavailable" | "identity_unconfirmed" | "force_requested" | "force_report_unavailable" | "other")), _ => false },
             };
             if !valid { return Err(invalid("诊断事件状态无效")); }

@@ -1,7 +1,7 @@
 #[path = "support/published_events.rs"]
 mod published_events;
 
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         BoundProcessToken, ChannelEnforcementState, ChannelMonitorDisplayState,
         PolicySyncState,
@@ -11,7 +11,7 @@ use claude_watch_core::{
     processes::{LaunchTarget, ProcessRole},
     session::Desktop,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     background_evidence::ProbeKind,
     channel_enforcer::{
         ChannelEnforcer, ConnectionTracePhase as RuntimeTracePhase, LocalTunnelEnforcer,
@@ -48,8 +48,8 @@ impl Drop for TempRoot {
 // This suite exercises the Rust control plane with isolated in-memory process
 // identities. Actual nono apply/exec and process-survival contracts live in the
 // sandbox gateway/VPN suites; these fixtures do not claim system installation.
-fn fixture_vpn_epoch() -> claude_watch_core::vpn::VpnEpoch {
-    claude_watch_core::vpn::VpnEpoch::new("pipeline-vpn", 1)
+fn fixture_vpn_epoch() -> agent_watch_core::vpn::VpnEpoch {
+    agent_watch_core::vpn::VpnEpoch::new("pipeline-vpn", 1)
 }
 fn fixture_config() -> Config {
     let mut config = Config::default_for_new_install();
@@ -60,7 +60,7 @@ fn fixture_config() -> Config {
     for action in config.policy_actions.values_mut() { *action = "close".into(); }
     config.proxy_mode = "tag".into();
     config.proxy_url = "http://127.0.0.1:17890".into();
-    config.vpn_expectation = Some(claude_watch_core::vpn::VpnExpectation {
+    config.vpn_expectation = Some(agent_watch_core::vpn::VpnExpectation {
         configured: true, proxy_mode: "tag".into(), proxy_url: config.proxy_url.clone(),
         running_mode: Some("rule".into()), ..Default::default()
     });
@@ -69,9 +69,9 @@ fn fixture_config() -> Config {
 fn fixture_supervisor(
     storage: StateStore,
     enforcer: Option<Arc<dyn ChannelEnforcer>>,
-    audit_tx: Option<claude_watch_runtime::channel_supervisor::AuditRequestSender>,
+    audit_tx: Option<agent_watch_runtime::channel_supervisor::AuditRequestSender>,
 ) -> Result<ChannelSupervisor> {
-    use claude_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnObservation};
+    use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnObservation};
     let mut supervisor = ChannelSupervisor::new(storage, enforcer, audit_tx)?;
     let now = 1_710_000_000.0;
     supervisor.handle_event(SupervisionEvent::VpnObservationUpdated {
@@ -122,7 +122,7 @@ fn audit_completion(store: &StateStore, req: AsyncAuditRequest, at: f64) -> Supe
     audit["authorization_scope"] = json!(if req.target.protected() { "protected-desktop" } else { "observation" });
     SupervisionEvent::AsyncAuditCompleted { request_id: req.request_id, family: req.family,
         session_id: req.session_id, policy_version: req.policy_version, requested_at: req.requested_at,
-        outcome: claude_watch_runtime::channel_supervisor::AsyncAuditOutcome::Succeeded {
+        outcome: agent_watch_runtime::channel_supervisor::AsyncAuditOutcome::Succeeded {
             audit, egress: fixture_egress(at, "1.1.1.1", "JP") }, completed_at: at }
 }
 fn environment(at: f64) -> SupervisionEvent {
@@ -131,7 +131,7 @@ fn environment(at: f64) -> SupervisionEvent {
 
 #[test]
 fn desktop_and_cli_share_continuity_baseline_and_risk_in_both_start_orders() {
-    use claude_watch_core::{channel::ChannelPermitState, session::Phase};
+    use agent_watch_core::{channel::ChannelPermitState, session::Phase};
     for family in ["claude", "openai"] {
         for desktop_first in [false, true] {
             let (_dir, store) = setup_store(); let now = 1_710_000_000.;
@@ -191,7 +191,7 @@ fn desktop_and_cli_share_continuity_baseline_and_risk_in_both_start_orders() {
             let missing = Controller::new(store.clone()).guard_tick(&mut monitor).unwrap();
             let family_status = missing["families"].as_array().unwrap().iter().find(|v| v["family"] == family).unwrap();
             assert_eq!(family_status["status"], "protection_triggered", "consumers read the published execution frame, not their own enforcer handles");
-            fs::remove_file(store.paths.watch().join(claude_watch_runtime::channel_policy_status::FRAME_PATH)).unwrap();
+            fs::remove_file(store.paths.watch().join(agent_watch_runtime::channel_policy_status::FRAME_PATH)).unwrap();
             let missing=Controller::new(store.clone()).guard_tick(&mut monitor).unwrap();
             assert_eq!(missing["session_guard"]["state"],"pending_verification");
         }
@@ -200,7 +200,7 @@ fn desktop_and_cli_share_continuity_baseline_and_risk_in_both_start_orders() {
 
 #[test]
 fn autonomous_rust_cutoffs_require_supervisor_recovery() {
-    use claude_watch_core::channel::ChannelPermitState;
+    use agent_watch_core::channel::ChannelPermitState;
     {
         let (_dir, store) = setup_store(); let now = 1_710_000_000.; seed_receipts(&store, now, "JP");
         let enforcer = Arc::new(LocalTunnelEnforcer::new("autonomous"));
@@ -217,7 +217,7 @@ fn autonomous_rust_cutoffs_require_supervisor_recovery() {
         let mut bogus = before.clone(); bogus.permit_state = ChannelPermitState::Revoked; bogus.permit_generation += 1;
         let unchanged = supervisor.handle_event(SupervisionEvent::EnforcementReceiptArrived { receipt: bogus, received_at: now + 0.1 }).unwrap();
         assert_eq!(unchanged.families["claude"].permit_state, ChannelPermitState::Permitted, "future/wrong identity cannot establish a recovery fence");
-        let cutoff_at = now + claude_watch_core::channel::DEFAULT_PERMIT_TTL + 1.0;
+        let cutoff_at = now + agent_watch_core::channel::DEFAULT_PERMIT_TTL + 1.0;
         enforcer.enforce_active_deadlines(cutoff_at, false).unwrap();
         let receipt = enforcer.receipt_for("claude", cutoff_at).unwrap().unwrap();
         assert_eq!(receipt.permit_state, ChannelPermitState::Revoked);
@@ -244,8 +244,8 @@ fn autonomous_rust_cutoffs_require_supervisor_recovery() {
 
 #[test]
 fn standalone_cli_is_discovered_audited_and_rebound_after_exec_without_a_launcher() {
-    use claude_watch_core::channel::ChannelPermitState;
-    use claude_watch_runtime::channel_supervisor::AsyncAuditOutcome;
+    use agent_watch_core::channel::ChannelPermitState;
+    use agent_watch_runtime::channel_supervisor::AsyncAuditOutcome;
     for (family, target) in [("claude", LaunchTarget::ClaudeCli), ("openai", LaunchTarget::CodexCli)] {
         let (_dir, store) = setup_store();
         let now = 1_710_000_000.;
@@ -284,7 +284,7 @@ fn standalone_cli_is_discovered_audited_and_rebound_after_exec_without_a_launche
         let adopted = sessions.load(now + 0.1).unwrap().unwrap();
         assert!(adopted.desktop.is_none() && adopted.launcher.is_none());
         assert_eq!(adopted.extra["adopted_from"], "running_processes");
-        let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+        let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
         let commands = &frame["authoritative_permits"];
         assert_eq!(active.families[family].active_members[0].audit_token, token.audit_token);
         let mut controller_system = ChannelSystem::new(store.clone(), Some(enforcer.clone()));
@@ -295,8 +295,8 @@ fn standalone_cli_is_discovered_audited_and_rebound_after_exec_without_a_launche
         assert_eq!(family_heartbeat["status"], "ok", "verified channel must not become a sampling-unknown alert");
         assert_eq!(family_heartbeat["session_guard"]["state"], "safe");
         assert_eq!(sessions.load(now + 0.1).unwrap().unwrap().session_id, adopted.session_id);
-        assert_eq!(sessions.load(now + 0.1).unwrap().unwrap().state, claude_watch_core::session::Phase::Active);
-        assert_eq!(claude_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"], *commands, "Desktop controller cannot issue a second CLI authority");
+        assert_eq!(sessions.load(now + 0.1).unwrap().unwrap().state, agent_watch_core::session::Phase::Active);
+        assert_eq!(agent_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"], *commands, "Desktop controller cannot issue a second CLI authority");
         assert_eq!((controller_system.closes, controller_system.forces), (0, 0));
 
         // Same PID and birth after exec is still managed, but old permission
@@ -316,15 +316,15 @@ fn standalone_cli_is_discovered_audited_and_rebound_after_exec_without_a_launche
             family: family.into(), desktops: vec![], processes: vec![], observed_at: now + 0.5,
         }).unwrap();
         assert_ne!(ended.families[family].permit_state, ChannelPermitState::Permitted);
-        assert_eq!(sessions.load(now + 0.5).unwrap().unwrap().state, claude_watch_core::session::Phase::Ended);
+        assert_eq!(sessions.load(now + 0.5).unwrap().unwrap().state, agent_watch_core::session::Phase::Ended);
         assert!(rx.try_recv().is_err(), "No targets means no new adoption audit");
     }
 }
 
 #[test]
 fn audit_completed_in_time_but_delivered_after_deadline_stays_revoked() {
-    use claude_watch_core::channel::ChannelPermitState;
-    use claude_watch_runtime::channel_supervisor::AsyncAuditOutcome;
+    use agent_watch_core::channel::ChannelPermitState;
+    use agent_watch_runtime::channel_supervisor::AsyncAuditOutcome;
 
     let (_dir, store) = setup_store();
     let now = 1_710_000_000.;
@@ -446,7 +446,7 @@ fn fresh_audit_context_recovers_after_network_change_and_next_event_stays_permit
         .unwrap();
     assert_eq!(
         blocked.families["claude"].permit_state,
-        claude_watch_core::channel::ChannelPermitState::Revoked
+        agent_watch_core::channel::ChannelPermitState::Revoked
     );
     let req = rx.recv_timeout(Duration::from_secs(1)).unwrap();
     let mut audit = fixture_audit(&store, now + 2., false, "1.1.1.1", "JP");
@@ -464,7 +464,7 @@ fn fresh_audit_context_recovers_after_network_change_and_next_event_stays_permit
             policy_version: req.policy_version,
             requested_at: req.requested_at,
             completed_at: now + 2.,
-            outcome: claude_watch_runtime::channel_supervisor::AsyncAuditOutcome::Succeeded {
+            outcome: agent_watch_runtime::channel_supervisor::AsyncAuditOutcome::Succeeded {
                 audit,
                 egress: changed.clone(),
             },
@@ -472,7 +472,7 @@ fn fresh_audit_context_recovers_after_network_change_and_next_event_stays_permit
         .unwrap();
     assert_eq!(
         recovered.families["claude"].permit_state,
-        claude_watch_core::channel::ChannelPermitState::Permitted
+        agent_watch_core::channel::ChannelPermitState::Permitted
     );
     assert_eq!(
         sessions.load(now + 2.).unwrap().unwrap().context_id,
@@ -487,7 +487,7 @@ fn fresh_audit_context_recovers_after_network_change_and_next_event_stays_permit
         .unwrap();
     assert_eq!(
         next.families["claude"].permit_state,
-        claude_watch_core::channel::ChannelPermitState::Permitted
+        agent_watch_core::channel::ChannelPermitState::Permitted
     );
 }
 
@@ -658,13 +658,13 @@ impl DesktopSystem for ChannelSystem {
         }
         Ok(())
     }
-    fn observation_owner(&mut self) -> Result<claude_watch_core::processes::Identity> {
-        Ok(claude_watch_core::processes::Identity { pid: 8000, parent: 1, uid: 501,
+    fn observation_owner(&mut self) -> Result<agent_watch_core::processes::Identity> {
+        Ok(agent_watch_core::processes::Identity { pid: 8000, parent: 1, uid: 501,
             executable: "/fixture/watch-engine".into(), start_seconds: 900, start_microseconds: 1,
             start_stamp: "u501:900:1".into() })
     }
-    fn observation_roots(&mut self) -> Result<Vec<claude_watch_core::processes::Target>> {
-        use claude_watch_core::processes::{Identity, Kind, Target};
+    fn observation_roots(&mut self) -> Result<Vec<agent_watch_core::processes::Target>> {
+        use agent_watch_core::processes::{Identity, Kind, Target};
         Ok(self.desktops()?.into_iter().filter(|(_, main, _)| *main).map(|(d, _, stamp)| Target {
             identity: Identity { pid: d.pid, parent: 8000, uid: 501, executable: "/Applications/Claude.app/Contents/MacOS/Claude".into(),
                 start_seconds: d.start_seconds, start_microseconds: d.start_microseconds, start_stamp: stamp },
@@ -730,7 +730,7 @@ fn active_fixture_supervisor(
     supervisor.handle_event(inventory_event(family, processes, now)).unwrap();
     let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
     let mut completion = audit_completion(store, request, now + 0.1);
-    if let SupervisionEvent::AsyncAuditCompleted { outcome:claude_watch_runtime::channel_supervisor::AsyncAuditOutcome::Succeeded { egress, .. }, .. } = &mut completion {
+    if let SupervisionEvent::AsyncAuditCompleted { outcome:agent_watch_runtime::channel_supervisor::AsyncAuditOutcome::Succeeded { egress, .. }, .. } = &mut completion {
         *egress = configured_egress(store,now+0.1,"1.1.1.1","JP");
     }
     supervisor.handle_event(completion).unwrap();
@@ -743,7 +743,7 @@ fn real_tcp_connection_traces_permit_forwarding_revocation_disconnecting_and_con
 
 
     let enforcer = Arc::new(LocalTunnelEnforcer::new("boot-live-1"));
-    let channel_logs = claude_watch_runtime::channel_diagnostics::ChannelDiagnostics::new(store.clone());
+    let channel_logs = agent_watch_runtime::channel_diagnostics::ChannelDiagnostics::new(store.clone());
     enforcer.set_diagnostics(channel_logs.clone()).unwrap();
     // Verify Item 2: At construction, interception_active and direct_fallback_blocked
     // are false until actual interception activation succeeds!
@@ -931,7 +931,7 @@ fn real_tcp_connection_traces_permit_forwarding_revocation_disconnecting_and_con
     // without persisting byte-level chatter or the raw target/upstream text.
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let persisted = loop {
-        let history = claude_watch_runtime::events::EventStore::new(store.clone()).history().unwrap();
+        let history = agent_watch_runtime::events::EventStore::new(store.clone()).history().unwrap();
         let rows: Vec<_> = history.events.into_iter().filter_map(|e| e.fields.channel_diagnostic)
             .filter(|d| d.flow_id.as_deref() == Some(flow_id.as_str())).collect();
         if rows.iter().any(|d| d.stage == "termination_confirmed") { break rows; }
@@ -1271,8 +1271,8 @@ fn slow_async_audit_does_not_block_revocation_and_policy_hot_reload_discards_sta
 
 #[test]
 fn evidence_expiry_caps_lease_and_prevents_infinite_renewal_on_process_events() {
-    use claude_watch_core::channel::ChannelPermitState;
-    use claude_watch_core::session::GUARD_EGRESS_TTL;
+    use agent_watch_core::channel::ChannelPermitState;
+    use agent_watch_core::session::GUARD_EGRESS_TTL;
 
     let (_dir, store) = setup_store();
     let enforcer = Arc::new(LocalTunnelEnforcer::new("boot-ev-cap-1"));
@@ -1343,7 +1343,7 @@ fn evidence_expiry_caps_lease_and_prevents_infinite_renewal_on_process_events() 
         snap_renewed.families["claude"].permit_state,
         ChannelPermitState::Permitted
     );
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     let valid_until_4 = frame["authoritative_permits"]["claude"]["valid_until"].as_f64().unwrap();
     assert!(
         (valid_until_4 - egress_expiry).abs() < 1e-6,
@@ -1377,7 +1377,7 @@ fn evidence_expiry_caps_lease_and_prevents_infinite_renewal_on_process_events() 
 
 #[test]
 fn mid_dial_policy_session_or_revocation_change_aborts_connection_and_shuts_down_upstream() {
-    use claude_watch_core::channel::{
+    use agent_watch_core::channel::{
         ChannelEnforcementCommand, ChannelPermit, ChannelPermitState, PolicyVersion,
     };
 
@@ -1443,7 +1443,7 @@ fn mid_dial_policy_session_or_revocation_change_aborts_connection_and_shuts_down
                 start_seconds: 900,
                 start_microseconds: 1,
             }],
-            backend: claude_watch_core::channel::NetworkBackendKind::Seatbelt,
+            backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
             vpn_epoch: None,
             coverage_scope: None,
         },
@@ -1485,7 +1485,7 @@ fn mid_dial_policy_session_or_revocation_change_aborts_connection_and_shuts_down
                         start_seconds: 900,
                         start_microseconds: 1,
                     }],
-                    backend: claude_watch_core::channel::NetworkBackendKind::Seatbelt,
+                    backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
                     vpn_epoch: None,
                     coverage_scope: None,
                 },
@@ -1513,7 +1513,7 @@ fn mid_dial_policy_session_or_revocation_change_aborts_connection_and_shuts_down
 
 #[test]
 fn out_of_order_or_conflicting_commands_do_not_mutate_state_and_duplicate_commands_are_idempotent() {
-    use claude_watch_core::channel::{
+    use agent_watch_core::channel::{
         ChannelEnforcementCommand, ChannelPermit, ChannelPermitState, PolicyVersion,
     };
 
@@ -1556,7 +1556,7 @@ fn out_of_order_or_conflicting_commands_do_not_mutate_state_and_duplicate_comman
                     context_id: Some("ctx".into()),
                     baseline_ip: Some("1.1.1.1".into()),
                     members: vec![],
-                    backend: claude_watch_core::channel::NetworkBackendKind::Seatbelt,
+                    backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
                     vpn_epoch: None,
                     coverage_scope: None,
                 },
@@ -1610,8 +1610,8 @@ fn out_of_order_or_conflicting_commands_do_not_mutate_state_and_duplicate_comman
 
 #[test]
 fn completed_but_rejected_audits_back_off_without_authorizing_managed_desktops() {
-    use claude_watch_core::channel::ChannelPermitState;
-    use claude_watch_runtime::channel_supervisor::AsyncAuditOutcome;
+    use agent_watch_core::channel::ChannelPermitState;
+    use agent_watch_runtime::channel_supervisor::AsyncAuditOutcome;
     for scenario in ["initial_unready","epoch_mismatch","recovery_unready"] {
         let (_dir,store) = setup_store();
         let now = 1_710_000_000.0;
@@ -1657,7 +1657,7 @@ fn completed_but_rejected_audits_back_off_without_authorizing_managed_desktops()
 
 #[test]
 fn unmanaged_desktops_stay_visible_without_audit_or_permission() {
-    use claude_watch_core::channel::ChannelPermitState;
+    use agent_watch_core::channel::ChannelPermitState;
     let (_dir, store) = setup_store();
     let now = 1_710_000_000.0;
     seed_receipts(&store, now, "JP");
@@ -1687,11 +1687,11 @@ fn unmanaged_desktops_stay_visible_without_audit_or_permission() {
 
 #[test]
 fn async_audit_failure_timeout_and_request_id_mismatch_recover_and_respect_bounded_retries() {
-    use claude_watch_core::{
+    use agent_watch_core::{
         channel::{ChannelPermitState, PolicyVersion},
         error::CoreError,
     };
-    use claude_watch_runtime::channel_supervisor::{
+    use agent_watch_runtime::channel_supervisor::{
         AsyncAuditOutcome, ASYNC_AUDIT_RETRY_BACKOFF_SECONDS, MAX_ASYNC_AUDIT_RETRIES,
     };
 
@@ -1766,7 +1766,7 @@ fn async_audit_failure_timeout_and_request_id_mismatch_recover_and_respect_bound
             .expect("worker must emit AsyncAuditCompleted even when run_audit returns Err");
         if let SupervisionEvent::AsyncAuditCompleted { completed_at, .. } = &mut failed_ev {
             // Worker completion uses real wall time, independent of request time.
-            assert!((*completed_at - claude_watch_runtime::native::now()).abs() < 2.0);
+            assert!((*completed_at - agent_watch_runtime::native::now()).abs() < 2.0);
             // This supervisor fixture deliberately advances a synthetic clock.
             *completed_at = current_time + 0.1;
         }
@@ -1818,7 +1818,7 @@ fn async_audit_failure_timeout_and_request_id_mismatch_recover_and_respect_bound
 
 #[test]
 fn receiver_clock_and_executor_boot_id_handshake_reject_delayed_or_pre_restart_receipts() {
-    use claude_watch_core::channel::ChannelEnforcementReceipt;
+    use agent_watch_core::channel::ChannelEnforcementReceipt;
 
     let (_dir, store) = setup_store();
     let now = 1_710_000_000.0;
@@ -1880,7 +1880,7 @@ fn receiver_clock_and_executor_boot_id_handshake_reject_delayed_or_pre_restart_r
         policy_version: claude_state.saved_policy_version.clone(),
         permit_generation: claude_state.permit_generation,
         command_seq: claude_state.command_seq,
-        receipt_seq: 0, permit_state: claude_watch_core::channel::ChannelPermitState::Permitted,
+        receipt_seq: 0, permit_state: agent_watch_core::channel::ChannelPermitState::Permitted,
         enforcement_state: ChannelEnforcementState::Forwarding,
         interception_active: true,
         direct_fallback_blocked: true,
@@ -1894,7 +1894,7 @@ fn receiver_clock_and_executor_boot_id_handshake_reject_delayed_or_pre_restart_r
         error_code: None,
         executor_boot_id: "boot-old-0".into(),
         observed_at: now + 0.2,
-        backend: claude_watch_core::channel::NetworkBackendKind::Seatbelt,
+        backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
         vpn_epoch: None,
         coverage_scope: None,
         sandbox_ready: true,
@@ -1916,7 +1916,7 @@ fn receiver_clock_and_executor_boot_id_handshake_reject_delayed_or_pre_restart_r
 
     // 2. A receipt with the correct `boot-current-1` and `observed_at = now + 0.2`,
     // but arriving late past `MAX_ENFORCEMENT_RECEIPT_AGE` -> rejected by receiver clock!
-    let late_at = now + claude_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE + 5.0;
+    let late_at = now + agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE + 5.0;
     let delayed_receipt = ChannelEnforcementReceipt {
         executor_boot_id: "boot-current-1".into(),
         observed_at: now + 0.2,
@@ -1953,11 +1953,11 @@ fn receiver_clock_and_executor_boot_id_handshake_reject_delayed_or_pre_restart_r
 }
 
 trait DummyReceiptExt {
-    fn into_iter_dummy_receipt(self) -> claude_watch_core::channel::ChannelEnforcementReceipt;
+    fn into_iter_dummy_receipt(self) -> agent_watch_core::channel::ChannelEnforcementReceipt;
 }
-impl DummyReceiptExt for claude_watch_core::channel::FamilyChannelMonitorState {
-    fn into_iter_dummy_receipt(self) -> claude_watch_core::channel::ChannelEnforcementReceipt {
-        claude_watch_core::channel::ChannelEnforcementReceipt {
+impl DummyReceiptExt for agent_watch_core::channel::FamilyChannelMonitorState {
+    fn into_iter_dummy_receipt(self) -> agent_watch_core::channel::ChannelEnforcementReceipt {
+        agent_watch_core::channel::ChannelEnforcementReceipt {
             family: self.family,
             session_id: self.session_id,
             policy_version: self.saved_policy_version,
@@ -2142,7 +2142,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
     let claude_state1 = snap1.families.get("claude").unwrap();
     assert_eq!(
         claude_state1.permit_state,
-        claude_watch_core::channel::ChannelPermitState::Permitted,
+        agent_watch_core::channel::ChannelPermitState::Permitted,
         "valid current identity, session and controlled-path evidence must permit: {}",
         claude_state1.reason_code,
     );
@@ -2150,7 +2150,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
     assert!(claude_state1.valid_until.is_some_and(|u| u > now));
 
     // Check authoritative permit file on disk
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     let permits_val = &frame["authoritative_permits"];
     assert_eq!(permits_val["claude"]["state"], "permitted");
     assert!(permits_val["claude"]["valid_until"].as_f64().unwrap() > now);
@@ -2179,7 +2179,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
     let claude_state2 = snap2.families.get("claude").unwrap();
     assert_eq!(
         claude_state2.permit_state,
-        claude_watch_core::channel::ChannelPermitState::Revoked
+        agent_watch_core::channel::ChannelPermitState::Revoked
     );
     assert_eq!(
         claude_state2.reason_code,
@@ -2205,7 +2205,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
     let claude_state3 = snap3.families.get("claude").unwrap();
     assert_eq!(
         claude_state3.permit_state,
-        claude_watch_core::channel::ChannelPermitState::Revoked
+        agent_watch_core::channel::ChannelPermitState::Revoked
     );
     assert_eq!(
         claude_state3.reason_code,
@@ -2215,7 +2215,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
 
 #[test]
 fn independent_current_risks_keep_their_configured_action_and_warn_recovers_without_rebasing() {
-    use claude_watch_core::{channel::ChannelPermitState, processes::Provider};
+    use agent_watch_core::{channel::ChannelPermitState, processes::Provider};
     for (ip_action,dns_action,expected_reason,expected_action) in [
         ("warn","force","dns_egress_changed","force"),
         ("force","warn","egress_ip_changed","force"),
@@ -2239,7 +2239,7 @@ fn independent_current_risks_keep_their_configured_action_and_warn_recovers_with
             egress:configured_egress(&store,now+1.,"8.8.8.8","JP"),local_guard:fixture_local(),observed_at:now+1.,
         }).unwrap();
         let permit=&changed.families["claude"];
-        assert_eq!(claude_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],expected_reason,"{ip_action}/{dns_action}");
+        assert_eq!(agent_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],expected_reason,"{ip_action}/{dns_action}");
         assert_eq!(config.close_action(expected_reason,Provider::Claude),expected_action);
         assert_eq!(permit.permit_state,if expected_action=="warn" { ChannelPermitState::Permitted } else { ChannelPermitState::Revoked });
         if expected_action=="warn" {
@@ -2248,7 +2248,7 @@ fn independent_current_risks_keep_their_configured_action_and_warn_recovers_with
                 egress:configured_egress(&store,now+2.,"1.1.1.1","JP"),local_guard:fixture_local(),observed_at:now+2.,
             }).unwrap();
             assert_eq!(healthy.families["claude"].permit_state,ChannelPermitState::Permitted);
-            assert_eq!(claude_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],"active");
+            assert_eq!(agent_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],"active");
             let after=sessions.load(now+2.).unwrap().unwrap();
             assert_eq!(after.session_id,before.session_id); assert_eq!(after.baseline,before.baseline);
         }
@@ -2257,7 +2257,7 @@ fn independent_current_risks_keep_their_configured_action_and_warn_recovers_with
 
 #[test]
 fn managed_multi_main_membership_preserves_continuity_and_fast_risk_across_join_exit_and_pid_reuse() {
-    use claude_watch_core::channel::ChannelPermitState;
+    use agent_watch_core::channel::ChannelPermitState;
     for family in ["claude","openai"] {
         let (_dir,store)=setup_store(); let now=1_710_000_000.; seed_receipts(&store,now,"JP");
         let enforcer=Arc::new(LocalTunnelEnforcer::new("multi-main-authority"));
@@ -2279,7 +2279,7 @@ fn managed_multi_main_membership_preserves_continuity_and_fast_risk_across_join_
             egress:configured_egress(&store,now+1.,"8.8.8.8","JP"),local_guard:fixture_local(),observed_at:now+1.,
         }).unwrap();
         assert_eq!(risk.families[family].permit_state,ChannelPermitState::Revoked);
-        assert_eq!(claude_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"][family]["reason_code"],"egress_ip_changed");
+        assert_eq!(agent_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"][family]["reason_code"],"egress_ip_changed");
         assert_eq!(sessions.load(now+1.).unwrap().unwrap().baseline,before.baseline);
     }
 }
@@ -2305,8 +2305,8 @@ impl ChannelSystem {
 
 #[test]
 fn pre_dial_egress_gate_coalesces_concurrent_connects_and_blocks_zero_bytes_after_5s_idle_ip_drift() {
-    use claude_watch_core::channel::ChannelPermitState;
-    use claude_watch_runtime::egress_watch::{
+    use agent_watch_core::channel::ChannelPermitState;
+    use agent_watch_runtime::egress_watch::{
         format_vpn_epoch_id, LiveEgressSnapshot, PreDialEgressGate,
     };
     use std::sync::{atomic::AtomicUsize, Barrier, Mutex};
@@ -2471,7 +2471,7 @@ fn pre_dial_egress_gate_coalesces_concurrent_connects_and_blocks_zero_bytes_afte
     let snap = supervisor.handle_event(drift_ev).unwrap();
     assert_eq!(snap.families["claude"].permit_state, ChannelPermitState::Revoked);
 
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     assert_eq!(frame["live_egress"]["ip"], "126.99.88.77");
     assert_eq!(frame["live_egress"]["city"], "Tokyo");
     assert_eq!(frame["live_egress"]["asn"], "AS2516");
@@ -2490,7 +2490,7 @@ fn pre_dial_egress_gate_coalesces_concurrent_connects_and_blocks_zero_bytes_afte
 
 #[test]
 fn transition_hold_cuts_live_sockets_at_0ms_and_egress_watch_publishes_when_ai_is_closed() {
-    use claude_watch_runtime::egress_watch::{
+    use agent_watch_runtime::egress_watch::{
         spawn_egress_watch_worker, ActiveUpstreamTarget, IpGeoMetadata,
     };
 
@@ -2582,14 +2582,14 @@ fn transition_hold_cuts_live_sockets_at_0ms_and_egress_watch_publishes_when_ai_i
     ew_handle.request_immediate_probe();
     let _ = ew_worker.join();
 
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     assert_eq!(frame["live_egress"]["ip"], "126.10.20.30");
     assert_eq!(frame["live_egress"]["selected_node"], "JP-05");
 }
 
 #[test]
 fn supervisor_enforces_non_cn_country_city_asn_and_hosting_residence_drift_codes() {
-    use claude_watch_core::channel::ChannelPermitState;
+    use agent_watch_core::channel::ChannelPermitState;
 
     for (scenario, next_ip, next_country, next_city, next_asn, is_hosting, expected_code) in [
         ("country_jump_us", "8.8.4.4", "US", "Tokyo", "AS2516", false, "egress_country_changed"),
@@ -2641,7 +2641,7 @@ fn supervisor_enforces_non_cn_country_city_asn_and_hosting_residence_drift_codes
             "scenario {scenario} must immediately revoke channel"
         );
         assert_eq!(
-            claude_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],
+            agent_watch_runtime::channel_policy_status::read_frame(&store)["authoritative_permits"]["claude"]["reason_code"],
             expected_code,
             "scenario {scenario} expected reason_code {expected_code}"
         );
@@ -2650,7 +2650,7 @@ fn supervisor_enforces_non_cn_country_city_asn_and_hosting_residence_drift_codes
 
 #[test]
 fn gateway_intercepts_watch_bypass_blocked_domain_with_403_zero_upstream_dials_and_alert_notice() {
-    use claude_watch_runtime::{
+    use agent_watch_runtime::{
         channel_enforcer::BypassBlockedNotice,
         events::{EventFields, EventStore},
     };
@@ -2768,7 +2768,7 @@ fn gateway_intercepts_watch_bypass_blocked_domain_with_403_zero_upstream_dials_a
 
 #[test]
 fn controlled_browser_token_supervision_permits_when_desktop_closed_and_cuts_0ms_on_drift_without_personal_chrome() {
-    use claude_watch_core::channel::{
+    use agent_watch_core::channel::{
         BackendCoverageScope, ChannelPermitState, NetworkBackendKind,
     };
 
@@ -2807,7 +2807,7 @@ fn controlled_browser_token_supervision_permits_when_desktop_closed_and_cuts_0ms
     let mut session = SessionStore::for_family(store.clone(), "claude")
         .begin_verified(&receipts, &audit, &egress, now)
         .unwrap();
-    session.state = claude_watch_core::session::Phase::Active;
+    session.state = agent_watch_core::session::Phase::Active;
     session.bound_at = Some(now);
     session.extra.insert(
         "channel_processes_v1".into(),

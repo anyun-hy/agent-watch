@@ -12,7 +12,7 @@ use crate::{
     services::ServiceSystem,
     storage::{sha256, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
 };
@@ -119,7 +119,7 @@ pub struct Macos<R: ReadRunner, T: Transport, M: Mutator> {
     pub probes: std::sync::Arc<dyn crate::online_probes::OnlineProbes>,
 }
 
-fn observed_identity(identity: &claude_watch_system::ProcessKernelIdentity) -> Value {
+fn observed_identity(identity: &agent_watch_system::ProcessKernelIdentity) -> Value {
     json!({"pid":identity.pid,"uid":identity.uid,"executable":identity.executable_path,
         "start_seconds":identity.start_seconds,"start_microseconds":identity.start_microseconds,"audit_token":identity.audit_token})
 }
@@ -295,7 +295,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
     }
     fn helper(&self) -> Value {
         let path =
-            std::path::Path::new("/Library/Application Support/ClaudeWatch/claude-watch-admin.sh");
+            std::path::Path::new("/Library/Application Support/AgentWatch/watch-admin.sh");
         let meta = fs::symlink_metadata(path).ok();
         let parent = path.parent().and_then(|p| fs::symlink_metadata(p).ok());
         let root = meta.as_ref().is_some_and(|m| {
@@ -579,9 +579,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                     record.uid == uid
                                         && record.executable
                                             == process["executable"].as_str().unwrap_or("")
-                                        && claude_watch_core::processes::normalized_stamp(
+                                        && agent_watch_core::processes::normalized_stamp(
                                             &record.start_stamp,
-                                        ) == claude_watch_core::processes::normalized_stamp(
+                                        ) == agent_watch_core::processes::normalized_stamp(
                                             process["stamp"].as_str().unwrap_or(""),
                                         )
                                 })
@@ -631,26 +631,65 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         };
         let mut managed_endpoint: Option<String> = None;
         let mut managed_runtime_state: Option<crate::managed_vpn::ManagedVpnRuntimeState> = None;
-        if c.effective_vpn_source_mode() == claude_watch_core::vpn_profile::VpnSourceMode::Managed {
+        let mut managed_host_relay: Option<String> = None;
+        if c.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed {
             selected = crate::managed_vpn::MANAGED_VPN_SOURCE;
-            tun = "not_required";
+            let relay_via_host = c.managed_relays_via_host_vpn();
             let st = crate::managed_vpn::read_runtime_state(&self.storage);
             let live_ep = crate::managed_vpn::active_upstream_endpoint(&self.storage);
-            if let Some(ep) = live_ep {
-                proxy = "ok";
-                let node_name = st
-                    .node_name
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("独立内置节点");
-                detail = format!("独立内置 VPN 运行中（{node_name}，不影响本机 VPN）");
-                managed_endpoint = Some(ep);
+            let live_host_relay = if relay_via_host {
+                crate::managed_vpn::detect_active_host_relay_summary(&self.storage)
+                    .or_else(|| st.host_relay_target.clone())
             } else {
-                proxy = "fail";
-                detail = st
-                    .error_message
-                    .clone()
-                    .unwrap_or_else(|| "独立内置 VPN 尚未启动或节点未选定".into());
+                None
+            };
+            managed_host_relay = live_host_relay.clone();
+            if relay_via_host {
+                if let (Some(ep), Some(relay_label)) = (live_ep, live_host_relay) {
+                    proxy = "ok";
+                    tun = "ok";
+                    let node_name = st
+                        .node_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("独立内置节点");
+                    detail = format!("独立内置 VPN 运行中（前置 {relay_label} → {node_name}）");
+                    managed_endpoint = Some(ep);
+                } else {
+                    proxy = "fail";
+                    tun = if crate::managed_vpn::detect_active_host_relay_summary(&self.storage)
+                        .is_some()
+                    {
+                        "ok"
+                    } else {
+                        "fail"
+                    };
+                    detail = st.error_message.clone().unwrap_or_else(|| {
+                        if tun == "fail" {
+                            "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（已阻断网卡直连）".into()
+                        } else {
+                            "独立内置 VPN 尚未启动或节点未选定".into()
+                        }
+                    });
+                }
+            } else {
+                tun = "not_required";
+                if let Some(ep) = live_ep {
+                    proxy = "ok";
+                    let node_name = st
+                        .node_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("独立内置节点");
+                    detail = format!("独立内置 VPN 运行中（{node_name}，不影响本机 VPN）");
+                    managed_endpoint = Some(ep);
+                } else {
+                    proxy = "fail";
+                    detail = st
+                        .error_message
+                        .clone()
+                        .unwrap_or_else(|| "独立内置 VPN 尚未启动或节点未选定".into());
+                }
             }
             managed_runtime_state = Some(st);
         } else if tun == "unknown" {
@@ -690,6 +729,15 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             }
             // 节点漂移仅提醒：selectionChanged 经 monitor_snapshot 进入公开快照，
             // 控制面板可见；断开只由 egress_ip_changed（出口 IP 确认变化）触发。
+        } else if selected == crate::managed_vpn::MANAGED_VPN_SOURCE {
+            if let Some(ref st) = managed_runtime_state {
+                let (_, _, projected_tag) = crate::managed_vpn::managed_tag_projection(
+                    c,
+                    st,
+                    managed_endpoint.as_deref(),
+                );
+                tag = projected_tag;
+            }
         }
         if proxy == "unknown" && unavailable.is_empty() {
             unavailable.push("proxy_sampling");
@@ -768,6 +816,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 identity["managed_pid"] = json!(st.pid);
                 identity["managed_revision"] = json!(node_revision);
                 identity["managed_interface"] = json!(st.outbound_interface);
+                identity["relay_via_host_vpn"] = json!(c.managed_relays_via_host_vpn());
+                identity["host_relay_target"] = json!(managed_host_relay);
             }
         } else if !selected.is_empty() {
             if let Some(ref chain) = controller_proxy_chain {
@@ -856,7 +906,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             } else if selected != "tag" && proxy == "ok" {
                 let endpoint = if c.proxy_url.trim().is_empty() { crate::network_client::default_proxy_url() } else { &c.proxy_url };
                 let url = url::Url::parse(endpoint).ok()
-                    .filter(|_| claude_watch_core::config::valid_loopback_proxy(endpoint))
+                    .filter(|_| agent_watch_core::config::valid_loopback_proxy(endpoint))
                     .ok_or_else(|| CoreError::new("proxy_listener_unavailable", "未取得受控代理监听端点"))?;
                 let port = url.port_or_known_default().ok_or_else(|| CoreError::new("proxy_listener_unavailable", "代理端口无效"))?;
                 let address = match url.host() {
@@ -946,8 +996,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 if round.system_processes.as_ref().and_then(|observation| observation.root_starts.get(pid)).copied() != Some(start)
                     || self.runner.process_start_time_any_user(*pid) != Some(start)
                     || ["uid", "executable", "stamp"].iter().any(|key| current[*key] != row[*key])
-                    || claude_watch_system::process_start_stamp(start.0).as_deref().map(claude_watch_core::processes::normalized_stamp)
-                        != row["stamp"].as_str().map(claude_watch_core::processes::normalized_stamp) {
+                    || agent_watch_system::process_start_stamp(start.0).as_deref().map(agent_watch_core::processes::normalized_stamp)
+                        != row["stamp"].as_str().map(agent_watch_core::processes::normalized_stamp) {
                     return Err(changed());
                 }
                 identities.push(json!({"pid":pid,"uid":0,"executable":row["executable"],
@@ -955,10 +1005,10 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 continue;
             }
             let current = self.runner.observed_process_identity(*pid).ok_or_else(changed)?;
-            let stamp = claude_watch_system::process_start_stamp(current.start_seconds);
+            let stamp = agent_watch_system::process_start_stamp(current.start_seconds);
             if row["uid"] != current.uid || row["executable"] != current.executable_path
-                || stamp.as_deref().map(claude_watch_core::processes::normalized_stamp)
-                    != row["stamp"].as_str().map(claude_watch_core::processes::normalized_stamp)
+                || stamp.as_deref().map(agent_watch_core::processes::normalized_stamp)
+                    != row["stamp"].as_str().map(agent_watch_core::processes::normalized_stamp)
                 || !round.identities.get(pid).is_some_and(|expected|
                     expected.uid == current.uid && expected.executable == current.executable_path
                         && expected.start_seconds == current.start_seconds && expected.start_microseconds == current.start_microseconds) {
@@ -969,7 +1019,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         Ok(identities)
     }
     fn local_for_target_using(
-        &self, c: &Config, target: claude_watch_core::processes::LaunchTarget,
+        &self, c: &Config, target: agent_watch_core::processes::LaunchTarget,
         round: Option<&ProcessRound>, max_round_age: f64,
     ) -> Result<Value> {
         let mut local = self.local_facts_from_round(c, round, max_round_age)?;
@@ -994,11 +1044,11 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             );
         }
         if target.cli() {
-            let overrides = if target == claude_watch_core::processes::LaunchTarget::ClaudeCli {
+            let overrides = if target == agent_watch_core::processes::LaunchTarget::ClaudeCli {
                 crate::config_store::cli_proxy_overrides(&self.runner, &self.storage.paths.home)
             } else { Ok(Vec::new()) };
             local["cli_proxy"] = match overrides {
-                Ok(values) => claude_watch_core::audit::cli_proxy_state(local["verified_proxy_url"].as_str(), &values),
+                Ok(values) => agent_watch_core::audit::cli_proxy_state(local["verified_proxy_url"].as_str(), &values),
                 Err(error) => json!({"state":"unknown","detail":error.message}),
             };
         }
@@ -1017,14 +1067,14 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             .and_then(Value::as_str)
             .unwrap_or("");
         let managed_mode = config.effective_vpn_source_mode()
-            == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+            == agent_watch_core::vpn_profile::VpnSourceMode::Managed
             || local.get("mode").and_then(Value::as_str)
                 == Some(crate::managed_vpn::MANAGED_VPN_SOURCE);
         let managed_proxy = if managed_mode {
             local
                 .get("verified_proxy_url")
                 .and_then(Value::as_str)
-                .filter(|s| claude_watch_core::config::valid_loopback_proxy(s))
+                .filter(|s| agent_watch_core::config::valid_loopback_proxy(s))
                 .map(str::to_owned)
         } else {
             None
@@ -1065,7 +1115,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         scope.spawn(move || network.service_metadata("openai_api")),
                     )
                 });
-                let stun_task = refresh_stun.then(|| {
+                let stun_task = (refresh_stun && !managed_mode).then(|| {
                     scope.spawn(move || {
                         let probe = crate::online_probes::default_stun_value();
                         (probe, native::now())
@@ -1106,7 +1156,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         && data
                             .get("ip")
                             .and_then(Value::as_str)
-                            .and_then(claude_watch_core::network::public_unicast)
+                            .and_then(agent_watch_core::network::public_unicast)
                             .as_deref()
                             == Some(ip)
                 });
@@ -1157,7 +1207,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
-                    if let Some(norm_city) = claude_watch_core::slot_passport::canonical_city(
+                    if let Some(norm_city) = agent_watch_core::slot_passport::canonical_city(
                         country.as_deref(),
                         raw_region,
                         raw_city,
@@ -1202,7 +1252,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     let other_ip = lookup_data
                         .or(returned.as_ref())
                         .and_then(|data| data["ip"].as_str())
-                        .and_then(claude_watch_core::network::public_unicast);
+                        .and_then(agent_watch_core::network::public_unicast);
                     let actual_conflict = other_ip.as_deref().is_some_and(|other| other != ip);
                     let (source, message) = if actual_conflict {
                         (
@@ -1240,7 +1290,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         let returned_ip = data
                             .get("ip")
                             .and_then(Value::as_str)
-                            .and_then(claude_watch_core::network::public_unicast);
+                            .and_then(agent_watch_core::network::public_unicast);
                         let ip_bound = match returned_ip.as_deref() {
                             Some(value) => value == ip,
                             None => fallback.query == ip,
@@ -1273,7 +1323,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty());
                                 if let Some(norm_city) =
-                                    claude_watch_core::slot_passport::canonical_city(
+                                    agent_watch_core::slot_passport::canonical_city(
                                         country.as_deref(),
                                         fb_region,
                                         fb_city,
@@ -1367,21 +1417,32 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         let measured_ip = trace
             .get("ip")
             .and_then(Value::as_str)
-            .and_then(claude_watch_core::network::public_unicast);
-        let stun = match fresh_stun {
-            Some((probe, recorded_at)) => {
-                let store = crate::receipt_store::ReceiptStore {
-                    storage: self.storage.clone(),
-                };
-                let _ = store.record_stun_for_network(
-                    &probe,
-                    context,
-                    measured_ip.as_deref(),
-                    recorded_at,
-                );
-                probe
+            .and_then(agent_watch_core::network::public_unicast);
+        let stun = if managed_mode {
+            let now = native::now();
+            json!({
+                "complete": true,
+                "managed_sandbox_blocked": true,
+                "started_at": now,
+                "finished_at": now,
+                "observations": [],
+            })
+        } else {
+            match fresh_stun {
+                Some((probe, recorded_at)) => {
+                    let store = crate::receipt_store::ReceiptStore {
+                        storage: self.storage.clone(),
+                    };
+                    let _ = store.record_stun_for_network(
+                        &probe,
+                        context,
+                        measured_ip.as_deref(),
+                        recorded_at,
+                    );
+                    probe
+                }
+                None => self.stun_fact_for_network(context, measured_ip.as_deref()),
             }
-            None => self.stun_fact_for_network(context, measured_ip.as_deref()),
         };
         let mut result = json!({"stun":stun,"trace":trace,"geo":geo,"asn":asn_value,"ip_intel":lookup,"netcoffee_lookup":lookup,"query_errors":query_errors,
             "source_times":{"trace":egress.finished_at,"geo":geo_sampled_at,"asn":asn_value.get("registered_queried_at").or_else(||asn_value.get("queried_at"))}});
@@ -1449,8 +1510,8 @@ fn network_identity(environment: &Value) -> Value {
         "service_id":environment.pointer("/network/service_id")})
 }
 impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
-    fn check_preview_compatibility(&self, target: claude_watch_core::processes::LaunchTarget) -> Result<()> {
-        use claude_watch_core::processes::LaunchTarget;
+    fn check_preview_compatibility(&self, target: agent_watch_core::processes::LaunchTarget) -> Result<()> {
+        use agent_watch_core::processes::LaunchTarget;
         if !matches!(target, LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop) { return Ok(()); }
         let discovery = crate::target_discovery::DiscoveryHandle::for_home(&self.storage.paths.home);
         let snapshot = discovery.refresh(&self.runner, native::now());
@@ -1475,17 +1536,17 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
     fn local_for_target(
         &self,
         c: &Config,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
     ) -> Result<Value> {
         self.local_for_target_using(c, target, None, crate::process_disposition::INTENT_TTL)
     }
     fn local_from_process_round_with_max_age(
-        &self, c: &Config, target: claude_watch_core::processes::LaunchTarget,
+        &self, c: &Config, target: agent_watch_core::processes::LaunchTarget,
         round: &ProcessRound, max_round_age: f64,
     ) -> Result<Value> {
         self.local_for_target_using(c, target, Some(round), max_round_age)
     }
-    fn network_and_local(&self, c: &Config, target: claude_watch_core::processes::LaunchTarget) -> Result<(Value, Value)> {
+    fn network_and_local(&self, c: &Config, target: agent_watch_core::processes::LaunchTarget) -> Result<(Value, Value)> {
         let local = self.local_for_target(c, target)?;
         Ok((network_identity(&local), local))
     }
@@ -1498,16 +1559,16 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
         &mut self,
         c: &Config,
         l: &Value,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
     ) -> Result<Value> {
         // A launch audit only measures the service this target supervises: the
         // other family's endpoint must never decide whether this one launches.
         // The environment view opts into both explicitly through `online`.
         let openai = matches!(
             target.provider(),
-            claude_watch_core::processes::Provider::Codex
-                | claude_watch_core::processes::Provider::Chatgpt
-                | claude_watch_core::processes::Provider::Openai
+            agent_watch_core::processes::Provider::Codex
+                | agent_watch_core::processes::Provider::Chatgpt
+                | agent_watch_core::processes::Provider::Openai
         );
         self.online_facts(c, l, !openai, openai, false)
     }
@@ -1515,19 +1576,19 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
         &mut self,
         c: &Config,
         l: &Value,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         refresh_stun: bool,
     ) -> Result<Value> {
         let openai = matches!(
             target.provider(),
-            claude_watch_core::processes::Provider::Codex
-                | claude_watch_core::processes::Provider::Chatgpt
-                | claude_watch_core::processes::Provider::Openai
+            agent_watch_core::processes::Provider::Codex
+                | agent_watch_core::processes::Provider::Chatgpt
+                | agent_watch_core::processes::Provider::Openai
         );
         self.online_facts(c, l, !openai, openai, refresh_stun)
     }
     fn refresh_leaks(&mut self, local: &Value, include_webrtc: bool) -> Result<(Option<Value>, Option<Value>)> {
-        use claude_watch_core::evidence::{EvidenceAction, EvidencePurpose, EvidenceRequest, ProbeKind};
+        use agent_watch_core::evidence::{EvidenceAction, EvidencePurpose, EvidenceRequest, ProbeKind};
         // The evidence thread already collected these receipts before its
         // revalidation audit. It must never wait on its own IPC listener.
         if !self.request_evidence { return Ok((None, None)); }
@@ -1540,10 +1601,28 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
             kinds: if include_webrtc { vec![ProbeKind::Dns, ProbeKind::WebRtc] } else { vec![ProbeKind::Dns] },
             expected_context: Some(context.into()), expected_ip: None, force: false };
         crate::evidence_client::request_daemon_evidence(&self.storage.paths, &request,
-            Duration::from_secs(claude_watch_core::evidence::REQUEST_TIMEOUT_SECONDS))?;
+            Duration::from_secs(agent_watch_core::evidence::REQUEST_TIMEOUT_SECONDS))?;
         Ok((None, None))
     }
     fn refresh_stun(&mut self, context: &str) -> Result<Option<Value>> {
+        let is_managed = crate::config_store::ConfigStore {
+            storage: self.storage.clone(),
+        }
+        .load()
+        .ok()
+        .is_some_and(|c| {
+            c.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+        });
+        if is_managed {
+            let now = native::now();
+            return Ok(Some(json!({
+                "complete": true,
+                "managed_sandbox_blocked": true,
+                "started_at": now,
+                "finished_at": now,
+                "observations": [],
+            })));
+        }
         // A launch gate must judge a fresh round, so probe now and persist the
         // receipt; `online_facts` then reads this just-written observation.
         let probe = crate::online_probes::default_stun_value();
@@ -1611,7 +1690,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
     fn setup_updater_state(&self, _: &Config) -> Result<Value> {
         ServiceSystem::service_job(self, "updater")
     }
-    fn packaged_backend(&self) -> Option<claude_watch_core::channel::NetworkBackendKind> {
+    fn packaged_backend(&self) -> Option<agent_watch_core::channel::NetworkBackendKind> {
         let mut directories = vec![self.storage.paths.watch().join("runtime"), self.storage.paths.base().join("bin")];
         if let Ok(exe) = std::env::current_exe() {
             if let Some(parent) = exe.parent() { directories.push(parent.to_path_buf()); }
@@ -1622,7 +1701,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
             || path.join("components.json").is_file() || path.join("watch-sandbox-launcher").is_file())
             .and_then(|path| crate::sandbox_launch::lookup_packaged_network_backend(&path))
     }
-    fn vpn_observation(&self, expectation: &claude_watch_core::vpn::VpnExpectation) -> Result<claude_watch_core::vpn::VpnObservation> {
+    fn vpn_observation(&self, expectation: &agent_watch_core::vpn::VpnExpectation) -> Result<agent_watch_core::vpn::VpnObservation> {
         use crate::vpn_observer::{resolve_vpn_controller_credentials, HttpControllerVpnReader};
         if expectation.proxy_mode != "tag" {
             return Err(CoreError::new("vpn_observation_unavailable", "首次 VPN 预期确认目前仅支持已核验的 TAG 入口"));
@@ -1635,7 +1714,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
         let snapshot_probe = |timeout| crate::vpn_observer::read_vpn_kernel_snapshot(&self.runner, timeout);
         // The reader records the real start time; slow or stale samples must
         // expire instead of being renewed at the time setup receives them.
-        Ok(reader.read_observation_with_snapshot_probe(expectation, true, 1, claude_watch_core::vpn::VpnEpoch {
+        Ok(reader.read_observation_with_snapshot_probe(expectation, true, 1, agent_watch_core::vpn::VpnEpoch {
             observer_boot_id: uuid::Uuid::new_v4().to_string(), change_generation: 1,
         }, native::now(), &snapshot_probe))
     }
@@ -1714,7 +1793,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> ServiceSystem for Macos<R, T, M> {
     fn watchdog_state(&self) -> Result<Value> {
         let job = self.service_job("watchdog")?;
         let target =
-            std::path::Path::new("/Library/Application Support/ClaudeWatch/timezone.target");
+            std::path::Path::new("/Library/Application Support/AgentWatch/timezone.target");
         let value = fs::symlink_metadata(target)
             .ok()
             .filter(|m| {
@@ -1727,7 +1806,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> ServiceSystem for Macos<R, T, M> {
             .and_then(|_| fs::read_to_string(target).ok())
             .map(|v| v.trim().to_owned());
         let last_success =
-            std::path::Path::new("/Library/Application Support/ClaudeWatch/timezone.last-success");
+            std::path::Path::new("/Library/Application Support/AgentWatch/timezone.last-success");
         let last_success_at = crate::service_native::read_receipt_timestamp(last_success, 0);
         Ok(
             json!({"registered":job["registered"],"target":value,"last_success_at":last_success_at,"trusted":job["trusted"],"source":"root timezone target and fixed launchd definition"}),
@@ -1740,7 +1819,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> ServiceSystem for Macos<R, T, M> {
         self.storage
             .paths
             .home
-            .join("Library/Application Support/ClaudeWatch/runtime/watch-engine")
+            .join("Library/Application Support/AgentWatch/runtime/watch-engine")
             .is_file()
     }
     fn apply_service(&mut self, a: &Value) -> Result<()> {

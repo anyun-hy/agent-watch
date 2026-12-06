@@ -1,4 +1,4 @@
-use claude_watch_core::{
+use agent_watch_core::{
     audit::{self, AuditInput},
     config::Config,
     observation, presentation,
@@ -324,7 +324,7 @@ fn malformed_history_or_identity_never_panics_or_grants_launch_permission() {
 
 #[test]
 fn observation_targets_share_network_policy_without_claude_specific_requirements() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     let mut input = case();
     input["local"]["guard"] = json!(false);
     input["local"]["guard_state"] = json!("disabled");
@@ -451,8 +451,18 @@ fn stun_requires_a_public_accepted_response_and_preserves_mismatch_risk() {
         .unwrap()
         .contains(&json!("stun")));
 
+    // Upstream proxy disabled UDP: all STUN servers timed out with 0 public candidates
+    // while verified HTTP egress is intact -> treated as zero-exposure `ok`, never blocking launch.
+    let mut udp_disabled = case();
+    udp_disabled["online"]["stun"]["observations"] = json!([{"status":"timeout","address":""}]);
+    udp_disabled["config"] = json!({"require_stun": true});
+    assert_eq!(row(&evaluate(&udp_disabled), "stun")["state"], "ok");
+    assert!(!evaluate(&udp_disabled)["blocked"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("stun")));
+
     for observation in [
-        json!({"status":"timeout","address":""}),
         json!({"status":"ok","address":"10.0.0.1"}),
         json!({"status":"ok","address":"1.1.1.1","accepted":false}),
         json!({"status":"ok","address":"1.1.1.1","deadline_exceeded":true}),

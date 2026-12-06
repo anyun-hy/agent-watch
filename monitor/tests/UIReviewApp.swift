@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 @main
-struct ClaudeWatchUIReviewApp: App {
+struct AgentWatchUIReviewApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var session = UIReviewSession()
 
     var body: some Scene {
-        WindowGroup("Claude Watch UI Review") {
+        WindowGroup("Agent Watch UI Review") {
             UIReviewRoot(session: session)
         }
         .defaultSize(width: 1240, height: 820)
@@ -348,7 +348,7 @@ private enum UIReviewFixtures {
                                        started: "2026-10-19 10:00:00", detail: "模拟监控状态，仅供界面验收。", alerts: "无"),
                         installed: true, autoStart: true, keepAlive: true, hasBaseline: true, stderrBytes: 0,
                         processes: processes, events: events, proxy: proxy, proxyError: nil,
-                        logPath: "/tmp/claude-watch-ui-review.log", backendVersion: "2.2.0-fixture",
+                        logPath: "/tmp/agent-watch-ui-review.log", backendVersion: "2.2.0-fixture",
                         monitoredApps: ["claude", "codex", "chatgpt"])
     }
 

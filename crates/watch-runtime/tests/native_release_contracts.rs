@@ -1,5 +1,5 @@
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_runtime::{
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_runtime::{
     app_lifecycle::{LifecycleOs, BUNDLE_ID},
     release_native::{
         FixedCommand, FixedCommandExecutor, FixedOutput, NativeRelease, NativeReleasePaths,
@@ -49,12 +49,12 @@ fn supervised_restart_uses_shared_snapshot_verifier_for_worker_health() {
     fs::create_dir(&home).unwrap();
     let paths = NativeReleasePaths::derive(&home);
     fs::create_dir_all(paths.base.join("state")).unwrap();
-    let now = claude_watch_runtime::native::now();
+    let now = agent_watch_runtime::native::now();
     let stamp = "Mon Oct 26 20:45:10 2026";
     let worker = serde_json::json!({"pid":102,"parent":100,"uid":501,"executable":paths.base.join("runtime/watch-engine"),"start_seconds":1000,"start_microseconds":1,"start_stamp":stamp});
     let inventory = serde_json::json!({"schema":1,"status":"ok","uid":501,"started_at":now,"finished_at":now,"state":"ok","truncated":false,"processes":[worker.clone()],"unavailable":[],"exited":[],"requested_count":1});
     let accepted = serde_json::json!({"health":{"state":"running","pid":102,"started":stamp}});
-    let fake=Fake{calls:vec![],replies:vec![ok("state = running\npid = 77\n"),ok(""),ok("gui/501/io.local.claudewatch.agent = {\nstate = running\npid = 100\nresource coalition = {\nstate = active\n}\n}\n"),ok(&inventory.to_string()),ok(&accepted.to_string())].into()};
+    let fake=Fake{calls:vec![],replies:vec![ok("state = running\npid = 77\n"),ok(""),ok("gui/501/io.local.watchpanel.agent = {\nstate = running\npid = 100\nresource coalition = {\nstate = active\n}\n}\n"),ok(&inventory.to_string()),ok(&accepted.to_string())].into()};
     let mut release = NativeRelease::new(fake, paths.clone(), 501);
     fs::write(
         paths.base.join("state/heartbeat"),
@@ -87,11 +87,11 @@ fn architecture_and_agent_restart_are_fixed_commands() {
     assert_eq!(calls[0].program, Path::new("/usr/bin/uname"));
     assert_eq!(
         calls[1].args,
-        ["print", "gui/501/io.local.claudewatch.agent"]
+        ["print", "gui/501/io.local.watchpanel.agent"]
     );
     assert_eq!(
         calls[2].args,
-        ["kickstart", "-k", "gui/501/io.local.claudewatch.agent"]
+        ["kickstart", "-k", "gui/501/io.local.watchpanel.agent"]
     );
     assert!(calls.iter().all(|x| x.timeout <= Duration::from_secs(125)));
 }
@@ -214,7 +214,7 @@ fn stop_app_keeps_the_complete_executable_path_when_it_contains_spaces() {
 #[test]
 fn validate_bundle_uses_plutil_json_for_all_metadata_without_reading_plist_bytes() {
     let suffix = Uuid::new_v4();
-    let app = std::env::temp_dir().join(format!("claude-watch-native-release-{suffix}.app"));
+    let app = std::env::temp_dir().join(format!("agent-watch-native-release-{suffix}.app"));
     let resources = app.join("Contents/Resources");
     fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     fs::create_dir_all(&resources).unwrap();
@@ -327,7 +327,7 @@ fn derived_paths_preserve_product_data_boundary() {
     let paths = NativeReleasePaths::derive(Path::new("/Users/test"));
     assert_eq!(
         paths.base,
-        Path::new("/Users/test/Library/Application Support/ClaudeWatch")
+        Path::new("/Users/test/Library/Application Support/AgentWatch")
     );
     assert_eq!(paths.watch, paths.base.join("switcher"));
     assert_eq!(paths.backend, paths.base.join("claude-watch.sh"));
@@ -465,7 +465,7 @@ fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted
     for name in required {
         let content = if name == "BuildIdentity.json" { identity.clone() } else { format!("owned {name}") };
         fs::write(resources.join(name), content.as_bytes()).unwrap();
-        hashes.insert(name.to_owned(), serde_json::json!(claude_watch_runtime::storage::sha256(content.as_bytes())));
+        hashes.insert(name.to_owned(), serde_json::json!(agent_watch_runtime::storage::sha256(content.as_bytes())));
     }
     let manifest = serde_json::json!({"Architecture":"arm64","ProductVersion":"4.0.0",
         "BackendVariant":"rust-candidate","NetworkBackend":"seatbelt","RuntimeSchema":2,
@@ -500,7 +500,7 @@ fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted
 
     let mut unexpected = manifest.clone();
     fs::write(resources.join("switcher.py"), b"retired dependency").unwrap();
-    unexpected["RuntimeHashes"]["switcher.py"] = serde_json::json!(claude_watch_runtime::storage::sha256(b"retired dependency"));
+    unexpected["RuntimeHashes"]["switcher.py"] = serde_json::json!(agent_watch_runtime::storage::sha256(b"retired dependency"));
     let unexpected_error = validate(&unexpected).unwrap_err();
     assert_eq!(unexpected_error.code, "release_identity_mismatch", "explicit optional provenance must not allow arbitrary extra components");
     assert!(unexpected_error.message.contains("缺少：无"));

@@ -16,7 +16,7 @@ pub use flow::{app_identity, perform, LayoutPlan, Outcome};
 pub use layout::Layout;
 pub use runner::{Output, RunMode, Runner, SystemRunner};
 
-use claude_watch_core::error::CoreError;
+use agent_watch_core::error::CoreError;
 
 /// One blocking condition: the flow stops and nothing further is executed.
 pub fn blocked(message: impl Into<String>) -> CoreError {

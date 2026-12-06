@@ -1,9 +1,9 @@
 mod support;
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     tag_flow::{self, CommandEvidence, Flow},
 };
-use claude_watch_runtime::fakeip_probe::{self, Input, SampledFlow, Source};
+use agent_watch_runtime::fakeip_probe::{self, Input, SampledFlow, Source};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 use support::oracle;
@@ -314,10 +314,10 @@ fn disk_redir_host_requires_live_same_core_mapping_and_unchanged_identities() {
 #[test]
 #[ignore = "read-only current TAG, running processes and DNS; no configuration or state writes"]
 fn current_tag_connections_correlate_through_production_sampler_readonly() {
-    use claude_watch_runtime::{commands::SystemRunner, config_store::ConfigStore,
+    use agent_watch_runtime::{commands::SystemRunner, config_store::ConfigStore,
         sampler::Sampler, storage::{Paths, StateStore}};
     let paths = Paths::new(std::env::var_os("HOME").expect("current user home")).unwrap();
-    paths.require_owner(claude_watch_system::effective_uid()).unwrap();
+    paths.require_owner(agent_watch_system::effective_uid()).unwrap();
     let storage = StateStore::new(paths.clone());
     let config = ConfigStore { storage: storage.clone() }.load().unwrap();
     let runner = SystemRunner::development().unwrap().with_listener_cache(storage);

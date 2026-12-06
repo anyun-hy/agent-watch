@@ -1,5 +1,5 @@
 //! Best-effort, bounded event writer. Producers never wait for filesystem I/O.
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     events::{EventFields, EventStore, SamplingDiagnostics},
     storage::StateStore,
 };
@@ -252,7 +252,7 @@ impl GuardHistory {
             .map(|rows| rows.iter().collect()).unwrap_or_else(|| vec![receipt]);
         for row in rows {
             let family = row["family"].as_str();
-            if family.is_some_and(|f| claude_watch_core::policy::PolicyCatalog::family(f).is_none()) {
+            if family.is_some_and(|f| agent_watch_core::policy::PolicyCatalog::family(f).is_none()) {
                 continue;
             }
             self.families.entry(family.unwrap_or("claude").into()).or_default()
@@ -277,7 +277,7 @@ impl FamilyGuardHistory {
         {
             "disabled".to_owned()
         } else {
-            claude_watch_core::guard_event::state(guard["state"].as_str()).to_owned()
+            agent_watch_core::guard_event::state(guard["state"].as_str()).to_owned()
         };
         if let Some(ended) = uuid(&receipt["ended_session_id"]) {
             if session.as_deref() != Some(ended.as_str()) || current != "idle" {
@@ -298,7 +298,7 @@ impl FamilyGuardHistory {
         let reason = guard["reason"]["code"]
             .as_str()
             .or_else(|| receipt["code"].as_str());
-        let code = claude_watch_core::guard_event::reason(reason);
+        let code = agent_watch_core::guard_event::reason(reason);
         let changed = self
             .last
             .as_ref()
@@ -427,7 +427,7 @@ impl FamilyGuardHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_runtime::storage::Paths;
+    use agent_watch_runtime::storage::Paths;
     use serde_json::json;
     use std::{fs, time::Duration};
     fn fixture() -> (std::path::PathBuf, StateStore) {

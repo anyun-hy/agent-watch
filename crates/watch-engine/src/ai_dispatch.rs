@@ -1,10 +1,10 @@
 //! Read-only dispatch for the monitor's pure-Rust AI & edge-protocol probe (`ai-probe`).
 use crate::ip_intel_dispatch::resolve_controlled_proxy;
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     ai_probe,
     network_client::{NetworkClient, UreqTransport},
     storage::{Paths, StateStore},
@@ -26,7 +26,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
     let active_proxy = match resolve_controlled_proxy(&storage) {
         Ok(proxy) => proxy,
         Err(reason) => {
-            let now = claude_watch_runtime::native::now();
+            let now = agent_watch_runtime::native::now();
             return Ok(Some(json!({
                 "service": service,
                 "status": "error",

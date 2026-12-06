@@ -5,7 +5,7 @@
 //! request, change a policy, or turn historical presentation data into launch
 //! evidence.
 use crate::storage::StateStore;
-use claude_watch_core::{error::Result, presentation};
+use agent_watch_core::{error::Result, presentation};
 use serde_json::{json, Value};
 
 const CACHE: &str = "environment-valid-samples.json";
@@ -40,7 +40,7 @@ fn source_time(online: &Value, key: &str, now: f64) -> f64 {
 fn valid_ip(value: &Value) -> String {
     value
         .as_str()
-        .filter(|value| claude_watch_core::network::public_unicast(value).is_some())
+        .filter(|value| agent_watch_core::network::public_unicast(value).is_some())
         .unwrap_or("")
         .to_owned()
 }
@@ -57,7 +57,7 @@ fn stable_context(audit: &Value) -> bool {
         .or_else(|| audit["display_facts"]["local"]["context_transition"]["state"].as_str());
     transition == Some("stable")
         && audit["display_facts"]["local"]["proxy"] == "ok"
-        && audit["display_facts"]["local"]["tun"] == "ok"
+        && crate::managed_vpn::local_tun_satisfied(&audit["display_facts"]["local"])
 }
 
 /// A temporary sampling gap is not proof of a changed network. A saved display
@@ -210,7 +210,7 @@ fn present_rows(audit: &Value) -> Vec<Value> {
                 "/etc/localtime / 本轮出口时区".into(),
             ),
             "locale" => (
-                claude_watch_core::region::date_summary(local),
+                agent_watch_core::region::date_summary(local),
                 "本轮出口国家的地区与日期格式".into(),
                 "Foundation 日期模板 / AppleLocale / 本轮出口国家".into(),
             ),
@@ -231,7 +231,7 @@ fn present_rows(audit: &Value) -> Vec<Value> {
                 // exits, countries, http reference, sample time and the cached
                 // fallback banner.  Prefer it over a bare `current` lookup that
                 // reads a field the status value never carried.
-                let rendered = claude_watch_core::receipts::dns_row(&online["dns"]);
+                let rendered = agent_watch_core::receipts::dns_row(&online["dns"]);
                 (
                     text(&rendered, "current"),
                     text(&rendered, "reference"),
@@ -255,14 +255,22 @@ fn present_rows(audit: &Value) -> Vec<Value> {
                     .filter_map(|v| {
                         v["address"]
                             .as_str()
-                            .and_then(claude_watch_core::network::public_unicast)
+                            .and_then(agent_watch_core::network::public_unicast)
                     })
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .collect();
+                let managed_blocked = value["stun_probe"]["managed_sandbox_blocked"] == true
+                    || text(local, "mode") == crate::managed_vpn::MANAGED_VPN_SOURCE;
                 (
                     if candidates.is_empty() {
-                        "未取得公网 UDP 候选".into()
+                        if managed_blocked {
+                            "沙箱已阻断直连 UDP（零公网暴露）".into()
+                        } else if value["state"] == "ok" {
+                            "UDP 已关闭/阻断（零公网暴露）".into()
+                        } else {
+                            "未取得公网 UDP 候选".into()
+                        }
                     } else {
                         candidates.join("、")
                     },
@@ -289,7 +297,7 @@ fn present_rows(audit: &Value) -> Vec<Value> {
                 text(&local["rules"], "source"),
             ),
             "language" => (
-                claude_watch_core::audit::preferred_language(&local["language"])
+                agent_watch_core::audit::preferred_language(&local["language"])
                     .unwrap_or_else(|| "未取得".into()),
                 "英文偏好；与国家分开判断".into(),
                 "系统 AppleLanguages / 应用语言设置".into(),

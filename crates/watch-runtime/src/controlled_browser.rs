@@ -23,7 +23,7 @@ use crate::{
     storage::StateStore,
     target_discovery::select_controlled_browser,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{BoundProcessToken, PolicyVersion},
     config::Config,
     controlled_launch::{
@@ -36,7 +36,7 @@ use claude_watch_core::{
     vpn::VpnObservation,
     vpn_profile::VpnSourceMode,
 };
-use claude_watch_system::{inspect_process_identity, list_descendant_pids};
+use agent_watch_system::{inspect_process_identity, list_descendant_pids};
 use ring::hmac;
 use serde_json::{json, Value};
 use std::{
@@ -244,7 +244,7 @@ struct SeatbeltLaunchContext {
     gateway_endpoint: String,
     executor_boot_id: String,
     policy_version: PolicyVersion,
-    vpn_epoch: Option<claude_watch_core::vpn::VpnEpoch>,
+    vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
 }
 
 fn resolve_sandbox_launcher_binary(storage: &StateStore) -> Result<PathBuf> {

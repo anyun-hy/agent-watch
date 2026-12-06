@@ -43,39 +43,49 @@ impl Layout {
         Self::new(
             home,
             PathBuf::from("/Applications/Agent Watch.app"),
-            PathBuf::from("/Library/Application Support/ClaudeWatch"),
-            PathBuf::from("/Library/LaunchDaemons/io.local.claudewatch.timezone.plist"),
+            PathBuf::from("/Library/Application Support/AgentWatch"),
+            PathBuf::from("/Library/LaunchDaemons/io.local.watchpanel.timezone.plist"),
             project,
             PathBuf::from("/private/tmp"),
             0,
         )
     }
     pub fn base(&self) -> PathBuf {
-        self.home.join("Library/Application Support/ClaudeWatch")
+        self.home.join("Library/Application Support/AgentWatch")
     }
     pub fn trash(&self) -> PathBuf {
         self.home.join(".Trash")
     }
     pub fn agent(&self) -> PathBuf {
         self.home
-            .join("Library/LaunchAgents/io.local.claudewatch.agent.plist")
+            .join("Library/LaunchAgents/io.local.watchpanel.agent.plist")
     }
     pub fn updater(&self) -> PathBuf {
+        self.home
+            .join("Library/LaunchAgents/io.local.watchpanel.update.plist")
+    }
+    pub fn legacy_agent(&self) -> PathBuf {
+        self.home
+            .join("Library/LaunchAgents/io.local.claudewatch.agent.plist")
+    }
+    pub fn legacy_updater(&self) -> PathBuf {
         self.home
             .join("Library/LaunchAgents/io.local.claudewatch.update.plist")
     }
     pub fn helper(&self) -> PathBuf {
-        self.system_root.join("claude-watch-admin.sh")
+        self.system_root.join("watch-admin.sh")
     }
     /// Everything Watch owns under the user's home. Nothing else is removed.
     pub fn data_paths(&self) -> Vec<PathBuf> {
         vec![
             self.base(),
+            self.home.join("Library/Application Support/ClaudeWatch"),
             self.home
                 .join("Library/Application Support/Claude Watch Accounts"),
             self.home.join(".cache/io.darwin.prefetch"),
             self.home.join(".cache/io.darwin.webcache"),
             self.home.join("Library/Preferences/io.local.watchpanel.plist"),
+            self.home.join("Library/Logs/AgentWatch"),
             self.home.join("Library/Logs/ClaudeWatch"),
             self.home.join("Library/Caches/io.local.watchpanel"),
             self.home.join("Library/WebKit/io.local.watchpanel"),
@@ -88,12 +98,21 @@ impl Layout {
         ]
     }
     pub fn agent_label(&self, uid: u32) -> String {
-        format!("gui/{uid}/io.local.claudewatch.agent")
+        format!("gui/{uid}/io.local.watchpanel.agent")
     }
     pub fn updater_label(&self, uid: u32) -> String {
-        format!("gui/{uid}/io.local.claudewatch.update")
+        format!("gui/{uid}/io.local.watchpanel.update")
     }
     pub fn helper_label(&self) -> String {
+        "system/io.local.watchpanel.timezone".into()
+    }
+    pub fn legacy_agent_label(&self, uid: u32) -> String {
+        format!("gui/{uid}/io.local.claudewatch.agent")
+    }
+    pub fn legacy_updater_label(&self, uid: u32) -> String {
+        format!("gui/{uid}/io.local.claudewatch.update")
+    }
+    pub fn legacy_helper_label(&self) -> String {
         "system/io.local.claudewatch.timezone".into()
     }
 }
@@ -111,7 +130,7 @@ mod tests {
         );
         assert_eq!(
             layout.helper(),
-            PathBuf::from("/Library/Application Support/ClaudeWatch/claude-watch-admin.sh")
+            PathBuf::from("/Library/Application Support/AgentWatch/watch-admin.sh")
         );
     }
 }

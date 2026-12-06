@@ -1,7 +1,7 @@
 //! Read-only policy application status from the supervisor's verified receipts.
 //! Listener readiness and legacy guard heartbeats are not execution acknowledgements.
 use crate::{channel_supervisor::ChannelSupervisor, storage::StateStore};
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         evaluate_channel_supervision_with_boot_id, ChannelEnforcementReceipt,
         ChannelEnforcementState, ChannelPermit, ChannelSupervisionVerdict, NetworkBackendKind,
@@ -11,7 +11,7 @@ use claude_watch_core::{
     config::Config,
     controlled_launch::ManagedLaunchInstance,
 };
-use claude_watch_system::ProcessKernelIdentity;
+use agent_watch_system::ProcessKernelIdentity;
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 
@@ -127,7 +127,7 @@ pub fn guard_summary(frame: &Value, config: &Config, now: f64) -> Value {
 }
 
 fn summarize(prepared: &StatusFrame<'_>, producer_current: impl FnOnce(&Value) -> bool) -> Value {
-    use claude_watch_core::{channel::ChannelPermitState, policy::PolicyCatalog};
+    use agent_watch_core::{channel::ChannelPermitState, policy::PolicyCatalog};
     let (frame, config, now) = (prepared.value, prepared.config, prepared.now);
     if !config.enabled || !config.guard_enabled {
         return json!({"status":"disabled","action":"observe"});
@@ -204,8 +204,8 @@ fn identity_value(identity: &ProcessKernelIdentity) -> Value {
 pub(crate) fn producer_is_current(value: &Value) -> bool {
     let producer = &value["producer_identity"];
     producer["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok())
-        .and_then(claude_watch_system::inspect_process_identity).as_ref().is_some_and(|identity|
-            identity.uid == claude_watch_system::effective_uid() && identity_value(identity) == *producer)
+        .and_then(agent_watch_system::inspect_process_identity).as_ref().is_some_and(|identity|
+            identity.uid == agent_watch_system::effective_uid() && identity_value(identity) == *producer)
 }
 
 /// Read-only explanation. It never grants a permit or changes registry state.
@@ -223,20 +223,20 @@ pub(crate) fn read_process_registry(store: &StateStore) -> ProcessRegistry {
 }
 
 pub(crate) fn process_protection(
-    store: &StateStore, value: &Value, identity: &claude_watch_core::processes::Identity,
-    kind: claude_watch_core::processes::Kind, now: f64,
+    store: &StateStore, value: &Value, identity: &agent_watch_core::processes::Identity,
+    kind: agent_watch_core::processes::Kind, now: f64,
 ) -> Value {
     process_protection_in_snapshot(store, value, identity, kind, now, &OnceCell::new(), &OnceCell::new())
 }
 
 pub(crate) fn process_protection_in_snapshot(
-    store: &StateStore, value: &Value, identity: &claude_watch_core::processes::Identity,
-    kind: claude_watch_core::processes::Kind, now: f64,
+    store: &StateStore, value: &Value, identity: &agent_watch_core::processes::Identity,
+    kind: agent_watch_core::processes::Kind, now: f64,
     policy_input: &OnceCell<Option<ProcessPolicy>>, registry_input: &OnceCell<ProcessRegistry>,
 ) -> Value {
-    use claude_watch_core::{controlled_launch::ManagedInstanceState, policy::PolicyCatalog};
+    use agent_watch_core::{controlled_launch::ManagedInstanceState, policy::PolicyCatalog};
     let mut result = json!({"state":"unknown","reason_code":"protection_evidence_unavailable","observed_at":now});
-    let Some(live) = claude_watch_system::inspect_process_identity(identity.pid).filter(|live|
+    let Some(live) = agent_watch_system::inspect_process_identity(identity.pid).filter(|live|
         live.uid == identity.uid && live.start_seconds == identity.start_seconds
             && live.start_microseconds == identity.start_microseconds && live.executable_path == identity.executable) else {
         result["reason_code"] = json!("current_process_identity_unverified"); return result;
@@ -265,7 +265,7 @@ pub(crate) fn process_protection_in_snapshot(
         ((inst.pid == identity.pid && inst.start_seconds == identity.start_seconds && inst.start_microseconds == identity.start_microseconds)
             || inst.controlled_subtree_pids.contains(&identity.pid)));
     let Some(inst) = instance else {
-        let digest = claude_watch_system::sha256_bytes_hex(live.audit_token.iter().map(u32::to_string).collect::<Vec<_>>().join(":").as_bytes());
+        let digest = agent_watch_system::sha256_bytes_hex(live.audit_token.iter().map(u32::to_string).collect::<Vec<_>>().join(":").as_bytes());
         let known_failed_member = raw_instances.as_array().into_iter().flatten().any(|instance|
             instance["executor_boot_id"] == boot && instance["process_visibility"]["observed_at"].as_f64().is_some_and(|at| fresh(at, now))
                 && instance["process_visibility"]["members"].as_array().into_iter().flatten().any(|member|
@@ -285,17 +285,17 @@ pub(crate) fn process_protection_in_snapshot(
     if !sandbox_valid || !fresh(inst.updated_at, now) {
         result["reason_code"] = json!("sandbox_identity_pending_or_stale"); return result;
     }
-    let matched_token = |token: &claude_watch_core::channel::BoundProcessToken|
+    let matched_token = |token: &agent_watch_core::channel::BoundProcessToken|
         token.pid == live.pid && token.uid == live.uid && token.start_seconds == live.start_seconds
             && token.start_microseconds == live.start_microseconds && token.audit_token == Some(live.audit_token);
-    let members: Vec<claude_watch_core::channel::BoundProcessToken> = serde_json::from_value(state["active_members"].clone()).unwrap_or_default();
+    let members: Vec<agent_watch_core::channel::BoundProcessToken> = serde_json::from_value(state["active_members"].clone()).unwrap_or_default();
     if !members.iter().any(matched_token) {
         result["reason_code"] = json!("current_member_token_unverified"); return result;
     }
     let audit_identity = live.audit_token.iter().map(u32::to_string).collect::<Vec<_>>().join(":");
-    result["audit_identity_digest"] = json!(claude_watch_system::sha256_bytes_hex(audit_identity.as_bytes()));
+    result["audit_identity_digest"] = json!(agent_watch_system::sha256_bytes_hex(audit_identity.as_bytes()));
     let raw_scope = &state["coverage_scope"];
-    let scope = serde_json::from_value::<claude_watch_core::channel::BackendCoverageScope>(raw_scope.clone()).ok();
+    let scope = serde_json::from_value::<agent_watch_core::channel::BackendCoverageScope>(raw_scope.clone()).ok();
     let complete_scope = ["configured_entries", "protected_pids", "unprotected_pids", "uncovered_boundaries"].iter()
         .all(|key| raw_scope[key].is_array()) && raw_scope["server_identity_verified"].is_boolean();
     if !complete_scope || !scope.as_ref().is_some_and(|scope| scope.backend == NetworkBackendKind::Seatbelt
@@ -314,7 +314,7 @@ pub(crate) fn process_protection_in_snapshot(
         || state["command_seq"].as_u64() != Some(permit.command_seq)
         || state["permit_generation"].as_u64() != Some(permit.permit_generation)
         || state["vpn_epoch"] != json!(permit.vpn_epoch)
-        || (permit.state == claude_watch_core::channel::ChannelPermitState::Permitted && permit.vpn_epoch.is_none()) {
+        || (permit.state == agent_watch_core::channel::ChannelPermitState::Permitted && permit.vpn_epoch.is_none()) {
         result["reason_code"] = json!("current_permit_identity_or_epoch_unverified"); return result;
     }
     if state["policy_sync_state"] != "applied" || &state["applied_policy_version"] != policy_wire {
@@ -333,11 +333,11 @@ pub(crate) fn process_protection_in_snapshot(
             let mut deadline = (receipt.observed_at + MAX_ENFORCEMENT_RECEIPT_AGE).min(inst.updated_at + MAX_ENFORCEMENT_RECEIPT_AGE);
             if matches!(verdict, ChannelSupervisionVerdict::ForwardingVerified) {
                 let vpn = &value["vpn_supervision"];
-                let observation = serde_json::from_value::<claude_watch_core::vpn::VpnObservation>(vpn["observation"].clone()).ok();
+                let observation = serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(vpn["observation"].clone()).ok();
                 let matched = observation.as_ref().is_some_and(|observation| {
                     vpn["captured_at"] == value["captured_at"] && permit.vpn_epoch.as_ref() == Some(&observation.epoch)
                         && config.vpn_expectation.as_ref().is_some_and(|expected|
-                            matches!(claude_watch_core::vpn::compare_vpn(expected, observation, now), claude_watch_core::vpn::VpnMatch::Matched))
+                            matches!(agent_watch_core::vpn::compare_vpn(expected, observation, now), agent_watch_core::vpn::VpnMatch::Matched))
                 });
                 if !matched { result["reason_code"] = json!("current_vpn_path_evidence_unverified"); return result; }
                 deadline = deadline.min(permit.valid_until).min(observation.unwrap().valid_until);
@@ -355,7 +355,7 @@ pub(crate) fn process_protection_in_snapshot(
 }
 
 pub(crate) fn current_producer_identity() -> Value {
-    claude_watch_system::inspect_process_identity(std::process::id())
+    agent_watch_system::inspect_process_identity(std::process::id())
         .as_ref()
         .map(identity_value)
         .unwrap_or(Value::Null)
@@ -446,7 +446,7 @@ impl<'a> StatusFrame<'a> {
 mod tests {
     use super::*;
     use std::fs;
-    use claude_watch_core::{channel::BoundProcessToken, controlled_launch::{ManagedInstanceState, ManagedLaunchInstance, SandboxLaunchEvidence}, processes::{Identity, Kind, ProcessRole}};
+    use agent_watch_core::{channel::BoundProcessToken, controlled_launch::{ManagedInstanceState, ManagedLaunchInstance, SandboxLaunchEvidence}, processes::{Identity, Kind, ProcessRole}};
 
     fn process_fixture() -> (StateStore, Config, Identity, Value, ManagedLaunchInstance, f64) {
         use crate::{config_store::ConfigStore, storage::Paths};
@@ -454,12 +454,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
         let mut cfg = Config::default_for_new_install(); cfg.proxy_url = "http://127.0.0.1:17890".into(); cfg.proxy_mode = "clash-verge".into();
-        let mut expected = claude_watch_core::vpn::VpnExpectation::unconfigured();
+        let mut expected = agent_watch_core::vpn::VpnExpectation::unconfigured();
         expected.configured = true; expected.proxy_url = cfg.proxy_url.clone(); expected.proxy_mode = "clash-verge".into();
         cfg.vpn_expectation = Some(expected);
         let config = ConfigStore { storage:store.clone() }.save(cfg.value().unwrap()).unwrap();
         let policy = ChannelSupervisor::compute_policy_version(&config).unwrap();
-        let live = claude_watch_system::inspect_process_identity(std::process::id()).unwrap();
+        let live = agent_watch_system::inspect_process_identity(std::process::id()).unwrap();
         let identity = Identity { pid:live.pid, parent:1, uid:live.uid, executable:live.executable_path.clone(),
             start_seconds:live.start_seconds, start_microseconds:live.start_microseconds, start_stamp:"owned-test".into() };
         let token = BoundProcessToken::with_system_identity(live.pid, live.uid, live.start_seconds, live.start_microseconds, ProcessRole::Cli).with_audit_token(live.audit_token);
@@ -479,7 +479,7 @@ mod tests {
         // Synthetic sandbox/endpoint facts exercise projection gates only. This
         // unit does not establish that the test process is sandboxed or I03 works.
         let instance = ManagedLaunchInstance { instance_id:"owned-unit".into(), entry_id:"unit".into(), family:"claude".into(),
-            target:claude_watch_core::processes::LaunchTarget::ClaudeCli, launch_nonce:"unit".into(), executor_boot_id:"executor-1".into(),
+            target:agent_watch_core::processes::LaunchTarget::ClaudeCli, launch_nonce:"unit".into(), executor_boot_id:"executor-1".into(),
             helper_identity:Some(token.clone()), expected_executable:identity.executable.clone(), expected_fingerprint:"unit".into(), exec_identity:Some(token.clone()),
             verified_executable:Some(identity.executable.clone()), pid:live.pid, uid:live.uid, start_seconds:live.start_seconds, start_microseconds:live.start_microseconds,
             controlled_subtree_pids:vec![], state:ManagedInstanceState::ExecVerified,
@@ -497,7 +497,7 @@ mod tests {
         let (store, config, identity, value, instance, now) = process_fixture();
         let root = store.paths.home.clone();
         let registry_path = store.paths.watch().join("state/managed-launch-instances.json");
-        let live = claude_watch_system::inspect_process_identity(identity.pid).unwrap();
+        let live = agent_watch_system::inspect_process_identity(identity.pid).unwrap();
         let project = |v: &Value, i: &Identity, at| process_protection(&store, v, i, Kind::ClaudeCode, at);
         assert_eq!(project(&value, &identity, now)["state"], "protected");
         assert_eq!(project(&value, &identity, now)["reason_code"], "blocked_verified");
@@ -506,7 +506,7 @@ mod tests {
         forward["enforcement_receipts"]["claude"]["permit_state"] = json!("permitted");
         forward["enforcement_receipts"]["claude"]["enforcement_state"] = json!("forwarding");
         assert_eq!(project(&forward, &identity, now)["reason_code"], "current_vpn_path_evidence_unverified");
-        use claude_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
+        use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
         let observation = VpnObservation { source:"clash-verge".into(), source_instance:Some("unit-instance".into()), source_revision:Some("unit-rev".into()),
             upstream_endpoint:Some(config.proxy_url.clone()), upstream_protocol:ObservedField::Known(UpstreamProtocol::MixedHttp),
             running_mode:ObservedField::Known("rule".into()), tun_enabled:ObservedField::Known(false), system_proxy_enabled:ObservedField::Known(false),
@@ -550,7 +550,7 @@ mod tests {
         let audit = live.audit_token.iter().map(u32::to_string).collect::<Vec<_>>().join(":");
         former_child["process_visibility"] = json!({"observed_at":now,"members":[{"pid":live.pid,"uid":live.uid,
             "start_seconds":live.start_seconds,"start_microseconds":live.start_microseconds,
-            "audit_identity_digest":claude_watch_system::sha256_bytes_hex(audit.as_bytes()),"currently_verified":false}]});
+            "audit_identity_digest":agent_watch_system::sha256_bytes_hex(audit.as_bytes()),"currently_verified":false}]});
         store.atomic_json(&registry_path, &json!([former_child])).unwrap();
         assert_eq!(project(&value, &identity, now)["reason_code"], "member_identity_or_file_evidence_changed");
         store.atomic_json(&registry_path, &json!([])).unwrap();
@@ -559,7 +559,7 @@ mod tests {
     }
     #[test]
     fn process_protection_separates_block_receipt_freshness_from_forwarding_lease() {
-        use claude_watch_core::{channel::FamilyChannelMonitorState, processes::Target};
+        use agent_watch_core::{channel::FamilyChannelMonitorState, processes::Target};
         let (store, config, identity, mut blocked, instance, now) = process_fixture();
         let registry_path = store.paths.watch().join("state/managed-launch-instances.json");
         // The same revoke command remains in force for a minute. Only the
@@ -636,7 +636,7 @@ mod tests {
         forward["authoritative_permits"]["claude"]["valid_until"] = json!(now + 2.0);
         forward["enforcement_receipts"]["claude"]["permit_state"] = json!("permitted");
         forward["enforcement_receipts"]["claude"]["enforcement_state"] = json!("forwarding");
-        use claude_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
+        use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
         let observation = VpnObservation {
             source: "clash-verge".into(), source_instance: Some("unit".into()), source_revision: Some("unit".into()),
             upstream_endpoint: Some(config.proxy_url.clone()), upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),

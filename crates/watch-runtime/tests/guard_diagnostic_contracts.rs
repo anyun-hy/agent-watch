@@ -1,5 +1,5 @@
-use claude_watch_core::config::Config;
-use claude_watch_runtime::{
+use agent_watch_core::config::Config;
+use agent_watch_runtime::{
     config_store::{guard_policy_digest, policy_digest},
     events::EventStore,
     guard_diagnostics::{capture_phase, GuardRound},

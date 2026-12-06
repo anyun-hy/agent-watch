@@ -21,8 +21,8 @@ mod vpn_dispatch;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/support/ready_entry_fixture.rs"]
 mod entry_ready_fixture;
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_runtime::{
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_runtime::{
     commands::SystemRunner,
     sampler::{pinned_node, Sampler},
     storage::Paths,
@@ -36,12 +36,12 @@ use std::{
 };
 
 struct ReadOnlyAccounts;
-impl claude_watch_runtime::accounts::AccountOs for ReadOnlyAccounts {
-    fn current_desktop(&mut self) -> Result<claude_watch_core::processes::Identity> {
-        claude_watch_runtime::accounts::observe_claude_source(runtime::runner()?.as_ref())
+impl agent_watch_runtime::accounts::AccountOs for ReadOnlyAccounts {
+    fn current_desktop(&mut self) -> Result<agent_watch_core::processes::Identity> {
+        agent_watch_runtime::accounts::observe_claude_source(runtime::runner()?.as_ref())
     }
-    fn current_desktop_optional(&mut self) -> Result<Option<claude_watch_core::processes::Identity>> {
-        claude_watch_runtime::accounts::observe_claude_source_optional(runtime::runner()?.as_ref())
+    fn current_desktop_optional(&mut self) -> Result<Option<agent_watch_core::processes::Identity>> {
+        agent_watch_runtime::accounts::observe_claude_source_optional(runtime::runner()?.as_ref())
     }
     fn claude_version(&mut self) -> Result<Option<String>> {
         Ok(None)
@@ -59,7 +59,7 @@ impl claude_watch_runtime::accounts::AccountOs for ReadOnlyAccounts {
         Err(CoreError::new("read_only", "只读入口不授予启动许可"))
     }
     fn clone_file(&mut self, source: &Path, target: &Path) -> Result<bool> {
-        claude_watch_runtime::accounts::clone_regular_file(source, target)
+        agent_watch_runtime::accounts::clone_regular_file(source, target)
     }
 }
 fn bounded_input(limit: usize) -> Result<Value> {
@@ -71,7 +71,7 @@ fn bounded_input(limit: usize) -> Result<Value> {
     if data.len() > limit {
         return Err(CoreError::new("oversize_input", "输入超过资源上限"));
     }
-    claude_watch_runtime::storage::strict_json(&data)
+    agent_watch_runtime::storage::strict_json(&data)
 }
 fn optional_bounded_input(limit: usize) -> Option<Value> {
     use std::io::IsTerminal;
@@ -89,7 +89,7 @@ fn optional_bounded_input(limit: usize) -> Option<Value> {
     if data.is_empty() || data.len() > limit {
         return None;
     }
-    claude_watch_runtime::storage::strict_json(&data).ok()
+    agent_watch_runtime::storage::strict_json(&data).ok()
 }
 fn export_new(path: &Path, data: &[u8]) -> Result<()> {
     let path = if path.is_absolute() {
@@ -114,8 +114,8 @@ fn export_new(path: &Path, data: &[u8]) -> Result<()> {
         .and_then(|_| file.sync_all())
         .map_err(|_| CoreError::new("export_failed", "导出未完成"))
 }
-fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Result<Option<Value>> {
-    use claude_watch_runtime::{
+fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Result<Option<Value>> {
+    use agent_watch_runtime::{
         accounts::AccountStore, config_store::ConfigStore, events::EventStore, storage::StateStore,
     };
     let storage = StateStore::new(paths);
@@ -133,7 +133,7 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
                 bounded_input(request.input_limit())?,
                 request.value("confirm-force"),
             )?;
-            claude_watch_runtime::native::notify_channel_update();
+            agent_watch_runtime::native::notify_channel_update();
             Ok(Some(json!({
                 "status": "ok",
                 "config": saved.value()?,
@@ -144,12 +144,12 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         }
         ("config", Some("vpn-expectation-preview")) => {
             let current_cfg = config.load().unwrap_or_default();
-            let frame = claude_watch_runtime::channel_policy_status::read_frame(&storage);
+            let frame = agent_watch_runtime::channel_policy_status::read_frame(&storage);
             let vpn_sup = &frame["vpn_supervision"];
             let candidate = vpn_sup
                 .get("observation")
                 .and_then(|v| {
-                    serde_json::from_value::<claude_watch_core::vpn::VpnObservation>(v.clone())
+                    serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v.clone())
                         .ok()
                 })
                 .and_then(|obs| obs.to_candidate_expectation().ok());
@@ -166,11 +166,11 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         ("config", Some("vpn-expectation-save")) => {
             request.require_apply()?;
             let raw = bounded_input(request.input_limit())?;
-            let expectation: claude_watch_core::vpn::VpnExpectation =
+            let expectation: agent_watch_core::vpn::VpnExpectation =
                 serde_json::from_value(raw)
                     .map_err(|_| CoreError::new("invalid_config", "VPN 监督预期格式无效"))?;
             let saved = config.save_vpn_expectation(expectation, true)?;
-            claude_watch_runtime::native::notify_channel_update();
+            agent_watch_runtime::native::notify_channel_update();
             Ok(Some(json!({
                 "status": "ok",
                 "config": saved.value()?,
@@ -182,24 +182,24 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
             })))
         }
         ("config", Some("ipapi-key-status")) => {
-            Ok(Some(claude_watch_runtime::network_client::ipapi_key_status(&storage)))
+            Ok(Some(agent_watch_runtime::network_client::ipapi_key_status(&storage)))
         }
         ("config", Some("ipapi-key-save")) => {
             request.require_apply()?;
             let input = bounded_input(4096)?;
             let raw_key = input.get("api_key").and_then(Value::as_str).unwrap_or("");
-            claude_watch_runtime::network_client::save_ipapi_key(&storage, raw_key).map(Some)
+            agent_watch_runtime::network_client::save_ipapi_key(&storage, raw_key).map(Some)
         }
         ("config", Some("ipapi-key-clear")) => {
             request.require_apply()?;
-            claude_watch_runtime::network_client::clear_ipapi_key(&storage).map(Some)
+            agent_watch_runtime::network_client::clear_ipapi_key(&storage).map(Some)
         }
         ("account", Some("identity")) if request.value("product") == Some("chatgpt") =>
-            claude_watch_runtime::accounts::chatgpt::identity::read(&storage, runtime::runner()?.as_ref()).map(Some),
+            agent_watch_runtime::accounts::chatgpt::identity::read(&storage, runtime::runner()?.as_ref()).map(Some),
         ("account", Some("identity")) if request.value("product").unwrap_or("claude") == "claude" =>
             AccountStore::new(storage, ReadOnlyAccounts).read_identity().map(Some),
         ("account", Some("save")) if request.value("product") == Some("chatgpt") => {
-            use claude_watch_runtime::accounts::chatgpt;
+            use agent_watch_runtime::accounts::chatgpt;
             request.require_apply()?;
             let input = bounded_input(4096)?;
             let token = input["source_token"].as_str().unwrap_or("");
@@ -216,7 +216,7 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
                 .save_current(request.target.as_deref().unwrap_or(""), &input).map(Some)
         }
         ("account", Some("status")) if request.value("product") == Some("chatgpt") =>
-            claude_watch_runtime::accounts::chatgpt::status_with_login(&storage, runtime::runner()?.as_ref()).map(Some),
+            agent_watch_runtime::accounts::chatgpt::status_with_login(&storage, runtime::runner()?.as_ref()).map(Some),
         ("account", Some("status")) => Ok(Some(
             AccountStore::new(storage, ReadOnlyAccounts)
                 .status()?
@@ -224,7 +224,7 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         )),
         ("account", Some("check")) => {
             let product = request.value("product").unwrap_or("claude");
-            claude_watch_runtime::accounts::chatgpt_bundle::check_product_health(
+            agent_watch_runtime::accounts::chatgpt_bundle::check_product_health(
                 &storage,
                 runtime::runner()?.as_ref(),
                 product,
@@ -236,7 +236,7 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
             let product = request.value("product").unwrap_or("claude");
             let slot = request.target.as_deref().unwrap_or("");
             let input = bounded_input(8192)?;
-            claude_watch_runtime::slot_passport_store::bind_slot_passport(
+            agent_watch_runtime::slot_passport_store::bind_slot_passport(
                 &storage, product, slot, &input,
             )
             .map(Some)
@@ -245,14 +245,14 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
             request.require_apply()?;
             let product = request.value("product").unwrap_or("claude");
             let slot = request.target.as_deref().unwrap_or("");
-            claude_watch_runtime::slot_passport_store::unbind_slot_passport(&storage, product, slot)
+            agent_watch_runtime::slot_passport_store::unbind_slot_passport(&storage, product, slot)
                 .map(Some)
         }
         ("account", Some("check-slot")) => {
             let product = request.value("product").unwrap_or("claude");
             let slot = request.target.as_deref().unwrap_or("");
             let extra = optional_bounded_input(8192);
-            claude_watch_runtime::slot_passport_store::check_slot_passport(
+            agent_watch_runtime::slot_passport_store::check_slot_passport(
                 &storage,
                 product,
                 slot,
@@ -263,7 +263,7 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         ("account", Some("prune-cli")) => {
             let product = request.value("product").unwrap_or("claude");
             if !request.flag("apply") {
-                return claude_watch_runtime::ai_versions::prune_product_cli(
+                return agent_watch_runtime::ai_versions::prune_product_cli(
                     &storage, product, false, false,
                 )
                 .map(Some);
@@ -274,24 +274,24 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
                 if product == "chatgpt" {
                     matches!(
                         t.kind,
-                        claude_watch_core::processes::Kind::OpenaiMain
-                            | claude_watch_core::processes::Kind::OpenaiHelper
-                            | claude_watch_core::processes::Kind::ChatgptMain
-                            | claude_watch_core::processes::Kind::ChatgptHelper
-                            | claude_watch_core::processes::Kind::CodexMain
-                            | claude_watch_core::processes::Kind::CodexHelper
-                            | claude_watch_core::processes::Kind::CodexCli
+                        agent_watch_core::processes::Kind::OpenaiMain
+                            | agent_watch_core::processes::Kind::OpenaiHelper
+                            | agent_watch_core::processes::Kind::ChatgptMain
+                            | agent_watch_core::processes::Kind::ChatgptHelper
+                            | agent_watch_core::processes::Kind::CodexMain
+                            | agent_watch_core::processes::Kind::CodexHelper
+                            | agent_watch_core::processes::Kind::CodexCli
                     )
                 } else {
                     matches!(
                         t.kind,
-                        claude_watch_core::processes::Kind::ClaudeMain
-                            | claude_watch_core::processes::Kind::ClaudeHelper
-                            | claude_watch_core::processes::Kind::ClaudeCode
+                        agent_watch_core::processes::Kind::ClaudeMain
+                            | agent_watch_core::processes::Kind::ClaudeHelper
+                            | agent_watch_core::processes::Kind::ClaudeCode
                     )
                 }
             });
-            claude_watch_runtime::ai_versions::prune_product_cli(
+            agent_watch_runtime::ai_versions::prune_product_cli(
                 &storage,
                 product,
                 product_running,
@@ -301,7 +301,7 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         }
         ("diagnostic-export", _) => {
             let path = request.value("export").ok_or_else(|| CoreError::new("export_path_required", "请选择新的诊断导出文件"))?;
-            let data = claude_watch_runtime::diagnostic_bundle::collect(&storage);
+            let data = agent_watch_runtime::diagnostic_bundle::collect(&storage);
             let encoded = serde_json::to_vec_pretty(&data).map_err(|_| CoreError::new("export_failed", "诊断无法编码"))?;
             export_new(Path::new(path), &encoded)?;
             Ok(Some(json!({"status":"ok","message":"诊断包已导出；缺失和截断证据已单独标明","grants_launch_permission":false})))
@@ -324,36 +324,36 @@ fn local_command(request: &claude_watch_core::cli::Request, paths: Paths) -> Res
         }
         ("event-history", _) => {
             let input = bounded_input(request.input_limit())?;
-            let query: claude_watch_runtime::monitor_snapshot::EventHistoryQuery =
+            let query: agent_watch_runtime::monitor_snapshot::EventHistoryQuery =
                 serde_json::from_value(input)
                     .map_err(|_| CoreError::new("invalid_event_query", "事件筛选条件无效"))?;
-            Ok(Some(claude_watch_runtime::monitor_snapshot::event_history(
+            Ok(Some(agent_watch_runtime::monitor_snapshot::event_history(
                 &storage, &query,
             )?))
         }
         ("event-diagnostic", _) => {
             request.require_apply()?;
             let input = bounded_input(request.input_limit())?;
-            let input: claude_watch_runtime::events::DiagnosticEventInput =
+            let input: agent_watch_runtime::events::DiagnosticEventInput =
                 serde_json::from_value(input)
                     .map_err(|_| CoreError::new("invalid_event", "诊断日志格式无效"))?;
             let recorded = EventStore::new(storage)
-                .record_diagnostic(&input, claude_watch_runtime::native::now())?;
+                .record_diagnostic(&input, agent_watch_runtime::native::now())?;
             Ok(Some(json!({"status":"ok","recorded":recorded})))
         }
         ("receipt-diagnostic", _) => {
             request.require_apply()?;
-            let input: claude_watch_runtime::events::ReceiptDiagnosticInput = serde_json::from_value(bounded_input(request.input_limit())?).map_err(|_| CoreError::new("invalid_event", "回执诊断格式无效"))?;
-            let recorded = EventStore::new(storage).record_receipt_diagnostic(&input, claude_watch_runtime::native::now())?;
+            let input: agent_watch_runtime::events::ReceiptDiagnosticInput = serde_json::from_value(bounded_input(request.input_limit())?).map_err(|_| CoreError::new("invalid_event", "回执诊断格式无效"))?;
+            let recorded = EventStore::new(storage).record_receipt_diagnostic(&input, agent_watch_runtime::native::now())?;
             Ok(Some(json!({"status":"ok","recorded":recorded})))
         }
         ("guard-diagnostic", _) => {
             request.require_apply()?;
-            let input: claude_watch_runtime::guard_diagnostics::GuardRound =
+            let input: agent_watch_runtime::guard_diagnostics::GuardRound =
                 serde_json::from_value(bounded_input(request.input_limit())?)
                     .map_err(|_| CoreError::new("invalid_guard_diagnostic", "保护心跳诊断格式无效"))?;
             let recorded = EventStore::new(storage)
-                .record_guard_diagnostic(&input, claude_watch_runtime::native::now())?;
+                .record_guard_diagnostic(&input, agent_watch_runtime::native::now())?;
             Ok(Some(json!({"status":"ok","recorded":recorded})))
         }
         ("entry", Some("preview" | "activate" | "status" | "deactivate" | "auto-adopt")) =>
@@ -371,7 +371,7 @@ fn result_code(value: &Value) -> i32 {
 }
 enum EngineOutput {
     Receipt(Value, i32),
-    Cli(claude_watch_runtime::controlled::CliOutcome),
+    Cli(agent_watch_runtime::controlled::CliOutcome),
 }
 impl EngineOutput {
     fn json(value: Value, code: i32) -> Self {
@@ -420,7 +420,7 @@ fn run() -> Result<EngineOutput> {
         if args.len() != 2 {
             return Err(CoreError::new("invalid_arguments", "网关事务提交需要明确事务编号"));
         }
-        claude_watch_system::launchd_gateway::commit_gateway_transaction(&args[1]).map_err(|e| {
+        agent_watch_system::launchd_gateway::commit_gateway_transaction(&args[1]).map_err(|e| {
             CoreError::new("gateway_commit_failed", &format!("内核鉴权网关提交失败：{e}"))
         })?;
         return Ok(EngineOutput::json(
@@ -430,7 +430,7 @@ fn run() -> Result<EngineOutput> {
     }
     if args.first().map(String::as_str) == Some("gateway-admin") {
         let admin_args = &args[1..];
-        claude_watch_system::launchd_gateway::run_gateway_admin_action(admin_args).map_err(|e| {
+        agent_watch_system::launchd_gateway::run_gateway_admin_action(admin_args).map_err(|e| {
             CoreError::new("gateway_admin_failed", &format!("内核鉴权系统操作失败：{e}"))
         })?;
         return Ok(EngineOutput::json(
@@ -440,16 +440,16 @@ fn run() -> Result<EngineOutput> {
     }
     if args == ["--version"] {
         return Ok(EngineOutput::json(
-            json!({"schema":1,"status":"ok","engine":"rust","version":env!("CARGO_PKG_VERSION"),"backend_version":claude_watch_runtime::monitor_snapshot::VERSION,"runtime_schema":2,"migration_complete":false}),
+            json!({"schema":1,"status":"ok","engine":"rust","version":env!("CARGO_PKG_VERSION"),"backend_version":agent_watch_runtime::monitor_snapshot::VERSION,"runtime_schema":2,"migration_complete":false}),
             0,
         ));
     }
     if args == ["--component-paths"] {
         let mut paths = json!({
-            "native_observer": claude_watch_runtime::native::built_observer_path(),
-            "process_control": claude_watch_runtime::native::built_process_control_path(),
+            "native_observer": agent_watch_runtime::native::built_observer_path(),
+            "process_control": agent_watch_runtime::native::built_process_control_path(),
         });
-        if let Some(sandbox_launcher) = claude_watch_runtime::native::built_sandbox_launcher_path() {
+        if let Some(sandbox_launcher) = agent_watch_runtime::native::built_sandbox_launcher_path() {
             paths["sandbox_launcher"] = json!(sandbox_launcher);
         }
         if let Some(gateway_broker) = std::env::current_exe().ok()
@@ -463,7 +463,7 @@ fn run() -> Result<EngineOutput> {
         return Err(CoreError::new("command_required", "需要明确的命令"));
     };
     let (home, filtered) = command_arguments(&args)?;
-    let request = claude_watch_core::cli::Request::parse(&filtered)?.execution();
+    let request = agent_watch_core::cli::Request::parse(&filtered)?.execution();
     if request.command == "diagnose-proxy" {
         let data = if request.flag("stdin-config") {
             let mut bytes = Vec::new();
@@ -480,7 +480,7 @@ fn run() -> Result<EngineOutput> {
             .ok_or_else(|| CoreError::new("invalid_arguments", "诊断请求无效"));
     }
     let uid = {
-        use claude_watch_runtime::release_native::{
+        use agent_watch_runtime::release_native::{
             FixedCommand, FixedCommandExecutor, SystemExecutor,
         };
         let identity = SystemExecutor.run(FixedCommand {
@@ -527,12 +527,12 @@ fn run() -> Result<EngineOutput> {
         return Ok(EngineOutput::json(daemon_run::run(&request, paths)?, 0));
     }
     if request.command == "dns-probe" {
-        use claude_watch_runtime::network_client::{NetworkClient, UreqTransport};
-        let storage = claude_watch_runtime::storage::StateStore::new(paths.clone());
+        use agent_watch_runtime::network_client::{NetworkClient, UreqTransport};
+        let storage = agent_watch_runtime::storage::StateStore::new(paths.clone());
         let active_proxy = match ip_intel_dispatch::resolve_controlled_proxy(&storage) {
             Ok(p) => p,
             Err(reason) => {
-                let now = claude_watch_runtime::native::now();
+                let now = agent_watch_runtime::native::now();
                 return Ok(EngineOutput::json(
                     json!({"kind":"dns","status":"error","startedAt":now,"finishedAt":now,"scope":"managed_vpn_inactive","observations":[],"errors":[{"stage":"proxy","code":"managed_vpn_inactive","message":reason}],"contextChanged":false,"details":[]}),
                     0,
@@ -653,17 +653,17 @@ fn run() -> Result<EngineOutput> {
         0,
     ))
 }
-fn current_ui_language() -> claude_watch_core::i18n::UiLanguage {
+fn current_ui_language() -> agent_watch_core::i18n::UiLanguage {
     std::env::var("CW_UI_LANG")
         .ok()
-        .map(|v| claude_watch_core::i18n::UiLanguage::from_tag(&v))
-        .unwrap_or(claude_watch_core::i18n::UiLanguage::ZhHans)
+        .map(|v| agent_watch_core::i18n::UiLanguage::from_tag(&v))
+        .unwrap_or(agent_watch_core::i18n::UiLanguage::ZhHans)
 }
 fn emit(output: EngineOutput, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let lang = current_ui_language();
     match output {
         EngineOutput::Receipt(mut value, code) => {
-            claude_watch_core::i18n::localize_receipt_value(&mut value, lang);
+            agent_watch_core::i18n::localize_receipt_value(&mut value, lang);
             if writeln!(out, "{value}").is_err() {
                 4
             } else {
@@ -672,7 +672,7 @@ fn emit(output: EngineOutput, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         }
         EngineOutput::Cli(result) => {
             if let Some(message) = result.diagnostic {
-                let localized = claude_watch_core::i18n::localize_str(&message, lang);
+                let localized = agent_watch_core::i18n::localize_str(&message, lang);
                 let _ = writeln!(err, "{localized}");
             }
             result.exit_code
@@ -701,7 +701,7 @@ fn main() {
             } else {
                 4
             };
-            let localized_msg = claude_watch_core::i18n::localize_str(&error.message, lang);
+            let localized_msg = agent_watch_core::i18n::localize_str(&error.message, lang);
             println!(
                 "{}",
                 json!({"schema":1,"status":"error","code":error.code,"message":localized_msg,"grants_launch_permission":false})
@@ -731,7 +731,7 @@ mod output_contracts {
         .map(str::to_owned);
         let (home, control) = command_arguments(&args).unwrap();
         assert_eq!(home, Some(PathBuf::from("/tmp/parent")));
-        let request = claude_watch_core::cli::Request::parse(&control).unwrap();
+        let request = agent_watch_core::cli::Request::parse(&control).unwrap();
         assert!(!request.flag("apply"));
         assert_eq!(
             request.child_args,
@@ -743,7 +743,7 @@ mod output_contracts {
         let mut stdout = b"{\"child\":true}\n".to_vec();
         let mut stderr = Vec::new();
         let code = emit(
-            EngineOutput::Cli(claude_watch_runtime::controlled::CliOutcome {
+            EngineOutput::Cli(agent_watch_runtime::controlled::CliOutcome {
                 exit_code: 7,
                 diagnostic: Some("cleanup warning".into()),
             }),

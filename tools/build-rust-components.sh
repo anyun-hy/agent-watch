@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the arm64 Rust candidate runtime into an explicit local staging directory.
-# This never installs, launches, or modifies an existing Claude Watch application.
+# This never installs, launches, or modifies an existing Agent Watch application.
 set -euo pipefail
 
 usage() {
@@ -65,17 +65,17 @@ printf 'Rust compiler driver: %s\nmacOS SDK: %s\n' "$CW_APPLE_CLANG" "$CW_APPLE_
 SDKROOT="$CW_APPLE_SDK" CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$CW_APPLE_CLANG" \
 CC_aarch64_apple_darwin="$CW_APPLE_CLANG" MACOSX_DEPLOYMENT_TARGET="$CW_MACOS_MINIMUM" \
 "$CW_CARGO_BIN" build --manifest-path "$REPOSITORY_ROOT/Cargo.toml" --locked --release --target aarch64-apple-darwin \
-  --package claude-watch-engine --bin claude-watch-engine \
-  --package claude-watch-sandbox-launcher --bin watch-sandbox-launcher \
-  --package claude-watch-gateway-broker --bin watch-gateway-broker
+  --package agent-watch-engine --bin agent-watch-engine \
+  --package agent-watch-sandbox-launcher --bin watch-sandbox-launcher \
+  --package agent-watch-gateway-broker --bin watch-gateway-broker
 
 [[ "$BUILD_ONLY" == 0 ]] || exit 0
 
-ENGINE="$REPOSITORY_ROOT/target/aarch64-apple-darwin/release/claude-watch-engine"
+ENGINE="$REPOSITORY_ROOT/target/aarch64-apple-darwin/release/agent-watch-engine"
 [[ -x "$ENGINE" ]] || { echo "Cargo did not produce executable engine: $ENGINE" >&2; exit 1; }
 COMPONENT_PATHS=$("$ENGINE" --component-paths) || { echo 'Rust engine could not report component paths.' >&2; exit 1; }
 
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/claude-watch-rust-components.XXXXXX")
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/agent-watch-rust-components.XXXXXX")
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 

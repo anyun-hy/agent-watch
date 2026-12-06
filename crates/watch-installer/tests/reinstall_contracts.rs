@@ -1,7 +1,7 @@
 //! Contract tests ported one-for-one from the retired `reinstall_clean.py`
 //! suite: every guard that protected the destructive steps must still hold.
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_installer::{flow, Layout, Output, RunMode, Runner};
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_installer::{flow, Layout, Output, RunMode, Runner};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -109,8 +109,8 @@ impl Fake {
         let layout = Layout::new(
             home,
             root.join("Applications/Agent Watch.app"),
-            root.join("Library/Application Support/ClaudeWatch"),
-            root.join("Library/LaunchDaemons/io.local.claudewatch.timezone.plist"),
+            root.join("Library/Application Support/AgentWatch"),
+            root.join("Library/LaunchDaemons/io.local.watchpanel.timezone.plist"),
             root.join("project"),
             root.join("temp"),
             uid,
@@ -135,14 +135,14 @@ impl Fake {
         std::fs::write(self.layout.trash().join("unrelated-user-file"), "keep trash")
             .expect("other trash");
         make_app(&self.layout.app, "3.0.0", "313");
-        let engine = self.layout.project.join("target/aarch64-apple-darwin/release/claude-watch-engine");
+        let engine = self.layout.project.join("target/aarch64-apple-darwin/release/agent-watch-engine");
         std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
         std::fs::write(&engine, b"fixture current uninstall engine").unwrap();
         set_mode(&engine, 0o755);
 
         write_plist(
             &self.layout.agent(),
-            json!({"Label": "io.local.claudewatch.agent"}),
+            json!({"Label": "io.local.watchpanel.agent"}),
         );
         std::fs::create_dir_all(&self.layout.system_root).expect("system root");
         std::fs::write(self.layout.helper(), b"fixture helper").expect("helper");
@@ -152,7 +152,7 @@ impl Fake {
         write_plist(
             &self.layout.system_plist,
             json!({
-                "Label": "io.local.claudewatch.timezone",
+                "Label": "io.local.watchpanel.timezone",
                 "ProgramArguments": [
                     "/usr/bin/env", "-i", "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
                     "/bin/bash", "--noprofile", "--norc",
@@ -472,7 +472,7 @@ impl Runner for Fake {
                 copy_dir(&self.layout.app, &old);
                 std::fs::remove_dir_all(&self.layout.app).expect("remove app");
                 if self.layout.agent().exists() {
-                    std::fs::rename(self.layout.agent(), removed.join("io.local.claudewatch.agent.plist"))
+                    std::fs::rename(self.layout.agent(), removed.join("io.local.watchpanel.agent.plist"))
                         .expect("move agent");
                 }
                 self.set_job(&self.layout.agent_label(self.uid), false);
@@ -515,7 +515,7 @@ impl Runner for Fake {
                 copy_dir(&source, &self.layout.app);
                 write_plist(
                     &self.layout.agent(),
-                    json!({"Label": "io.local.claudewatch.agent"}),
+                    json!({"Label": "io.local.watchpanel.agent"}),
                 );
                 self.set_job(&self.layout.agent_label(self.uid), true);
                 let (version, build) = self.identity(&self.layout.app);

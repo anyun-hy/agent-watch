@@ -7,7 +7,7 @@ use crate::{
     native::{self, Arguments, Observer},
     storage::{Paths, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     process_roots::{self, Classification, RootEvidence, TrustedCliPaths},
     processes::{self, Identity, MatchEvidence, McpSpec, Target},
@@ -620,7 +620,7 @@ impl<R: ReadRunner> Sampler<R> {
                 }
             }
         }
-        let uid = claude_watch_system::effective_uid();
+        let uid = agent_watch_system::effective_uid();
         let socket_candidates = [
             std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
             self.paths.home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
@@ -847,7 +847,7 @@ impl<R: ReadRunner> Sampler<R> {
 mod alias_snapshot_tests {
     use super::*;
     use crate::commands::{ObserverAction, Output};
-    use claude_watch_core::processes::MatchReason;
+    use agent_watch_core::processes::MatchReason;
     use std::os::unix::fs::symlink;
 
     struct FixtureInventory { records: Vec<Identity> }

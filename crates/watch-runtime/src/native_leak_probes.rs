@@ -1,14 +1,14 @@
 //! Sub-second pure-Rust DNS recursive-egress and ICE (`host` + `srflx`) collectors.
 //!
 //! Replaces the retired `watch-leak-worker` AppKit/WKWebView helper while producing
-//! structured probe payloads validated by `claude_watch_core::receipts`.
+//! structured probe payloads validated by `agent_watch_core::receipts`.
 //! Policy decisions remain exclusively in `watch-core`.
 
 use crate::{
     commands::{ReadCommand, ReadRunner},
     network_client::{NetworkClient, Transport},
 };
-use claude_watch_core::{network::public_unicast, stun};
+use agent_watch_core::{network::public_unicast, stun};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1198,7 +1198,7 @@ pub fn collect_webrtc_for_mode<T: Transport>(
 ) -> Value {
     let started = wallclock();
     let is_managed = managed_loopback.is_some();
-    let interfaces = claude_watch_system::active_interface_addresses();
+    let interfaces = agent_watch_system::active_interface_addresses();
 
     let (trace_res, srflx_rows) = if is_managed {
         (fetch_http_trace(network), Vec::new())
@@ -1373,7 +1373,7 @@ pub fn collect_webrtc_for_mode<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_core::receipts;
+    use agent_watch_core::receipts;
 
     fn build_dns_txt_response(txid: u16, qname: &str, txt_records: &[&[&str]]) -> Vec<u8> {
         let mut pkt = encode_dns_txt_query(qname, txid).unwrap();

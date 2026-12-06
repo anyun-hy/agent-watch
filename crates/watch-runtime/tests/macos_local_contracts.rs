@@ -1,8 +1,8 @@
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     audit_store::AuditSystem,
     commands::{ObserverAction, Output, ReadCommand, ReadRunner},
     macos::{Authority, Macos, Mutator},
@@ -51,8 +51,8 @@ impl ReadRunner for Fixture {
 /// Supply observations to the current supervisor instead of synthesizing its
 /// protection result. The executor has no real listener, app, or process target.
 fn publish_idle_guard(store: &StateStore, config: &mut Config, now: f64) {
-    use claude_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnExpectation, VpnObservation};
-    use claude_watch_runtime::{channel_enforcer::LocalTunnelEnforcer, channel_supervisor::{ChannelSupervisor, SupervisionEvent}};
+    use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnExpectation, VpnObservation};
+    use agent_watch_runtime::{channel_enforcer::LocalTunnelEnforcer, channel_supervisor::{ChannelSupervisor, SupervisionEvent}};
     config.proxy_mode = "surge".into();
     config.proxy_url = "http://127.0.0.1:7890".into();
     config.vpn_expectation = Some(VpnExpectation {
@@ -100,7 +100,7 @@ fn guard_liveness_survives_a_degraded_monitoring_round_without_claiming_complete
         .unwrap();
     host.storage.atomic_json(
         &host.storage.paths.base().join("guard-heartbeat.json"),
-        &json!({"time":now,"status":"ok","guard_policy_v1":claude_watch_runtime::config_store::guard_policy_digest(&config).unwrap()}),
+        &json!({"time":now,"status":"ok","guard_policy_v1":agent_watch_runtime::config_store::guard_policy_digest(&config).unwrap()}),
     ).unwrap();
     assert_eq!(AuditSystem::local(&host, &config).unwrap()["guard"], false,
         "a legacy heartbeat is not execution evidence even when the backend is alive");
@@ -120,10 +120,10 @@ fn guard_liveness_survives_a_degraded_monitoring_round_without_claiming_complete
             .contains("本轮监控采样未完整"),
         "{local}"
     );
-    assert!(!claude_watch_runtime::services::ServiceSystem::backend_healthy(&host));
-    assert!(claude_watch_runtime::services::ServiceSystem::guard_backend_healthy(&host));
-    assert!(claude_watch_runtime::services::ServiceSystem::guard_status(&host, &config).unwrap());
-    assert!(claude_watch_runtime::onboarding::require_transport(&local).is_ok(),
+    assert!(!agent_watch_runtime::services::ServiceSystem::backend_healthy(&host));
+    assert!(agent_watch_runtime::services::ServiceSystem::guard_backend_healthy(&host));
+    assert!(agent_watch_runtime::services::ServiceSystem::guard_status(&host, &config).unwrap());
+    assert!(agent_watch_runtime::onboarding::require_transport(&local).is_ok(),
         "initialization must use the same native liveness as service-status despite monitoring incompleteness");
 }
 struct NoNetwork;
@@ -143,7 +143,7 @@ fn independent_authority_pulse_survives_seventy_seven_second_collection_gap_with
     host.storage.atomic_json(&pulse_path,&pulse).unwrap();
     host.storage.atomic_json(&host.storage.paths.base().join("guard-heartbeat.json"),
         &json!({"time":now-77.0,"completed_at":now,"status":"ok",
-            "guard_policy_v1":claude_watch_runtime::config_store::guard_policy_digest(&config).unwrap()})).unwrap();
+            "guard_policy_v1":agent_watch_runtime::config_store::guard_policy_digest(&config).unwrap()})).unwrap();
     let state = host.backend_health_snapshot(&config).unwrap();
     assert!(state.guard_backend_healthy);
     assert!(!state.sampling_healthy);
@@ -161,8 +161,8 @@ fn independent_authority_pulse_survives_seventy_seven_second_collection_gap_with
 
 #[test]
 fn onboarding_uses_the_installed_backend_manifest_without_silent_legacy_migration() {
-    use claude_watch_core::channel::NetworkBackendKind;
-    use claude_watch_runtime::onboarding::{self, OnboardingSystem};
+    use agent_watch_core::channel::NetworkBackendKind;
+    use agent_watch_runtime::onboarding::{self, OnboardingSystem};
     let home = Home::new();
     let host = home.host("surge", None);
     host.storage.atomic_json(&host.storage.paths.watch().join("runtime/components.json"), &json!({"network_backend":"seatbelt"})).unwrap();
@@ -217,7 +217,7 @@ impl Home {
                 parent: std::sync::atomic::AtomicU32::new(1),
                 backend_executable: backend_executable.unwrap_or_else(|| {
                     self.0
-                        .join("Library/Application Support/ClaudeWatch/runtime/watch-engine")
+                        .join("Library/Application Support/AgentWatch/runtime/watch-engine")
                 }),
                 process_reads: std::sync::atomic::AtomicU32::new(0),
             },
@@ -252,7 +252,7 @@ fn service_status_uses_one_backend_snapshot_for_liveness_and_sampling_quality() 
         )
         .unwrap();
     publish_idle_guard(&host.storage, &mut config, now);
-    let status = claude_watch_runtime::services::service_status(&host, &config).unwrap();
+    let status = agent_watch_runtime::services::service_status(&host, &config).unwrap();
     assert_eq!(status["backend_healthy"], false);
     assert_eq!(status["guard_backend_healthy"], true);
     assert_eq!(status["backend_sampling_state"], "incomplete");
@@ -292,16 +292,16 @@ fn path_mismatch_never_counts_as_guard_liveness_even_when_sampling_is_complete()
     host.storage
         .atomic_json(
             &host.storage.paths.base().join("guard-heartbeat.json"),
-            &json!({"time":now,"status":"ok","guard_policy_v1":claude_watch_runtime::config_store::guard_policy_digest(&config).unwrap()}),
+            &json!({"time":now,"status":"ok","guard_policy_v1":agent_watch_runtime::config_store::guard_policy_digest(&config).unwrap()}),
         )
         .unwrap();
     let local = AuditSystem::local(&host, &config).unwrap();
     assert_eq!(local["backend_healthy"], true);
     assert_eq!(local["guard_backend_healthy"], false);
     assert_eq!(local["guard"], false);
-    assert!(!claude_watch_runtime::services::ServiceSystem::guard_status(&host, &config).unwrap());
+    assert!(!agent_watch_runtime::services::ServiceSystem::guard_status(&host, &config).unwrap());
     assert!(
-        claude_watch_runtime::onboarding::require_transport(&local).is_err(),
+        agent_watch_runtime::onboarding::require_transport(&local).is_err(),
         "complete socket sampling must never hide a wrong native runtime identity"
     );
 }
@@ -313,7 +313,7 @@ fn initialization_rejects_missing_stale_and_wrong_identity_heartbeats() {
     let config = Config::default();
     let path = host.storage.paths.watch().join("state/heartbeat");
     let now = native::now();
-    assert!(claude_watch_runtime::onboarding::require_transport(
+    assert!(agent_watch_runtime::onboarding::require_transport(
         &AuditSystem::local(&host, &config).unwrap()
     )
     .is_err());
@@ -331,7 +331,7 @@ fn initialization_rejects_missing_stale_and_wrong_identity_heartbeats() {
         assert_eq!(local["proxy"], "ok");
         assert_eq!(local["tun"], "ok");
         assert_eq!(local["guard_backend_healthy"], false);
-        assert!(claude_watch_runtime::onboarding::require_transport(&local).is_err());
+        assert!(agent_watch_runtime::onboarding::require_transport(&local).is_err());
     }
 }
 impl Drop for Home {
@@ -391,7 +391,7 @@ fn context_matches_legacy_native_inventory_projection_and_ignores_reparenting() 
     assert_eq!(first["network_identity"], expected);
     assert_eq!(
         first["context_id"],
-        claude_watch_runtime::config_store::policy_digest(&expected).unwrap()
+        agent_watch_runtime::config_store::policy_digest(&expected).unwrap()
     );
     host.runner
         .parent

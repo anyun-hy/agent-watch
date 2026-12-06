@@ -27,7 +27,7 @@ struct RefreshGateTests {
         expect(!gate.complete(), "ordinary completion has no extra work")
         let files = FileManager.default
         let parent = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let root = parent.appendingPathComponent("ClaudeWatch")
+        let root = parent.appendingPathComponent("AgentWatch")
         let state = root.appendingPathComponent("state")
         let logs = root.appendingPathComponent("switcher")
         try files.createDirectory(at: parent, withIntermediateDirectories: true)

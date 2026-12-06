@@ -4,7 +4,7 @@
 //! remains confined inside `vpn-vault.json` (`0600`). Every returned JSON payload
 //! is strictly redacted.
 
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
     vpn_profile::{
@@ -12,7 +12,7 @@ use claude_watch_core::{
         VpnSourceMode,
     },
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     config_store::ConfigStore,
     managed_vpn,
     native,
@@ -108,7 +108,7 @@ fn await_vpn_switch_verification(
     let frame_path = storage
         .paths
         .watch()
-        .join(claude_watch_runtime::channel_policy_status::FRAME_PATH);
+        .join(agent_watch_runtime::channel_policy_status::FRAME_PATH);
     let started_at = native::now();
     let deadline = Instant::now() + wait_budget;
 
@@ -275,6 +275,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 .as_deref()
                 .and_then(|id| nodes.iter().find(|n| n.id == id).cloned());
             let active_phys_iface = managed_vpn::detect_active_physical_interface();
+            let active_host_relay = managed_vpn::detect_active_host_relay_summary(&storage);
             let external_proxy_mode = cfg
                 .vpn_expectation
                 .as_ref()
@@ -288,6 +289,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "mode": mode.as_str(),
                 "managed_config": managed,
                 "active_physical_interface": active_phys_iface,
+                "active_host_relay": active_host_relay,
                 "runtime": runtime_state,
                 "core": core_info,
                 "service": service,
@@ -304,8 +306,16 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let saved = config_store.set_managed_vpn_relay_via_host_vpn(relay_via_host)?;
             native::notify_channel_update();
             let active_phys = managed_vpn::detect_active_physical_interface();
+            let active_relay = managed_vpn::detect_active_host_relay_summary(&storage);
             let msg = if relay_via_host {
-                "已切换为「借道本机前置隧道（纯海外落地 IP 模式）」。".to_string()
+                match active_relay {
+                    Some(ref target) => {
+                        format!("已切换为「借道本机前置隧道（已对接 {target}）」。")
+                    }
+                    None => {
+                        "已切换为「借道本机前置隧道」；当前尚未检测到外部 VPN 运行，请先启动外部前置 VPN（已阻断网卡直连）。".to_string()
+                    }
+                }
             } else {
                 format!(
                     "已切换为「直走硬件网卡{}单跳直出（绕开外置 TUN 零套娃）」。",
@@ -685,7 +695,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         "service-set" => {
             request.require_apply()?;
             let raw = read_stdin_text(32 * 1024)?;
-            let payload: Value = claude_watch_runtime::storage::strict_json(raw.as_bytes())?;
+            let payload: Value = agent_watch_runtime::storage::strict_json(raw.as_bytes())?;
             let url = payload["url"]
                 .as_str()
                 .ok_or_else(|| CoreError::new("invalid_vpn_service", "缺少自带 VPN 服务接入地址"))?;

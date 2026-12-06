@@ -1,4 +1,4 @@
-use claude_watch_core::risk::{probe_drift, probe_fingerprint};
+use agent_watch_core::risk::{probe_drift, probe_fingerprint};
 use serde_json::json;
 
 const NOW: f64 = 1000.0;

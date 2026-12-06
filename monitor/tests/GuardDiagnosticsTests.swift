@@ -39,7 +39,7 @@ struct GuardDiagnosticsTests {
             let output = outgoing.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
             let reply = try JSONSerialization.jsonObject(with: output) as? [String: Any]
             expect(task.terminationStatus == 0 && reply?["status"] as? String == "ok", "Rust accepts the Swift guard summary")
-            let log = try String(contentsOf: root.appendingPathComponent("Library/Application Support/ClaudeWatch/switcher/diagnostic-events.jsonl"), encoding: .utf8)
+            let log = try String(contentsOf: root.appendingPathComponent("Library/Application Support/AgentWatch/switcher/diagnostic-events.jsonl"), encoding: .utf8)
             for privateValue in ["private-node", "203.0.113.9", "private-account", "private-token"] {
                 expect(!log.contains(privateValue), "persisted event excludes private fields")
             }

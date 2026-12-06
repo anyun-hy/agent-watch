@@ -11,14 +11,14 @@ use crate::{
     services::ServiceSystem,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     policy::PolicyCatalog,
     processes::{Identity as ProcessIdentity, Kind, LaunchTarget, Provider, Target},
     session::{Desktop, Launcher},
 };
 use serde_json::Value;
-use claude_watch_system::process_events::ProcessEvents;
+use agent_watch_system::process_events::ProcessEvents;
 use std::{
     fs,
     os::fd::AsFd,
@@ -34,8 +34,8 @@ use std::{
 use subprocess::unix::JobExt;
 use subprocess::{Exec, Job, Redirection};
 
-fn channel_process_tokens(targets: &[Target], provider: Provider) -> Vec<claude_watch_core::channel::BoundProcessToken> {
-    use claude_watch_core::{channel::BoundProcessToken, processes::ProcessRole};
+fn channel_process_tokens(targets: &[Target], provider: Provider) -> Vec<agent_watch_core::channel::BoundProcessToken> {
+    use agent_watch_core::{channel::BoundProcessToken, processes::ProcessRole};
     let family = PolicyCatalog::family_for(provider).map(|f| f.id);
     targets.iter().filter(|t| t.identity.valid() && t.identity.uid > 0
         && t.kind.role() != ProcessRole::Launcher
@@ -44,7 +44,7 @@ fn channel_process_tokens(targets: &[Target], provider: Provider) -> Vec<claude_
             t.identity.start_seconds, t.identity.start_microseconds, t.kind.role())).collect()
 }
 
-type GuardInventory = (Vec<(Desktop, bool, String)>, Vec<claude_watch_core::channel::BoundProcessToken>);
+type GuardInventory = (Vec<(Desktop, bool, String)>, Vec<agent_watch_core::channel::BoundProcessToken>);
 
 /// Derive guard membership from the same classified native round as the
 /// monitor. Audit-token verification is still performed on each selected PID.
@@ -58,15 +58,15 @@ pub fn supervision_inventory(round: &crate::sampler::ProcessRound, provider: Pro
     for mut token in tokens {
         let target = round.targets.iter().find(|t| t.identity.pid == token.pid)
             .ok_or_else(|| CoreError::new("channel_identity_unavailable", "通道进程身份丢失"))?;
-        token.audit_token = match claude_watch_system::process_audit_token(token.pid, token.uid,
+        token.audit_token = match agent_watch_system::process_audit_token(token.pid, token.uid,
             token.start_seconds, token.start_microseconds, &target.identity.executable) {
             Some(audit) => Some(audit),
-            None if claude_watch_system::is_process_definitely_dead(token.pid) => continue,
+            None if agent_watch_system::is_process_definitely_dead(token.pid) => continue,
             None => return Err(CoreError::new("channel_identity_unavailable", "未取得当前进程的原始系统身份，通道保持阻断")),
         };
         if target.kind.desktop() {
             desktops.push((Desktop { pid:token.pid, start_seconds:token.start_seconds, start_microseconds:token.start_microseconds },
-                token.role == claude_watch_core::processes::ProcessRole::DesktopMain, target.identity.start_stamp.clone()));
+                token.role == agent_watch_core::processes::ProcessRole::DesktopMain, target.identity.start_stamp.clone()));
         }
         verified.push(token);
     }
@@ -79,7 +79,7 @@ fn unknown_guard_egress(family: &str, code: &str) -> Value {
 
 fn with_controlled_path_evidence(
     mut data: Value,
-    evidence: claude_watch_core::channel::ControlledPathEvidence,
+    evidence: agent_watch_core::channel::ControlledPathEvidence,
 ) -> Value {
     data["via_controlled_path"] = serde_json::json!(evidence.via_controlled_path);
     data["family"] = serde_json::json!(evidence.family);
@@ -109,7 +109,7 @@ fn start_cli_process(command: Exec, state: &NativeCliState) -> Result<Box<dyn Cl
 }
 
 fn wait_for_script_approval(store: &StateStore, boot: &str, combo: &Value, deadline: Instant) -> Result<()> {
-    let mut changes = claude_watch_system::network_events::NetworkEventWatcher::new(&[]);
+    let mut changes = agent_watch_system::network_events::NetworkEventWatcher::new(&[]);
     changes.watch_file(store.paths.watch().join("state/target-discovery.json"));
     loop {
         let state = crate::target_discovery::read_runtime_snapshot(store)?;
@@ -201,7 +201,7 @@ struct SelectedCli {
     fingerprint: (u64, u64, u64, i64, i64),
     sha: String,
     source_id: String,
-    script: Option<claude_watch_core::controlled_launch::ApprovedScriptCombo>,
+    script: Option<agent_watch_core::controlled_launch::ApprovedScriptCombo>,
 }
 fn cli_fingerprint(path: &Path) -> Result<(u64, u64, u64, i64, i64)> {
     let m = fs::symlink_metadata(path)
@@ -371,7 +371,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             }
         }
         let candidates = [
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ClaudeWatch/runtime/watch-sandbox-launcher")),
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/AgentWatch/runtime/watch-sandbox-launcher")),
             self.helper.parent().map(|d| d.join("watch-sandbox-launcher")),
         ];
         for candidate in candidates.into_iter().flatten() {
@@ -484,7 +484,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
     }
     pub fn discover_bundle_child_executables(bundle_root: &Path) -> Vec<(PathBuf, String)> {
         Self::discover_bundle_child_paths(bundle_root).unwrap_or_default().into_iter().filter_map(|path|
-            claude_watch_system::sha256_file_hex(&path).map(|sha|(path,sha))).collect()
+            agent_watch_system::sha256_file_hex(&path).map(|sha|(path,sha))).collect()
     }
     pub fn select_target(&mut self, target: LaunchTarget) -> Result<()> {
         self.selected = Some(self.resolve_target(target)?);
@@ -578,8 +578,8 @@ impl<R: ReadRunner> NativeDesktop<R> {
         registration_socket: &Path,
         gateway_endpoint: &str,
         executor_boot_id: &str,
-        policy_version: claude_watch_core::channel::PolicyVersion,
-        vpn_epoch: Option<claude_watch_core::vpn::VpnEpoch>,
+        policy_version: agent_watch_core::channel::PolicyVersion,
+        vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
     ) -> Result<Box<dyn CliProcess>> {
         if self.authority != Authority::ExplicitPermit || !self.target.cli() {
             return Err(CoreError::new(
@@ -635,7 +635,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
         .load()
         .map(|cfg| cfg.block_external_bypasses)
         .unwrap_or(true);
-        let req = claude_watch_core::controlled_launch::ControlledLaunchRequest {
+        let req = agent_watch_core::controlled_launch::ControlledLaunchRequest {
             entry_id: crate::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(
                 self.target,
             )
@@ -645,7 +645,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             target_fingerprint: sha,
             args: args.to_vec(),
             cwd,
-            proxy_adaptation: claude_watch_core::controlled_launch::ProxyAdaptationKind::EnvOnly,
+            proxy_adaptation: agent_watch_core::controlled_launch::ProxyAdaptationKind::EnvOnly,
             gateway_endpoint: gateway_endpoint.to_string(),
             policy_version,
             vpn_epoch,
@@ -672,7 +672,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             .arg("--registration-socket")
             .arg(registration_socket);
         for (key, _) in std::env::vars_os() {
-            use claude_watch_core::controlled_launch::{loader_startup_input, script_startup_input};
+            use agent_watch_core::controlled_launch::{loader_startup_input, script_startup_input};
             if key.to_str().is_some_and(|k| loader_startup_input(k) || (script.is_some() && script_startup_input(k))) {
                 command = command.env_remove(key);
             }
@@ -756,7 +756,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
         // family, not by a hardcoded bundle: the supervised service is
         // whatever the configuration supervises.
         let (bundle_ids, _) =
-            claude_watch_core::process_roots::family_desktop_scopes(self.target.provider());
+            agent_watch_core::process_roots::family_desktop_scopes(self.target.provider());
         let catalog = self.catalog_for_inventory(&inventory);
         let mut result = Vec::new();
         for record in inventory.processes.values() {
@@ -810,7 +810,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             ));
         }
         let catalog=self.catalog_for_inventory(&inventory);
-        let (bundle_ids, _) = claude_watch_core::process_roots::family_desktop_scopes(self.target.provider());
+        let (bundle_ids, _) = agent_watch_core::process_roots::family_desktop_scopes(self.target.provider());
         Ok(inventory.processes.values().any(|record|record.bundle_id.as_deref().is_some_and(|id|bundle_ids.contains(&id))
             || catalog.targets.iter().any(|r|!r.target.cli() && r.valid() && r.bundle_id.as_deref().is_some_and(|id|bundle_ids.contains(&id))
                 && r.bundle.as_ref().is_some_and(|bundle|Path::new(&record.identity.executable).starts_with(bundle.join("Contents"))))))
@@ -852,8 +852,8 @@ impl<R: ReadRunner> NativeDesktop<R> {
         registration_socket: &Path,
         gateway_endpoint: &str,
         executor_boot_id: &str,
-        policy_version: claude_watch_core::channel::PolicyVersion,
-        vpn_epoch: Option<claude_watch_core::vpn::VpnEpoch>,
+        policy_version: agent_watch_core::channel::PolicyVersion,
+        vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
         profile: Option<&crate::accounts::chatgpt::Profile>,
     ) -> Result<u32> {
         if self.authority != Authority::ExplicitPermit {
@@ -907,7 +907,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             })
             .map(|cfg| cfg.block_external_bypasses)
             .unwrap_or(true);
-        let req = claude_watch_core::controlled_launch::ControlledLaunchRequest {
+        let req = agent_watch_core::controlled_launch::ControlledLaunchRequest {
             entry_id: spec.entry_bundle_id.clone(),
             target: spec.target,
             target_executable: spec.target_executable.to_string_lossy().into_owned(),
@@ -936,7 +936,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             CoreError::new("serialize_launch_request_failed", "序列化桌面受控启动请求失败")
         })?;
         for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(claude_watch_core::controlled_launch::loader_startup_input) {
+            if key.to_str().is_some_and(agent_watch_core::controlled_launch::loader_startup_input) {
                 command.env_remove(key);
             }
         }
@@ -1019,7 +1019,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
     }
 
 }
-pub fn request_appkit_quit(helper: &Path, process: &claude_watch_system::ProcessKernelIdentity) -> Result<bool> {
+pub fn request_appkit_quit(helper: &Path, process: &agent_watch_system::ProcessKernelIdentity) -> Result<bool> {
     let input = serde_json::to_string(process).map_err(|_| CoreError::new("invalid_exit_identity", "退出身份无效"))?;
     let bytes = execute_output(helper, &["request-quit", &input], Duration::from_secs(2))?;
     let value = crate::storage::strict_json(&bytes)?;
@@ -1151,14 +1151,14 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
 
     fn resolve_seatbelt_launch_context(
         &self,
-        config: &claude_watch_core::config::Config,
+        config: &agent_watch_core::config::Config,
     ) -> Result<(
         PathBuf,
         PathBuf,
         String,
         String,
-        claude_watch_core::channel::PolicyVersion,
-        Option<claude_watch_core::vpn::VpnEpoch>,
+        agent_watch_core::channel::PolicyVersion,
+        Option<agent_watch_core::vpn::VpnEpoch>,
     )> {
         if config.requires_backend_migration_setup() || !config.effective_network_backend().is_sandbox() {
             return Err(CoreError::new(
@@ -1214,7 +1214,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
                 )
             })?
             .to_string();
-        let policy_version = claude_watch_core::channel::PolicyVersion {
+        let policy_version = agent_watch_core::channel::PolicyVersion {
             policy_digest: crate::config_store::policy_digest(&config.value()?)?,
             guard_policy_digest: crate::config_store::guard_policy_digest(config)?,
         };
@@ -1224,7 +1224,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
             .read_json(&obs_path, Value::Null)
             .ok()
             .and_then(|v| {
-                serde_json::from_value::<claude_watch_core::vpn::VpnObservation>(v).ok()
+                serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v).ok()
             })
             .filter(|obs| obs.is_fresh(native::now()) && obs.epoch.is_valid())
             .map(|obs| obs.epoch);
@@ -1455,7 +1455,7 @@ mod target_contracts {
     use crate::commands::{Output, ReadCommand};
     #[test]
     fn channel_inventory_includes_cli_and_children_without_cross_family_or_launcher() {
-        use claude_watch_core::processes::ProcessRole;
+        use agent_watch_core::processes::ProcessRole;
         let target = |pid, kind| Target { kind, identity: ProcessIdentity {
             pid, parent: 1, uid: 501, executable: format!("/fixture/{pid}"),
             start_seconds: 100, start_microseconds: pid, start_stamp: String::new(),
@@ -1475,11 +1475,11 @@ mod target_contracts {
         let exited_pid = child.id();
         assert!(child.wait().unwrap().success());
         let target = |pid| Target { kind: Kind::CodexCli, identity: ProcessIdentity {
-            pid, parent: 1, uid: claude_watch_system::effective_uid(), executable: "/fixture/exited".into(),
+            pid, parent: 1, uid: agent_watch_system::effective_uid(), executable: "/fixture/exited".into(),
             start_seconds: 100, start_microseconds: 0, start_stamp: String::new(),
         }};
         let mut round = crate::sampler::ProcessRound {
-            id: "exit-after-sampling".into(), uid: claude_watch_system::effective_uid(),
+            id: "exit-after-sampling".into(), uid: agent_watch_system::effective_uid(),
             targets: vec![target(exited_pid)], identities: Default::default(), roles: serde_json::json!({}),
             match_evidence: Default::default(), unavailable: vec![], diagnostic_reasons: Default::default(),
             confirmed_exited_count: 0, complete: true, observed_at: native::now(),
@@ -1545,7 +1545,7 @@ mod target_contracts {
         assert_eq!(desktop.selected.as_ref().unwrap().kind, Kind::OpenaiMain);
         assert_eq!(desktop.open_via_sandbox_launcher(
             Path::new("/unused/launcher"), Path::new("/unused/socket"), "127.0.0.1:1", "fixture",
-            claude_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None, None,
+            agent_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None, None,
         ).unwrap_err().code, "write_not_authorized");
         // The target belongs to a supervised family, so the exit entry accepts
         // it in principle; only the read-only authority refuses the action.
@@ -1618,7 +1618,7 @@ mod target_contracts {
             assert_eq!(
                 desktop.spawn_cli_via_sandbox_launcher(&[], &state,
                 Path::new("/unused/launcher"), Path::new("/unused/socket"), "127.0.0.1:1", "fixture",
-                claude_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None,
+                agent_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None,
             ).err().unwrap().code,
                 "write_not_authorized"
             );
@@ -1843,7 +1843,7 @@ int main(int argc,char **argv) {
         assert_eq!(
             desktop.spawn_cli_via_sandbox_launcher(&[], &state,
                 Path::new("/unused/launcher"), Path::new("/unused/socket"), "127.0.0.1:1", "fixture",
-                claude_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None,
+                agent_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None,
             ).err().unwrap().code,
             "cli_install_changed"
         );
@@ -1866,7 +1866,7 @@ int main(int argc,char **argv) {
 mod controlled_entry_backend_tests {
     use super::*;
     use crate::{commands::{Output, ReadCommand}, network_client::{Request, Response, TransportError}, storage::Paths};
-    use claude_watch_core::config::Config;
+    use agent_watch_core::config::Config;
 
     struct NoHostAccess;
     impl ReadRunner for NoHostAccess {
@@ -1894,7 +1894,7 @@ mod controlled_entry_backend_tests {
 
     #[test]
     fn diagnostic_projection_preserves_actual_backend_epoch_and_executor_evidence() {
-        use claude_watch_core::{channel::{ControlledPathEvidence, NetworkBackendKind, PolicyVersion}, vpn::VpnEpoch};
+        use agent_watch_core::{channel::{ControlledPathEvidence, NetworkBackendKind, PolicyVersion}, vpn::VpnEpoch};
         let policy = PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() };
         let epoch = VpnEpoch::new("observer", 3);
         let evidence = ControlledPathEvidence {

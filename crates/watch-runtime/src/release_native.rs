@@ -4,7 +4,7 @@ use crate::{
     app_lifecycle::{AppIdentity, LifecycleOs, APP_NAME, BUNDLE_ID},
     update::UpdateOs,
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::Value;
 use std::{
     fs,
@@ -14,8 +14,9 @@ use std::{
 };
 use subprocess::{Exec, Redirection};
 
-const ADMIN: &str = "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh";
-const AGENT: &str = "io.local.claudewatch.agent";
+const ADMIN: &str = "/Library/Application Support/AgentWatch/watch-admin.sh";
+const AGENT: &str = "io.local.watchpanel.agent";
+const LEGACY_AGENT: &str = "io.local.claudewatch.agent";
 
 fn error(code: &str, detail: &str) -> CoreError {
     CoreError::new(code, detail)
@@ -47,7 +48,7 @@ pub struct SystemExecutor;
 pub(crate) fn stop_user_agent<E: FixedCommandExecutor>(
     executor: &mut E, uid: u32, runtime: &Path,
 ) -> Result<bool> {
-    use claude_watch_core::processes::{is_watch_runtime_executable, watch_process_rows, WATCH_PROCESS_LIST_FIELDS};
+    use agent_watch_core::processes::{is_watch_runtime_executable, watch_process_rows, WATCH_PROCESS_LIST_FIELDS};
     let job = format!("gui/{uid}/{AGENT}");
     let mut call = |program: &str, args: Vec<String>| {
         executor.run(FixedCommand { program: program.into(), args, timeout: Duration::from_secs(5) })
@@ -184,7 +185,7 @@ pub struct NativeReleasePaths {
 }
 impl NativeReleasePaths {
     pub fn derive(home: &Path) -> Self {
-        let base = home.join("Library/Application Support/ClaudeWatch");
+        let base = home.join("Library/Application Support/AgentWatch");
         Self {
             watch: base.join("switcher"),
             backend: base.join("claude-watch.sh"),
@@ -391,7 +392,7 @@ impl<E: FixedCommandExecutor> NativeRelease<E> {
         let snapshot = crate::storage::strict_json(
             &fs::read(snapshot_path).map_err(|_| error("agent_read_failed", "后台快照不可读取"))?,
         )?;
-        let expected: claude_watch_core::processes::Identity =
+        let expected: agent_watch_core::processes::Identity =
             serde_json::from_value(snapshot["producer"].clone())
                 .map_err(|_| error("agent_identity_invalid", "后台身份回执无效"))?;
         let observer = self.paths.base.join("runtime/watch-native-observer");
@@ -557,9 +558,10 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
             .base
             .ancestors()
             .nth(3)
-            .ok_or_else(|| error("invalid_install_path", "用户安装根路径无效"))?;
-        let store = crate::storage::StateStore::new(crate::storage::Paths::new(home)?);
-        let path = home.join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+            .ok_or_else(|| error("invalid_install_path", "用户安装根路径无效"))?
+            .to_path_buf();
+        let store = crate::storage::StateStore::new(crate::storage::Paths::new(&home)?);
+        let path = home.join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
         store.guarded(&path)?;
         store.guarded(trash)?;
         if path.exists() {
@@ -570,12 +572,23 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
                     "任务定义身份不匹配，未删除",
                 ));
             }
-            let destination = trash.join("io.local.claudewatch.agent.plist");
+            let destination = trash.join("io.local.watchpanel.agent.plist");
             if destination.exists() {
                 return Err(error("trash_conflict", "任务回收位置已经存在"));
             }
             fs::rename(path, destination)
                 .map_err(|_| error("agent_retire_failed", "主后台任务定义移除失败"))?;
+        }
+        let legacy_path = home.join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        if legacy_path.exists() && !legacy_path.is_symlink() {
+            if let Ok(definition) = self.plist_json(&legacy_path) {
+                if definition["Label"] == LEGACY_AGENT {
+                    let legacy_dest = trash.join("io.local.claudewatch.agent.plist");
+                    if !legacy_dest.exists() {
+                        let _ = fs::rename(&legacy_path, &legacy_dest);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -896,7 +909,7 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
             .ancestors()
             .nth(3)
             .ok_or_else(|| error("invalid_install_path", "安装根目录无效"))?;
-        let plist = home.join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        let plist = home.join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
         self.require(
             "/bin/launchctl",
             &[
@@ -1076,7 +1089,7 @@ mod startup_publication_tests {
         for c in &release.executor.calls {
             assert_eq!(
                 c.program,
-                home.join("Library/Application Support/ClaudeWatch/runtime/watch-engine")
+                home.join("Library/Application Support/AgentWatch/runtime/watch-engine")
             );
             assert_eq!(c.args, ["--home", "/fixture/user", "snapshot"]);
             assert!(c.timeout <= Duration::from_secs(5));

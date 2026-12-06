@@ -3,7 +3,7 @@
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
 pub fn cdhash(path: &Path) -> String {
-    claude_watch_system::executable_cdhash(path).expect("fixture CDHash")
+    agent_watch_system::executable_cdhash(path).expect("fixture CDHash")
         .iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -24,7 +24,7 @@ pub fn copy_signed(source: &Path, dest: &Path) -> PathBuf {
 pub fn components(path: &Path) -> serde_json::Value {
     serde_json::json!({
         "network_backend": "seatbelt",
-        "hashes": {"watch-sandbox-launcher": claude_watch_system::sha256_file_hex(path).unwrap()},
+        "hashes": {"watch-sandbox-launcher": agent_watch_system::sha256_file_hex(path).unwrap()},
         "cdhashes": {"watch-sandbox-launcher": cdhash(path)},
     })
 }

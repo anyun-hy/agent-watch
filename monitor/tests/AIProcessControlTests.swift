@@ -145,7 +145,7 @@ struct AIProcessControlTests {
             fatalError("non-reading child escaped the input deadline")
         } catch AIProcessInventoryFailure.timeout { passed += 1 }
         do {
-            let statusReply = Data(#"{"status":"ok","status_report":{"target":"chatgpt-desktop","entry_generated":false,"activation_configured":false,"status_label":"入口未生成","entry_path":"/Applications/ClaudeWatchManagedChatGPT.app"},"candidate_sources":["/Applications/ChatGPT.app"]}"#.utf8)
+            let statusReply = Data(#"{"status":"ok","status_report":{"target":"chatgpt-desktop","entry_generated":false,"activation_configured":false,"status_label":"入口未生成","entry_path":"/Applications/AgentWatchManagedChatGPT.app"},"candidate_sources":["/Applications/ChatGPT.app"]}"#.utf8)
             let entryControl = ManagedEntryControl(command: { args, _ in
                 if args == ["entry", "status", "--target", "chatgpt-desktop"] {
                     return statusReply

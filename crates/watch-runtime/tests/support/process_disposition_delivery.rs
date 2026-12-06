@@ -13,13 +13,13 @@ use crate::{
     sandbox_launch::build_helper_verifier_for_path,
     storage::Paths,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{ChannelPermitState, PolicyVersion},
     config::Config,
     controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind},
     processes::LaunchTarget,
 };
-use claude_watch_system::{inspect_process_identity, sha256_file_hex};
+use agent_watch_system::{inspect_process_identity, sha256_file_hex};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -53,7 +53,7 @@ struct Fixture {
     _upstream: TcpListener,
     stop: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
-    listeners: Vec<claude_watch_system::ListenerWorker>,
+    listeners: Vec<agent_watch_system::ListenerWorker>,
 }
 
 impl Drop for Fixture {
@@ -118,7 +118,7 @@ impl Fixture {
             proxy_adaptation: ProxyAdaptationKind::EnvOnly,
             gateway_endpoint: self.gateway.to_string(),
             policy_version: self.policy.clone(),
-            vpn_epoch: Some(claude_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)),
+            vpn_epoch: Some(agent_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)),
             launch_nonce: uuid::Uuid::new_v4().to_string(),
             executor_boot_id: BOOT.into(),
             script_entry: None, script_fingerprint: None, interpreter: None, interpreter_fingerprint: None, script_source: None,
@@ -163,7 +163,7 @@ impl Fixture {
 
     fn environment(&self, supervisor: &mut ChannelSupervisor, family: &str, ip: &str, now: f64) {
         let mut egress = fixture::controlled_egress(&self.config, now, ip, "US",
-            Some(claude_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
+            Some(agent_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
         egress["family"] = json!(family);
         supervisor.handle_event(SupervisionEvent::EnvironmentUpdated {
             egress, local_guard: json!({"proxy":"ok","tun":"disabled","context_id":"ctx-vpn"}), observed_at: now,
@@ -182,7 +182,7 @@ impl Fixture {
         audit["launch_target"] = json!(if family == "claude" { "claude-cli" } else { "codex-cli" });
         audit["authorization_scope"] = json!("observation");
         let current = fixture::controlled_egress(&self.config, now, "1.1.1.1", "US",
-            Some(claude_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
+            Some(agent_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
         let tokens = self.registry.verified_family_tokens(family, now);
         SessionStore::for_family(self.storage.clone(), family).begin_channel_verified(
             &ReceiptStore { storage: self.storage.clone() }, &audit, &current, &tokens, now,
@@ -212,7 +212,7 @@ fn export(name: &str, value: &Value) {
 
 fn wait_until_exited(identity: &ProcessKernelIdentity) {
     let until = Instant::now() + Duration::from_millis(500);
-    while !claude_watch_system::bound_lifetime_exited(identity) {
+    while !agent_watch_system::bound_lifetime_exited(identity) {
         assert!(Instant::now() < until, "signal must really end the owned fixture");
         thread::sleep(Duration::from_millis(5));
     }
@@ -222,7 +222,7 @@ fn wait_until_exited(identity: &ProcessKernelIdentity) {
 fn phase2_live_gateway_distinguishes_vpn_gate_and_warn_close_force() {
     use std::{io::{Read, Write}, net::TcpStream, os::unix::process::ExitStatusExt};
     use crate::channel_enforcer::ChannelEnforcer;
-    use claude_watch_core::channel::ChannelEnforcementState;
+    use agent_watch_core::channel::ChannelEnforcementState;
 
     fn header(stream: &mut TcpStream) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -346,7 +346,7 @@ int main(int argc, char **argv) {
             if vpn_mismatch {
                 let mut observation = fixture::sample_vpn_observation(now, 2);
                 observation.upstream_endpoint = Some(fixture.config.proxy_url.clone());
-                observation.selected_node = claude_watch_core::vpn::ObservedField::Known("unexpected".into());
+                observation.selected_node = agent_watch_core::vpn::ObservedField::Known("unexpected".into());
                 supervisor.handle_event(SupervisionEvent::VpnObservationUpdated { observation, observed_at: now }).unwrap();
             } else {
                 fixture.environment(&mut supervisor, family, "9.9.9.9", now);
@@ -425,7 +425,7 @@ fn v1_worker_delivery_preserves_partial_result_in_both_policy_orders() {
         fixture.environment(&mut supervisor, "*", "1.1.1.1", now);
         for family in ["claude", "openai"] { fixture.bind(&mut supervisor, family, now); }
         let before = supervisor.snapshot(native::now());
-        assert_eq!(before.families["openai"].policy_sync_state, claude_watch_core::channel::PolicySyncState::Applied);
+        assert_eq!(before.families["openai"].policy_sync_state, agent_watch_core::channel::PolicySyncState::Applied);
         let (events, receipts) = mpsc::channel();
         let (entered, waiting) = mpsc::sync_channel(1);
         let (resume, barrier) = mpsc::sync_channel(1);
@@ -438,7 +438,7 @@ fn v1_worker_delivery_preserves_partial_result_in_both_policy_orders() {
                         barrier.lock().unwrap().recv_timeout(Duration::from_millis(1500)).unwrap();
                     }
                 }, |token, actual, now| job.registry.current_disposition_member(&job.intent, token, actual, now),
-                claude_watch_system::bound_lifetime_exited)
+                agent_watch_system::bound_lifetime_exited)
             },
         ).unwrap();
         fixture.workers.push(worker);
@@ -467,7 +467,7 @@ fn v1_worker_delivery_preserves_partial_result_in_both_policy_orders() {
         let old = &before.families["openai"];
         let new = &renewed.families["openai"];
         assert_eq!(new.permit_state, ChannelPermitState::Permitted);
-        assert_eq!(new.policy_sync_state, claude_watch_core::channel::PolicySyncState::Applied);
+        assert_eq!(new.policy_sync_state, agent_watch_core::channel::PolicySyncState::Applied);
         assert_eq!(old.session_id, new.session_id);
         assert!(new.command_seq > old.command_seq && new.valid_until.unwrap() > old.valid_until.unwrap());
         let disk = fixture.storage.read_json(&fixture.storage.paths.watch().join("state/channel-supervision.json"), Value::Null).unwrap();
@@ -607,7 +607,7 @@ fn independent_risks_submit_only_the_configured_exit_intent_for_verified_members
             assert!(token.matches_process(identity.pid,identity.uid,identity.start_seconds,identity.start_microseconds,Some(&identity.audit_token)));
             assert_eq!(intent.target_executables[&identity.pid],identity.executable_path);
             assert_eq!(intent.policy_version,fixture.policy);
-            if reason=="dns_egress_changed" { assert!(intent.valid_until <= sampled_at + claude_watch_core::session::RISK_EVIDENCE_TTL,
+            if reason=="dns_egress_changed" { assert!(intent.valid_until <= sampled_at + agent_watch_core::session::RISK_EVIDENCE_TTL,
                 "rereading a cached probe cannot extend its process authority"); }
             assert_eq!(supervisor.snapshot(now).families["claude"].process_execution_state.as_deref(),Some("executing"));
         } else {
@@ -621,8 +621,8 @@ fn independent_risks_submit_only_the_configured_exit_intent_for_verified_members
 #[test]
 fn external_process_actions_use_real_worker_and_preserve_warn_and_later_launches() {
     use std::{io::Read, os::unix::process::ExitStatusExt};
-    use claude_watch_core::{channel::{BackendCoverageScope, BoundProcessToken, NetworkBackendKind}, processes::ProcessRole};
-    let bound = |p: &claude_watch_system::ProcessKernelIdentity|
+    use agent_watch_core::{channel::{BackendCoverageScope, BoundProcessToken, NetworkBackendKind}, processes::ProcessRole};
+    let bound = |p: &agent_watch_system::ProcessKernelIdentity|
         BoundProcessToken::with_system_identity(p.pid, p.uid, p.start_seconds, p.start_microseconds, ProcessRole::Cli)
             .with_audit_token(p.audit_token);
     for (family, action) in [("openai", "warn"), ("openai", "close"), ("openai", "force"), ("claude", "close"), ("claude", "force")] {
@@ -660,11 +660,11 @@ fn external_process_actions_use_real_worker_and_preserve_warn_and_later_launches
         audit["launch_target"] = json!(if family == "claude" { "claude-cli" } else { "codex-cli" });
         audit["authorization_scope"] = json!("observation");
         let egress = fixture::controlled_egress(&fixture.config, now, "1.1.1.1", "US",
-            Some(claude_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
+            Some(agent_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
         SessionStore::for_family(fixture.storage.clone(), family).begin_channel_verified(
             &ReceiptStore { storage: fixture.storage.clone() }, &audit, &egress, &[bound(&anchor_id), bound(&identity)], now,
         ).unwrap();
-        let inventory = |supervisor: &mut ChannelSupervisor, identity: &claude_watch_system::ProcessKernelIdentity| {
+        let inventory = |supervisor: &mut ChannelSupervisor, identity: &agent_watch_system::ProcessKernelIdentity| {
             let at = native::now();
             supervisor.set_family_coverage_scope(family, Some(BackendCoverageScope {
                 backend: NetworkBackendKind::Seatbelt, unprotected_pids: vec![anchor_id.pid, identity.pid], ..Default::default()
@@ -680,7 +680,7 @@ fn external_process_actions_use_real_worker_and_preserve_warn_and_later_launches
             assert_eq!(inspect_process_identity(identity.pid), Some(identity));
             continue;
         }
-        let accept = |supervisor: &mut ChannelSupervisor, identity: &claude_watch_system::ProcessKernelIdentity| {
+        let accept = |supervisor: &mut ChannelSupervisor, identity: &agent_watch_system::ProcessKernelIdentity| {
             let event = receipts.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|error|
                 panic!("real worker must return the exit receipt: {error:?}; family={family}; state={:?}", supervisor.snapshot(native::now()).families[family]));
             let SupervisionEvent::ProcessReceiptArrived { receipt, .. } = &event else { panic!("wrong event") };

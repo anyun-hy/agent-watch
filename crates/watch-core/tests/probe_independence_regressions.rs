@@ -1,5 +1,5 @@
 //! Pure JSON/config contracts; no network, process inventory or signals.
-use claude_watch_core::{config::Config, processes::Provider, risk::probe_drift};
+use agent_watch_core::{config::Config, processes::Provider, risk::probe_drift};
 use serde_json::{json, Value};
 const NOW: f64 = 1000.0;
 fn dns(country: &str, at: f64) -> Value {

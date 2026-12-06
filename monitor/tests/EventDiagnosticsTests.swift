@@ -49,7 +49,7 @@ struct EventDiagnosticsTests {
             let output = outgoing.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
             let response = try JSONSerialization.jsonObject(with: output) as? [String: Any]
             expect(task.terminationStatus == 0 && response?["status"] as? String == "ok", "Rust accepts the Swift summary")
-            let log = try String(contentsOf: root.appendingPathComponent("Library/Application Support/ClaudeWatch/switcher/diagnostic-events.jsonl"), encoding: .utf8)
+            let log = try String(contentsOf: root.appendingPathComponent("Library/Application Support/AgentWatch/switcher/diagnostic-events.jsonl"), encoding: .utf8)
             for secret in ["203.0.113.9", "secret", "private", "https://"] {
                 expect(!log.contains(secret), "persisted event excludes probe data")
             }

@@ -95,9 +95,9 @@ final class FirstRunChecks: InitializationChecking {
             let diag = store.switcher.background?.backend_diagnostics
             let fm = FileManager.default
             let home = NSHomeDirectory()
-            let runtimeMissing = !fm.isExecutableFile(atPath: home + "/Library/Application Support/ClaudeWatch/runtime/watch-engine")
-            let plistMissing = !fm.fileExists(atPath: home + "/Library/LaunchAgents/io.local.claudewatch.agent.plist")
-            let gatewayMissing = !fm.fileExists(atPath: "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway/config.json")
+            let runtimeMissing = !fm.isExecutableFile(atPath: home + "/Library/Application Support/AgentWatch/runtime/watch-engine")
+            let plistMissing = !fm.fileExists(atPath: home + "/Library/LaunchAgents/io.local.watchpanel.agent.plist")
+            let gatewayMissing = !fm.fileExists(atPath: "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/config.json")
             let agentNotInstalled = !store.switcher.isFixture
                 && (runtimeMissing || plistMissing || gatewayMissing
                     || (store.switcher.background?.guard_backend_healthy != true
@@ -119,8 +119,8 @@ final class FirstRunChecks: InitializationChecking {
                         title: "同步升级后台采集与 Seatbelt 网关",
                         detail: "\(mismatch.summary) 只需输入一次管理员密码即可完成后台组件与网关的同步升级。",
                         changes: [
-                            "同步最新原生运行组件并重启后台采集任务（io.local.claudewatch.agent）",
-                            "通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.claudewatch.gateway）与系统辅助组件",
+                            "同步最新原生运行组件并重启后台采集任务（io.local.watchpanel.agent）",
+                            "通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件",
                             "保留已授予的辅助功能授权、账号及配置；不修改 Claude / ChatGPT / TAG 配置"
                         ]
                     ))
@@ -131,8 +131,8 @@ final class FirstRunChecks: InitializationChecking {
                     title: "安装后台采集与 Seatbelt 网关",
                     detail: "检测到这是首次从「应用程序」启动，需一次性安装自有后台采集任务与本地 Seatbelt 网关。全程只需输入一次管理员密码，后续环境配置与日常使用均无需重复输密码。",
                     changes: [
-                        "复制原生运行组件并注册后台采集任务（io.local.claudewatch.agent）",
-                        "通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.claudewatch.gateway）与系统辅助组件",
+                        "复制原生运行组件并注册后台采集任务（io.local.watchpanel.agent）",
+                        "通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件",
                         "保留已授予的辅助功能授权、账号及配置；不修改 Claude / ChatGPT / TAG 配置"
                     ]
                 ))
@@ -728,7 +728,12 @@ enum InitializationEnvironmentGate {
                                      "dns", "stun", "guard", "routing", "language", "asn", "reachability"]
         var expected = required
         expected.insert("chatgpt_reachability")
-        var mandatory: Set<String> = ["proxy", "tun", "egress", "timezone", "locale", "guard", "reachability"]
+        var mandatory: Set<String> = ["proxy", "egress", "timezone", "locale", "guard", "reachability"]
+        let isManagedVpn = (settings["vpn_source_mode"] as? String) == "managed"
+        let relayViaHost = ((settings["managed_vpn"] as? [String: Any])?["relay_via_host_vpn"] as? Bool) == true
+        if !isManagedVpn || relayViaHost {
+            mandatory.insert("tun")
+        }
         // DNS and STUN rows are required only when their probes are explicitly
         // requested (require_dns / require_stun). Backend audit marks them
         // `required=false` otherwise; hardcoding them here would reject a valid

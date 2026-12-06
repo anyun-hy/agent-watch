@@ -1,5 +1,5 @@
-use claude_watch_core::{config::Config, policy::PolicyCatalog, processes::Provider};
-use claude_watch_runtime::{
+use agent_watch_core::{config::Config, policy::PolicyCatalog, processes::Provider};
+use agent_watch_runtime::{
     events::{EventFields, EventStore},
     storage::{Paths, StateStore},
 };

@@ -3,7 +3,7 @@
 //! capsules, environment bindings, and private VPN credentials.
 
 use crate::storage::StateStore;
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use ring::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM},
     hkdf::{KeyType, Salt, HKDF_SHA256},

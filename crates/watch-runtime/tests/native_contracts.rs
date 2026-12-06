@@ -1,8 +1,8 @@
-use claude_watch_core::{
+use agent_watch_core::{
     process_roots::{self, Classification, RootEvidence, TrustedCliPaths},
     processes::{Identity, Kind},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::{ObserverAction, Output, ReadCommand, ReadRunner, SystemRunner},
     native::{self, Observer},
     sampler::{parse_process_table, Sampler},
@@ -21,7 +21,7 @@ mod fixture_inventory;
 
 #[test]
 fn sampler_refreshes_supported_cli_aliases_without_broadening_ordinary_processes() {
-    use claude_watch_core::processes::MatchReason;
+    use agent_watch_core::processes::MatchReason;
     use fixture_inventory::{FixtureInventory, FixtureProcess};
     use std::{os::unix::{fs::{symlink, PermissionsExt}}, sync::{Arc, Mutex}};
     let home = PathBuf::from("/private/tmp").join(format!("cw-alias-{}", Uuid::new_v4()));
@@ -147,7 +147,7 @@ fn root_classification_requires_bundle_or_real_script_entry_not_argument_substri
 
 #[test]
 fn root_classification_emits_the_reason_of_the_selected_branch() {
-    use claude_watch_core::processes::MatchReason;
+    use agent_watch_core::processes::MatchReason;
     let home = Path::new("/fixture");
     let mut trusted = TrustedCliPaths::default(); trusted.codex.insert("/fixture/image".into());
     let mut p = identity();
@@ -234,7 +234,7 @@ impl ReadRunner for FakeRunner {
         input: &[u8],
         _timeout: Duration,
         _limit: usize,
-    ) -> claude_watch_core::error::Result<Output> {
+    ) -> agent_watch_core::error::Result<Output> {
         let now = native::now();
         let mut p = identity();p.executable=self.bundle.join("Contents/MacOS/PrivateMain").to_string_lossy().into_owned();
         let mut v = json!({"schema":1,"status":"ok","uid":501,"started_at":now,"finished_at":now});
@@ -350,14 +350,14 @@ fn own_sampling_child_has_output_and_time_limits_without_signaling_target_apps()
         loop {
             if let Some(status) = child.try_wait().unwrap() { assert!(status.success()); return; }
             if Instant::now() >= deadline {
-                claude_watch_system::terminate_owned_group(&child); let _ = child.wait();
+                agent_watch_system::terminate_owned_group(&child); let _ = child.wait();
                 panic!("owned sampling contract exceeded its 30-second total budget");
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    let children = || claude_watch_system::list_descendant_pids(
-        &[std::process::id()], claude_watch_system::effective_uid());
+    let children = || agent_watch_system::list_descendant_pids(
+        &[std::process::id()], agent_watch_system::effective_uid());
     let before = children();
     assert!(before.is_empty(), "isolated sampling contract must start without children");
     let runner = SystemRunner::development().unwrap();
@@ -408,29 +408,29 @@ fn own_sampling_child_has_output_and_time_limits_without_signaling_target_apps()
     let plutil_seconds = started.elapsed().as_secs_f64();
     // Stop the actual audit worker while its owned process is still running.
     // This checks cancellation/reaping, not just the idle worker's join path.
-    use claude_watch_runtime::channel_supervisor::{AsyncAuditRequest, ChannelSupervisor};
+    use agent_watch_runtime::channel_supervisor::{AsyncAuditRequest, ChannelSupervisor};
     use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
     let stop = Arc::new(AtomicBool::new(false));
     let (events, _event_rx) = mpsc::channel();
     let (finished, completed) = mpsc::channel();
     let (requests, worker) = ChannelSupervisor::spawn_async_audit_worker(stop.clone(), events, move |request| {
-        let result = claude_watch_runtime::audit_process::run_json(
+        let result = agent_watch_runtime::audit_process::run_json(
             std::process::Command::new("/bin/sleep").arg("30"), &json!({}),
             Instant::now() + Duration::from_secs(10), request.cancellation.as_deref().unwrap());
         let _ = finished.send(result.as_ref().err().map(|error| error.code.clone()));
         result.map(|value| (value, Value::Null, native::now()))
     }).unwrap();
     requests.send(AsyncAuditRequest {
-        request_id: 1, family: "claude".into(), target: claude_watch_core::processes::LaunchTarget::ClaudeCli,
+        request_id: 1, family: "claude".into(), target: agent_watch_core::processes::LaunchTarget::ClaudeCli,
         session_id: None, context_id: None,
-        policy_version: claude_watch_core::channel::PolicyVersion { policy_digest:"owned-fixture".into(), guard_policy_digest:"owned-fixture".into() },
+        policy_version: agent_watch_core::channel::PolicyVersion { policy_digest:"owned-fixture".into(), guard_policy_digest:"owned-fixture".into() },
         vpn_epoch: None, upstream_endpoint: "http://127.0.0.1:1".into(), requested_at:native::now(),
         timeout_seconds:10.0, cancellation:None,
     }).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut running_child = None;
     while Instant::now() < deadline && running_child.is_none() {
-        running_child = children().into_iter().find(|pid| claude_watch_system::inspect_process_identity(*pid)
+        running_child = children().into_iter().find(|pid| agent_watch_system::inspect_process_identity(*pid)
             .is_some_and(|identity| identity.executable_path == "/bin/sleep"));
         if running_child.is_none() { std::thread::sleep(Duration::from_millis(5)); }
     }
@@ -528,7 +528,7 @@ impl ReadRunner for ExitedRunner {
         input: &[u8],
         timeout: Duration,
         limit: usize,
-    ) -> claude_watch_core::error::Result<Output> {
+    ) -> agent_watch_core::error::Result<Output> {
         let is_socket = matches!(command, ReadCommand::Observer(ObserverAction::Sockets));
         let mut output = self.0.run(command, input, timeout, limit)?;
         if is_socket {
@@ -549,7 +549,7 @@ fn sampler_reports_confirmed_exit_without_claiming_incomplete_round() {
     assert_eq!(socket.receipt["collector_state"], "empty");
     assert_eq!(socket.receipt["confirmed_exited_count"], 1);
     assert!(socket.flows.is_empty());
-    let projected = claude_watch_runtime::monitor_snapshot::connection_observation(
+    let projected = agent_watch_runtime::monitor_snapshot::connection_observation(
         &socket.receipt,
         socket.receipt["observed_at"].as_f64().unwrap(),
     );
@@ -558,7 +558,7 @@ fn sampler_reports_confirmed_exit_without_claiming_incomplete_round() {
     let mut invalid = socket.receipt.clone();
     invalid["confirmed_exited_count"] = json!(2);
     assert_eq!(
-        claude_watch_runtime::monitor_snapshot::connection_observation(
+        agent_watch_runtime::monitor_snapshot::connection_observation(
             &invalid,
             invalid["observed_at"].as_f64().unwrap()
         )["collectorState"],
@@ -618,7 +618,7 @@ fn real_exited_child_does_not_hide_other_owned_socket() {
 
 #[test]
 fn managed_codex_app_server_requires_exact_path_and_entry() {
-    use claude_watch_core::processes::{self, Target};
+    use agent_watch_core::processes::{self, Target};
     use std::collections::{BTreeMap, BTreeSet};
     let home = Path::new("/fixture");
     let trusted = TrustedCliPaths::default();
@@ -709,7 +709,7 @@ fn sampler_discovers_managed_codex_servers_with_bound_arguments() {
             input: &[u8],
             _: Duration,
             _: usize,
-        ) -> claude_watch_core::error::Result<Output> {
+        ) -> agent_watch_core::error::Result<Output> {
             let now = native::now();
             let mut front = identity();
             front.pid = 71;
@@ -781,7 +781,7 @@ fn sampler_discovers_managed_codex_servers_with_bound_arguments() {
     assert_eq!(round.roles["72"]["runtimeRole"], "codex_managed");
     assert_eq!(round.roles["73"]["roleEvidence"], "managed_app_server");
     assert!(round.roles.get("71").is_none(), "independent CLI is not a managed server");
-    let rows = claude_watch_runtime::monitor_snapshot::process_rows(&round, &[]);
+    let rows = agent_watch_runtime::monitor_snapshot::process_rows(&round, &[]);
     assert_eq!(rows.iter().find(|row| row["pid"] == 73).unwrap()["runtimeRole"], "codex_managed");
     for pid in [71, 72, 73] {
         assert_eq!(
@@ -807,7 +807,7 @@ fn sampler_discovers_managed_codex_servers_with_bound_arguments() {
 fn incomplete_process_round_keeps_causes_separate_from_complete_socket_sample() {
     struct Incomplete(FakeRunner);
     impl ReadRunner for Incomplete {
-        fn run(&self, command: ReadCommand, input: &[u8], timeout: Duration, limit: usize) -> claude_watch_core::error::Result<Output> {
+        fn run(&self, command: ReadCommand, input: &[u8], timeout: Duration, limit: usize) -> agent_watch_core::error::Result<Output> {
             let is_inventory = matches!(command, ReadCommand::Observer(ObserverAction::Inventory));
             let mut output = self.0.run(command, input, timeout, limit)?;
             if is_inventory {
@@ -830,7 +830,7 @@ fn incomplete_process_round_keeps_causes_separate_from_complete_socket_sample() 
     assert_eq!(socket.receipt["collector_state"], "partial");
     assert_eq!(socket.receipt["dropped"], json!({}));
     assert_eq!(socket.receipt["process_reason_counts"]["identity_unavailable"], 1);
-    let view = claude_watch_runtime::monitor_snapshot::connection_observation(&socket.receipt, socket.receipt["observed_at"].as_f64().unwrap());
+    let view = agent_watch_runtime::monitor_snapshot::connection_observation(&socket.receipt, socket.receipt["observed_at"].as_f64().unwrap());
     assert_eq!(view["processReasonCounts"]["identity_unavailable"], 1);
     fs::remove_dir_all(home).unwrap();
 }
@@ -852,7 +852,7 @@ fn argument_process_exited_row_preserves_round_completeness_while_unexplained_un
             input: &[u8],
             _: Duration,
             _: usize,
-        ) -> claude_watch_core::error::Result<Output> {
+        ) -> agent_watch_core::error::Result<Output> {
             let now = native::now();
             let mut live = identity();
             live.pid = 71;

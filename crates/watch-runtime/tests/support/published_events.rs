@@ -1,5 +1,5 @@
-use claude_watch_core::channel::ChannelMonitorEvent;
-use claude_watch_runtime::{channel_policy_status::read_frame_with_events, storage::StateStore};
+use agent_watch_core::channel::ChannelMonitorEvent;
+use agent_watch_runtime::{channel_policy_status::read_frame_with_events, storage::StateStore};
 
 pub fn after(store: &StateStore, sequence: u64) -> Vec<ChannelMonitorEvent> {
     let mut frame = read_frame_with_events(store);

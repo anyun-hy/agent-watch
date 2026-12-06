@@ -77,75 +77,13 @@ enum WatchLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-enum WatchFontScale: String, CaseIterable, Identifiable, Codable, Sendable {
-    case compact = "compact"
-    case standard = "standard"
-    case comfortable = "comfortable"
-
-    var id: String { rawValue }
-
-    var delta: CGFloat {
-        switch self {
-        case .compact: return -1.0
-        case .standard: return 0.0
-        case .comfortable: return 1.5
-        }
-    }
-
-    func title(in lang: WatchLanguage) -> String {
-        switch (self, lang) {
-        case (.compact, .zhHant): return "緊湊"
-        case (.compact, .en): return "Compact"
-        case (.compact, .ja): return "コンパクト"
-        case (.compact, .ko): return "조밀"
-        case (.compact, _): return "紧凑"
-
-        case (.standard, .zhHant): return "標準（預設）"
-        case (.standard, .en): return "Standard"
-        case (.standard, .ja): return "標準"
-        case (.standard, .ko): return "표준"
-        case (.standard, _): return "标准（默认）"
-
-        case (.comfortable, .zhHant): return "舒適大字"
-        case (.comfortable, .en): return "Comfortable Large"
-        case (.comfortable, .ja): return "大きめ（快適）"
-        case (.comfortable, .ko): return "크게 (편안함)"
-        case (.comfortable, _): return "舒适大字"
-        }
-    }
-
-    func shortTitle(in lang: WatchLanguage) -> String {
-        switch (self, lang) {
-        case (.compact, .zhHant): return "緊湊"
-        case (.compact, .en): return "Compact"
-        case (.compact, .ja): return "小"
-        case (.compact, .ko): return "작게"
-        case (.compact, _): return "紧凑"
-
-        case (.standard, .zhHant): return "標準"
-        case (.standard, .en): return "Std"
-        case (.standard, .ja): return "標準"
-        case (.standard, .ko): return "표준"
-        case (.standard, _): return "标准"
-
-        case (.comfortable, .zhHant): return "大字"
-        case (.comfortable, .en): return "Large"
-        case (.comfortable, .ja): return "大"
-        case (.comfortable, .ko): return "크게"
-        case (.comfortable, _): return "大字"
-        }
-    }
-}
-
 final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
     static let languageKey = "watch.ui.language"
-    static let fontScaleKey = "watch.ui.fontScale"
 
     static let shared = WatchDisplayPreferences()
 
     private let stateLock = NSLock()
     private var cachedLanguage: WatchLanguage
-    private var cachedFontScale: WatchFontScale
     private var bundleCache: [String: Bundle] = [:]
 
     @Published var language: WatchLanguage {
@@ -160,28 +98,13 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
         }
     }
 
-    @Published var fontScale: WatchFontScale {
-        didSet {
-            guard oldValue != fontScale else { return }
-            stateLock.lock()
-            cachedFontScale = fontScale
-            stateLock.unlock()
-            UserDefaults.standard.set(fontScale.rawValue, forKey: Self.fontScaleKey)
-            revision &+= 1
-        }
-    }
-
     @Published private(set) var revision: UInt64 = 0
 
     private init() {
         let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
             .flatMap(WatchLanguage.init(rawValue:)) ?? .system
-        let savedScale = UserDefaults.standard.string(forKey: Self.fontScaleKey)
-            .flatMap(WatchFontScale.init(rawValue:)) ?? .standard
         self.cachedLanguage = savedLang
-        self.cachedFontScale = savedScale
         self.language = savedLang
-        self.fontScale = savedScale
         Self.applyAppleLanguagesOverride(for: savedLang)
     }
 
@@ -210,32 +133,8 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
         return setting == .system ? WatchLanguage.resolveSystemLanguage() : setting
     }
 
-    var fontDelta: CGFloat {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return cachedFontScale.delta
-    }
-
     var activeLocale: Locale {
         Locale(identifier: effectiveLanguage.localeIdentifier)
-    }
-
-    func stepFontScaleUp() {
-        switch fontScale {
-        case .compact: fontScale = .standard
-        case .standard, .comfortable: fontScale = .comfortable
-        }
-    }
-
-    func stepFontScaleDown() {
-        switch fontScale {
-        case .comfortable: fontScale = .standard
-        case .standard, .compact: fontScale = .compact
-        }
-    }
-
-    func resetFontScale() {
-        fontScale = .standard
     }
 
     func localizedBundle(for lang: WatchLanguage) -> Bundle? {
@@ -431,7 +330,7 @@ private struct WatchDisplayEnvironmentModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.locale, prefs.activeLocale)
-            .id("\(prefs.effectiveLanguage.rawValue)-\(prefs.fontScale.rawValue)")
+            .id(prefs.effectiveLanguage.rawValue)
     }
 }
 

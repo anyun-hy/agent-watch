@@ -1,7 +1,7 @@
 mod support;
 
-use claude_watch_core::receipts;
-use claude_watch_runtime::{
+use agent_watch_core::receipts;
+use agent_watch_runtime::{
     receipt_store::ReceiptStore,
     storage::{Paths, StateStore},
 };

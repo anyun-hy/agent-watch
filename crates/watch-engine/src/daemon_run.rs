@@ -1,4 +1,4 @@
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         BackendCoverageScope, NetworkBackendKind, PolicyVersion,
     },
@@ -8,8 +8,8 @@ use claude_watch_core::{
     vpn::VpnExpectation,
 };
 #[cfg(test)]
-use claude_watch_core::channel::ChannelMonitorSnapshot;
-use claude_watch_runtime::{
+use agent_watch_core::channel::ChannelMonitorSnapshot;
+use agent_watch_runtime::{
     alert_gate::AlertGate,
     channel_enforcer::{
         register_production_enforcer, unregister_production_enforcer, BypassBlockedNotice,
@@ -36,7 +36,7 @@ use claude_watch_runtime::{
         resolve_vpn_controller_credentials, HttpControllerVpnReader, VpnObserver, VpnSourceReader,
     },
 };
-use claude_watch_system::network_events::{NetworkEventKind, NetworkEventWatcher};
+use agent_watch_system::network_events::{NetworkEventKind, NetworkEventWatcher};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -91,11 +91,11 @@ struct GuardRoundHandoff {
 }
 #[derive(Default)]
 struct GuardRoundState {
-    pending: Option<(f64, Result<claude_watch_runtime::sampler::ProcessRound>)>,
+    pending: Option<(f64, Result<agent_watch_runtime::sampler::ProcessRound>)>,
     closed: bool,
 }
 impl GuardRoundHandoff {
-    fn publish(&self, round: Result<claude_watch_runtime::sampler::ProcessRound>) {
+    fn publish(&self, round: Result<agent_watch_runtime::sampler::ProcessRound>) {
         let observed_at = round.as_ref().map_or_else(|_| native::now(), |round| round.observed_at);
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if !state.closed {
@@ -109,24 +109,24 @@ impl GuardRoundHandoff {
         state.pending = None;
         self.ready.notify_all();
     }
-    fn take(&self) -> Option<(f64, Result<claude_watch_runtime::sampler::ProcessRound>)> {
+    fn take(&self) -> Option<(f64, Result<agent_watch_runtime::sampler::ProcessRound>)> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         self.ready.wait_while(state, |s| s.pending.is_none() && !s.closed)
             .unwrap_or_else(|error| error.into_inner()).pending.take()
     }
     fn unchanged(
         &self,
-        current: &claude_watch_runtime::sampler::ProcessRound,
+        current: &agent_watch_runtime::sampler::ProcessRound,
         backend: &std::path::Path,
         owner_pid: Option<u32>,
     ) -> bool {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         match state.pending.as_ref() {
-            Some((_, Ok(newer))) => claude_watch_runtime::macos::guard_round_matches_for_owner(
+            Some((_, Ok(newer))) => agent_watch_runtime::macos::guard_round_matches_for_owner(
                 current, newer, backend, owner_pid,
             ),
             Some((_, Err(_))) => false,
-            None => claude_watch_runtime::macos::guard_round_matches_for_owner(
+            None => agent_watch_runtime::macos::guard_round_matches_for_owner(
                 current, current, backend, owner_pid,
             ),
         }
@@ -153,17 +153,17 @@ pub struct ProductionChannelStack {
     pub vpn_wake_handle: Option<UnixStream>,
     last_vpn_refresh_signal: Option<Instant>,
     pub lease_watchdog: thread::JoinHandle<()>,
-    pub async_audit_worker: claude_watch_runtime::channel_supervisor::AuditWorker,
+    pub async_audit_worker: agent_watch_runtime::channel_supervisor::AuditWorker,
     process_disposition_worker: Option<thread::JoinHandle<()>>,
-    pub sandbox_registration_worker: Option<claude_watch_system::ListenerWorker>,
+    pub sandbox_registration_worker: Option<agent_watch_system::ListenerWorker>,
     pub vpn_observer_worker: Option<thread::JoinHandle<()>>,
     mihomo_stream_worker: Option<thread::JoinHandle<()>>,
-    egress_watch_handle: Option<Arc<claude_watch_runtime::egress_watch::EgressWatchHandle>>,
+    egress_watch_handle: Option<Arc<agent_watch_runtime::egress_watch::EgressWatchHandle>>,
     egress_watch_worker: Option<thread::JoinHandle<()>>,
-    pre_dial_gate: Option<Arc<claude_watch_runtime::egress_watch::PreDialEgressGate>>,
+    pre_dial_gate: Option<Arc<agent_watch_runtime::egress_watch::PreDialEgressGate>>,
     pub last_policy_version: Option<PolicyVersion>,
     activate_local_interception: bool,
-    local_proxy_worker: Option<claude_watch_system::ListenerWorker>,
+    local_proxy_worker: Option<agent_watch_system::ListenerWorker>,
     target_refresh_worker: Option<thread::JoinHandle<()>>,
     target_refresh_cancel: Option<UnixStream>,
     sampling_wake: Option<UnixStream>,
@@ -180,7 +180,7 @@ fn refresh_and_stage_production_targets(
     registry: &SandboxLaunchRegistry,
     event_tx: &Sender<SupervisionEvent>,
 ) -> Result<()> {
-    use claude_watch_runtime::target_discovery::DiscoveryHandle;
+    use agent_watch_runtime::target_discovery::DiscoveryHandle;
     let discovery = DiscoveryHandle::for_home(&storage.paths.home);
     let runner = super::runtime::runner()?;
     let snapshot = discovery.observation_snapshot(runner.as_ref(), native::now());
@@ -189,10 +189,10 @@ fn refresh_and_stage_production_targets(
 
 fn stage_discovery_snapshot(
     storage: &StateStore, resources_dir: Option<&std::path::Path>, registry: &SandboxLaunchRegistry,
-    event_tx: &Sender<SupervisionEvent>, discovery: &claude_watch_runtime::target_discovery::DiscoveryHandle,
-    snapshot: &claude_watch_runtime::target_discovery::DiscoverySnapshot,
+    event_tx: &Sender<SupervisionEvent>, discovery: &agent_watch_runtime::target_discovery::DiscoveryHandle,
+    snapshot: &agent_watch_runtime::target_discovery::DiscoverySnapshot,
 ) -> Result<()> {
-    use claude_watch_runtime::managed_entry::stage_deliverable_entries;
+    use agent_watch_runtime::managed_entry::stage_deliverable_entries;
     let manifest = discovery.approved_manifest(snapshot)?;
     for family in registry.replace_discovery_approvals(manifest.targets, manifest.children, manifest.cli_sources, manifest.script_combos) {
         // Only Supervisor emits network commands. Identity loss precedes disk staging.
@@ -213,7 +213,7 @@ fn stage_discovery_snapshot(
         .map(|d| d.join("ControlledEntry"))
         .filter(|p| p.is_file());
     let (approval_boot, script_approvals) = registry.script_launch_approval_view();
-    claude_watch_runtime::target_discovery::publish_runtime_snapshot(storage, snapshot,
+    agent_watch_runtime::target_discovery::publish_runtime_snapshot(storage, snapshot,
         &manifest.selection_issues, manifest.needs_verification_retry, &approval_boot, &script_approvals)?;
     stage_deliverable_entries(
         &entries_root,
@@ -235,7 +235,7 @@ fn stage_discovery_snapshot(
 /// scanner and no content hashing on an unchanged refresh round.
 fn target_metadata_signature(storage: &StateStore, resources_dir: Option<&std::path::Path>) -> Vec<(PathBuf, Vec<i128>, Option<PathBuf>)> {
     use std::os::unix::fs::MetadataExt;
-    let discovery=claude_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
+    let discovery=agent_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
     let revision=super::runtime::runner().map(|runner|discovery.observation_snapshot(runner.as_ref(),native::now()).revision.clone()).unwrap_or_default();
     let mut out=vec![(storage.paths.watch().join("state/target-discovery-revision"),revision.bytes().map(i128::from).collect(),None)];
     if let Some(resources)=resources_dir {
@@ -266,7 +266,7 @@ fn spawn_target_refresh_worker(
 ) -> Result<(thread::JoinHandle<()>, UnixStream)> {
     let error = |_| CoreError::new("target_refresh_worker_failed", "受控目标通知通道无法启动");
     let (cancel, cancellation) = UnixStream::pair().map_err(error)?;
-    let discovery = claude_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
+    let discovery = agent_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
     let mut publications = discovery.subscribe_publications().map_err(error)?;
     let mut registrations = registry.subscribe_changes().map_err(error)?;
     let worker = thread::Builder::new().name("channel-target-refresh".into()).spawn(move || {
@@ -298,7 +298,7 @@ fn spawn_target_refresh_worker(
             let interval = if retry {
                 Some(PROCESS_INTERVAL)
             } else if registry.has_live_instances() {
-                Some(Duration::from_secs_f64(claude_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE / 2.0))
+                Some(Duration::from_secs_f64(agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE / 2.0))
             } else { None };
             let (_, ready) = watcher.wait_with_readers(interval,
                 &[cancellation.as_fd(), publications.as_fd(), registrations.as_fd()]);
@@ -343,14 +343,14 @@ fn locate_runtime_resources_dir(storage: &StateStore) -> Option<PathBuf> {
 #[cfg(test)]
 mod m5_tests {
     use super::*;
-    use claude_watch_core::processes::{Identity,LaunchTarget};
-    use claude_watch_runtime::{commands::{ReadCommand,ReadRunner,ObserverAction,Output,SystemRunner},
+    use agent_watch_core::processes::{Identity,LaunchTarget};
+    use agent_watch_runtime::{commands::{ReadCommand,ReadRunner,ObserverAction,Output,SystemRunner},
         managed_entry::{prepare_desktop_managed_launch,DesktopEntryPreparation},target_discovery::*};
     use std::{fs,os::unix::fs::PermissionsExt,time::Duration};
     struct Registry(PathBuf);
     impl ApplicationRegistry for Registry {
-        fn locations(&self,id:&str)->Result<claude_watch_system::application_locations::ApplicationLocations> {
-            Ok(claude_watch_system::application_locations::ApplicationLocations { paths:if id==DESKTOP_IDS[0].0{vec![self.0.clone()]}else{vec![]},complete:true })
+        fn locations(&self,id:&str)->Result<agent_watch_system::application_locations::ApplicationLocations> {
+            Ok(agent_watch_system::application_locations::ApplicationLocations { paths:if id==DESKTOP_IDS[0].0{vec![self.0.clone()]}else{vec![]},complete:true })
         }
     }
     struct Reader { metadata:SystemRunner, identity:Identity,bundle:PathBuf }
@@ -427,15 +427,15 @@ mod m5_tests {
         fs::write(bundle.join("Contents/Info.plist"),r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>Agent &amp; Main</string></dict></plist>"#).unwrap();
         let store=StateStore::new(Paths::new(&home).unwrap());
         let reader=Reader {metadata:SystemRunner::new(native::built_observer_path().unwrap()).unwrap(),bundle:bundle.clone(),
-            identity:Identity {pid:4100,parent:1,uid:claude_watch_system::effective_uid(),executable:executable.to_string_lossy().into_owned(),
+            identity:Identity {pid:4100,parent:1,uid:agent_watch_system::effective_uid(),executable:executable.to_string_lossy().into_owned(),
                 start_seconds:100,start_microseconds:1,start_stamp:"private-stage".into()} };
         let mut inputs=DiscoveryInputs::for_home(&home);inputs.application_roots.clear();inputs.query_registry=true;
         let discovery=DiscoveryHandle::with_registry(inputs,Arc::new(Registry(bundle.clone())));
         discovery.observed_process_bundles([(bundle.clone(),None)]);
         let snapshot=discovery.refresh(&reader,native::now());
         let policy=PolicyVersion {policy_digest:"m5-policy".into(),guard_policy_digest:"m5-guard".into()};
-        let registry=SandboxLaunchRegistry::new("m5-boot",policy.clone(),claude_watch_system::SandboxPeerVerifier {
-            expected_uid:claude_watch_system::effective_uid(),expected_helper_executable:"/fixture/helper".into(),
+        let registry=SandboxLaunchRegistry::new("m5-boot",policy.clone(),agent_watch_system::SandboxPeerVerifier {
+            expected_uid:agent_watch_system::effective_uid(),expected_helper_executable:"/fixture/helper".into(),
             expected_helper_sha256:"fixture".into(),expected_helper_cdhash:"0".repeat(40) },None);
         let (tx,rx)=std::sync::mpsc::channel();
         stage_discovery_snapshot(&store,None,&registry,&tx,&discovery,&snapshot).unwrap();
@@ -446,7 +446,7 @@ mod m5_tests {
         let request=match prepare_desktop_managed_launch(&spec,&[],&registry,"m5-boot",&policy,None,"127.0.0.1:1021".parse().unwrap(),vec![]).unwrap() {
             DesktopEntryPreparation::ReadyToLaunch {request}=>request,other=>panic!("unexpected preparation: {other:?}"),
         };
-        assert_eq!(request.target_executable,executable.to_string_lossy());assert_eq!(request.target_fingerprint,claude_watch_system::sha256_file_hex(&executable).unwrap());
+        assert_eq!(request.target_executable,executable.to_string_lossy());assert_eq!(request.target_fingerprint,agent_watch_system::sha256_file_hex(&executable).unwrap());
         let mut sampler=Sampler::new(&reader,store.paths.clone());sampler.set_discovery(discovery.clone());let round=sampler.processes().unwrap();
         assert_eq!(round.targets.len(),1);assert_eq!(round.targets[0].identity.executable,request.target_executable);
         assert_eq!(round.discovery.as_ref().unwrap()["revision"],snapshot.revision);
@@ -457,10 +457,10 @@ mod m5_tests {
         assert_eq!(info["CWTargetBundlePath"],json!(bundle));assert_eq!(info["CWTargetExecutable"],request.target_executable);
         let script=fs::read_to_string(staged.join("Contents/MacOS/ControlledEntry")).unwrap();
         assert!(script.contains("--target-bundle") && script.contains("'\\''Renamed'\\''"));
-        let parsed=claude_watch_core::cli::Request::parse(&["launch".into(),"--target".into(),"claude-desktop".into(),"--target-bundle".into(),bundle.to_string_lossy().into_owned(),"--apply".into()]).unwrap();
+        let parsed=agent_watch_core::cli::Request::parse(&["launch".into(),"--target".into(),"claude-desktop".into(),"--target-bundle".into(),bundle.to_string_lossy().into_owned(),"--apply".into()]).unwrap();
         assert_eq!(parsed.value("target-bundle"),bundle.to_str());
         for (target,path) in [("claude-cli",bundle.to_string_lossy().into_owned()),("claude-desktop","relative.app".into()),("claude-desktop","/tmp/control\n.app".into())] {
-            assert!(claude_watch_core::cli::Request::parse(&["launch".into(),"--target".into(),target.into(),"--target-bundle".into(),path,"--apply".into()]).is_err(),"bundle binding requires a desktop target and an absolute, non-control path");
+            assert!(agent_watch_core::cli::Request::parse(&["launch".into(),"--target".into(),target.into(),"--target-bundle".into(),path,"--apply".into()]).is_err(),"bundle binding requires a desktop target and an absolute, non-control path");
         }
         let enforcer=LocalTunnelEnforcer::new("m5-boot");enforcer.configure_seatbelt_backend(false,native::now()).unwrap();
         assert!(!enforcer.sandbox_ready().unwrap());assert!(registry.instances().is_empty(),"discovery/staging/preparation creates no sandbox or protected instance");
@@ -481,7 +481,7 @@ fn spawn_vpn_observation_worker(
     event_tx: Sender<SupervisionEvent>,
     lease_watchdog: thread::Thread,
     enforcer: Arc<LocalTunnelEnforcer>,
-    pre_dial_gate: Option<Arc<claude_watch_runtime::egress_watch::PreDialEgressGate>>,
+    pre_dial_gate: Option<Arc<agent_watch_runtime::egress_watch::PreDialEgressGate>>,
     custom_reader: Option<Arc<dyn VpnSourceReader>>,
 ) -> Result<(thread::JoinHandle<()>, UnixStream)> {
     const STEADY_STATE_VPN_CHECK_INTERVAL: Duration = Duration::from_secs(15);
@@ -512,7 +512,7 @@ fn spawn_vpn_observation_worker(
             let mut consecutive_transient_failures: u32 = 0;
             let seen_failure = std::cell::Cell::new(0);
             let failure_tx = event_tx.clone();
-            let notice: Arc<claude_watch_runtime::native_listener::ListenerFailureNotice> = Arc::new(move |error| {
+            let notice: Arc<agent_watch_runtime::native_listener::ListenerFailureNotice> = Arc::new(move |error| {
                 let _ = failure_tx.send(SupervisionEvent::VpnObservationUnavailable {
                     reason: error.code.clone(), observed_at: native::now(),
                 });
@@ -521,7 +521,7 @@ fn spawn_vpn_observation_worker(
             let mut live_reader = None;
             let config_store = ConfigStore { storage: storage.clone() };
             if custom_reader.is_none() {
-                let _ = claude_watch_runtime::managed_vpn::sweep_orphan_managed_vpn(&storage);
+                let _ = agent_watch_runtime::managed_vpn::sweep_orphan_managed_vpn(&storage);
             }
             watcher.watch_file(storage.paths.config());
             let initial_cfg = config_store.resolve_runtime_config_state(packaged_backend).config;
@@ -529,16 +529,16 @@ fn spawn_vpn_observation_worker(
             let mut active_managed_cfg = initial_cfg.managed_vpn.clone().unwrap_or_default();
             let mut last_pushed_cfg = initial_cfg.clone();
             let mut managed_state_written =
-                active_vpn_mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed;
+                active_vpn_mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
             let mut expectation = initial_cfg.vpn_expectation.unwrap_or_else(VpnExpectation::unconfigured);
-            let mut managed_proc: Option<claude_watch_runtime::managed_vpn::ManagedVpnProcess> = None;
+            let mut managed_proc: Option<agent_watch_runtime::managed_vpn::ManagedVpnProcess> = None;
             let mut managed_epoch_gen: u64 = 0;
             let mut managed_sample_seq: u64 = 0;
             let mut managed_last_obs_at: Option<f64> = None;
             let mut managed_last_err_code: Option<String> = None;
             let managed_boot_id = format!("managed-{}", uuid::Uuid::new_v4().simple());
             let watch_configs = |watcher: &mut NetworkEventWatcher, expectation: &VpnExpectation| {
-                let mut files = claude_watch_runtime::vpn_observer::vpn_controller_config_paths(
+                let mut files = agent_watch_runtime::vpn_observer::vpn_controller_config_paths(
                     &storage.paths.home, &expectation.proxy_mode);
                 files.push(storage.paths.config());
                 files.push(storage.paths.watch().join("vpn-vault.json"));
@@ -554,7 +554,7 @@ fn spawn_vpn_observation_worker(
             };
             watch_configs(&mut watcher, &expectation);
             let read_route_fingerprint = || -> Option<String> {
-                use claude_watch_runtime::commands::{ReadCommand, ReadRunner};
+                use agent_watch_runtime::commands::{ReadCommand, ReadRunner};
                 let runner = super::runtime::runner().ok()?;
                 let out = runner
                     .run(ReadCommand::RouteDefaultV4, &[], Duration::from_millis(80), 8 * 1024)
@@ -577,7 +577,7 @@ fn spawn_vpn_observation_worker(
             };
             let mut last_route_fingerprint: Option<String> = None;
             while !stop.load(Ordering::Acquire) {
-                use claude_watch_runtime::vpn_observer::{DEFAULT_VPN_OBSERVATION_TTL_SECONDS, VPN_OBSERVATION_RENEWAL_LEAD_SECONDS};
+                use agent_watch_runtime::vpn_observer::{DEFAULT_VPN_OBSERVATION_TTL_SECONDS, VPN_OBSERVATION_RENEWAL_LEAD_SECONDS};
                 let now = native::now();
                 let current_obs = observer.state.current_observation();
                 let expiry = current_obs.map(|obs| obs.valid_until);
@@ -599,7 +599,7 @@ fn spawn_vpn_observation_worker(
                 } else {
                     Some(Duration::from_secs_f64(DEFAULT_VPN_OBSERVATION_TTL_SECONDS))
                 };
-                if !first && active_vpn_mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed && custom_reader.is_none() {
+                if !first && active_vpn_mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed && custom_reader.is_none() {
                     let managed_wait = Duration::from_secs(10);
                     timeout = Some(timeout.map_or(managed_wait, |budget| budget.min(managed_wait)));
                 } else if !first && awaiting_revision.is_none() && custom_reader.is_none()
@@ -651,7 +651,7 @@ fn spawn_vpn_observation_worker(
                     if let Some(stream) = &mut frames { let _ = stream.read(&mut buffer); }
                 }
                 let now = native::now();
-                let send = |observation: claude_watch_core::vpn::VpnObservation| {
+                let send = |observation: agent_watch_core::vpn::VpnObservation| {
                     let _ = event_tx.send(SupervisionEvent::VpnObservationUpdated {
                         observation, observed_at: native::now(),
                     });
@@ -710,7 +710,7 @@ fn spawn_vpn_observation_worker(
                             sync_config_event(&mut invalidation, &mut refresh);
                         }
                         NetworkEventKind::DarwinNotification(name)
-                            if name == claude_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION =>
+                            if name == agent_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION =>
                         {
                             // Ignore self-triggered supervision publications unless `config.json`
                             // itself changed (e.g., dual-mode switch or opt-in policy update).
@@ -757,14 +757,14 @@ fn spawn_vpn_observation_worker(
                 // supervise our own child process directly and publish authoritative
                 // `VpnObservation` into the exact same `ChannelSupervisor` pipeline.
                 if custom_reader.is_none()
-                    && active_vpn_mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+                    && active_vpn_mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed
                 {
                     managed_state_written = true;
-                    use claude_watch_core::vpn::VpnEpoch;
-                    use claude_watch_runtime::managed_vpn::{
+                    use agent_watch_core::vpn::VpnEpoch;
+                    use agent_watch_runtime::managed_vpn::{
                         self, ManagedVpnProcess, ManagedVpnRuntimeState,
                     };
-                    use claude_watch_runtime::vpn_vault::VpnVaultStore;
+                    use agent_watch_runtime::vpn_vault::VpnVaultStore;
 
                     let now = native::now();
                     if wake {
@@ -870,12 +870,33 @@ fn spawn_vpn_observation_worker(
                     };
 
                     let desired_rev = node.fingerprint_digest();
-                    let desired_iface = managed_vpn::resolve_outbound_interface(&storage);
+                    let current_own_port = managed_proc.as_ref().map(ManagedVpnProcess::port);
+                    let desired_route = match managed_vpn::resolve_managed_outbound_route(
+                        &storage,
+                        current_own_port,
+                    ) {
+                        Ok(r) => r,
+                        Err(err) => {
+                            fail_managed(
+                                &err.code,
+                                &err.message,
+                                "error",
+                                &mut managed_proc,
+                                &mut watcher,
+                                &mut managed_epoch_gen,
+                                &mut managed_sample_seq,
+                                &mut managed_last_obs_at,
+                                &mut managed_last_err_code,
+                                &mut retry_after,
+                            );
+                            continue;
+                        }
+                    };
                     let still_healthy = !wake
                         && managed_proc.as_mut().is_some_and(|p| {
                             p.node_id() == node.id
                                 && p.node_revision() == desired_rev
-                                && p.outbound_interface() == desired_iface.as_deref()
+                                && p.outbound_route() == Some(&desired_route)
                                 && p.is_healthy()
                         });
 
@@ -919,10 +940,10 @@ fn spawn_vpn_observation_worker(
                             ..ManagedVpnRuntimeState::default()
                         },
                     );
-                    match ManagedVpnProcess::start_on_interface(
+                    match ManagedVpnProcess::start_with_route(
                         &core,
                         &node,
-                        desired_iface.clone(),
+                        Some(desired_route.clone()),
                     ) {
                         Ok(mut proc) => {
                             let pid = proc.pid();
@@ -939,6 +960,7 @@ fn spawn_vpn_observation_worker(
                                     node_name: Some(node.name.clone()),
                                     protocol_label: Some(node.protocol_label()),
                                     outbound_interface: proc.outbound_interface().map(str::to_owned),
+                                    host_relay_target: proc.host_relay_target(),
                                     upstream_endpoint: Some(proc.upstream_endpoint()),
                                     started_at: Some(proc.started_at()),
                                     updated_at: now,
@@ -959,7 +981,7 @@ fn spawn_vpn_observation_worker(
                                     let verified_at = native::now();
                                     let _ = vault.record_probe_stats(
                                         &node.id,
-                                        claude_watch_core::vpn_profile::NodeProbeStats {
+                                        agent_watch_core::vpn_profile::NodeProbeStats {
                                             latency_ms: Some(
                                                 ((verified_at - now).max(0.0) * 1000.0) as u64,
                                             ),
@@ -1031,14 +1053,14 @@ fn spawn_vpn_observation_worker(
                     managed_last_obs_at = None;
                     managed_last_err_code = None;
                     managed_state_written = false;
-                    claude_watch_runtime::managed_vpn::write_runtime_state(
+                    agent_watch_runtime::managed_vpn::write_runtime_state(
                         &storage,
-                        &claude_watch_runtime::managed_vpn::ManagedVpnRuntimeState {
+                        &agent_watch_runtime::managed_vpn::ManagedVpnRuntimeState {
                             schema: 1,
                             mode: "external".into(),
                             state: "inactive".into(),
                             updated_at: now,
-                            ..claude_watch_runtime::managed_vpn::ManagedVpnRuntimeState::default()
+                            ..agent_watch_runtime::managed_vpn::ManagedVpnRuntimeState::default()
                         },
                     );
                 }
@@ -1061,7 +1083,7 @@ fn spawn_vpn_observation_worker(
                                         .with_live_kernel_tun_probe()
                                         .with_listener_snapshot_result(Box::new(|timeout| {
                                             let runner = super::runtime::runner()?;
-                                            claude_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
+                                            agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
                                         })),
                                 );
                             }
@@ -1086,7 +1108,7 @@ fn spawn_vpn_observation_worker(
                             ) {
                                 fast_verified = observer.state.current_epoch() == prev_epoch
                                     && observer.state.current_observation().is_some_and(
-                                        claude_watch_runtime::vpn_observer::VpnObservationState::healthy,
+                                        agent_watch_runtime::vpn_observer::VpnObservationState::healthy,
                                     );
                             }
                             if fast_verified {
@@ -1146,7 +1168,7 @@ fn spawn_vpn_observation_worker(
                                         .with_live_kernel_tun_probe()
                                         .with_listener_snapshot_result(Box::new(|timeout| {
                                             let runner = super::runtime::runner()?;
-                                            claude_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
+                                            agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
                                         })));
                                 }
                                 Err(error) => {
@@ -1276,7 +1298,7 @@ fn spawn_vpn_observation_worker(
                                     .with_live_kernel_tun_probe()
                                     .with_listener_snapshot_result(Box::new(|timeout| {
                                         let runner = super::runtime::runner()?;
-                                        claude_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
+                                        agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
                                     })));
                             }
                             Err(error) => {
@@ -1407,7 +1429,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     enforcer.set_strict_peer_verification(activate_local_interception);
 
     let sandbox_registry: Option<Arc<SandboxLaunchRegistry>> = None;
-    let sandbox_registration_worker: Option<claude_watch_system::ListenerWorker> = None;
+    let sandbox_registration_worker: Option<agent_watch_system::ListenerWorker> = None;
 
     let now_ts = native::now();
     enforcer.configure_seatbelt_backend(false, now_ts)?;
@@ -1433,10 +1455,10 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
 
     let live_production_watch = activate_local_interception && custom_vpn_reader.is_none();
     let pre_dial_gate = if live_production_watch {
-        use claude_watch_runtime::egress_watch::{
+        use agent_watch_runtime::egress_watch::{
             format_vpn_epoch_id, LiveEgressSnapshot, PreDialEgressGate,
         };
-        use claude_watch_runtime::network_client::{NetworkClient, UreqTransport};
+        use agent_watch_runtime::network_client::{NetworkClient, UreqTransport};
         let trace_probe_store = storage.clone();
         let trace_probe = Arc::new(move |proxy_url: &str| -> Result<(String, String, f64)> {
             let client = NetworkClient::new(Arc::new(UreqTransport), None)
@@ -1450,7 +1472,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 .ok_or_else(|| CoreError::new("pre_dial_trace_failed", "拨号前出口快速核验未完成"))?;
             let ip = data["ip"]
                 .as_str()
-                .and_then(claude_watch_core::network::public_unicast)
+                .and_then(agent_watch_core::network::public_unicast)
                 .ok_or_else(|| CoreError::new("pre_dial_trace_invalid", "拨号前出口 IP 无效"))?;
             let cc = data["country"]
                 .as_str()
@@ -1465,10 +1487,10 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         let baseline_lookup =
             Arc::new(move |family: &str, expected_sid: Option<&str>| -> Option<(String, String)> {
                 let spec = PolicyCatalog::family(family)?;
-                let s = claude_watch_runtime::session_store::SessionStore::for_family(baseline_store.clone(), spec.id)
+                let s = agent_watch_runtime::session_store::SessionStore::for_family(baseline_store.clone(), spec.id)
                     .load(native::now())
                     .ok()??;
-                if !matches!(s.state, claude_watch_core::session::Phase::Active | claude_watch_core::session::Phase::Locked) {
+                if !matches!(s.state, agent_watch_core::session::Phase::Active | agent_watch_core::session::Phase::Locked) {
                     return None;
                 }
                 if expected_sid.is_some_and(|sid| sid != s.session_id) {
@@ -1478,10 +1500,10 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
             });
 
         let ctrl_store = storage.clone();
-        let ctrl_cache: Arc<std::sync::Mutex<Option<(Instant, Option<claude_watch_core::vpn::VpnEpoch>, std::result::Result<(), String>)>>> =
+        let ctrl_cache: Arc<std::sync::Mutex<Option<(Instant, Option<agent_watch_core::vpn::VpnEpoch>, std::result::Result<(), String>)>>> =
             Arc::new(std::sync::Mutex::new(None));
         let controller_check = Arc::new(
-            move |input: &claude_watch_runtime::channel_enforcer::PreDialCheckInput|
+            move |input: &agent_watch_runtime::channel_enforcer::PreDialCheckInput|
                   -> std::result::Result<(), String> {
                 if let Ok(guard) = ctrl_cache.lock() {
                     if let Some((at, ref ep, ref res)) = *guard {
@@ -1497,7 +1519,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 .ok();
                 let is_external = cfg.as_ref().is_some_and(|c| {
                     c.effective_vpn_source_mode()
-                        == claude_watch_core::vpn_profile::VpnSourceMode::External
+                        == agent_watch_core::vpn_profile::VpnSourceMode::External
                 });
                 let result = if is_external {
                     let proxy_mode = cfg
@@ -1511,13 +1533,13 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                     let stored_obs = ctrl_store
                         .read_json(&ctrl_store.paths.base().join("vpn-observation.json"), Value::Null)
                         .ok()
-                        .and_then(|v| serde_json::from_value::<claude_watch_core::vpn::VpnObservation>(v).ok());
+                        .and_then(|v| serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v).ok());
                     match (
                         stored_obs.filter(|o| Some(&o.epoch) == input.vpn_epoch.as_ref()),
                         resolve_vpn_controller_credentials(&ctrl_store, proxy_mode).ok(),
                     ) {
                         (Some(expected_obs), Some(creds)) => {
-                            claude_watch_runtime::vpn_observer::verify_controller_matches_observation(
+                            agent_watch_runtime::vpn_observer::verify_controller_matches_observation(
                                 creds,
                                 proxy_group,
                                 &expected_obs,
@@ -1538,7 +1560,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         let drift_tx = event_tx.clone();
         let drift_store = storage.clone();
         let drift_sink = Arc::new(
-            move |input: &claude_watch_runtime::channel_enforcer::PreDialCheckInput,
+            move |input: &agent_watch_runtime::channel_enforcer::PreDialCheckInput,
                   ip: &str,
                   country: &str,
                   observed_at: f64,
@@ -1549,14 +1571,14 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 .load()
                 .unwrap_or_default();
                 let vpn_mode = match cfg.effective_vpn_source_mode() {
-                    claude_watch_core::vpn_profile::VpnSourceMode::Managed => "managed".to_string(),
-                    claude_watch_core::vpn_profile::VpnSourceMode::External => "external".to_string(),
+                    agent_watch_core::vpn_profile::VpnSourceMode::Managed => "managed".to_string(),
+                    agent_watch_core::vpn_profile::VpnSourceMode::External => "external".to_string(),
                 };
                 let net_res = NetworkClient::new(Arc::new(UreqTransport), None);
                 let meta = match net_res {
                     Ok(net) => {
                         let net = net.with_state_store(drift_store.clone());
-                        claude_watch_runtime::egress_watch::resolve_ip_geo_metadata(
+                        agent_watch_runtime::egress_watch::resolve_ip_geo_metadata(
                             &drift_store,
                             &net,
                             Some(&input.upstream_endpoint),
@@ -1622,7 +1644,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 let stream_store = storage.clone();
                 let stream_enforcer = enforcer.clone();
                 let stream_gate = pre_dial_gate.clone();
-                claude_watch_runtime::vpn_observer::spawn_mihomo_log_stream_watcher(
+                agent_watch_runtime::vpn_observer::spawn_mihomo_log_stream_watcher(
                     stop.clone(),
                     move || {
                         let cfg = ConfigStore {
@@ -1631,7 +1653,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                         .load()
                         .ok()?;
                         if cfg.effective_vpn_source_mode()
-                            != claude_watch_core::vpn_profile::VpnSourceMode::External
+                            != agent_watch_core::vpn_profile::VpnSourceMode::External
                         {
                             return None;
                         }
@@ -1662,8 +1684,8 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     };
 
     let (egress_watch_handle, egress_watch_worker) = if live_production_watch {
-        use claude_watch_runtime::egress_watch::{spawn_egress_watch_worker, ActiveUpstreamTarget};
-        use claude_watch_runtime::network_client::{NetworkClient, UreqTransport};
+        use agent_watch_runtime::egress_watch::{spawn_egress_watch_worker, ActiveUpstreamTarget};
+        use agent_watch_runtime::network_client::{NetworkClient, UreqTransport};
         let probe_store = storage.clone();
         let meta_store = storage.clone();
         let watch_tx = event_tx.clone();
@@ -1686,7 +1708,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                     .ok_or_else(|| CoreError::new("egress_watch_trace_failed", "出口采样未完成"))?;
                 let ip = data["ip"]
                     .as_str()
-                    .and_then(claude_watch_core::network::public_unicast)
+                    .and_then(agent_watch_core::network::public_unicast)
                     .ok_or_else(|| CoreError::new("egress_watch_trace_invalid", "出口 IP 无效"))?;
                 let cc = data["country"]
                     .as_str()
@@ -1701,7 +1723,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                     return Default::default();
                 };
                 let net = net.with_state_store(meta_store.clone());
-                claude_watch_runtime::egress_watch::resolve_ip_geo_metadata(
+                agent_watch_runtime::egress_watch::resolve_ip_geo_metadata(
                     &meta_store,
                     &net,
                     Some(&target.upstream_endpoint),
@@ -1757,7 +1779,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     supervisor.set_diagnostics(diagnostics);
     supervisor.set_inline_receipt_clock(native::now);
     let process_disposition_worker = if activate_local_interception {
-        let (dispatcher, worker) = claude_watch_runtime::process_disposition::ProcessDispositionDispatcher::start(
+        let (dispatcher, worker) = agent_watch_runtime::process_disposition::ProcessDispositionDispatcher::start(
             storage, stop.clone(), event_tx.clone())?;
         supervisor.install_process_disposition_dispatcher(dispatcher);
         Some(worker)
@@ -1841,7 +1863,7 @@ impl ProductionChannelStack {
         self.reconcile_controlled_backend_with_listeners(now,
             |reg, path, stop| reg.start_registration_listener(path, stop),
             |enforcer, stop, now| {
-                let verified = claude_watch_system::launchd_gateway::acquire_gateway_listener()
+                let verified = agent_watch_system::launchd_gateway::acquire_gateway_listener()
                     .map_err(|error| CoreError::new("gateway_endpoint_unverified_i03", &format!("系统托管网关不可用：{error}")))?;
                 enforcer.start_verified_proxy_listener(verified, stop, now)
             })
@@ -1858,7 +1880,7 @@ impl ProductionChannelStack {
         self.reconcile_controlled_backend(native::now())
     }
 
-    fn synchronize_runtime_policy(&mut self, config: claude_watch_core::config::Config, now: f64) -> Result<()> {
+    fn synchronize_runtime_policy(&mut self, config: agent_watch_core::config::Config, now: f64) -> Result<()> {
         let version = ChannelSupervisor::compute_policy_version(&config)?;
         if self.supervisor.saved_policy_version() != &version {
             self.supervisor.handle_event(SupervisionEvent::PolicyUpdated { config, observed_at: now })?;
@@ -1869,8 +1891,8 @@ impl ProductionChannelStack {
     }
 
     fn reconcile_controlled_backend_with_listeners<R, P>(&mut self, now: f64, start_registration: R, start_proxy: P) -> Result<()>
-    where R: FnOnce(&Arc<SandboxLaunchRegistry>, &std::path::Path, Arc<AtomicBool>) -> Result<claude_watch_system::ListenerWorker>,
-          P: FnOnce(&Arc<LocalTunnelEnforcer>, Arc<AtomicBool>, f64) -> Result<(std::net::SocketAddr, claude_watch_system::ListenerWorker)>,
+    where R: FnOnce(&Arc<SandboxLaunchRegistry>, &std::path::Path, Arc<AtomicBool>) -> Result<agent_watch_system::ListenerWorker>,
+          P: FnOnce(&Arc<LocalTunnelEnforcer>, Arc<AtomicBool>, f64) -> Result<(std::net::SocketAddr, agent_watch_system::ListenerWorker)>,
     {
         let resolved = (ConfigStore { storage: self.supervisor.storage.clone() })
             .resolve_runtime_config_state(self.packaged_backend);
@@ -1958,7 +1980,7 @@ impl ProductionChannelStack {
     }
 
     fn apply_backend_identity_gate(
-        &self, report: &claude_watch_runtime::sandbox_launch::SandboxGatewayIdentityReport,
+        &self, report: &agent_watch_runtime::sandbox_launch::SandboxGatewayIdentityReport,
         _components_ready: bool, now: f64,
     ) -> Result<bool> {
         #[cfg(all(test, target_os = "macos"))]
@@ -1986,7 +2008,7 @@ impl ProductionChannelStack {
                     {
                         processes.push(verified.clone());
                     }
-                    if verified.role == claude_watch_core::processes::ProcessRole::DesktopMain
+                    if verified.role == agent_watch_core::processes::ProcessRole::DesktopMain
                         && !desktops.iter().any(|(d, _, _)| {
                             d.pid == verified.pid
                                 && d.start_seconds == verified.start_seconds
@@ -1994,7 +2016,7 @@ impl ProductionChannelStack {
                         })
                     {
                         desktops.push((
-                            claude_watch_core::session::Desktop {
+                            agent_watch_core::session::Desktop {
                                 pid: verified.pid,
                                 start_seconds: verified.start_seconds,
                                 start_microseconds: verified.start_microseconds,
@@ -2037,7 +2059,7 @@ impl ProductionChannelStack {
                         let _ = thread::Builder::new()
                             .name("auto-adopt-handoff".into())
                             .spawn(move || {
-                                let Some(identity) = claude_watch_system::inspect_process_identity(desktop_copy.pid) else {
+                                let Some(identity) = agent_watch_system::inspect_process_identity(desktop_copy.pid) else {
                                     return;
                                 };
                                 if identity.start_seconds != desktop_copy.start_seconds
@@ -2052,16 +2074,16 @@ impl ProductionChannelStack {
                                 } else {
                                     "chatgpt-desktop"
                                 };
-                                let signal = claude_watch_system::terminate_bound_process(&identity);
+                                let signal = agent_watch_system::terminate_bound_process(&identity);
                                 if !matches!(
                                     signal,
-                                    claude_watch_system::BoundSignalResult::Sent
-                                        | claude_watch_system::BoundSignalResult::AlreadyExited
+                                    agent_watch_system::BoundSignalResult::Sent
+                                        | agent_watch_system::BoundSignalResult::AlreadyExited
                                 ) {
                                     return;
                                 }
                                 let wait_until = Instant::now() + Duration::from_secs(3);
-                                while !claude_watch_system::bound_lifetime_exited(&identity) {
+                                while !agent_watch_system::bound_lifetime_exited(&identity) {
                                     if Instant::now() >= wait_until {
                                         return;
                                     }
@@ -2132,12 +2154,12 @@ impl ProductionChannelStack {
         if let Some(ref ew) = self.egress_watch_handle {
             let cfg = self.supervisor.config();
             let is_managed = cfg.effective_vpn_source_mode()
-                == claude_watch_core::vpn_profile::VpnSourceMode::Managed;
+                == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
             let obs = self.supervisor.latest_vpn_observation();
             let ep = obs
                 .and_then(|o| o.upstream_endpoint.clone())
                 .unwrap_or_else(|| self.supervisor.upstream_endpoint().to_string());
-            let target = if claude_watch_core::config::valid_loopback_proxy(&ep)
+            let target = if agent_watch_core::config::valid_loopback_proxy(&ep)
                 && (!is_managed || next_vpn_healthy)
             {
                 let selected_node = obs
@@ -2156,7 +2178,7 @@ impl ProductionChannelStack {
                 let proxy_chain = obs
                     .and_then(|o| o.proxy_chain.known().cloned())
                     .unwrap_or_default();
-                Some(claude_watch_runtime::egress_watch::ActiveUpstreamTarget {
+                Some(agent_watch_runtime::egress_watch::ActiveUpstreamTarget {
                     upstream_endpoint: ep,
                     vpn_mode: if is_managed {
                         "managed".into()
@@ -2205,7 +2227,7 @@ impl ProductionChannelStack {
     fn run_authority_loop(
         &mut self, stop: &AtomicBool,
         worker_finished: impl Fn() -> bool,
-        producer: Option<&claude_watch_core::processes::Identity>,
+        producer: Option<&agent_watch_core::processes::Identity>,
     ) -> Result<()> {
         let mut next_reconcile = (!self.backend_workers_ready()).then(|| Instant::now() + PROCESS_INTERVAL);
         let mut backend_retry = PROCESS_INTERVAL;
@@ -2231,8 +2253,8 @@ impl ProductionChannelStack {
             // Only authority progress renews the service pulse. Collector
             // receipts and permissions keep their independent observation times.
             if let Some(producer) = producer.filter(|_| next_heartbeat.is_some_and(|at| Instant::now() >= at)) {
-                claude_watch_runtime::services::record_guard_heartbeat(&self.supervisor.storage, producer, native::now())?;
-                next_heartbeat = Some(Instant::now() + claude_watch_runtime::macos::GUARD_SERVICE_PULSE_MAX_AGE * 2 / 3);
+                agent_watch_runtime::services::record_guard_heartbeat(&self.supervisor.storage, producer, native::now())?;
+                next_heartbeat = Some(Instant::now() + agent_watch_runtime::macos::GUARD_SERVICE_PULSE_MAX_AGE * 2 / 3);
             }
             let now = native::now();
             let rollback = reviewed_at.is_some_and(|at| now < at);
@@ -2253,7 +2275,7 @@ impl ProductionChannelStack {
                 let result = self.reconcile_controlled_backend(native::now());
                 let failed = result.is_err();
                 self.retain_authority_after_error(result)?;
-                let receipt_lifetime = Duration::from_secs_f64(claude_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE);
+                let receipt_lifetime = Duration::from_secs_f64(agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE);
                 next_reconcile = if !failed && self.backend_workers_ready() {
                     backend_retry = PROCESS_INTERVAL;
                     None
@@ -2437,7 +2459,7 @@ fn evidence_signature(rows: &Value) -> Option<String> {
 /// and wake immediately when a sandboxed process registers or gets attributed.
 fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option<&mut UnixStream>,
     mut sampling_wake: Option<&mut UnixStream>,
-    source: Option<&claude_watch_runtime::native_listener::ListenerStream>, last_revision: &mut u64,
+    source: Option<&agent_watch_runtime::native_listener::ListenerStream>, last_revision: &mut u64,
     requested: &mut Option<u64>, mut deadline: Instant, stop: &AtomicBool, shutdown: &UnixStream) -> Result<bool> {
     use std::io::Read;
     let mut network_changed = false;
@@ -2470,7 +2492,7 @@ fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option
                 && !matches!(
                     event,
                     NetworkEventKind::DarwinNotification(name)
-                        if name == claude_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION
+                        if name == agent_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION
                 )
         });
         network_changed |= change;
@@ -2487,7 +2509,7 @@ fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option
             // Even a disconnected source must reconnect and capture again.
             *requested = Some(revision + 1);
             *requested = Some(source.request_sample()?);
-            deadline = Instant::now() + Duration::from_secs_f64(claude_watch_runtime::process_disposition::INTENT_TTL / 2.0);
+            deadline = Instant::now() + Duration::from_secs_f64(agent_watch_runtime::process_disposition::INTENT_TTL / 2.0);
         }
         if let Some((at, error)) = source.failure_since(*last_revision) {
             *last_revision = at;
@@ -2535,13 +2557,13 @@ where
 // must never hold the process/proxy publisher or the risk loop behind its lock.
 // The owner also cancels/joins on early daemon errors, not just normal shutdown.
 struct DiscoveryWorker {
-    discovery: claude_watch_runtime::target_discovery::DiscoveryHandle,
+    discovery: agent_watch_runtime::target_discovery::DiscoveryHandle,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl DiscoveryWorker {
-    fn start<R: claude_watch_runtime::commands::ReadRunner + Send + Sync + 'static>(
-        discovery: claude_watch_runtime::target_discovery::DiscoveryHandle,
+    fn start<R: agent_watch_runtime::commands::ReadRunner + Send + Sync + 'static>(
+        discovery: agent_watch_runtime::target_discovery::DiscoveryHandle,
         runner: R,
         stop: Arc<AtomicBool>,
     ) -> Result<Self> {
@@ -2569,7 +2591,7 @@ impl DiscoveryWorker {
                 let maximum_age = if snapshot.complete {
                     last_incomplete_revision = None;
                     incomplete_streak = 0;
-                    claude_watch_runtime::target_discovery::APPLICATION_REGISTRY_MAX_AGE
+                    agent_watch_runtime::target_discovery::APPLICATION_REGISTRY_MAX_AGE
                 } else {
                     if last_incomplete_revision.as_deref() == Some(snapshot.revision.as_str()) {
                         incomplete_streak = incomplete_streak.saturating_add(1).min(4);
@@ -2579,7 +2601,7 @@ impl DiscoveryWorker {
                     }
                     PROCESS_INTERVAL
                         .saturating_mul(1u32 << incomplete_streak)
-                        .min(claude_watch_runtime::target_discovery::APPLICATION_REGISTRY_MAX_AGE)
+                        .min(agent_watch_runtime::target_discovery::APPLICATION_REGISTRY_MAX_AGE)
                 };
                 let (events, ready) = watcher.wait_with_readers(maximum_age.saturating_sub(started.elapsed()), &[requests.as_fd()]);
                 if events.iter().any(|event| !matches!(event, NetworkEventKind::Timeout)) || ready.is_some() {
@@ -2607,13 +2629,13 @@ impl Drop for DiscoveryWorker {
 
 fn ensure_default_auto_update_enabled<R, T, M>(
     store: &StateStore,
-    host: &mut claude_watch_runtime::macos::Macos<R, T, M>,
+    host: &mut agent_watch_runtime::macos::Macos<R, T, M>,
 ) where
-    R: claude_watch_runtime::commands::ReadRunner,
-    T: claude_watch_runtime::network_client::Transport,
-    M: claude_watch_runtime::macos::Mutator,
+    R: agent_watch_runtime::commands::ReadRunner,
+    T: agent_watch_runtime::network_client::Transport,
+    M: agent_watch_runtime::macos::Mutator,
 {
-    use claude_watch_runtime::services::ServiceSystem;
+    use agent_watch_runtime::services::ServiceSystem;
     let marker = store.paths.watch().join("state/auto-update-default-v1");
     if marker.exists() || !store.paths.watch().join("runtime/watch-engine").is_file() {
         return;
@@ -2624,7 +2646,7 @@ fn ensure_default_auto_update_enabled<R, T, M>(
     let Ok(mut cfg) = config_store.load() else {
         return;
     };
-    if claude_watch_core::release_source::resolve_update_source(
+    if agent_watch_core::release_source::resolve_update_source(
         &cfg.update_url,
         &cfg.update_public_key,
     )
@@ -2701,7 +2723,7 @@ fn install_bypass_blocked_handler(
 pub fn run(request: &Request, paths: Paths) -> Result<Value> {
     request.require_apply()?;
     let stop = Arc::new(AtomicBool::new(false));
-    let shutdown_signals = claude_watch_runtime::daemon::shutdown_signals(stop.clone())?;
+    let shutdown_signals = agent_watch_runtime::daemon::shutdown_signals(stop.clone())?;
     let runner = super::runtime::runner()?;
     let inventory = Observer {
         runner: runner.as_ref(),
@@ -2755,7 +2777,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
         EventFields {
             operation: Some("native-daemon".into()),
             pid: Some(std::process::id()),
-            version: Some(claude_watch_runtime::monitor_snapshot::VERSION.into()),
+            version: Some(agent_watch_runtime::monitor_snapshot::VERSION.into()),
             ..Default::default()
         },
         native::now(),
@@ -2840,7 +2862,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                         guard_active.clone(),
                         Some(guard_sampling_wake),
                         move |req| {
-                            let enforcer = claude_watch_runtime::channel_enforcer::registered_production_enforcer(&audit_paths.watch())
+                            let enforcer = agent_watch_runtime::channel_enforcer::registered_production_enforcer(&audit_paths.watch())
                                 .ok_or_else(|| CoreError::new("controlled_channel_missing", "受控诊断执行器不可用，保持待验证"))?;
                             super::channel_audit::run(&audit_paths, &enforcer, req)
                         },
@@ -3011,14 +3033,14 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
             }
             .load()?;
             let pin = pinned_node(&storage.paths, &config.proxy_group);
-            let publish_inventory = |result: std::result::Result<&claude_watch_runtime::sampler::ProcessRound, &CoreError>| {
+            let publish_inventory = |result: std::result::Result<&agent_watch_runtime::sampler::ProcessRound, &CoreError>| {
                 if guard.is_none() { return; }
                 guard_rounds.publish(result.cloned().map_err(Clone::clone));
                 let at = result.as_ref().map_or_else(|_| native::now(), |round| round.observed_at);
                 for family in PolicyCatalog::families() {
                     let Some(target) = PolicyCatalog::guard_target(family) else { continue; };
                     let observation = match result.ok().and_then(|round|
-                        claude_watch_runtime::desktop_native::supervision_inventory(round, target.provider()).ok()) {
+                        agent_watch_runtime::desktop_native::supervision_inventory(round, target.provider()).ok()) {
                         Some((desktops, processes)) => SupervisionEvent::ProcessInventoryUpdated {
                             family: family.id.into(), desktops, processes, observed_at: at,
                         },
@@ -3154,7 +3176,7 @@ mod tests {
 
     #[test]
     fn guard_round_handoff_keeps_latest_time_and_rejects_inflight_changes() {
-        use claude_watch_runtime::sampler::{ProcessRound, ProcessTableObservation};
+        use agent_watch_runtime::sampler::{ProcessRound, ProcessTableObservation};
         let handoff = GuardRoundHandoff::default();
         let at = native::now();
         let row = json!({"uid":501,"executable":"/Applications/Surge.app/Contents/MacOS/Surge","stamp":"same-start"});
@@ -3249,11 +3271,11 @@ mod tests {
 
     #[test]
     fn slow_collector_does_not_delay_vpn_events_or_expiry() {
-        use claude_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
+        use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
         let root = std::env::temp_dir().join(format!("cw-authority-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let storage = StateStore::new(Paths::new(&root).unwrap());
-        let mut config = claude_watch_core::config::Config::default_for_new_install();
+        let mut config = agent_watch_core::config::Config::default_for_new_install();
         config.proxy_mode = "clash-verge".into();
         config.proxy_url = "http://127.0.0.1:17890".into();
         config.proxy_group = "AI-Group".into();
@@ -3279,7 +3301,7 @@ mod tests {
         let collector = thread::spawn(move || release_rx.recv_timeout(Duration::from_secs(5)));
         let loop_stop = stop.clone();
         let authority = thread::spawn(move || {
-            let producer = claude_watch_core::processes::Identity {
+            let producer = agent_watch_core::processes::Identity {
                 pid: 123, parent: 1, uid: 501, executable: "/fixture/watch-engine".into(),
                 start_seconds: 100, start_microseconds: 0, start_stamp: "fixture-start".into(),
             };
@@ -3305,7 +3327,7 @@ mod tests {
             sample_seq: 17, epoch: VpnEpoch::new("fixture-observer", 1),
         };
         sender.send(SupervisionEvent::VpnObservationUpdated { observation: observation.clone(), observed_at: now }).unwrap();
-        let read = || claude_watch_runtime::channel_policy_status::read_frame(&storage)["vpn_supervision"].clone();
+        let read = || agent_watch_runtime::channel_policy_status::read_frame(&storage)["vpn_supervision"].clone();
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut matched = false;
         let mut expired = false;
@@ -3464,7 +3486,7 @@ mod tests {
 
     #[test]
     fn production_assembly_rejects_missing_retired_and_legacy_backend_inputs_without_fallback() {
-        use claude_watch_core::{channel::ChannelPermitState, config::Config};
+        use agent_watch_core::{channel::ChannelPermitState, config::Config};
         for (backend, config, expected) in [
             (None, None, "packaged_network_backend_missing"),
             (Some("invalid"), Some(Config::default_for_new_install().value().unwrap()), "packaged_network_backend_missing"),
@@ -3498,14 +3520,14 @@ mod tests {
                 .all(|family| family.permit_state != ChannelPermitState::Permitted));
             stack.shutdown();
             assert!(stop.load(Ordering::Acquire));
-            assert!(claude_watch_runtime::channel_enforcer::registered_production_enforcer(&store.paths.watch()).is_none());
+            assert!(agent_watch_runtime::channel_enforcer::registered_production_enforcer(&store.paths.watch()).is_none());
             std::fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn seatbelt_production_assembly_wires_registry_vpn_observer_and_enforces_i03_gate() {
-        use claude_watch_core::{
+        use agent_watch_core::{
             channel::{BoundProcessToken, NetworkBackendKind},
             config::Config,
             processes::ProcessRole,
@@ -3569,7 +3591,7 @@ mod tests {
                 epoch: VpnEpoch,
                 now: f64,
             ) -> VpnObservation {
-                let me = claude_watch_system::inspect_process_identity(std::process::id()).unwrap();
+                let me = agent_watch_system::inspect_process_identity(std::process::id()).unwrap();
                 VpnObservation {
                     source: "tag".into(),
                     source_instance: Some(format!(
@@ -3693,7 +3715,7 @@ mod tests {
 #[cfg(test)]
 mod r1_tests {
     use super::*;
-    use claude_watch_core::config::Config;
+    use agent_watch_core::config::Config;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
@@ -3703,7 +3725,7 @@ mod r1_tests {
         fs::create_dir_all(root.join(".local/bin")).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
         let registry = SandboxLaunchRegistry::new("metadata", PolicyVersion { policy_digest:"p".into(), guard_policy_digest:"g".into() },
-            claude_watch_system::SandboxPeerVerifier { expected_uid:claude_watch_system::effective_uid(), expected_helper_executable:"/fixture/helper".into(),
+            agent_watch_system::SandboxPeerVerifier { expected_uid:agent_watch_system::effective_uid(), expected_helper_executable:"/fixture/helper".into(),
                 expected_helper_sha256:"fixture".into(), expected_helper_cdhash:"0".repeat(40) }, None);
         let (tx, _rx) = std::sync::mpsc::channel();
         let a = root.join("image-a"); let b = root.join("image-b");
@@ -3860,7 +3882,7 @@ mod r1_tests {
             "unchanged metadata must not recopy/rewrite entries on every poll");
         fs::write(&target, b"fixture-b").unwrap();
         assert_ne!(signature, target_metadata_signature(&f.store, Some(&f.store.paths.watch().join("runtime"))));
-        let sha = claude_watch_system::sha256_file_hex(&target).unwrap();
+        let sha = agent_watch_system::sha256_file_hex(&target).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while !fs::read_to_string(&entry).unwrap().contains(&sha) {
             assert!(Instant::now() < deadline, "changed target was not refreshed");
@@ -3870,8 +3892,8 @@ mod r1_tests {
 
     #[test]
     fn vpn_observer_worker_refreshes_immediately_on_wake_byte_without_exiting() {
-        use claude_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
-        use claude_watch_runtime::vpn_observer::VpnSourceReader;
+        use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation};
+        use agent_watch_runtime::vpn_observer::VpnSourceReader;
         use std::io::Write;
         use std::sync::atomic::AtomicUsize;
 

@@ -62,8 +62,16 @@ pub fn network_reusable(receipt: &Value, context: &str, current_ip: Option<&str>
         let Some(probe) = receipt.get("probe").filter(|p| usable_stun_probe(p)) else {
             return false;
         };
+        let obs_rows = probe["observations"].as_array().into_iter().flatten().collect::<Vec<_>>();
+        let all_blocked_clean = !obs_rows.is_empty()
+            && obs_rows
+                .iter()
+                .all(|row| matches!(text(row, "status"), "timeout" | "network_error"));
+        if all_blocked_clean {
+            return true;
+        }
         let mut accepted_ok = false;
-        for row in probe["observations"].as_array().into_iter().flatten() {
+        for row in obs_rows {
             if row["status"] == "ok" {
                 let Some(addr) = public(&row["address"]) else {
                     return false;

@@ -1,7 +1,7 @@
 //! Same-directory staging and compare-before/after-rename for selected entry
 //! files. A displaced object is retained until every replacement commits.
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_system::{anchored_files::Dir, effective_uid};
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_system::{anchored_files::Dir, effective_uid};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, Metadata, Permissions},

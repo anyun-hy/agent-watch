@@ -1,9 +1,9 @@
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{ChannelEnforcementReceipt, ChannelEnforcementState, ChannelPermit, ChannelPermitState},
     error::{CoreError, Result},
     session::Desktop,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     controlled::{Controller, DesktopSystem},
     receipt_store::ReceiptStore,
     session_store::SessionStore,
@@ -24,7 +24,7 @@ impl Fixture {
         let storage = StateStore::new(Paths::new(&home).unwrap());
         let this = Self { home, storage };
         this.receipts(1000.0);
-        let config = claude_watch_core::config::Config {
+        let config = agent_watch_core::config::Config {
             guard_enabled: true,
             ..Default::default()
         };
@@ -69,8 +69,8 @@ struct Fake {
     country: &'static str,
     egress_age: f64,
 
-    target: claude_watch_core::processes::LaunchTarget,
-    root_kind: Option<claude_watch_core::processes::Kind>,
+    target: agent_watch_core::processes::LaunchTarget,
+    root_kind: Option<agent_watch_core::processes::Kind>,
     root_uid: u32,
     no_main: bool,
 
@@ -94,7 +94,7 @@ struct Fake {
     desktop_reads: u32,
 
     supervisor_receipt_reads: u32,
-    terminated_supervised: Vec<claude_watch_core::channel::BoundProcessToken>,
+    terminated_supervised: Vec<agent_watch_core::channel::BoundProcessToken>,
 
 }
 impl Default for Fake {
@@ -144,18 +144,18 @@ impl Default for Fake {
 }
 struct FakeCliChild {
     storage: StateStore,
-    owner: claude_watch_core::processes::Identity,
+    owner: agent_watch_core::processes::Identity,
     code: i32,
     fail_wait: bool,
 }
-impl claude_watch_runtime::controlled::CliProcess for FakeCliChild {
+impl agent_watch_runtime::controlled::CliProcess for FakeCliChild {
     fn wait(&mut self) -> Result<i32> {
         let operation = self.storage.lock("operation", None)?;
         let launch = self.storage.lock("launch", None)?;
         drop(operation);
         drop(launch);
         let inventory = std::collections::BTreeMap::from([(self.owner.pid, self.owner.clone())]);
-        assert!(claude_watch_runtime::lease_store::LeaseStore {
+        assert!(agent_watch_runtime::lease_store::LeaseStore {
             storage: self.storage.clone()
         }
         .load(&inventory, self.owner.uid, false)?
@@ -183,7 +183,7 @@ impl DesktopSystem for Fake {
     fn spawn_cli(
         &mut self,
         args: &[String],
-    ) -> Result<Box<dyn claude_watch_runtime::controlled::CliProcess>> {
+    ) -> Result<Box<dyn agent_watch_runtime::controlled::CliProcess>> {
         self.cli_args = args.to_vec();
         self.opens += 1;
         if self.fail_spawn {
@@ -197,12 +197,12 @@ impl DesktopSystem for Fake {
         }))
     }
 
-    fn launch_target(&self) -> claude_watch_core::processes::LaunchTarget {
+    fn launch_target(&self) -> agent_watch_core::processes::LaunchTarget {
         self.target
     }
 
-    fn observation_owner(&mut self) -> Result<claude_watch_core::processes::Identity> {
-        Ok(claude_watch_core::processes::Identity {
+    fn observation_owner(&mut self) -> Result<agent_watch_core::processes::Identity> {
+        Ok(agent_watch_core::processes::Identity {
             pid: 88,
             parent: 1,
             uid: 501,
@@ -212,8 +212,8 @@ impl DesktopSystem for Fake {
             start_stamp: "owner".into(),
         })
     }
-    fn observation_roots(&mut self) -> Result<Vec<claude_watch_core::processes::Target>> {
-        use claude_watch_core::processes::{Identity, Kind, LaunchTarget, Target};
+    fn observation_roots(&mut self) -> Result<Vec<agent_watch_core::processes::Target>> {
+        use agent_watch_core::processes::{Identity, Kind, LaunchTarget, Target};
         let present = if self.supervise_openai {
             self.family == "openai"
         } else {
@@ -286,16 +286,16 @@ impl DesktopSystem for Fake {
         Ok(())
     }
     fn supports_chatgpt_profiles(&self) -> bool {
-        self.root_kind == Some(claude_watch_core::processes::Kind::OpenaiMain)
+        self.root_kind == Some(agent_watch_core::processes::Kind::OpenaiMain)
     }
-    fn quit_chatgpt_for_switch(&mut self, target: &claude_watch_core::processes::Target) -> Result<()> {
+    fn quit_chatgpt_for_switch(&mut self, target: &agent_watch_core::processes::Target) -> Result<()> {
         assert_eq!(target.identity.pid, 77);
-        assert_eq!(target.kind, claude_watch_core::processes::Kind::OpenaiMain);
+        assert_eq!(target.kind, agent_watch_core::processes::Kind::OpenaiMain);
         self.closes += 1;
         self.running = false;
         Ok(())
     }
-    fn open_chatgpt_profile(&mut self, _: &claude_watch_runtime::accounts::chatgpt::Profile) -> Result<u32> {
+    fn open_chatgpt_profile(&mut self, _: &agent_watch_runtime::accounts::chatgpt::Profile) -> Result<u32> {
         self.open_desktop()?;
         Ok(77)
     }
@@ -304,8 +304,8 @@ impl DesktopSystem for Fake {
 
 #[test]
 fn chatgpt_account_round_trip_respects_preflight_and_failed_relaunch() {
-    use claude_watch_core::processes::{Kind, LaunchTarget};
-    use claude_watch_runtime::accounts::chatgpt::{self, Slot};
+    use agent_watch_core::processes::{Kind, LaunchTarget};
+    use agent_watch_runtime::accounts::chatgpt::{self, Slot};
     let fixture = Fixture::new();
     let storage = &fixture.storage;
     let controller = Controller::new(storage.clone());
@@ -344,7 +344,7 @@ fn chatgpt_account_round_trip_respects_preflight_and_failed_relaunch() {
         assert_eq!(status["selected"], slot.label());
         assert_eq!(status["current"], slot.label());
         assert!(!selection.exists(), "legacy plaintext slots.json must never be created");
-        let decrypted_sel = claude_watch_runtime::encrypted_vault::read_blob_json_value(
+        let decrypted_sel = agent_watch_runtime::encrypted_vault::read_blob_json_value(
             storage,
             "chatgpt:selection-v1",
         )
@@ -356,7 +356,7 @@ fn chatgpt_account_round_trip_respects_preflight_and_failed_relaunch() {
     assert_eq!((system.closes, system.opens), (3, 3));
     controller.switch_chatgpt_account(&mut system, Slot::B).unwrap();
     assert_eq!((system.closes, system.opens), (3, 3), "same live slot is idempotent");
-    let sel_blob = claude_watch_runtime::encrypted_vault::blob_path(storage, "chatgpt:selection-v1").unwrap();
+    let sel_blob = agent_watch_runtime::encrypted_vault::blob_path(storage, "chatgpt:selection-v1").unwrap();
     let last_good = fs::read(&sel_blob).unwrap();
     system.fail_open = true;
     assert!(controller.switch_chatgpt_account(&mut system, Slot::A).is_err());
@@ -366,7 +366,7 @@ fn chatgpt_account_round_trip_respects_preflight_and_failed_relaunch() {
     assert!(status["current"].is_null());
     system.fail_open = false;
     assert_eq!(controller.launch(&mut system).unwrap()["status"], "ok");
-    let after_launch_sel = claude_watch_runtime::encrypted_vault::read_blob_json_value(
+    let after_launch_sel = agent_watch_runtime::encrypted_vault::read_blob_json_value(
         storage,
         "chatgpt:selection-v1",
     )
@@ -382,12 +382,12 @@ fn chatgpt_account_round_trip_respects_preflight_and_failed_relaunch() {
 
 // Only supplies the native observer response; production status decodes and
 // verifies the UID, executable and lifetime before exposing a running slot.
-struct AccountObserver(Option<claude_watch_core::processes::Identity>);
-impl claude_watch_runtime::commands::ReadRunner for AccountObserver {
-    fn run(&self, command: claude_watch_runtime::commands::ReadCommand, input: &[u8], _: Duration, _: usize)
-        -> Result<claude_watch_runtime::commands::Output>
+struct AccountObserver(Option<agent_watch_core::processes::Identity>);
+impl agent_watch_runtime::commands::ReadRunner for AccountObserver {
+    fn run(&self, command: agent_watch_runtime::commands::ReadCommand, input: &[u8], _: Duration, _: usize)
+        -> Result<agent_watch_runtime::commands::Output>
     {
-        use claude_watch_runtime::commands::{ObserverAction, Output, ReadCommand};
+        use agent_watch_runtime::commands::{ObserverAction, Output, ReadCommand};
         assert!(matches!(command, ReadCommand::Observer(ObserverAction::Identities)));
         let query: Value = serde_json::from_slice(input).unwrap();
         let targets = query["targets"].as_array().unwrap();
@@ -397,7 +397,7 @@ impl claude_watch_runtime::commands::ReadRunner for AccountObserver {
             Some(identity) => json!({"pid":pid,"state":"ok","identity":identity}),
             None => json!({"pid":pid,"state":"unknown","code":"process_exited"}),
         };
-        let now = claude_watch_runtime::native::now();
+        let now = agent_watch_runtime::native::now();
         let response = json!({"schema":1,"status":"ok","uid":501,"started_at":now,"finished_at":now,
                               "round_id":query["round_id"],"identities":[row]});
         Ok(Output { status:0, stdout:serde_json::to_vec(&response).unwrap(), stderr:vec![] })
@@ -406,8 +406,8 @@ impl claude_watch_runtime::commands::ReadRunner for AccountObserver {
 
 #[test]
 fn chatgpt_account_normal_launch_records_default_but_does_not_claim_reused_pid() {
-    use claude_watch_core::processes::{Kind, LaunchTarget};
-    use claude_watch_runtime::accounts::chatgpt;
+    use agent_watch_core::processes::{Kind, LaunchTarget};
+    use agent_watch_runtime::accounts::chatgpt;
     let fixture = Fixture::new();
     let mut system = Fake { target: LaunchTarget::ChatgptDesktop, root_kind: Some(Kind::OpenaiMain),
                             running: false, ..Fake::default() };
@@ -513,7 +513,7 @@ fn monitor_and_protection_share_the_validated_automatic_session_reference() {
         .unwrap();
     let mut system = Fake::default();
     assert_eq!(
-        claude_watch_runtime::monitor_snapshot::empty(store, system.now, "fixture")["hasBaseline"],
+        agent_watch_runtime::monitor_snapshot::empty(store, system.now, "fixture")["hasBaseline"],
         false
     );
     let sessions=SessionStore::new(store.clone());
@@ -529,14 +529,14 @@ fn monitor_and_protection_share_the_validated_automatic_session_reference() {
         "1.1.1.1"
     );
     assert_eq!(
-        claude_watch_runtime::monitor_snapshot::empty(store, system.now, "fixture")["hasBaseline"],
+        agent_watch_runtime::monitor_snapshot::empty(store, system.now, "fixture")["hasBaseline"],
         true
     );
     store
         .atomic_bytes(&store.paths.session(), b"damaged session record", 0o600)
         .unwrap();
     assert_eq!(
-        claude_watch_runtime::monitor_snapshot::empty(store, system.now, "fixture")["hasBaseline"],
+        agent_watch_runtime::monitor_snapshot::empty(store, system.now, "fixture")["hasBaseline"],
         false
     );
     assert_eq!(
@@ -547,8 +547,8 @@ fn monitor_and_protection_share_the_validated_automatic_session_reference() {
 
 #[test]
 fn observed_desktop_uses_shared_fresh_gate_and_only_creates_identity_leases() {
-    use claude_watch_core::processes::{Kind, LaunchTarget};
-    use claude_watch_runtime::lease_store::LeaseStore;
+    use agent_watch_core::processes::{Kind, LaunchTarget};
+    use agent_watch_runtime::lease_store::LeaseStore;
     for target in [LaunchTarget::CodexDesktop, LaunchTarget::ChatgptDesktop] {
         let fixture = Fixture::new();
         let storage = &fixture.storage;
@@ -617,7 +617,7 @@ fn observed_desktop_uses_shared_fresh_gate_and_only_creates_identity_leases() {
 
 #[test]
 fn observed_start_failure_or_unknown_never_grants_or_closes_an_app() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     for case in [
         "blocked",
         "running",
@@ -662,7 +662,7 @@ fn observed_start_failure_or_unknown_never_grants_or_closes_an_app() {
 
 #[test]
 fn a_process_started_outside_the_controller_during_audit_is_never_adopted() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     for target in [
         LaunchTarget::ClaudeDesktop,
         LaunchTarget::CodexDesktop,
@@ -688,8 +688,8 @@ fn a_process_started_outside_the_controller_during_audit_is_never_adopted() {
 
 #[test]
 fn cli_uses_shared_gate_releases_interactive_locks_and_removes_only_its_own_lease() {
-    use claude_watch_core::processes::{Identity as P, LaunchTarget, Lease, Provider};
-    use claude_watch_runtime::{events::EventStore, lease_store::LeaseStore};
+    use agent_watch_core::processes::{Identity as P, LaunchTarget, Lease, Provider};
+    use agent_watch_runtime::{events::EventStore, lease_store::LeaseStore};
     for target in [LaunchTarget::ClaudeCli, LaunchTarget::CodexCli] {
         let fixture = Fixture::new();
         let storage = &fixture.storage;
@@ -756,7 +756,7 @@ fn cli_uses_shared_gate_releases_interactive_locks_and_removes_only_its_own_leas
 }
 #[test]
 fn cli_refusal_spawn_failure_wait_failure_and_interrupts_never_leave_authority() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     for case in ["blocked", "changed-ip", "spawn", "wait", "int", "term"] {
         let fixture = Fixture::new();
         let mut system = Fake {
@@ -797,7 +797,7 @@ fn cli_refusal_spawn_failure_wait_failure_and_interrupts_never_leave_authority()
 #[test]
 fn n4_supervisor_does_not_import_disk_process_receipt() {
     let fixture = Fixture::new();
-    let receipt = claude_watch_core::channel::ProcessDispositionReceipt {
+    let receipt = agent_watch_core::channel::ProcessDispositionReceipt {
         intent_id: "intent-test-1".into(),
         family: "claude".into(),
         session_id: "s-1".into(),
@@ -808,7 +808,7 @@ fn n4_supervisor_does_not_import_disk_process_receipt() {
         error_code: None,
         authority: None,
         target_results: vec![
-            claude_watch_core::channel::TargetProcessDispositionResult {
+            agent_watch_core::channel::TargetProcessDispositionResult {
                 pid: 9999,
                 requested_action: "force_quit".into(),
                 terminated: true,
@@ -823,7 +823,7 @@ fn n4_supervisor_does_not_import_disk_process_receipt() {
         &serde_json::to_value(&receipt).unwrap(),
     ).unwrap();
 
-    let supervisor = claude_watch_runtime::channel_supervisor::ChannelSupervisor::new(fixture.storage.clone(), None, None).unwrap();
+    let supervisor = agent_watch_runtime::channel_supervisor::ChannelSupervisor::new(fixture.storage.clone(), None, None).unwrap();
     let snapshot = supervisor.snapshot(1000.0);
     let monitor = &snapshot.families["claude"];
 
@@ -833,8 +833,8 @@ fn n4_supervisor_does_not_import_disk_process_receipt() {
 }
 
 fn blocked_guard_fixture(fixture: &Fixture, mut permit: ChannelPermit) -> (ChannelPermit, ChannelEnforcementReceipt) {
-    let config = claude_watch_runtime::config_store::ConfigStore { storage: fixture.storage.clone() }.load().unwrap();
-    permit.policy_version = claude_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(&config).unwrap();
+    let config = agent_watch_runtime::config_store::ConfigStore { storage: fixture.storage.clone() }.load().unwrap();
+    permit.policy_version = agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(&config).unwrap();
     let receipt = ChannelEnforcementReceipt {
         family: permit.family.clone(), session_id: permit.session_id.clone(), policy_version: permit.policy_version.clone(),
         permit_generation: permit.permit_generation, command_seq: permit.command_seq, executor_boot_id: "fixture-executor".into(),
@@ -848,7 +848,7 @@ fn blocked_guard_fixture(fixture: &Fixture, mut permit: ChannelPermit) -> (Chann
 }
 
 fn publish_guard_fixture(fixture: &Fixture, permit: &ChannelPermit, receipt: &ChannelEnforcementReceipt) {
-    let identity = claude_watch_system::inspect_process_identity(std::process::id()).unwrap();
+    let identity = agent_watch_system::inspect_process_identity(std::process::id()).unwrap();
     let family = &permit.family;
     let frame = json!({
         "captured_at": 1000.0, "producer_boot_id": "fixture-supervisor",
@@ -864,14 +864,14 @@ fn publish_guard_fixture(fixture: &Fixture, permit: &ChannelPermit, receipt: &Ch
         "authoritative_permits": {(family): permit},
         "enforcement_receipts": {(family): receipt},
     });
-    let path = fixture.storage.paths.watch().join(claude_watch_runtime::channel_policy_status::FRAME_PATH);
+    let path = fixture.storage.paths.watch().join(agent_watch_runtime::channel_policy_status::FRAME_PATH);
     fixture.storage.atomic_json(&path, &frame).unwrap();
 }
 
 fn channel_collector_fixture(fixture: &Fixture) -> (Value, ChannelPermit, ChannelEnforcementReceipt) {
-    use claude_watch_core::channel::{BoundProcessToken, NetworkBackendKind, PolicyVersion};
+    use agent_watch_core::channel::{BoundProcessToken, NetworkBackendKind, PolicyVersion};
     let token = BoundProcessToken::with_system_identity(8822, 501, 1000, 0,
-        claude_watch_core::processes::ProcessRole::Cli).with_audit_token([501,501,20,501,20,8822,0,9]);
+        agent_watch_core::processes::ProcessRole::Cli).with_audit_token([501,501,20,501,20,8822,0,9]);
     let session = json!({"schema":1,"state":"locked","session_id":"collector-channel",
         "baseline":{"ip":"1.1.1.1","country":"JP","observed_at":1000.,"source":"fixture"},
         "reason":{"code":"egress_ip_changed","detail":"fixture risk","source":"fixture","observed_at":1000.},

@@ -1,9 +1,9 @@
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     policy::PolicyCatalog,
     vpn::VpnObservation,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     audit_store::{AuditOptions, AuditStore, AuditSystem},
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer},
     channel_supervisor::AsyncAuditRequest,
@@ -14,7 +14,7 @@ use claude_watch_runtime::{
     storage::{Paths, StateStore},
 };
 use serde_json::{json, Value};
-use claude_watch_runtime::audit_process::AuditCancellation;
+use agent_watch_runtime::audit_process::AuditCancellation;
 use std::{
     process::Command,
 
@@ -26,7 +26,7 @@ fn read_verified_vpn_epoch(
     enforcer: &LocalTunnelEnforcer,
     family: &str,
     now: f64,
-) -> Option<claude_watch_core::vpn::VpnEpoch> {
+) -> Option<agent_watch_core::vpn::VpnEpoch> {
     let obs_path = paths.base().join("vpn-observation.json");
     let store = StateStore::new(paths.clone());
     if let Ok(raw) = store.read_json(&obs_path, Value::Null) {
@@ -48,7 +48,7 @@ fn read_verified_vpn_epoch(
 
 fn verify_audit_vpn_epoch_consistency(
     req: &AsyncAuditRequest,
-    actual_epoch: Option<&claude_watch_core::vpn::VpnEpoch>,
+    actual_epoch: Option<&agent_watch_core::vpn::VpnEpoch>,
 ) -> Result<()> {
     if let Some(ref expected) = req.vpn_epoch {
         if !expected.is_valid() || actual_epoch != Some(expected) {
@@ -87,7 +87,7 @@ pub fn run(
     let executable = std::env::current_exe()
         .map_err(|_| CoreError::new("audit_worker_missing", "无法定位审计运行组件"))?;
     run_with_worker(paths, enforcer, req, |kind, input, deadline, cancel| {
-        claude_watch_runtime::audit_process::run_json(
+        agent_watch_runtime::audit_process::run_json(
             Command::new(&executable).args(["--channel-audit-worker", kind]),
             input,
             deadline,
@@ -168,7 +168,7 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
         .as_str()
         .ok_or_else(|| CoreError::new("invalid_audit_request", "缺少数据目录"))?;
     let paths = Paths::new(home)?;
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     if uid == 0 {
         return Err(CoreError::new(
             "root_audit_denied",
@@ -180,18 +180,18 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
         .as_str()
         .and_then(PolicyCatalog::family)
         .ok_or_else(|| CoreError::new("invalid_audit_request", "审计策略家族无效"))?;
-    let target = input["launch_target"].as_str().and_then(claude_watch_core::processes::LaunchTarget::parse)
+    let target = input["launch_target"].as_str().and_then(agent_watch_core::processes::LaunchTarget::parse)
         .filter(|target| PolicyCatalog::family_for(target.provider()).map(|f| f.id) == Some(family.id))
         .ok_or_else(|| CoreError::new("invalid_audit_request", "不支持的审计目标"))?;
     let mut host = super::runtime::host(paths.clone(), Authority::ExplicitPermit)?;
-    let expected: claude_watch_core::channel::PolicyVersion =
+    let expected: agent_watch_core::channel::PolicyVersion =
         serde_json::from_value(input["policy_version"].clone())
             .map_err(|_| CoreError::new("invalid_audit_request", "缺少审计策略版本"))?;
     let config_store = ConfigStore {
         storage: host.storage.clone(),
     };
     let config = config_store.load()?;
-    if claude_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(&config)?
+    if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(&config)?
         != expected
     {
         return Err(CoreError::new(
@@ -219,7 +219,7 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
                 move || controlled_network.fast_egress_via(Some(&proxy)),
             )?;
         let latest = config_store.load()?;
-        if claude_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
+        if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
             &latest,
         )? != expected
             || audit["policy"].as_str() != Some(expected.policy_digest.as_str())
@@ -249,7 +249,7 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
             },
         )?;
         let latest = config_store.load()?;
-        if claude_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
+        if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
             &latest,
         )? != expected
             || audit["policy"].as_str() != Some(expected.policy_digest.as_str())
@@ -298,7 +298,7 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_core::{
+    use agent_watch_core::{
         channel::{
             ChannelEnforcementCommand, ChannelPermit, ChannelPermitState, NetworkBackendKind,
             PolicyVersion,

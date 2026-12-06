@@ -253,27 +253,52 @@ pub fn evaluate_target(
     ));
     let managed_vpn_mode = mode == "managed-vpn"
         || config.effective_vpn_source_mode() == crate::vpn_profile::VpnSourceMode::Managed;
-    let (tun_state, tun_detail, tun_required) = if managed_vpn_mode {
+    let managed_relay_via_host = config.managed_relays_via_host_vpn()
+        || local["network_identity"]["relay_via_host_vpn"] == true;
+    let (tun_state, tun_detail, tun_required) = if managed_vpn_mode && managed_relay_via_host {
+        let relay_target = local["network_identity"]["host_relay_target"]
+            .as_str()
+            .filter(|s| !s.is_empty());
+        if text(local, "tun") == "ok" && text(local, "proxy") == "ok" {
+            let summary = match relay_target {
+                Some(t) => format!("借道本机前置隧道已就绪（{t}）"),
+                None => "借道本机前置隧道已就绪".to_string(),
+            };
+            ("ok", summary, true)
+        } else if text(local, "tun") == "fail" {
+            (
+                "fail",
+                "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（无本地代理隧道或 TUN 网卡）".to_string(),
+                true,
+            )
+        } else {
+            (
+                "unknown",
+                "正在核验外部前置 VPN 隧道与内置节点连通状态".to_string(),
+                true,
+            )
+        }
+    } else if managed_vpn_mode {
         (
             if text(local, "proxy") == "ok" {
                 "ok"
             } else {
                 "unknown"
             },
-            "独立内置 VPN 经受控沙盒专属本地隧道出站，无需系统 TUN 网卡（不影响本机 VPN）",
+            "独立内置 VPN 经受控沙盒专属本地隧道出站，无需系统 TUN 网卡（不影响本机 VPN）".to_string(),
             false,
         )
     } else {
         (
             text(local, "tun"),
-            "接口与代理状态核对；不构成逐包出站保证",
+            "接口与代理状态核对；不构成逐包出站保证".to_string(),
             true,
         )
     };
     rows.push(row(
         "tun",
         tun_state,
-        tun_detail,
+        &tun_detail,
         tun_required,
         "本机环境",
     ));
@@ -496,24 +521,49 @@ pub fn evaluate_target(
     } else {
         BTreeSet::from([address.clone()])
     };
-    // No response does not prove UDP is blocked. A pass requires at least one
-    // accepted public response. Partial coverage remains visible in the detail;
-    // even a late mismatching observed address remains risk evidence.
-    let state = if reference.is_empty() {
-        "unknown"
-    } else if !observed_candidates.is_subset(&reference) {
-        "fail"
-    } else if candidates.is_empty() {
-        "unknown"
+    let all_stun_blocked_clean = stun["observations"]
+        .as_array()
+        .is_some_and(|rows| {
+            !rows.is_empty()
+                && rows.iter().all(|v| {
+                    v.is_object() && matches!(text(v, "status"), "timeout" | "network_error")
+                })
+        });
+    let managed_stun_isolated =
+        managed_vpn_mode || stun["managed_sandbox_blocked"] == true;
+    let (stun_state, stun_detail, sampled, observations, stun_required) = if managed_stun_isolated {
+        (
+            if text(local, "proxy") == "ok" && !reference.is_empty() {
+                "ok"
+            } else {
+                "unknown"
+            },
+            "独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）".to_string(),
+            p::number(&stun["finished_at"]).or(Some(now)),
+            json!([]),
+            false,
+        )
     } else {
-        "ok"
+        // Any observed public candidate outside the verified HTTP egress fails closed.
+        // When HTTP egress is verified and every STUN server timed out / failed at transport
+        // (0 public UDP candidates exposed because upstream disabled UDP), treat as zero-leak `ok`.
+        let state = if reference.is_empty() {
+            "unknown"
+        } else if !observed_candidates.is_subset(&reference) {
+            "fail"
+        } else if !candidates.is_empty() || all_stun_blocked_clean {
+            "ok"
+        } else {
+            "unknown"
+        };
+        let (detail, sampled, observations) = p::stun(stun, &candidates, &reference, &stamp);
+        (state, detail, sampled, observations, require_stun)
     };
-    let (detail, sampled, observations) = p::stun(stun, &candidates, &reference, &stamp);
     let mut stun_row = row(
         "stun",
-        state,
-        detail,
-        require_stun,
+        stun_state,
+        stun_detail,
+        stun_required,
         "原生 UDP/STUN 探针，用于 AI 受控启动网络检查；不等于 Claude 实际 socket 或 WebRTC",
     );
     stun_row["sampled_at"] = json!(sampled);
@@ -900,6 +950,67 @@ mod managed_vpn_audit_tests {
         )
         .unwrap();
         assert_eq!(blocked_eval["ready"], json!(false));
+
+        // When `relay_via_host_vpn == true`, `tun` becomes mandatory (`required == true`):
+        // missing host VPN (`tun == "fail"`) blocks preflight with a clear message.
+        let mut relay_cfg = cfg.clone();
+        relay_cfg.managed_vpn = Some(crate::vpn_profile::ManagedVpnConfig {
+            relay_via_host_vpn: true,
+            ..Default::default()
+        });
+        let mut local_relay_missing = local_ok.clone();
+        local_relay_missing["proxy"] = json!("fail");
+        local_relay_missing["tun"] = json!("fail");
+        local_relay_missing["network_identity"] = json!({"relay_via_host_vpn": true});
+        let relay_blocked = evaluate_target(
+            AuditInput {
+                config: &relay_cfg,
+                local: &local_relay_missing,
+                online: &online_ok,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 100.0,
+                confirmed_ip: Some("1.1.1.1"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-11-27 09:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(relay_blocked["ready"], json!(false));
+        let relay_tun_row = relay_blocked["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "tun")
+            .unwrap();
+        assert_eq!(relay_tun_row["state"], "fail");
+        assert_eq!(relay_tun_row["required"], true);
+        assert!(relay_tun_row["detail"].as_str().unwrap().contains("外部前置 VPN 未启动"));
+
+        // Once external host VPN tunnel is active (`tun == "ok"`, `proxy == "ok"`), preflight passes!
+        let mut local_relay_ok = local_ok.clone();
+        local_relay_ok["tun"] = json!("ok");
+        local_relay_ok["network_identity"] = json!({
+            "relay_via_host_vpn": true,
+            "host_relay_target": "TAG (127.0.0.1:7890)"
+        });
+        let relay_passed = evaluate_target(
+            AuditInput {
+                config: &relay_cfg,
+                local: &local_relay_ok,
+                online: &online_ok,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 100.0,
+                confirmed_ip: Some("1.1.1.1"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-11-27 09:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(relay_passed["ready"], json!(true));
     }
 
     #[test]

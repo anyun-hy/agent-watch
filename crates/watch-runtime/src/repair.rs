@@ -5,7 +5,7 @@ use crate::{
     config_store::policy_digest,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     region,
@@ -121,7 +121,7 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
     }
     let app_languages = local.get("app_language").unwrap_or(&Value::Null);
     let app_preferred = app_language(app_languages)?;
-    let system_preferred = claude_watch_core::audit::preferred_language(&local["language"]);
+    let system_preferred = agent_watch_core::audit::preferred_language(&local["language"]);
     let app_preferred = app_preferred.or(system_preferred.as_deref());
     if config.require_english
         && !app_preferred.is_some_and(|language| language.split(['-', '_']).next() == Some("en"))
@@ -299,7 +299,7 @@ pub fn region_plan_with_options<S: RepairSystem>(
     }
     let local = system.local(config)?;
     let is_managed_vpn = config.effective_vpn_source_mode()
-        == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+        == agent_watch_core::vpn_profile::VpnSourceMode::Managed
         || text(&local, "mode") == crate::managed_vpn::MANAGED_VPN_SOURCE;
     let tun_required = !is_managed_vpn
         && config
@@ -533,7 +533,7 @@ mod region_update_tests {
         cfg.country = "JP".into();
         cfg.timezone = "Asia/Tokyo".into();
         cfg.locale = "ja_JP".into();
-        cfg.vpn_source_mode = Some(claude_watch_core::vpn_profile::VpnSourceMode::Managed);
+        cfg.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
         store
             .atomic_json(&store.paths.config(), &cfg.value().unwrap())
             .unwrap();

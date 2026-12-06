@@ -1,7 +1,7 @@
 //! File-only OpenAI Force migration tests. No process control, app launches
 //! or installed configuration changes. Each test owns a private temp home.
-use claude_watch_core::{config::Config, processes::Provider};
-use claude_watch_runtime::{
+use agent_watch_core::{config::Config, processes::Provider};
+use agent_watch_runtime::{
     config_store::ConfigStore,
     storage::{Paths, StateStore},
 };

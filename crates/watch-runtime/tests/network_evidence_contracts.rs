@@ -1,7 +1,7 @@
 #[path = "support/evidence_fixture.rs"]
 mod fixture;
-use claude_watch_core::evidence::{EvidenceAction, EvidencePurpose, EvidenceRequest, ProbeKind};
-use claude_watch_runtime::{background_evidence::serve_evidence_request, local_http::diagnostic_network_config,
+use agent_watch_core::evidence::{EvidenceAction, EvidencePurpose, EvidenceRequest, ProbeKind};
+use agent_watch_runtime::{background_evidence::serve_evidence_request, local_http::diagnostic_network_config,
     receipt_store::ReceiptStore, storage::{Paths, StateStore}};
 use serde_json::{json, Value};
 
@@ -31,7 +31,7 @@ fn unchanged_network_reuses_original_success_changes_reprobe_and_sampling_failur
         }
     }
     assert_eq!(facts.calls, 2);
-    let risk_time = claude_watch_runtime::native::now() + 86400.;
+    let risk_time = agent_watch_runtime::native::now() + 86400.;
     let risk = ReceiptStore { storage:store.clone() }.session_risk("fixture-context", Some("1.1.1.1"), risk_time);
     assert_eq!(risk["state"], "safe"); assert_eq!(risk["validated_at"], risk_time);
     assert_eq!(risk["sources"]["dns"]["observed_at"], first["items"]["dns"]["probe"]["finishedAt"]);
@@ -39,7 +39,7 @@ fn unchanged_network_reuses_original_success_changes_reprobe_and_sampling_failur
         "context_id":"fixture-context","observation_id":"reuse-round","context_transition":{"state":"stable"},
         "egress_reference":{"ip":"1.1.1.1","country":"JP","checked_at":risk_time,"context":"fixture-context","source":"fixture"}});
     let egress = json!({"ip":"1.1.1.1","country":"JP","observed_at":risk_time,"source":"fixture"});
-    let sessions = claude_watch_runtime::session_store::SessionStore::new(store.clone());
+    let sessions = agent_watch_runtime::session_store::SessionStore::new(store.clone());
     sessions.begin_verified(&ReceiptStore { storage:store.clone() }, &audit, &egress, risk_time).unwrap();
     let mut stale = egress.clone(); stale["observed_at"] = json!(risk_time - 31.);
     assert!(sessions.begin_verified(&ReceiptStore { storage:store.clone() }, &audit, &stale, risk_time).is_err(),
@@ -73,7 +73,7 @@ fn unchanged_network_reuses_original_success_changes_reprobe_and_sampling_failur
     let leaked = serve_evidence_request(&store, &mut facts, &request).unwrap();
     assert_eq!(leaked["items"]["webrtc"]["state"], "fail");
     let receipts = ReceiptStore { storage:store.clone() };
-    let now = claude_watch_runtime::native::now() + 86406.;
+    let now = agent_watch_runtime::native::now() + 86406.;
     assert_eq!(receipts.dns_status_for_network("new-rules-same-ip", Some("8.8.8.8"), true, now, |t| t.to_string())["state"], "ok");
     assert_eq!(receipts.dns_status_for_network("new-rules-same-ip", None, true, now, |t| t.to_string())["network_state"], "unavailable");
     assert_eq!(receipts.dns_status_for_network("new-rules-same-ip", Some("9.9.9.9"), true, now, |t| t.to_string())["network_state"], "changed");

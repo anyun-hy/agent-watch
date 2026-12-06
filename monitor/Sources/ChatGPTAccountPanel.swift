@@ -259,7 +259,7 @@ struct DesktopAccountControls: View {
             if let capture, !capture.canSave, !capture.detail.isEmpty {
                 Text(tr(capture.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 if product == .claude, capture.state == "access_required" {
-                    Button("打开辅助功能设置") { store.openClaudeWatchAccessibilitySettings() }.buttonStyle(.borderless)
+                    Button("打开辅助功能设置") { store.openAgentWatchAccessibilitySettings() }.buttonStyle(.borderless)
                 }
             }
             if let feedback = store.accountFeedback[product] {

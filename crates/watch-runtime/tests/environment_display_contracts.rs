@@ -1,4 +1,4 @@
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     environment_display::receipt,
     storage::{Paths, StateStore},
 };

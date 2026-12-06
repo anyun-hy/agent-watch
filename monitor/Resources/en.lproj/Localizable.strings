@@ -907,6 +907,8 @@
 "Tor 匿名洋葱节点" = "Tor Anonymity Node";
 "Trojan / Hysteria2 节点缺少有效密码" = "Trojan / Hysteria2 node is missing a valid password";
 "UDP 公网反射已被阻断（0 公网候选），且本机网卡无公网直连地址，无泄漏风险" = "UDP public reflection is blocked (0 public candidates) and host NICs have no direct public addresses; no leak risk";
+"UDP 已关闭/阻断（零公网暴露）" = "UDP disabled/blocked (zero public exposure)";
+"UDP 已被上游节点或隧道关闭（零公网暴露）" = "UDP disabled by upstream node or tunnel (zero public exposure)";
 "UDP/STUN %@ 失败：%@" = "UDP/STUN %@ failed: %@";
 "UDP/STUN %@ 失败：%lld" = "UDP/STUN %@ failed: %lld";
 "UDP/STUN %lld 失败：%@" = "UDP/STUN %lld failed: %@";
@@ -1529,7 +1531,9 @@
 "候选校验失败，请重新检测" = "Candidate validation failed; please re-check";
 "候选缺少已确认的 VPN 预期，请重新检测" = "Candidate is missing a confirmed VPN expectation; please re-check";
 "借道前置隧道" = "Route via Upstream Tunnel";
+"借道前置隧道 · 外部 VPN 未启动" = "Host Relay · External VPN Inactive";
 "借道本机前置隧道（仅纯海外裸家宽使用）" = "Route via Host Upstream Tunnel (overseas native residential ISP only)";
+"借道本机前置隧道（自动对接外部 VPN 隧道或 TUN · 仅纯海外裸家宽使用）" = "Relay via Host VPN (Auto-chains external VPN proxy or TUN · Bare overseas residential only)";
 "偏差：%@" = "Drift: %@";
 "偏差：%lld" = "Drift: %lld";
 "偏差：%llu" = "Drift: %llu";
@@ -2267,7 +2271,7 @@
 "同步升级后台与网关" = "Upgrade Daemon & Gateway";
 "同步升级后台采集与 Seatbelt 网关" = "Sync-upgrade collector daemon & Seatbelt gateway";
 "同步失败" = "Sync Failed";
-"同步最新原生运行组件并重启后台采集任务（io.local.claudewatch.agent）" = "Sync latest native runtime binaries and restart collector agent (io.local.claudewatch.agent)";
+"同步最新原生运行组件并重启后台采集任务（io.local.watchpanel.agent）" = "Sync latest native runtime binaries and restart collector agent (io.local.watchpanel.agent)";
 "同类目标正在其他安装位置运行，未补登记" = "Same-family target running from another install path; re-registration skipped";
 "同轮 DNS 递归出口含中国归属" = "Same-round DNS recursive exit includes CN jurisdiction";
 "同轮 HTTP 出口国家 %@" = "Same-round HTTP egress country: %@";
@@ -2559,7 +2563,7 @@
 "处置：%llu" = "Action: %llu";
 "复制" = "Copy";
 "复制 IP 地址" = "Copy IP Address";
-"复制原生运行组件并注册后台采集任务（io.local.claudewatch.agent）" = "Copy native runtime components & register collector job (io.local.claudewatch.agent)";
+"复制原生运行组件并注册后台采集任务（io.local.watchpanel.agent）" = "Copy native runtime components & register collector job (io.local.watchpanel.agent)";
 "复制归属信息" = "Copy Attribution Info";
 "复制当前出口公网 IP" = "Copy Current Public Egress IP";
 "复制期间更新组件发生变化" = "Update component changed during copy";
@@ -2920,6 +2924,7 @@
 "已切回复用本机外部 VPN，但当前节点、模式或虚拟网卡偏离预期，受控网关保持阻断（未放行）" = "Switched back to External Host VPN, but current node, mode, or virtual interface deviates from expectation; Controlled Gateway remains blocked";
 "已切回复用本机外部 VPN，当前 VPN 已启用且匹配预期" = "Switched back to External Host VPN; current VPN is active and matches expectations";
 "已切回复用本机外部 VPN，当前 VPN 已核验就绪" = "Switched back to External Host VPN; current VPN is verified and ready";
+"已切换为「借道本机前置隧道」；当前尚未检测到外部 VPN 运行，请先启动外部前置 VPN（已阻断网卡直连）。" = "Switched to \"Relay via Host VPN\"; no external VPN detected yet—please start your external VPN first (direct NIC blocked).";
 "已切换为「借道本机前置隧道（纯海外落地 IP 模式）」。" = "Switched to \"Chain via Local Front Tunnel (Pure Overseas Landing IP Mode)\".";
 "已切换为「直走硬件网卡%@单跳直出（绕开外置 TUN 零套娃）」。" = "Switched to \"Direct hardware NIC%@ single-hop outbound (bypasses external TUN, zero nesting)\".";
 "已切换为「直走硬件网卡%lld单跳直出（绕开外置 TUN 零套娃）」。" = "Switched to \"Direct hardware NIC%lld single-hop outbound (bypasses external TUN, zero nesting)\".";
@@ -3051,6 +3056,9 @@
 "已建立经受控上游 %lld 到 %@ 的转发流" = "Established forwarding stream via controlled upstream %lld to %@";
 "已建立经受控上游 %lld 到 %lld 的转发流" = "Established forwarding stream via controlled upstream %lld to %lld";
 "已开启" = "Enabled";
+"已开启「借道本机前置隧道」，但外部前置 VPN 未启动（已阻断网卡直连）" = "\"Relay via Host VPN\" enabled, but external VPN is not running (direct NIC blocked)";
+"已开启「借道本机前置隧道」，但外部前置 VPN 未启动（无本地代理隧道或 TUN 网卡）" = "\"Relay via Host VPN\" enabled, but external VPN is not running (no local proxy tunnel or TUN interface)";
+"已开启「借道本机前置隧道」，但未检测到外部 VPN 运行（无外部代理隧道或 TUN 网卡）。请先启动外部前置 VPN，或切换回「单跳直出」；已阻断本机网卡直连以保护裸家宽节点。" = "\"Relay via Host VPN\" is enabled, but no external VPN is running (no local proxy tunnel or TUN interface). Start your external VPN first or switch back to \"Single-Hop Direct\"; direct physical NIC dialing is blocked to protect bare residential nodes.";
 "已开启：从 Dock 或 Spotlight 点击官方原版图标将自动接管保护" = "Enabled: Clicking the official app icon in Dock or Spotlight automatically hands over to protected launch";
 "已开启：点击官方图标自动接管保护" = "Enabled: Clicking official icon auto-protects launch";
 "已恢复更新事务" = "Update transaction recovered";
@@ -4943,6 +4951,7 @@
 "正在核对或关闭进程，请稍后再启动。" = "Verifying or closing processes; please wait before launching.";
 "正在核验" = "Verifying";
 "正在核验 Claude 6 项防封安全指标…" = "Verifying 6 Claude anti-ban safety indicators…";
+"正在核验外部前置 VPN 隧道与内置节点连通状态" = "Verifying external host VPN tunnel and built-in node connectivity";
 "正在核验独立内置 VPN 远端连通性" = "Verifying remote connectivity of standalone built-in VPN";
 "正在检查" = "Checking";
 "正在检查启动条件…" = "Checking launch conditions…";
@@ -5042,6 +5051,7 @@
 "沙箱 helper 最终签名与清单不符" = "Sandbox helper final signature does not match manifest";
 "沙箱外浏览器与虚拟化旁路拦截（推荐拒绝）" = "Unsandboxed Browser & Virtualization Bypass Blocking (Deny Recommended)";
 "沙箱已应用（待核验目标进程）" = "Sandbox Applied (Target Process Verification Pending)";
+"沙箱已阻断直连 UDP（零公网暴露）" = "Direct UDP blocked by sandbox (zero public exposure)";
 "沙箱注册 Unix 套接字绑定失败" = "Failed to bind sandbox registration Unix socket";
 "沙箱注册监听线程启动失败" = "Failed to start sandbox registration listener thread";
 "沙箱注册表锁异常" = "Sandbox registry lock error";
@@ -5165,6 +5175,7 @@
 "独立 CLI" = "Standalone CLI";
 "独立内置 VPN" = "Standalone Built-in VPN";
 "独立内置 VPN 内核已核验（无 TUN · 不影响本机 VPN）" = "Standalone built-in VPN core verified (no TUN · does not affect system VPN)";
+"独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）" = "Managed built-in VPN sandbox forcibly blocks direct UDP/STUN (zero public exposure)";
 "独立内置 VPN 启动或连通性核验失败" = "Standalone built-in VPN startup or connectivity verification failed";
 "独立内置 VPN 尚未启动或尚未选定节点" = "Standalone built-in VPN has not started or no node is selected";
 "独立内置 VPN 模式下流量直通内置隧道，自动跳过外部 TAG 规则表核验" = "In standalone built-in VPN mode, traffic enters the built-in tunnel directly and skips external TAG ruleset checks";
@@ -5503,10 +5514,10 @@
 "系统组件需要管理员升级；整包尚未应用" = "System component requires administrator upgrade; bundle not yet applied";
 "系统网关事务结果未确认" = "System gateway transaction result unconfirmed";
 "系统网关预检未确认，未执行重装。" = "System gateway preflight unconfirmed; reinstall aborted.";
-"系统网关：%@；保留端口 %@；新组件最终落位后将请求管理员授权安装/更新 io.local.claudewatch.gateway。" = "System gateway: %@; reserved port %@; administrator approval will be requested to install/update io.local.claudewatch.gateway.";
-"系统网关：%@；保留端口 %lld；新组件最终落位后将请求管理员授权安装/更新 io.local.claudewatch.gateway。" = "System gateway: %@; reserved port %lld; administrator approval will be requested to install/update io.local.claudewatch.gateway.";
-"系统网关：%lld；保留端口 %@；新组件最终落位后将请求管理员授权安装/更新 io.local.claudewatch.gateway。" = "System gateway: %lld; reserved port %@; administrator approval will be requested to install/update io.local.claudewatch.gateway.";
-"系统网关：%lld；保留端口 %lld；新组件最终落位后将请求管理员授权安装/更新 io.local.claudewatch.gateway。" = "System gateway: %lld; reserved port %lld; administrator approval will be requested to install/update io.local.claudewatch.gateway.";
+"系统网关：%@；保留端口 %@；新组件最终落位后将请求管理员授权安装/更新 io.local.watchpanel.gateway。" = "System gateway: %@; reserved port %@; administrator approval will be requested to install/update io.local.watchpanel.gateway.";
+"系统网关：%@；保留端口 %lld；新组件最终落位后将请求管理员授权安装/更新 io.local.watchpanel.gateway。" = "System gateway: %@; reserved port %lld; administrator approval will be requested to install/update io.local.watchpanel.gateway.";
+"系统网关：%lld；保留端口 %@；新组件最终落位后将请求管理员授权安装/更新 io.local.watchpanel.gateway。" = "System gateway: %lld; reserved port %@; administrator approval will be requested to install/update io.local.watchpanel.gateway.";
+"系统网关：%lld；保留端口 %lld；新组件最终落位后将请求管理员授权安装/更新 io.local.watchpanel.gateway。" = "System gateway: %lld; reserved port %lld; administrator approval will be requested to install/update io.local.watchpanel.gateway.";
 "系统设置应用后未能确认" = "Could not verify system settings after applying";
 "系统设置未能自动打开，请手动前往 系统设置 › 隐私与安全性 › 辅助功能，并允许 Agent Watch。" = "Could not open System Settings automatically. Please go to System Settings › Privacy & Security › Accessibility and allow Agent Watch.";
 "系统语言" = "System Language";
@@ -6295,8 +6306,8 @@
 "通知模式无效" = "Invalid notification mode";
 "通知请求已提交系统" = "Notification request submitted to system";
 "通过" = "Passed";
-"通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.claudewatch.gateway）与系统辅助组件" = "Update the local Seatbelt gateway (io.local.claudewatch.gateway) and system helper together with a single macOS administrator prompt";
-"通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.claudewatch.gateway）与系统辅助组件" = "Install and pin the local Seatbelt gateway (io.local.claudewatch.gateway) and system helper with a single macOS administrator prompt";
+"通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件" = "Update the local Seatbelt gateway (io.local.watchpanel.gateway) and system helper together with a single macOS administrator prompt";
+"通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件" = "Install and pin the local Seatbelt gateway (io.local.watchpanel.gateway) and system helper with a single macOS administrator prompt";
 "通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验" = "Verified offline manifest and package SHA-256 signature with pinned RSA-2048 release public key";
 "通道回执发布锁不可用" = "Channel receipt publish lock unavailable";
 "通道回执待读取" = "Channel Receipt Pending Read";

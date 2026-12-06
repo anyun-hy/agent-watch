@@ -51,8 +51,8 @@ ACTUAL_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Content
 [[ -f "$APP/Contents/Resources/BuildInfo.plist" ]] || { printf 'Build manifest missing.\n' >&2; exit 1; }
 [[ "$('/usr/libexec/PlistBuddy' -c 'Print :CFBundleIconFile' "$APP/Contents/Info.plist")" == 'AppIcon.icns' && -s "$APP/Contents/Resources/AppIcon.icns" ]] || { printf 'Application icon missing.\n' >&2; exit 1; }
 
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/claude-watch-dmg.XXXXXX")
-MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/claude-watch-mount.XXXXXX")
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/agent-watch-dmg.XXXXXX")
+MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/agent-watch-mount.XXXXXX")
 TEMP_DMG="$STAGE/$DMG_NAME"
 ATTACHED=0
 cleanup() {

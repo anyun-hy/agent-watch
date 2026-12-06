@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use claude_watch_runtime::update::*;
+use agent_watch_runtime::update::*;
 use rsa::{
     pkcs1v15::SigningKey,
     pkcs8::EncodePublicKey,
@@ -89,21 +89,21 @@ struct Os {
     fail: bool,
 }
 impl UpdateOs for Os {
-    fn restart_agent(&mut self) -> claude_watch_core::error::Result<()> {
+    fn restart_agent(&mut self) -> agent_watch_core::error::Result<()> {
         Ok(())
     }
-    fn agent_healthy(&mut self) -> claude_watch_core::error::Result<bool> {
+    fn agent_healthy(&mut self) -> agent_watch_core::error::Result<bool> {
         Ok(true)
     }
-    fn architecture(&mut self) -> claude_watch_core::error::Result<String> {
+    fn architecture(&mut self) -> agent_watch_core::error::Result<String> {
         Ok("arm64".into())
     }
-    fn verify_app(&mut self, _: &std::path::Path, _: &str) -> claude_watch_core::error::Result<()> {
+    fn verify_app(&mut self, _: &std::path::Path, _: &str) -> agent_watch_core::error::Result<()> {
         Ok(())
     }
-    fn health(&mut self) -> claude_watch_core::error::Result<()> {
+    fn health(&mut self) -> agent_watch_core::error::Result<()> {
         if self.fail {
-            Err(claude_watch_core::error::CoreError::new(
+            Err(agent_watch_core::error::CoreError::new(
                 "health_failed",
                 "fixture",
             ))
@@ -114,7 +114,7 @@ impl UpdateOs for Os {
     fn installed_version(
         &mut self,
         _: &std::path::Path,
-    ) -> claude_watch_core::error::Result<String> {
+    ) -> agent_watch_core::error::Result<String> {
         Ok("1.0.0".into())
     }
 }
@@ -175,7 +175,7 @@ fn native_archives_require_matching_components_and_reject_old_business_resources
             archive_sha256: archive_hash(&archive).unwrap(),
             files: contents
                 .iter()
-                .map(|(name, bytes)| (name.clone(), claude_watch_runtime::storage::sha256(bytes)))
+                .map(|(name, bytes)| (name.clone(), agent_watch_runtime::storage::sha256(bytes)))
                 .collect(),
         };
         let result = verify_extract(&archive, &root.join("out"), &release);
@@ -291,7 +291,7 @@ fn native_recovery_preflights_all_conflicts_before_restoring_any_root() {
     let records=targets.iter().map(|target|{
         fs::write(target,b"new").unwrap();fs::write(target.with_extension("cw-old"),b"old").unwrap();
         serde_json::json!({"target":target,"old":target.with_extension("cw-old"),"stage":target.with_extension("cw-new"),"existed":true,"started":true,
-            "before":{"":claude_watch_runtime::storage::sha256(b"old")},"after":{"":claude_watch_runtime::storage::sha256(b"new")}})
+            "before":{"":agent_watch_runtime::storage::sha256(b"old")},"after":{"":agent_watch_runtime::storage::sha256(b"new")}})
     }).collect::<Vec<_>>();
     let journal = paths.base.join("update-transaction.json");
     fs::write(
@@ -319,7 +319,7 @@ fn native_recovery_preflights_all_conflicts_before_restoring_any_root() {
 }
 struct EnvelopeTransport(Vec<u8>);
 impl Transport for EnvelopeTransport {
-    fn get(&mut self, _: &str, _: u64) -> claude_watch_core::error::Result<Vec<u8>> {
+    fn get(&mut self, _: &str, _: u64) -> agent_watch_core::error::Result<Vec<u8>> {
         Ok(self.0.clone())
     }
 }
@@ -408,7 +408,7 @@ fn signed_base64_envelope_is_required_and_archive_url_is_not_unsigned() {
 }
 struct NoNet;
 impl Transport for NoNet {
-    fn get(&mut self, _: &str, _: u64) -> claude_watch_core::error::Result<Vec<u8>> {
+    fn get(&mut self, _: &str, _: u64) -> agent_watch_core::error::Result<Vec<u8>> {
         panic!("must not fetch")
     }
 }
@@ -504,17 +504,17 @@ fn failed_update_after_accessibility_reset_reports_required_reauthorization() {
         restarts: usize,
     }
     impl UpdateOs for ResetThenFail {
-        fn architecture(&mut self) -> claude_watch_core::error::Result<String> {
+        fn architecture(&mut self) -> agent_watch_core::error::Result<String> {
             Ok("arm64".into())
         }
         fn verify_app(
             &mut self,
             _: &std::path::Path,
             _: &str,
-        ) -> claude_watch_core::error::Result<()> {
+        ) -> agent_watch_core::error::Result<()> {
             Ok(())
         }
-        fn health(&mut self) -> claude_watch_core::error::Result<()> {
+        fn health(&mut self) -> agent_watch_core::error::Result<()> {
             Ok(())
         }
         fn should_reset_accessibility(&self, _: &std::path::Path) -> bool {
@@ -524,15 +524,15 @@ fn failed_update_after_accessibility_reset_reports_required_reauthorization() {
             &mut self,
             _: &std::path::Path,
             _: &str,
-        ) -> claude_watch_core::error::Result<()> {
+        ) -> agent_watch_core::error::Result<()> {
             self.resets += 1;
             Ok(())
         }
-        fn restart_agent(&mut self) -> claude_watch_core::error::Result<()> {
+        fn restart_agent(&mut self) -> agent_watch_core::error::Result<()> {
             self.restarts += 1;
             Ok(())
         }
-        fn agent_healthy(&mut self) -> claude_watch_core::error::Result<bool> {
+        fn agent_healthy(&mut self) -> agent_watch_core::error::Result<bool> {
             Ok(false)
         }
     }
@@ -613,15 +613,15 @@ fn build_number_comparison_and_github_release_cdn_rules_work() {
     assert!(!is_newer_release("3.0.1", Some(1), "3.0.0", Some(999)).unwrap());
     assert!(!is_newer_release("3.0.0", Some(444), "3.0.0", None).unwrap());
 
-    assert!(claude_watch_core::release_source::archive_origin_allowed(
+    assert!(agent_watch_core::release_source::archive_origin_allowed(
         "https://github.com/anyun-hy/agent-watch/releases/latest/download/release-manifest.json",
         "https://github.com/anyun-hy/agent-watch/releases/download/v3.0.1/Agent-Watch-update.zip"
     ));
-    assert!(claude_watch_core::release_source::archive_origin_allowed(
+    assert!(agent_watch_core::release_source::archive_origin_allowed(
         "https://github.com/anyun-hy/agent-watch/releases/latest/download/release-manifest.json",
         "https://objects.githubusercontent.com/github-production-release-asset/foo.zip"
     ));
-    assert!(!claude_watch_core::release_source::archive_origin_allowed(
+    assert!(!agent_watch_core::release_source::archive_origin_allowed(
         "https://github.com/anyun-hy/agent-watch/releases/latest/download/release-manifest.json",
         "https://evil.invalid/Agent-Watch-update.zip"
     ));

@@ -89,7 +89,7 @@ struct InitializationMarker: Codable {
 struct InitializationStorage {
     let directory: URL
     init(directory: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ClaudeWatch", isDirectory: true)) {
+        .appendingPathComponent("Library/Application Support/AgentWatch", isDirectory: true)) {
         self.directory = directory.standardizedFileURL
     }
     private var marker: URL { directory.appendingPathComponent("initialization.json") }

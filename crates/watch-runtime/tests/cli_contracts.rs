@@ -1,5 +1,5 @@
 mod support;
-use claude_watch_core::cli::Request;
+use agent_watch_core::cli::Request;
 use serde_json::{json, Value};
 #[test]
 fn every_mature_switcher_command_and_flag_shape_matches_the_existing_parser() {
@@ -118,7 +118,7 @@ fn apply_authorization_is_explicit_and_invalid_flags_cannot_select_a_weaker_mode
 
 #[test]
 fn cli_tail_is_opaque_and_cannot_supply_parent_apply_or_leak_into_debug_output() {
-    use claude_watch_core::cli::Request;
+    use agent_watch_core::cli::Request;
     let args = [
         "launch",
         "--target",

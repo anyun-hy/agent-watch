@@ -155,7 +155,7 @@ def build_level_plan(level: int) -> tuple[list[Step], dict]:
             ("rust.native_seatbelt", "p01_child_process_seatbelt_profile_blocks_direct_tcp_vpn_udp_and_unix_relays_while_allowing_gateway"),
         ]
         steps = [toolchain] + [Step(sid, "test",
-            [["cargo", "test", "--locked", "--message-format=json", "-p", "claude-watch-runtime",
+            [["cargo", "test", "--locked", "--message-format=json", "-p", "agent-watch-runtime",
               "--test", "sandbox_gateway_contracts", case, "--", "--exact", "--nocapture", "--test-threads=1"]],
             dependencies=["rust.toolchain"], test_files=["crates/watch-runtime/tests/sandbox_gateway_contracts.rs"],
             success_markers=["test result: ok. 1 passed; 0 failed"], timeout_seconds=300,
@@ -187,7 +187,7 @@ def build_plan(run_dir: Path) -> tuple[list[Step], dict]:
         raise ValueError(f"Swift inventory mismatch: missing={missing}; duplicate={duplicates}")
     minimum = (ROOT / "monitor/macos-minimum.txt").read_text().strip()
     variables = {"repo": str(ROOT), "run_dir": str(run_dir),
-                 "engine": str(ROOT / "target/debug/claude-watch-engine")}
+                 "engine": str(ROOT / "target/debug/agent-watch-engine")}
     cargo_env = {"CW_CHANNEL_CONTRACT_DIR": str(run_dir / "artifacts")}
     steps = [
         Step("rust.toolchain", "prerequisite", prepare=[{"kind": "installed_rust_toolchain"}],
@@ -290,17 +290,17 @@ def build_plan(run_dir: Path) -> tuple[list[Step], dict]:
         step.artifacts = [expand(path, local) for path in step.artifacts]
         steps.append(step)
     steps += [
-        Step("rust.listener_readonly", "host_readonly", [["cargo", "test", "--locked", "--message-format=json", "-p", "claude-watch-runtime",
+        Step("rust.listener_readonly", "host_readonly", [["cargo", "test", "--locked", "--message-format=json", "-p", "agent-watch-runtime",
               "--test", "live_listener_diagnostics", "system_runner_reports_listener_evidence_without_mutation",
               "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"]], dependencies=["rust.build"],
              notes=["Uses two owned ephemeral loopback listeners and real kernel collection; checks the exact selected endpoint, PID and birth identity. Does not require or modify the VPN listener."]),
-        Step("rust.signed_peer_build", "build", [["cargo", "test", "--locked", "-p", "claude-watch-system", "--lib",
+        Step("rust.signed_peer_build", "build", [["cargo", "test", "--locked", "-p", "agent-watch-system", "--lib",
               "--no-run", "--message-format=json"]], dependencies=["rust.build"]),
         Step("rust.signed_peer", "test", [
               ["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime,library", str(run_dir / "artifacts/signed-system-tests")],
               [str(run_dir / "artifacts/signed-system-tests"), "launchd_gateway::tests::gateway_signed_peer_checks_live_code_identity_and_rejects_wrong_uid_or_hash",
                "--ignored", "--exact", "--nocapture", "--test-threads=1"]], dependencies=["rust.signed_peer_build"],
-             prepare=[{"kind": "copy_cargo_test", "log_step": "rust.signed_peer_build", "target_name": "claude_watch_system",
+             prepare=[{"kind": "copy_cargo_test", "log_step": "rust.signed_peer_build", "target_name": "agent_watch_system",
                        "destination": str(run_dir / "artifacts/signed-system-tests")}],
              artifacts=[str(run_dir / "artifacts/signed-system-tests")],
              notes=["Signs only a copy of the test executable with free local ad-hoc signing; no installation."]),
@@ -378,7 +378,7 @@ class Runner:
         temporary = destination.with_suffix(".tmp")
         temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         temporary.replace(destination)
-        lines = ["# Claude Watch test run", "", f"Outcome: **{outcome}**", "",
+        lines = ["# Agent Watch test run", "", f"Outcome: **{outcome}**", "",
                  "Step counts (not individual assertions): " + json.dumps(counts), "",
                  "Scope: " + report["scope"], "",
                  "Source/artifact binding: **" + report["evidence_binding"] + "**; source changed during run: " + str(source_changed), "",
@@ -554,7 +554,7 @@ class Runner:
 
         if any(Path(arg).name == "swiftc" for arg in argv) and "-o" in argv and "-typecheck" not in argv:
             capture(argv[argv.index("-o") + 1], "swift_compiler_output")
-        if argv[1:] == ["--component-paths"] and Path(argv[0]).name in ("claude-watch-engine", "watch-engine"):
+        if argv[1:] == ["--component-paths"] and Path(argv[0]).name in ("agent-watch-engine", "watch-engine"):
             try:
                 paths = json.loads(text)
                 for key in ("native_observer", "process_control", "sandbox_launcher", "gateway_broker"):

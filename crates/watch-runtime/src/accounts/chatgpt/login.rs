@@ -57,7 +57,7 @@ pub(super) fn slot_info(
 }
 
 pub(super) fn check_slots<R: ReadRunner>(store: &StateStore, runner: &R) -> Vec<Reading> {
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     if uid == 0 || store.paths.require_owner(uid).is_err() {
         return Vec::new();
     }

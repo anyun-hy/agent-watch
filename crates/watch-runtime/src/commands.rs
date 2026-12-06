@@ -1,5 +1,5 @@
 //! Fixed read-only utilities and a bounded, deadlock-free subprocess transport.
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     tag_config::normalized_dns_host,
 };
@@ -369,7 +369,7 @@ impl ReadCommand {
             ),
             Self::LaunchctlSystem { label } => {
                 let label = match label {
-                    ServiceLabel::Timezone => "io.local.claudewatch.timezone",
+                    ServiceLabel::Timezone => "io.local.watchpanel.timezone",
                     ServiceLabel::LegacyBodyguard => "local.claude-bodyguard",
                     ServiceLabel::LegacyTimezone => "local.tz-watchdog",
                     ServiceLabel::LegacyUpdate => "local.claude-update",
@@ -380,21 +380,21 @@ impl ReadCommand {
                 )
             }
             Self::AdminHelperStatus => (
-                "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh".into(),
+                "/Library/Application Support/AgentWatch/watch-admin.sh".into(),
                 vec!["status".into()],
             ),
             Self::LaunchctlGuiUpdater { uid } if *uid > 0 => (
                 "/bin/launchctl".into(),
                 vec![
                     "print".into(),
-                    format!("gui/{uid}/io.local.claudewatch.update").into(),
+                    format!("gui/{uid}/io.local.watchpanel.update").into(),
                 ],
             ),
             Self::LaunchctlGuiAgent { uid } if *uid > 0 => (
                 "/bin/launchctl".into(),
                 vec![
                     "print".into(),
-                    format!("gui/{uid}/io.local.claudewatch.agent").into(),
+                    format!("gui/{uid}/io.local.watchpanel.agent").into(),
                 ],
             ),
             Self::LaunchctlGuiUpdater { .. } | Self::LaunchctlGuiAgent { .. } => {
@@ -433,10 +433,10 @@ impl<R: ReadRunner + ?Sized> ReadRunner for &R {
     fn process_start_time_any_user(&self, pid: u32) -> Option<(u64, u32)> {
         (*self).process_start_time_any_user(pid)
     }
-    fn observed_process_identity(&self, pid: u32) -> Option<claude_watch_system::ProcessKernelIdentity> {
+    fn observed_process_identity(&self, pid: u32) -> Option<agent_watch_system::ProcessKernelIdentity> {
         (*self).observed_process_identity(pid)
     }
-    fn process_identity(&self, pid: u32) -> Option<claude_watch_core::processes::Identity> {
+    fn process_identity(&self, pid: u32) -> Option<agent_watch_core::processes::Identity> {
         (*self).process_identity(pid)
     }
     fn run(&self, c: ReadCommand, i: &[u8], t: Duration, l: usize) -> Result<Output> {
@@ -450,10 +450,10 @@ impl<R: ReadRunner + ?Sized> ReadRunner for std::sync::Arc<R> {
     fn process_start_time_any_user(&self, pid: u32) -> Option<(u64, u32)> {
         self.as_ref().process_start_time_any_user(pid)
     }
-    fn observed_process_identity(&self, pid: u32) -> Option<claude_watch_system::ProcessKernelIdentity> {
+    fn observed_process_identity(&self, pid: u32) -> Option<agent_watch_system::ProcessKernelIdentity> {
         self.as_ref().observed_process_identity(pid)
     }
-    fn process_identity(&self, pid: u32) -> Option<claude_watch_core::processes::Identity> {
+    fn process_identity(&self, pid: u32) -> Option<agent_watch_core::processes::Identity> {
         self.as_ref().process_identity(pid)
     }
     fn run(&self, c: ReadCommand, i: &[u8], t: Duration, l: usize) -> Result<Output> {
@@ -484,20 +484,20 @@ pub trait ReadRunner {
     }
     /// Existing cross-user birth-time observation; not an action identity.
     fn process_start_time_any_user(&self, pid: u32) -> Option<(u64, u32)> {
-        claude_watch_system::process_start_time_any_user(pid)
+        agent_watch_system::process_start_time_any_user(pid)
     }
     /// Read-only identity including the kernel exec generation when accessible.
-    fn observed_process_identity(&self, pid: u32) -> Option<claude_watch_system::ProcessKernelIdentity> {
-        claude_watch_system::inspect_process_identity(pid)
+    fn observed_process_identity(&self, pid: u32) -> Option<agent_watch_system::ProcessKernelIdentity> {
+        agent_watch_system::inspect_process_identity(pid)
     }
     /// A bounded kernel query for one already selected PID. Native listener
     /// provenance must not pay for a whole-machine inventory every read.
-    fn process_identity(&self, pid: u32) -> Option<claude_watch_core::processes::Identity> {
-        let id = claude_watch_system::inspect_process_identity(pid)?;
-        Some(claude_watch_core::processes::Identity {
+    fn process_identity(&self, pid: u32) -> Option<agent_watch_core::processes::Identity> {
+        let id = agent_watch_system::inspect_process_identity(pid)?;
+        Some(agent_watch_core::processes::Identity {
             pid: id.pid, parent: id.ppid, uid: id.uid, executable: id.executable_path,
             start_seconds: id.start_seconds, start_microseconds: id.start_microseconds,
-            start_stamp: claude_watch_system::process_start_stamp(id.start_seconds)?,
+            start_stamp: agent_watch_system::process_start_stamp(id.start_seconds)?,
         })
     }
     fn run(
@@ -530,12 +530,12 @@ impl<R: ReadRunner> ReadRunner for DeadlineRunner<'_, R> {
         let start = self.runner.process_start_time_any_user(pid)?;
         (Instant::now() < self.deadline).then_some(start)
     }
-    fn observed_process_identity(&self, pid: u32) -> Option<claude_watch_system::ProcessKernelIdentity> {
+    fn observed_process_identity(&self, pid: u32) -> Option<agent_watch_system::ProcessKernelIdentity> {
         if Instant::now() >= self.deadline { return None; }
         let identity = self.runner.observed_process_identity(pid)?;
         (Instant::now() < self.deadline).then_some(identity)
     }
-    fn process_identity(&self, pid: u32) -> Option<claude_watch_core::processes::Identity> {
+    fn process_identity(&self, pid: u32) -> Option<agent_watch_core::processes::Identity> {
         if Instant::now() >= self.deadline { return None; }
         let identity = self.runner.process_identity(pid)?;
         (Instant::now() < self.deadline).then_some(identity)
@@ -804,7 +804,7 @@ mod agent_identity_tests {
     use std::{cell::RefCell, time::{Duration, Instant}};
     #[test]
     fn wrapped_identity_readers_preserve_overrides_and_deadlines() {
-        use claude_watch_core::processes::Identity;
+        use agent_watch_core::processes::Identity;
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         struct Source(Arc<AtomicUsize>);
         impl ReadRunner for Source {
@@ -813,7 +813,7 @@ mod agent_identity_tests {
                 Some(Identity { pid, parent: 1, uid: 501, executable: "/fixture/source".into(),
                     start_seconds: 123, start_microseconds: 4, start_stamp: "fixture-start".into() })
             }
-            fn run(&self, _: ReadCommand, _: &[u8], _: Duration, _: usize) -> claude_watch_core::error::Result<Output> {
+            fn run(&self, _: ReadCommand, _: &[u8], _: Duration, _: usize) -> agent_watch_core::error::Result<Output> {
                 panic!("identity lookup must use the supplied reader");
             }
         }
@@ -841,7 +841,7 @@ mod agent_identity_tests {
     fn compound_listener_reads_share_one_deadline() {
         struct Source(RefCell<Vec<Duration>>);
         impl ReadRunner for Source {
-            fn run(&self, _: ReadCommand, _: &[u8], timeout: Duration, _: usize) -> claude_watch_core::error::Result<Output> {
+            fn run(&self, _: ReadCommand, _: &[u8], timeout: Duration, _: usize) -> agent_watch_core::error::Result<Output> {
                 self.0.borrow_mut().push(timeout);
                 std::thread::sleep(Duration::from_millis(20));
                 Ok(Output { status: 0, stdout: vec![], stderr: vec![] })
@@ -862,7 +862,7 @@ mod agent_identity_tests {
     }
     #[test]
     fn nested_coalition_state_cannot_replace_service_identity() {
-        let live="gui/501/io.local.claudewatch.agent = {\n\tstate = running\n\tpid = 123\n\tresource coalition = {\n\t\tstate = active\n\t\tpid = 999\n\t}\n}\n";
+        let live="gui/501/io.local.watchpanel.agent = {\n\tstate = running\n\tpid = 123\n\tresource coalition = {\n\t\tstate = active\n\t\tpid = 999\n\t}\n}\n";
         assert_eq!(loaded_agent_identity(live), Some(("running", 123)));
         assert_eq!(
             loaded_agent_identity("state = running\npid = 123\n"),
@@ -878,7 +878,7 @@ mod agent_identity_tests {
     #[test]
     fn lwcr_nested_arrow_dictionary_before_pid_preserves_root_depth() {
         let macos26_print = "\
-gui/501/io.local.claudewatch.agent = {
+gui/501/io.local.watchpanel.agent = {
 \tactive count = 1
 \ttype = LaunchAgent
 \tstate = running
@@ -886,7 +886,7 @@ gui/501/io.local.claudewatch.agent = {
 \targuments = {
 \t\t/bin/zsh
 \t\t-f
-\t\t/Users/example/Library/Application Support/ClaudeWatch/runtime/watch-native-collector.zsh
+\t\t/Users/example/Library/Application Support/AgentWatch/runtime/watch-native-collector.zsh
 \t\tdaemon
 \t\t--apply
 \t}

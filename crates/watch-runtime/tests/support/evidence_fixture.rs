@@ -1,11 +1,11 @@
 //! Injected network/clock facts only; all IPC, collection coordination,
 //! validation, storage and projection remain production implementations.
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     session::Desktop,
 };
-use claude_watch_runtime::background_evidence::{EvidenceSystem, ProbeKind};
+use agent_watch_runtime::background_evidence::{EvidenceSystem, ProbeKind};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 #[allow(dead_code)] // Some consumers bind the full context ID instead.
@@ -32,7 +32,7 @@ impl EvidenceFacts {
 }
 impl EvidenceSystem for EvidenceFacts {
     fn now(&self) -> f64 {
-        claude_watch_runtime::native::now() + self.input()["clock_offset_seconds"].as_f64().unwrap_or(0.0)
+        agent_watch_runtime::native::now() + self.input()["clock_offset_seconds"].as_f64().unwrap_or(0.0)
     }
     fn local(&mut self, _: &Config) -> Result<Value> {
         let input = self.input();

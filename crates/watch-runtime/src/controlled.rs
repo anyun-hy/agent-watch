@@ -3,7 +3,7 @@ use crate::{
     config_store::ConfigStore, receipt_store::ReceiptStore,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::{Identity as ProcessIdentity, LaunchTarget, Target},
     session,
@@ -95,7 +95,7 @@ impl Controller {
         system: &mut S,
         family: &'static str,
     ) -> Result<Value> {
-        if claude_watch_core::policy::PolicyCatalog::family(family).is_none() {
+        if agent_watch_core::policy::PolicyCatalog::family(family).is_none() {
             return Err(CoreError::new("unknown_family", "保护服务未知"));
         }
         let summary = self.guard_tick(system)?;

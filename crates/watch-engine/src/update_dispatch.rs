@@ -1,10 +1,10 @@
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     config::valid_loopback_proxy,
     error::{CoreError, Result},
     release_source::resolve_update_source,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     app_lifecycle::{AppLifecycle, LifecyclePaths, APP_NAME},
     config_store::ConfigStore,
     native::{self, Observer},
@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-fn preferred_update_proxy(config: &claude_watch_core::config::Config) -> Option<String> {
+fn preferred_update_proxy(config: &agent_watch_core::config::Config) -> Option<String> {
     let candidates = [
         config
             .vpn_expectation

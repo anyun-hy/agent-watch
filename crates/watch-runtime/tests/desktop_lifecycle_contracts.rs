@@ -1,11 +1,11 @@
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::Identity,
     session::Desktop,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::{ObserverAction, Output, ReadCommand, ReadRunner, SystemRunner},
     desktop_native::NativeDesktop,
     macos::Authority,
@@ -38,7 +38,7 @@ impl ReadRunner for FixtureRunner {
         input: &[u8],
         timeout: Duration,
         limit: usize,
-    ) -> claude_watch_core::error::Result<Output> {
+    ) -> agent_watch_core::error::Result<Output> {
         if let ReadCommand::Plist(path) = command {
             let private_tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
             let path = std::fs::canonicalize(path).expect("fixture metadata must exist");

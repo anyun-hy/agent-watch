@@ -1,6 +1,6 @@
 #[path = "../../watch-runtime/tests/support/evidence_fixture.rs"]
 mod fixture;
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     evidence_client::EvidenceServer,
     storage::{Paths, StateStore},
 };
@@ -47,7 +47,7 @@ impl Service {
         }
     }
     fn call(&self, action: &str, purpose: &str, force: bool) -> (i32, Value) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"));
         command.args(["evidence", action, "--home", self.root.to_str().unwrap()]);
         if action == "refresh" {
             command.arg("--apply");
@@ -151,7 +151,7 @@ fn swift_production_receiver_roundtrip() {
     for forbidden in [PathBuf::from(real_home), alias] {
         let rejected = Command::new(&binary)
             .args([
-                env!("CARGO_BIN_EXE_claude-watch-engine"),
+                env!("CARGO_BIN_EXE_agent-watch-engine"),
                 forbidden.to_str().unwrap(),
                 "--isolated-home",
             ])
@@ -163,7 +163,7 @@ fn swift_production_receiver_roundtrip() {
     println!("Real HOME and its symlink alias: both rejected before invoking the engine");
     let result = Command::new(binary)
         .args([
-            env!("CARGO_BIN_EXE_claude-watch-engine"),
+            env!("CARGO_BIN_EXE_agent-watch-engine"),
             root.to_str().unwrap(),
             "--isolated-home",
         ])

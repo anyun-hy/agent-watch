@@ -1,5 +1,5 @@
-use claude_watch_core::error::Result;
-use claude_watch_runtime::{
+use agent_watch_core::error::Result;
+use agent_watch_runtime::{
     events::{Alert, Mode, Notifier, Severity},
     native_notifications::{AlertDispatcher, NativeNotifier},
     release_native::{FixedCommand, FixedCommandExecutor, FixedOutput},
@@ -36,7 +36,7 @@ impl FixedCommandExecutor for FakeExecutor {
 }
 fn storage(name: &str) -> StateStore {
     let root = std::env::temp_dir().join(format!(
-        "claude-watch-native-notify-{name}-{}",
+        "agent-watch-native-notify-{name}-{}",
         uuid::Uuid::new_v4()
     ));
     fs::create_dir(&root).unwrap();
@@ -120,9 +120,9 @@ fn a_missing_notification_permission_is_not_reported_as_success() {
     assert_eq!(error.code, "notification_not_authorized");
     let store = storage("denied-purpose");
     let notifier = NativeNotifier::new(Denied);
-    let events = claude_watch_runtime::events::EventStore::new(store.clone());
+    let events = agent_watch_runtime::events::EventStore::new(store.clone());
     let result = events.emit(&notifier, &alert("Agent Watch：保护采样异常", Severity::Warning), 1000.0).unwrap();
-    assert!(matches!(result, claude_watch_runtime::events::AlertOutcome::Failed(_)));
+    assert!(matches!(result, agent_watch_runtime::events::AlertOutcome::Failed(_)));
     let rows = events.history().unwrap().events;
     assert_eq!(rows[0].fields.code.as_deref(), Some("notification_not_authorized"));
     assert_eq!(rows[0].fields.operation.as_deref(), Some("guard_sampling"));
@@ -177,8 +177,8 @@ fn pending_duplicates_and_old_modes_are_dropped() {
 fn failed_notification_log_write_is_visible_to_dispatcher() {
     struct Denied;
     impl Notifier for Denied {
-        fn notify(&self, _: &Alert) -> std::result::Result<(), claude_watch_runtime::events::NotifyError> {
-            Err(claude_watch_runtime::events::NotifyError { code: "notification_not_authorized".into(), detail: "fixture".into() })
+        fn notify(&self, _: &Alert) -> std::result::Result<(), agent_watch_runtime::events::NotifyError> {
+            Err(agent_watch_runtime::events::NotifyError { code: "notification_not_authorized".into(), detail: "fixture".into() })
         }
     }
     let store = storage("failed-log");

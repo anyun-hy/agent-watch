@@ -1,6 +1,6 @@
 //! Bounded, asynchronous channel history. No filesystem work occurs on a producer.
 use crate::{events::{EventFields, EventStore}, storage::StateStore};
-use claude_watch_core::{channel::PolicyVersion, error::{CoreError, Result}};
+use agent_watch_core::{channel::PolicyVersion, error::{CoreError, Result}};
 use serde::{Deserialize, Serialize};
 use std::sync::{atomic::{AtomicU64, Ordering}, mpsc::{self, SyncSender}, Arc, Mutex};
 use std::{thread, time::Duration};

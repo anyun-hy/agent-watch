@@ -2,10 +2,10 @@
 //!
 //! Queries RIPEstat `bgp-state`, `network-info`, `as-overview`, and `whois` strictly
 //! through the controlled loopback proxy tunnel, then delegates graph distillation and
-//! RIR postal-address extraction to `claude_watch_core::bgp_topology`.
+//! RIR postal-address extraction to `agent_watch_core::bgp_topology`.
 
 use crate::network_client::{extract_ripe_network_info, NetworkClient, Transport};
-use claude_watch_core::{
+use agent_watch_core::{
     bgp_topology::{
         distill_bgp_topology, extract_topology_candidate_asns, parse_asn_whois_profile,
         AsnWhoisMetadata, BgpSnapshotOption,

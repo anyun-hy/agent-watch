@@ -160,7 +160,7 @@ class UnifiedRunnerTests(unittest.TestCase):
         repo = self.isolated_repo()
         helper = repo / "target/watch-process-control"
         helper.write_bytes(b"actual candidate helper")
-        engine = repo / "target/claude-watch-engine"
+        engine = repo / "target/agent-watch-engine"
         engine.write_text(f"#!{sys.executable}\nprint({json.dumps({'process_control': str(helper)})!r})\n")
         engine.chmod(0o700)
         runner = self.isolated_runner(repo, [Step("components", "prerequisite", [[str(engine), "--component-paths"]])])

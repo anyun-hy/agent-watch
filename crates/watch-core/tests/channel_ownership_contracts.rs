@@ -1,4 +1,4 @@
-use claude_watch_core::processes::{targets, Identity, Kind, Target};
+use agent_watch_core::processes::{targets, Identity, Kind, Target};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn identity(pid: u32, parent: u32, executable: &str) -> Identity {

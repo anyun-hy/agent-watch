@@ -1,9 +1,9 @@
 //! Read-only server-reference command adapter.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     network_client::UreqTransport,
     server_reference::{LookupRequest, ServerReferenceClient},
 };

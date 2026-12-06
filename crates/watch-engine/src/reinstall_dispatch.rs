@@ -1,10 +1,10 @@
 //! User-run full reset and install. The whole state machine lives in the
 //! installer crate; this module only adapts the command line to it.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_installer::{Layout, Outcome, SystemRunner};
+use agent_watch_installer::{Layout, Outcome, SystemRunner};
 use serde_json::{json, Value};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -53,7 +53,7 @@ pub fn dispatch(request: &Request, uid: u32) -> Result<Option<Value>> {
     let cargo = std::env::var_os("CW_CARGO_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| layout.home.join(".cargo/bin/cargo"));
-    let outcome = claude_watch_installer::perform(
+    let outcome = agent_watch_installer::perform(
         &layout,
         &SystemRunner,
         &version,

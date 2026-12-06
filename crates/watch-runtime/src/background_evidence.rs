@@ -7,7 +7,7 @@ use crate::{
     session_store::SessionStore,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     policy::PolicyCatalog,
@@ -17,14 +17,14 @@ use claude_watch_core::{
 use crate::session_store::desktop_groups::{desktop_members, group_rechecking, has_desktop_group};
 use serde_json::{json, Value};
 
-pub use claude_watch_core::evidence::ProbeKind;
-use claude_watch_core::evidence::{EvidenceAction, EvidenceRequest};
+pub use agent_watch_core::evidence::ProbeKind;
+use agent_watch_core::evidence::{EvidenceAction, EvidenceRequest};
 pub trait EvidenceSystem {
     fn now(&self) -> f64;
     fn local(&mut self, config: &Config) -> Result<Value>;
     fn desktop_matches(&mut self, desktop: &Desktop) -> Result<bool>;
     fn desktop_unique_stamp(&mut self, desktop: &Desktop) -> Result<Option<String>>;
-    fn channel_process_matches(&mut self, _process: &claude_watch_core::channel::BoundProcessToken) -> Result<bool> {
+    fn channel_process_matches(&mut self, _process: &agent_watch_core::channel::BoundProcessToken) -> Result<bool> {
         Ok(false)
     }
     /// Complete native membership, not just the representative PID. Adapters
@@ -62,9 +62,7 @@ fn err(code: &str, detail: &str) -> CoreError {
     CoreError::new(code, detail)
 }
 fn context(local: &Value) -> Option<&str> {
-    let tun_ok = local["tun"] == "ok"
-        || (local["mode"] == crate::managed_vpn::MANAGED_VPN_SOURCE
-            && local["tun"] == "not_required");
+    let tun_ok = crate::managed_vpn::local_tun_satisfied(local);
     if local["proxy"] != "ok"
         || !tun_ok
         || local["observation_unavailable"]
@@ -89,13 +87,13 @@ fn fresh(store: &StateStore, kind: ProbeKind, ctx: &str, current_ip: Option<&str
 fn next_review(store: &StateStore, ctx: &str, local: &Value) -> Option<f64> {
     let ip = local["evidence_egress_ip"].as_str();
     let (dns, rtc) = ReceiptStore { storage: store.clone() }.probe_receipts();
-    let dns_reusable = claude_watch_core::receipts::network_reusable(&dns, ctx, ip);
-    let rtc_reusable = claude_watch_core::receipts::network_reusable(&rtc, ctx, ip);
+    let dns_reusable = agent_watch_core::receipts::network_reusable(&dns, ctx, ip);
+    let rtc_reusable = agent_watch_core::receipts::network_reusable(&rtc, ctx, ip);
     if dns_reusable && rtc_reusable {
         return None;
     }
     let mut deadline = local["evidence_egress_observed_at"].as_f64()
-        .map(|at| at + claude_watch_core::session::GUARD_EGRESS_TTL);
+        .map(|at| at + agent_watch_core::session::GUARD_EGRESS_TTL);
     for (kind, reusable, value, sampled_at) in [
         (ProbeKind::Dns, dns_reusable, dns, "finished_at"),
         (ProbeKind::WebRtc, rtc_reusable, rtc, "sampled_at"),
@@ -396,7 +394,7 @@ pub fn serve_evidence_request<S: EvidenceSystem>(
     let before = system.local(&config)?;
     let ctx = context(&before).ok_or_else(|| err("evidence_context_unconfirmed", "当前网络上下文未确认"))?.to_owned();
     if request.expected_context.as_deref().is_some_and(|v|
-        v != ctx && v != claude_watch_core::receipts::tag_signature(&before)) {
+        v != ctx && v != agent_watch_core::receipts::tag_signature(&before)) {
         return Err(err("evidence_context_changed", "请求所属网络与当前网络不一致"));
     }
     let policy = guard_policy_digest(&config)?;
@@ -406,7 +404,7 @@ pub fn serve_evidence_request<S: EvidenceSystem>(
     // DNS has the shorter launch window. Collect it last so a slow WebRTC
     // probe cannot age a just-collected DNS receipt out of the launch gate.
     let mut kinds = request.kinds.clone();
-    if request.purpose == claude_watch_core::evidence::EvidencePurpose::Launch {
+    if request.purpose == agent_watch_core::evidence::EvidencePurpose::Launch {
         kinds.sort_by_key(|kind| *kind == ProbeKind::Dns);
     }
     for &kind in &kinds {
@@ -467,7 +465,7 @@ pub fn serve_evidence_request<S: EvidenceSystem>(
     let state = if items.values().any(|v| v["state"] == "fail") { "risk" }
         else if items.values().all(|v| v["state"] == "ok") { "ok" } else { "incomplete" };
     Ok(json!({"schema":1,"id":request.id,"status":state,"count":count,
-        "context_id":ctx,"context_key":claude_watch_core::receipts::tag_signature(&before),
+        "context_id":ctx,"context_key":agent_watch_core::receipts::tag_signature(&before),
         "evaluated_at":system.now(),"items":items}))
 }
 

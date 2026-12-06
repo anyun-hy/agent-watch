@@ -1,4 +1,4 @@
-use claude_watch_core::{network::public_unicast, stun};
+use agent_watch_core::{network::public_unicast, stun};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

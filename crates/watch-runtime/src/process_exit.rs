@@ -1,9 +1,9 @@
 //! Explicit process exit service shared by manual UI requests and account switching.
 //! Normal exit never escalates; force requires an explicit plan and CLI confirmation.
 use crate::{commands::ReadRunner, native, sampler::{ProcessRound, Sampler}, storage::Paths};
-use claude_watch_core::{error::{CoreError, Result}, policy::PolicyCatalog,
+use agent_watch_core::{error::{CoreError, Result}, policy::PolicyCatalog,
     processes::{MatchReason, ProcessIdentityRef, ProcessRole, Target}};
-use claude_watch_system::{ProcessKernelIdentity, BoundSignalResult, bound_lifetime_exited, inspect_process_identity};
+use agent_watch_system::{ProcessKernelIdentity, BoundSignalResult, bound_lifetime_exited, inspect_process_identity};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::{Duration, Instant}};
 
@@ -79,7 +79,7 @@ pub fn prepare<R: ReadRunner>(runner: &R, paths: &Paths, family: &str, desktop_o
 
 fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protected: BTreeSet<u32>,
     mut inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>) -> Result<ExitPlan> {
-    if !matches!(family, "claude" | "openai") || round.uid != claude_watch_system::effective_uid()
+    if !matches!(family, "claude" | "openai") || round.uid != agent_watch_system::effective_uid()
         || !round.complete || round.match_evidence.values().any(|e| e.reason == MatchReason::InstallationPending) {
         return Err(CoreError::new("process_inventory_incomplete", "进程归属不完整，未生成退出计划"));
     }
@@ -104,7 +104,7 @@ fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protect
     for pid in selected {
         let expected = round.identities.get(&pid).ok_or_else(|| CoreError::new("process_identity_unavailable", "进程身份缺失"))?;
         let Some(process) = inspect(pid) else {
-            if claude_watch_system::is_process_definitely_dead(pid) { continue; }
+            if agent_watch_system::is_process_definitely_dead(pid) { continue; }
             return Err(CoreError::new("process_identity_unavailable", "无法绑定当前进程身份"));
         };
         if process.uid != round.uid || process.start_seconds != expected.start_seconds
@@ -131,7 +131,7 @@ fn execute_with_inventory(plan: &ExitPlan, timeout: Duration,
     mut request_appkit: impl FnMut(&ProcessKernelIdentity) -> Result<bool>) -> Result<ExitReceipt> {
     let now = native::now();
     if plan.schema != 1 || uuid::Uuid::parse_str(&plan.request_id).is_err()
-        || plan.uid != claude_watch_system::effective_uid() || plan.targets.len() > 128
+        || plan.uid != agent_watch_system::effective_uid() || plan.targets.len() > 128
         || !(0.0..=120.0).contains(&(now - plan.created_at))
         || plan.targets.iter().map(|t| t.process.pid).collect::<BTreeSet<_>>().len() != plan.targets.len()
         || plan.targets.iter().any(|t| t.process.uid != plan.uid || t.process.pid <= 1 || plan.protected.contains(&t.process.pid)) {
@@ -143,11 +143,11 @@ fn execute_with_inventory(plan: &ExitPlan, timeout: Duration,
             return Ok(BoundSignalResult::IdentityChanged);
         }
         if plan.force {
-            Ok(claude_watch_system::signal_bound_process(&target.process))
+            Ok(agent_watch_system::signal_bound_process(&target.process))
         } else if target.desktop_main {
             request_appkit(&target.process).map(|accepted|
                 if accepted { BoundSignalResult::Sent } else { BoundSignalResult::Failed })
-        } else { Ok(claude_watch_system::terminate_bound_process(&target.process)) }
+        } else { Ok(agent_watch_system::terminate_bound_process(&target.process)) }
     }, bound_lifetime_exited);
     // Never expand the authorized target set during execution; new roots are
     // reported here and keep account switching from copying an active profile.
@@ -166,11 +166,11 @@ fn same_process(a: &ProcessKernelIdentity, b: &ProcessKernelIdentity) -> bool {
 
 /// A profile switch addresses one verified Desktop window. Its AppKit quit can
 /// be cancelled by the user. Standalone CLIs and other editions are outside it.
-pub(crate) fn quit_desktop_instance(expected: &claude_watch_core::processes::Identity,
+pub(crate) fn quit_desktop_instance(expected: &agent_watch_core::processes::Identity,
     mut request_appkit: impl FnMut(&ProcessKernelIdentity) -> Result<bool>) -> Result<()> {
     let changed = || CoreError::new("target_identity_changed", "ChatGPT 实例已变化，未请求退出");
     let live = inspect_process_identity(expected.pid).ok_or_else(changed)?;
-    if !expected.valid() || live.uid != claude_watch_system::effective_uid()
+    if !expected.valid() || live.uid != agent_watch_system::effective_uid()
         || live.uid != expected.uid || live.start_seconds != expected.start_seconds
         || live.start_microseconds != expected.start_microseconds || live.executable_path != expected.executable {
         return Err(changed());
@@ -222,7 +222,7 @@ fn execute_targets(targets: &[ExitTarget], timeout: Duration,
 /// A kernel notification only prompts the caller to verify the original lifetime.
 pub(crate) fn wait_for_exits(pids: Vec<u32>, deadline: Instant, mut complete: impl FnMut() -> bool) {
     if pids.is_empty() { return; }
-    let queue = claude_watch_system::process_events::ProcessEvents::new().ok();
+    let queue = agent_watch_system::process_events::ProcessEvents::new().ok();
     if let Some(events) = &queue {
         for pid in pids { let _ = events.watch_exit(pid); }
     }
@@ -269,7 +269,7 @@ mod tests {
             protected: BTreeSet::new(), targets: vec![target] }
     }
     fn normal(target: &ExitTarget) -> Result<BoundSignalResult> {
-        Ok(claude_watch_system::terminate_bound_process(&target.process))
+        Ok(agent_watch_system::terminate_bound_process(&target.process))
     }
     fn export(name: &str, plan: &ExitPlan, receipt: &ExitReceipt) {
         if let Some(dir) = std::env::var_os("CW_PHASE3_EVIDENCE_DIR") {
@@ -352,8 +352,8 @@ mod tests {
 
     #[test]
     fn normal_exit_selection_preserves_manual_cli_and_account_desktop_scope() {
-        use claude_watch_core::processes::{Identity, Kind, MatchEvidence};
-        let uid = claude_watch_system::effective_uid();
+        use agent_watch_core::processes::{Identity, Kind, MatchEvidence};
+        let uid = agent_watch_system::effective_uid();
         let row = |pid, parent, executable: &str| Identity { pid, parent, uid,
             executable: executable.into(), start_seconds: 100, start_microseconds: 1, start_stamp: String::new() };
         let identities = [row(10,1,"/fixture/Claude.app/Contents/MacOS/Claude"), row(11,10,"/fixture/helper"),
@@ -405,7 +405,7 @@ mod tests {
             let (_owned, target) = child(refuses);
             let os = SwitchingOs { storage: storage.clone(), plan: make_plan(target) };
             let mut accounts = AccountStore::new(storage.clone(), os);
-            let config = claude_watch_core::config::Config { verified_claude_versions: vec!["fixture".into()], ..Default::default() };
+            let config = agent_watch_core::config::Config { verified_claude_versions: vec!["fixture".into()], ..Default::default() };
             let switched = accounts.switch("B", &config, false);
             if refuses {
                 assert_eq!(switched.unwrap_err().code, "target_exit_unconfirmed");

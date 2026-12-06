@@ -98,7 +98,7 @@ final class ControlledEntryDelegate: NSObject, NSApplicationDelegate {
         legacyOverride("CW_WATCH_BINARY")
             ?? (info["CWWatchBin"] as? String)
             ?? (info["CWWatchBinaryPath"] as? String)
-            ?? "\(NSHomeDirectory())/.local/bin/claude-watch"
+            ?? "\(NSHomeDirectory())/.local/bin/agent-watch"
     }()
 
     lazy var watchStateDir: String = {
@@ -106,7 +106,7 @@ final class ControlledEntryDelegate: NSObject, NSApplicationDelegate {
             return dir
         }
         return (info["CWWatchStateDirPath"] as? String)
-            ?? "\(NSHomeDirectory())/Library/Application Support/ClaudeWatch/state"
+            ?? "\(NSHomeDirectory())/Library/Application Support/AgentWatch/state"
     }()
 
     lazy var eventLog: BoundedDiagnosticLog = {

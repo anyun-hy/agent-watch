@@ -8191,11 +8191,11 @@
       "ja": "同期失敗",
       "ko": "동기화 실패"
     },
-    "同步最新原生运行组件并重启后台采集任务（io.local.claudewatch.agent）": {
-      "zh-Hant": "同步最新原生運行組件並重啓後台採集任務（io.local.claudewatch.agent）",
-      "en": "Sync latest native runtime binaries and restart collector agent (io.local.claudewatch.agent)",
-      "ja": "最新のネイティブ実行コンポーネントを同期し、収集エージェント（io.local.claudewatch.agent）を再起動します",
-      "ko": "최신 네이티브 런타임 구성 요소를 동기화하고 백그라운드 수집 작업(io.local.claudewatch.agent)을 재시작합니다"
+    "同步最新原生运行组件并重启后台采集任务（io.local.watchpanel.agent）": {
+      "zh-Hant": "同步最新原生運行組件並重啓後台採集任務（io.local.watchpanel.agent）",
+      "en": "Sync latest native runtime binaries and restart collector agent (io.local.watchpanel.agent)",
+      "ja": "最新のネイティブ実行コンポーネントを同期し、収集エージェント（io.local.watchpanel.agent）を再起動します",
+      "ko": "최신 네이티브 런타임 구성 요소를 동기화하고 백그라운드 수집 작업(io.local.watchpanel.agent)을 재시작합니다"
     },
     "同类目标正在其他安装位置运行，未补登记": {
       "zh-Hant": "同類目標正在其他安裝位置運行，未補登記",
@@ -9619,11 +9619,11 @@
       "ja": "IP アドレスをコピー",
       "ko": "IP 주소 복사"
     },
-    "复制原生运行组件并注册后台采集任务（io.local.claudewatch.agent）": {
-      "zh-Hant": "複製原生運行組件並註冊後台採集任務（io.local.claudewatch.agent）",
-      "en": "Copy native runtime components & register collector job (io.local.claudewatch.agent)",
-      "ja": "ネイティブ実行コンポーネントをコピーし、収集エージェント（io.local.claudewatch.agent）を登録します",
-      "ko": "네이티브 런타임 구성 요소를 복사하고 백그라운드 수집 작업(io.local.claudewatch.agent)을 등록합니다"
+    "复制原生运行组件并注册后台采集任务（io.local.watchpanel.agent）": {
+      "zh-Hant": "複製原生運行組件並註冊後台採集任務（io.local.watchpanel.agent）",
+      "en": "Copy native runtime components & register collector job (io.local.watchpanel.agent)",
+      "ja": "ネイティブ実行コンポーネントをコピーし、収集エージェント（io.local.watchpanel.agent）を登録します",
+      "ko": "네이티브 런타임 구성 요소를 복사하고 백그라운드 수집 작업(io.local.watchpanel.agent)을 등록합니다"
     },
     "复制归属信息": {
       "zh-Hant": "複製歸屬資訊",
@@ -25789,17 +25789,17 @@
       "ja": "合格",
       "ko": "통과"
     },
-    "通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.claudewatch.gateway）与系统辅助组件": {
-      "zh-Hant": "通過一次 macOS 管理員授權同步更新本地 Seatbelt 閘道（io.local.claudewatch.gateway）與系統輔助組件",
-      "en": "Update the local Seatbelt gateway (io.local.claudewatch.gateway) and system helper together with a single macOS administrator prompt",
-      "ja": "1 回の macOS 管理者承認でローカル Seatbelt ゲートウェイ（io.local.claudewatch.gateway）とシステム補助コンポーネントを同時に更新します",
-      "ko": "한 번의 macOS 관리자 승인으로 로컬 Seatbelt 게이트웨이(io.local.claudewatch.gateway)와 시스템 보조 구성 요소를 동기 업데이트합니다"
+    "通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件": {
+      "zh-Hant": "通過一次 macOS 管理員授權同步更新本地 Seatbelt 閘道（io.local.watchpanel.gateway）與系統輔助組件",
+      "en": "Update the local Seatbelt gateway (io.local.watchpanel.gateway) and system helper together with a single macOS administrator prompt",
+      "ja": "1 回の macOS 管理者承認でローカル Seatbelt ゲートウェイ（io.local.watchpanel.gateway）とシステム補助コンポーネントを同時に更新します",
+      "ko": "한 번의 macOS 관리자 승인으로 로컬 Seatbelt 게이트웨이(io.local.watchpanel.gateway)와 시스템 보조 구성 요소를 동기 업데이트합니다"
     },
-    "通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.claudewatch.gateway）与系统辅助组件": {
-      "zh-Hant": "通過一次 macOS 管理員授權安裝並固定本地 Seatbelt 閘道（io.local.claudewatch.gateway）與系統輔助組件",
-      "en": "Install and pin the local Seatbelt gateway (io.local.claudewatch.gateway) and system helper with a single macOS administrator prompt",
-      "ja": "1 回の macOS 管理者承認でローカル Seatbelt ゲートウェイ（io.local.claudewatch.gateway）とシステム補助コンポーネントをインストール・固定します",
-      "ko": "한 번의 macOS 관리자 승인으로 로컬 Seatbelt 게이트웨이(io.local.claudewatch.gateway)와 시스템 보조 구성 요소를 설치 및 고정합니다"
+    "通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件": {
+      "zh-Hant": "通過一次 macOS 管理員授權安裝並固定本地 Seatbelt 閘道（io.local.watchpanel.gateway）與系統輔助組件",
+      "en": "Install and pin the local Seatbelt gateway (io.local.watchpanel.gateway) and system helper with a single macOS administrator prompt",
+      "ja": "1 回の macOS 管理者承認でローカル Seatbelt ゲートウェイ（io.local.watchpanel.gateway）とシステム補助コンポーネントをインストール・固定します",
+      "ko": "한 번의 macOS 관리자 승인으로 로컬 Seatbelt 게이트웨이(io.local.watchpanel.gateway)와 시스템 보조 구성 요소를 설치 및 고정합니다"
     },
     "通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验": {
       "zh-Hant": "通過固定 RSA-2048 發佈公鑰完成離線清單與整包 SHA-256 簽章核驗",
@@ -27588,6 +27588,72 @@
       "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config. Daemon heartbeat itself is healthy.",
       "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください。デーモン心拍自体は正常です。",
       "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요. 데몬 하트비트 자체는 정상입니다."
+    },
+    "独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）": {
+      "zh-Hant": "獨立內建 VPN 受控沙盒已強制阻斷直連 UDP/STUN（零公網暴露）",
+      "en": "Managed built-in VPN sandbox forcibly blocks direct UDP/STUN (zero public exposure)",
+      "ja": "独立内蔵 VPN の管理サンドボックスが直接 UDP/STUN を強制遮断済み（公開露出ゼロ）",
+      "ko": "독립 내장 VPN 제어 샌드박스가 직접 UDP/STUN을 강제 차단함 (공인 노출 제로)"
+    },
+    "UDP 已被上游节点或隧道关闭（零公网暴露）": {
+      "zh-Hant": "UDP 已被上游節點或隧道關閉（零公網暴露）",
+      "en": "UDP disabled by upstream node or tunnel (zero public exposure)",
+      "ja": "上流ノードまたはトンネルにより UDP 無効化済み（公開露出ゼロ）",
+      "ko": "상위 노드 또는 터널에서 UDP가 비활성화됨 (공인 노출 제로)"
+    },
+    "沙箱已阻断直连 UDP（零公网暴露）": {
+      "zh-Hant": "沙盒已阻斷直連 UDP（零公網暴露）",
+      "en": "Direct UDP blocked by sandbox (zero public exposure)",
+      "ja": "サンドボックスが直接 UDP を遮断済み（公開露出ゼロ）",
+      "ko": "샌드박스가 직접 UDP를 차단함 (공인 노출 제로)"
+    },
+    "UDP 已关闭/阻断（零公网暴露）": {
+      "zh-Hant": "UDP 已關閉/阻斷（零公網暴露）",
+      "en": "UDP disabled/blocked (zero public exposure)",
+      "ja": "UDP 無効化・遮断済み（公開露出ゼロ）",
+      "ko": "UDP 비활성화/차단됨 (공인 노출 제로)"
+    },
+    "借道前置隧道 · 外部 VPN 未启动": {
+      "zh-Hant": "借道前置隧道 · 外部 VPN 未啟動",
+      "en": "Host Relay · External VPN Inactive",
+      "ja": "ホスト前置トンネル · 外部 VPN 未起動",
+      "ko": "호스트 전치 터널 · 외부 VPN 미실행"
+    },
+    "借道本机前置隧道（自动对接外部 VPN 隧道或 TUN · 仅纯海外裸家宽使用）": {
+      "zh-Hant": "借道本機前置隧道（自動對接外部 VPN 隧道或 TUN · 僅純海外裸家寬使用）",
+      "en": "Relay via Host VPN (Auto-chains external VPN proxy or TUN · Bare overseas residential only)",
+      "ja": "本機前置トンネル経由（外部 VPN プロキシまたは TUN に自動接続 · 海外生住宅回線専用）",
+      "ko": "호스트 전치 터널 경유 (외부 VPN 프록시 또는 TUN 자동 연결 · 순수 해외 가정용 IP 전용)"
+    },
+    "已开启「借道本机前置隧道」，但未检测到外部 VPN 运行（无外部代理隧道或 TUN 网卡）。请先启动外部前置 VPN，或切换回「单跳直出」；已阻断本机网卡直连以保护裸家宽节点。": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但未檢測到外部 VPN 運行（無外部代理隧道或 TUN 網卡）。請先啟動外部前置 VPN，或切換回「單跳直出」；已阻斷本機網卡直連以保護裸家寬節點。",
+      "en": "\"Relay via Host VPN\" is enabled, but no external VPN is running (no local proxy tunnel or TUN interface). Start your external VPN first or switch back to \"Single-Hop Direct\"; direct physical NIC dialing is blocked to protect bare residential nodes.",
+      "ja": "「本機前置トンネル経由」が有効ですが、実行中の外部 VPN（ローカルプロキシまたは TUN）が検出されません。先に外部 VPN を起動するか「単一ホップ直出」に戻してください。生住宅ノード保護のため物理 NIC 直結を遮断しています。",
+      "ko": "\"호스트 전치 터널 경유\"가 켜져 있으나 실행 중인 외부 VPN(로컬 프록시 또는 TUN)이 감지되지 않았습니다. 먼저 외부 VPN을 시작하거나 \"단일 홉 직출\"로 전환하세요. 가정용 노드 보호를 위해 물리 랜카드 직결이 차단되었습니다."
+    },
+    "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（已阻断网卡直连）": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置 VPN 未啟動（已阻斷網卡直連）",
+      "en": "\"Relay via Host VPN\" enabled, but external VPN is not running (direct NIC blocked)",
+      "ja": "「本機前置トンネル経由」有効・外部 VPN 未起動（物理 NIC 直結遮断中）",
+      "ko": "\"호스트 전치 터널 경유\" 활성화됨, 외부 VPN 미실행 (물리 랜카드 직결 차단됨)"
+    },
+    "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（无本地代理隧道或 TUN 网卡）": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置 VPN 未啟動（無本地代理隧道或 TUN 網卡）",
+      "en": "\"Relay via Host VPN\" enabled, but external VPN is not running (no local proxy tunnel or TUN interface)",
+      "ja": "「本機前置トンネル経由」有効・外部 VPN 未起動（ローカルプロキシまたは TUN なし）",
+      "ko": "\"호스트 전치 터널 경유\" 활성화됨, 외부 VPN 미실행 (로컬 프록시 또는 TUN 없음)"
+    },
+    "正在核验外部前置 VPN 隧道与内置节点连通状态": {
+      "zh-Hant": "正在核驗外部前置 VPN 隧道與內建節點連通狀態",
+      "en": "Verifying external host VPN tunnel and built-in node connectivity",
+      "ja": "外部前置 VPN トンネルと内蔵ノードの疎通を確認中",
+      "ko": "외부 전치 VPN 터널 및 내장 노드 연결 상태 확인 중"
+    },
+    "已切换为「借道本机前置隧道」；当前尚未检测到外部 VPN 运行，请先启动外部前置 VPN（已阻断网卡直连）。": {
+      "zh-Hant": "已切換為「借道本機前置隧道」；當前尚未檢測到外部 VPN 運行，請先啟動外部前置 VPN（已阻斷網卡直連）。",
+      "en": "Switched to \"Relay via Host VPN\"; no external VPN detected yet—please start your external VPN first (direct NIC blocked).",
+      "ja": "「本機前置トンネル経由」に切り替えました。外部 VPN が未検出のため、先に外部 VPN を起動してください（物理 NIC 直結遮断中）。",
+      "ko": "\"호스트 전치 터널 경유\"로 전환되었습니다. 아직 외부 VPN이 감지되지 않았으니 먼저 외부 VPN을 시작하세요 (물리 랜카드 직결 차단됨)."
     }
   },
   "templates": [
@@ -31616,11 +31682,11 @@
       "swift_interp": false
     },
     {
-      "zh": "系统网关：{0}；保留端口 {1}；新组件最终落位后将请求管理员授权安装/更新 io.local.claudewatch.gateway。",
-      "zh-Hant": "系統閘道：{0}；保留連接埠 {1}；新組件最終落位後將請求管理員授權安裝/更新 io.local.claudewatch.gateway。",
-      "en": "System gateway: {0}; reserved port {1}; administrator approval will be requested to install/update io.local.claudewatch.gateway.",
-      "ja": "システムゲートウェイ：{0}、予約ポート {1}。配置完了後に io.local.claudewatch.gateway の導入／更新に管理者承認を要求します。",
-      "ko": "시스템 게이트웨이: {0}; 예약 포트 {1}; 배치 후 io.local.claudewatch.gateway 설치/업데이트를 위해 관리자 권한을 요청합니다.",
+      "zh": "系统网关：{0}；保留端口 {1}；新组件最终落位后将请求管理员授权安装/更新 io.local.watchpanel.gateway。",
+      "zh-Hant": "系統閘道：{0}；保留連接埠 {1}；新組件最終落位後將請求管理員授權安裝/更新 io.local.watchpanel.gateway。",
+      "en": "System gateway: {0}; reserved port {1}; administrator approval will be requested to install/update io.local.watchpanel.gateway.",
+      "ja": "システムゲートウェイ：{0}、予約ポート {1}。配置完了後に io.local.watchpanel.gateway の導入／更新に管理者承認を要求します。",
+      "ko": "시스템 게이트웨이: {0}; 예약 포트 {1}; 배치 후 io.local.watchpanel.gateway 설치/업데이트를 위해 관리자 권한을 요청합니다.",
       "swift_interp": false
     },
     {

@@ -1,5 +1,5 @@
-use claude_watch_core::{config::Config, error::Result, region::ZoneCatalog};
-use claude_watch_runtime::{
+use agent_watch_core::{config::Config, error::Result, region::ZoneCatalog};
+use agent_watch_runtime::{
     onboarding::{self, OnboardingSystem},
     repair::{self, RepairSystem},
     storage::{Paths, StateStore},
@@ -13,9 +13,9 @@ use std::{
 use uuid::Uuid;
 
 struct Fake {
-    packaged_backend: Option<claude_watch_core::channel::NetworkBackendKind>,
-    vpn: Option<claude_watch_core::vpn::VpnObservation>,
-    vpn_after_baseline: Option<claude_watch_core::vpn::VpnObservation>,
+    packaged_backend: Option<agent_watch_core::channel::NetworkBackendKind>,
+    vpn: Option<agent_watch_core::vpn::VpnObservation>,
+    vpn_after_baseline: Option<agent_watch_core::vpn::VpnObservation>,
     now: f64,
     local: Value,
     applied: Vec<Value>,
@@ -31,7 +31,7 @@ struct Fake {
     lose_backend_after_first_read: bool,
     egress: Value,
     egress_after_first_read: Option<Value>,
-    progress: RefCell<Vec<claude_watch_runtime::setup_progress::Phase>>,
+    progress: RefCell<Vec<agent_watch_runtime::setup_progress::Phase>>,
 }
 impl RepairSystem for Fake {
     fn local(&self, _: &Config) -> Result<Value> {
@@ -45,7 +45,7 @@ impl RepairSystem for Fake {
     }
     fn apply(&mut self, a: &Value) -> Result<()> {
         if self.fail_action.as_deref() == a["id"].as_str() {
-            return Err(claude_watch_core::error::CoreError::new(
+            return Err(agent_watch_core::error::CoreError::new(
                 "injected_failure",
                 "fixture action failure",
             ));
@@ -95,15 +95,15 @@ impl RepairSystem for Fake {
 impl OnboardingSystem for Fake {
     fn setup_watchdog_state(&self, _: &Config) -> Result<Value> { Ok(self.local["watchdog"].clone()) }
     fn setup_updater_state(&self, _: &Config) -> Result<Value> { Ok(self.local["updater"].clone()) }
-    fn packaged_backend(&self) -> Option<claude_watch_core::channel::NetworkBackendKind> { self.packaged_backend }
-    fn vpn_observation(&self, _: &claude_watch_core::vpn::VpnExpectation) -> Result<claude_watch_core::vpn::VpnObservation> {
+    fn packaged_backend(&self) -> Option<agent_watch_core::channel::NetworkBackendKind> { self.packaged_backend }
+    fn vpn_observation(&self, _: &agent_watch_core::vpn::VpnExpectation) -> Result<agent_watch_core::vpn::VpnObservation> {
         self.vpn_reads.set(self.vpn_reads.get() + 1);
         if self.baseline_read.get() {
             if let Some(ref observed) = self.vpn_after_baseline { return Ok(observed.clone()); }
         }
-        self.vpn.clone().ok_or_else(|| claude_watch_core::error::CoreError::new("vpn_observation_unavailable", "fixture no VPN sample"))
+        self.vpn.clone().ok_or_else(|| agent_watch_core::error::CoreError::new("vpn_observation_unavailable", "fixture no VPN sample"))
     }
-    fn progress(&self, phase: claude_watch_runtime::setup_progress::Phase) {
+    fn progress(&self, phase: agent_watch_runtime::setup_progress::Phase) {
         self.progress.borrow_mut().push(phase);
     }
     fn network(&self) -> Result<Value> {
@@ -154,7 +154,7 @@ fn fake() -> Fake {
 }
 
 fn seatbelt_fake() -> Fake {
-    use claude_watch_core::{channel::NetworkBackendKind, vpn::*};
+    use agent_watch_core::{channel::NetworkBackendKind, vpn::*};
     let mut f = fake();
     f.packaged_backend = Some(NetworkBackendKind::Seatbelt);
     f.local["tag"]["expected_group"] = json!("AI");
@@ -183,7 +183,7 @@ fn protection_preview_reuses_confirmed_environment_without_resampling() {
     f.baseline = "format=2\ntimezone=Asia/Tokyo\n".into();
     let mut options = settings_only_options();
     options["guard_enabled"] = json!(false);
-    let c = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+    let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     let original_id = c["id"].as_str().unwrap();
     let p = onboarding::preview(&store, &f, original_id, &options, None).unwrap();
     onboarding::apply(&store, &mut f, original_id, &options, p["id"].as_str().unwrap(), None).unwrap();
@@ -238,7 +238,7 @@ fn confirmed_protection_apply_succeeds_when_updater_is_registered_and_audit_omit
     f.local["timezone"] = json!("Asia/Tokyo");
     f.baseline = "format=2\ntimezone=Asia/Tokyo\n".into();
     // Step 4: save environment with auto_update=true (the production default),
-    // which registers io.local.claudewatch.update on the host.
+    // which registers io.local.watchpanel.update on the host.
     let mut options = json!({
         "apply_environment": false,
         "enable_policy": true,
@@ -251,7 +251,7 @@ fn confirmed_protection_apply_succeeds_when_updater_is_registered_and_audit_omit
         &f,
         "auto",
         true,
-        &claude_watch_runtime::region_catalog::load_system_catalog(),
+        &agent_watch_runtime::region_catalog::load_system_catalog(),
     )
     .unwrap();
     let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
@@ -308,7 +308,7 @@ fn confirmed_protection_apply_succeeds_when_updater_is_registered_and_audit_omit
 #[test]
 fn seatbelt_setup_saves_backend_and_confirmed_vpn_in_one_transaction_without_vpn_actions() {
     let (home, store) = store(); let mut f = seatbelt_fake();
-    let c = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+    let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     assert!(!store.paths.config().exists(), "detection cannot save or migrate configuration");
     assert_eq!(c["vpn_observation"]["observed_at"], 99.2, "retain actual source time");
     assert_eq!(c["vpn_expectation"]["require_system_proxy"], false);
@@ -319,12 +319,12 @@ fn seatbelt_setup_saves_backend_and_confirmed_vpn_in_one_transaction_without_vpn
     assert!(p["confirmation_lines"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("不修改 VPN")));
     assert!(p["actions"].as_array().unwrap().iter().all(|v| matches!(v["id"].as_str(), Some("watchdog" | "updater"))));
     onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, p["id"].as_str().unwrap(), None).unwrap();
-    let saved = claude_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap();
+    let saved = agent_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap();
     assert_eq!(saved.schema, 2);
-    assert_eq!(saved.network_backend, Some(claude_watch_core::channel::NetworkBackendKind::Seatbelt));
+    assert_eq!(saved.network_backend, Some(agent_watch_core::channel::NetworkBackendKind::Seatbelt));
     assert_eq!(saved.vpn_expectation.unwrap().expected_node.as_deref(), Some("JP-1"));
     assert!(f.applied.iter().all(|v| matches!(v["id"].as_str(), Some("watchdog" | "updater"))));
-    let repeated = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+    let repeated = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     let repeated_plan = onboarding::preview(&store, &f, repeated["id"].as_str().unwrap(), &options, None).unwrap();
     assert_eq!(repeated_plan["confirmation_lines"], json!([]), "unchanged approved VPN expectations do not trigger another migration confirmation");
     fs::remove_dir_all(home).unwrap();
@@ -332,8 +332,8 @@ fn seatbelt_setup_saves_backend_and_confirmed_vpn_in_one_transaction_without_vpn
 
 #[test]
 fn changed_vpn_node_requires_preview_and_explicit_save() {
-    use claude_watch_core::vpn::{compare_vpn, ObservedField};
-    use claude_watch_runtime::config_store::ConfigStore;
+    use agent_watch_core::vpn::{compare_vpn, ObservedField};
+    use agent_watch_runtime::config_store::ConfigStore;
     let (home, store) = store();
     let mut f = seatbelt_fake();
     let mut cfg = Config::default_for_new_install();
@@ -348,7 +348,7 @@ fn changed_vpn_node_requires_preview_and_explicit_save() {
     observed.selected_node = ObservedField::Known("JP-2".into());
     observed.proxy_chain = ObservedField::Known(vec!["AI".into(), "JP-2".into()]);
 
-    let c = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+    let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     assert_eq!(c["vpn_expectation"]["expected_node"], "JP-2");
     let options = settings_only_options();
     let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
@@ -368,7 +368,7 @@ fn changed_vpn_node_requires_preview_and_explicit_save() {
 #[test]
 fn seatbelt_setup_rejects_replaced_source_after_candidate_creation() {
     let (home, store) = store(); let mut f = seatbelt_fake();
-    let c = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+    let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     f.vpn.as_mut().unwrap().source_instance = Some("pid:8:11:0".into());
     assert_eq!(onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &settings_only_options(), None).unwrap_err().code, "stale_candidate");
     assert!(!store.paths.config().exists());
@@ -380,20 +380,20 @@ fn seatbelt_setup_legacy_migration_requires_the_explicit_current_plan() {
     let (home, store) = store(); let mut f = seatbelt_fake();
     store.atomic_json(&store.paths.config(), &Config::default().value().unwrap()).unwrap();
     let before = fs::read(store.paths.config()).unwrap();
-    let c = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+    let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     let options = settings_only_options();
     let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
     assert_eq!(fs::read(store.paths.config()).unwrap(), before);
     assert_eq!(onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, "unapproved", None).unwrap_err().code, "stale_plan");
     assert_eq!(fs::read(store.paths.config()).unwrap(), before);
     onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, p["id"].as_str().unwrap(), None).unwrap();
-    assert_eq!(claude_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap().schema, 2);
+    assert_eq!(agent_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap().schema, 2);
     fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 fn seatbelt_setup_rejects_unknown_stale_inconsistent_and_different_source_evidence() {
-    use claude_watch_core::vpn::{ObservedField, ObservationConsistency};
+    use agent_watch_core::vpn::{ObservedField, ObservationConsistency};
     for case in 0..5 {
         let (home, store) = store(); let mut f = seatbelt_fake(); let sample = f.vpn.as_mut().unwrap();
         match case {
@@ -403,7 +403,7 @@ fn seatbelt_setup_rejects_unknown_stale_inconsistent_and_different_source_eviden
             3 => sample.source_instance = None,
             _ => sample.upstream_endpoint = Some("http://127.0.0.1:7891".into()),
         }
-        assert!(onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).is_err(), "case {case}");
+        assert!(onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).is_err(), "case {case}");
         assert!(!store.paths.config().exists());
         fs::remove_dir_all(home).unwrap();
     }
@@ -411,10 +411,10 @@ fn seatbelt_setup_rejects_unknown_stale_inconsistent_and_different_source_eviden
 
 #[test]
 fn seatbelt_setup_rechecks_vpn_before_preview_and_final_save_preserving_saved_expectations() {
-    use claude_watch_core::vpn::ObservedField;
+    use agent_watch_core::vpn::ObservedField;
     for at_final_save in [false, true] {
         let (home, store) = store(); let mut f = seatbelt_fake();
-        let c = onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap();
+        let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
         let options = settings_only_options();
         let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
         let mut changed = f.vpn.clone().unwrap(); changed.selected_node = ObservedField::Known("JP-2".into());
@@ -431,7 +431,7 @@ fn seatbelt_setup_rechecks_vpn_before_preview_and_final_save_preserving_saved_ex
     store.atomic_json(&store.paths.config(), &cfg.value().unwrap()).unwrap();
     let before = fs::read(store.paths.config()).unwrap();
     f.vpn.as_mut().unwrap().selected_node = ObservedField::Known("JP-2".into());
-    assert_eq!(onboarding::detect(&store, &f, "auto", true, &claude_watch_runtime::region_catalog::load_system_catalog()).unwrap_err().code, "vpn_expectation_mismatched");
+    assert_eq!(onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap_err().code, "vpn_expectation_mismatched");
     assert_eq!(fs::read(store.paths.config()).unwrap(), before);
     fs::remove_dir_all(home).unwrap();
 }
@@ -439,7 +439,7 @@ fn seatbelt_setup_rechecks_vpn_before_preview_and_final_save_preserving_saved_ex
 #[test]
 fn missing_timezone_uses_same_unique_zone_for_detection_and_confirmation() {
     let (home, store) = store();
-    let zones = claude_watch_runtime::region_catalog::load_system_catalog();
+    let zones = agent_watch_runtime::region_catalog::load_system_catalog();
     let mut system = seatbelt_fake();
     system.egress["geo"]["timezone"] = Value::Null;
     let candidate = onboarding::detect(&store, &system, "auto", true, &zones).unwrap();
@@ -468,9 +468,9 @@ fn missing_timezone_uses_same_unique_zone_for_detection_and_confirmation() {
     assert_eq!(
         *system.progress.borrow(),
         vec![
-            claude_watch_runtime::setup_progress::Phase::VerifyEgress,
-            claude_watch_runtime::setup_progress::Phase::VerifySettings,
-            claude_watch_runtime::setup_progress::Phase::SaveBaseline,
+            agent_watch_runtime::setup_progress::Phase::VerifyEgress,
+            agent_watch_runtime::setup_progress::Phase::VerifySettings,
+            agent_watch_runtime::setup_progress::Phase::SaveBaseline,
         ],
         "a settings-only initialization must never announce an administrator request"
     );
@@ -479,7 +479,7 @@ fn missing_timezone_uses_same_unique_zone_for_detection_and_confirmation() {
 
 #[test]
 fn changed_or_incomplete_confirmation_never_applies_settings() {
-    let zones = claude_watch_runtime::region_catalog::load_system_catalog();
+    let zones = agent_watch_runtime::region_catalog::load_system_catalog();
     for (replacement, expected_code) in [
         (
             json!({"trace":{"ip":"8.8.8.8","loc":"JP"},"geo":{"ip":"8.8.8.8","country":"JP","timezone":"Asia/Tokyo"}}),
@@ -523,7 +523,7 @@ fn changed_or_incomplete_confirmation_never_applies_settings() {
         assert_eq!(error.code, expected_code);
         assert_eq!(
             *system.progress.borrow(),
-            vec![claude_watch_runtime::setup_progress::Phase::VerifyEgress],
+            vec![agent_watch_runtime::setup_progress::Phase::VerifyEgress],
             "a failed egress recheck must not report an administrator request or system action"
         );
         assert!(system.applied.is_empty());
@@ -707,7 +707,7 @@ fn non_tag_transport_never_writes_node_pin() {
     let (home, store) = store();
     let zones: ZoneCatalog = serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap();
     let mut f = fake();
-    f.packaged_backend = Some(claude_watch_core::channel::NetworkBackendKind::Seatbelt);
+    f.packaged_backend = Some(agent_watch_core::channel::NetworkBackendKind::Seatbelt);
     f.local["mode"] = json!("clashx");
     f.local["tag"] = Value::Null;
     let error = onboarding::detect(&store, &f, "clashx", true, &zones).unwrap_err();

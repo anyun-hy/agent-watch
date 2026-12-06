@@ -1,5 +1,5 @@
 use crate::storage::{sha256, StateStore};
-use claude_watch_core::{
+use agent_watch_core::{
     channel::NetworkBackendKind,
     config::Config,
     error::{CoreError, Result},
@@ -176,7 +176,7 @@ impl ConfigStore {
 
     pub fn set_vpn_source_mode(
         &self,
-        mode: claude_watch_core::vpn_profile::VpnSourceMode,
+        mode: agent_watch_core::vpn_profile::VpnSourceMode,
     ) -> Result<Config> {
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
@@ -184,7 +184,7 @@ impl ConfigStore {
         current.network_backend = Some(NetworkBackendKind::Seatbelt);
         current.vpn_source_mode = Some(mode);
         let mut managed = current.managed_vpn.clone().unwrap_or_default();
-        managed.enabled = mode == claude_watch_core::vpn_profile::VpnSourceMode::Managed;
+        managed.enabled = mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
         current.managed_vpn = Some(managed);
         let validated = Config::from_value(current.value()?)?;
         self.storage
@@ -212,7 +212,7 @@ impl ConfigStore {
             "claude" => current.auto_adopt_claude_desktop = flag,
             "openai" => current.auto_adopt_openai_desktop = flag,
             _ => {
-                return Err(claude_watch_core::error::CoreError::new(
+                return Err(agent_watch_core::error::CoreError::new(
                     "invalid_target",
                     "不支持的应用家族",
                 ))
@@ -226,7 +226,7 @@ impl ConfigStore {
 
     pub fn select_managed_vpn_node(
         &self,
-        node: &claude_watch_core::vpn_profile::NormalizedOutboundNode,
+        node: &agent_watch_core::vpn_profile::NormalizedOutboundNode,
         activate_managed_mode: bool,
     ) -> Result<Config> {
         node.validate()?;
@@ -239,7 +239,7 @@ impl ConfigStore {
         managed.selected_node_name = node.name.clone();
         managed.provider_kind = node.provider_kind;
         if activate_managed_mode {
-            current.vpn_source_mode = Some(claude_watch_core::vpn_profile::VpnSourceMode::Managed);
+            current.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
             managed.enabled = true;
         }
         current.managed_vpn = Some(managed);
@@ -272,9 +272,9 @@ impl ConfigStore {
             &self.storage.paths.config(), serde_json::json!({}),
         )?;
         let config = Config::from_value(raw.clone())?;
-        let openai = claude_watch_core::policy::PolicyCatalog::family("openai")
+        let openai = agent_watch_core::policy::PolicyCatalog::family("openai")
             .ok_or_else(|| CoreError::new("invalid_config", "OpenAI 策略目录不可用"))?;
-        Ok(claude_watch_core::policy::PolicyCatalog::keyed_criteria()
+        Ok(agent_watch_core::policy::PolicyCatalog::keyed_criteria()
             .filter_map(|criterion| {
                 let key = openai.key(criterion.id);
                 (raw.get(&key).and_then(Value::as_str) == Some("force")
@@ -327,9 +327,9 @@ impl ConfigStore {
                 "force_confirmation_invalid", "Force 授权记录不能由配置请求直接修改",
             ));
         }
-        let openai = claude_watch_core::policy::PolicyCatalog::family("openai")
+        let openai = agent_watch_core::policy::PolicyCatalog::family("openai")
             .ok_or_else(|| CoreError::new("invalid_config", "OpenAI 策略目录不可用"))?;
-        let allowed = claude_watch_core::policy::PolicyCatalog::keyed_criteria()
+        let allowed = agent_watch_core::policy::PolicyCatalog::keyed_criteria()
             .map(|criterion| openai.key(criterion.id))
             .collect::<BTreeSet<_>>();
         let mut approved = previous.gpt_force_approved_v1.iter()
@@ -491,7 +491,7 @@ pub(crate) fn cli_proxy_overrides<R: crate::commands::ReadRunner>(
         match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                return Err(claude_watch_core::error::CoreError::new(
+                return Err(agent_watch_core::error::CoreError::new(
                     "cli_settings_unavailable",
                     "CLI用户或管理设置无法读取",
                 ))
@@ -510,13 +510,13 @@ pub(crate) fn cli_proxy_overrides<R: crate::commands::ReadRunner>(
         let value = if output.status == 0 {
             crate::storage::strict_json(&output.stdout)?
         } else {
-            return Err(claude_watch_core::error::CoreError::new(
+            return Err(agent_watch_core::error::CoreError::new(
                 "cli_settings_unavailable",
                 "CLI用户或管理设置读取失败",
             ));
         };
         if !value.is_object() {
-            return Err(claude_watch_core::error::CoreError::new(
+            return Err(agent_watch_core::error::CoreError::new(
                 "cli_settings_unavailable",
                 "CLI设置不是有效对象",
             ));
@@ -524,7 +524,7 @@ pub(crate) fn cli_proxy_overrides<R: crate::commands::ReadRunner>(
         let mut selected = serde_json::Map::new();
         if let Some(env) = value.get("env") {
             let env = env.as_object().ok_or_else(|| {
-                claude_watch_core::error::CoreError::new(
+                agent_watch_core::error::CoreError::new(
                     "cli_settings_unavailable",
                     "CLI设置环境字段格式无效",
                 )

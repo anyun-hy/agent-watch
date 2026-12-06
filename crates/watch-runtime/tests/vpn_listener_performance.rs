@@ -1,5 +1,5 @@
 //! Explicitly selected read-only host comparison, never an installed-service test.
-use claude_watch_runtime::{commands::{ReadCommand, ReadRunner, SystemRunner}, native::Observer,
+use agent_watch_runtime::{commands::{ReadCommand, ReadRunner, SystemRunner}, native::Observer,
     sampler::parse_process_table};
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ fn fixed_pid_observation_avoids_global_inventory_cost() {
 #[test]
 #[ignore = "authorized read-only current TAG/controller and authenticated published native snapshots; no state writes"]
 fn current_published_native_snapshot_and_controller_three_readonly_rounds() {
-    use claude_watch_runtime::{config_store::ConfigStore, native, native_listener,
+    use agent_watch_runtime::{config_store::ConfigStore, native, native_listener,
         storage::{Paths, StateStore}, vpn_observer::{HttpControllerVpnReader, VpnObserver,
             read_vpn_kernel_snapshot, resolve_vpn_controller_credentials, VPN_OBSERVATION_BUDGET}};
     use std::sync::{Arc, Mutex};
@@ -45,7 +45,7 @@ fn current_published_native_snapshot_and_controller_three_readonly_rounds() {
     // so it cannot publish samples or modify the running daemon's records.
     let home = std::env::var_os("HOME").expect("existing user home");
     let paths = Paths::new(home).unwrap();
-    paths.require_owner(claude_watch_system::effective_uid()).unwrap();
+    paths.require_owner(agent_watch_system::effective_uid()).unwrap();
     let store = StateStore::new(paths);
     let config = ConfigStore { storage: store.clone() }.load().unwrap();
     let expectation = config.vpn_expectation.expect("existing configured VPN expectation");

@@ -1,9 +1,9 @@
 //! Dispatch for standalone proxy diagnostics, before account/config runtime setup.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::proxy_diagnostics::{self, ProxySource, SystemCurl};
+use agent_watch_runtime::proxy_diagnostics::{self, ProxySource, SystemCurl};
 use serde_json::Value;
 use std::collections::BTreeMap;
 

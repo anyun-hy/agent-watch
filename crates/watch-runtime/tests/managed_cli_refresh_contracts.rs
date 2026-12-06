@@ -9,12 +9,12 @@ mod hardened_helper;
 #[path = "support/published_events.rs"]
 mod published_events;
 
-use claude_watch_core::{channel::{BoundProcessToken, ChannelPermitState, PolicyVersion},
+use agent_watch_core::{channel::{BoundProcessToken, ChannelPermitState, PolicyVersion},
     controlled_launch::{ControlledLaunchRequest, ProxyAdaptationKind}, processes::LaunchTarget};
-use claude_watch_runtime::{channel_enforcer::{LocalTunnelEnforcer, TunnelStream},
+use agent_watch_runtime::{channel_enforcer::{LocalTunnelEnforcer, TunnelStream},
     channel_supervisor::{ChannelSupervisor, SupervisionEvent}, native, sandbox_launch::{ApprovedCliSource, SandboxLaunchRegistry, build_helper_verifier_from_manifest},
     storage::{Paths, StateStore}};
-use claude_watch_system::{inspect_process_identity, sha256_file_hex, ProcessKernelIdentity};
+use agent_watch_system::{inspect_process_identity, sha256_file_hex, ProcessKernelIdentity};
 use serde_json::json;
 use std::{collections::BTreeMap, fs, io::{BufRead, BufReader, Read, Write}, net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::symlink, path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio},
@@ -34,7 +34,7 @@ impl TargetProcess {
         // proc_pidpath becomes unavailable after unlink. Birth + UID + kernel
         // audit token still prove this is the same responding exec lifetime;
         // this never substitutes for the missing FILE proof in network admission.
-        assert!(claude_watch_system::process_audit_token_matches(self.identity.pid, self.identity.uid,
+        assert!(agent_watch_system::process_audit_token_matches(self.identity.pid, self.identity.uid,
             self.identity.start_seconds, self.identity.start_microseconds, &self.identity.audit_token));
         if let Some(current) = inspect_process_identity(self.child.id()) { assert_eq!(current, self.identity); }
     }
@@ -45,7 +45,7 @@ struct Fixture {
     root: PathBuf, store: StateStore, registry: Arc<SandboxLaunchRegistry>, enforcer: Arc<LocalTunnelEnforcer>,
     supervisor: Option<ChannelSupervisor>, policy: PolicyVersion, helper: PathBuf, alias: PathBuf, a: PathBuf, b: PathBuf,
     gateway: SocketAddr, upstream: SocketAddr, stop: Arc<AtomicBool>, workers: Vec<thread::JoinHandle<()>>, now: f64,
-    listeners: Vec<claude_watch_system::ListenerWorker>,
+    listeners: Vec<agent_watch_system::ListenerWorker>,
     upstream_eof: Receiver<()>,
 }
 impl Drop for Fixture {
@@ -84,7 +84,7 @@ impl Fixture {
         let mut cfg = managed_cli_supervisor::config(&store, &upstream.to_string());
         if let Some(action) = action {
             cfg.policy_actions.insert("claude_close_ip".into(), action.into());
-            cfg = (claude_watch_runtime::config_store::ConfigStore { storage: store.clone() })
+            cfg = (agent_watch_runtime::config_store::ConfigStore { storage: store.clone() })
                 .save(cfg.value().unwrap()).unwrap();
         }
         let policy = ChannelSupervisor::compute_policy_version(&cfg).unwrap();
@@ -135,8 +135,8 @@ impl Fixture {
         self.registry.replace_approved_targets_with_cli_sources(BTreeMap::from([(path.clone(), sha.clone())]), BTreeMap::new(),
             vec![ApprovedCliSource { entry_path:self.alias.to_string_lossy().into_owned(), target:LaunchTarget::ClaudeCli, executable:path, fingerprint:sha }])
     }
-    fn discovery_manifest(&self,discovery:&claude_watch_runtime::target_discovery::DiscoveryHandle)->Vec<String> {
-        let reader=claude_watch_runtime::commands::SystemRunner::new(native::built_observer_path().unwrap()).unwrap();
+    fn discovery_manifest(&self,discovery:&agent_watch_runtime::target_discovery::DiscoveryHandle)->Vec<String> {
+        let reader=agent_watch_runtime::commands::SystemRunner::new(native::built_observer_path().unwrap()).unwrap();
         let snapshot=discovery.refresh(&reader,native::now());
         let manifest=discovery.approved_manifest(&snapshot).unwrap();
         println!("dynamic discovery revision {}: {} current targets, {:?}",manifest.revision,manifest.targets.len(),manifest.selection_issues);
@@ -147,7 +147,7 @@ impl Fixture {
             target_executable:executable.to_string_lossy().into_owned(), target_fingerprint:sha256_file_hex(executable).unwrap(),
             args:vec![self.gateway.port().to_string(), self.upstream.port().to_string()], cwd:Some(self.root.to_string_lossy().into_owned()),
             proxy_adaptation:ProxyAdaptationKind::EnvOnly, gateway_endpoint:self.gateway.to_string(), policy_version:self.policy.clone(),
-            vpn_epoch:Some(claude_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)), launch_nonce:uuid::Uuid::new_v4().to_string(), executor_boot_id:"managed-cli-boot".into(),
+            vpn_epoch:Some(agent_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)), launch_nonce:uuid::Uuid::new_v4().to_string(), executor_boot_id:"managed-cli-boot".into(),
             script_entry: None, script_fingerprint: None, interpreter: None, interpreter_fingerprint: None, script_source: None,
             desktop_sandbox_compat_no_sandbox: false, extra_deny_read_write_paths: vec![],
             block_external_bypasses: true, allow_loopback_oauth_callback: false, isolated_browser_profile_dir: None }
@@ -172,7 +172,7 @@ impl Fixture {
     }
     fn tokens(&self) -> Vec<BoundProcessToken> { self.registry.verified_family_tokens("claude", self.now + 0.1) }
     fn activate(&mut self) {
-        let cfg = (claude_watch_runtime::config_store::ConfigStore { storage: self.store.clone() }).load().unwrap();
+        let cfg = (agent_watch_runtime::config_store::ConfigStore { storage: self.store.clone() }).load().unwrap();
         self.supervisor = Some(managed_cli_supervisor::activate(&self.store, &cfg, self.enforcer.clone(), self.tokens(), self.now));
     }
     fn retarget(&mut self) {
@@ -211,7 +211,7 @@ impl Fixture {
 
 #[test]
 fn dynamic_caller_source_retarget_then_removal_uses_real_supervisor_cutoff() {
-    use claude_watch_runtime::target_discovery::{DiscoveryHandle,DiscoveryInputs};
+    use agent_watch_runtime::target_discovery::{DiscoveryHandle,DiscoveryInputs};
     use std::os::unix::fs::PermissionsExt;
     let mut fixture=Fixture::new();
     let versions=fixture.root.join(".local/share/claude/versions");fs::create_dir_all(&versions).unwrap();
@@ -264,12 +264,12 @@ fn unchanged_image_connections_reuse_verification_and_mutation_fails_closed() {
 fn alias_retarget_keeps_only_verified_live_old_instances() {
     let mut fixture = Fixture::new(); let mut old = fixture.launch(&fixture.a); fixture.activate(); old.command("OPEN", "OPENED");
     use fixture_inventory::{FixtureInventory, FixtureProcess};
-    use claude_watch_core::processes::Identity;
+    use agent_watch_core::processes::Identity;
     use std::sync::Mutex;
     let record = |kernel: &ProcessKernelIdentity| FixtureProcess { identity:Identity { pid:kernel.pid, parent:kernel.ppid, uid:kernel.uid,
         executable:kernel.executable_path.clone(), start_seconds:kernel.start_seconds, start_microseconds:kernel.start_microseconds, start_stamp:"owned-fixture".into() }, bundle:None, arguments:vec!["PRIVATE_FIXTURE_ARGUMENT".into()] };
     let records = Arc::new(Mutex::new(vec![record(&old.identity)]));
-    let mut sampler = claude_watch_runtime::sampler::Sampler::new(FixtureInventory(records.clone()), fixture.store.paths.clone());
+    let mut sampler = agent_watch_runtime::sampler::Sampler::new(FixtureInventory(records.clone()), fixture.store.paths.clone());
     sampler.processes().unwrap();
     fixture.retarget(); old.command("OPEN", "OPENED");
     let mut current = fixture.launch(&fixture.b);
@@ -284,15 +284,15 @@ fn alias_retarget_keeps_only_verified_live_old_instances() {
     let tokens = fixture.tokens();
     let report = fixture.registry.identity_report(true, true, true);
     assert!(!report.can_enable_production_backend(), "component fixture cannot establish actual I03");
-    fixture.supervisor.as_mut().unwrap().set_family_coverage_scope("claude", Some(claude_watch_core::channel::BackendCoverageScope {
-        backend:claude_watch_core::channel::NetworkBackendKind::Seatbelt, configured_entries:vec!["claude-cli".into()],
+    fixture.supervisor.as_mut().unwrap().set_family_coverage_scope("claude", Some(agent_watch_core::channel::BackendCoverageScope {
+        backend:agent_watch_core::channel::NetworkBackendKind::Seatbelt, configured_entries:vec!["claude-cli".into()],
         protected_pids:tokens.iter().map(|token| token.pid).collect(), unprotected_pids:vec![external_identity.pid],
         uncovered_boundaries:vec!["unmanaged_existing_processes".into()], server_identity_verified:report.gateway_server_identity_verified,
         gateway_endpoint_protection_verified:report.gateway_endpoint_protection_verified, gateway_endpoint_protection_method:report.gateway_endpoint_protection_method,
     }), fixture.now + 0.1);
     managed_cli_supervisor::inventory(fixture.supervisor.as_mut().unwrap(), tokens, fixture.now + 0.1);
     let producer = Identity { pid:std::process::id(), parent:1, uid:old.identity.uid, executable:"/fixture/test-producer".into(), start_seconds:1, start_microseconds:0, start_stamp:"fixture".into() };
-    let monitor = claude_watch_runtime::monitor_snapshot::assemble(&fixture.store, &round, &json!({}), &producer, "fixture", true, fixture.now + 0.2);
+    let monitor = agent_watch_runtime::monitor_snapshot::assemble(&fixture.store, &round, &json!({}), &producer, "fixture", true, fixture.now + 0.2);
     let rows = monitor["processes"].as_array().unwrap();
     let external_row = rows.iter().find(|row| row["pid"] == external_identity.pid).unwrap();
     assert_eq!(external_row["matchReason"], "supported_cli_alias"); assert_eq!(external_row["protection"]["state"], "unprotected");
@@ -313,7 +313,7 @@ fn alias_retarget_keeps_only_verified_live_old_instances() {
     records.lock().unwrap().retain(|record| record.identity.pid != old.identity.pid);
     let missing_image_round = sampler.processes().unwrap();
     assert!(!missing_image_round.targets.iter().any(|target| target.identity.pid == old.identity.pid));
-    let visible = claude_watch_runtime::monitor_snapshot::assemble(&fixture.store, &missing_image_round, &json!({}), &producer, "fixture", true, native::now());
+    let visible = agent_watch_runtime::monitor_snapshot::assemble(&fixture.store, &missing_image_round, &json!({}), &producer, "fixture", true, native::now());
     let failed = visible["processes"].as_array().unwrap().iter().find(|row| row["pid"] == old.identity.pid).expect("live failed instance must remain visible after image unlink");
     assert_eq!(failed["startSeconds"], old.identity.start_seconds); assert_eq!(failed["startMicroseconds"], old.identity.start_microseconds);
     assert_eq!(failed["matchReason"], "retained_lifetime"); assert_eq!(failed["protection"]["state"], "unprotected");
@@ -368,7 +368,7 @@ fn retired_image_mutation_and_exec_change_reject_old_proofs_and_keep_process_ali
 
 struct OwnedFork(ProcessKernelIdentity);
 impl Drop for OwnedFork {
-    fn drop(&mut self) { let _ = claude_watch_system::signal_bound_process(&self.0); }
+    fn drop(&mut self) { let _ = agent_watch_system::signal_bound_process(&self.0); }
 }
 
 fn export_case(name: &str, value: serde_json::Value) {
@@ -381,7 +381,7 @@ fn export_case(name: &str, value: serde_json::Value) {
 
 #[test]
 fn v1_supervisor_force_reaps_real_owned_main_and_fork_and_projects_receipt() {
-    use claude_watch_runtime::process_disposition::ProcessDispositionDispatcher;
+    use agent_watch_runtime::process_disposition::ProcessDispositionDispatcher;
     let mut fixture = Fixture::new();
     let mut target = fixture.launch(&fixture.a);
     let child_pid = target.command("FORK", "FORKED ").split_whitespace().nth(1).unwrap().parse().unwrap();
@@ -400,10 +400,10 @@ fn v1_supervisor_force_reaps_real_owned_main_and_fork_and_projects_receipt() {
     assert!(fixture.registry.verified_family_tokens("claude", native::now()).iter().any(|t| t.pid == child_pid));
 
     let observed_at = native::now();
-    let cfg = (claude_watch_runtime::config_store::ConfigStore { storage: fixture.store.clone() }).load().unwrap();
+    let cfg = (agent_watch_runtime::config_store::ConfigStore { storage: fixture.store.clone() }).load().unwrap();
     assert_eq!(cfg.close_action("egress_ip_changed", LaunchTarget::ClaudeCli.provider()), "force");
     let fresh_risk = managed_cli_supervisor::controlled_egress(&cfg, observed_at, "9.9.9.9", "US",
-        Some(claude_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
+        Some(agent_watch_core::vpn::VpnEpoch::new("vpn-obs-boot-1", 1)));
     let awaiting = supervisor.handle_event(SupervisionEvent::EnvironmentUpdated { egress:fresh_risk,
         local_guard:json!({"proxy":"ok","tun":"disabled","context_id":"ctx-vpn"}), observed_at }).unwrap();
     assert_eq!(awaiting.families["claude"].process_execution_state.as_deref(), Some("executing"),
@@ -445,7 +445,7 @@ fn v1_supervisor_force_reaps_real_owned_main_and_fork_and_projects_receipt() {
         assert!(observed.signal_sent_at.unwrap() <= observed.timestamp);
     }
     assert!(!target.child.wait().unwrap().success());
-    assert!(claude_watch_system::bound_lifetime_exited(&child.0));
+    assert!(agent_watch_system::bound_lifetime_exited(&child.0));
     let events = published_events::after(&supervisor.storage, 0);
     assert!(events.iter().any(|e| e.family_state.process_disposition_receipt.as_ref() == Some(outcome)));
     let replay = supervisor.handle_event(duplicate).unwrap();
@@ -463,11 +463,11 @@ fn v1_warn_vpn_mismatch_cuts_actual_flow_and_keeps_owned_process() {
     fixture.activate();
     target.command("OPEN", "OPENED");
     let at = fixture.now + 0.2;
-    let config = (claude_watch_runtime::config_store::ConfigStore { storage: fixture.store.clone() }).load().unwrap();
+    let config = (agent_watch_runtime::config_store::ConfigStore { storage: fixture.store.clone() }).load().unwrap();
     assert_eq!(config.close_action("egress_ip_changed", LaunchTarget::ClaudeCli.provider()), "warn");
     let mut observation = managed_cli_supervisor::sample_vpn_observation(at, 2);
     observation.upstream_endpoint = Some(config.proxy_url.clone());
-    observation.selected_node = claude_watch_core::vpn::ObservedField::Known("other-node".into());
+    observation.selected_node = agent_watch_core::vpn::ObservedField::Known("other-node".into());
     let before_cut = Instant::now();
     let snapshot = fixture.supervisor.as_mut().unwrap().handle_event(SupervisionEvent::VpnObservationUpdated {
         observation, observed_at:at }).unwrap();
@@ -531,7 +531,7 @@ fn spawn_script_fixture(mut command: Command) -> (TargetProcess, String) {
 
 #[test]
 fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
-    use claude_watch_runtime::{commands::SystemRunner, target_discovery::{DiscoveryHandle, DiscoveryInputs}};
+    use agent_watch_runtime::{commands::SystemRunner, target_discovery::{DiscoveryHandle, DiscoveryInputs}};
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
     let mut fixture = Fixture::new();
     let node = fs::canonicalize("/opt/homebrew/bin/node").expect("already-installed Node 26 interpreter");
@@ -665,10 +665,10 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
 
     let forked = main.command("FORK", "FORKED ").split_whitespace().nth(1).unwrap().parse().unwrap();
     let owned_fork = OwnedFork(inspect_process_identity(forked).unwrap());
-    assert!(claude_watch_system::bound_fork_only(&owned_fork.0));
+    assert!(agent_watch_system::bound_fork_only(&owned_fork.0));
     let execed = main.command("EXEC_OTHER", "EXECED ").split_whitespace().nth(1).unwrap().parse().unwrap();
     let exec_identity = inspect_process_identity(execed).unwrap();
-    assert!(!claude_watch_system::bound_fork_only(&exec_identity));
+    assert!(!agent_watch_system::bound_fork_only(&exec_identity));
     assert_eq!(exec_identity.executable_path, owned_fork.0.executable_path);
 
     // A second instance proves permission survives parent exit when the
@@ -702,8 +702,8 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
     let mut protected_pids: Vec<_> = live.iter().map(|member| member.pid).collect();
     protected_pids.sort_unstable();
     protected_pids.dedup();
-    let scope = claude_watch_core::channel::BackendCoverageScope {
-        backend: claude_watch_core::channel::NetworkBackendKind::Seatbelt,
+    let scope = agent_watch_core::channel::BackendCoverageScope {
+        backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
         configured_entries: vec![request.entry_id.clone()],
         protected_pids,
         unprotected_pids: vec![execed],
@@ -735,9 +735,9 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
         family:"claude".into(), observed_at:native::now(),
     }).unwrap();
     assert!(matches!(cutoff.families["claude"].display_state,
-        claude_watch_core::channel::ChannelMonitorDisplayState::Disconnecting
-        | claude_watch_core::channel::ChannelMonitorDisplayState::Blocked));
-    assert_eq!(cutoff.families["claude"].policy_sync_state, claude_watch_core::channel::PolicySyncState::Applied);
+        agent_watch_core::channel::ChannelMonitorDisplayState::Disconnecting
+        | agent_watch_core::channel::ChannelMonitorDisplayState::Blocked));
+    assert_eq!(cutoff.families["claude"].policy_sync_state, agent_watch_core::channel::PolicySyncState::Applied);
     assert_eq!(cutoff.families["claude"].coverage_scope, scope);
     assert_eq!(main.command("EOF", "EOF"), "EOF 1");
     fork_channel.command(b'E', "EOF 1");
@@ -755,9 +755,9 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
         main.assert_same_identity();
         fork_channel.command(b'P', "PONG");
         orphan_channel.command(b'P', "PONG");
-        assert!(claude_watch_system::process_audit_token_matches(orphan_pid, orphan.0.uid, orphan.0.start_seconds,
+        assert!(agent_watch_system::process_audit_token_matches(orphan_pid, orphan.0.uid, orphan.0.start_seconds,
             orphan.0.start_microseconds, &orphan.0.audit_token));
-        assert!(claude_watch_system::process_audit_token_matches(forked, owned_fork.0.uid, owned_fork.0.start_seconds,
+        assert!(agent_watch_system::process_audit_token_matches(forked, owned_fork.0.uid, owned_fork.0.start_seconds,
             owned_fork.0.start_microseconds, &owned_fork.0.audit_token));
         fixture.ordinary_control();
         samples += 1;
@@ -778,11 +778,11 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
 
 #[test]
 fn v1_gateway_apply_failure_neither_authorizes_force_nor_hides_an_independent_exit() {
-    use claude_watch_core::{
+    use agent_watch_core::{
         channel::{ChannelEnforcementCommand, ChannelEnforcementReceipt, ChannelMonitorDisplayState},
         error::{CoreError, Result},
     };
-    use claude_watch_runtime::{channel_enforcer::ChannelEnforcer, process_disposition::ProcessDispositionDispatcher};
+    use agent_watch_runtime::{channel_enforcer::ChannelEnforcer, process_disposition::ProcessDispositionDispatcher};
 
     struct DenyRevocation(Arc<LocalTunnelEnforcer>, AtomicBool);
     impl ChannelEnforcer for DenyRevocation {
@@ -808,7 +808,7 @@ fn v1_gateway_apply_failure_neither_authorizes_force_nor_hides_an_independent_ex
         let mut target = fixture.launch(&fixture.a);
         fixture.now = native::now();
         fixture.enforcer.set_clock(native::now).unwrap();
-        let cfg = (claude_watch_runtime::config_store::ConfigStore { storage: fixture.store.clone() }).load().unwrap();
+        let cfg = (agent_watch_runtime::config_store::ConfigStore { storage: fixture.store.clone() }).load().unwrap();
         let injected = Arc::new(DenyRevocation(fixture.enforcer.clone(), AtomicBool::new(false)));
         let mut supervisor = managed_cli_supervisor::activate(&fixture.store,&cfg,injected.clone(),fixture.tokens(),fixture.now);
         let (tx, rx) = mpsc::channel();
@@ -828,7 +828,7 @@ fn v1_gateway_apply_failure_neither_authorizes_force_nor_hides_an_independent_ex
         } else {
             observation.sample_seq += 1;
             observation.epoch.change_generation += 1;
-            observation.selected_node = claude_watch_core::vpn::ObservedField::Known("different".into());
+            observation.selected_node = agent_watch_core::vpn::ObservedField::Known("different".into());
             supervisor.handle_event(SupervisionEvent::VpnObservationUpdated { observation,observed_at:at }).unwrap()
         };
         assert_eq!(initial.families["claude"].display_state,ChannelMonitorDisplayState::Failed);

@@ -1,7 +1,7 @@
 //! Process execution boundary. The flow never calls `std::process::Command`
 //! itself, so tests can answer every system call deterministically.
 use crate::blocked;
-use claude_watch_core::error::Result;
+use agent_watch_core::error::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

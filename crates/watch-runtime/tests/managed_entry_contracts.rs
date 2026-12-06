@@ -1,7 +1,7 @@
 #[path = "support/hardened_helper.rs"]
 mod hardened_helper;
 
-use claude_watch_core::{
+use agent_watch_core::{
     channel::PolicyVersion,
     controlled_launch::{
         AcceptedConnectionContext, ControlledLaunchRequest, ManagedInstanceState,
@@ -10,7 +10,7 @@ use claude_watch_core::{
     processes::LaunchTarget,
     vpn::VpnEpoch,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     managed_entry::{
         classify_process_protection_state, is_script_file, prepare_desktop_managed_launch,
         resolve_script_launcher_context, snapshot_running_processes,
@@ -23,7 +23,7 @@ use claude_watch_runtime::{
     },
     storage::{Paths, StateStore},
 };
-use claude_watch_system::{effective_uid, sha256_file_hex, SandboxPeerVerifier};
+use agent_watch_system::{effective_uid, sha256_file_hex, SandboxPeerVerifier};
 use std::{
     fs,
     net::{SocketAddr, TcpListener, TcpStream},
@@ -64,10 +64,10 @@ fn test_policy_version() -> PolicyVersion {
 #[test]
 #[ignore = "requires a read-only path to the observed ChatGPT build 28661"]
 fn chatgpt_28661_installed_components_block_both_desktop_aliases() {
-    use claude_watch_core::processes::Kind;
-    use claude_watch_runtime::{commands::SystemRunner, desktop_native::NativeDesktop, macos::Authority,
+    use agent_watch_core::processes::Kind;
+    use agent_watch_runtime::{commands::SystemRunner, desktop_native::NativeDesktop, macos::Authority,
         target_discovery::DiscoveryHandle};
-    use claude_watch_runtime::managed_entry_activation::{EntrySource, ManagedEntryActivationManager};
+    use agent_watch_runtime::managed_entry_activation::{EntrySource, ManagedEntryActivationManager};
     let installed = std::env::var_os("CW_COMPATIBILITY_TEST_BUNDLE").expect("set the installed bundle path");
     let (tmp, storage) = make_temp_store("cw-aperitif-preflight");
     let helper = tmp.0.join("watch-process-control");
@@ -327,7 +327,7 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
     let (_accepted, _) = gw_listener.accept().unwrap();
     let ctx = AcceptedConnectionContext {
         connection_id: 1,
-        protocol: claude_watch_core::channel::FlowTransportProtocol::TcpIpv4,
+        protocol: agent_watch_core::channel::FlowTransportProtocol::TcpIpv4,
         peer_addr,
         local_addr: gw_addr,
         listener_boot_id: boot_id.into(),
@@ -1013,7 +1013,7 @@ app.run()
     );
 
     // 8. Verify R5.1 `stage_deliverable_entries` creates `<watch_dir>/entries/{apps,bin}` and `entries-manifest.json`
-    let deliverables = claude_watch_runtime::managed_entry::stage_deliverable_entries(
+    let deliverables = agent_watch_runtime::managed_entry::stage_deliverable_entries(
         &store.paths.watch().join("entries"),
         std::slice::from_ref(&spec),
         &real_helper_dispatch,
@@ -1036,7 +1036,7 @@ app.run()
 
 #[test]
 fn n2_managed_entry_activation_lifecycle_preview_activate_status_deactivate() {
-    use claude_watch_runtime::managed_entry_activation::{EntryActivity, EntryShell, EntrySource, ManagedEntryActivationManager};
+    use agent_watch_runtime::managed_entry_activation::{EntryActivity, EntryShell, EntrySource, ManagedEntryActivationManager};
     let (tmp, store) = make_temp_store("cw-n2-activation");
     let root = fs::canonicalize(&tmp.0).unwrap();
     let shims = root.join("bin");
@@ -1046,7 +1046,7 @@ fn n2_managed_entry_activation_lifecycle_preview_activate_status_deactivate() {
     let rc = root.join(".zshrc");
     fs::write(&rc, b"# user bytes without newline").unwrap();
     let source = EntrySource::Cli { entry_path: original.clone(), executable: original.clone(),
-        sha256: sha256_file_hex(&original).unwrap(), kind: claude_watch_core::processes::Kind::ClaudeCode, script: false };
+        sha256: sha256_file_hex(&original).unwrap(), kind: agent_watch_core::processes::Kind::ClaudeCode, script: false };
     let mut manager = ManagedEntryActivationManager::new(store, root.join("watch-engine"), root.join("watch-sandbox-launcher"), None);
     manager.set_shims_dir(shims.clone());
     manager.set_shell(EntryShell::Zsh);
@@ -1200,8 +1200,8 @@ fn n3b_legacy_script_fields_cannot_replace_current_approval() {
 
 #[test]
 fn n2b_managed_entry_safety_conflicts_symlinks_tamper_rejection() {
-    use claude_watch_runtime::managed_entry_activation::{EntryActivity, EntrySource, ManagedEntryActivationManager};
-    use claude_watch_core::processes::Kind;
+    use agent_watch_runtime::managed_entry_activation::{EntryActivity, EntrySource, ManagedEntryActivationManager};
+    use agent_watch_core::processes::Kind;
     use std::os::unix::fs::symlink;
     let (tmp, store) = make_temp_store("cw-n2b-conflicts");
     let root = fs::canonicalize(&tmp.0).unwrap();
@@ -1221,7 +1221,7 @@ fn n2b_managed_entry_safety_conflicts_symlinks_tamper_rejection() {
         assert!(manager.activate(target, &source, &EntryActivity::default()).is_err());
         assert!(manager.deactivate(target).is_err());
     };
-    let forged = b"#!/bin/sh\n# CLAUDE WATCH MANAGED CLI ENTRY SHIM v2\nuser bytes\n";
+    let forged = b"#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM v2\nuser bytes\n";
     fs::write(&dest, forged).unwrap();
     blocked();
     assert_eq!(fs::read(&dest).unwrap(), forged);
@@ -1253,7 +1253,7 @@ fn n2b_managed_entry_safety_conflicts_symlinks_tamper_rejection() {
 
 #[test]
 fn n3c_unsupported_shell_script_never_enters_discovery_approvals() {
-    use claude_watch_runtime::{commands::SystemRunner, native, target_discovery::{DiscoveryHandle, DiscoveryInputs}};
+    use agent_watch_runtime::{commands::SystemRunner, native, target_discovery::{DiscoveryHandle, DiscoveryInputs}};
     let (tmp, _) = make_temp_store("cw-n3c-combos");
     let root = fs::canonicalize(&tmp.0).unwrap();
     let versions = root.join(".local/share/claude/versions");
@@ -1274,7 +1274,7 @@ fn n3c_unsupported_shell_script_never_enters_discovery_approvals() {
 
 #[test]
 fn container_sockets_and_cross_product_webcache_are_denied_and_controlled_browser_stays_out_of_ai_catalog() {
-    use claude_watch_runtime::{
+    use agent_watch_runtime::{
         commands::SystemRunner,
         native,
         target_discovery::{select_controlled_browser, DiscoveryHandle, DiscoveryInputs},

@@ -1,9 +1,9 @@
 //! GUI-compatible native DNS receipt command.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::ReadRunner,
     dns_probe,
     network_client::{NetworkClient, Transport},

@@ -11,7 +11,7 @@ use crate::{
     setup_progress::Phase,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::NetworkBackendKind,
     config::Config,
     error::{CoreError, Result},
@@ -198,7 +198,7 @@ pub fn confirm_reference(
         .into_iter()
         .filter_map(|v| {
             v.as_str()
-                .and_then(claude_watch_core::network::public_unicast)
+                .and_then(agent_watch_core::network::public_unicast)
         })
         .any(|ip| Some(ip.as_str()) != values["ip"].as_str());
     let country_changed = [&egress["trace"]["loc"], &egress["geo"]["country"]]
@@ -320,7 +320,7 @@ pub fn require_transport(local: &Value) -> Result<()> {
             ));
         }
     }
-    if text(local, "tun") != "ok" {
+    if !crate::managed_vpn::local_tun_satisfied(local) {
         return Err(err("proxy_unverified", "TUN 网卡或路由未确认；未联网"));
     }
     // The same native daemon liveness used by service-status and first-run
@@ -688,7 +688,7 @@ fn apply_inner<S: OnboardingSystem>(
             return Err(err("setting_unconfirmed", "系统设置应用后未能确认"));
         }
         if k == "language"
-            && claude_watch_core::audit::preferred_language(&final_local["app_language"]).as_deref()
+            && agent_watch_core::audit::preferred_language(&final_local["app_language"]).as_deref()
                 != Some("en-US")
         {
             return Err(err("setting_unconfirmed", "Claude 英文语言应用后未能确认"));
@@ -707,7 +707,7 @@ fn apply_inner<S: OnboardingSystem>(
         }
     }
     if options["apply_environment"] == true
-        && claude_watch_core::region::date_check(&final_local, Some(&desired.locale)) != "ok"
+        && agent_watch_core::region::date_check(&final_local, Some(&desired.locale)) != "ok"
     {
         return Err(err("setting_unconfirmed", "应用后的日期格式未能核对"));
     }

@@ -1,8 +1,8 @@
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     macos::Mutator,
     macos_mutations::{
         AdminCommand, DefaultsCommand, FixedMacosMutator, MutationRunner, StateRead,

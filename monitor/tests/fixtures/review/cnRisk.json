@@ -140,7 +140,7 @@
         "id": "routing",
         "name": "代理规则覆盖",
         "state": "unknown",
-        "detail": "TAG 运行配置不存在\n保存清单：Claude Watch/原版相同的 13 项域名；TAG 持久配置为加密容器，不能逐条比较",
+        "detail": "TAG 运行配置不存在\n保存清单：Agent Watch/原版相同的 13 项域名；TAG 持久配置为加密容器，不能逐条比较",
         "required": false,
         "scope": "规则配置；实际流量另见连接页",
         "current": "0/13 已覆盖",
@@ -567,7 +567,7 @@
     "services": [
       {
         "id": "guard",
-        "title": "Claude Watch 保镖",
+        "title": "Agent Watch 保镖",
         "state": "running",
         "detail": "后台及保护心跳有效；受控运行时核对会话 IP、中国风险与检测时效，命中阻断条件即退出 Claude。实际会话状态见下方。",
         "source": "本工具保护心跳 / 后台进程身份",

@@ -1,7 +1,7 @@
 //! Signed releases and bounded ZIP extraction. Network and installation are
 //! injected; an absent source/key is explicitly unconfigured, never online.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use rsa::sha2::{Digest, Sha256};
 use rsa::{pkcs1v15::VerifyingKey, pkcs8::DecodePublicKey, signature::Verifier, RsaPublicKey};
 use serde_json::Value;
@@ -478,10 +478,10 @@ pub fn version_tuple(v: &str) -> Result<(u64, u64, u64)> {
     Ok((n[0], n[1], n[2]))
 }
 fn safe_https(v: &str) -> bool {
-    claude_watch_core::release_source::is_safe_https_url(v)
+    agent_watch_core::release_source::is_safe_https_url(v)
 }
 fn archive_origin_ok(manifest_url: &str, archive_url: &str) -> bool {
-    claude_watch_core::release_source::archive_origin_allowed(manifest_url, archive_url)
+    agent_watch_core::release_source::archive_origin_allowed(manifest_url, archive_url)
 }
 fn safe_member(n: &str) -> Result<String> {
     let p = Path::new(n);
@@ -663,7 +663,7 @@ fn fetch_https_bounded_streaming(
                 .and_then(|base| base.join(location))
                 .map_err(|_| err("unsafe_update_redirect", "更新源跳转地址无效"))?
                 .to_string();
-            if !claude_watch_core::release_source::redirect_allowed(&current, &resolved) {
+            if !agent_watch_core::release_source::redirect_allowed(&current, &resolved) {
                 return Err(err(
                     "unsafe_update_redirect",
                     "更新源跳转目标不在受控白名单中",

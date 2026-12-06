@@ -7,8 +7,8 @@ use crate::{
     receipt_store::ReceiptStore,
     storage::StateStore,
 };
-pub use claude_watch_core::audit::Scope as AuditScope;
-use claude_watch_core::{
+pub use agent_watch_core::audit::Scope as AuditScope;
+use agent_watch_core::{
     audit::{self, AuditInput},
     config::Config,
     error::{CoreError, Result},
@@ -27,14 +27,14 @@ pub trait AuditSystem {
     fn local_for_target(
         &self,
         config: &Config,
-        _target: claude_watch_core::processes::LaunchTarget,
+        _target: agent_watch_core::processes::LaunchTarget,
     ) -> Result<Value> {
         self.local(config)
     }
     /// Bind guard sampling to the daemon's immutable process observation. The
     /// adapter still rechecks selected identities and network context now.
     fn local_from_process_round(
-        &self, config: &Config, target: claude_watch_core::processes::LaunchTarget,
+        &self, config: &Config, target: agent_watch_core::processes::LaunchTarget,
         round: &crate::sampler::ProcessRound,
     ) -> Result<Value> {
         self.local_from_process_round_with_max_age(
@@ -49,13 +49,13 @@ pub trait AuditSystem {
     /// `guard_listener` or `guard_identity_evidence` while still re-verifying
     /// live identities and network state.
     fn local_from_process_round_with_max_age(
-        &self, config: &Config, target: claude_watch_core::processes::LaunchTarget,
+        &self, config: &Config, target: agent_watch_core::processes::LaunchTarget,
         _round: &crate::sampler::ProcessRound,
         _max_round_age: f64,
     ) -> Result<Value> {
         self.local_for_target(config, target)
     }
-    fn network_and_local(&self, config: &Config, target: claude_watch_core::processes::LaunchTarget) -> Result<(Value, Value)> {
+    fn network_and_local(&self, config: &Config, target: agent_watch_core::processes::LaunchTarget) -> Result<(Value, Value)> {
         Ok((self.network()?, self.local_for_target(config, target)?))
     }
     fn online(&mut self, config: &Config, local: &Value) -> Result<Value>;
@@ -63,7 +63,7 @@ pub trait AuditSystem {
         &mut self,
         config: &Config,
         local: &Value,
-        _target: claude_watch_core::processes::LaunchTarget,
+        _target: agent_watch_core::processes::LaunchTarget,
     ) -> Result<Value> {
         self.online(config, local)
     }
@@ -74,7 +74,7 @@ pub trait AuditSystem {
         &mut self,
         config: &Config,
         local: &Value,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         refresh_stun: bool,
     ) -> Result<Value> {
         if refresh_stun {
@@ -174,7 +174,7 @@ impl AuditStore {
             system,
             zones,
             scope,
-            claude_watch_core::processes::LaunchTarget::ClaudeDesktop,
+            agent_watch_core::processes::LaunchTarget::ClaudeDesktop,
             options,
             None,
             false,
@@ -184,7 +184,7 @@ impl AuditStore {
         &self,
         system: &mut S,
         zones: &ZoneCatalog,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         options: AuditOptions,
     ) -> Result<Value> {
         self.collect_inner(system, zones, AuditScope::Full, target, options, None, false)
@@ -196,7 +196,7 @@ impl AuditStore {
         &self,
         system: &mut S,
         zones: &ZoneCatalog,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         options: AuditOptions,
         probe: P,
     ) -> Result<(Value, Option<T>)>
@@ -230,7 +230,7 @@ impl AuditStore {
         &self,
         system: &mut S,
         zones: &ZoneCatalog,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         options: AuditOptions,
     ) -> Result<(Value, Option<crate::guard_diagnostics::GuardRound>)> {
         self.collect_environment_with_stun(system, zones, target, options, false)
@@ -240,7 +240,7 @@ impl AuditStore {
         &self,
         system: &mut S,
         zones: &ZoneCatalog,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         options: AuditOptions,
         force_refresh_stun: bool,
     ) -> Result<(Value, Option<crate::guard_diagnostics::GuardRound>)> {
@@ -281,7 +281,7 @@ impl AuditStore {
         system: &mut S,
         zones: &ZoneCatalog,
         scope: AuditScope,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         options: AuditOptions,
         guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
         preview: bool,
@@ -303,7 +303,7 @@ impl AuditStore {
         system: &mut S,
         zones: &ZoneCatalog,
         scope: AuditScope,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         options: AuditOptions,
         guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
         preview: bool,
@@ -331,7 +331,7 @@ impl AuditStore {
         system: &mut S,
         zones: &ZoneCatalog,
         scope: AuditScope,
-        target: claude_watch_core::processes::LaunchTarget,
+        target: agent_watch_core::processes::LaunchTarget,
         mut options: AuditOptions,
         mut guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
         preview: bool,
@@ -367,7 +367,8 @@ impl AuditStore {
                 &self.storage, &config, &before, system.now(),
             ));
         }
-        let transport = before["proxy"] == "ok" && before["tun"] == "ok";
+        let transport =
+            before["proxy"] == "ok" && crate::managed_vpn::local_tun_satisfied(&before);
         // A launch must not read a cached UDP observation: re-probe first so the
         // gate judges a fresh round.  The periodic environment view skips this
         // and reuses the receipt, which is what keeps the STUN row stable.
@@ -436,12 +437,12 @@ impl AuditStore {
                     receipts.webrtc_status_for_network(before_context, observed_ip, check_now);
                 dns_status["state"] == "ok"
                     && webrtc_status["state"] == "ok"
-                    && claude_watch_core::receipts::network_reusable(
+                    && agent_watch_core::receipts::network_reusable(
                         &dns_receipt,
                         before_context,
                         observed_ip,
                     )
-                    && claude_watch_core::receipts::network_reusable(
+                    && agent_watch_core::receipts::network_reusable(
                         &webrtc_receipt,
                         before_context,
                         observed_ip,
@@ -449,12 +450,12 @@ impl AuditStore {
             };
         let mut bound_before = before.clone();
         if bound_before["evidence_network_bound"] == true {
-            if let Some(ip) = observed_ip.and_then(claude_watch_core::network::public_unicast) {
+            if let Some(ip) = observed_ip.and_then(agent_watch_core::network::public_unicast) {
                 bound_before["evidence_egress_ip"] = json!(ip);
             }
         }
         if refresh_stun && bound_before["evidence_network_bound"] == true && !before_context.is_empty() {
-            if let Some(ip) = observed_ip.and_then(claude_watch_core::network::public_unicast) {
+            if let Some(ip) = observed_ip.and_then(agent_watch_core::network::public_unicast) {
                 if online["stun"].is_object() {
                     let _ = receipts.record_stun_for_network(
                         &online["stun"],
@@ -614,7 +615,7 @@ impl AuditStore {
                     now,
                     confirmed_ip,
                 },
-                claude_watch_core::processes::LaunchTarget::ChatgptDesktop,
+                agent_watch_core::processes::LaunchTarget::ChatgptDesktop,
                 |v| format!("{v:.0}"),
             )?;
             preview["context_id"] = json!(context);

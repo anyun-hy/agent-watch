@@ -1,7 +1,7 @@
 //! Migration is read-only until explicitly saved. Retired or missing backend
 //! metadata must never enable a replacement execution path.
-use claude_watch_core::{channel::NetworkBackendKind, vpn::VpnExpectation};
-use claude_watch_runtime::{config_store::ConfigStore, storage::{Paths, StateStore}};
+use agent_watch_core::{channel::NetworkBackendKind, vpn::VpnExpectation};
+use agent_watch_runtime::{config_store::ConfigStore, storage::{Paths, StateStore}};
 use serde_json::json;
 use std::{fs, path::PathBuf};
 

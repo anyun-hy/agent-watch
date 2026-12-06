@@ -1,4 +1,4 @@
-use claude_watch_core::region::{valid_timezone_name, ZoneCatalog};
+use agent_watch_core::region::{valid_timezone_name, ZoneCatalog};
 use std::{fs::File, io::Read, path::Path};
 
 pub fn load_system_catalog() -> ZoneCatalog {

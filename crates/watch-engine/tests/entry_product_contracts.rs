@@ -1,9 +1,9 @@
 #![cfg(target_os = "macos")]
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     native,
     storage::{Paths, StateStore},
 };
-use claude_watch_system::{inspect_process_identity, sha256_file_hex};
+use agent_watch_system::{inspect_process_identity, sha256_file_hex};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -82,7 +82,7 @@ fn v2_product_entry_uses_selected_source_and_native_component_with_no_system_wri
     fs::create_dir(&home).unwrap();
     fs::create_dir(&resources).unwrap();
     let engine = resources.join("watch-engine");
-    fs::copy(env!("CARGO_BIN_EXE_claude-watch-engine"), &engine).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_agent-watch-engine"), &engine).unwrap();
     let helper = repo.join("target/debug/watch-sandbox-launcher");
     fs::copy(helper, resources.join("watch-sandbox-launcher")).unwrap();
     fs::copy(
@@ -376,7 +376,7 @@ fn v2_product_entry_uses_selected_source_and_native_component_with_no_system_wri
             || String::from_utf8_lossy(&wrapper_run.stderr).contains("backend_unhealthy")
     );
     assert!(ordinary.0.try_wait().unwrap().is_none());
-    assert!(claude_watch_runtime::managed_entry::snapshot_running_processes().unwrap()
+    assert!(agent_watch_runtime::managed_entry::snapshot_running_processes().unwrap()
         .iter().all(|process| Path::new(&process.executable) != exe));
     assert!(!store.paths.watch().join("state/managed-launch-instances.json").exists());
     assert_eq!(

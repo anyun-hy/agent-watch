@@ -25,7 +25,7 @@ bash -n monitor/build.sh monitor/package-dmg.sh tools/build-rust-components.sh
 
 echo '===== RUST COMPILE AND SAFE REGRESSIONS ====='
 command -v cargo >/dev/null || { echo 'cargo required' >&2; exit 1; }
-cargo check --locked -p claude-watch-core -p claude-watch-runtime -p claude-watch-engine -p claude-watch-installer
+cargo check --locked -p agent-watch-core -p agent-watch-runtime -p agent-watch-engine -p agent-watch-installer
 # Check the controller's OpenAI observation scope with a fake desktop.
 bash tools/run-exact-runtime-tests.sh controlled_contracts \
   observed_desktop_uses_shared_fresh_gate_and_only_creates_identity_leases

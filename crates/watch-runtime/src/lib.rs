@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 #[cfg(test)]
-extern crate self as claude_watch_runtime;
+extern crate self as agent_watch_runtime;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/support/managed_cli_supervisor.rs"]
 #[allow(dead_code)]

@@ -1,7 +1,7 @@
 //! Persists receipts under the same observations lock used by the legacy backend.
 //! The caller must supply a freshly sampled local context, not a saved target config.
 use crate::storage::StateStore;
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     receipts,
     risk::{self, SessionRiskInput},
@@ -16,9 +16,9 @@ impl ReceiptStore {
         self.storage.lock("observations", None)
     }
     /// Collection reuse is checked against the persisted sample and its original time.
-    pub fn probe_is_fresh(&self, kind: claude_watch_core::evidence::ProbeKind, context: &str,
+    pub fn probe_is_fresh(&self, kind: agent_watch_core::evidence::ProbeKind, context: &str,
         current_ip: Option<&str>, now: f64, since: Option<f64>) -> bool {
-        use claude_watch_core::evidence::ProbeKind;
+        use agent_watch_core::evidence::ProbeKind;
         let (file, stamp, context_key) = match kind {
             ProbeKind::Dns => ("dns-leak-receipt.json", "finished_at", "context"),
             ProbeKind::WebRtc => ("webrtc-risk-receipt.json", "sampled_at", "context_id"),
@@ -42,10 +42,10 @@ impl ReceiptStore {
     }
     /// A UI projection of the same persisted evidence used by audits. Historical
     /// addresses are explicitly separate from the current verdict and expiry.
-    pub fn evidence_item(&self, kind: claude_watch_core::evidence::ProbeKind,
-        context: &str, purpose: claude_watch_core::evidence::EvidencePurpose,
+    pub fn evidence_item(&self, kind: agent_watch_core::evidence::ProbeKind,
+        context: &str, purpose: agent_watch_core::evidence::EvidencePurpose,
         expected_ip: Option<&str>, current_ip: Option<&str>, now: f64) -> Result<Value> {
-        use claude_watch_core::evidence::{EvidencePurpose, ProbeKind};
+        use agent_watch_core::evidence::{EvidencePurpose, ProbeKind};
         let (dns, rtc) = self.probe_receipts();
         let receipt = if kind == ProbeKind::Dns { dns } else { rtc };
         let stored = receipt["schema"] == 1 && receipt["context_id"].as_str() == Some(context);
@@ -77,8 +77,8 @@ impl ReceiptStore {
             "stored":stored,"receipt":receipt,"probe":probe,
             "display_probe":historical,"diagnostic":diagnostic}))
     }
-    fn display_probe(kind: claude_watch_core::evidence::ProbeKind, receipt: &Value) -> Value {
-        use claude_watch_core::evidence::ProbeKind;
+    fn display_probe(kind: agent_watch_core::evidence::ProbeKind, receipt: &Value) -> Value {
+        use agent_watch_core::evidence::ProbeKind;
         let Some(finished) = receipt[if kind == ProbeKind::Dns { "finished_at" } else { "sampled_at" }].as_f64() else { return Value::Null };
         let mut observations = receipt["observations"].as_array().cloned().unwrap_or_default();
         if let Some(locals) = receipt.get("local_observations").and_then(Value::as_array) {
@@ -337,7 +337,7 @@ impl ReceiptStore {
             })
             .unwrap_or_else(|| empty.clone());
         let (dns, webrtc) = self.probe_receipts();
-        claude_watch_core::risk::probe_drift_for_network(
+        agent_watch_core::risk::probe_drift_for_network(
             &baseline_dns,
             &baseline_webrtc,
             &dns,

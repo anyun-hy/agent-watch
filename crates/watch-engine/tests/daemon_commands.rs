@@ -6,7 +6,7 @@ fn native_single_observation_publishes_only_in_private_home_and_cannot_impersona
     let home = std::env::temp_dir().join(format!("cw-engine-daemon-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&home).unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+        Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
             .args(args)
             .arg("--home")
             .arg(&home)
@@ -27,10 +27,10 @@ fn native_single_observation_publishes_only_in_private_home_and_cannot_impersona
     assert_eq!(value["rounds"], 1);
     assert_eq!(value["protection"], "observation_only");
     assert!(home
-        .join("Library/Application Support/ClaudeWatch/state/runtime-snapshot.json")
+        .join("Library/Application Support/AgentWatch/state/runtime-snapshot.json")
         .is_file());
     assert!(home
-        .join("Library/Application Support/ClaudeWatch/state/heartbeat")
+        .join("Library/Application Support/AgentWatch/state/heartbeat")
         .is_file());
     let read = run(&["snapshot"]);
     assert!(read.status.success());

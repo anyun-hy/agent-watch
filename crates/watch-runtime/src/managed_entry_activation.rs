@@ -8,7 +8,7 @@ use crate::{
     managed_entry_transaction::{commit, err, Change, Leaf, Object, Stamp},
     storage::{strict_json, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::BoundProcessToken,
     controlled_launch::{ManagedInstanceState, ManagedLaunchInstance},
     error::Result,
@@ -258,8 +258,45 @@ impl ManagedEntryActivationManager {
     }
     fn rc_block(&self, target: LaunchTarget) -> Result<String> {
         let t = target.as_str();
-        Ok(format!("\n# BEGIN CLAUDE WATCH MANAGED CLI ({t})\n. {}\n# END CLAUDE WATCH MANAGED CLI ({t})\n",
+        Ok(format!("\n# BEGIN AGENT WATCH MANAGED CLI ({t})\n. {}\n# END AGENT WATCH MANAGED CLI ({t})\n",
             shell_path(&self.fragment_path(target))?))
+    }
+    fn legacy_rc_blocks(&self, target: LaunchTarget) -> Result<Vec<String>> {
+        let t = target.as_str();
+        let current_frag = self.fragment_path(target);
+        let legacy_frag = self
+            .storage
+            .paths
+            .legacy_watch()
+            .join("entry-ownership")
+            .join(format!("{t}.sh"));
+        Ok(vec![
+            format!("\n# BEGIN CLAUDE WATCH MANAGED CLI ({t})\n. {}\n# END CLAUDE WATCH MANAGED CLI ({t})\n",
+                shell_path(&current_frag)?),
+            format!("\n# BEGIN CLAUDE WATCH MANAGED CLI ({t})\n. {}\n# END CLAUDE WATCH MANAGED CLI ({t})\n",
+                shell_path(&legacy_frag)?),
+        ])
+    }
+    fn matched_rc_block(&self, target: LaunchTarget, data: &[u8]) -> Result<Option<(String, usize)>> {
+        let t = target.as_str();
+        let new_marker = format!("AGENT WATCH MANAGED CLI ({t})");
+        let legacy_marker = format!("CLAUDE WATCH MANAGED CLI ({t})");
+        let new_count = count_bytes(data, new_marker.as_bytes());
+        let legacy_count = count_bytes(data, legacy_marker.as_bytes());
+        let block = self.rc_block(target)?;
+        if new_count == 2 && legacy_count == 0 {
+            if let Some(pos) = find_once(data, block.as_bytes()) {
+                return Ok(Some((block, pos)));
+            }
+        }
+        if legacy_count == 2 && new_count == 0 {
+            for legacy_block in self.legacy_rc_blocks(target)? {
+                if let Some(pos) = find_once(data, legacy_block.as_bytes()) {
+                    return Ok(Some((legacy_block, pos)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn ownership(&self, target: LaunchTarget, dest: &Path) -> Result<Option<(Ownership, Stamp)>> {
@@ -325,18 +362,18 @@ impl ManagedEntryActivationManager {
         let data = current
             .as_ref()
             .map_or(&[][..], |(bytes, _)| bytes.as_slice());
-        let block = self.rc_block(target)?;
-        let marker = format!("CLAUDE WATCH MANAGED CLI ({})", target.as_str());
+        let new_marker = format!("AGENT WATCH MANAGED CLI ({})", target.as_str());
+        let legacy_marker = format!("CLAUDE WATCH MANAGED CLI ({})", target.as_str());
         if expected {
-            if find_once(data, block.as_bytes()).is_none()
-                || count_bytes(data, marker.as_bytes()) != 2
-            {
+            if self.matched_rc_block(target, data)?.is_none() {
                 return Err(err(
                     "entry_shell_conflict",
                     "受控 shell 引用已改变或丢失，保留原配置",
                 ));
             }
-        } else if count_bytes(data, marker.as_bytes()) != 0 {
+        } else if count_bytes(data, new_marker.as_bytes()) != 0
+            || count_bytes(data, legacy_marker.as_bytes()) != 0
+        {
             return Err(err(
                 "entry_shell_conflict",
                 "shell 中已有未获所有权的同名入口标记",
@@ -401,7 +438,7 @@ impl ManagedEntryActivationManager {
     ) -> Result<Object> {
         match source {
             EntrySource::Cli { entry_path, .. } if target.cli() && target.accepts(source.kind()) => Ok(Object::File(format!(
-                "#!/bin/sh\n# CLAUDE WATCH MANAGED CLI ENTRY SHIM v2\nexport CW_SHIM_EXECUTABLE=\"$0\"\nexport {}={}\nexec {} launch --home {} --target {} --apply -- \"$@\"\n",
+                "#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM v2\nexport CW_SHIM_EXECUTABLE=\"$0\"\nexport {}={}\nexec {} launch --home {} --target {} --apply -- \"$@\"\n",
                 if target == LaunchTarget::ClaudeCli { "CLAUDE_CODE_BIN" } else { "CODEX_CLI_BIN" },
                 shell_path(entry_path)?, shell_path(&self.watch_engine_bin)?, shell_path(&self.storage.paths.home)?, target.as_str()
             ).into_bytes(), 0o755)),
@@ -437,7 +474,7 @@ impl ManagedEntryActivationManager {
         let dest = self.destination(target)?;
         let object = self.entry_object(target, source, &dest)?;
         let _lock = self.storage.lock("managed-entry", None)?;
-        if claude_watch_system::sha256_file_hex(source.executable()).as_deref()
+        if agent_watch_system::sha256_file_hex(source.executable()).as_deref()
             != Some(source.fingerprint())
         {
             return Err(err(
@@ -463,7 +500,7 @@ impl ManagedEntryActivationManager {
                 prior_shell.map(|s| s.fragment.clone()),
                 Some(Object::File(
                     format!(
-                        "# Claude Watch managed entry: {}\nexport PATH={}:\"$PATH\"\n",
+                        "# Agent Watch managed entry: {}\nexport PATH={}:\"$PATH\"\n",
                         target.as_str(),
                         shell_path(dest.parent().unwrap())?
                     )
@@ -602,8 +639,8 @@ impl ManagedEntryActivationManager {
             let (rc, current) = self.shell_state(target, shell.shell, true)?;
             let (mut bytes, old) =
                 current.ok_or_else(|| err("entry_shell_conflict", "原配置已丢失"))?;
-            let block = self.rc_block(target)?;
-            let start = find_once(&bytes, block.as_bytes())
+            let (block, start) = self
+                .matched_rc_block(target, &bytes)?
                 .ok_or_else(|| err("entry_shell_conflict", "原配置引用已改变"))?;
             bytes.drain(start..start + block.len());
             let replacement = if bytes.is_empty() && !shell.rc_originally_present {
@@ -794,7 +831,7 @@ pub fn observe_entry(
         let verified = !ambiguous && boot.zip(instance).is_some_and(|(boot, (i, child))| {
             let source_hash = i.script_fingerprint.as_deref().unwrap_or(&i.expected_fingerprint);
             if i.executor_boot_id != boot || !fresh(i.updated_at) || source_hash != source.fingerprint() { return false; }
-            let Some(live) = claude_watch_system::inspect_process_identity(identity.pid).filter(|live|
+            let Some(live) = agent_watch_system::inspect_process_identity(identity.pid).filter(|live|
                 live.uid == identity.uid && live.start_seconds == identity.start_seconds
                     && live.start_microseconds == identity.start_microseconds && live.executable_path == identity.executable)
             else { return false; };
@@ -805,7 +842,7 @@ pub fn observe_entry(
                 i.state == ManagedInstanceState::ExecVerified && i.has_verified_subtree_protection(boot, &policy)
                     && fresh(at) && i.controlled_subtree_pids.contains(&live.pid) && member.currently_verified
                     && member.verified_executable.as_deref() == Some(live.executable_path.as_str())
-                    && member.audit_identity_digest == claude_watch_system::sha256_bytes_hex(audit.as_bytes())
+                    && member.audit_identity_digest == agent_watch_system::sha256_bytes_hex(audit.as_bytes())
                     && child_tokens.iter().any(|token| {
                         matches!(token.role, ProcessRole::Child | ProcessRole::DesktopHelper)
                             && matches_live(token)

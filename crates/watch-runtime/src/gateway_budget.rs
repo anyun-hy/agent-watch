@@ -1,5 +1,5 @@
 //! Capacity is shared by both listeners and survives listener replacement.
-use claude_watch_core::channel::BoundProcessToken;
+use agent_watch_core::channel::BoundProcessToken;
 use std::{collections::BTreeMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 pub(crate) const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -185,7 +185,7 @@ impl Drop for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_core::processes::ProcessRole;
+    use agent_watch_core::processes::ProcessRole;
     #[test]
     fn gateway_budget_releases_attribution_source_body_and_flow_slots() {
         let budget = Arc::new(GatewayBudget::with_limits(Limits {

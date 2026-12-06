@@ -3,12 +3,12 @@
 //! Reads use the normal observation host; write paths construct an explicitly
 //! permitted host only after the request has acknowledged `--apply`.
 use crate::runtime::{host, require_apply, Host};
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     config::Config,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     config_store::{policy_digest, ConfigStore},
     macos::Authority,
     onboarding::{self, OnboardingSystem},
@@ -234,7 +234,7 @@ fn setup_apply(paths: Paths, request: &Request) -> Result<Value> {
 }
 
 fn sync_confirmed_environment_after_region_update(
-    storage: &claude_watch_runtime::storage::StateStore,
+    storage: &agent_watch_runtime::storage::StateStore,
     desired: &Config,
     measured_ip: Option<&str>,
 ) {
@@ -255,11 +255,11 @@ fn sync_confirmed_environment_after_region_update(
         }
     }
     confirmed["vpn_expectation"] = json!(desired.vpn_expectation);
-    confirmed["confirmed_at"] = json!(claude_watch_runtime::native::now());
+    confirmed["confirmed_at"] = json!(agent_watch_runtime::native::now());
     confirmed["values"]["country"] = json!(desired.country);
     confirmed["values"]["timezone"] = json!(desired.timezone);
     confirmed["values"]["locale"] = json!(desired.locale);
-    if let Some(ip) = measured_ip.and_then(claude_watch_core::network::public_unicast) {
+    if let Some(ip) = measured_ip.and_then(agent_watch_core::network::public_unicast) {
         confirmed["values"]["ip"] = json!(ip);
         confirmed["sources"]["ip"] = json!("环境设置同步确认");
         for family in ["claude", "openai"] {
@@ -280,7 +280,7 @@ fn sync_confirmed_environment_after_region_update(
     let _ = storage.atomic_json(&confirmed_path, &confirmed);
 }
 
-fn attach_last_repair_info(storage: &claude_watch_runtime::storage::StateStore, plan: &mut Value) {
+fn attach_last_repair_info(storage: &agent_watch_runtime::storage::StateStore, plan: &mut Value) {
     if let Ok(last) = storage.read_json(&storage.paths.base().join("last-repair.json"), Value::Null) {
         if last.get("status").and_then(Value::as_str) == Some("ok") {
             let has_restorable = last["actions"]

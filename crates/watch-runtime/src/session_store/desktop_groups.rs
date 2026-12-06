@@ -4,12 +4,12 @@
 use super::*;
 use crate::{config_store::ConfigStore, receipt_store::ReceiptStore};
 
-pub(crate) const GROUP: &str = claude_watch_core::session::GROUP_KEY;
-const CONTINUITY: &str = claude_watch_core::session::GROUP_CONTINUITY_KEY;
-pub const MAX_DESKTOP_MEMBERS: usize = claude_watch_core::session::MAX_DESKTOP_MEMBERS;
+pub(crate) const GROUP: &str = agent_watch_core::session::GROUP_KEY;
+const CONTINUITY: &str = agent_watch_core::session::GROUP_CONTINUITY_KEY;
+pub const MAX_DESKTOP_MEMBERS: usize = agent_watch_core::session::MAX_DESKTOP_MEMBERS;
 
 pub fn canonical_desktops(members: Vec<Desktop>) -> Result<Vec<Desktop>> {
-    claude_watch_core::session::canonical_desktops(members)
+    agent_watch_core::session::canonical_desktops(members)
 }
 
 pub fn observed_desktops(rows: &[(Desktop, bool, String)]) -> Result<Vec<Desktop>> {

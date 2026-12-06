@@ -11,5 +11,5 @@ fi
 command -v cargo >/dev/null || { echo 'cargo is required; no tests have run.' >&2; exit 1; }
 # Include the same warning and guard contracts as the standalone warning runner.
 bash tools/test-warning-regressions.sh
-cargo test --locked -p claude-watch-runtime --test multi_desktop_regressions -- --nocapture
-cargo test --locked -p claude-watch-runtime --test supervised_evidence_regressions -- --nocapture
+cargo test --locked -p agent-watch-runtime --test multi_desktop_regressions -- --nocapture
+cargo test --locked -p agent-watch-runtime --test supervised_evidence_regressions -- --nocapture

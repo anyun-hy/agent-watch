@@ -1,11 +1,11 @@
 //! Product commands for opt-in, user-owned controlled entry files.
 use crate::runtime;
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
     processes::LaunchTarget,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::{ReadCommand, ReadRunner},
     managed_entry_activation::{
         observe_entry, EntryActivity, EntryShell, EntrySource, ManagedEntryActivationManager,
@@ -32,7 +32,7 @@ fn verify_components(
     let root = engine
         .parent()
         .ok_or_else(|| CoreError::new("runtime_incomplete", "运行组件目录不存在"))?;
-    let dir = claude_watch_system::anchored_files::Dir::absolute(root, false)
+    let dir = agent_watch_system::anchored_files::Dir::absolute(root, false)
         .map_err(|_| CoreError::new("runtime_incomplete", "运行组件目录不安全"))?;
     let out = runner.run(
         ReadCommand::Plist(root.join("BuildInfo.plist")),
@@ -140,7 +140,7 @@ fn resolve(
         let executable = record
             .executable
             .ok_or_else(|| CoreError::new("entry_target_unverified", "未找到 CLI 执行文件"))?;
-        let sha256 = claude_watch_system::sha256_file_hex(&executable)
+        let sha256 = agent_watch_system::sha256_file_hex(&executable)
             .ok_or_else(|| CoreError::new("entry_target_unverified", "CLI 执行文件内容无法核验"))?;
         return Ok(EntrySource::Cli {
             entry_path: record.entry_path,
@@ -235,7 +235,7 @@ pub(crate) fn dispatch(request: &Request, storage: StateStore) -> Result<Value> 
         } else {
             "openai"
         };
-        let config_store = claude_watch_runtime::config_store::ConfigStore {
+        let config_store = agent_watch_runtime::config_store::ConfigStore {
             storage: storage.clone(),
         };
         let enable_flag = request.flag("enable");

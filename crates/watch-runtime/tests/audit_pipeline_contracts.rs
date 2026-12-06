@@ -1,5 +1,5 @@
-use claude_watch_core::{config::Config, error::Result, region::ZoneCatalog};
-use claude_watch_runtime::{
+use agent_watch_core::{config::Config, error::Result, region::ZoneCatalog};
+use agent_watch_runtime::{
     audit_store::{audit_matches_policy, AuditOptions, AuditScope, AuditStore, AuditSystem},
     receipt_store::ReceiptStore,
     session_store::SessionStore,
@@ -55,7 +55,7 @@ impl AuditSystem for ScopedFake {
         assert!(!include_webrtc, "scope must not refresh WebRTC");
         self.dns_refreshes += 1;
         if self.fail_refresh {
-            return Err(claude_watch_core::error::CoreError::new(
+            return Err(agent_watch_core::error::CoreError::new(
                 "daemon_unavailable",
                 "后台检测服务不可用",
             ));
@@ -189,7 +189,7 @@ impl AuditSystem for Fake {
 
 #[test]
 fn environment_previews_both_desktop_targets_from_one_observation() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     struct IndependentGuard {
         online_calls: usize,
         local_calls: std::cell::Cell<usize>,
@@ -198,7 +198,7 @@ fn environment_previews_both_desktop_targets_from_one_observation() {
     impl AuditSystem for IndependentGuard {
         fn check_preview_compatibility(&self, target: LaunchTarget) -> Result<()> {
             if target == LaunchTarget::ChatgptDesktop {
-                return Err(claude_watch_core::error::CoreError::new("desktop_sandbox_incompatible", "Aperitif"));
+                return Err(agent_watch_core::error::CoreError::new("desktop_sandbox_incompatible", "Aperitif"));
             }
             Ok(())
         }
@@ -253,7 +253,7 @@ fn environment_previews_both_desktop_targets_from_one_observation() {
         "even the internal display preview cannot authorize a launch"
     );
     assert_eq!(
-        claude_watch_core::session::verify_launch(
+        agent_watch_core::session::verify_launch(
             &audit["display_facts"]["chatgpt_preview"],
             &json!({}),
             &json!({}),
@@ -264,7 +264,7 @@ fn environment_previews_both_desktop_targets_from_one_observation() {
         .code,
         "display_receipt_not_authority"
     );
-    let output = claude_watch_runtime::environment_display::receipt(
+    let output = agent_watch_runtime::environment_display::receipt(
         &storage,
         audit,
         json!({"state":"locked"}),
@@ -337,7 +337,7 @@ fn environment_previews_both_desktop_targets_from_one_observation() {
 }
 #[test]
 fn environment_guard_diagnostics_do_not_change_audit_or_write_on_readonly_rounds() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     let root =
         std::env::temp_dir().join(format!("audit-guard-diagnostics-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
@@ -441,7 +441,7 @@ impl AuditSystem for GuardFlip {
 
 #[test]
 fn guard_round_records_both_decisions_without_changing_a_fluctuating_audit() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     let root = std::env::temp_dir().join(format!("audit-guard-flip-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let storage = StateStore::new(Paths::new(&root).unwrap());
@@ -499,7 +499,7 @@ fn guard_round_records_both_decisions_without_changing_a_fluctuating_audit() {
 
 #[test]
 fn retired_diagnostic_heartbeat_never_changes_environment_audit() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     use std::os::unix::fs::symlink;
     let root =
         std::env::temp_dir().join(format!("audit-guard-unreadable-{}", uuid::Uuid::new_v4()));
@@ -589,7 +589,7 @@ fn persisted_audit_has_context_and_observation_identity() {
 
 #[test]
 fn replacement_promotion_uses_the_real_launch_audit_pipeline() {
-    use claude_watch_core::{
+    use agent_watch_core::{
         processes::LaunchTarget,
         session::{Desktop, Identity, Phase},
     };
@@ -683,7 +683,7 @@ fn replacement_promotion_uses_the_real_launch_audit_pipeline() {
             &latest,
             &current(at + 0.6),
             at + 0.6,
-            claude_watch_core::processes::Provider::Claude,
+            agent_watch_core::processes::Provider::Claude,
         )
         .unwrap()
         .unwrap();
@@ -781,7 +781,7 @@ fn failed_samples_do_not_become_network_changes_but_positive_changes_still_block
             .collect_options(
                 &mut system,
                 &zones,
-                claude_watch_runtime::audit_store::AuditOptions {
+                agent_watch_runtime::audit_store::AuditOptions {
                     online: true,
                     persist: false,
                     launch: false,
@@ -797,7 +797,7 @@ fn failed_samples_do_not_become_network_changes_but_positive_changes_still_block
 
 #[test]
 fn target_specific_audits_cannot_overwrite_the_claude_page_receipts() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     let root = std::env::temp_dir().join(format!("audit-target-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let storage = StateStore::new(Paths::new(&root).unwrap());
@@ -849,7 +849,7 @@ impl AuditSystem for ChangingCli {
     fn local_for_target(
         &self,
         c: &Config,
-        _: claude_watch_core::processes::LaunchTarget,
+        _: agent_watch_core::processes::LaunchTarget,
     ) -> Result<Value> {
         let mut value = self.local(c)?;
         let n = self.reads.get();
@@ -878,7 +878,7 @@ fn cli_setting_change_is_local_to_cli_requirement_and_never_becomes_an_ip_mismat
                 reads: std::cell::Cell::new(0),
             },
             &serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap(),
-            claude_watch_core::processes::LaunchTarget::ClaudeCli,
+            agent_watch_core::processes::LaunchTarget::ClaudeCli,
             AuditOptions {
                 online: true,
                 persist: false,
@@ -908,7 +908,7 @@ mod evidence_fixture;
 
 #[test]
 fn phase1_same_receipt_is_displayable_but_cannot_pass_launch_audit_after_thirty_seconds() {
-    use claude_watch_runtime::background_evidence::{EvidenceSystem, ProbeKind};
+    use agent_watch_runtime::background_evidence::{EvidenceSystem, ProbeKind};
     let root=std::env::temp_dir().join(format!("audit-phase1-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let storage=StateStore::new(Paths::new(&root).unwrap());

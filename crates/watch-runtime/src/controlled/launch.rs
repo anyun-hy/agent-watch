@@ -1,7 +1,7 @@
 //! Controlled entry auditing and identity leases. The supervisor owns sessions.
 use super::*;
 use crate::accounts::chatgpt::{self, Profile, Slot};
-use claude_watch_core::processes::{Kind, Lease};
+use agent_watch_core::processes::{Kind, Lease};
 
 impl Controller {
     fn record_launch(&self, target: LaunchTarget, pid: u32, now: f64) -> Option<Value> {

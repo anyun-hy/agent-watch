@@ -1,7 +1,7 @@
 //! Compatibility contracts for persisted desktop groups. Live membership,
 //! policy and recovery are exercised through ChannelSupervisor in channel_pipeline_contracts.
-use claude_watch_core::{config::Config, processes::Provider, session::{Desktop, Phase, Session}};
-use claude_watch_runtime::{
+use agent_watch_core::{config::Config, processes::Provider, session::{Desktop, Phase, Session}};
+use agent_watch_runtime::{
     background_evidence::ProbeKind, config_store::{ConfigStore, policy_digest},
     receipt_store::ReceiptStore, session_store::{SessionStore, desktop_groups::{canonical_desktops, desktop_members, group_stamps}},
     storage::{Paths, StateStore},
@@ -77,7 +77,7 @@ impl Fixture {
         vec![(desktop(77,900),"fixture-77".into()),(desktop(78,900),"fixture-78".into())]
     }
     fn complete(&self, expected: &Session, bindings: &[(Desktop,String)], check: &Value)
-        -> claude_watch_core::error::Result<Option<Session>> {
+        -> agent_watch_core::error::Result<Option<Session>> {
         self.sessions().complete_group_recheck(expected, bindings, check,
             &egress(1003.,"1.1.1.1","JP"),1003.,Provider::Codex)
     }
@@ -109,7 +109,7 @@ fn a_late_group_audit_cannot_replace_a_newer_session_or_mandatory_risk() {
     for replacement in [true,false] {
         let f=Fixture::new(); let before=f.pending(); let mut current=before.clone();
         if replacement { current.session_id=uuid::Uuid::new_v4().to_string(); }
-        else { current.state=Phase::Locked; current.reason=Some(claude_watch_core::session::Reason::new("egress_country_cn","newer risk",1002.)); }
+        else { current.state=Phase::Locked; current.reason=Some(agent_watch_core::session::Reason::new("egress_country_cn","newer risk",1002.)); }
         f.store.atomic_json(&f.store.paths.session_for("openai"),&json!(current)).unwrap();
         assert!(f.complete(&before,&f.bindings(),&audit(&f.store,1003.,true,"1.1.1.1","JP")).unwrap().is_none());
         assert_eq!(f.sessions().load(1003.).unwrap(),Some(current));

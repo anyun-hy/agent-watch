@@ -152,7 +152,7 @@ class GuardRunnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls("cargo")
         self.assertEqual(len(calls), 4)
-        self.assertEqual(calls[0]["args"], ["check", "--locked", "-p", "claude-watch-runtime", "-p", "claude-watch-engine"])
+        self.assertEqual(calls[0]["args"], ["check", "--locked", "-p", "agent-watch-runtime", "-p", "agent-watch-engine"])
         self.assertIn("controlled_contracts", calls[1]["args"])
         self.assertIn("delegated_channel_expired_receipt_stays_closed_and_projects_pending_verification", calls[1]["args"])
         self.assertIn("--exact", calls[1]["args"])

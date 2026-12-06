@@ -25,7 +25,7 @@ impl<F: Fn() -> Value + Send + Sync> OnlineProbes for F {
 }
 
 /// Preserve the existing STUN receipt schema while making it directly usable
-/// as the `online["stun"]` fact consumed by `claude-watch-core`.
+/// as the `online["stun"]` fact consumed by `agent-watch-core`.
 pub fn stun_value(receipt: ProbeReceipt) -> Value {
     // Every field in `ProbeReceipt` is serializable data; failure would be a
     // programming error, not a network observation outcome.
@@ -52,7 +52,7 @@ pub fn default_stun_value() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use claude_watch_core::{
+    use agent_watch_core::{
         audit::{self, AuditInput},
         config::Config,
         error::Result,

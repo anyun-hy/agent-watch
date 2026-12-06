@@ -5,11 +5,11 @@ use std::{
 };
 #[test]
 fn standalone_diagnostics_do_not_need_home_or_account_config() {
-    let out = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+    let out = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
         .env_remove("HOME")
         .args([
             "--home",
-            "/no-such-claude-watch-home",
+            "/no-such-agent-watch-home",
             "diagnose-proxy",
             "--proxy",
             "ftp://127.0.0.1:7890",
@@ -22,7 +22,7 @@ fn standalone_diagnostics_do_not_need_home_or_account_config() {
 }
 #[test]
 fn oversized_stdin_is_a_diagnostic_configuration_error_before_transport() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
         .env_remove("HOME")
         .args(["diagnose-proxy", "--stdin-config"])
         .stdin(Stdio::piped())

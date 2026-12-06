@@ -156,7 +156,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_rust_sh
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 tools/rust_shadow.py \
-  --snapshot "$HOME/Library/Application Support/ClaudeWatch/state/proxy-snapshot.json" \
+  --snapshot "$HOME/Library/Application Support/AgentWatch/state/proxy-snapshot.json" \
   --report local/maintenance/rust-shadow-snapshot.json
 ```
 
@@ -180,4 +180,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/rust_shadow.py \
 
 测试写入使用隔离资料目录，实际保护仍由已安装后台承担；不能让两个自有版本同时控制真实账号或执行拦截。账号存档、事务恢复和进程控制必须有失败注入、旧 journal 兼容与回滚证据。正式服务切换、安装应用和 Git 提交按各次明确授权执行。完整目标在清单全部有充分证据前保持进行中。
 
-本地候选打包：`monitor/build.sh` 默认仍构建 `stable` 旧后台包。只有明确设定 `CW_BACKEND_VARIANT=rust-candidate CW_BUILD_ARCH=arm64` 才会调用 `tools/build-rust-components.sh`，将 Cargo 的 `claude-watch-engine` 和由该引擎 `--component-paths` 返回的两个原生组件一同放入候选 `.app`；组件缺失、路径不安全或校验不一致会中止构建。候选在 `BuildInfo.plist` 标记为 `rust-candidate`，不是发布包，不能据此进行安装、服务切换或声称完整迁移已经发布。
+本地候选打包：`monitor/build.sh` 默认仍构建 `stable` 旧后台包。只有明确设定 `CW_BACKEND_VARIANT=rust-candidate CW_BUILD_ARCH=arm64` 才会调用 `tools/build-rust-components.sh`，将 Cargo 的 `agent-watch-engine` 和由该引擎 `--component-paths` 返回的两个原生组件一同放入候选 `.app`；组件缺失、路径不安全或校验不一致会中止构建。候选在 `BuildInfo.plist` 标记为 `rust-candidate`，不是发布包，不能据此进行安装、服务切换或声称完整迁移已经发布。

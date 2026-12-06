@@ -1,9 +1,9 @@
 //! GUI-compatible, fixed-endpoint Net.Coffee receipt dispatch.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     network_client::{NetworkClient, Receipt, UreqTransport},
     storage::{Paths, StateStore},
 };
@@ -150,8 +150,8 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "kind": kind,
                 "query": query,
                 "sourceURL": "",
-                "queriedAt": claude_watch_runtime::native::now(),
-                "finishedAt": claude_watch_runtime::native::now(),
+                "queriedAt": agent_watch_runtime::native::now(),
+                "finishedAt": agent_watch_runtime::native::now(),
                 "status": "error",
                 "httpStatus": Value::Null,
                 "raw": "",
@@ -170,7 +170,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         "lookup" | "geoip" => network.metadata(kind, query),
         "trace" => network.trace("https://1.1.1.1/cdn-cgi/trace"),
         "risk" | "dns" => {
-            let now = claude_watch_runtime::native::now();
+            let now = agent_watch_runtime::native::now();
             Receipt {
                 kind: kind.into(),
                 query: query.into(),

@@ -32,11 +32,9 @@ struct SwitcherPage: View {
     @State private var showEnvironmentAdjustment = false
     @State private var showSettings = false
     @State private var policyProduct: MonitoredProduct = .claude
-    @State private var launchProduct: MonitoredProduct = .claude
     @State private var showSource = false
     @State private var importPreview: String?
     @State private var updateResult: String?
-    @State private var showAuditHistory = false
     @State private var showReview = false
     @State private var confirmation = false
     @State private var pendingTitle = ""
@@ -768,7 +766,6 @@ struct SwitcherPage: View {
                     .controlSize(.small)
             }
             .padding(.horizontal, 4)
-            launchConditions
         }
     }
     private var claudeAccountCaption: String {
@@ -804,144 +801,6 @@ struct SwitcherPage: View {
                 }
             }
         )
-    }
-    private var selectedPolicyPreview: EnvironmentPolicyEvaluation? {
-        if launchProduct == .claude { return store.currentPolicyEvaluation }
-        guard let env = store.currentEnvironment,
-              let preview = env.chatgpt_policy_evaluation,
-              SwitcherStore.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: store.hasUnsavedSettings) else {
-            return nil
-        }
-        return preview
-    }
-    private var launchConditions: some View {
-        Surface(p) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    SectionHeading(title: "启动条件与会话核验", p: p)
-                    HStack(spacing: 4) {
-                        ForEach(MonitoredProduct.allCases) { product in
-                            let selected = launchProduct == product
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.15)) { launchProduct = product }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 13)
-                                    Text(product.title)
-                                        .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
-                                }
-                                .foregroundStyle(selected ? p.text : p.secondary)
-                                .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(3)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
-                    Spacer()
-                    Button { Task { await store.checkLaunchConditions() } } label: { Label("重新核验条件", systemImage: "checklist") }
-                        .disabled(store.busy || store.hasUnsavedSettings)
-                }
-                let session = store.sessionPresentation(for: launchProduct)
-                if let result = selectedPolicyPreview {
-                    TimelineView(.explicit(evidenceDisplayDates(until: result.expires_at))) { context in
-                        let expired = result.expires_at < context.date.timeIntervalSince1970
-                        VStack(alignment: .leading, spacing: 9) {
-                            launchSummary(session, product: launchProduct) {
-                                Label(expired ? "启动要求预览已过期" : result.ready ? "同轮启动要求已满足" : "同轮启动要求尚未满足",
-                                      systemImage: expired ? "clock" : result.ready ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                                    .foregroundStyle(expired ? p.secondary : result.ready ? p.mint : p.amber)
-                            }
-                            Text(tr("环境采样于 " + timeLabel(result.observed_at) + " · 受控启动时将独立重新核验"))
-                                .font(WatchTypography.small).foregroundStyle(p.secondary)
-                            ForEach(result.rows.filter { result.blocked.contains($0.id) }) { row in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Label(tr(row.name) + " · " + tr(row.statusLabel), systemImage: row.statusSymbol).font(WatchTypography.bodyStrong)
-                                    Text(tr(row.detail)).font(WatchTypography.caption)
-                                    if row.id == "ip_history" {
-                                        HStack(spacing: 8) {
-                                            Button {
-                                                Task {
-                                                    _ = await store.confirmBaseline()
-                                                }
-                                            } label: {
-                                                Label("核准此 IP 为新基准", systemImage: "checkmark.seal.fill")
-                                            }
-                                            .buttonStyle(.borderedProminent)
-                                            .controlSize(.small)
-                                            .disabled(store.busy)
-                                            Text("确认后将更新基准并重新核验启动条件").font(WatchTypography.small).foregroundStyle(p.secondary)
-                                        }.padding(.top, 4)
-                                    }
-                                }.foregroundStyle(expired ? p.secondary : p.amber)
-                            }
-                        }
-                    }
-                    if let facts = result.facts, facts.state == "fail" {
-                        InlineNotice(title: "同轮阻断原因", detail: facts.risks?.compactMap { $0.reason ?? $0.id }.joined(separator: "\n") ?? "当前保护事实未满足。",
-                                     symbol: "exclamationmark.shield", tint: p.red, p: p)
-                    }
-                } else {
-                    launchSummary(session, product: launchProduct) {
-                        Label("启动要求待检查", systemImage: "clock").foregroundStyle(p.secondary)
-                    }
-                    Text("尚未取得与当前环境同轮的 \(launchProduct.title) 启动要求预览。点击右上角「重新核验条件」或直接启动时将独立检查。")
-                        .font(WatchTypography.body).foregroundStyle(p.secondary)
-                    if !store.detectionError.isEmpty {
-                        Text(tr("本轮采样未完成：") + tr(store.detectionError)).font(WatchTypography.caption).foregroundStyle(p.amber)
-                    }
-                }
-                if session.tone == "danger" || session.tone == "warning" {
-                    Text(tr(session.detail)).font(WatchTypography.caption).foregroundStyle(session.tone == "danger" ? p.red : p.amber)
-                }
-                if !store.webRTCReceiptError.isEmpty && (selectedPolicyPreview?.ready != true || !isTransientReceiptMessage(store.webRTCReceiptError)) {
-                    InlineNotice(title: "WebRTC 当前保护判定未提交", detail: store.webRTCReceiptError,
-                                 symbol: "exclamationmark.shield", tint: p.amber, p: p)
-                }
-                DisclosureGroup("上次实际启动预检（历史）", isExpanded: $showAuditHistory) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let result = store.audit {
-                            TimelineView(.explicit(evidenceDisplayDates(until: result.expires_at))) { context in
-                                let expired = result.expires_at < context.date.timeIntervalSince1970
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label(expired ? "历史预检已过期，不代表当前环境" : "历史预检记录", systemImage: expired ? "clock.badge.exclamationmark" : "clock")
-                                        .foregroundStyle(expired ? p.secondary : p.amber)
-                                    Text(tr("采样于 ") + timeLabel(result.observed_at)).font(WatchTypography.small).foregroundStyle(p.secondary)
-                                    Text(tr(result.message)).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                                }
-                            }
-                        } else {
-                            Text("暂无实际启动预检记录。").font(WatchTypography.caption).foregroundStyle(p.secondary)
-                        }
-                        if !store.auditOperationMessage.isEmpty {
-                            Text(tr("本次启动预检结果：") + tr(store.auditOperationMessage))
-                                .font(WatchTypography.caption).foregroundStyle(store.failure ? p.amber : p.secondary)
-                        }
-                    }.padding(.top, 8)
-                }.disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
-                ForEach(store.background?.policy_issues ?? []) { issue in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(tr(issue.title), systemImage: "info.circle").font(WatchTypography.bodyStrong)
-                        Text(tr(issue.detail)).font(WatchTypography.caption)
-                    }.foregroundStyle(p.amber)
-                }
-            }
-        }
-    }
-    private func launchSummary<Readiness: View>(_ session: SessionProtectionPresentation,
-                                                 product: MonitoredProduct,
-                                                 @ViewBuilder readiness: () -> Readiness) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            readiness()
-            Divider().frame(height: 14)
-            Label(tr(session.title), systemImage: session.symbol)
-                .help(tr(session.detail)).accessibilityHint(tr(session.detail))
-            Spacer(minLength: 4)
-            PageLink(title: "查看代理与连接", p: p) { openNetwork(product) }.fixedSize()
-        }.font(WatchTypography.bodyStrong)
     }
 
     /// Per-criterion actions for a running Claude session. The backend

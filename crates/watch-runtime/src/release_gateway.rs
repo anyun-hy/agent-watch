@@ -2,8 +2,8 @@
 //! runs as the final user engine and proves the actual socket handoff before
 //! the daemon can start. This module is never called by ordinary sampling.
 use crate::release_native::{FixedCommand, FixedCommandExecutor, FixedOutput};
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_system::launchd_gateway::{GatewayInstallConfig, TRANSACTION_DIR};
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_system::launchd_gateway::{GatewayInstallConfig, TRANSACTION_DIR};
 use serde_json::Value;
 use std::{
     fs,
@@ -136,8 +136,8 @@ pub(crate) fn prepare_and_verify<E: FixedCommandExecutor>(
 ) -> Result<()> {
     let broker = regular_path(broker)?;
     let engine = regular_path(&runtime.join("watch-engine"))?;
-    if claude_watch_system::sha256_file_hex(&broker).as_deref() != Some(pins.broker_sha.as_str())
-        || claude_watch_system::sha256_file_hex(&engine).as_deref() != Some(pins.engine_sha.as_str())
+    if agent_watch_system::sha256_file_hex(&broker).as_deref() != Some(pins.broker_sha.as_str())
+        || agent_watch_system::sha256_file_hex(&engine).as_deref() != Some(pins.engine_sha.as_str())
     {
         return Err(error("gateway_authorization_mismatch", "待批准文件与已核验发行清单不符"));
     }
@@ -353,8 +353,8 @@ mod tests {
                 fs::copy(&c.program, prepared.join("watch-gateway-broker")).unwrap();
                 fs::write(prepared.join("config.json"), json!({
                     "schema_version":1,"gateway_port":1023,"engine_uid":501,"engine_executable":engine,
-                    "engine_sha256":claude_watch_system::sha256_file_hex(engine).unwrap(),"engine_cdhash":"1".repeat(40),
-                    "broker_sha256":claude_watch_system::sha256_file_hex(&c.program).unwrap(),"broker_cdhash":"2".repeat(40),
+                    "engine_sha256":agent_watch_system::sha256_file_hex(engine).unwrap(),"engine_cdhash":"1".repeat(40),
+                    "broker_sha256":agent_watch_system::sha256_file_hex(&c.program).unwrap(),"broker_cdhash":"2".repeat(40),
                 }).to_string()).unwrap();
                 json!({"prepared":true})
             } else if c.args.first().map(String::as_str) == Some("gateway-endpoint-check") {
@@ -368,7 +368,7 @@ mod tests {
             } else if c.program == Path::new("/usr/bin/osascript") {
                 let request = &c.args[c.args.len() - 11..];
                 let id = &request[6];
-                assert_eq!(request[2], claude_watch_system::sha256_file_hex(Path::new(&request[1])).unwrap());
+                assert_eq!(request[2], agent_watch_system::sha256_file_hex(Path::new(&request[1])).unwrap());
                 assert_eq!(request[10], "42");
                 if request[0] == "install" {
                     if self.lost_install_receipt {
@@ -414,8 +414,8 @@ mod tests {
         let broker = executor.root.0.join("broker");
         let runtime = executor.root.0.join("runtime");
         let pins = GatewayComponentPins {
-            engine_sha: claude_watch_system::sha256_file_hex(&runtime.join("watch-engine")).unwrap(),
-            broker_sha: claude_watch_system::sha256_file_hex(&broker).unwrap(),
+            engine_sha: agent_watch_system::sha256_file_hex(&runtime.join("watch-engine")).unwrap(),
+            broker_sha: agent_watch_system::sha256_file_hex(&broker).unwrap(),
         };
         prepare_and_verify(executor, &broker, &runtime, 501, &pins, state)
     }

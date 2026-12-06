@@ -1,6 +1,6 @@
 //! Read-only Mihomo HTTP transport. Fixed GET paths, literal loopback, no proxy or redirects.
 use crate::storage::strict_json;
-use claude_watch_core::{
+use agent_watch_core::{
     tag_config::{self, ControllerFastSnapshot, Credentials, API_PATHS},
     vpn::ObservationConsistency,
 };
@@ -217,7 +217,7 @@ impl Client {
         #[cfg(unix)]
         if let Some(sock_path) = self.credentials.unix_socket() {
             let mut candidates: Vec<std::path::PathBuf> = vec![sock_path.to_path_buf()];
-            let uid = claude_watch_system::effective_uid();
+            let uid = agent_watch_system::effective_uid();
             let default_sock = std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock"));
             if !candidates.contains(&default_sock) && default_sock.exists() {
                 candidates.push(default_sock);

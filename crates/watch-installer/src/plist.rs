@@ -5,7 +5,7 @@
 //! parser while still validating the file before any decision uses it.
 use crate::blocked;
 use crate::runner::{RunMode, Runner};
-use claude_watch_core::error::Result;
+use agent_watch_core::error::Result;
 use serde_json::Value;
 use std::path::Path;
 

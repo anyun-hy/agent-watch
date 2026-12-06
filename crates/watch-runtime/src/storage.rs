@@ -1,5 +1,5 @@
 //! Shared private storage and operation locks. All paths are anchored to an explicit home.
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde::{de, Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -42,6 +42,9 @@ impl Paths {
         Ok(Self { home })
     }
     pub fn watch(&self) -> PathBuf {
+        self.home.join("Library/Application Support/AgentWatch")
+    }
+    pub fn legacy_watch(&self) -> PathBuf {
         self.home.join("Library/Application Support/ClaudeWatch")
     }
     pub fn base(&self) -> PathBuf {
@@ -125,7 +128,39 @@ impl StateStore {
         }
         Ok(path.into())
     }
+    /// Atomically migrates a legacy `~/Library/Application Support/ClaudeWatch`
+    /// directory to `~/Library/Application Support/AgentWatch` on first use.
+    /// Does nothing when the new directory already exists or the legacy directory
+    /// is absent, not a regular directory, or owned by a different user.
+    pub fn migrate_legacy_watch_dir_if_needed(&self) -> Result<bool> {
+        let new_dir = self.paths.watch();
+        if fs::symlink_metadata(&new_dir).is_ok() {
+            return Ok(false);
+        }
+        let old_dir = self.paths.legacy_watch();
+        let old_meta = match fs::symlink_metadata(&old_dir) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(io_error(err)),
+        };
+        if !old_meta.is_dir() || old_meta.file_type().is_symlink() {
+            return Ok(false);
+        }
+        let home_meta = fs::symlink_metadata(&self.paths.home).map_err(io_error)?;
+        if old_meta.uid() != home_meta.uid() {
+            return Ok(false);
+        }
+        match fs::rename(&old_dir, &new_dir) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(_) if fs::symlink_metadata(&new_dir).is_ok() => Ok(false),
+            Err(err) => Err(io_error(err)),
+        }
+    }
     pub fn private_dir(&self, path: &Path) -> Result<()> {
+        if path.starts_with(self.paths.watch()) {
+            let _ = self.migrate_legacy_watch_dir_if_needed();
+        }
         self.guarded(path)?;
         let relative = path
             .strip_prefix(&self.paths.home)
@@ -415,6 +450,26 @@ mod lock_lifetime_tests {
         );
         drop(second);
         assert!(store.lock("session-guard", None).is_ok());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn migrates_legacy_claudewatch_dir_atomically_on_first_write() {
+        let home = std::env::temp_dir().join(format!("cw-legacy-migrate-{}", Uuid::new_v4()));
+        fs::create_dir(&home).unwrap();
+        let legacy = home.join("Library/Application Support/ClaudeWatch");
+        fs::create_dir_all(legacy.join("switcher")).unwrap();
+        fs::write(legacy.join("switcher/config.json"), b"{\"enabled\":true}").unwrap();
+
+        let store = StateStore::new(Paths::new(&home).unwrap());
+        assert!(store.migrate_legacy_watch_dir_if_needed().unwrap());
+        assert!(!legacy.exists());
+        assert_eq!(
+            fs::read_to_string(store.paths.config()).unwrap(),
+            "{\"enabled\":true}"
+        );
+        // Second invocation is a no-op once AgentWatch exists.
+        assert!(!store.migrate_legacy_watch_dir_if_needed().unwrap());
         fs::remove_dir_all(home).unwrap();
     }
 }

@@ -1,4 +1,4 @@
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     region::{self, ZoneCatalog},
     risk::{self, SessionRiskInput},
@@ -32,7 +32,7 @@ fn oracle(operation: &str, cases: &[Value]) -> Vec<Value> {
 
 #[test]
 fn stun_ipv4_ipv6_and_invalid_frames_match_legacy() {
-    use claude_watch_core::stun;
+    use agent_watch_core::stun;
     let transaction = [7u8; 12];
     let mut packets = Vec::new();
     for address in [

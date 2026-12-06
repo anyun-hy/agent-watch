@@ -97,8 +97,8 @@ jobs:
           set -euo pipefail
           python3 tools/generate-ai-policy-swift.py --check
           python3 tools/generate-i18n.py --check
-          cargo test -p claude-watch-core
-          cargo test -p claude-watch-runtime --test update_contracts --test update_permissions_regressions
+          cargo test -p agent-watch-core
+          cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions
 
       - name: Fetch & verify sing-box arm64 core (watch-vpn-core)
         shell: bash

@@ -10,7 +10,7 @@ use crate::{
     local_http::Client,
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS,
     error::{CoreError, Result},
     tag_config::Credentials,
@@ -475,7 +475,7 @@ impl HttpControllerVpnReader {
             return None;
         }
         if let Some(pid) = self.source_pid {
-            let proc_id = claude_watch_system::inspect_process_identity(pid)?;
+            let proc_id = agent_watch_system::inspect_process_identity(pid)?;
             return Some(format!(
                 "pid:{}:{}:{}",
                 proc_id.pid, proc_id.start_seconds, proc_id.start_microseconds
@@ -485,7 +485,7 @@ impl HttpControllerVpnReader {
             let rest = raw.strip_prefix("pid:")?;
             let parts: Vec<&str> = rest.split(':').collect();
             let pid = parts.first().and_then(|s| s.parse::<u32>().ok())?;
-            let proc_id = claude_watch_system::inspect_process_identity(pid)?;
+            let proc_id = agent_watch_system::inspect_process_identity(pid)?;
             if parts.len() >= 3 {
                 let exp_sec = parts[1].parse::<u64>().ok()?;
                 let exp_usec = parts[2].parse::<u32>().ok()?;
@@ -515,7 +515,7 @@ impl HttpControllerVpnReader {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() { return None; }
             let Some(pid) = probe(port, remaining) else { continue };
-            let Some((seconds, micros)) = claude_watch_system::process_start_time_any_user(pid)
+            let Some((seconds, micros)) = agent_watch_system::process_start_time_any_user(pid)
             else {
                 continue;
             };
@@ -523,7 +523,7 @@ impl HttpControllerVpnReader {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() { return None; }
             if probe(port, remaining) != Some(pid)
-                || claude_watch_system::process_start_time_any_user(pid) != Some((seconds, micros))
+                || agent_watch_system::process_start_time_any_user(pid) != Some((seconds, micros))
                 || Instant::now() >= deadline
             {
                 continue;
@@ -540,7 +540,7 @@ impl HttpControllerVpnReader {
                 .and_then(|url| url.port()) else { continue };
             if owners.iter().any(|(previous, _)| *previous == port) { continue; }
             let owner = kernel_listener_owner(&snapshot.evidence, port).and_then(|pid| {
-                let (seconds, micros) = claude_watch_system::process_start_time_any_user(pid)?;
+                let (seconds, micros) = agent_watch_system::process_start_time_any_user(pid)?;
                 Some((pid, seconds, micros))
             });
             owners.push((port, owner));
@@ -676,7 +676,7 @@ pub(crate) fn listener_owner_at(evidence: &CommandEvidence, port: u16, address: 
             pid = raw.parse::<u32>().ok().filter(|v| *v > 1);
         } else if let Some(endpoint) = line.strip_prefix('n') {
             let matches = address.map_or_else(|| accepted.iter().any(|value| value == endpoint), |expected|
-                endpoint == format!("*:{port}") || claude_watch_core::tag_flow::parse_endpoint(endpoint).ok()
+                endpoint == format!("*:{port}") || agent_watch_core::tag_flow::parse_endpoint(endpoint).ok()
                     .is_some_and(|(host, actual_port)| actual_port == port && host.parse::<std::net::IpAddr>().is_ok_and(|actual|
                         actual == expected || (actual.is_unspecified() && actual.is_ipv4() == expected.is_ipv4()))));
             if matches {
@@ -689,7 +689,7 @@ pub(crate) fn listener_owner_at(evidence: &CommandEvidence, port: u16, address: 
 
 pub(crate) fn kernel_listener_owner_at(kernel: &CommandEvidence, port: u16, address: std::net::IpAddr) -> Option<u32> {
     let empty = CommandEvidence { status:1, stdout:String::new(), stderr:String::new(), source:"lsof".into() };
-    let evidence = claude_watch_core::tag_flow::listener_fallback_for_address(empty, Some(kernel), port, address);
+    let evidence = agent_watch_core::tag_flow::listener_fallback_for_address(empty, Some(kernel), port, address);
     listener_owner_at(&evidence, port, Some(address))
 }
 
@@ -790,10 +790,10 @@ pub fn vpn_controller_config_paths(home: &std::path::Path, proxy_mode: &str) -> 
 pub fn resolve_vpn_controller_credentials(
     storage: &StateStore,
     proxy_mode: &str,
-) -> claude_watch_core::error::Result<claude_watch_core::tag_config::Credentials> {
+) -> agent_watch_core::error::Result<agent_watch_core::tag_config::Credentials> {
     let home = &storage.paths.home;
     let candidates = vpn_controller_config_paths(home, proxy_mode);
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     let socket_candidates = vec![
         std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
         home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
@@ -806,9 +806,9 @@ pub fn resolve_vpn_controller_credentials(
         .find(|p| p.exists() && std::os::unix::net::UnixStream::connect(p).is_ok());
 
     for path in candidates.iter().filter(|p| is_yaml_credential_candidate(p)) {
-        if let Ok(Some(bytes)) = storage.read_bytes(path, claude_watch_core::tag_config::CONFIG_LIMIT) {
+        if let Ok(Some(bytes)) = storage.read_bytes(path, agent_watch_core::tag_config::CONFIG_LIMIT) {
             if let Ok(text) = String::from_utf8(bytes) {
-                if let Ok(mut creds) = claude_watch_core::tag_config::controller_credentials(&text) {
+                if let Ok(mut creds) = agent_watch_core::tag_config::controller_credentials(&text) {
                     if let Some(sock) = &live_socket {
                         let configured_dead = creds.unix_socket().map_or(true, |p| {
                             !p.exists() || std::os::unix::net::UnixStream::connect(p).is_err()
@@ -823,11 +823,11 @@ pub fn resolve_vpn_controller_credentials(
         }
     }
     if let Some(sock) = live_socket {
-        if let Ok(creds) = claude_watch_core::tag_config::Credentials::from_parts("127.0.0.1:9097", String::new()) {
+        if let Ok(creds) = agent_watch_core::tag_config::Credentials::from_parts("127.0.0.1:9097", String::new()) {
             return Ok(creds.with_unix_socket(sock));
         }
     }
-    Err(claude_watch_core::error::CoreError::new(
+    Err(agent_watch_core::error::CoreError::new(
         "vpn_controller_credentials_unavailable",
         "未找到可读的本地 VPN 控制器配置",
     ))
@@ -1217,7 +1217,7 @@ impl HttpControllerVpnReader {
     ) -> Result<VpnObservation> {
         let started = Instant::now();
         let deadline = started + VPN_OBSERVATION_BUDGET;
-        if claude_watch_system::process_start_time_any_user(expected_pid) != Some(expected_birth) {
+        if agent_watch_system::process_start_time_any_user(expected_pid) != Some(expected_birth) {
             return Err(CoreError::new(
                 "vpn_listener_owner_changed_during_sample",
                 "监听进程已退出或重启，需要完整重采",
@@ -1264,7 +1264,7 @@ impl HttpControllerVpnReader {
         if Instant::now() >= deadline {
             return Err(CoreError::new("vpn_observation_budget_exceeded", "稳态 VPN 观测超出预算"));
         }
-        if claude_watch_system::process_start_time_any_user(expected_pid) != Some(expected_birth) {
+        if agent_watch_system::process_start_time_any_user(expected_pid) != Some(expected_birth) {
             return Err(CoreError::new(
                 "vpn_listener_owner_changed_during_sample",
                 "稳态读取期间监听进程发生变化",
@@ -1613,7 +1613,7 @@ enum ControllerStream {
 }
 
 impl ControllerStream {
-    fn connect(creds: &claude_watch_core::tag_config::Credentials) -> std::io::Result<Self> {
+    fn connect(creds: &agent_watch_core::tag_config::Credentials) -> std::io::Result<Self> {
         if let Some(sock) = creds.unix_socket() {
             if let Ok(stream) = std::os::unix::net::UnixStream::connect(sock) {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
@@ -1665,11 +1665,11 @@ pub fn spawn_mihomo_log_stream_watcher<R, W>(
     mut on_wake: W,
 ) -> Result<std::thread::JoinHandle<()>>
 where
-    R: Fn() -> Option<claude_watch_core::tag_config::Credentials> + Send + 'static,
+    R: Fn() -> Option<agent_watch_core::tag_config::Credentials> + Send + 'static,
     W: FnMut() + Send + 'static,
 {
     let path = "/logs?level=info";
-    if !claude_watch_core::tag_config::is_allowed_stream_path(path) {
+    if !agent_watch_core::tag_config::is_allowed_stream_path(path) {
         return Err(CoreError::new("stream_path_disallowed", "控制接口日志流路径未允许"));
     }
     std::thread::Builder::new()
@@ -1803,7 +1803,7 @@ where
 /// that the local VPN controller's current mode, selector digest across all groups,
 /// resolved node/chain, and `load_balance_active == false` still match `expected`.
 pub fn verify_controller_matches_observation(
-    creds: claude_watch_core::tag_config::Credentials,
+    creds: agent_watch_core::tag_config::Credentials,
     group: &str,
     expected: &VpnObservation,
 ) -> std::result::Result<(), String> {
@@ -1914,7 +1914,7 @@ fn collect_group_leaf_nodes(
             continue;
         };
         if is_builtin_non_proxy_leaf(child_name)
-            || claude_watch_core::vpn_profile::is_informational_pseudo_node(child_name)
+            || agent_watch_core::vpn_profile::is_informational_pseudo_node(child_name)
         {
             continue;
         }
@@ -2019,11 +2019,11 @@ pub(crate) fn build_external_controller_options_payload(
             &mut seen_leaves,
             &mut nodes,
         );
-        let resolved_leaf = claude_watch_core::tag_config::resolve_chain(proxies, group_name)
+        let resolved_leaf = agent_watch_core::tag_config::resolve_chain(proxies, group_name)
             .and_then(|v| v.first().cloned());
         if let Some(ref leaf) = resolved_leaf {
             if !is_builtin_non_proxy_leaf(leaf)
-                && !claude_watch_core::vpn_profile::is_informational_pseudo_node(leaf)
+                && !agent_watch_core::vpn_profile::is_informational_pseudo_node(leaf)
                 && seen_leaves.insert(leaf.clone())
             {
                 nodes.push(leaf.clone());
@@ -2084,11 +2084,11 @@ pub(crate) fn build_external_controller_options_payload(
         active_group
             .as_deref()
             .and_then(|g| {
-                claude_watch_core::tag_config::resolve_chain(proxies, g)
+                agent_watch_core::tag_config::resolve_chain(proxies, g)
                     .and_then(|v| v.first().cloned())
             })
             .or_else(|| {
-                claude_watch_core::tag_config::resolve_chain(proxies, "GLOBAL")
+                agent_watch_core::tag_config::resolve_chain(proxies, "GLOBAL")
                     .and_then(|v| v.first().cloned())
             })
     };
@@ -2288,7 +2288,7 @@ mod tests {
     #[test]
     fn controller_tun_true_with_inactive_kernel_utun_is_mismatched() {
         use super::*;
-        use claude_watch_core::{
+        use agent_watch_core::{
             tag_config::Credentials,
             vpn::{compare_vpn, VpnExpectation, VpnMatch},
         };

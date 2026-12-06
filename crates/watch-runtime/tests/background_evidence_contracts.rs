@@ -1,9 +1,9 @@
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     session::{Desktop, Identity, Phase},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     background_evidence::{self, EvidenceSystem, ProbeKind},
     receipt_store::ReceiptStore,
     session_store::SessionStore,
@@ -141,7 +141,7 @@ impl EvidenceSystem for Fake {
     fn desktop_matches(&mut self, _: &Desktop) -> Result<bool> {
         Ok(self.running)
     }
-    fn channel_process_matches(&mut self, process: &claude_watch_core::channel::BoundProcessToken) -> Result<bool> {
+    fn channel_process_matches(&mut self, process: &agent_watch_core::channel::BoundProcessToken) -> Result<bool> {
         Ok(self.running && process.has_verified_audit_token())
     }
     fn desktop_unique_stamp(&mut self, _: &Desktop) -> Result<Option<String>> {
@@ -214,11 +214,11 @@ impl EvidenceSystem for RecheckFake {
                 .unwrap();
         }
         self.now += 1.;
-        let config = claude_watch_runtime::config_store::ConfigStore {
+        let config = agent_watch_runtime::config_store::ConfigStore {
             storage: self.store.clone(),
         }
         .load()?;
-        let policy = claude_watch_runtime::config_store::policy_digest(&config.value()?)?;
+        let policy = agent_watch_runtime::config_store::policy_digest(&config.value()?)?;
         let audit = json!({"ready":self.audit_ready,"policy":policy,"observed_at":self.now,"expires_at":self.now+30.,"context_id":"ctx","observation_id":"recheck-round","context_transition":{"state":"stable"},"egress_reference":{"ip":self.ip,"country":"JP","checked_at":self.now,"context":"ctx","source":"fixture"}});
         Ok((
             audit,
@@ -476,7 +476,7 @@ fn old_exit_sample_cannot_become_the_replacement_baseline() {
         stored.extra.get("recheck_baseline_pending"),
         Some(&json!(true))
     );
-    assert!(claude_watch_core::session::status(&stored, 1003., Some(true))["baseline"].is_null());
+    assert!(agent_watch_core::session::status(&stored, 1003., Some(true))["baseline"].is_null());
 }
 
 #[test]
@@ -484,17 +484,17 @@ fn old_launch_audit_cannot_authorize_the_replacement() {
     let f = Fixture::new();
     f.active(1000.);
     let (id, desktop) = replacement(&f);
-    let config = claude_watch_runtime::config_store::ConfigStore {
+    let config = agent_watch_runtime::config_store::ConfigStore {
         storage: f.store.clone(),
     }
     .load()
     .unwrap();
     let policy =
-        claude_watch_runtime::config_store::policy_digest(&config.value().unwrap()).unwrap();
+        agent_watch_runtime::config_store::policy_digest(&config.value().unwrap()).unwrap();
     let audit = json!({"ready":true,"policy":policy,"observed_at":1001.,"expires_at":1030.,"context_id":"ctx","context_transition":{"state":"stable"},"egress_reference":{"ip":"1.1.1.1","country":"JP","checked_at":1001.,"context":"ctx"}});
     let sessions = SessionStore::new(f.store.clone());
     let error = sessions
-        .complete_recheck(&id, &desktop, "fixture", &audit, &egress(1003.), 1003., claude_watch_core::processes::Provider::Claude)
+        .complete_recheck(&id, &desktop, "fixture", &audit, &egress(1003.), 1003., agent_watch_core::processes::Provider::Claude)
         .unwrap_err();
     assert_eq!(error.code, "egress_unconfirmed");
     assert_eq!(
@@ -508,17 +508,17 @@ fn old_dns_and_webrtc_receipts_cannot_authorize_the_replacement() {
     let f = Fixture::new();
     f.active(1000.);
     let (id, desktop) = replacement(&f);
-    let config = claude_watch_runtime::config_store::ConfigStore {
+    let config = agent_watch_runtime::config_store::ConfigStore {
         storage: f.store.clone(),
     }
     .load()
     .unwrap();
     let policy =
-        claude_watch_runtime::config_store::policy_digest(&config.value().unwrap()).unwrap();
+        agent_watch_runtime::config_store::policy_digest(&config.value().unwrap()).unwrap();
     let audit = json!({"ready":true,"policy":policy,"observed_at":1003.,"expires_at":1030.,"context_id":"ctx","context_transition":{"state":"stable"},"egress_reference":{"ip":"1.1.1.1","country":"JP","checked_at":1003.,"context":"ctx"}});
     let sessions = SessionStore::new(f.store.clone());
     let error = sessions
-        .complete_recheck(&id, &desktop, "fixture", &audit, &egress(1003.), 1003., claude_watch_core::processes::Provider::Claude)
+        .complete_recheck(&id, &desktop, "fixture", &audit, &egress(1003.), 1003., agent_watch_core::processes::Provider::Claude)
         .unwrap_err();
     assert_eq!(error.code, "risk_evidence_unavailable");
     assert_eq!(
@@ -529,7 +529,7 @@ fn old_dns_and_webrtc_receipts_cannot_authorize_the_replacement() {
 
 #[test]
 fn slow_recheck_cannot_block_or_overwrite_confirmed_ip_risk() {
-    use claude_watch_core::session::Identity;
+    use agent_watch_core::session::Identity;
     use std::time::{Duration, Instant};
     let f = Fixture::new();
     f.active(1000.);
@@ -713,7 +713,7 @@ fn background_reuses_network_bound_success_without_periodic_probe_refresh() {
 
 #[test]
 fn channel_sessions_refresh_probes_for_cli_and_desktop_without_a_window_identity() {
-    use claude_watch_core::{channel::BoundProcessToken, processes::ProcessRole};
+    use agent_watch_core::{channel::BoundProcessToken, processes::ProcessRole};
     for role in [ProcessRole::Cli, ProcessRole::DesktopMain] {
         let fixture = Fixture::new(); fixture.active(1000.);
         let sessions = SessionStore::new(fixture.store.clone());
@@ -905,14 +905,14 @@ fn collector_failure_never_refreshes_old_safe_time_and_real_dns_risk_still_block
     assert!(risk.reason.unwrap().code.contains("dns"));
 }
 
-fn request(purpose: claude_watch_core::evidence::EvidencePurpose, force: bool) -> claude_watch_core::evidence::EvidenceRequest {
-    use claude_watch_core::evidence::*;
+fn request(purpose: agent_watch_core::evidence::EvidencePurpose, force: bool) -> agent_watch_core::evidence::EvidenceRequest {
+    use agent_watch_core::evidence::*;
     EvidenceRequest { schema:1,id:"contract".into(),action:EvidenceAction::Refresh,purpose,
         kinds:vec![ProbeKind::Dns,ProbeKind::WebRtc],expected_context:Some("ctx".into()),expected_ip:None,force }
 }
 #[test]
 fn standalone_cold_start_uses_receipt_store_without_operation_lock_and_rejects_changed_context() {
-    use claude_watch_core::evidence::EvidencePurpose;
+    use agent_watch_core::evidence::EvidencePurpose;
     let f = Fixture::new();
     let mut system = Fake { now:1000., ..Default::default() };
     assert_eq!(background_evidence::refresh_active_session(&f.store,&mut system).unwrap()["status"], "idle");
@@ -931,7 +931,7 @@ fn standalone_cold_start_uses_receipt_store_without_operation_lock_and_rejects_c
 }
 #[test]
 fn current_timeout_replaces_success_but_retains_display_only_history() {
-    use claude_watch_core::evidence::EvidencePurpose;
+    use agent_watch_core::evidence::EvidencePurpose;
     let f=Fixture::new();
     let mut system=Fake::default();
     background_evidence::serve_evidence_request(&f.store,&mut system,&request(EvidencePurpose::Display,true)).unwrap();
@@ -946,7 +946,7 @@ fn current_timeout_replaces_success_but_retains_display_only_history() {
 }
 #[test]
 fn display_and_launch_expiry_use_identical_persisted_receipt_and_original_clock() {
-    use claude_watch_core::evidence::{EvidenceAction,EvidencePurpose};
+    use agent_watch_core::evidence::{EvidenceAction,EvidencePurpose};
     let f=Fixture::new();let mut system=Fake::default();
     background_evidence::serve_evidence_request(&f.store,&mut system,&request(EvidencePurpose::Display,true)).unwrap();
     let mut query=request(EvidencePurpose::Display,false);query.action=EvidenceAction::Inspect;
@@ -964,7 +964,7 @@ fn display_and_launch_expiry_use_identical_persisted_receipt_and_original_clock(
 }
 #[test]
 fn user_expected_ips_are_diagnostic_and_cannot_replace_context_or_protection_rules() {
-    use claude_watch_core::evidence::EvidencePurpose;
+    use agent_watch_core::evidence::EvidencePurpose;
     let f=Fixture::new();let mut system=Fake::default();
     let mut req=request(EvidencePurpose::Display,true);req.expected_ip=Some("8.8.8.8, 9.9.9.9".into());
     let output=background_evidence::serve_evidence_request(&f.store,&mut system,&req).unwrap();

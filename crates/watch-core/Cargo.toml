@@ -1,10 +1,10 @@
 [package]
-name = "claude-watch-core"
+name = "agent-watch-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Pure, non-authoritative Claude Watch policy evaluation"
+description = "Pure, non-authoritative Agent Watch policy evaluation"
 
 [dependencies]
 serde.workspace = true

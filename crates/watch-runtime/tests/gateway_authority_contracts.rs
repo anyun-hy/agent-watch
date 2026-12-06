@@ -1,5 +1,5 @@
-use claude_watch_core::{channel::*, processes::ProcessRole};
-use claude_watch_runtime::{
+use agent_watch_core::{channel::*, processes::ProcessRole};
+use agent_watch_runtime::{
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer},
     storage::{Paths, StateStore},
 };
@@ -59,7 +59,7 @@ fn enforcer() -> LocalTunnelEnforcer {
 }
 #[test]
 fn first_flow_capture_catalog_matches_core_classification() {
-    use claude_watch_core::{process_roots::{self, Classification, RootEvidence, TrustedCliPaths}, processes::Identity};
+    use agent_watch_core::{process_roots::{self, Classification, RootEvidence, TrustedCliPaths}, processes::Identity};
     use std::path::Path;
     let home = "/Users/capture-fixture";
     let aliases = process_roots::cli_aliases(Path::new(home));
@@ -180,7 +180,7 @@ fn strict_permission_requires_the_audit_identity_and_duplicate_payload_is_exact(
 
 #[test]
 fn failed_inventory_revokes_but_retains_managed_cli_membership() {
-    use claude_watch_runtime::channel_supervisor::{ChannelSupervisor, SupervisionEvent};
+    use agent_watch_runtime::channel_supervisor::{ChannelSupervisor, SupervisionEvent};
     let root = std::env::temp_dir().join(format!("cw-inventory-contract-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
     let store = StateStore::new(Paths::new(&root).unwrap());
@@ -196,7 +196,7 @@ fn failed_inventory_revokes_but_retains_managed_cli_membership() {
         family: "claude".into(), observed_at: 101.,
     }).unwrap();
     assert_eq!(snapshot.families["claude"].permit_state, ChannelPermitState::Revoked);
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&store);
     assert_eq!(frame["families"]["claude"]["active_members"][0]["pid"], 1234);
     assert_eq!(frame["authoritative_permits"]["claude"]["reason_code"], "channel_inventory_incomplete");
     std::fs::remove_dir_all(root).unwrap();
@@ -266,7 +266,7 @@ fn explicit_proxy_connection_does_not_tunnel_upstream_back_to_itself() {
 }
 #[test]
 fn unchanged_observation_does_not_outrun_acknowledgements_but_identity_change_does() {
-    use claude_watch_runtime::channel_supervisor::{ChannelSupervisor, SupervisionEvent};
+    use agent_watch_runtime::channel_supervisor::{ChannelSupervisor, SupervisionEvent};
     let root = std::env::temp_dir().join(format!("cw-command-contract-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
     let store = StateStore::new(Paths::new(&root).unwrap());

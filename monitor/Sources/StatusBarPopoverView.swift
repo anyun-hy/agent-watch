@@ -205,7 +205,7 @@ struct StatusBarPopoverView: View {
         .foregroundStyle(p.text)
         .font(WatchTypography.caption)
         .environment(\.locale, displayPrefs.activeLocale)
-        .id("\(displayPrefs.effectiveLanguage.rawValue)-\(displayPrefs.fontScale.rawValue)")
+        .id(displayPrefs.effectiveLanguage.rawValue)
         .preferredColorScheme(dark ? .dark : .light)
     }
 

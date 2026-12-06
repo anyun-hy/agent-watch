@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use crate::storage::{sha256, OperationLock, StateStore};
-use claude_watch_core::{config::valid_loopback_proxy, network::public_unicast};
+use agent_watch_core::{config::valid_loopback_proxy, network::public_unicast};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -112,9 +112,9 @@ pub fn ipapi_key_status(store: &StateStore) -> Value {
 pub fn save_ipapi_key(
     store: &StateStore,
     raw_key: &str,
-) -> claude_watch_core::error::Result<Value> {
+) -> agent_watch_core::error::Result<Value> {
     let Some(clean) = valid_ipapi_key(raw_key) else {
-        return Err(claude_watch_core::error::CoreError::new(
+        return Err(agent_watch_core::error::CoreError::new(
             "invalid_api_key",
             "ipapi.is API Key 格式无效（需为 8-128 位字母或数字）",
         ));
@@ -131,7 +131,7 @@ pub fn save_ipapi_key(
     }))
 }
 
-pub fn clear_ipapi_key(store: &StateStore) -> claude_watch_core::error::Result<Value> {
+pub fn clear_ipapi_key(store: &StateStore) -> agent_watch_core::error::Result<Value> {
     let path = ipapi_key_path(store);
     store.guarded(&path)?;
     if path.exists() {
@@ -323,7 +323,7 @@ impl Transport for UreqTransport {
         let mut call = agent
             .get(&request.url)
             .header("Accept-Encoding", "identity")
-            .header("User-Agent", "ClaudeWatch-Diagnostics/1.0")
+            .header("User-Agent", "AgentWatch-Diagnostics/1.0")
             .header("Connection", "close");
         // ureq appends headers instead of replacing them. An explicit Accept
         // must replace the default so DNS JSON requests send exactly one.
@@ -1283,7 +1283,7 @@ impl<T: Transport> NetworkClient<T> {
         ) || url
             .strip_prefix("https://ipinfo.io/")
             .and_then(|path| path.strip_suffix("/json"))
-            .and_then(claude_watch_core::network::public_unicast)
+            .and_then(agent_watch_core::network::public_unicast)
             .is_some();
         if !allowed {
             return Receipt::error(

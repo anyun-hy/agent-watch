@@ -4,7 +4,7 @@ use crate::{
     commands::{ReadCommand, ReadRunner},
     storage::{Paths, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     process_roots::{self, TrustedCliPaths},
     processes::{Kind, LaunchTarget},
@@ -109,7 +109,7 @@ fn resolve_controlled_browser_bundle(
     if !canon_exe.starts_with(canon_bundle.join("Contents/MacOS")) || !executable_file(&canon_exe) {
         return None;
     }
-    let fingerprint = claude_watch_system::sha256_file_hex(&canon_exe)?;
+    let fingerprint = agent_watch_system::sha256_file_hex(&canon_exe)?;
     Some(ControlledBrowserSpec {
         app_name: app_name.to_string(),
         bundle_id: expected_bundle_id.to_string(),
@@ -221,15 +221,15 @@ pub trait ApplicationRegistry: Send + Sync {
     fn locations(
         &self,
         id: &str,
-    ) -> Result<claude_watch_system::application_locations::ApplicationLocations>;
+    ) -> Result<agent_watch_system::application_locations::ApplicationLocations>;
 }
 pub struct SystemApplicationRegistry;
 impl ApplicationRegistry for SystemApplicationRegistry {
     fn locations(
         &self,
         id: &str,
-    ) -> Result<claude_watch_system::application_locations::ApplicationLocations> {
-        claude_watch_system::application_locations::registered_applications(id)
+    ) -> Result<agent_watch_system::application_locations::ApplicationLocations> {
+        agent_watch_system::application_locations::registered_applications(id)
             .map_err(|_| CoreError::new("application_registry_unavailable", "系统应用登记暂不可读"))
     }
 }
@@ -413,7 +413,7 @@ impl DiscoverySnapshot {
                 } else {
                     trusted.codex.insert(path.into());
                 }
-                use claude_watch_core::processes::MatchReason;
+                use agent_watch_core::processes::MatchReason;
                 let reason = if r.source_kind == "verified_bundle_cli" {
                     MatchReason::VerifiedBundleComponent
                 } else if r.source_kind == "supported_alias"
@@ -564,8 +564,8 @@ pub const APPLICATION_REGISTRY_MAX_AGE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct ObservationState {
-    publications: claude_watch_system::network_events::LocalNotifications,
-    refresh_requests: claude_watch_system::network_events::LocalNotifications,
+    publications: agent_watch_system::network_events::LocalNotifications,
+    refresh_requests: agent_watch_system::network_events::LocalNotifications,
     enabled: AtomicBool,
     inputs: Mutex<ObservedInputs>,
     published: Mutex<Option<Arc<PublishedObservation>>>,
@@ -1949,14 +1949,14 @@ pub struct ApprovedDiscoveryManifest {
     pub targets: BTreeMap<String, String>,
     pub children: BTreeMap<String, String>,
     pub cli_sources: Vec<crate::sandbox_launch::ApprovedCliSource>,
-    pub script_combos: Vec<claude_watch_core::controlled_launch::ApprovedScriptCombo>,
+    pub script_combos: Vec<agent_watch_core::controlled_launch::ApprovedScriptCombo>,
     pub selection_issues: Vec<String>,
     pub needs_verification_retry: bool,
 }
 /// Publish the daemon's approved revision; readers cannot turn it into authority.
 pub fn publish_runtime_snapshot(store: &StateStore, snapshot: &DiscoverySnapshot,
     selection_issues: &[String], verification_pending: bool, approval_boot: &str,
-    script_approvals: &[claude_watch_core::controlled_launch::ApprovedScriptCombo]) -> Result<()> {
+    script_approvals: &[agent_watch_core::controlled_launch::ApprovedScriptCombo]) -> Result<()> {
     let _lock = store.lock("target-discovery-publication", None)?;
     store.atomic_json(&store.paths.watch().join("state/target-discovery.json"), &json!({
         "snapshot":snapshot,"selection_issues":selection_issues,"verification_pending":verification_pending,
@@ -2278,7 +2278,7 @@ impl DiscoveryHandle {
     /// The caller and daemon build exactly the same proof from the selected
     /// source, using a per-source content revision rather than scan order.
     pub fn selected_cli_proof(&self, snapshot: &DiscoverySnapshot, record: &DiscoveredTarget)
-        -> Result<(String, Option<claude_watch_core::controlled_launch::ApprovedScriptCombo>)> {
+        -> Result<(String, Option<agent_watch_core::controlled_launch::ApprovedScriptCombo>)> {
         let mut cache = self.0.lock().unwrap();
         ensure_current(&cache, snapshot, record)?;
         let path = record.executable.as_ref().ok_or_else(|| CoreError::new("cli_unavailable", "CLI 来源未核验"))?;
@@ -2686,8 +2686,8 @@ fn hint_object<'a>(hints: &'a mut serde_json::Value, key: &str) -> Result<&'a mu
 
 fn make_script_combo(cache: &mut DiscoveryCache, snapshot: &DiscoverySnapshot,
     record: &DiscoveredTarget, sha: &str)
-    -> Result<Option<claude_watch_core::controlled_launch::ApprovedScriptCombo>> {
-    use claude_watch_core::controlled_launch::{ApprovedScriptCombo, NODE_ESM_ENTRY_FORMAT};
+    -> Result<Option<agent_watch_core::controlled_launch::ApprovedScriptCombo>> {
+    use agent_watch_core::controlled_launch::{ApprovedScriptCombo, NODE_ESM_ENTRY_FORMAT};
     let Some(script) = record.script_entry.as_ref() else { return Ok(None); };
     let invalid = || CoreError::new("unsupported_launcher", "脚本入口形式或解释器尚未获得批准");
     let interpreter = record.interpreter.as_ref().filter(|p| record.launcher_supported && supported_node_26(p)).ok_or_else(invalid)?;
@@ -2741,7 +2741,7 @@ fn make_spec(
     target: LaunchTarget,
 ) -> Result<crate::managed_entry::DesktopManagedEntrySpec> {
     use crate::managed_entry::DesktopManagedEntrySpec as Spec;
-    use claude_watch_core::controlled_launch::ProxyAdaptationKind;
+    use agent_watch_core::controlled_launch::ProxyAdaptationKind;
     let executable = record
         .executable
         .as_ref()

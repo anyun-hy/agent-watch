@@ -10,7 +10,7 @@ use crate::{
     services::ServiceSystem,
     storage::StateStore,
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use std::time::Instant;
 pub struct AccountRuntimeHost<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> {
     pub storage: StateStore,
@@ -37,7 +37,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
     fn claude_version(&mut self) -> Result<Option<String>> {
         let snapshot = crate::target_discovery::DiscoveryHandle::for_home(&self.storage.paths.home)
             .refresh(&self.desktop.runner, crate::native::now());
-        if let Ok(record) = snapshot.select(claude_watch_core::processes::LaunchTarget::ClaudeDesktop, None) {
+        if let Ok(record) = snapshot.select(agent_watch_core::processes::LaunchTarget::ClaudeDesktop, None) {
             if let Some(version) = record.app_version.as_ref().filter(|v| !v.is_empty()) {
                 return Ok(Some(version.clone()));
             }

@@ -1,4 +1,4 @@
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     events::*,
     storage::{Paths, StateStore},
 };
@@ -18,16 +18,16 @@ fn store(name: &str) -> (EventStore, std::path::PathBuf) {
 
 #[test]
 fn channel_failure_history_remains_searchable_and_retains_build_and_execution_identity() {
-    use claude_watch_runtime::{channel_diagnostics::{ChannelDiagnostic, DiagnosticFailure}, monitor_snapshot::{event_history, EventHistoryQuery}};
+    use agent_watch_runtime::{channel_diagnostics::{ChannelDiagnostic, DiagnosticFailure}, monitor_snapshot::{event_history, EventHistoryQuery}};
     let (events, root) = store("channel-build-history");
     events.append("channel-diagnostic", EventFields { channel_diagnostic: Some(ChannelDiagnostic {
         component: "channel_enforcer".into(), stage: "termination_failed".into(),
         producer_boot_id: Some("producer-123".into()), executor_boot_id: Some("executor-456".into()),
         family: Some("claude".into()), flow_id: Some("flow-789".into()), command_seq: Some(12),
-        failure: Some(DiagnosticFailure::from_error(&claude_watch_core::error::CoreError::new("state_io_failed", "secret-not-retained"))),
+        failure: Some(DiagnosticFailure::from_error(&agent_watch_core::error::CoreError::new("state_io_failed", "secret-not-retained"))),
         ..Default::default()
     }), ..Default::default() }, 10.0).unwrap();
-    let path = root.join("Library/Application Support/ClaudeWatch/switcher/diagnostic-events.jsonl");
+    let path = root.join("Library/Application Support/AgentWatch/switcher/diagnostic-events.jsonl");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     record["build_identity"] = serde_json::json!({"schema":1,"app_version":"3.0.0","app_build":"381", "source_revision":"a".repeat(40),"source_dirty":true,"source_tree_digest":"b".repeat(64)});
     fs::write(&path, format!("{}\n", record)).unwrap();
@@ -55,7 +55,7 @@ fn channel_failure_history_remains_searchable_and_retains_build_and_execution_id
 #[test]
 fn rotation_preserves_only_one_previous_private_history_and_reads_are_bounded() {
     let (events, root) = store("rotation");
-    let path = root.join("Library/Application Support/ClaudeWatch/switcher");
+    let path = root.join("Library/Application Support/AgentWatch/switcher");
     fs::create_dir_all(&path).unwrap();
     fs::write(path.join("events.jsonl"), vec![b'x'; 1_048_577]).unwrap();
     events
@@ -168,7 +168,7 @@ fn muted_alerts_do_not_consume_cooldown_and_failed_alerts_back_off_before_recove
     assert_eq!(events.emit(&ok, &alert, 433.).unwrap(), AlertOutcome::Cooldown);
     assert_eq!(events.emit(&ok, &alert, 434.).unwrap(), AlertOutcome::Sent);
     let raw = fs::read_to_string(
-        root.join("Library/Application Support/ClaudeWatch/switcher/events.jsonl"),
+        root.join("Library/Application Support/AgentWatch/switcher/events.jsonl"),
     )
     .unwrap();
     assert!(!raw.contains("never-persisted"));
@@ -195,12 +195,12 @@ fn snooze_and_test_alert_follow_cli_semantics_without_platform_calls() {
 #[test]
 fn legacy_pause_is_preserved_and_new_events_have_distinct_ids() {
     let (events, root) = store("legacy-mode");
-    let old = root.join("Library/Application Support/ClaudeWatch/state/mode");
+    let old = root.join("Library/Application Support/AgentWatch/state/mode");
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, b"paused\n").unwrap();
     assert!(!events.notifications_enabled(100.));
     assert!(!root
-        .join("Library/Application Support/ClaudeWatch/switcher/alert-mode.json")
+        .join("Library/Application Support/AgentWatch/switcher/alert-mode.json")
         .exists());
     events.arm("native", 101.).unwrap();
     assert!(events.notifications_enabled(102.));

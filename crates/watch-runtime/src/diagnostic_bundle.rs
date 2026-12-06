@@ -86,7 +86,7 @@ fn allowed(key: &str) -> bool {
         | "upstream_protocol" | "degraded" | "retry_count" | "healthy" | "desired"
         | "supported" | "protocols" | "tcp" | "udp" | "http" | "https" | "quic" | "dns"
         | "blocked_evidence_valid_until" | "event_history" | "process_execution_state" | "process_preserved")
-        || claude_watch_core::policy::PolicyCatalog::families().iter().any(|f| f.id == key)
+        || agent_watch_core::policy::PolicyCatalog::families().iter().any(|f| f.id == key)
 }
 
 fn safe_label(value: &str) -> bool {
@@ -833,7 +833,7 @@ fn build_summary(sources: &[Value]) -> Value {
 
 /// This is historical diagnostic evidence; it does not establish current protection.
 pub fn collect(storage: &StateStore) -> Value {
-    collect_with_broker(storage, Path::new("/Library/Logs/ClaudeWatchGateway"))
+    collect_with_broker(storage, Path::new("/Library/Logs/AgentWatchGateway"))
 }
 
 fn collect_with_broker(storage: &StateStore, broker: &Path) -> Value {
@@ -879,7 +879,7 @@ fn collect_with_broker(storage: &StateStore, broker: &Path) -> Value {
         "guard-heartbeat.json",
         false,
     ));
-    for family in claude_watch_core::policy::PolicyCatalog::families() {
+    for family in agent_watch_core::policy::PolicyCatalog::families() {
         let session_path = storage.paths.session_for(family.id);
         let label = format!("session-guard-{}.json", family.id);
         sources.push(source(&session_path, &label, false));
@@ -917,7 +917,7 @@ fn collect_with_broker(storage: &StateStore, broker: &Path) -> Value {
         sources.push(source(&broker.join(name), &format!("gateway-{name}"), true));
     }
 
-    let installer = storage.paths.home.join("Library/Logs/ClaudeWatchInstaller");
+    let installer = storage.paths.home.join("Library/Logs/AgentWatchInstaller");
     let (runs, status) = recent(&installer, "reinstall-", "", 3);
     sources.push(json!({"source": "installer", "status": status, "selection_limit": 3}));
     for (index, path) in runs.iter().enumerate() {
@@ -941,7 +941,7 @@ fn collect_with_broker(storage: &StateStore, broker: &Path) -> Value {
     }
     json!({
         "schema": 1,
-        "kind": "claude_watch_diagnostics",
+        "kind": "agent_watch_diagnostics",
         "generated_at": std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
         "exporter_build": build_identity::current(),
         "summary": summary,

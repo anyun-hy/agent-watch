@@ -97,7 +97,7 @@ final class InitializationConnectionLog {
     private var count = 0
 
     init(directory: URL? = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/ClaudeWatch/logs", isDirectory: true)) {
+        .appendingPathComponent("Library/Application Support/AgentWatch/logs", isDirectory: true)) {
         self.writer = directory.map { BoundedDiagnosticLog(component: "initialization", directory: $0) }
     }
     func begin() {

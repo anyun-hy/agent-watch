@@ -1,7 +1,7 @@
 #[path = "support/evidence_fixture.rs"]
 mod fixture;
-use claude_watch_core::evidence::*;
-use claude_watch_runtime::{
+use agent_watch_core::evidence::*;
+use agent_watch_runtime::{
     evidence_client::{request_daemon_evidence, EvidenceServer},
     storage::{Paths, StateStore},
 };
@@ -123,7 +123,7 @@ fn response_generation_and_endpoint_permissions_still_reject() {
     fs::create_dir(&root).unwrap();
     let store = StateStore::new(Paths::new(&root).unwrap());
     store.initialize().unwrap();
-    let path = claude_watch_runtime::evidence_client::evidence_socket_path(&store.paths);
+    let path = agent_watch_runtime::evidence_client::evidence_socket_path(&store.paths);
     store.private_dir(path.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
@@ -158,7 +158,7 @@ fn request_frame_can_arrive_in_separate_socket_reads() {
         let mut facts = fixture::EvidenceFacts::new(threaded.paths.home.join("control.json"));
         server.poll(&threaded, &mut facts)
     });
-    let mut stream = UnixStream::connect(claude_watch_runtime::evidence_client::evidence_socket_path(&store.paths)).unwrap();
+    let mut stream = UnixStream::connect(agent_watch_runtime::evidence_client::evidence_socket_path(&store.paths)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut input = request(); input.action = EvidenceAction::Inspect;
     let bytes = serde_json::to_vec(&input).unwrap();

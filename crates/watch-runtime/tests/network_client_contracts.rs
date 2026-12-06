@@ -1,5 +1,5 @@
-use claude_watch_runtime::network_client::*;
-use claude_watch_runtime::storage::{Paths, StateStore};
+use agent_watch_runtime::network_client::*;
+use agent_watch_runtime::storage::{Paths, StateStore};
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -214,7 +214,7 @@ fn homepage_timeout_stays_unknown() {
     assert_eq!(observed["transport_reached"], false);
     assert_eq!(observed["status"], "unknown");
     assert_eq!(
-        claude_watch_core::presentation::service_response(
+        agent_watch_core::presentation::service_response(
             "claude",
             &observed,
             &serde_json::Value::Null

@@ -5,16 +5,16 @@ use crate::{
     config_store::{policy_digest, ConfigStore},
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
 };
 use serde_json::{json, Value};
 
-pub const UPDATE_LABEL: &str = "io.local.claudewatch.update";
-pub const TIMEZONE_LABEL: &str = "io.local.claudewatch.timezone";
+pub const UPDATE_LABEL: &str = "io.local.watchpanel.update";
+pub const TIMEZONE_LABEL: &str = "io.local.watchpanel.timezone";
 const UPDATE_INTERVAL: u64 = 43_200;
-pub fn record_guard_heartbeat(store: &StateStore, producer: &claude_watch_core::processes::Identity, now: f64) -> Result<()> {
+pub fn record_guard_heartbeat(store: &StateStore, producer: &agent_watch_core::processes::Identity, now: f64) -> Result<()> {
     let _lock = store.lock("guard-service-heartbeat", None)?;
     store.atomic_json(&store.paths.watch().join("state/guard-service-heartbeat.json"),
         &json!({"schema":1,"pid":producer.pid,"start_stamp":producer.start_stamp,"time":now}))
@@ -151,7 +151,7 @@ pub fn service_status_with_health<S: ServiceSystem>(
     let legacy_tz = job(system, "legacy_watchdog");
     let update = job(system, "updater");
     let clock = job(system, "watchdog");
-    let resolved_update = claude_watch_core::release_source::resolve_update_source(
+    let resolved_update = agent_watch_core::release_source::resolve_update_source(
         &config.update_url,
         &config.update_public_key,
     );
@@ -251,7 +251,7 @@ pub fn latest_egress_reference(store: &StateStore) -> Value {
             }
         }
     }
-    for family in claude_watch_core::policy::PolicyCatalog::families() {
+    for family in agent_watch_core::policy::PolicyCatalog::families() {
         let path = store.paths.session_for(family.id);
         if let Ok(s) = store.read_json(&path, Value::Null) {
             let cur = &s["last_check"];
@@ -343,7 +343,7 @@ pub fn protection_preview<S: ServiceSystem>(
     }
     if key == "auto_update"
         && value == true
-        && claude_watch_core::release_source::resolve_update_source(
+        && agent_watch_core::release_source::resolve_update_source(
             &cfg.update_url,
             &cfg.update_public_key,
         )

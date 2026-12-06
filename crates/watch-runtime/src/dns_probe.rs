@@ -7,7 +7,7 @@ use crate::{
     network_client::{NetworkClient, Transport},
     storage::sha256,
 };
-use claude_watch_core::network::public_unicast;
+use agent_watch_core::network::public_unicast;
 use serde_json::{json, Value};
 use std::{
     net::IpAddr,
@@ -374,7 +374,7 @@ mod tests {
             _: &[u8],
             _: Duration,
             _: usize,
-        ) -> std::result::Result<Output, claude_watch_core::error::CoreError> {
+        ) -> std::result::Result<Output, agent_watch_core::error::CoreError> {
             match command {
                 ReadCommand::DnsProbeWhoamiTxt => match &self.dns {
                     Ok(stdout) => Ok(Output {
@@ -382,7 +382,7 @@ mod tests {
                         stdout: stdout.clone(),
                         stderr: self.stderr.clone(),
                     }),
-                    Err(code) => Err(claude_watch_core::error::CoreError::new(code, "fixture")),
+                    Err(code) => Err(agent_watch_core::error::CoreError::new(code, "fixture")),
                 },
                 ReadCommand::NetstatRouteV6 => Ok(Output {
                     status: 0,

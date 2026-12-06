@@ -2,7 +2,7 @@ import Foundation
 
 /// Read-only comparison between the running `/Applications/Agent Watch.app`
 /// bundle identity and the installed background runtime under
-/// `~/Library/Application Support/ClaudeWatch/runtime/`.
+/// `~/Library/Application Support/AgentWatch/runtime/`.
 ///
 /// Never mutates files or decides authorization; it only detects a drag-upgrade
 /// mismatch so the UI can invoke the authoritative `install-runtime --apply`.
@@ -38,7 +38,7 @@ enum RuntimeVersionSync {
         guard currentPath == expectedAppPath else { return nil }
         guard let app = readBundleIdentity(bundle: bundle) else { return nil }
         let runtimeDir = URL(fileURLWithPath: homeDirectory)
-            .appendingPathComponent("Library/Application Support/ClaudeWatch/runtime", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/AgentWatch/runtime", isDirectory: true)
         let enginePath = runtimeDir.appendingPathComponent("watch-engine").path
         guard FileManager.default.isExecutableFile(atPath: enginePath) else {
             return nil

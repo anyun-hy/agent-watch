@@ -1,5 +1,5 @@
-use claude_watch_core::{error::Result, processes::Identity};
-use claude_watch_runtime::{commands::{ObserverAction, Output, ReadCommand, ReadRunner}, native};
+use agent_watch_core::{error::Result, processes::Identity};
+use agent_watch_runtime::{commands::{ObserverAction, Output, ReadCommand, ReadRunner}, native};
 use serde_json::{json, Value};
 use std::{sync::{Arc, Mutex}, time::Duration};
 
@@ -22,7 +22,7 @@ impl ReadRunner for FixtureInventory {
                 if !["/private/tmp/", "/private/var/folders/", "/var/folders/"].iter().any(|prefix|path.to_string_lossy().starts_with(prefix)) {
                     return Ok(Output { status:1, stdout:vec![], stderr:vec![] });
                 }
-                let reader=claude_watch_runtime::commands::SystemRunner::new(native::built_observer_path().unwrap())?;
+                let reader=agent_watch_runtime::commands::SystemRunner::new(native::built_observer_path().unwrap())?;
                 return reader.run(ReadCommand::Plist(path), &[], Duration::from_secs(3), 128*1024);
             }
             ReadCommand::Observer(ObserverAction::Inventory) => {

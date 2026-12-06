@@ -1,5 +1,5 @@
-use claude_watch_core::error::Result;
-use claude_watch_runtime::{
+use agent_watch_core::error::Result;
+use agent_watch_runtime::{
     agent_install,
     release_native::{FixedCommand, FixedCommandExecutor, FixedOutput},
     storage::{sha256, Paths, StateStore},
@@ -155,7 +155,7 @@ fn native_runtime_installs_without_legacy_backend_or_account_mutation() {
         store
             .paths
             .home
-            .join("Library/LaunchAgents/io.local.claudewatch.agent.plist"),
+            .join("Library/LaunchAgents/io.local.watchpanel.agent.plist"),
     )
     .unwrap();
     assert!(plist.contains("<string>daemon</string><string>--apply</string>"));
@@ -187,7 +187,7 @@ fn install_waits_for_delayed_agent_and_preserves_existing_logs() {
         store
             .paths
             .home
-            .join("Library/LaunchAgents/io.local.claudewatch.agent.plist"),
+            .join("Library/LaunchAgents/io.local.watchpanel.agent.plist"),
     )
     .unwrap();
     assert!(plist.contains(&out.display().to_string()));
@@ -255,7 +255,7 @@ fn failed_native_start_restores_exact_old_runtime_and_agent_definition() {
     let plist = store
         .paths
         .home
-        .join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        .join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
     store
         .atomic_bytes(&plist, b"old-definition", 0o600)
         .unwrap();
@@ -283,7 +283,7 @@ fn app_validation_can_reject_deferred_runtime_and_restore_old_components() {
     let plist = store
         .paths
         .home
-        .join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        .join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
     store
         .atomic_bytes(&plist, b"old-definition", 0o600)
         .unwrap();
@@ -417,7 +417,7 @@ fn recovery_accepts_previous_direct_native_agent_layout_without_weakening_confli
     let plist = store
         .paths
         .home
-        .join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        .join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
     let actual = fs::read_to_string(&plist)
         .unwrap()
         .replace("<string>/bin/zsh</string><string>-f</string>", "")
@@ -446,7 +446,7 @@ fn recovery_accepts_previous_supervised_layout_without_log_paths() {
     let plist = store
         .paths
         .home
-        .join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        .join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
     let actual = fs::read_to_string(&plist)
         .unwrap()
         .replace(
@@ -499,7 +499,7 @@ fn runtime_hook_verifies_final_location_before_bootstrap_and_failure_rolls_back(
         assert!(runtime.join("watch-engine").is_file());
         assert_eq!(executor.bootstrap,0,"administrator refusal or failed endpoint verification must not start the new agent");
         observed=true;
-        Err(claude_watch_core::error::CoreError::new("gateway_endpoint_unverified_i03","fixture endpoint verification failed"))
+        Err(agent_watch_core::error::CoreError::new("gateway_endpoint_unverified_i03","fixture endpoint verification failed"))
     }).unwrap_err();
     assert!(observed);assert_eq!(failure.code,"gateway_endpoint_unverified_i03");
     assert_eq!(fake.bootstrap,0);assert!(!store.paths.watch().join("runtime").exists());
@@ -519,7 +519,7 @@ fn administrator_refusal_during_upgrade_restores_previous_runtime_identity() {
     let failed=agent_install::install_deferred_with_runtime_hook(&store,&source,uid,&mut fake,&mut |path,executor| {
         assert_eq!(fs::read(path.join("watch-engine")).unwrap(),b"new fixture engine");
         assert_eq!(executor.bootstrap,before);
-        Err(claude_watch_core::error::CoreError::new("gateway_install_failed","administrator cancelled"))
+        Err(agent_watch_core::error::CoreError::new("gateway_install_failed","administrator cancelled"))
     }).unwrap_err();
     assert_eq!(failed.code,"gateway_install_failed");
     assert_eq!(fs::read(runtime.join("watch-engine")).unwrap(),previous);

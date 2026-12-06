@@ -1,7 +1,7 @@
 #[path = "support/hardened_helper.rs"]
 mod hardened_helper;
 
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         BoundProcessToken, ChannelEnforcementCommand, ChannelPermit, ChannelPermitState,
         NetworkBackendKind, PolicyVersion,
@@ -13,7 +13,7 @@ use claude_watch_core::{
     session::Desktop,
     vpn::VpnEpoch,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer},
     sandbox_launch::{
         generate_nono_seatbelt_profile, register_helper_with_daemon, PortTakeoverProbeOutcome,
@@ -21,7 +21,7 @@ use claude_watch_runtime::{
     },
     storage::{Paths, StateStore},
 };
-use claude_watch_system::{
+use agent_watch_system::{
     apply_macos_seatbelt_profile, effective_uid, inspect_process_identity, sha256_file_hex,
     SandboxPeerVerifier,
 };
@@ -79,7 +79,7 @@ fn current_test_binary_verifier() -> (String, String, SandboxPeerVerifier) {
 
 #[test]
 fn i01_manifest_bound_helper_verifier_rejects_unmanifested_or_tampered_helper() {
-    use claude_watch_runtime::sandbox_launch::build_helper_verifier_from_manifest;
+    use agent_watch_runtime::sandbox_launch::build_helper_verifier_from_manifest;
     let (tmp, _store) = make_temp_store("cw-sandbox-manifest-i01");
     let (exe_str, _, _) = current_test_binary_verifier();
     let helper_copy = tmp.0.join("watch-sandbox-launcher");
@@ -128,7 +128,7 @@ fn i01_manifest_bound_helper_verifier_rejects_unmanifested_or_tampered_helper() 
 
 #[test]
 fn weak_live_peer_with_matching_manifest_cannot_register_or_publish_evidence() {
-    use claude_watch_runtime::sandbox_launch::build_helper_verifier_from_manifest;
+    use agent_watch_runtime::sandbox_launch::build_helper_verifier_from_manifest;
     let (tmp, store) = make_temp_store("cw-weak-helper");
     let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
     fs::write(tmp.0.join("components.json"), hardened_helper::components(&exe).to_string()).unwrap();
@@ -156,7 +156,7 @@ fn i01_and_i04_helper_registration_verifies_kernel_peer_and_rejects_spoofing_or_
     let (peer, _other) = UnixStream::pair().unwrap();
     let mut incorrect = verifier.clone();
     incorrect.expected_helper_cdhash = "0".repeat(40);
-    assert!(claude_watch_system::verify_sandbox_helper_peer(&peer, &incorrect).is_none());
+    assert!(agent_watch_system::verify_sandbox_helper_peer(&peer, &incorrect).is_none());
     let pv = test_policy_version();
 
     let registry = Arc::new(SandboxLaunchRegistry::new(
@@ -382,7 +382,7 @@ fn i02_and_p01_live_loopback_tcp_socket_attribution_and_protocol_relay() {
     let receipt = enforcer.apply_command(&cmd, now).expect("apply command");
     assert_eq!(
         receipt.enforcement_state,
-        claude_watch_core::channel::ChannelEnforcementState::Forwarding
+        agent_watch_core::channel::ChannelEnforcementState::Forwarding
     );
 
     // Before registering this process in SandboxLaunchRegistry, an unattributed connection must be rejected (403)
@@ -1333,7 +1333,7 @@ print("TLS_HTTPS_AND_WSS_OK")
 /// the separately-blocked I03 production identity gate. All network I/O is loopback.
 #[test]
 fn r4_chunked_request_and_upgrade_boundaries_use_the_live_gateway() {
-    use claude_watch_runtime::channel_enforcer::TunnelStream;
+    use agent_watch_runtime::channel_enforcer::TunnelStream;
     use std::net::Shutdown;
     use std::sync::{atomic::AtomicUsize, mpsc};
     fn header(stream: &mut TcpStream) -> Vec<u8> {

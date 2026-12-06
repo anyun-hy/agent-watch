@@ -110,11 +110,11 @@ AI 桌面端与命令行工具常常在代理抖动时悄悄回退直连、绕�
 python3 tools/generate-ai-policy-swift.py --check
 
 # 运行纯核心规则单元测试与集成测试
-cargo test -p claude-watch-core
+cargo test -p agent-watch-core
 
 # 运行自动更新、应用生命周期与离线诊断契约测试
-cargo test -p claude-watch-runtime --lib diagnostic_bundle
-cargo test -p claude-watch-runtime --test update_contracts --test update_permissions_regressions --test app_lifecycle_contracts
+cargo test -p agent-watch-runtime --lib diagnostic_bundle
+cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions --test app_lifecycle_contracts
 ```
 
 正式版通过 [.github/workflows/release.yml](.github/workflows/release.yml) 在 GitHub Actions（`macos-26` / `arm64`）上于推送 SemVer 标签（`vX.Y.Z`）时自动完成编译、打包与 RSA-4096 签名发布。

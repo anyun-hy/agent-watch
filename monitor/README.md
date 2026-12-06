@@ -42,14 +42,14 @@ APP_VERSION=4.1.0 BUILD_NUMBER=505 CW_BUILD_ARCH=arm64 bash monitor/package-dmg.
 Python 测试入口见项目首页。Swift 状态测试使用当前 macOS SDK，编译目标由 `macos-minimum.txt` 决定（当前为 macOS 26.0；不要与历史 macOS 13 声明混淆）：
 
 ```sh
-mkdir -p /private/tmp/claude-watch-tests/module-cache
+mkdir -p /private/tmp/agent-watch-tests/module-cache
 xcrun swiftc -swift-version 5 -Onone -parse-as-library -D UI_REVIEW \
   -target arm64-apple-macosx$(cat monitor/macos-minimum.txt) \
-  -module-cache-path /private/tmp/claude-watch-tests/module-cache \
+  -module-cache-path /private/tmp/agent-watch-tests/module-cache \
   -framework SwiftUI -framework AppKit -framework WebKit \
   monitor/Sources/*.swift monitor/tests/SwitcherStoreTests.swift \
-  -o /private/tmp/claude-watch-tests/switcher-tests
-/private/tmp/claude-watch-tests/switcher-tests
+  -o /private/tmp/agent-watch-tests/switcher-tests
+/private/tmp/agent-watch-tests/switcher-tests
 ```
 
 `UI_REVIEW` 模式隔离真实账号、系统设置和权限请求。其他 Swift 用例位于 `tests/`；不要同时编入多个带 `@main` 的测试入口。
@@ -60,7 +60,7 @@ xcrun swiftc -swift-version 5 -Onone -parse-as-library -D UI_REVIEW \
 UI_REVIEW_OPTIMIZATION=-Onone bash monitor/tests/build_ui_review.sh
 ```
 
-打开生成的 `build/Claude Watch UI Review.app`；标题会标明模拟数据。它用于布局和状态转换检查，不等同于安装版或真实网络验收。
+打开生成的 `build/Agent Watch UI Review.app`；标题会标明模拟数据。它用于布局和状态转换检查，不等同于安装版或真实网络验收。
 
 原生 WebView 桥接测试默认只编译。仅在已获授权且可使用 macOS 图形会话的环境下运行 `tests/run_leak_bridge_test.sh --run`，避免在受限沙盒中反复触发系统崩溃弹窗。
 

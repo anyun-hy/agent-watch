@@ -10,7 +10,7 @@ impl Home {
         Self(p)
     }
     fn run(&self, args: &[&str]) -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+        let out = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
             .args(args)
             .args(["--home", self.0.to_str().unwrap()])
             .output()
@@ -64,10 +64,10 @@ fn diagnostic_export_reads_offline_without_overwrite_or_runtime_mutation() {
     assert_eq!(out["grants_launch_permission"], false);
     let original = fs::read(&destination).unwrap();
     let value: Value = serde_json::from_slice(&original).unwrap();
-    assert_eq!(value["kind"], "claude_watch_diagnostics");
+    assert_eq!(value["kind"], "agent_watch_diagnostics");
     assert!(value["sources"].as_array().unwrap().iter().any(|source| source["status"] == "missing"));
-    assert!(!home.0.join("Library/Application Support/ClaudeWatch").exists());
-    let repeated = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+    assert!(!home.0.join("Library/Application Support/AgentWatch").exists());
+    let repeated = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
         .args(["diagnostic-export", "--export", destination.to_str().unwrap(), "--home", home.0.to_str().unwrap()])
         .output().unwrap();
     assert!(!repeated.status.success());
@@ -140,7 +140,7 @@ fn read_commands_emit_gui_json_shapes_without_apply() {
 #[test]
 fn status_does_not_promote_legacy_heartbeat_or_local_readiness_to_applied_policy() {
     let home = Home::new();
-    let watch = home.0.join("Library/Application Support/ClaudeWatch");
+    let watch = home.0.join("Library/Application Support/AgentWatch");
     fs::create_dir_all(watch.join("switcher")).unwrap();
     fs::create_dir_all(watch.join("state")).unwrap();
     fs::write(watch.join("switcher/guard-heartbeat.json"),

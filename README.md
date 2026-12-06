@@ -110,11 +110,11 @@ Agent Watch separates business authority cleanly from macOS UI adapters:
 python3 tools/generate-ai-policy-swift.py --check
 
 # Run pure core unit & integration tests
-cargo test -p claude-watch-core
+cargo test -p agent-watch-core
 
 # Run updater, lifecycle, and diagnostic contract tests
-cargo test -p claude-watch-runtime --lib diagnostic_bundle
-cargo test -p claude-watch-runtime --test update_contracts --test update_permissions_regressions --test app_lifecycle_contracts
+cargo test -p agent-watch-runtime --lib diagnostic_bundle
+cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions --test app_lifecycle_contracts
 ```
 
 Releases are built and RSA-4096 signed automatically on GitHub Actions (`macos-26`, `arm64`) via [.github/workflows/release.yml](.github/workflows/release.yml) whenever a SemVer tag (`vX.Y.Z`) is pushed.

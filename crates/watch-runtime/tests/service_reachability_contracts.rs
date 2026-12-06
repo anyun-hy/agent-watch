@@ -3,7 +3,7 @@
 //! The runtime stopped writing the legacy flat `online.claude` / `online.api`
 //! fields; a receipt that carries its own `http_status` is authoritative.
 
-use claude_watch_core::presentation;
+use agent_watch_core::presentation;
 use serde_json::json;
 
 fn receipt(source: &str, status: i64, access: &str) -> serde_json::Value {

@@ -10,9 +10,9 @@ if [[ $# -ne 0 ]]; then
   exit 2
 fi
 command -v cargo >/dev/null || { echo 'cargo is required; no tests have run.' >&2; exit 1; }
-cargo check --locked -p claude-watch-runtime -p claude-watch-engine
-cargo test --locked -p claude-watch-core --test probe_independence_regressions -- --nocapture
-cargo test --locked -p claude-watch-core --test probe_drift_contracts -- --nocapture
+cargo check --locked -p agent-watch-runtime -p agent-watch-engine
+cargo test --locked -p agent-watch-core --test probe_independence_regressions -- --nocapture
+cargo test --locked -p agent-watch-core --test probe_drift_contracts -- --nocapture
 bash tools/run-exact-runtime-tests.sh controlled_contracts \
   invalid_config_guard_reports_unknown_and_preserves_session
 bash tools/run-exact-runtime-tests.sh channel_pipeline_contracts \

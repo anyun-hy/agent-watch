@@ -3,7 +3,7 @@
 //! This module deliberately has no dependency on account state, configuration
 //! stores, launch policy, or mutable runtime state.  The sole OS boundary is a
 //! fixed `/usr/bin/curl` invocation; proxy credentials are supplied on stdin.
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,

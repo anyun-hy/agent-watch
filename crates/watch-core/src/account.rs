@@ -39,7 +39,7 @@ pub struct AccountOwnershipObservation {
     pub active_mutated: bool,
 }
 
-/// Evaluates cross-system ownership state between Claude Watch and legacy claude-switcher.
+/// Evaluates cross-system ownership state between Agent Watch and legacy claude-switcher.
 pub fn evaluate_account_ownership(obs: &AccountOwnershipObservation) -> AccountOwnershipState {
     if obs.external_locked {
         return AccountOwnershipState::ExternalLocked;

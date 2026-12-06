@@ -19,7 +19,7 @@ impl Drop for Home {
     }
 }
 fn call(home: &Home, args: &[&str], input: Option<Value>) -> (i32, Value) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"));
     command
         .args(["--home", home.0.to_str().unwrap()])
         .args(args)
@@ -87,7 +87,7 @@ fn event_commands_are_bounded_readonly_or_apply_only_and_keep_sensitive_payloads
     let (_, result) = call(&home, &["event-history"], Some(query));
     assert_eq!(result["total"], 1);
     assert_eq!(result["events"][0]["severity"], "warning");
-    let raw = fs::read_to_string(home.0.join("Library/Application Support/ClaudeWatch/switcher/diagnostic-events.jsonl")).unwrap();
+    let raw = fs::read_to_string(home.0.join("Library/Application Support/AgentWatch/switcher/diagnostic-events.jsonl")).unwrap();
     assert!(!raw.contains("private-token"));
     assert!(!raw.contains(":null"));
 }
@@ -96,7 +96,7 @@ fn guard_diagnostic_writes_only_bounded_telemetry_and_preserves_live_state() {
     let home = Home::new();
     let base = home
         .0
-        .join("Library/Application Support/ClaudeWatch/switcher");
+        .join("Library/Application Support/AgentWatch/switcher");
     fs::create_dir_all(&base).unwrap();
     let protected = ["config.json", "guard-heartbeat.json", "last-audit.json"];
     for name in protected {
@@ -215,11 +215,11 @@ fn native_mutation_commands_require_apply_before_sampling_or_writing() {
 #[test]
 fn updater_without_a_pinned_source_never_downloads_or_creates_runtime_state() {
     let home = Home::new();
-    if claude_watch_core::release_source::builtin_release_source().is_some() {
+    if agent_watch_core::release_source::builtin_release_source().is_some() {
         // When an official built-in release source is embedded, a partial custom
         // override (URL without matching public key) must still fail closed as
         // unavailable without downloading or writing runtime state.
-        let base = home.0.join("Library/Application Support/ClaudeWatch/switcher");
+        let base = home.0.join("Library/Application Support/AgentWatch/switcher");
         fs::create_dir_all(&base).unwrap();
         fs::write(
             base.join("config.json"),
@@ -248,7 +248,7 @@ fn updater_without_a_pinned_source_never_downloads_or_creates_runtime_state() {
 #[test]
 fn gateway_control_subcommands_reject_invalid_transaction_and_disallowed_admin_verbs() {
     let direct = |args: &[&str]| -> (i32, Value) {
-        let out = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+        let out = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
             .args(args)
             .output()
             .unwrap();
@@ -313,7 +313,7 @@ fn retired_baseline_and_bypass_paths_cannot_write_or_authorize_launch() {
 #[test]
 fn native_check_commands_ignore_old_baselines_and_return_non_authorizing_audits() {
     let home = Home::new();
-    let base = home.0.join("Library/Application Support/ClaudeWatch");
+    let base = home.0.join("Library/Application Support/AgentWatch");
     fs::create_dir_all(base.join("switcher")).unwrap();
     fs::create_dir_all(base.join("state")).unwrap();
     fs::write(
@@ -443,7 +443,7 @@ fn receipt_diagnostic_command_preserves_run_and_rejects_private_fields() {
 #[test]
 fn environment_confirm_baseline_updates_baseline_and_cleans_session() {
     let home = Home::new();
-    let base = home.0.join("Library/Application Support/ClaudeWatch");
+    let base = home.0.join("Library/Application Support/AgentWatch");
     fs::create_dir_all(base.join("switcher")).unwrap();
     let confirmed_path = base.join("switcher/confirmed-environment.json");
     fs::write(
@@ -481,7 +481,7 @@ fn entry_auto_adopt_defaults_off_toggles_and_cleans_legacy_controlled_wrapper() 
     fs::create_dir_all(legacy_bundle.join("Contents/MacOS")).unwrap();
     fs::write(legacy_bundle.join("Contents/Info.plist"), b"<plist/>").unwrap();
     fs::write(legacy_bundle.join("Contents/MacOS/ControlledEntry"), b"stub").unwrap();
-    let ownership_dir = home.0.join("Library/Application Support/ClaudeWatch/entry-ownership");
+    let ownership_dir = home.0.join("Library/Application Support/AgentWatch/entry-ownership");
     fs::create_dir_all(&ownership_dir).unwrap();
     // Default status must be OFF (`activation_configured == false`).
     let (code, status) = call(&home, &["entry", "auto-adopt", "--target", "chatgpt-desktop"], None);

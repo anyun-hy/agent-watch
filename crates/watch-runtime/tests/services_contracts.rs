@@ -1,5 +1,5 @@
-use claude_watch_core::{config::Config, error::Result};
-use claude_watch_runtime::{
+use agent_watch_core::{config::Config, error::Result};
+use agent_watch_runtime::{
     config_store::{guard_policy_digest, policy_digest, ConfigStore},
     macos::guard_heartbeat_confirmed,
     services::{self, ServiceSystem},
@@ -62,7 +62,7 @@ impl ServiceSystem for Fake {
         }
         self.applied.push(a.clone());
         if self.fail_after_apply {
-            return Err(claude_watch_core::error::CoreError::new(
+            return Err(agent_watch_core::error::CoreError::new(
                 "injected_failure",
                 "fixture",
             ));
@@ -137,7 +137,7 @@ fn saved_intent_is_not_actual_service() {
         ..Config::default()
     };
     let s = services::service_status(&f, &c).unwrap();
-    let expected_updater = if claude_watch_core::release_source::builtin_release_source().is_some()
+    let expected_updater = if agent_watch_core::release_source::builtin_release_source().is_some()
     {
         "mismatch"
     } else {
@@ -157,7 +157,7 @@ fn saved_intent_is_not_actual_service() {
 #[test]
 fn updater_definition_is_fixed_to_twelve_hours_and_safe_arguments() {
     let definition = services::update_task_definition("/runtime/watch-engine").unwrap();
-    assert_eq!(definition["label"], "io.local.claudewatch.update");
+    assert_eq!(definition["label"], "io.local.watchpanel.update");
     assert_eq!(definition["start_interval"], 43_200);
     assert_eq!(
         definition["program_arguments"],
@@ -258,7 +258,7 @@ fn watchdog_preview_plans_the_helper_install_instead_of_refusing_to_enable() {
 fn update_preview_requires_pinned_source_and_apply_reads_back() {
     let (home, st) = store();
     let mut f = fake();
-    if claude_watch_core::release_source::builtin_release_source().is_none() {
+    if agent_watch_core::release_source::builtin_release_source().is_none() {
         assert_eq!(
             services::protection_preview(&st, &f, &json!({"auto_update":true}))
                 .unwrap_err()
@@ -578,7 +578,7 @@ fn original_guard_verification_uses_current_read_only_receipt_and_registration()
 #[test]
 fn original_guard_receipt_reader_rejects_untrusted_or_malformed_files() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-    use claude_watch_runtime::macos::read_original_guard_receipt;
+    use agent_watch_runtime::macos::read_original_guard_receipt;
     let (home, _) = store();
     let path = home.join("receipt");
     fs::write(&path,b"schema=1\ntime=999\nmode=tag\nresult=ok\n").unwrap();
@@ -603,7 +603,7 @@ fn original_guard_receipt_reader_rejects_untrusted_or_malformed_files() {
 
 #[test]
 fn receipt_timestamp_reader_rejects_missing_wrong_owner_writable_and_symlink() {
-    use claude_watch_runtime::service_native::read_receipt_timestamp;
+    use agent_watch_runtime::service_native::read_receipt_timestamp;
     use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     let (home, _store) = store();

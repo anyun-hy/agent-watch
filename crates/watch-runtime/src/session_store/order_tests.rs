@@ -1,6 +1,6 @@
-use crate as claude_watch_runtime;
-use claude_watch_core::session::{CheckInput, Desktop, Identity};
-use claude_watch_runtime::{
+use crate as agent_watch_runtime;
+use agent_watch_core::session::{CheckInput, Desktop, Identity};
+use agent_watch_runtime::{
     session_store::SessionStore,
     storage::{Paths, StateStore},
 };

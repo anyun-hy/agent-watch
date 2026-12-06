@@ -6,7 +6,7 @@ use crate::{
     sampler::ProcessRound,
     storage::{sha256, strict_json, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::Identity,
     tag_flow,
@@ -176,7 +176,7 @@ pub fn process_rows(round: &ProcessRound, active: &[u32]) -> Vec<Value> {
 }
 
 fn append_live_failed_instances(store: &StateStore, authority: &Value, round: &ProcessRound, rows: &mut Vec<Value>, now: f64) {
-    use claude_watch_core::{controlled_launch::{ManagedInstanceState, ManagedLaunchInstance}, processes::{Kind, LaunchTarget}};
+    use agent_watch_core::{controlled_launch::{ManagedInstanceState, ManagedLaunchInstance}, processes::{Kind, LaunchTarget}};
     if !crate::channel_policy_status::producer_is_current(authority)
         || !authority["captured_at"].as_f64().is_some_and(|at| now.is_finite() && now >= at - 1.0 && now - at < 10.0) { return; }
     let raw = store.read_json(&store.paths.watch().join("state/managed-launch-instances.json"), json!([])).unwrap_or(json!([]));
@@ -196,7 +196,7 @@ fn append_live_failed_instances(store: &StateStore, authority: &Value, round: &P
             let Some(micros) = member["start_microseconds"].as_u64().and_then(|v| u32::try_from(v).ok()) else { continue; };
             if member["uid"] != instance.uid || rows.iter().any(|row| row["pid"] == pid) { continue; }
             let Some(digest) = member["audit_identity_digest"].as_str() else { continue; };
-            if !claude_watch_system::process_lifetime_audit_digest_matches(pid, instance.uid, seconds, micros, digest) { continue; }
+            if !agent_watch_system::process_lifetime_audit_digest_matches(pid, instance.uid, seconds, micros, digest) { continue; }
             let kind = if pid == instance.pid { root_kind } else { root_kind.child() };
             rows.push(json!({"id":format!("{pid}|{seconds}:{micros}"),"pid":pid,
                 "started":format!("{seconds}.{micros:06}"),"kind":kind,"authorized":false,
@@ -708,26 +708,14 @@ pub fn managed_proxy_snapshot(store: &StateStore, observed_at: f64) -> Option<Va
     }
     .load()
     .ok()?;
-    if cfg.effective_vpn_source_mode() != claude_watch_core::vpn_profile::VpnSourceMode::Managed {
+    if cfg.effective_vpn_source_mode() != agent_watch_core::vpn_profile::VpnSourceMode::Managed {
         return None;
     }
     let st = crate::managed_vpn::read_runtime_state(store);
     let live_ep = crate::managed_vpn::active_upstream_endpoint(store);
     let running = live_ep.is_some();
-    let node_name = st
-        .node_name
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            cfg.managed_vpn
-                .as_ref()
-                .map(|m| m.selected_node_name.as_str())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("待选定节点");
-    let endpoint = live_ep
-        .or(st.upstream_endpoint.clone())
-        .unwrap_or_else(|| "http://127.0.0.1:0".into());
+    let (node_name, endpoint, _) =
+        crate::managed_vpn::managed_tag_projection(&cfg, &st, live_ep.as_deref());
     let listener_path = st
         .kernel_identity
         .as_ref()
@@ -804,7 +792,7 @@ pub(crate) fn assemble_with_active(
     let agent = store
         .paths
         .home
-        .join("Library/LaunchAgents/io.local.claudewatch.agent.plist");
+        .join("Library/LaunchAgents/io.local.watchpanel.agent.plist");
     let installed = store.paths.watch().join("runtime/watch-engine").is_file() && agent.is_file();
     let (events, event_error) = match events(store) { Ok(events) => (events, None), Err(_) => (Vec::new(), Some("事件日志不可读取")) };
     let mut channel_supervision = crate::channel_history::runtime_frame(store);
@@ -1073,7 +1061,7 @@ mod guard_history_presentation_tests {
             storage: store.clone(),
         };
         cfg_store
-            .set_vpn_source_mode(claude_watch_core::vpn_profile::VpnSourceMode::Managed)
+            .set_vpn_source_mode(agent_watch_core::vpn_profile::VpnSourceMode::Managed)
             .unwrap();
         crate::managed_vpn::write_runtime_state(
             &store,
@@ -1102,7 +1090,7 @@ mod guard_history_presentation_tests {
         let store = StateStore::new(crate::storage::Paths::new(&root).unwrap());
         store.initialize().unwrap();
 
-        let kern = claude_watch_system::inspect_process_identity(std::process::id())
+        let kern = agent_watch_system::inspect_process_identity(std::process::id())
             .expect("self kernel identity");
         let self_id = Identity {
             pid: kern.pid,

@@ -15,7 +15,7 @@
 //!   launch command and supplies its own path for target discovery to exclude.
 
 use crate::sandbox_launch::SandboxLaunchRegistry;
-use claude_watch_core::{
+use agent_watch_core::{
     channel::PolicyVersion,
     controlled_launch::{
         ControlledLaunchRequest, ManagedInstanceState, ManagedLaunchInstance, ProxyAdaptationKind,
@@ -24,7 +24,7 @@ use claude_watch_core::{
     processes::LaunchTarget,
     vpn::VpnEpoch,
 };
-use claude_watch_system::sha256_file_hex;
+use agent_watch_system::sha256_file_hex;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -94,9 +94,9 @@ impl DesktopManagedEntrySpec {
     /// Kernel Seatbelt `file-read*` / `file-write*` deny paths enforced for EVERY
     /// controlled Desktop and CLI launch (`ClaudeDesktop`, `ClaudeCli`, `ChatgptDesktop`,
     /// `CodexDesktop`, `CodexCli`):
-    /// 1. Blocks all Agent Watch private vaults (`ClaudeWatch`, `Claude Watch Accounts`,
-    ///    `.claude-switcher`) so same-UID AI agents/MCP/CLI tools can never read archived
-    ///    A/B credentials, slot bindings, or VPN subscription secrets.
+    /// 1. Blocks all Agent Watch private vaults (`AgentWatch`, `ClaudeWatch`,
+    ///    `Claude Watch Accounts`, `.claude-switcher`) so same-UID AI agents/MCP/CLI
+    ///    tools can never read archived A/B credentials, slot bindings, or VPN secrets.
     /// 2. Enforces cross-product credential blindness: Claude cannot read OpenAI/Codex
     ///    directories, and OpenAI/Codex cannot read Claude directories.
     /// 3. Preserves `.aws` / `.gnupg` denies in desktop `--no-sandbox` compatibility mode
@@ -111,6 +111,7 @@ impl DesktopManagedEntrySpec {
         }
         let mut rels = vec![
             ".cache/io.darwin.prefetch",
+            "Library/Application Support/AgentWatch",
             "Library/Application Support/ClaudeWatch",
             "Library/Application Support/Claude Watch Accounts",
             ".claude-switcher",
@@ -119,6 +120,8 @@ impl DesktopManagedEntrySpec {
             "Applications/Claude (Controlled).app",
             "Applications/ChatGPT (Controlled).app",
             "Applications/Codex (Controlled).app",
+            "Library/Logs/AgentWatch",
+            "Library/Logs/AgentWatchInstaller",
             "Library/Logs/ClaudeWatch",
             "Library/Logs/ClaudeWatchInstaller",
             "Library/Preferences/io.local.watchpanel.plist",
@@ -128,6 +131,8 @@ impl DesktopManagedEntrySpec {
             "Library/Saved Application State/io.local.watchpanel.savedState",
             "Library/Containers/io.local.watchpanel",
             "Library/Application Scripts/io.local.watchpanel",
+            "Library/LaunchAgents/io.local.watchpanel.agent.plist",
+            "Library/LaunchAgents/io.local.watchpanel.update.plist",
             "Library/LaunchAgents/io.local.claudewatch.agent.plist",
             "Library/LaunchAgents/io.local.claudewatch.update.plist",
             ".docker/run",
@@ -166,7 +171,10 @@ impl DesktopManagedEntrySpec {
             .collect();
         for sys_path in [
             "/Applications/Agent Watch.app",
+            "/Library/Application Support/AgentWatch",
             "/Library/Application Support/ClaudeWatch",
+            "/Library/LaunchDaemons/io.local.watchpanel.timezone.plist",
+            "/Library/LaunchDaemons/io.local.watchpanel.gateway.plist",
             "/Library/LaunchDaemons/io.local.claudewatch.timezone.plist",
             "/Library/LaunchDaemons/io.local.claudewatch.gateway.plist",
             "/var/run/docker.sock",
@@ -313,10 +321,10 @@ pub struct RunningProcessSnapshot {
 
 /// Captures a live kernel snapshot of all processes owned by the current effective UID.
 pub fn snapshot_running_processes() -> Result<Vec<RunningProcessSnapshot>> {
-    let uid = claude_watch_system::effective_uid();
+    let uid = agent_watch_system::effective_uid();
     let mut out = Vec::new();
-    for pid in claude_watch_system::list_user_pids(uid) {
-        if let Some(info) = claude_watch_system::inspect_process_identity(pid) {
+    for pid in agent_watch_system::list_user_pids(uid) {
+        if let Some(info) = agent_watch_system::inspect_process_identity(pid) {
             if info.uid == uid {
                 out.push(RunningProcessSnapshot {
                     pid: info.pid,
@@ -669,7 +677,7 @@ pub fn stage_desktop_entry_bundle(
             parent.join("state")
         } else {
             PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-                .join("Library/Application Support/ClaudeWatch/state")
+                .join("Library/Application Support/AgentWatch/state")
         }
     };
     let info_plist = desktop_entry_plist(spec, app_display_name, watch_engine_bin, launcher_bin, &state_dir, None);
@@ -775,7 +783,7 @@ pub fn stage_cli_entry_shim(
     let shim_path = bin_dir.join(cli_name);
     let entry_id = DesktopManagedEntrySpec::entry_bundle_id_for(target);
     let script = format!(
-        "#!/bin/sh\n# CLAUDE WATCH MANAGED CLI ENTRY SHIM v1\n# ENTRY_ID: {entry_id}\n# TARGET: {target_flag}\nexport CW_SHIM_EXECUTABLE=\"$0\"\nexec \"{}\" launch --target \"{}\" --apply -- \"$@\"\n",
+        "#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM v1\n# ENTRY_ID: {entry_id}\n# TARGET: {target_flag}\nexport CW_SHIM_EXECUTABLE=\"$0\"\nexec \"{}\" launch --target \"{}\" --apply -- \"$@\"\n",
         watch_engine_bin.display(),
         target_flag,
     );
@@ -868,13 +876,17 @@ mod vault_deny_tests {
                 home,
             );
             assert!(paths.contains(&"/Users/tester/.cache/io.darwin.prefetch".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/Application Support/AgentWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Application Support/ClaudeWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude Watch Accounts".to_string()));
             assert!(paths.contains(&"/Users/tester/.claude-switcher".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/Logs/AgentWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Logs/ClaudeWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Preferences/io.local.watchpanel.plist".to_string()));
+            assert!(paths.contains(&"/Users/tester/Library/LaunchAgents/io.local.watchpanel.agent.plist".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/LaunchAgents/io.local.claudewatch.agent.plist".to_string()));
             assert!(paths.contains(&"/Applications/Agent Watch.app".to_string()));
+            assert!(paths.contains(&"/Library/Application Support/AgentWatch".to_string()));
             assert!(paths.contains(&"/Library/Application Support/ClaudeWatch".to_string()));
             assert!(!paths.iter().any(|p| p.ends_with("/.ssh")), "CLI git SSH must remain usable");
 

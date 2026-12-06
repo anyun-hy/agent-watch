@@ -11,11 +11,11 @@ fi
 command -v cargo >/dev/null || { echo 'cargo is required; no tests have run.' >&2; exit 1; }
 command -v python3 >/dev/null || { echo 'python3 is required; no tests have run.' >&2; exit 1; }
 
-cargo check --locked -p claude-watch-core -p claude-watch-runtime -p claude-watch-engine
-cargo test --locked -p claude-watch-core --test force_approval_contracts
-cargo test --locked -p claude-watch-core --lib config::protection_tests
-cargo test --locked -p claude-watch-runtime --test force_migration_regressions
-cargo test --locked -p claude-watch-runtime --lib config_store::cli_settings_contracts::default_policy_digest_is_pinned_so_a_field_reorder_cannot_break_heartbeats
+cargo check --locked -p agent-watch-core -p agent-watch-runtime -p agent-watch-engine
+cargo test --locked -p agent-watch-core --test force_approval_contracts
+cargo test --locked -p agent-watch-core --lib config::protection_tests
+cargo test --locked -p agent-watch-runtime --test force_migration_regressions
+cargo test --locked -p agent-watch-runtime --lib config_store::cli_settings_contracts::default_policy_digest_is_pinned_so_a_field_reorder_cannot_break_heartbeats
 python3 tools/test-force-confirmation-routing.py
 # Exercise per-key Force authorization alongside warning and multi-desktop coverage.
 bash tools/test-multi-desktop-regressions.sh

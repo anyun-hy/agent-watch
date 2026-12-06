@@ -5,7 +5,7 @@
 //! never leave this file into `config.json`, logs, or UI snapshots.
 
 use crate::storage::{sha256, StateStore};
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     vpn_profile::{
         normalize_node_display_name, parse_nodes_from_text, parse_subscription_userinfo,
@@ -644,7 +644,7 @@ pub struct RemoteSubscriptionResponse {
 }
 
 fn loopback_proxy_reachable(proxy_url: &str) -> bool {
-    if !claude_watch_core::config::valid_loopback_proxy(proxy_url) {
+    if !agent_watch_core::config::valid_loopback_proxy(proxy_url) {
         return false;
     }
     let Ok(parsed) = Url::parse(proxy_url) else {

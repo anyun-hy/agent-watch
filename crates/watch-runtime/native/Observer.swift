@@ -297,7 +297,7 @@ private func environment() throws -> [String: Any] {
     let regional: [String: Any] = ["state": "available", "configured_locale": preferences["AppleLocale"] as? String ?? "", "effective_locale": currentLocale.identifier,
         "patterns": patterns(currentLocale), "short_sample": current.string(from: sample), "reference_patterns": references, "reference_samples": samples, "has_custom_formats": preferences["AppleICUDateFormatStrings"] != nil]
     var network = [String: Any](), ipv6 = "unknown", ipv6Method: String? = nil, proxy = [String: Any]()
-    if let store = SCDynamicStoreCreate(nil, "ClaudeWatch.ReadOnly" as CFString, nil, nil) {
+    if let store = SCDynamicStoreCreate(nil, "AgentWatch.ReadOnly" as CFString, nil, nil) {
         let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] ?? [:]
         let serviceID = global["PrimaryService"] as? String ?? ""
         if !serviceID.isEmpty {

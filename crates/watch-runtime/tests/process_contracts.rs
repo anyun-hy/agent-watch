@@ -1,6 +1,6 @@
 mod support;
 
-use claude_watch_core::processes::{self, Identity, Kind, Lease, McpSpec, Provider, Target};
+use agent_watch_core::processes::{self, Identity, Kind, Lease, McpSpec, Provider, Target};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use support::oracle;
@@ -330,8 +330,8 @@ fn cycles_depth_bounds_and_invalid_identities_fail_closed() {
 
 #[test]
 fn owned_cli_cleanup_never_deletes_a_replaced_foreign_record() {
-    use claude_watch_core::processes::{Identity, Provider};
-    use claude_watch_runtime::{
+    use agent_watch_core::processes::{Identity, Provider};
+    use agent_watch_runtime::{
         lease_store::LeaseStore,
         storage::{Paths, StateStore},
     };
@@ -375,7 +375,7 @@ fn owned_cli_cleanup_never_deletes_a_replaced_foreign_record() {
 
 #[test]
 fn data_root_owner_must_match_the_login_identity() {
-    use claude_watch_runtime::storage::Paths;
+    use agent_watch_runtime::storage::Paths;
     use std::os::unix::fs::MetadataExt;
     let root = std::env::temp_dir().join(format!("root-owner-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
@@ -392,7 +392,7 @@ fn data_root_owner_must_match_the_login_identity() {
 
 #[test]
 fn provider_and_role_roundtrip_matches_all_18_kinds_and_root_classification_vectors() {
-    use claude_watch_core::{
+    use agent_watch_core::{
         process_roots::{self, Classification, RootEvidence, TrustedCliPaths},
         processes::ProcessRole,
     };

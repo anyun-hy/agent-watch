@@ -1,6 +1,6 @@
 use super::*;
 use crate::{commands::ReadRunner, native::Observer};
-use claude_watch_core::processes::Identity;
+use agent_watch_core::processes::Identity;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 
@@ -83,18 +83,19 @@ fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<Strin
                 .filter_map(Value::as_str)
                 .any(|c| c.eq_ignore_ascii_case(needle))
         };
+        if has("claude_ultra") || has("ultra") {
+            return Some("Ultra".into());
+        }
         if has("claude_max") {
-            if let Some(tier) = oa
-                .get("rateLimitTier")
-                .or_else(|| oa.get("rate_limit_tier"))
-                .and_then(Value::as_str)
-            {
-                let tl = tier.to_ascii_lowercase();
-                if tl.contains("20x") {
-                    return Some("Max 20x".into());
-                }
-                if tl.contains("5x") {
-                    return Some("Max 5x".into());
+            for key in ["planDisplayName", "plan_display_name", "rateLimitTier", "rate_limit_tier"] {
+                if let Some(tier) = oa.get(key).and_then(Value::as_str) {
+                    let tl = tier.to_ascii_lowercase();
+                    if tl.contains("ultra") || tl.contains("20x") {
+                        return Some("Ultra".into());
+                    }
+                    if tl.contains("5x") {
+                        return Some("Max".into());
+                    }
                 }
             }
             return Some("Max".into());
@@ -114,10 +115,10 @@ fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<Strin
     }
 
     for key in [
-        "rateLimitTier",
-        "rate_limit_tier",
         "planDisplayName",
         "plan_display_name",
+        "rateLimitTier",
+        "rate_limit_tier",
         "paidAccountTier",
         "subscriptionType",
         "subscription_type",
@@ -132,13 +133,18 @@ fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<Strin
             if lower.is_empty() {
                 continue;
             }
-            if lower.contains("max_20x") || lower.contains("max20x") || lower.contains("max 20x") {
-                return Some("Max 20x".into());
+            if lower.contains("ultra")
+                || lower.contains("max_20x")
+                || lower.contains("max20x")
+                || lower.contains("max 20x")
+            {
+                return Some("Ultra".into());
             }
-            if lower.contains("max_5x") || lower.contains("max5x") || lower.contains("max 5x") {
-                return Some("Max 5x".into());
-            }
-            if lower.contains("max") {
+            if lower.contains("max_5x")
+                || lower.contains("max5x")
+                || lower.contains("max 5x")
+                || lower.contains("max")
+            {
                 return Some("Max".into());
             }
             if lower.contains("enterprise") {
@@ -163,37 +169,45 @@ fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<Strin
 }
 
 fn inspect_desktop_leveldb_plan_hint(store: &StateStore, profile_dir: &Path) -> Option<String> {
-    let ldb_dir = profile_dir.join("Local Storage/leveldb");
-    if store.guarded(&ldb_dir).is_err() || !ldb_dir.is_dir() {
+    let mut files = Vec::new();
+    for rel in ["Local Storage/leveldb", "Session Storage"] {
+        let dir = profile_dir.join(rel);
+        if store.guarded(&dir).is_err() || !dir.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            files.extend(
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|ext| matches!(ext, "log" | "ldb"))
+                    }),
+            );
+        }
+    }
+    if files.is_empty() {
         return None;
     }
-    let Ok(entries) = std::fs::read_dir(&ldb_dir) else {
-        return None;
-    };
-    let mut files: Vec<_> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| matches!(ext, "log" | "ldb"))
-        })
-        .collect();
+    // Prefer uncompressed `.log` WAL files first, then newest modified files.
     files.sort_by_key(|p| {
-        std::fs::metadata(p)
+        let is_ldb = p.extension().and_then(|s| s.to_str()) == Some("ldb");
+        let mtime = std::fs::metadata(p)
             .and_then(|m| m.modified())
             .ok()
-            .map(std::cmp::Reverse)
+            .map(std::cmp::Reverse);
+        (is_ldb, mtime)
     });
     let mut budget = 2 * 1024 * 1024usize;
-    let mut saw_max20 = false;
-    let mut saw_max5 = false;
+    let mut saw_ultra = false;
     let mut saw_max = false;
     let mut saw_enterprise = false;
     let mut saw_team = false;
     let mut saw_pro = false;
     let mut saw_free = false;
-    for path in files.into_iter().take(6) {
+    for path in files.into_iter().take(8) {
         if budget == 0 || store.guarded(&path).is_err() {
             break;
         }
@@ -201,33 +215,43 @@ fn inspect_desktop_leveldb_plan_hint(store: &StateStore, profile_dir: &Path) -> 
             continue;
         };
         budget = budget.saturating_sub(bytes.len());
-        let text = String::from_utf8_lossy(&bytes);
-        if text.contains("default_claude_max_20x") {
-            saw_max20 = true;
+        // Strip NUL bytes so both UTF-8 and Chromium UTF-16LE LevelDB entries match cleanly.
+        let ascii: String = bytes
+            .iter()
+            .copied()
+            .filter(|&b| b != 0 && b.is_ascii())
+            .map(char::from)
+            .collect();
+        let lower = ascii.to_ascii_lowercase();
+        if lower.contains("default_claude_max_20x")
+            || lower.contains("claude_ultra")
+            || lower.contains("\"plandisplayname\":\"ultra\"")
+            || lower.contains("\"plan_display_name\":\"ultra\"")
+        {
+            saw_ultra = true;
         }
-        if text.contains("default_claude_max_5x") {
-            saw_max5 = true;
-        }
-        if text.contains("\"claude_max\"") {
+        if lower.contains("default_claude_max_5x")
+            || lower.contains("\"claude_max\"")
+            || lower.contains("\"plandisplayname\":\"max\"")
+            || lower.contains("\"plan_display_name\":\"max\"")
+        {
             saw_max = true;
         }
-        if text.contains("\"raven_enterprise\"") {
+        if lower.contains("\"raven_enterprise\"") {
             saw_enterprise = true;
         }
-        if text.contains("\"claude_team\"") {
+        if lower.contains("\"claude_team\"") {
             saw_team = true;
         }
-        if text.contains("\"claude_pro\"") {
+        if lower.contains("\"claude_pro\"") {
             saw_pro = true;
         }
-        if text.contains("\"claude_free\"") {
+        if lower.contains("\"claude_free\"") {
             saw_free = true;
         }
     }
-    if saw_max20 {
-        Some("Max 20x".into())
-    } else if saw_max5 {
-        Some("Max 5x".into())
+    if saw_ultra {
+        Some("Ultra".into())
     } else if saw_max {
         Some("Max".into())
     } else if saw_enterprise {
@@ -420,10 +444,10 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
     }
 
     if plan_type.as_deref() == Some("Pro") {
-        // Both Pro and Max share `stripe_subscription*` in `oauthAccount.billingType`;
-        // upgrade to `Max` / `Max 5x` / `Max 20x` if the slot's Desktop cache proves Max.
+        // Pro, Max, and Ultra all share `stripe_subscription*` in `oauthAccount.billingType`;
+        // upgrade to `Ultra` or `Max` when the slot's Desktop cache proves a higher tier.
         if let Some(ldb_plan) = inspect_desktop_leveldb_plan_hint(store, profile_dir) {
-            if ldb_plan.starts_with("Max") {
+            if matches!(ldb_plan.as_str(), "Ultra" | "Max") {
                 plan_type = Some(ldb_plan);
             }
         }
@@ -595,7 +619,7 @@ impl<O: AccountOs> AccountStore<O> {
     }
 
     pub fn read_identity(&mut self) -> Result<Value> {
-        let uid = claude_watch_system::effective_uid();
+        let uid = agent_watch_system::effective_uid();
         if uid == 0 {
             return Ok(json!({
                 "state": "unknown",
@@ -945,7 +969,9 @@ mod plan_and_socket_safety_tests {
         let store = StateStore::new(Paths::new(&tmp).unwrap());
         let active = store.paths.active();
         std::fs::create_dir_all(&active).unwrap();
-        std::fs::write(active.join("ant-did"), "mdg4mmyx-1234-5678").unwrap();
+        // Official Claude Desktop stores `ant-did` as Base64("0882c1a9-1234-4567-89ab-cdef01234567")
+        let b64_did = "MDg4MmMxYTktMTIzNC00NTY3LTg5YWItY2RlZjAxMjM0NTY3";
+        std::fs::write(active.join("ant-did"), b64_did).unwrap();
         std::fs::write(
             active.join("config.json"),
             serde_json::to_vec(&json!({
@@ -956,7 +982,7 @@ mod plan_and_socket_safety_tests {
         )
         .unwrap();
 
-        // 1. Signed-in Free account (`billingType: null` in `oauthAccount`) -> "Free"
+        // 1. Signed-in Free account (`billingType: null` in `oauthAccount`) -> "Free" + decoded 8-hex UUID
         std::fs::write(
             tmp.join(".claude.json"),
             serde_json::to_vec(&json!({
@@ -972,9 +998,11 @@ mod plan_and_socket_safety_tests {
         .unwrap();
         let free_reading = inspect_claude_profile(&store, &active);
         assert_eq!(free_reading.plan_type.as_deref(), Some("Free"));
-        assert_eq!(free_reading.device_id_short.as_deref(), Some("MDG4MMYX"));
+        assert_eq!(free_reading.device_id_short.as_deref(), Some("0882C1A9"));
+        // Verify `ant-did` on disk was never modified (100% read-only)
+        assert_eq!(std::fs::read_to_string(active.join("ant-did")).unwrap(), b64_did);
 
-        // 2. Top-level `claudeAiOauth` with `default_claude_max_20x` -> "Max 20x"
+        // 2. Top-level `claudeAiOauth` with `default_claude_max_20x` -> official "Ultra"
         std::fs::write(
             tmp.join(".claude.json"),
             serde_json::to_vec(&json!({
@@ -991,10 +1019,10 @@ mod plan_and_socket_safety_tests {
             .unwrap(),
         )
         .unwrap();
-        let max_reading = inspect_claude_profile(&store, &active);
-        assert_eq!(max_reading.plan_type.as_deref(), Some("Max 20x"));
+        let ultra_reading = inspect_claude_profile(&store, &active);
+        assert_eq!(ultra_reading.plan_type.as_deref(), Some("Ultra"));
 
-        // 3. Stripe subscription upgraded to Max 5x via slot's Desktop LevelDB public capability
+        // 3. Stripe subscription upgraded to Max / Ultra via slot's Desktop LevelDB (including UTF-16LE)
         std::fs::write(
             tmp.join(".claude.json"),
             serde_json::to_vec(&json!({
@@ -1015,7 +1043,15 @@ mod plan_and_socket_safety_tests {
             br#"{"capabilities":["chat","claude_max"],"rate_limit_tier":"default_claude_max_5x"}"#,
         )
         .unwrap();
-        assert_eq!(inspect_claude_profile(&store, &active).plan_type.as_deref(), Some("Max 5x"));
+        assert_eq!(inspect_claude_profile(&store, &active).plan_type.as_deref(), Some("Max"));
+
+        // UTF-16LE encoded `"planDisplayName":"Ultra"` in LevelDB upgrades `Pro` -> `Ultra`
+        let utf16_ultra: Vec<u8> = r#"{"paidAccountTier":"claude_max","planDisplayName":"Ultra"}"#
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(ldb.join("000004.log"), utf16_ultra).unwrap();
+        assert_eq!(inspect_claude_profile(&store, &active).plan_type.as_deref(), Some("Ultra"));
 
         // 4. Ephemeral AF_UNIX socket inside persistent `cowork-vm-service-store` never aborts vault pack,
         //    while persistent store files remain 100% preserved and verified.

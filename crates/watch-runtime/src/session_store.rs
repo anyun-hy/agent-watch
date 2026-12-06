@@ -1,9 +1,9 @@
 use crate::storage::StateStore;
-use claude_watch_core::channel::BoundProcessToken;
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_core::policy::PolicyCatalog;
-use claude_watch_core::processes::{LaunchTarget, Provider};
-use claude_watch_core::session::{self, CheckInput, Desktop, Launcher, Outcome, Phase, Session};
+use agent_watch_core::channel::BoundProcessToken;
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_core::policy::PolicyCatalog;
+use agent_watch_core::processes::{LaunchTarget, Provider};
+use agent_watch_core::session::{self, CheckInput, Desktop, Launcher, Outcome, Phase, Session};
 use serde_json::json;
 use serde_json::Value;
 use uuid::Uuid;
@@ -235,7 +235,7 @@ impl SessionStore {
                 && value[time_key].as_f64().is_some_and(|at| at.is_finite()
                     && (0.0..=session::RISK_EVIDENCE_TTL).contains(&(now - at)));
             within_window
-                || claude_watch_core::receipts::network_reusable(
+                || agent_watch_core::receipts::network_reusable(
                     value,
                     &session.context_id,
                     Some(session.baseline.ip.as_str()),
@@ -243,7 +243,7 @@ impl SessionStore {
         };
         if !usable(&dns, "context", "finished_at") { dns = Value::Null; }
         if !usable(&webrtc, "context_id", "sampled_at") { webrtc = Value::Null; }
-        let (countries, addresses) = claude_watch_core::risk::probe_fingerprint(&dns, &webrtc);
+        let (countries, addresses) = agent_watch_core::risk::probe_fingerprint(&dns, &webrtc);
         session.extra.insert("baseline_dns_countries".into(), json!(countries));
         session.extra.insert("baseline_webrtc_addresses".into(), json!(addresses));
     }
@@ -567,7 +567,7 @@ impl SessionStore {
         id: Option<&str>,
         now: f64,
         launcher_live: bool,
-        identity: claude_watch_core::session::Identity,
+        identity: agent_watch_core::session::Identity,
         egress: Value,
     ) -> Result<Outcome> {
         self.check_verified_local(receipts, id, now, launcher_live, identity, egress, false)
@@ -578,7 +578,7 @@ impl SessionStore {
         id: Option<&str>,
         now: f64,
         launcher_live: bool,
-        identity: claude_watch_core::session::Identity,
+        identity: agent_watch_core::session::Identity,
         egress: Value,
         local_unknown: bool,
     ) -> Result<Outcome> {
@@ -599,7 +599,7 @@ impl SessionStore {
                                     && e.ip != s.baseline.ip))
                     },
                 )
-        }) || identity == claude_watch_core::session::Identity::Changed;
+        }) || identity == agent_watch_core::session::Identity::Changed;
         let risk = if immediate {
             json!({"state":"unknown"})
         } else {
@@ -692,7 +692,7 @@ impl SessionStore {
                 &CheckInput {
                     now,
                     launcher_live: false,
-                    identity: claude_watch_core::session::Identity::Unavailable,
+                    identity: agent_watch_core::session::Identity::Unavailable,
                     egress: Value::Null,
                     risk: Value::Null,
                 },

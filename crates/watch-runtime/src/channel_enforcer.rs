@@ -6,7 +6,7 @@
 //! socket termination (`Blocked` / `已阻断`), while keeping interception active
 //! so traffic never falls back to direct routing.
 use crate::gateway_budget::{GatewayBudget, Slot, MAX_HTTP_BODY_BYTES, MAX_CHUNK_METADATA_BYTES};
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{
         BoundProcessToken, ChannelEnforcementCommand, ChannelEnforcementReceipt,
         ChannelEnforcementState, ChannelPermitState, ControlledPathEvidence,
@@ -429,7 +429,7 @@ pub struct PreDialCheckInput {
     pub family: String,
     pub session_id: Option<String>,
     pub upstream_endpoint: String,
-    pub vpn_epoch: Option<claude_watch_core::vpn::VpnEpoch>,
+    pub vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
     pub target_destination: String,
     pub checked_at: f64,
 }
@@ -500,7 +500,7 @@ struct EnforcerInner {
     verified_peer_sockets: BTreeMap<SocketAddr, (String, BoundProcessToken)>,
     local_control_endpoints: BTreeSet<String>,
     local_listener_addr: Option<String>,
-    gateway_endpoint_protection: Option<claude_watch_system::launchd_gateway::GatewayEndpointProtection>,
+    gateway_endpoint_protection: Option<agent_watch_system::launchd_gateway::GatewayEndpointProtection>,
     last_wall_now: Option<f64>,
     current_policy: Option<PolicyVersion>,
     families: BTreeMap<String, FamilyEnforcerState>,
@@ -1298,7 +1298,7 @@ impl LocalTunnelEnforcer {
                 for (fam, st) in &guard.families {
                     if let Some(cmd) = &st.command {
                         if allowed_snapshot.len().saturating_add(cmd.allowed_processes.len())
-                            > claude_watch_system::MAX_TCP_PEER_CANDIDATES {
+                            > agent_watch_system::MAX_TCP_PEER_CANDIDATES {
                             return Err(CoreError::new("gateway_lookup_capacity", "网关核验候选已达上限"));
                         }
                         for tok in &cmd.allowed_processes {
@@ -1358,7 +1358,7 @@ impl LocalTunnelEnforcer {
         if let Some(local_addr) = local_addr_opt {
             let candidate_pids: Vec<u32> = allowed_snapshot.iter().map(|(_, t)| t.pid).collect();
             if let Some(kernel_id) =
-                claude_watch_system::attribute_loopback_tcp_peer(peer_addr, local_addr, &candidate_pids)
+                agent_watch_system::attribute_loopback_tcp_peer(peer_addr, local_addr, &candidate_pids)
             {
                 for (fam, tok) in &allowed_snapshot {
                     if tok.matches_process(
@@ -1493,7 +1493,7 @@ impl LocalTunnelEnforcer {
         bind_addr: &str,
         stop: Arc<AtomicBool>,
         now: f64,
-    ) -> Result<(SocketAddr, claude_watch_system::ListenerWorker)> {
+    ) -> Result<(SocketAddr, agent_watch_system::ListenerWorker)> {
         let listener = match TcpListener::bind(bind_addr) {
             Ok(l) => l,
             Err(_) => {
@@ -1511,23 +1511,23 @@ impl LocalTunnelEnforcer {
     /// relay execution and retains the endpoint's protection for its lifetime.
     pub fn start_verified_proxy_listener(
         self: &Arc<Self>,
-        verified: claude_watch_system::launchd_gateway::VerifiedGatewayListener,
+        verified: agent_watch_system::launchd_gateway::VerifiedGatewayListener,
         stop: Arc<AtomicBool>, now: f64,
-    ) -> Result<(SocketAddr, claude_watch_system::ListenerWorker)> {
+    ) -> Result<(SocketAddr, agent_watch_system::ListenerWorker)> {
         let (listener, protection) = verified.into_parts();
         self.start_proxy_on_listener(listener, Some(protection), stop, now)
     }
 
-    pub fn gateway_endpoint_protection(&self) -> Result<Option<claude_watch_system::launchd_gateway::GatewayEndpointProtection>> {
+    pub fn gateway_endpoint_protection(&self) -> Result<Option<agent_watch_system::launchd_gateway::GatewayEndpointProtection>> {
         let guard = self.lock()?;
         Ok(if guard.local_proxy_ready { guard.gateway_endpoint_protection.clone() } else { None })
     }
 
     fn start_proxy_on_listener(
         self: &Arc<Self>, listener: TcpListener,
-        protection: Option<claude_watch_system::launchd_gateway::GatewayEndpointProtection>,
+        protection: Option<agent_watch_system::launchd_gateway::GatewayEndpointProtection>,
         stop: Arc<AtomicBool>, now: f64,
-    ) -> Result<(SocketAddr, claude_watch_system::ListenerWorker)> {
+    ) -> Result<(SocketAddr, agent_watch_system::ListenerWorker)> {
         listener.set_nonblocking(true).map_err(|error| CoreError::new("enforcer_listener_mode_failed", &error.to_string()))?;
         let bound_addr = match listener.local_addr() {
             Ok(a) => a,
@@ -1562,8 +1562,8 @@ impl LocalTunnelEnforcer {
             guard.seed_wall_clock(now);
         }
         let enforcer = Arc::clone(self);
-        let handle = claude_watch_system::ListenerWorker::spawn("channel-local-proxy-listener", move |cancel| {
-                while claude_watch_system::listener_readable(&listener, &cancel, &stop) {
+        let handle = agent_watch_system::ListenerWorker::spawn("channel-local-proxy-listener", move |cancel| {
+                while agent_watch_system::listener_readable(&listener, &cancel, &stop) {
                     match listener.accept() {
                         Ok((incoming, peer_addr)) => {
                             if !peer_addr.ip().is_loopback() {
@@ -3006,7 +3006,7 @@ impl LocalTunnelEnforcer {
             };
             let active_policy = cmd.policy_version.clone();
             let (post_eff_state, post_reason) = if post_dial_now
-                + claude_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS < dial_checked_at
+                + agent_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS < dial_checked_at
             {
                 (ChannelPermitState::Revoked, "clock_rollback_detected")
             } else if post_hold_reason.is_some() {
@@ -3630,7 +3630,7 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
             // this execution sample can be compared with the watchdog's.
             let now = guard.execution_now(|| now);
             let clock_rolled_back = guard.last_wall_now.is_some_and(|prev_wall|
-                now + claude_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS < prev_wall);
+                now + agent_watch_core::channel::CLOCK_ROLLBACK_TOLERANCE_SECONDS < prev_wall);
             if clock_rolled_back {
                 let others: Vec<String> = guard.families.keys()
                     .filter(|family| *family != &command.family).cloned().collect();
@@ -3876,7 +3876,7 @@ impl LocalTunnelEnforcer {
         &self,
         gateway_pid: u32,
         gateway_start: Option<f64>,
-    ) -> Vec<claude_watch_core::tag_flow::ControlledGatewayHop> {
+    ) -> Vec<agent_watch_core::tag_flow::ControlledGatewayHop> {
         let format_addr = |addr: SocketAddr| -> (String, u16) {
             let ip = match addr.ip() {
                 std::net::IpAddr::V6(v6) => v6
@@ -3909,7 +3909,7 @@ impl LocalTunnelEnforcer {
                 ) else {
                     continue;
                 };
-                hops.push(claude_watch_core::tag_flow::ControlledGatewayHop {
+                hops.push(agent_watch_core::tag_flow::ControlledGatewayHop {
                     client_pid: active.process.pid,
                     client_local: format_addr(client_local),
                     gateway_listen: format_addr(gateway_listen),
@@ -3956,7 +3956,7 @@ mod control_rpc_contracts {
     use super::*;
 
     fn publication_command() -> ChannelEnforcementCommand {
-        use claude_watch_core::channel::ChannelPermit;
+        use agent_watch_core::channel::ChannelPermit;
         let policy = PolicyVersion { policy_digest: "publication".into(), guard_policy_digest: "publication-guard".into() };
         ChannelEnforcementCommand {
             family: "claude".into(), session_id: Some("publication-session".into()),
@@ -4303,7 +4303,7 @@ mod control_rpc_contracts {
             fixture_peer.load(Ordering::Acquire).then(|| ("claude".into(), token.clone()))).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let (addr, listener) = enforcer.start_local_proxy_listener("127.0.0.1:0", stop.clone(), 100.).unwrap();
-        struct Listener(Arc<AtomicBool>, Option<claude_watch_system::ListenerWorker>);
+        struct Listener(Arc<AtomicBool>, Option<agent_watch_system::ListenerWorker>);
         impl Drop for Listener {
             fn drop(&mut self) {
                 self.0.store(true, Ordering::Release);

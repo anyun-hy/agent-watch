@@ -5,7 +5,7 @@ use crate::{
     channel_supervisor::MAX_PERSISTED_EVENTS,
     storage::{sha256, strict_json, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     channel::ChannelMonitorEvent,
     error::{CoreError, Result},
 };

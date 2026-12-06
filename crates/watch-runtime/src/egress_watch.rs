@@ -21,7 +21,7 @@ use crate::{
     network_client::{NetworkClient, Transport},
     storage::StateStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::valid_loopback_proxy,
     error::{CoreError, Result},
     ip_intel::parse_cloudflare_trace,

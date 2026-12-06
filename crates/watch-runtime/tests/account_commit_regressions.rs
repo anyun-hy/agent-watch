@@ -1,7 +1,7 @@
 //! Fault injection into real account file transactions with a mock AccountOs.
 //! No real account data, process, login, keychain or network is touched.
-use claude_watch_core::{config::Config, error::{CoreError, Result}};
-use claude_watch_runtime::{accounts::{AccountOs, AccountStore}, storage::{Paths, StateStore}};
+use agent_watch_core::{config::Config, error::{CoreError, Result}};
+use agent_watch_runtime::{accounts::{AccountOs, AccountStore}, storage::{Paths, StateStore}};
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}, panic::{catch_unwind, AssertUnwindSafe}};
 

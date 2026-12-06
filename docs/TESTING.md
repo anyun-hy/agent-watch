@@ -18,7 +18,7 @@ bash tools/test-all.sh
 | Level 3 | `bash tools/test-all.sh --level 3 --list` | 只列实机验收范围；真实 launchd/root Broker、安装版生命周期和真实账号操作需当次单独授权。该层不自动执行，不把排除项报告为通过 |
 
 Level 1 的默认选择由根 `Cargo.toml` 的 `default-members` 定义。它也影响不带包参数的
-`cargo build`：需要后台二进制时使用 `cargo build -p claude-watch-engine`；需要整个工作区时
+`cargo build`：需要后台二进制时使用 `cargo build -p agent-watch-engine`；需要整个工作区时
 显式加 `--workspace`。`cargo test --workspace` 仍是混合原生/GUI 夹具集，**不是 Level 1**。
 包内或 `-p` 指定测试也属于显式选择，不受根目录默认成员范围限制。
 

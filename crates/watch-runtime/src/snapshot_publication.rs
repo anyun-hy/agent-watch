@@ -10,14 +10,14 @@ use crate::{
     sampler::Sampler,
     storage::{strict_json, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::{Identity, Target},
 };
 use serde_json::{json, Value};
 use std::{fs, os::unix::fs::MetadataExt, time::Duration};
 
-const AGENT_LABEL: &str = "io.local.claudewatch.agent";
+const AGENT_LABEL: &str = "io.local.watchpanel.agent";
 
 fn registration_unknown() -> Value {
     json!({"installed":false,"autoStart":false,"keepAlive":false,"loadedState":"unknown","detail":"后台注册信息不可读取"})
@@ -250,7 +250,7 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             storage: self.store.clone(),
         };
         let current = leases.load(&processes.identities, processes.uid, processes.complete)?;
-        let authorization = claude_watch_core::processes::authorization(
+        let authorization = agent_watch_core::processes::authorization(
             &processes.targets,
             &current,
             &processes.identities,

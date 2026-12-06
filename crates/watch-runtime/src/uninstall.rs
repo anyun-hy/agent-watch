@@ -1,7 +1,7 @@
 //! The switcher-level uninstall contract. Removing the GUI/collector uses the
 //! separate app lifecycle; the active Claude profile is never a removal target.
 use crate::{config_store::ConfigStore, storage::StateStore};
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::{json, Value};
 #[cfg(test)]
 use std::fs;

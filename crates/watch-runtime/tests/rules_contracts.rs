@@ -1,4 +1,4 @@
-use claude_watch_runtime::rules::{inspect_rules, inspect_tag_rules, render_rules, BEGIN, END};
+use agent_watch_runtime::rules::{inspect_rules, inspect_tag_rules, render_rules, BEGIN, END};
 use serde_json::json;
 
 #[test]

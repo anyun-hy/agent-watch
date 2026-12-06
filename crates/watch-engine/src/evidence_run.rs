@@ -1,13 +1,13 @@
 //! Background WebKit refresh has an independent worker so slow external
 //! diagnostics cannot pause process/session protection or heartbeat publication.
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     policy::PolicyCatalog,
     processes::Provider,
     session::Desktop,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     audit_store::AuditSystem,
     background_evidence::{self, EvidenceSystem, ProbeKind},
     controlled::DesktopSystem,
@@ -30,7 +30,7 @@ use std::{
 
 struct NativeEvidence {
     host: super::runtime::Host,
-    desktop: NativeDesktop<Arc<claude_watch_runtime::commands::SystemRunner>>,
+    desktop: NativeDesktop<Arc<agent_watch_runtime::commands::SystemRunner>>,
     stop: Arc<AtomicBool>,
 }
 fn next_review_delay(failures: &mut u32, incomplete: bool, due: Option<f64>, now: f64) -> Option<Duration> {
@@ -75,7 +75,7 @@ impl EvidenceSystem for NativeEvidence {
     fn local(&mut self, config: &Config) -> Result<Value> {
         let mut local = AuditSystem::local(&self.host, config)?;
         if local["evidence_network_bound"] == true {
-            let managed_ep = (local["mode"] == claude_watch_runtime::managed_vpn::MANAGED_VPN_SOURCE)
+            let managed_ep = (local["mode"] == agent_watch_runtime::managed_vpn::MANAGED_VPN_SOURCE)
                 .then(|| local["verified_proxy_url"].as_str())
                 .flatten();
             let egress = self.host.network.fast_egress_via(managed_ep);
@@ -93,9 +93,9 @@ impl EvidenceSystem for NativeEvidence {
             .iter()
             .any(|(actual, main, _)| *main && actual == expected))
     }
-    fn channel_process_matches(&mut self, process: &claude_watch_core::channel::BoundProcessToken) -> Result<bool> {
+    fn channel_process_matches(&mut self, process: &agent_watch_core::channel::BoundProcessToken) -> Result<bool> {
         Ok(process.audit_token.as_ref().is_some_and(|token|
-            claude_watch_system::process_audit_token_matches(process.pid, process.uid,
+            agent_watch_system::process_audit_token_matches(process.pid, process.uid,
                 process.start_seconds, process.start_microseconds, token)))
     }
     fn desktop_unique_stamp(&mut self, expected: &Desktop) -> Result<Option<String>> {
@@ -107,21 +107,21 @@ impl EvidenceSystem for NativeEvidence {
             .map(|(_, _, stamp)| stamp.clone()))
     }
     fn desktop_group_stamps(&mut self, expected: &[Desktop]) -> Result<Option<Vec<(Desktop, String)>>> {
-        claude_watch_runtime::session_store::desktop_groups::group_stamps(
+        agent_watch_runtime::session_store::desktop_groups::group_stamps(
             expected, &self.desktop.desktops()?,
         )
     }
     fn collect(&mut self, kind: ProbeKind) -> Result<Value> {
-        let is_managed = claude_watch_runtime::config_store::ConfigStore {
+        let is_managed = agent_watch_runtime::config_store::ConfigStore {
             storage: self.host.storage.clone(),
         }
         .load()
         .ok()
         .is_some_and(|c| {
-            c.effective_vpn_source_mode() == claude_watch_core::vpn_profile::VpnSourceMode::Managed
+            c.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
         });
         let managed_ep = if is_managed {
-            claude_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage)
+            agent_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage)
         } else {
             None
         };
@@ -142,16 +142,16 @@ impl EvidenceSystem for NativeEvidence {
             ));
         }
         let proxy_override = managed_ep
-            .or_else(|| Some(claude_watch_runtime::network_client::default_proxy_url().into()));
+            .or_else(|| Some(agent_watch_runtime::network_client::default_proxy_url().into()));
         let probe_network = self.host.network.with_proxy(proxy_override);
         Ok(match kind {
-            ProbeKind::Dns => claude_watch_runtime::native_leak_probes::collect_dns_for_mode(
+            ProbeKind::Dns => agent_watch_runtime::native_leak_probes::collect_dns_for_mode(
                 self.host.runner.as_ref(),
                 &probe_network,
                 managed_addr,
             ),
             ProbeKind::WebRtc => {
-                claude_watch_runtime::native_leak_probes::collect_webrtc_for_mode(
+                agent_watch_runtime::native_leak_probes::collect_webrtc_for_mode(
                     &probe_network,
                     managed_addr,
                 )
@@ -194,7 +194,7 @@ fn session_inputs(store: &StateStore, path: &std::path::Path) -> Value {
             value["schema"], value["session_id"], value["state"], value["context_id"],
             value["created_at"], value["reason"]["code"], value["desktop"],
             value["baseline"]["ip"], value["last_check"]["ip"],
-            value[claude_watch_core::session::GROUP_KEY], value[claude_watch_core::session::GROUP_RECHECK_KEY],
+            value[agent_watch_core::session::GROUP_KEY], value[agent_watch_core::session::GROUP_RECHECK_KEY],
             value["channel_processes_v1"],
         ]),
         Ok(value) => value,
@@ -207,7 +207,7 @@ fn session_inputs(store: &StateStore, path: &std::path::Path) -> Value {
 /// publications on `"io.local.watchpanel.channel_update"` do NOT wake DNS/WebRTC
 /// background probing when `(context_id, egress_ip)` has not changed.
 fn channel_network_key(store: &StateStore) -> Value {
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(store);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(store);
     serde_json::json!([
         frame.pointer("/live_egress/ip"),
         frame.pointer("/live_egress/context_id"),
@@ -222,11 +222,11 @@ fn channel_network_key(store: &StateStore) -> Value {
 
 fn should_invalidate_on_event(
     store: &StateStore,
-    event: claude_watch_system::network_events::NetworkEventKind,
+    event: agent_watch_system::network_events::NetworkEventKind,
     sessions: &mut std::collections::BTreeMap<std::path::PathBuf, Value>,
     last_channel_network: &mut Value,
 ) -> bool {
-    use claude_watch_system::network_events::NetworkEventKind;
+    use agent_watch_system::network_events::NetworkEventKind;
     match event {
         NetworkEventKind::Timeout => false,
         NetworkEventKind::WatchedFileChanged(path) if sessions.contains_key(&path) => {
@@ -281,7 +281,7 @@ pub fn spawn(paths: Paths, stop: Arc<AtomicBool>) -> Result<EvidenceWorker> {
                 stop: stop.clone(),
             };
             let events = EventStore::new(store.clone());
-            let server = match claude_watch_runtime::evidence_client::EvidenceServer::bind(&store) {
+            let server = match agent_watch_runtime::evidence_client::EvidenceServer::bind(&store) {
                 Ok(server) => server,
                 Err(error) => {
                     let _ = events.append("background-evidence", EventFields {
@@ -291,7 +291,7 @@ pub fn spawn(paths: Paths, stop: Arc<AtomicBool>) -> Result<EvidenceWorker> {
                 }
             };
 
-            let mut changes = claude_watch_system::network_events::NetworkEventWatcher::default();
+            let mut changes = agent_watch_system::network_events::NetworkEventWatcher::default();
             changes.watch_file(store.paths.config());
             let mut sessions = std::collections::BTreeMap::new();
             for family in PolicyCatalog::families() {
@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn channel_update_notification_only_invalidates_when_context_or_egress_ip_changes() {
-        use claude_watch_system::network_events::NetworkEventKind;
+        use agent_watch_system::network_events::NetworkEventKind;
         use serde_json::json;
 
         let root = std::env::temp_dir().join(format!("cw-evrun-{}", uuid::Uuid::new_v4()));

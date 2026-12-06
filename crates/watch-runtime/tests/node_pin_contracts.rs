@@ -1,4 +1,4 @@
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     sampler::{pinned_node, selection_drift},
     storage::{Paths, StateStore},
 };

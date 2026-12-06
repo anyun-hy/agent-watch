@@ -1,4 +1,4 @@
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     events::{DiagnosticEventInput, EventFields, EventStore},
     monitor_snapshot::{self, EventHistoryQuery},
     storage::{Paths, StateStore},
@@ -269,11 +269,11 @@ fn guard_disabled_and_top_level_failure_remain_distinct_in_event_view() {
 #[test]
 fn sampling_diagnostics_reject_unknown_or_private_nested_fields() {
     let payload = json!({"process_complete":false,"process_reasons":{"identity_unavailable":1},"process_confirmed_exited_count":0,"process_sampled_at":1000.0,"network_quality":true,"network_round_id":uuid::Uuid::new_v4().to_string(),"network_sampled_at":999.0,"network_reused":true,"activity_state":"ok","bytes_state":"empty","activity_reasons":{},"activity_sampled_at":999.0,"publisher_error_code":null});
-    let valid: claude_watch_runtime::events::SamplingDiagnostics = serde_json::from_value(payload.clone()).unwrap();
+    let valid: agent_watch_runtime::events::SamplingDiagnostics = serde_json::from_value(payload.clone()).unwrap();
     assert!(valid.valid());
     let mut private = payload.clone(); private["ip"] = json!("203.0.113.9");
-    assert!(serde_json::from_value::<claude_watch_runtime::events::SamplingDiagnostics>(private).is_err());
+    assert!(serde_json::from_value::<agent_watch_runtime::events::SamplingDiagnostics>(private).is_err());
     let mut reason = payload; reason["process_reasons"] = json!({"private-token":1});
-    let invalid: claude_watch_runtime::events::SamplingDiagnostics = serde_json::from_value(reason).unwrap();
+    let invalid: agent_watch_runtime::events::SamplingDiagnostics = serde_json::from_value(reason).unwrap();
     assert!(!invalid.valid());
 }

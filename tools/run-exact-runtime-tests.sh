@@ -9,7 +9,7 @@ target=(--test "$1")
 if [[ "$1" == --lib ]]; then target=(--lib); fi
 shift
 
-if output=$(cargo test --locked -p claude-watch-runtime "${target[@]}" -- --exact --format pretty --color never "$@"); then
+if output=$(cargo test --locked -p agent-watch-runtime "${target[@]}" -- --exact --format pretty --color never "$@"); then
   printf '%s\n' "$output"
 else
   status=$?

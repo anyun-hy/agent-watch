@@ -806,10 +806,17 @@ struct VpnNodesPage: View {
     }
 
     private func outboundRouteMenuPill(physIface: String?) -> some View {
-        let tint = store.relayViaHostVpn ? p.blue : p.mint
-        let title = store.relayViaHostVpn
-            ? "借道前置隧道"
-            : "单跳直出\(physIface.map { " (\($0))" } ?? "")"
+        let missingHostVpn = store.relayViaHostVpn && store.activeHostRelay == nil
+        let tint: Color = missingHostVpn ? p.amber : (store.relayViaHostVpn ? p.blue : p.mint)
+        let title: String = {
+            if store.relayViaHostVpn {
+                if let relay = store.activeHostRelay, !relay.isEmpty {
+                    return "借道前置 · \(relay)"
+                }
+                return "借道前置隧道 · 外部 VPN 未启动"
+            }
+            return "单跳直出\(physIface.map { " (\($0))" } ?? "")"
+        }()
 
         return Menu {
             Button {
@@ -824,7 +831,7 @@ struct VpnNodesPage: View {
                 Task { await store.setRelayViaHostVpn(true) }
             } label: {
                 Label(
-                    "借道本机前置隧道（仅纯海外裸家宽使用）",
+                    "借道本机前置隧道（自动对接外部 VPN 隧道或 TUN · 仅纯海外裸家宽使用）",
                     systemImage: store.relayViaHostVpn ? "checkmark.circle.fill" : "circle"
                 )
             }
@@ -972,7 +979,11 @@ struct VpnNodesPage: View {
                 }
 
                 if isManagedActive, let err = store.runtime?.error_message, !err.isEmpty, !running {
-                    Text(err)
+                    Text(tr(err))
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.amber)
+                } else if store.relayViaHostVpn && store.activeHostRelay == nil {
+                    Text(tr("已开启「借道本机前置隧道」，但未检测到外部 VPN 运行（无外部代理隧道或 TUN 网卡）。请先启动外部前置 VPN，或切换回「单跳直出」；已阻断本机网卡直连以保护裸家宽节点。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.amber)
                 }

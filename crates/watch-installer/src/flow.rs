@@ -5,7 +5,7 @@ use crate::layout::Layout;
 use crate::plist;
 use crate::runner::{RunMode, Runner};
 use crate::blocked;
-use claude_watch_core::error::Result;
+use agent_watch_core::error::Result;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const REMOVED_PREFIX: &str = "AgentWatch-removed-";
-const ALLOWED_SYSTEM_ENTRIES: [&str; 3] = [
+const ALLOWED_SYSTEM_ENTRIES: [&str; 4] = [
+    "watch-admin.sh",
     "claude-watch-admin.sh",
     "timezone.target",
     "timezone.last-success",
@@ -279,7 +280,7 @@ fn check_helper(layout: &Layout, runner: &dyn Runner, app_present: bool) -> Resu
         ];
         let matching = info.uid() == layout.system_uid
             && info.mode() & 0o022 == 0
-            && plist::string(&value, "Label").as_deref() == Some("io.local.claudewatch.timezone")
+            && plist::string(&value, "Label").as_deref() == Some("io.local.watchpanel.timezone")
             && plist::strings(&value, "ProgramArguments").as_deref() == Some(expected.as_slice());
         require(matching, "Watch 系统时区任务身份不匹配。")?;
     } else if job_loaded {
@@ -344,7 +345,7 @@ fn json_command(runner: &dyn Runner, args: &[String]) -> Result<Value> {
 }
 
 fn built_engine(layout: &Layout) -> PathBuf {
-    layout.project.join("target/aarch64-apple-darwin/release/claude-watch-engine")
+    layout.project.join("target/aarch64-apple-darwin/release/agent-watch-engine")
 }
 
 fn preflight(layout: &Layout, runner: &dyn Runner, uid: u32) -> Result<LayoutPlan> {
@@ -489,7 +490,11 @@ fn cleanup_trashed_app(
         .map_err(|_| blocked("本次卸载目录包含未知内容。"))?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| blocked("本次卸载目录包含未知内容。"))?;
-    let allowed = ["Agent Watch.app", "io.local.claudewatch.agent.plist"];
+    let allowed = [
+        "Agent Watch.app",
+        "io.local.watchpanel.agent.plist",
+        "io.local.claudewatch.agent.plist",
+    ];
     for entry in &entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         require(
@@ -497,13 +502,22 @@ fn cleanup_trashed_app(
             "本次卸载目录包含未知内容。",
         )?;
     }
-    let agent = parent.join("io.local.claudewatch.agent.plist");
+    let agent = parent.join("io.local.watchpanel.agent.plist");
     if exists(&agent) {
         safe_user_path(&agent, &layout.home, uid)?;
         let value = plist::read(runner, &agent)?;
         require(
-            plist::string(&value, "Label").as_deref() == Some("io.local.claudewatch.agent"),
+            plist::string(&value, "Label").as_deref() == Some("io.local.watchpanel.agent"),
             "废纸篓中的 Watch 后台任务标签不匹配。",
+        )?;
+    }
+    let legacy_agent = parent.join("io.local.claudewatch.agent.plist");
+    if exists(&legacy_agent) {
+        safe_user_path(&legacy_agent, &layout.home, uid)?;
+        let value = plist::read(runner, &legacy_agent)?;
+        require(
+            plist::string(&value, "Label").as_deref() == Some("io.local.claudewatch.agent"),
+            "废纸篓中的旧版 Watch 后台任务标签不匹配。",
         )?;
     }
     Ok(parent)
@@ -516,7 +530,7 @@ fn wait_for_watch_exit(
     old: Option<&Path>,
     sleep: &dyn Fn(Duration),
 ) -> Result<()> {
-    use claude_watch_core::processes::{is_watch_runtime_executable, watch_process_rows, WATCH_PROCESS_LIST_FIELDS};
+    use agent_watch_core::processes::{is_watch_runtime_executable, watch_process_rows, WATCH_PROCESS_LIST_FIELDS};
     let runtime = layout.base().join("runtime");
     let old_gui = old.map(|app| app.join("Contents/MacOS/AgentWatch"));
     let current_gui = layout.app.join("Contents/MacOS/AgentWatch");
@@ -614,11 +628,17 @@ fn clean_data(
     if exists(&layout.app) || exists(&layout.system_root) || exists(&layout.system_plist) {
         return Err(blocked("应用或系统辅助组件尚未完全卸载。"));
     }
-    let labels = [
+    let mut labels = vec![
         layout.agent_label(uid),
         layout.updater_label(uid),
         layout.helper_label(),
     ];
+    if exists(&layout.legacy_agent()) {
+        labels.push(layout.legacy_agent_label(uid));
+    }
+    if exists(&layout.legacy_updater()) {
+        labels.push(layout.legacy_updater_label(uid));
+    }
     // Stopping Watch's own background jobs is part of a reset, not a reason
     // to stop: a run that died after uninstall leaves them behind with no app
     // to own them. Boot each one out, then verify it is really gone.
@@ -651,6 +671,8 @@ fn clean_data(
     // refusing to continue when the app that used to own them is gone.
     paths.push(layout.agent());
     paths.push(layout.updater());
+    paths.push(layout.legacy_agent());
+    paths.push(layout.legacy_updater());
     for path in &paths {
         safe_user_path(path, &layout.home, uid)?;
     }
@@ -732,7 +754,7 @@ fn remove_if_present(path: &Path) -> Result<()> {
 fn acquire_lock(layout: &Layout, uid: u32) -> Result<std::fs::File> {
     let path = layout
         .temporary
-        .join(format!("claude-watch-reinstall-{uid}.lock"));
+        .join(format!("agent-watch-reinstall-{uid}.lock"));
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1018,7 +1040,7 @@ fn perform_with_environment(
         .map(|(version, build)| format!("{version} / build {build}"))
         .unwrap_or_else(|| "当前未安装".into());
     println!("已安装：{old}");
-    println!("系统网关：{}；保留端口 {}；新组件最终落位后将请求管理员授权安装/更新 io.local.claudewatch.gateway。", if plan.gateway_preview["action"] == "upgrade" { "更新已确认属于本用户的 Watch 网关" } else { "首次安装" }, plan.gateway_preview["gateway_port"]);
+    println!("系统网关：{}；保留端口 {}；新组件最终落位后将请求管理员授权安装/更新 io.local.watchpanel.gateway。", if plan.gateway_preview["action"] == "upgrade" { "更新已确认属于本用户的 Watch 网关" } else { "首次安装" }, plan.gateway_preview["gateway_port"]);
     println!("使用免费本机 ad-hoc 签名，不需要付费开发者签名；仅修改 Watch 网关及其 launchd 定义，不修改 VPN。旧网关在打包阶段保留端点，安装失败撤回本次网关变更。实际监听句柄验证成功后才启动后台。");
     println!("将永久删除 Agent Watch 的设置、日志、A/B 快照及其自有后台；保留 Claude 登录、TAG 配置和独立原版工具。");
     println!("新包通过版本、DMG 校验和签名验证后才会卸载和清理；准备失败时保留旧应用与 Watch 数据。");

@@ -2,7 +2,7 @@ import SwiftUI
 
 enum WatchTypography {
     static func custom(_ base: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
-        let size = max(10.5, base + WatchDisplayPreferences.shared.fontDelta)
+        let size = max(10.5, base - 1.0)
         return Font.system(size: size, weight: weight, design: design)
     }
 

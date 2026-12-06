@@ -164,6 +164,14 @@ impl Config {
         self.vpn_source_mode.unwrap_or(VpnSourceMode::External)
     }
 
+    pub fn managed_relays_via_host_vpn(&self) -> bool {
+        self.effective_vpn_source_mode() == VpnSourceMode::Managed
+            && self
+                .managed_vpn
+                .as_ref()
+                .is_some_and(|m| m.relay_via_host_vpn)
+    }
+
     pub fn vpn_is_read_only(&self) -> bool {
         self.effective_vpn_source_mode() == VpnSourceMode::External
     }

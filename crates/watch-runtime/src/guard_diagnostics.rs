@@ -4,7 +4,7 @@ use crate::{
     config_store::guard_heartbeat_policy_matches,
     storage::{StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
 };

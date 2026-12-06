@@ -79,7 +79,7 @@ def atomic_summary(path: Path, value: dict) -> None:
 
 def initialize(home: Path, base: Path | None = None, version: str | None = None, build: str | None = None) -> Path:
     # Only the dedicated installer subdirectory is created. The product's
-    # reset deletes ClaudeWatch logs, never this independent run directory.
+    # reset deletes AgentWatch logs, never this independent run directory.
     if base is None:
         library = home / "Library"
         logs = library / "Logs"
@@ -87,7 +87,7 @@ def initialize(home: Path, base: Path | None = None, version: str | None = None,
             info = parent.lstat()
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
                 raise OSError("untrusted log parent")
-        base = logs / "ClaudeWatchInstaller"
+        base = logs / "AgentWatchInstaller"
     private_dir(base)
     runs = []
     for path in base.iterdir():
@@ -116,7 +116,7 @@ def initialize(home: Path, base: Path | None = None, version: str | None = None,
     name = "reinstall-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8]
     run = base / name
     run.mkdir(mode=0o700)
-    atomic_summary(run / "run.json", {"schema": 1, "component": "claude-watch-reinstaller", "run_id": name, "target_version": version if version and re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", version) else None, "target_build": build if build and re.fullmatch(r"[0-9]{1,10}", build) else None, "started_at": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "running", "phases": [], "saved_output": "bounded_filtered_not_guaranteed_secret_free"})
+    atomic_summary(run / "run.json", {"schema": 1, "component": "agent-watch-reinstaller", "run_id": name, "target_version": version if version and re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", version) else None, "target_build": build if build and re.fullmatch(r"[0-9]{1,10}", build) else None, "started_at": dt.datetime.now(dt.timezone.utc).isoformat(), "status": "running", "phases": [], "saved_output": "bounded_filtered_not_guaranteed_secret_free"})
     return run
 
 

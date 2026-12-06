@@ -1,6 +1,6 @@
-use claude_watch_core::{channel::{BoundProcessToken, ChannelPermitState}, config::Config, session::Desktop,
+use agent_watch_core::{channel::{BoundProcessToken, ChannelPermitState}, config::Config, session::Desktop,
     vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnExpectation, VpnObservation}};
-use claude_watch_runtime::{channel_enforcer::ChannelEnforcer, channel_supervisor::{ChannelSupervisor, SupervisionEvent},
+use agent_watch_runtime::{channel_enforcer::ChannelEnforcer, channel_supervisor::{ChannelSupervisor, SupervisionEvent},
     config_store::{policy_digest, ConfigStore}, receipt_store::ReceiptStore, session_store::SessionStore, storage::StateStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -91,8 +91,8 @@ pub fn seed_probe_receipts(store: &StateStore, now: f64, country: &str) {
         "observation_unavailable": []
     });
     for kind in [
-        claude_watch_runtime::background_evidence::ProbeKind::Dns,
-        claude_watch_runtime::background_evidence::ProbeKind::WebRtc,
+        agent_watch_runtime::background_evidence::ProbeKind::Dns,
+        agent_watch_runtime::background_evidence::ProbeKind::WebRtc,
     ] {
         let mut val = json!({
             "kind": kind.label(),
@@ -104,14 +104,14 @@ pub fn seed_probe_receipts(store: &StateStore, now: f64, country: &str) {
             "observations": [{"kind": "http", "address": "1.1.1.1", "country": country}]
         });
         val["observations"].as_array_mut().unwrap().push(match kind {
-            claude_watch_runtime::background_evidence::ProbeKind::Dns => {
+            agent_watch_runtime::background_evidence::ProbeKind::Dns => {
                 json!({"kind": "resolver", "address": "8.8.8.8", "country": country})
             }
-            claude_watch_runtime::background_evidence::ProbeKind::WebRtc => {
+            agent_watch_runtime::background_evidence::ProbeKind::WebRtc => {
                 json!({"kind": "srflx", "address": "1.1.1.1", "country": country})
             }
         });
-        if kind == claude_watch_runtime::background_evidence::ProbeKind::Dns {
+        if kind == agent_watch_runtime::background_evidence::ProbeKind::Dns {
             val["externalJSON"] = json!(json!({
                 "session": "a".repeat(40),
                 "dns_servers": {"8.8.8.8": 5},
@@ -154,7 +154,7 @@ pub fn activate(store: &StateStore, cfg: &Config, enforcer: Arc<dyn ChannelEnfor
     supervisor.handle_event(SupervisionEvent::EnvironmentUpdated { egress:egress.clone(), local_guard:json!({"proxy":"ok","tun":"disabled","context_id":"ctx-vpn"}), observed_at:now }).unwrap();
     let sessions = SessionStore::for_family(store.clone(), "claude");
     let pending = sessions.begin_verified(&ReceiptStore { storage:store.clone() }, &fixture_audit_val(store, now, "1.1.1.1", "US"), &egress, now).unwrap();
-    if let Some(token) = tokens.iter().find(|token| token.role != claude_watch_core::processes::ProcessRole::Child).or(tokens.first()) {
+    if let Some(token) = tokens.iter().find(|token| token.role != agent_watch_core::processes::ProcessRole::Child).or(tokens.first()) {
         sessions.bind_desktop(&pending.session_id, Desktop { pid:token.pid, start_seconds:token.start_seconds, start_microseconds:token.start_microseconds }, now).unwrap();
     }
     inventory(&mut supervisor, tokens, now);

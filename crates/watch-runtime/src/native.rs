@@ -3,7 +3,7 @@ use crate::{
     commands::{ObserverAction, ReadCommand, ReadRunner},
     storage::strict_json,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::Identity,
     tag_flow::Flow,
@@ -26,8 +26,8 @@ pub fn notify_channel_update() {
     #[cfg(target_os = "macos")]
     {
         // Best-effort wakeup: publishing must not depend on notification delivery.
-        let _ = claude_watch_system::post_darwin_notification(
-            claude_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION,
+        let _ = agent_watch_system::post_darwin_notification(
+            agent_watch_system::network_events::CHANNEL_UPDATE_NOTIFICATION,
         );
     }
 }

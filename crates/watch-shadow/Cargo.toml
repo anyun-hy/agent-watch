@@ -1,5 +1,5 @@
 [package]
-name = "claude-watch-shadow"
+name = "agent-watch-shadow"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,6 +7,6 @@ publish.workspace = true
 description = "Bounded stdin/stdout comparison adapter; never controls applications"
 
 [dependencies]
-claude-watch-core = { path = "../watch-core" }
+agent-watch-core = { path = "../watch-core" }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,6 +1,6 @@
 mod service;
 mod logging;
-use claude_watch_system::launchd_gateway::{GatewayInstallConfig, INSTALL_DIR, BROKER_PATH, CONTROL_PATH, SERVICE_LABEL};
+use agent_watch_system::launchd_gateway::{GatewayInstallConfig, INSTALL_DIR, BROKER_PATH, CONTROL_PATH, SERVICE_LABEL};
 use std::{fs, io, path::Path, process::Command};
 
 fn code_hash(path: &Path) -> io::Result<String> {
@@ -56,9 +56,9 @@ fn prepare(args: &[String]) -> io::Result<()> {
         gateway_port: args[7].parse().map_err(|_| io::Error::other("invalid port"))?,
         engine_uid: args[5].parse().map_err(|_| io::Error::other("invalid UID"))?,
         engine_executable: engine.to_str().ok_or_else(|| io::Error::other("non-UTF8 engine path"))?.into(),
-        engine_sha256: claude_watch_system::sha256_file_hex(&engine).ok_or_else(|| io::Error::other("engine hash unavailable"))?,
+        engine_sha256: agent_watch_system::sha256_file_hex(&engine).ok_or_else(|| io::Error::other("engine hash unavailable"))?,
         engine_cdhash: code_hash(&engine)?,
-        broker_sha256: claude_watch_system::sha256_file_hex(&broker).ok_or_else(|| io::Error::other("broker hash unavailable"))?,
+        broker_sha256: agent_watch_system::sha256_file_hex(&broker).ok_or_else(|| io::Error::other("broker hash unavailable"))?,
         broker_cdhash: code_hash(&broker)?,
     };
     config.validate()?;
@@ -84,11 +84,11 @@ fn main() -> std::process::ExitCode {
     let result = if args.first().map(String::as_str) == Some("--prepare") { prepare(&args[1..]) }
         else if args.first().is_some_and(|v| v.starts_with("--service-")) { service::dispatch(&args) }
         else if args.is_empty() {
-            let handlers = claude_watch_system::launchd_gateway::GatewayControlHandlers {
+            let handlers = agent_watch_system::launchd_gateway::GatewayControlHandlers {
                 on_commit: Some(&service::commit_live_transaction),
                 on_admin: Some(&service::run_pinned_admin_action),
             };
-            claude_watch_system::launchd_gateway::run_gateway_broker_with_handlers(
+            agent_watch_system::launchd_gateway::run_gateway_broker_with_handlers(
                 &|event| logging::record_async(event.operation, event.result, event.reason),
                 &handlers,
             )
@@ -103,7 +103,7 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::SUCCESS
         },
         Err(error) => {
-            if let Some(operation) = operation { logging::record(operation, "failed", logging::error_reason(&error), transaction, claude_watch_system::launchd_gateway::gateway_error_os_code(&error)); }
+            if let Some(operation) = operation { logging::record(operation, "failed", logging::error_reason(&error), transaction, agent_watch_system::launchd_gateway::gateway_error_os_code(&error)); }
             eprintln!("gateway_broker_unavailable: {error}"); std::process::ExitCode::from(78) }
     }
 }

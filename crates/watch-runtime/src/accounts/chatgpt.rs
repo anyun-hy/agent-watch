@@ -5,7 +5,7 @@ pub mod identity;
 mod login;
 
 use crate::{commands::ReadRunner, native::Observer, storage::StateStore};
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::Identity,
 };
@@ -340,7 +340,7 @@ fn status_receipt<R: ReadRunner>(
         let snapshot = crate::target_discovery::DiscoveryHandle::for_home(&store.paths.home)
             .refresh(runner, crate::native::now());
         match snapshot.select(
-            claude_watch_core::processes::LaunchTarget::ChatgptDesktop,
+            agent_watch_core::processes::LaunchTarget::ChatgptDesktop,
             None,
         ) {
             Ok(record) => (

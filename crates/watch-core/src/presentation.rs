@@ -228,6 +228,10 @@ pub fn stun(
             row["status"] == "ok" && row["accepted"] != false && row["deadline_exceeded"] != true
         })
         .count();
+    let all_blocked_clean = !ordered.is_empty()
+        && ordered
+            .iter()
+            .all(|row| matches!(text(row, "status"), "timeout" | "network_error"));
     let mut lines = vec![format!(
         "汇总：{} 个公网候选；参考：{}；{}",
         candidates.len(),
@@ -237,7 +241,11 @@ pub fn stun(
             reference.iter().cloned().collect::<Vec<_>>().join(", ")
         },
         if candidates.is_empty() {
-            "未取得可用的公网 STUN 回包，无法确认 UDP 出口".to_string()
+            if all_blocked_clean && !reference.is_empty() {
+                "UDP 已被上游节点或隧道关闭（零公网暴露）".to_string()
+            } else {
+                "未取得可用的公网 STUN 回包，无法确认 UDP 出口".to_string()
+            }
         } else {
             format!("{answered} / {} 台服务器应答", ordered.len())
         }

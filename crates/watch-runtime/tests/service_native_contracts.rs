@@ -1,4 +1,4 @@
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     commands::SystemRunner,
     service_native::read_job_definition,
     storage::{Paths, StateStore},
@@ -20,10 +20,10 @@ fn updater_uses_parsed_plist_and_exact_arguments() {
         read_job_definition(&store, "updater", &runner).unwrap()["definition_present"],
         false
     );
-    let file = root.join("Library/LaunchAgents/io.local.claudewatch.update.plist");
+    let file = root.join("Library/LaunchAgents/io.local.watchpanel.update.plist");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let make = |extra: &str, interval: u32| {
-        format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>io.local.claudewatch.update</string><key>ProgramArguments</key><array><string>{}</string><string>update</string><string>--auto</string><string>--apply</string>{extra}</array><key>StartInterval</key><integer>{interval}</integer><key>RunAtLoad</key><false/></dict></plist>",store.paths.watch().join("runtime/watch-engine").display())
+        format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>io.local.watchpanel.update</string><key>ProgramArguments</key><array><string>{}</string><string>update</string><string>--auto</string><string>--apply</string>{extra}</array><key>StartInterval</key><integer>{interval}</integer><key>RunAtLoad</key><false/></dict></plist>",store.paths.watch().join("runtime/watch-engine").display())
     };
     fs::write(&file, make("", 43200)).unwrap();
     assert_eq!(
@@ -50,7 +50,7 @@ fn updater_uses_parsed_plist_and_exact_arguments() {
         read_job_definition(&store, "updater", &runner).unwrap()["trusted"],
         false
     );
-    let decoy=format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>wrong</string><key>Comment</key><string>io.local.claudewatch.update {} update --auto --apply 43200</string></dict></plist>",store.paths.watch().join("runtime/watch-engine").display());
+    let decoy=format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>wrong</string><key>Comment</key><string>io.local.watchpanel.update {} update --auto --apply 43200</string></dict></plist>",store.paths.watch().join("runtime/watch-engine").display());
     fs::write(&file, decoy).unwrap();
     assert_eq!(
         read_job_definition(&store, "updater", &runner).unwrap()["trusted"],

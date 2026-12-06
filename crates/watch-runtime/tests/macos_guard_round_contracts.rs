@@ -1,9 +1,9 @@
 //! Production sampler/guard paths; fixtures provide only process, OS and HTTP observations.
-use claude_watch_core::{
+use agent_watch_core::{
     channel::{ChannelEnforcementCommand, ChannelPermit, ChannelPermitState, NetworkBackendKind, PolicyVersion},
     config::Config, error::{CoreError, Result}, processes::Identity,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer},
     commands::{ObserverAction, Output, ReadCommand, ReadRunner},
     desktop_native::{DesktopRuntime, NativeDesktop},
@@ -12,7 +12,7 @@ use claude_watch_runtime::{
     sampler::{ProcessRound, Sampler}, snapshot_publication::SnapshotPublisher,
     storage::{Paths, StateStore}, target_discovery::{DiscoveryHandle, DiscoveryInputs},
 };
-use claude_watch_system::ProcessKernelIdentity;
+use agent_watch_system::ProcessKernelIdentity;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}}, time::{Duration, Instant}};
 
@@ -22,7 +22,7 @@ fn output(text: String) -> Result<Output> { Ok(Output { status:0, stdout:text.in
 fn identity(pid: u32, uid: u32, executable: String) -> Identity {
     let seconds = 1_700_000_000;
     Identity { pid, parent:1, uid, executable, start_seconds:seconds, start_microseconds:7,
-        start_stamp:claude_watch_system::process_start_stamp(seconds).unwrap() }
+        start_stamp:agent_watch_system::process_start_stamp(seconds).unwrap() }
 }
 struct State {
     processes: BTreeMap<u32, Identity>, exec_generation: u32, listener: u32,
@@ -89,7 +89,7 @@ impl ReadRunner for Source {
 struct Http { effect:Mutex<Option<Box<dyn FnOnce()+Send>>> }
 impl Transport for Http {
     fn get(&self, request:&Request) -> std::result::Result<Response,TransportError> {
-        assert!(request.proxy.as_deref().is_some_and(claude_watch_core::config::valid_loopback_proxy));
+        assert!(request.proxy.as_deref().is_some_and(agent_watch_core::config::valid_loopback_proxy));
         assert!(request.timeout <= Duration::from_secs(3));
         if let Some(effect)=self.effect.lock().unwrap().take() { effect(); }
         Ok(Response { status:200, headers:Default::default(), body:b"ip=1.1.1.1\nloc=JP\n".to_vec() })
@@ -129,7 +129,7 @@ impl Fixture {
                 state:ChannelPermitState::Revoked,reason_code:"fixture_input".into(),issued_at:now,valid_until:now+30.0,
                 context_id:None,baseline_ip:None,members:vec![],backend:NetworkBackendKind::Seatbelt,vpn_epoch:None,coverage_scope:None };
             enforcer.apply_command(&ChannelEnforcementCommand { family:family.into(),session_id:None,policy_version:version.clone(),permit_generation:1,command_seq:1,
-                permit,allowed_processes:vec![],upstream_endpoint:claude_watch_runtime::config_store::ConfigStore { storage:self.store.clone() }.load().unwrap().proxy_url,target_executor_boot_id:None,issued_at:now },now).unwrap();
+                permit,allowed_processes:vec![],upstream_endpoint:agent_watch_runtime::config_store::ConfigStore { storage:self.store.clone() }.load().unwrap().proxy_url,target_executor_boot_id:None,issued_at:now },now).unwrap();
         }
         enforcer
     }
@@ -218,7 +218,7 @@ fn guard_round_stale_missing_route_and_new_root_candidate_remain_unknown() {
     fixture.source.state.lock().unwrap().route_failure=false;
     fixture.source.state.lock().unwrap().processes.insert(99,identity(99,0,"/usr/local/bin/sing-box".into()));
     let newer=fixture.sampler().processes_with_system_metadata().unwrap();
-    assert!(!claude_watch_runtime::macos::guard_round_matches(&round,&newer,&fixture.store.paths.watch().join("runtime/watch-engine")));
+    assert!(!agent_watch_runtime::macos::guard_round_matches(&round,&newer,&fixture.store.paths.watch().join("runtime/watch-engine")));
     assert_eq!(fixture.sample(&newer).1["proxy"],"unknown","new root candidate must retain ambiguity");
 }
 
@@ -252,7 +252,7 @@ fn guard_round_listener_binding_accepts_explicit_default_port_and_ipv6_but_not_a
         assert_eq!(fixture.sample(&round).1["proxy"],"unknown","a different loopback bind cannot confirm {endpoint}");
     }
     let fixture=Fixture::new(true,false); let round=fixture.sampler().processes_with_system_metadata().unwrap();
-    {let mut state=fixture.source.state.lock().unwrap();state.lsof_missing=true;state.kernel_captured_at=Some(native::now()-(claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS + 1.0));}
+    {let mut state=fixture.source.state.lock().unwrap();state.lsof_missing=true;state.kernel_captured_at=Some(native::now()-(agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS + 1.0));}
     assert_eq!(fixture.sample(&round).1["code"],"proxy_listener_unavailable");
 }
 
@@ -277,26 +277,26 @@ fn guard_round_ignores_transient_same_binary_worker_when_daemon_owner_is_bound()
     assert_eq!(local["proxy"], "ok", "transient same-binary worker must not fail guard round: {local}");
     let newer = fixture.sampler().processes_with_system_metadata().unwrap();
     assert!(
-        claude_watch_runtime::macos::guard_round_matches_for_owner(&round, &newer, &backend, Some(77)),
+        agent_watch_runtime::macos::guard_round_matches_for_owner(&round, &newer, &backend, Some(77)),
         "guard_round_matches_for_owner must ignore transient same-binary child PID 78"
     );
     // Mutating the actual daemon owner PID 77 must still invalidate the round.
     fixture.source.state.lock().unwrap().processes.get_mut(&77).unwrap().start_microseconds += 1;
     let mutated = fixture.sampler().processes_with_system_metadata().unwrap();
     assert!(
-        !claude_watch_runtime::macos::guard_round_matches_for_owner(&round, &mutated, &backend, Some(77)),
+        !agent_watch_runtime::macos::guard_round_matches_for_owner(&round, &mutated, &backend, Some(77)),
         "daemon owner PID mutation must still invalidate the round"
     );
 }
 
 #[test]
 fn guard_round_post_probe_recheck_retains_listener_and_identity_evidence_past_intent_ttl() {
-    use claude_watch_core::processes::LaunchTarget;
-    use claude_watch_runtime::audit_store::AuditSystem;
+    use agent_watch_core::processes::LaunchTarget;
+    use agent_watch_runtime::audit_store::AuditSystem;
 
     let fixture = Fixture::new(false, false);
     let mut round = fixture.sampler().processes_with_system_metadata().unwrap();
-    let cfg = claude_watch_runtime::config_store::ConfigStore {
+    let cfg = agent_watch_runtime::config_store::ConfigStore {
         storage: fixture.store.clone(),
     }
     .load()

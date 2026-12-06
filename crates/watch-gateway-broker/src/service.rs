@@ -1,7 +1,8 @@
 //! Fixed-path, administrator-authorized installation. No VPN or user process
 //! is modified. The transaction survives interruption and can be rolled back.
-use claude_watch_system::launchd_gateway::{
-    GatewayInstallConfig, BROKER_PATH, INSTALL_DIR, SERVICE_LABEL, TRANSACTION_DIR,
+use agent_watch_system::launchd_gateway::{
+    GatewayInstallConfig, BROKER_PATH, INSTALL_DIR, LEGACY_INSTALL_DIR, LEGACY_SERVICE_LABEL,
+    SERVICE_LABEL, TRANSACTION_DIR,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -12,9 +13,12 @@ use std::{
     process::Command,
 };
 
-const PLIST: &str = "/Library/LaunchDaemons/io.local.claudewatch.gateway.plist";
-const ADMIN_ROOT: &str = "/Library/Application Support/ClaudeWatch";
-const ADMIN_HELPER: &str = "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh";
+const PLIST: &str = "/Library/LaunchDaemons/io.local.watchpanel.gateway.plist";
+const LEGACY_PLIST: &str = "/Library/LaunchDaemons/io.local.claudewatch.gateway.plist";
+const ADMIN_ROOT: &str = "/Library/Application Support/AgentWatch";
+const ADMIN_HELPER: &str = "/Library/Application Support/AgentWatch/watch-admin.sh";
+const LEGACY_ADMIN_ROOT: &str = "/Library/Application Support/ClaudeWatch";
+const LEGACY_ADMIN_HELPER: &str = "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh";
 const BUNDLED_ADMIN_HELPER: &[u8] = include_bytes!("../../../monitor/Resources/watch-admin.sh");
 const MAX_EXECUTABLE_BYTES: u64 = 128 * 1024 * 1024;
 fn invalid(message: &str) -> io::Error {
@@ -79,7 +83,7 @@ impl Paths {
         }
         #[cfg(target_os = "macos")]
         if self.owner == 0 {
-            claude_watch_system::launchd_gateway::verify_gateway_install_path(path)?;
+            agent_watch_system::launchd_gateway::verify_gateway_install_path(path)?;
         }
         Ok(())
     }
@@ -107,7 +111,7 @@ impl Paths {
         Ok(())
     }
     fn approval_generation(&self) -> PathBuf {
-        self.root.with_file_name("io.local.claudewatch.gateway.approval-generation")
+        self.root.with_file_name("io.local.watchpanel.gateway.approval-generation")
     }
 }
 /// The administrator child may outlive its osascript parent after a timeout.
@@ -173,7 +177,7 @@ fn write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 fn hash(path: &Path) -> io::Result<String> {
-    Ok(claude_watch_system::sha256_bytes_hex(&bounded(path, MAX_EXECUTABLE_BYTES)?))
+    Ok(agent_watch_system::sha256_bytes_hex(&bounded(path, MAX_EXECUTABLE_BYTES)?))
 }
 fn approval_generation(paths: &Paths) -> io::Result<u64> {
     let path = paths.approval_generation();
@@ -220,7 +224,7 @@ fn verify_control_lock(paths: &Paths) -> io::Result<()> {
 fn baseline(value: Option<&GatewayInstallConfig>) -> String {
     value
         .map(|value| {
-            claude_watch_system::sha256_bytes_hex(
+            agent_watch_system::sha256_bytes_hex(
                 &serde_json::to_vec(value).expect("serializable gateway config"),
             )
         })
@@ -354,7 +358,7 @@ fn read_transaction(paths: &Paths, id: &str, uid: u32, engine: &str) -> io::Resu
 }
 fn stop<H: Host>(paths: &Paths, host: &mut H) -> io::Result<()> {
     if paths.owner == 0 && exists(&paths.root.join("owner.json")) {
-        claude_watch_system::launchd_gateway::require_gateway_owner_gone()?;
+        agent_watch_system::launchd_gateway::require_gateway_owner_gone()?;
     }
     if loaded(host, paths)? {
         let (status, _) = host.launchctl(&["bootout", &format!("system/{SERVICE_LABEL}")])?;
@@ -483,7 +487,7 @@ fn rollback<H: Host>(
             let path = saved.join("gateway.plist");
             paths.secure(&path)?;
             let bytes = bounded(&path, 32 * 1024)?;
-            if Some(claude_watch_system::sha256_bytes_hex(&bytes)).as_ref() != tx.previous_plist_sha256.as_ref()
+            if Some(agent_watch_system::sha256_bytes_hex(&bytes)).as_ref() != tx.previous_plist_sha256.as_ref()
                 || !known_definition(&bytes, previous)
             {
                 return Err(invalid("gateway rollback definition identity mismatch"));
@@ -541,13 +545,13 @@ struct ApprovedInstall {
 }
 fn approved_install(snapshot: &Path, config_sha: &str, broker_sha: &str, previous: &str) -> io::Result<ApprovedInstall> {
     let raw = bounded(&snapshot.join("config.json"), 16 * 1024)?;
-    if claude_watch_system::sha256_bytes_hex(&raw) != config_sha {
+    if agent_watch_system::sha256_bytes_hex(&raw) != config_sha {
         return Err(invalid("approved gateway config changed"));
     }
     let next: GatewayInstallConfig = serde_json::from_slice(&raw)?;
     next.validate()?;
     let payload = bounded(&snapshot.join("watch-gateway-broker"), MAX_EXECUTABLE_BYTES)?;
-    if next.broker_sha256 != broker_sha || claude_watch_system::sha256_bytes_hex(&payload) != broker_sha {
+    if next.broker_sha256 != broker_sha || agent_watch_system::sha256_bytes_hex(&payload) != broker_sha {
         return Err(invalid("approved gateway executable changed"));
     }
     Ok(ApprovedInstall { next, payload, previous_config: previous.into() })
@@ -589,8 +593,8 @@ fn install<H: Host>(paths: &Paths, host: &mut H, approved: ApprovedInstall, id: 
     if fs::canonicalize(engine)? != engine
         || !next
             .engine_executable
-            .ends_with("/Library/Application Support/ClaudeWatch/runtime/watch-engine")
-        || claude_watch_system::sha256_bytes_hex(&bounded_owned(engine, MAX_EXECUTABLE_BYTES, Some(next.engine_uid))?) != next.engine_sha256
+            .ends_with("/Library/Application Support/AgentWatch/runtime/watch-engine")
+        || agent_watch_system::sha256_bytes_hex(&bounded_owned(engine, MAX_EXECUTABLE_BYTES, Some(next.engine_uid))?) != next.engine_sha256
         || host.signature(engine)? != next.engine_cdhash
     {
         return Err(invalid(
@@ -623,7 +627,7 @@ fn install<H: Host>(paths: &Paths, host: &mut H, approved: ApprovedInstall, id: 
         id: id.into(),
         phase: "preparing".into(),
         previous,
-        previous_plist_sha256: previous_definition.as_deref().map(claude_watch_system::sha256_bytes_hex),
+        previous_plist_sha256: previous_definition.as_deref().map(agent_watch_system::sha256_bytes_hex),
         next,
         was_loaded,
     };
@@ -722,7 +726,7 @@ pub fn dispatch(args: &[String]) -> io::Result<()> {
         {
             return Err(invalid("gateway installation requires an authorization snapshot and independent pins"));
         }
-        if claude_watch_system::effective_uid() != 0 {
+        if agent_watch_system::effective_uid() != 0 {
             return Err(invalid(
                 "gateway installation requires administrator authorization",
             ));
@@ -736,6 +740,7 @@ pub fn dispatch(args: &[String]) -> io::Result<()> {
         let approved = approved_install(snapshot, &args[6], &args[8], &args[10])?;
         host.prepare_logging();
         host.log("service_install", "installation_started", Some(&args[4]));
+        retire_legacy_gateway_if_present(&mut host, approved.next.engine_uid)?;
         install(&paths, &mut host, approved, &args[4], generation)?;
         // Also materialize the compile-time pinned admin helper during this single
         // administrator prompt so subsequent timezone/IPv6/watchdog operations run
@@ -770,7 +775,7 @@ pub fn dispatch(args: &[String]) -> io::Result<()> {
         );
         return Ok(());
     }
-    if claude_watch_system::effective_uid() != 0 {
+    if agent_watch_system::effective_uid() != 0 {
         return Err(invalid(
             "gateway management requires administrator authorization",
         ));
@@ -818,17 +823,85 @@ pub fn dispatch(args: &[String]) -> io::Result<()> {
             stop(&paths, &mut host)?;
             remove_known_files(&paths)?;
         }
+        retire_legacy_gateway_if_present(&mut host, uid)?;
         println!("{}", json!({"status":"ok","action":"remove"}));
         return Ok(());
     }
     Err(invalid("unsupported gateway service command"))
 }
 
-/// Ensures `/Library/Application Support/ClaudeWatch/claude-watch-admin.sh`
+/// Safely retires a previous `io.local.claudewatch.gateway` root installation
+/// belonging to `uid` so the renamed `io.local.watchpanel.gateway` can bind
+/// the reserved loopback port cleanly on upgrade or uninstall.
+fn retire_legacy_gateway_if_present<H: Host>(host: &mut H, uid: u32) -> io::Result<()> {
+    let legacy_root = Path::new(LEGACY_INSTALL_DIR);
+    let legacy_plist = Path::new(LEGACY_PLIST);
+    let legacy_tx = Path::new("/Library/PrivilegedHelperTools/io.local.claudewatch.gateway.transaction");
+    let (status, _) = host.launchctl(&["print", &format!("system/{LEGACY_SERVICE_LABEL}")])?;
+    let legacy_loaded = status == 0;
+    if !exists(legacy_root) && !exists(legacy_plist) && !legacy_loaded {
+        return Ok(());
+    }
+    if exists(legacy_root) {
+        let meta = fs::symlink_metadata(legacy_root)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != 0 {
+            return Err(invalid("legacy gateway directory is not a trusted root directory"));
+        }
+        let cfg_path = legacy_root.join("config.json");
+        if exists(&cfg_path) {
+            if let Ok(cfg) = config(&cfg_path) {
+                if cfg.engine_uid != uid {
+                    return Err(invalid("legacy gateway belongs to another user; nothing changed"));
+                }
+            }
+        }
+    }
+    if legacy_loaded {
+        let (bootout_status, _) =
+            host.launchctl(&["bootout", &format!("system/{LEGACY_SERVICE_LABEL}")])?;
+        if bootout_status != 0 && bootout_status != 113 {
+            return Err(invalid("legacy gateway service did not stop"));
+        }
+    }
+    if exists(legacy_plist) {
+        let meta = fs::symlink_metadata(legacy_plist)?;
+        if !meta.file_type().is_symlink() && meta.is_file() && meta.uid() == 0 {
+            let _ = fs::remove_file(legacy_plist);
+        }
+    }
+    if exists(legacy_root) {
+        for name in [
+            "watch-gateway-broker",
+            "config.json",
+            "owner.json",
+            "control.lock",
+            "control.sock",
+        ] {
+            let item = legacy_root.join(name);
+            if exists(&item) {
+                let _ = fs::remove_file(item);
+            }
+        }
+        let _ = fs::remove_dir(legacy_root);
+    }
+    if exists(legacy_tx) {
+        let meta = fs::symlink_metadata(legacy_tx)?;
+        if !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == 0 {
+            let _ = fs::remove_dir_all(legacy_tx);
+        }
+    }
+    let legacy_gen = Path::new("/Library/PrivilegedHelperTools/io.local.claudewatch.gateway.approval-generation");
+    if exists(legacy_gen) {
+        let _ = fs::remove_file(legacy_gen);
+    }
+    Ok(())
+}
+
+/// Ensures `/Library/Application Support/AgentWatch/watch-admin.sh`
 /// exists as a root-owned, non-symlink executable matching the compile-time
 /// SHA-256 of `monitor/Resources/watch-admin.sh`.
 pub fn ensure_pinned_admin_helper() -> io::Result<()> {
-    if claude_watch_system::effective_uid() != 0 {
+    if agent_watch_system::effective_uid() != 0 {
         return Err(invalid("pinned admin helper requires root privileges"));
     }
     let root = Path::new(ADMIN_ROOT);
@@ -847,36 +920,67 @@ pub fn ensure_pinned_admin_helper() -> io::Result<()> {
         fs::DirBuilder::new().mode(0o755).create(root)?;
         fs::set_permissions(root, fs::Permissions::from_mode(0o755))?;
     }
-    let expected = claude_watch_system::sha256_bytes_hex(BUNDLED_ADMIN_HELPER);
+    let expected = agent_watch_system::sha256_bytes_hex(BUNDLED_ADMIN_HELPER);
     let target = Path::new(ADMIN_HELPER);
-    if exists(target) {
+    let needs_write = if exists(target) {
         let meta = fs::symlink_metadata(target)?;
         if meta.file_type().is_symlink() || !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
             return Err(invalid("existing admin helper is not a trusted root file"));
         }
-        if claude_watch_system::sha256_file_hex(target).as_deref() == Some(expected.as_str()) {
-            return Ok(());
+        agent_watch_system::sha256_file_hex(target).as_deref() != Some(expected.as_str())
+    } else {
+        true
+    };
+    if needs_write {
+        let temp = root.join(format!(".watch-admin.{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&temp);
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&temp)?;
+        file.write_all(BUNDLED_ADMIN_HELPER)?;
+        file.sync_all()?;
+        drop(file);
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
+        if agent_watch_system::sha256_file_hex(&temp).as_deref() != Some(expected.as_str()) {
+            let _ = fs::remove_file(&temp);
+            return Err(invalid("staged admin helper digest mismatch"));
+        }
+        fs::rename(&temp, target)?;
+    }
+    // Migrate timezone.target (if any) and clean up legacy root admin helper directory.
+    let legacy_root = Path::new(LEGACY_ADMIN_ROOT);
+    if exists(legacy_root) {
+        if let Ok(meta) = fs::symlink_metadata(legacy_root) {
+            if !meta.file_type().is_symlink() && meta.is_dir() && meta.uid() == 0 {
+                let legacy_tz = legacy_root.join("timezone.target");
+                let new_tz = root.join("timezone.target");
+                if !exists(&new_tz) && exists(&legacy_tz) {
+                    if let Ok(tz_meta) = fs::symlink_metadata(&legacy_tz) {
+                        if !tz_meta.file_type().is_symlink() && tz_meta.is_file() && tz_meta.uid() == 0 {
+                            let _ = fs::copy(&legacy_tz, &new_tz);
+                            let _ = fs::set_permissions(&new_tz, fs::Permissions::from_mode(0o644));
+                        }
+                    }
+                }
+                let legacy_helper = Path::new(LEGACY_ADMIN_HELPER);
+                if exists(legacy_helper) {
+                    if let Ok(hmeta) = fs::symlink_metadata(legacy_helper) {
+                        if !hmeta.file_type().is_symlink() && hmeta.is_file() && hmeta.uid() == 0 {
+                            let _ = fs::remove_file(legacy_helper);
+                        }
+                    }
+                }
+                let _ = fs::remove_file(legacy_tz);
+                let _ = fs::remove_file(legacy_root.join("timezone.last-success"));
+                let _ = fs::remove_dir(legacy_root);
+            }
         }
     }
-    let temp = root.join(format!(".claude-watch-admin.{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&temp);
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&temp)?;
-    file.write_all(BUNDLED_ADMIN_HELPER)?;
-    file.sync_all()?;
-    drop(file);
-    fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
-    if claude_watch_system::sha256_file_hex(&temp).as_deref() != Some(expected.as_str()) {
-        let _ = fs::remove_file(&temp);
-        return Err(invalid("staged admin helper digest mismatch"));
-    }
-    fs::rename(&temp, target)?;
     Ok(())
 }
 
@@ -901,9 +1005,9 @@ pub fn commit_live_transaction(tx_id: &str, config: &GatewayInstallConfig) -> io
 }
 
 /// Executes an allowlisted administrative action through the compile-time pinned
-/// `claude-watch-admin.sh` helper inside a clean root environment.
+/// `watch-admin.sh` helper inside a clean root environment.
 pub fn run_pinned_admin_action(args: &[String]) -> io::Result<()> {
-    claude_watch_system::launchd_gateway::validate_gateway_admin_args(args)?;
+    agent_watch_system::launchd_gateway::validate_gateway_admin_args(args)?;
     ensure_pinned_admin_helper()?;
     let output = Command::new("/usr/bin/env")
         .env_clear()
@@ -992,18 +1096,18 @@ mod tests {
             root: dir.join("gateway"),
             plist: dir.join("gateway.plist"),
             transaction: dir.join("transaction"),
-            owner: claude_watch_system::effective_uid(),
+            owner: agent_watch_system::effective_uid(),
         };
         let prepared = dir.join("prepared");
         fs::create_dir(&prepared).unwrap();
-        let engine = dir.join("home/Library/Application Support/ClaudeWatch/runtime/watch-engine");
+        let engine = dir.join("home/Library/Application Support/AgentWatch/runtime/watch-engine");
         fs::create_dir_all(engine.parent().unwrap()).unwrap();
         fs::write(&engine, b"fixture engine").unwrap();
         fs::write(prepared.join("watch-gateway-broker"), b"fixture broker").unwrap();
         let value = GatewayInstallConfig {
             schema_version: 1,
             gateway_port: 1023,
-            engine_uid: claude_watch_system::effective_uid(),
+            engine_uid: agent_watch_system::effective_uid(),
             engine_executable: engine.display().to_string(),
             engine_sha256: hash(&engine).unwrap(),
             engine_cdhash: "a".repeat(40),
@@ -1039,7 +1143,7 @@ mod tests {
         let _lock = service_lock(&f.paths)?;
         let raw = fs::read(f.prepared.join("config.json"))?;
         let expected: GatewayInstallConfig = serde_json::from_slice(&raw)?;
-        let approved = approved_install(&f.prepared, &claude_watch_system::sha256_bytes_hex(&raw),
+        let approved = approved_install(&f.prepared, &agent_watch_system::sha256_bytes_hex(&raw),
             &expected.broker_sha256, previous)?;
         install(&f.paths, &mut f.host, approved, ID, generation)
     }
@@ -1181,7 +1285,7 @@ mod tests {
                 assert_eq!(fs::read(&f.paths.plist).unwrap(), super::super::plist(&next).as_bytes());
                 let tx = read_transaction(&f.paths, ID, f.value.engine_uid, &f.value.engine_executable).unwrap();
                 assert_eq!(tx.schema, 2);
-                assert_eq!(tx.previous_plist_sha256, Some(claude_watch_system::sha256_bytes_hex(&old_definition)));
+                assert_eq!(tx.previous_plist_sha256, Some(agent_watch_system::sha256_bytes_hex(&old_definition)));
                 assert_eq!(fs::read(f.paths.transaction.join("previous/gateway.plist")).unwrap(), old_definition);
                 rollback(&f.paths, &mut f.host, ID, f.value.engine_uid, &f.value.engine_executable).unwrap();
             }
@@ -1271,7 +1375,7 @@ mod tests {
         let old = fs::read(f.paths.broker()).unwrap();
         let config_path = f.prepared.join("config.json");
         let raw = fs::read(&config_path).unwrap();
-        let config_sha = claude_watch_system::sha256_bytes_hex(&raw);
+        let config_sha = agent_watch_system::sha256_bytes_hex(&raw);
         fs::write(f.prepared.join("watch-gateway-broker"), b"changed inert fixture bytes").unwrap();
         let mut changed = f.value.clone();
         changed.broker_sha256 = hash(&f.prepared.join("watch-gateway-broker")).unwrap();

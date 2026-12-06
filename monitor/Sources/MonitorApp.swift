@@ -407,32 +407,7 @@ struct MonitorView: View {
                     .fixedSize()
                     .help(tr("切换界面显示语言（实时生效）"))
 
-                    Spacer(minLength: 2)
-
-                    Menu {
-                        ForEach(WatchFontScale.allCases) { scale in
-                            Button {
-                                displayPrefs.fontScale = scale
-                            } label: {
-                                Label(
-                                    scale.title(in: effLang),
-                                    systemImage: displayPrefs.fontScale == scale ? "checkmark" : "textformat.size"
-                                )
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "textformat.size")
-                                .font(.system(size: 11, weight: .medium))
-                            Text(displayPrefs.fontScale.shortTitle(in: effLang))
-                                .font(WatchTypography.small)
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(p.secondary)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help(tr("切换界面文字大小档位（⌘+ / ⌘-）"))
+                    Spacer(minLength: 4)
 
                     Button { dark.toggle() } label: {
                         Image(systemName: dark ? "sun.max" : "moon")
@@ -667,7 +642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 }
 
 #if !UI_REVIEW
-struct ClaudeWatchApp: App {
+struct AgentWatchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store: MonitorStore
     @StateObject private var initialization: FirstRunInitialization
@@ -739,19 +714,6 @@ struct ClaudeWatchApp: App {
                     }.disabled(!initialization.entered)
                 }
                 CommandMenu(tr("显示与语言")) {
-                    Button(tr("放大字号")) {
-                        displayPrefs.stepFontScaleUp()
-                    }
-                    .keyboardShortcut("+", modifiers: .command)
-                    Button(tr("缩小字号")) {
-                        displayPrefs.stepFontScaleDown()
-                    }
-                    .keyboardShortcut("-", modifiers: .command)
-                    Button(tr("恢复标准字号")) {
-                        displayPrefs.resetFontScale()
-                    }
-                    .keyboardShortcut("0", modifiers: .command)
-                    Divider()
                     ForEach(WatchLanguage.allCases) { lang in
                         Button(lang.menuTitle(currentEffective: displayPrefs.effectiveLanguage)) {
                             displayPrefs.language = lang
@@ -763,13 +725,25 @@ struct ClaudeWatchApp: App {
 }
 
 @main
-enum ClaudeWatchMain {
+enum AgentWatchMain {
+    private static func migrateLegacyWatchDirectoryIfNeeded() {
+        let fm = FileManager.default
+        let support = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let newDir = support.appendingPathComponent("AgentWatch", isDirectory: true)
+        let legacyDir = support.appendingPathComponent("ClaudeWatch", isDirectory: true)
+        guard !fm.fileExists(atPath: newDir.path) else { return }
+        guard let attrs = try? fm.attributesOfItem(atPath: legacyDir.path),
+              (attrs[.type] as? FileAttributeType) == .typeDirectory else { return }
+        try? fm.moveItem(at: legacyDir, to: newDir)
+    }
+
     @MainActor static func main() {
         if CommandLine.arguments.dropFirst().first == "--notification-deliver" {
             WatchNotificationWorker.run(arguments: CommandLine.arguments)
         }
+        migrateLegacyWatchDirectoryIfNeeded()
         WatchDisplayPreferences.syncLaunchLanguageDefaults()
-        ClaudeWatchApp.main()
+        AgentWatchApp.main()
     }
 }
 #endif

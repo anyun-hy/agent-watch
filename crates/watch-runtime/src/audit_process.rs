@@ -1,7 +1,7 @@
 //! Audit work runs in an owned process group: a deadline stops the actual work,
 //! including its sampling helpers, rather than merely abandoning a Rust thread.
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_system::{network_events::LocalNotifications, process_events::ProcessEvents};
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_system::{network_events::LocalNotifications, process_events::ProcessEvents};
 use std::{
     io::{Read, Write},
     os::fd::AsFd,
@@ -43,7 +43,7 @@ impl AuditCancellation {
 
 fn reap_group(child: &mut Child) -> bool {
     // Only the process group created by process_group(0) below is signalled.
-    claude_watch_system::terminate_owned_group(child);
+    agent_watch_system::terminate_owned_group(child);
     if child.try_wait().ok().flatten().is_some() { return true; }
     let until = Instant::now() + Duration::from_millis(500);
     if let Ok(events) = ProcessEvents::new() {
@@ -98,7 +98,7 @@ pub fn run_json(
             .stdout
             .take()
             .ok_or_else(|| CoreError::new("audit_worker_io_failed", "审计输出不可用"))?;
-        claude_watch_system::set_nonblocking(&output)
+        agent_watch_system::set_nonblocking(&output)
             .map_err(|_| CoreError::new("audit_worker_io_failed", "审计管道无法设置期限"))?;
         let wait_failed = |_| CoreError::new("audit_worker_wait_failed", "无法订阅审计进程事件");
         let wake = cancelled.readers.subscribe().map_err(wait_failed)?;
@@ -106,7 +106,7 @@ pub fn run_json(
         events.watch_read(output.as_fd()).map_err(wait_failed)?;
         events.watch_read(wake.as_fd()).map_err(wait_failed)?;
         if let Err(err) = events.watch_exit(child.id()) {
-            if !claude_watch_system::child_has_exited(&child).map_err(wait_failed)? { return Err(wait_failed(err)); }
+            if !agent_watch_system::child_has_exited(&child).map_err(wait_failed)? { return Err(wait_failed(err)); }
         }
         let mut output = Some(output);
         let mut data = Vec::new();
@@ -135,7 +135,7 @@ pub fn run_json(
                     Err(_) => return Err(CoreError::new("audit_worker_io_failed", "审计输出失败")),
                 }
             }
-            if claude_watch_system::child_has_exited(&child)
+            if agent_watch_system::child_has_exited(&child)
                 .map_err(|_| CoreError::new("audit_worker_wait_failed", "审计进程状态不可读取"))?
             {
                 // Consume the final bytes written immediately before exit.

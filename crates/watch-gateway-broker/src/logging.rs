@@ -11,7 +11,7 @@ use std::{
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
-pub const DIRECTORY: &str = "/Library/Logs/ClaudeWatchGateway";
+pub const DIRECTORY: &str = "/Library/Logs/AgentWatchGateway";
 const LIMIT: u64 = 1024 * 1024;
 const ROTATIONS: usize = 2;
 const FILE: &str = "events.jsonl";
@@ -40,7 +40,7 @@ fn check(path: &Path, uid: u32, directory: bool) -> io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     if uid == 0 {
-        claude_watch_system::launchd_gateway::verify_gateway_install_path(path)?;
+        agent_watch_system::launchd_gateway::verify_gateway_install_path(path)?;
     }
     Ok(())
 }
@@ -137,7 +137,7 @@ fn binary_sha256() -> &'static Option<String> {
     HASH.get_or_init(|| {
         std::env::current_exe()
             .ok()
-            .and_then(|path| claude_watch_system::sha256_file_hex(&path))
+            .and_then(|path| agent_watch_system::sha256_file_hex(&path))
     })
 }
 fn event(
@@ -152,7 +152,7 @@ fn event(
         "operation":label(operation),"result":label(result),"reason":label(reason),"transaction_id":transaction(tx),"os_error":os_error})).expect("fixed event fields")
 }
 pub fn prepare() {
-    if claude_watch_system::effective_uid() != 0 {
+    if agent_watch_system::effective_uid() != 0 {
         return;
     }
     if directory(Path::new(DIRECTORY), 0, true).is_err() {
@@ -264,7 +264,7 @@ impl AsyncLog {
 /// Only steady-state handoff events use this bounded queue. Slow storage must
 /// never delay authentication, listener transfer or connection rejection.
 pub fn record_async(operation: &str, result: &str, reason: &str) {
-    if claude_watch_system::effective_uid() != 0 {
+    if agent_watch_system::effective_uid() != 0 {
         return;
     }
     static LOGGER: std::sync::OnceLock<Option<AsyncLog>> = std::sync::OnceLock::new();
@@ -285,7 +285,7 @@ pub fn record(
     tx: Option<&str>,
     os_error: Option<i32>,
 ) {
-    if claude_watch_system::effective_uid() != 0 {
+    if agent_watch_system::effective_uid() != 0 {
         return;
     }
     let body = event(operation, result, reason, tx, os_error);
@@ -295,7 +295,7 @@ pub fn record(
     }
 }
 pub fn error_reason(error: &io::Error) -> &'static str {
-    if let Some(stage) = claude_watch_system::launchd_gateway::gateway_error_stage(error) {
+    if let Some(stage) = agent_watch_system::launchd_gateway::gateway_error_stage(error) {
         return stage;
     }
     let message = error.to_string();
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn rotation_limits_total_bytes_and_preserves_recent_complete_events() {
         let t = temp();
-        let uid = claude_watch_system::effective_uid();
+        let uid = agent_watch_system::effective_uid();
         let logs = t.0.join("logs");
         directory(&logs, uid, true).unwrap();
         for i in 0..20 {
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn unknown_files_symlinks_and_busy_writer_are_not_overwritten_or_waited_on() {
         let t = temp();
-        let uid = claude_watch_system::effective_uid();
+        let uid = agent_watch_system::effective_uid();
         let logs = t.0.join("logs");
         directory(&logs, uid, true).unwrap();
         fs::write(logs.join("foreign"), b"keep").unwrap();
@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn a_stalled_log_writer_cannot_block_handoff_event_submission() {
         let temp = temp();
-        let uid = claude_watch_system::effective_uid();
+        let uid = agent_watch_system::effective_uid();
         let logs = temp.0.join("recovered");
         directory(&logs, uid, true).unwrap();
         let written_logs = logs.clone();

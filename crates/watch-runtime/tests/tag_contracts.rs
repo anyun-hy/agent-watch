@@ -1,5 +1,5 @@
 mod support;
-use claude_watch_core::{
+use agent_watch_core::{
     tag_config as config,
     tag_flow::{self, CommandEvidence, CorrelationInput, Flow},
     time_parse,

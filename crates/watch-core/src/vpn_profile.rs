@@ -724,9 +724,44 @@ pub fn valid_physical_interface_name(raw: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+pub fn valid_tunnel_interface_name(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty()
+        && s.len() <= 16
+        && (s.starts_with("utun") || s.starts_with("ipsec") || s.starts_with("ppp"))
+        && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedOutboundRoute {
+    /// Single-hop directly bound to a physical hardware NIC (e.g. `en0`), bypassing host VPN/TUN.
+    PhysicalInterface(String),
+    /// Chained dialer detour through the host VPN software's local HTTP/Mixed proxy port (`127.0.0.1:PORT`).
+    HostProxyDetour { port: u16, label: String },
+    /// Routed through an active host system TUN interface (`utun*` / `ipsec*` / `ppp*`).
+    HostSystemTun(String),
+}
+
+impl ManagedOutboundRoute {
+    pub fn physical_interface(&self) -> Option<&str> {
+        match self {
+            Self::PhysicalInterface(iface) => Some(iface.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn host_relay_target(&self) -> Option<String> {
+        match self {
+            Self::PhysicalInterface(_) => None,
+            Self::HostProxyDetour { port, label } => Some(format!("{label} (127.0.0.1:{port})")),
+            Self::HostSystemTun(iface) => Some(format!("TUN ({iface})")),
+        }
+    }
+}
+
 /// Compile a validated node into a minimal, non-TUN, zero-direct-client-route `sing-box` 1.11 JSON config.
 pub fn compile_singbox_config(node: &NormalizedOutboundNode, listen_port: u16) -> Result<Value> {
-    compile_singbox_config_with_interface(node, listen_port, None)
+    compile_singbox_config_with_route(node, listen_port, None)
 }
 
 /// Compile a validated node into `sing-box` 1.11 JSON config, optionally binding outbound
@@ -738,17 +773,49 @@ pub fn compile_singbox_config_with_interface(
     listen_port: u16,
     physical_interface: Option<&str>,
 ) -> Result<Value> {
+    let route = match physical_interface.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(iface) => {
+            if !valid_physical_interface_name(iface) {
+                return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+            }
+            Some(ManagedOutboundRoute::PhysicalInterface(iface.to_string()))
+        }
+        None => None,
+    };
+    compile_singbox_config_with_route(node, listen_port, route.as_ref())
+}
+
+pub fn compile_singbox_config_with_route(
+    node: &NormalizedOutboundNode,
+    listen_port: u16,
+    route: Option<&ManagedOutboundRoute>,
+) -> Result<Value> {
     node.validate()?;
     if listen_port == 0 {
         return Err(invalid("本地监听端口无效"));
     }
-    let clean_iface = physical_interface
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(iface) = clean_iface {
-        if !valid_physical_interface_name(iface) {
-            return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+    let mut clean_iface: Option<&str> = None;
+    let mut detour_port: Option<u16> = None;
+    match route {
+        Some(ManagedOutboundRoute::PhysicalInterface(iface)) => {
+            let trimmed = iface.trim();
+            if !valid_physical_interface_name(trimmed) {
+                return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+            }
+            clean_iface = Some(trimmed);
         }
+        Some(ManagedOutboundRoute::HostProxyDetour { port, .. }) => {
+            if *port == 0 || *port == listen_port {
+                return Err(invalid("前置代理隧道端口无效或与本地监听端口冲突"));
+            }
+            detour_port = Some(*port);
+        }
+        Some(ManagedOutboundRoute::HostSystemTun(tun_iface)) => {
+            if !valid_tunnel_interface_name(tun_iface) {
+                return Err(invalid("外部 TUN 网卡名称无效"));
+            }
+        }
+        None => {}
     }
 
     let mut outbound = build_singbox_outbound(node)?;
@@ -756,6 +823,8 @@ pub fn compile_singbox_config_with_interface(
         obj.insert("connect_timeout".into(), json!("5s"));
         if let Some(iface) = clean_iface {
             obj.insert("bind_interface".into(), json!(iface));
+        } else if detour_port.is_some() {
+            obj.insert("detour".into(), json!("host-vpn-detour"));
         }
     }
     let server_is_ip = node.server.parse::<IpAddr>().is_ok();
@@ -766,6 +835,15 @@ pub fn compile_singbox_config_with_interface(
         "prefer_ipv4"
     };
     let mut outbounds = vec![outbound, json!({ "type": "block", "tag": "block" })];
+    if let Some(port) = detour_port {
+        outbounds.push(json!({
+            "type": "http",
+            "tag": "host-vpn-detour",
+            "server": "127.0.0.1",
+            "server_port": port,
+            "connect_timeout": "3s"
+        }));
+    }
     let dns = if server_is_ip {
         json!({
             "servers": [
@@ -773,6 +851,29 @@ pub fn compile_singbox_config_with_interface(
                     "tag": "dns-remote",
                     "address": "https://1.1.1.1/dns-query",
                     "detour": "proxy-out"
+                }
+            ],
+            "final": "dns-remote",
+            "strategy": dns_strategy
+        })
+    } else if detour_port.is_some() {
+        json!({
+            "servers": [
+                {
+                    "tag": "dns-remote",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "proxy-out"
+                },
+                {
+                    "tag": "dns-bootstrap",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "host-vpn-detour"
+                }
+            ],
+            "rules": [
+                {
+                    "domain": [node.server],
+                    "server": "dns-bootstrap"
                 }
             ],
             "final": "dns-remote",
@@ -876,33 +977,64 @@ pub fn compile_singbox_config_with_interface(
 /// Compile one isolated, non-TUN, multi-inbound `sing-box` config for bounded batch node probing.
 /// Each `(listen_port, node)` maps strictly 1:1 (`probe-in-i` -> `probe-out-i`), with `final: "block"`.
 pub fn compile_singbox_batch_probe_config(entries: &[(u16, &NormalizedOutboundNode)]) -> Result<Value> {
-    compile_singbox_batch_probe_config_with_interface(entries, None)
+    compile_singbox_batch_probe_config_with_route(entries, None)
 }
 
 pub fn compile_singbox_batch_probe_config_with_interface(
     entries: &[(u16, &NormalizedOutboundNode)],
     physical_interface: Option<&str>,
 ) -> Result<Value> {
+    let route = match physical_interface.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(iface) => {
+            if !valid_physical_interface_name(iface) {
+                return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+            }
+            Some(ManagedOutboundRoute::PhysicalInterface(iface.to_string()))
+        }
+        None => None,
+    };
+    compile_singbox_batch_probe_config_with_route(entries, route.as_ref())
+}
+
+pub fn compile_singbox_batch_probe_config_with_route(
+    entries: &[(u16, &NormalizedOutboundNode)],
+    route: Option<&ManagedOutboundRoute>,
+) -> Result<Value> {
     if entries.is_empty() || entries.len() > 64 {
         return Err(invalid("批量测速节点数量必须在 1–64 之间"));
     }
-    let clean_iface = physical_interface
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(iface) = clean_iface {
-        if !valid_physical_interface_name(iface) {
-            return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+    let mut clean_iface: Option<&str> = None;
+    let mut detour_port: Option<u16> = None;
+    match route {
+        Some(ManagedOutboundRoute::PhysicalInterface(iface)) => {
+            let trimmed = iface.trim();
+            if !valid_physical_interface_name(trimmed) {
+                return Err(invalid("物理网卡名称无效或属于虚拟隧道接口"));
+            }
+            clean_iface = Some(trimmed);
         }
+        Some(ManagedOutboundRoute::HostProxyDetour { port, .. }) => {
+            if *port == 0 {
+                return Err(invalid("前置代理隧道端口无效"));
+            }
+            detour_port = Some(*port);
+        }
+        Some(ManagedOutboundRoute::HostSystemTun(tun_iface)) => {
+            if !valid_tunnel_interface_name(tun_iface) {
+                return Err(invalid("外部 TUN 网卡名称无效"));
+            }
+        }
+        None => {}
     }
     let mut used_ports = std::collections::BTreeSet::new();
     let mut inbounds = Vec::with_capacity(entries.len());
-    let mut outbounds = Vec::with_capacity(entries.len() + 2);
+    let mut outbounds = Vec::with_capacity(entries.len() + 3);
     let mut rules = Vec::with_capacity(entries.len());
     let mut bootstrap_domains = Vec::new();
     let mut bootstrap_seen = std::collections::BTreeSet::new();
 
     for (idx, (port, node)) in entries.iter().enumerate() {
-        if *port == 0 || !used_ports.insert(*port) {
+        if *port == 0 || detour_port == Some(*port) || !used_ports.insert(*port) {
             return Err(invalid("批量测速端口必须非零且互不重复"));
         }
         node.validate()?;
@@ -921,6 +1053,8 @@ pub fn compile_singbox_batch_probe_config_with_interface(
             obj.insert("connect_timeout".into(), json!("2s"));
             if let Some(iface) = clean_iface {
                 obj.insert("bind_interface".into(), json!(iface));
+            } else if detour_port.is_some() {
+                obj.insert("detour".into(), json!("host-vpn-detour"));
             }
         }
         outbounds.push(outbound);
@@ -934,6 +1068,15 @@ pub fn compile_singbox_batch_probe_config_with_interface(
     }
 
     outbounds.push(json!({ "type": "block", "tag": "block" }));
+    if let Some(port) = detour_port {
+        outbounds.push(json!({
+            "type": "http",
+            "tag": "host-vpn-detour",
+            "server": "127.0.0.1",
+            "server_port": port,
+            "connect_timeout": "3s"
+        }));
+    }
     let dns_strategy = if clean_iface.is_some() {
         "ipv4_only"
     } else {
@@ -948,6 +1091,28 @@ pub fn compile_singbox_batch_probe_config_with_interface(
                 {
                     "tag": "dns-block",
                     "address": "rcode://refused"
+                }
+            ],
+            "final": "dns-block",
+            "strategy": dns_strategy
+        })
+    } else if detour_port.is_some() {
+        json!({
+            "servers": [
+                {
+                    "tag": "dns-bootstrap",
+                    "address": "https://1.1.1.1/dns-query",
+                    "detour": "host-vpn-detour"
+                },
+                {
+                    "tag": "dns-block",
+                    "address": "rcode://refused"
+                }
+            ],
+            "rules": [
+                {
+                    "domain": bootstrap_domains,
+                    "server": "dns-bootstrap"
                 }
             ],
             "final": "dns-block",
@@ -2994,5 +3159,23 @@ ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzcy12Mi1wYXNzd29yZA@sg-edge.example.com:443?
         let mut bad_opts = nodes[0].clone();
         bad_opts.plugin_opts = Some("obfs=http\nmalicious=1".into());
         assert!(bad_opts.validate().is_err());
+
+        // 6. Chained host VPN proxy detour (`ManagedOutboundRoute::HostProxyDetour`)
+        let detour_route = ManagedOutboundRoute::HostProxyDetour {
+            port: 7890,
+            label: "TAG".into(),
+        };
+        let compiled_detour =
+            compile_singbox_config_with_route(&nodes[0], 19302, Some(&detour_route)).unwrap();
+        assert_eq!(compiled_detour["outbounds"][0]["detour"], "host-vpn-detour");
+        assert!(compiled_detour["outbounds"][0].get("bind_interface").is_none());
+        assert_eq!(compiled_detour["outbounds"][2]["tag"], "host-vpn-detour");
+        assert_eq!(compiled_detour["outbounds"][2]["server_port"], 7890);
+        assert_eq!(
+            compiled_detour["dns"]["servers"][1]["detour"],
+            "host-vpn-detour"
+        );
+        // Rejects self-loop when listen_port == detour port
+        assert!(compile_singbox_config_with_route(&nodes[0], 7890, Some(&detour_route)).is_err());
     }
 }

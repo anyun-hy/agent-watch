@@ -1,10 +1,10 @@
-use claude_watch_core::{
+use agent_watch_core::{
     audit::{self, AuditInput},
     config::Config,
     error::Result,
     region::ZoneCatalog,
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     audit_store::AuditSystem,
     commands::{Output, ReadCommand, ReadRunner},
     macos::{Authority, Macos, Mutator},
@@ -25,7 +25,7 @@ use std::{
 struct R;
 impl ReadRunner for R {
     fn run(&self, _: ReadCommand, _: &[u8], _: Duration, _: usize) -> Result<Output> {
-        Err(claude_watch_core::error::CoreError::new("unused", "unused"))
+        Err(agent_watch_core::error::CoreError::new("unused", "unused"))
     }
 }
 
@@ -131,12 +131,12 @@ impl Mutator for M {
 fn online(lookup: Lookup) -> (Value, Arc<T>) {
     online_target(
         lookup,
-        claude_watch_core::processes::LaunchTarget::ClaudeDesktop,
+        agent_watch_core::processes::LaunchTarget::ClaudeDesktop,
     )
 }
 fn online_target(
     lookup: Lookup,
-    target: claude_watch_core::processes::LaunchTarget,
+    target: agent_watch_core::processes::LaunchTarget,
 ) -> (Value, Arc<T>) {
     let root = std::env::temp_dir().join(format!("mac-online-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
@@ -274,7 +274,7 @@ fn missing_fields_are_query_failures_while_real_ip_conflicts_block_fallback() {
 
 #[test]
 fn observed_target_probes_only_its_own_service() {
-    use claude_watch_core::processes::LaunchTarget;
+    use agent_watch_core::processes::LaunchTarget;
     let (claude, transport) = online_target(Lookup::CamelCase, LaunchTarget::ClaudeDesktop);
     assert_eq!(transport.service_calls.load(Ordering::SeqCst), 2);
     assert!(claude["service_responses"].is_object());
@@ -313,7 +313,7 @@ fn environment_observes_homepage_challenge_instead_of_trace_status() {
     assert_eq!(homepage["source"], "https://claude.ai/");
     assert_eq!(homepage["http_status"], 403);
     assert_eq!(homepage["access"], "challenge");
-    let (_, detail, _, _) = claude_watch_core::presentation::services(&out);
+    let (_, detail, _, _) = agent_watch_core::presentation::services(&out);
     // The card reports what the homepage actually answered. It does not
     // narrate a challenge page or a keyless API as a defect.
     assert!(detail.contains("已响应 HTTP 403"), "{detail}");

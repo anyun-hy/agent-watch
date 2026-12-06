@@ -32,6 +32,7 @@ struct ManagedVpnRuntimeInfo: Codable, Equatable {
     let node_name: String?
     let protocol_label: String?
     var outbound_interface: String? = nil
+    var host_relay_target: String? = nil
     let upstream_endpoint: String?
     let started_at: Double?
     let updated_at: Double?
@@ -244,6 +245,7 @@ struct ManagedVpnStatusPayload: Codable, Equatable {
     let mode: String
     var managed_config: ManagedVpnConfigPayload? = nil
     var active_physical_interface: String? = nil
+    var active_host_relay: String? = nil
     let runtime: ManagedVpnRuntimeInfo
     let core: ManagedVpnCoreStatus
     let service: ManagedVpnServiceSummary
@@ -299,6 +301,7 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var mode: ManagedVpnMode = .external
     @Published private(set) var relayViaHostVpn: Bool = false
     @Published private(set) var activePhysicalInterface: String? = nil
+    @Published private(set) var activeHostRelay: String? = nil
     @Published private(set) var runtime: ManagedVpnRuntimeInfo?
     @Published private(set) var core: ManagedVpnCoreStatus?
     @Published private(set) var service: ManagedVpnServiceSummary?
@@ -722,9 +725,10 @@ final class ManagedVpnStore: ObservableObject {
                 args.append("--relay-via-host-vpn")
             }
             let data = try await runCommand(args)
+            let msg = extractMessage(from: data) ?? (enabled ? "已切换为借道本机前置隧道" : "已切换为硬件网卡单跳直出")
             setStatusMessage(
-                extractMessage(from: data) ?? (enabled ? "已切换为借道本机前置隧道" : "已切换为硬件网卡单跳直出"),
-                warning: false
+                msg,
+                warning: msg.contains("尚未检测到外部 VPN")
             )
             await refresh()
         } catch {
@@ -736,6 +740,7 @@ final class ManagedVpnStore: ObservableObject {
         mode = ManagedVpnMode(rawValue: payload.mode) ?? .external
         relayViaHostVpn = payload.managed_config?.relay_via_host_vpn ?? false
         activePhysicalInterface = payload.runtime.outbound_interface ?? payload.active_physical_interface
+        activeHostRelay = payload.runtime.host_relay_target ?? payload.active_host_relay
         runtime = payload.runtime
         core = payload.core
         service = payload.service

@@ -584,7 +584,7 @@ mod tests {
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let name = format!("io.local.claudewatch.test.native-notification.{}.{nonce}", std::process::id());
+        let name = format!("io.local.watchpanel.test.native-notification.{}.{nonce}", std::process::id());
         let mut watcher = NetworkEventWatcher::new(&[&name]);
         // Darwin notifications may coalesce. Every burst must still wake the subscriber.
         for _ in 0..16 {
@@ -599,7 +599,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn darwin_notification_rejects_embedded_nul() {
-        let error = super::post_darwin_notification("io.local.claudewatch.test\0invalid").unwrap_err();
+        let error = super::post_darwin_notification("io.local.watchpanel.test\0invalid").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 

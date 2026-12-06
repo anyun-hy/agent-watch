@@ -42,7 +42,7 @@ if os.environ.get("CW_FIXTURE_BUILD_FAILURE") == "1":
     raise SystemExit(23)
 target = root / "target/aarch64-apple-darwin/release"
 target.mkdir(parents=True, exist_ok=True)
-engine = target / "claude-watch-engine"
+engine = target / "agent-watch-engine"
 engine.write_text("#!" + sys.executable + "\n" + ''' + repr(r'''
 import json, pathlib, sys
 target = pathlib.Path(__file__).resolve().parent
@@ -88,7 +88,7 @@ for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-la
         cargo = [call for call in calls if call["kind"] == "cargo"]
         self.assertEqual(len(cargo), 2)
         self.assertEqual(cargo[0], cargo[1], "bootstrap and packaging must resolve the same feature graph")
-        for name in ("claude-watch-engine", "claude-watch-sandbox-launcher", "claude-watch-gateway-broker"):
+        for name in ("agent-watch-engine", "agent-watch-sandbox-launcher", "agent-watch-gateway-broker"):
             self.assertIn(name, cargo[0]["args"])
         self.assertIn("--locked", cargo[0]["args"])
         engine = [call for call in calls if call["kind"] == "engine"]
@@ -96,7 +96,7 @@ for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-la
                                            "--project", str(self.root), "--dry-run"])
         manifest = json.loads((self.root / "staging/components.json").read_text())
         self.assertEqual(len(manifest["components"]), 5)
-        summaries = list((Path(self.env["HOME"]) / "Library/Logs/ClaudeWatchInstaller").glob("reinstall-*/run.json"))
+        summaries = list((Path(self.env["HOME"]) / "Library/Logs/AgentWatchInstaller").glob("reinstall-*/run.json"))
         self.assertEqual(len(summaries), 1)
         summary = json.loads(summaries[0].read_text())
         self.assertEqual(summary["status"], "passed")
@@ -108,7 +108,7 @@ for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-la
         self.assertEqual(result.returncode, 23, result.stdout + "\n" + result.stderr)
         calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
         self.assertEqual([call["kind"] for call in calls], ["cargo"])
-        summaries = list((Path(self.env["HOME"]) / "Library/Logs/ClaudeWatchInstaller").glob("reinstall-*/run.json"))
+        summaries = list((Path(self.env["HOME"]) / "Library/Logs/AgentWatchInstaller").glob("reinstall-*/run.json"))
         self.assertEqual(len(summaries), 1)
         value = json.loads(summaries[0].read_text())
         self.assertEqual(value["status"], "failed")
@@ -121,7 +121,7 @@ for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-la
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("only nono/Seatbelt is available", result.stderr)
         self.assertFalse(self.trace.exists(), "retired backend must not compile or invoke the installer")
-        self.assertFalse((Path(self.env["HOME"]) / "Library/Logs/ClaudeWatchInstaller").exists())
+        self.assertFalse((Path(self.env["HOME"]) / "Library/Logs/AgentWatchInstaller").exists())
 
     def test_retired_profile_stops_before_build_or_installer(self):
         self.env["CW_HOST_PROFILE"] = "/unused/fixture.profile"
@@ -308,9 +308,9 @@ raise SystemExit(23 if marker.exists() else 75)
 @unittest.skipUnless(sys.platform == "darwin", "native macOS observation helpers")
 class NativeDaemonStartupRegression(unittest.TestCase):
     def native_runtime(self, root):
-        engine = Path(os.environ.get("CW_REINSTALL_TEST_ENGINE", ROOT / "target/debug/claude-watch-engine"))
+        engine = Path(os.environ.get("CW_REINSTALL_TEST_ENGINE", ROOT / "target/debug/agent-watch-engine"))
         if not engine.is_file():
-            self.skipTest("build claude-watch-engine first; unified runner supplies this prerequisite")
+            self.skipTest("build agent-watch-engine first; unified runner supplies this prerequisite")
         paths = subprocess.run([str(engine), "--component-paths"], capture_output=True, text=True, timeout=5)
         self.assertEqual(paths.returncode, 0, paths.stderr)
         components = json.loads(paths.stdout)
@@ -337,7 +337,7 @@ class NativeDaemonStartupRegression(unittest.TestCase):
             parent = subprocess.Popen(["/bin/zsh", "-f", str(runtime / "watch-native-collector.zsh"),
                                        "--home", str(home), "daemon", "--apply", "--observe-only"],
                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-            cache = home / "Library/Application Support/ClaudeWatch/state/native-listener.json"
+            cache = home / "Library/Application Support/AgentWatch/state/native-listener.json"
             def wait_for(predicate):
                 until = time.monotonic() + 12
                 record = {}
@@ -456,7 +456,7 @@ class NativeDaemonStartupRegression(unittest.TestCase):
                 self.assertEqual(check.returncode, 0, check.stderr)
                 return json.loads(check.stdout)["identities"][0]
             try:
-                state = home / "Library/Application Support/ClaudeWatch/state"
+                state = home / "Library/Application Support/AgentWatch/state"
                 snapshot_path = state / "runtime-snapshot.json"
                 while not snapshot_path.is_file() and time.monotonic() - started < 15 and parent.poll() is None:
                     time.sleep(0.01)

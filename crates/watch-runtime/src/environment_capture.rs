@@ -6,7 +6,7 @@ use crate::{
     commands::{ReadCommand, ReadRunner},
     storage::sha256,
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 

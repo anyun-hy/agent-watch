@@ -14,13 +14,15 @@ use std::{
     time::Duration,
 };
 
-pub const INSTALL_DIR: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway";
-pub const TRANSACTION_DIR: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway.transaction";
-pub const BROKER_PATH: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway/watch-gateway-broker";
-pub const CONFIG_PATH: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway/config.json";
-pub const CONTROL_PATH: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway/control.sock";
-const OWNER_PATH: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway/owner.json";
-pub const SERVICE_LABEL: &str = "io.local.claudewatch.gateway";
+pub const INSTALL_DIR: &str = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway";
+pub const TRANSACTION_DIR: &str = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway.transaction";
+pub const BROKER_PATH: &str = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/watch-gateway-broker";
+pub const CONFIG_PATH: &str = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/config.json";
+pub const CONTROL_PATH: &str = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/control.sock";
+const OWNER_PATH: &str = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/owner.json";
+pub const SERVICE_LABEL: &str = "io.local.watchpanel.gateway";
+pub const LEGACY_INSTALL_DIR: &str = "/Library/PrivilegedHelperTools/io.local.claudewatch.gateway";
+pub const LEGACY_SERVICE_LABEL: &str = "io.local.claudewatch.gateway";
 const WIRE_MAGIC: &[u8; 8] = b"CWGW0001";
 const COMMIT_MAGIC: &[u8; 8] = b"CWGWCMT1";
 const ADMIN_MAGIC: &[u8; 8] = b"CWGWADM1";

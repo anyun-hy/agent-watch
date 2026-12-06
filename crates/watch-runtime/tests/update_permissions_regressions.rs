@@ -1,7 +1,7 @@
 //! Real ZIP/file operations in temporary directories; extracted bytes are
 //! never executed. Installation, health and network adapters are mocked.
-use claude_watch_core::error::{CoreError, Result};
-use claude_watch_runtime::{storage::sha256, update::*};
+use agent_watch_core::error::{CoreError, Result};
+use agent_watch_runtime::{storage::sha256, update::*};
 use std::{collections::BTreeMap, fs, io::Write, os::unix::fs::{symlink, PermissionsExt}, path::{Path, PathBuf}};
 
 const APP: &str = "app/Agent Watch.app";

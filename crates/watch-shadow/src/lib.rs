@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use claude_watch_core::tag_policy::{self, Evidence, Mode};
+use agent_watch_core::tag_policy::{self, Evidence, Mode};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;

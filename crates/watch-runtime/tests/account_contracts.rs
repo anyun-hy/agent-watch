@@ -1,8 +1,8 @@
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     accounts::{AccountOs, AccountStore},
     storage::{Paths, StateStore},
 };
@@ -102,8 +102,8 @@ struct ObservedDesktop {
     edit_when_staged: Option<PathBuf>,
 }
 impl AccountOs for ObservedDesktop {
-    fn current_desktop(&mut self) -> Result<claude_watch_core::processes::Identity> {
-        Ok(claude_watch_core::processes::Identity {
+    fn current_desktop(&mut self) -> Result<agent_watch_core::processes::Identity> {
+        Ok(agent_watch_core::processes::Identity {
             executable: "/Applications/Claude.app/Contents/MacOS/Claude".into(), pid: 40,
             start_seconds: self.start, start_microseconds: 47, uid: 501, parent: 1, start_stamp: String::new(),
         })
@@ -125,10 +125,10 @@ impl AccountOs for ObservedDesktop {
 fn observed_store(f: &Fixture) -> AccountStore<ObservedDesktop> {
     AccountStore::new(f.storage(), ObservedDesktop { start: 70, crash_at: None, replace_source_at: None, edit_when_staged: None })
 }
-fn read_current(store: &mut AccountStore<ObservedDesktop>, label: &str) -> claude_watch_runtime::accounts::SaveCurrentAccount {
+fn read_current(store: &mut AccountStore<ObservedDesktop>, label: &str) -> agent_watch_runtime::accounts::SaveCurrentAccount {
     let read = store.current_source().unwrap();
     assert_eq!(read["process_id"], 40);
-    claude_watch_runtime::accounts::SaveCurrentAccount {
+    agent_watch_runtime::accounts::SaveCurrentAccount {
         source_token: read["source_token"].as_str().unwrap().to_owned(), account_label: label.into(),
     }
 }
@@ -849,8 +849,8 @@ fn switch_and_manual_save_use_native_clonefile_without_sharing_mutations() {
         running: bool,
     }
     impl AccountOs for NativeCloneOs {
-        fn current_desktop(&mut self) -> Result<claude_watch_core::processes::Identity> {
-            Ok(claude_watch_core::processes::Identity {
+        fn current_desktop(&mut self) -> Result<agent_watch_core::processes::Identity> {
+            Ok(agent_watch_core::processes::Identity {
                 executable: "/Applications/Claude.app/Contents/MacOS/Claude".into(),
                 pid: 41,
                 start_seconds: 100,
@@ -878,7 +878,7 @@ fn switch_and_manual_save_use_native_clonefile_without_sharing_mutations() {
             Ok(())
         }
         fn clone_file(&mut self, source: &Path, target: &Path) -> Result<bool> {
-            claude_watch_runtime::accounts::clone_regular_file(source, target)
+            agent_watch_runtime::accounts::clone_regular_file(source, target)
         }
     }
 
@@ -901,7 +901,7 @@ fn switch_and_manual_save_use_native_clonefile_without_sharing_mutations() {
     let saved = store
         .save_current(
             "B",
-            &claude_watch_runtime::accounts::SaveCurrentAccount {
+            &agent_watch_runtime::accounts::SaveCurrentAccount {
                 source_token: source["source_token"].as_str().unwrap().to_owned(),
                 account_label: "b@example.invalid".into(),
             },

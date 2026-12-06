@@ -8,7 +8,7 @@ impl Home {
         Self(p)
     }
     fn call(&self, args: &[&str]) -> (i32, Value) {
-        let out = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+        let out = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
             .args(args)
             .arg("--home")
             .arg(&self.0)
@@ -39,7 +39,7 @@ fn notification_controls_change_only_private_notification_and_observation_state(
     assert!(v["mode"]["Armed"]["session"].is_string());
     assert!(!home
         .0
-        .join("Library/Application Support/ClaudeWatch/switcher/config.json")
+        .join("Library/Application Support/AgentWatch/switcher/config.json")
         .exists());
 }
 #[test]
@@ -47,7 +47,7 @@ fn service_recovery_is_visible_and_uses_the_existing_setup_recovery_entry() {
     let home = Home::new();
     let base = home
         .0
-        .join("Library/Application Support/ClaudeWatch/switcher");
+        .join("Library/Application Support/AgentWatch/switcher");
     fs::create_dir_all(&base).unwrap();
     let (_, before) = home.call(&["config", "show"]);
     fs::write(
@@ -90,7 +90,7 @@ fn privileged_services_are_gated_before_os_mutation() {
 #[test]
 fn unfinished_native_install_is_visible_and_blocks_regular_writes() {
     let home = Home::new();
-    let base = home.0.join("Library/Application Support/ClaudeWatch");
+    let base = home.0.join("Library/Application Support/AgentWatch");
     fs::create_dir_all(&base).unwrap();
     fs::write(
         base.join("agent-install-transaction.json"),
@@ -103,7 +103,7 @@ fn unfinished_native_install_is_visible_and_blocks_regular_writes() {
     // Only a temporary-home config write is attempted; no process or system
     // control command is needed to prove the shared mutation gate.
     use std::{io::Write, process::Stdio};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_claude-watch-engine"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
         .args([
             "--home",
             home.0.to_str().unwrap(),

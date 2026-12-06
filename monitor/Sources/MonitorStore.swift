@@ -205,7 +205,7 @@ final class MonitorStore: ObservableObject {
     }
     private func observePublications() {
         guard publications == nil && !switcher.isFixture else { return }
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ClaudeWatch")
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AgentWatch")
         let observer = MonitorPublicationObserver(root: root) { [weak self] changes in self?.publicationsDidChange(changes) }
         if observer.start() { publications = observer }
     }
@@ -283,7 +283,7 @@ final class MonitorStore: ObservableObject {
 
     private static var updateProgressFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ClaudeWatch/state/update-progress.json")
+            .appendingPathComponent("Library/Application Support/AgentWatch/state/update-progress.json")
     }
 
     /// Phase 1: Download & cryptographically verify the signed update archive into

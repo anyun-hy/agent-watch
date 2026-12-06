@@ -32,11 +32,11 @@ if command -v python3 >/dev/null 2>&1 && [[ -f "$CW_REINSTALL_LOGGER" ]]; then
   CW_CARGO_BIN=cargo python3 "$CW_REINSTALL_LOGGER" --run "$CW_REINSTALL_LOG_RUN" --phase build -- \
     "$PROJECT/tools/build-rust-components.sh" --build-only
   exec python3 "$CW_REINSTALL_LOGGER" --run "$CW_REINSTALL_LOG_RUN" --phase install -- \
-    "$PROJECT/target/aarch64-apple-darwin/release/claude-watch-engine" reinstall \
+    "$PROJECT/target/aarch64-apple-darwin/release/agent-watch-engine" reinstall \
     --version "$version" --build "$build" --project "$PROJECT" "$@"
 else
   printf 'Watch 安装日志不可用；原流程继续，退出状态不变。\n' >&2
   CW_CARGO_BIN=cargo "$PROJECT/tools/build-rust-components.sh" --build-only
-  exec "$PROJECT/target/aarch64-apple-darwin/release/claude-watch-engine" reinstall \
+  exec "$PROJECT/target/aarch64-apple-darwin/release/agent-watch-engine" reinstall \
     --version "$version" --build "$build" --project "$PROJECT" "$@"
 fi

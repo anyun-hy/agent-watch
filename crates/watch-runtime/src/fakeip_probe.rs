@@ -1,5 +1,5 @@
 //! Bounded same-core mapping collection with mandatory post-query identity/connection rechecks.
-use claude_watch_core::{
+use agent_watch_core::{
     error::Result,
     presentation::text,
     tag_config::{self, is_fake, normalized_dns_host},

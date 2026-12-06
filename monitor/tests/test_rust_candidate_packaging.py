@@ -70,7 +70,7 @@ class RustCandidatePackagingTests(unittest.TestCase):
 
     def test_component_builder_queries_paths_instead_of_hardcoding_native_sources(self):
         text = COMPONENTS.read_text(encoding="utf-8")
-        self.assertIn('--bin claude-watch-engine', text)
+        self.assertIn('--bin agent-watch-engine', text)
         self.assertIn('--component-paths', text)
         self.assertIn('"native_observer", "process_control"', text)
         self.assertIn('requires an arm64 host', text)

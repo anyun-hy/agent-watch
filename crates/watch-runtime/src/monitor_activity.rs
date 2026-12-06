@@ -6,7 +6,7 @@ use crate::{
     commands::{Output, ReadCommand, ReadRunner},
     native::Observer,
 };
-use claude_watch_core::processes::Identity;
+use agent_watch_core::processes::Identity;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -312,6 +312,7 @@ fn service_sample<R: ReadRunner>(runner: &R, active: &[u32]) -> Value {
         };
         let lower = label.to_ascii_lowercase();
         if !active.contains(&pid)
+            && !lower.starts_with("io.local.watchpanel")
             && !lower.starts_with("io.local.claudewatch")
             && ["claude", "anthropic", "codex", "chatgpt", "openai"]
                 .iter()
@@ -331,7 +332,7 @@ fn service_sample<R: ReadRunner>(runner: &R, active: &[u32]) -> Value {
 mod tests {
     use super::*;
     use crate::commands::{ObserverAction, Output};
-    use claude_watch_core::error::{CoreError, Result};
+    use agent_watch_core::error::{CoreError, Result};
     use std::{
         collections::VecDeque,
         sync::{

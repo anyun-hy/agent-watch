@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use crate::network_client::{Request, Response, Transport};
-use claude_watch_core::network::public_destination;
+use agent_watch_core::network::public_destination;
 use serde::Serialize;
 use serde_json::Value;
 use std::{

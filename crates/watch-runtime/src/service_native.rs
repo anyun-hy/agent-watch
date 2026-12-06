@@ -3,7 +3,7 @@ use crate::{
     commands::{ReadCommand, ReadRunner},
     storage::{sha256, strict_json, StateStore},
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -19,15 +19,15 @@ fn fixed(store: &StateStore, name: &str) -> Option<(PathBuf, &'static str)> {
             "local.claude-bodyguard",
         )),
         "watchdog" => Some((
-            "/Library/LaunchDaemons/io.local.claudewatch.timezone.plist".into(),
-            "io.local.claudewatch.timezone",
+            "/Library/LaunchDaemons/io.local.watchpanel.timezone.plist".into(),
+            "io.local.watchpanel.timezone",
         )),
         "updater" => Some((
             store
                 .paths
                 .home
-                .join("Library/LaunchAgents/io.local.claudewatch.update.plist"),
-            "io.local.claudewatch.update",
+                .join("Library/LaunchAgents/io.local.watchpanel.update.plist"),
+            "io.local.watchpanel.update",
         )),
         "legacy_watchdog" => Some((
             "/Library/LaunchDaemons/local.tz-watchdog.plist".into(),
@@ -56,7 +56,7 @@ fn valid_arguments(store: &StateStore, name: &str, value: &Value) -> bool {
                 "/bin/bash",
                 "--noprofile",
                 "--norc",
-                "/Library/Application Support/ClaudeWatch/claude-watch-admin.sh",
+                "/Library/Application Support/AgentWatch/watch-admin.sh",
                 "tick"
             ]) && value["StartInterval"] == 3600
         }

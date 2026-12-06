@@ -1,5 +1,5 @@
-use claude_watch_core::tag_config::Credentials;
-use claude_watch_runtime::local_http::{Client, Error};
+use agent_watch_core::tag_config::Credentials;
+use agent_watch_runtime::local_http::{Client, Error};
 use serde_json::json;
 use std::{
     io::{Read, Write},
@@ -233,7 +233,7 @@ fn streamed_chunked_payload_is_stopped_at_the_actual_four_mib_body_limit() {
 
 #[test]
 fn unix_socket_chunked_snapshot_resolves_available_state() {
-    let sock = std::path::PathBuf::from(format!("/var/run/tag-service/users/{}/tag-mihomo.sock", claude_watch_system::effective_uid()));
+    let sock = std::path::PathBuf::from(format!("/var/run/tag-service/users/{}/tag-mihomo.sock", agent_watch_system::effective_uid()));
     if sock.exists() {
         let creds = Credentials::from_parts("127.0.0.1:9097", "set-your-secret".into()).unwrap().with_unix_socket(sock);
         let client = Client::new(creds);
@@ -246,7 +246,7 @@ fn unix_socket_chunked_snapshot_resolves_available_state() {
 #[test]
 fn unix_socket_dead_socket_falls_back_to_service_socket() {
     let dead_sock = std::path::PathBuf::from("/var/folders/pn/61vtb_713d5c7xns_cv4m2hc0000gn/T/tagv2-mihomo.sock");
-    let service_sock = std::path::PathBuf::from(format!("/var/run/tag-service/users/{}/tag-mihomo.sock", claude_watch_system::effective_uid()));
+    let service_sock = std::path::PathBuf::from(format!("/var/run/tag-service/users/{}/tag-mihomo.sock", agent_watch_system::effective_uid()));
     if service_sock.exists() {
         let creds = Credentials::from_parts("127.0.0.1:9097", "set-your-secret".into()).unwrap().with_unix_socket(dead_sock);
         let client = Client::new(creds);

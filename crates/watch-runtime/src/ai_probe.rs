@@ -6,7 +6,7 @@
 //! An anonymous HTTP response is a reachability observation, never an account-health claim.
 
 use crate::network_client::{NetworkClient, Receipt, Transport};
-use claude_watch_core::{ip_intel::parse_cloudflare_trace, network::public_unicast};
+use agent_watch_core::{ip_intel::parse_cloudflare_trace, network::public_unicast};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 

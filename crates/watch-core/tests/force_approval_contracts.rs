@@ -1,4 +1,4 @@
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     config::Config,
     processes::Provider,

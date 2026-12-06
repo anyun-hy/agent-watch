@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 CW_MACOS_MINIMUM=$(/bin/cat "$ROOT/macos-minimum.txt")
-APP="${UI_REVIEW_APP:-$ROOT/build/Claude Watch UI Review.app}"
+APP="${UI_REVIEW_APP:-$ROOT/build/Agent Watch UI Review.app}"
 SWIFTC=$(xcrun --find swiftc)
 REVIEW_OPTIMIZATION=${UI_REVIEW_OPTIMIZATION:--O}
 case "$REVIEW_OPTIMIZATION" in -O|-Onone) ;; *) echo 'Unsupported UI review optimization' >&2; exit 1;; esac
@@ -16,7 +16,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Icons" "$ROOT/build/ui-r
 "$SWIFTC" -swift-version 5 "$REVIEW_OPTIMIZATION" -parse-as-library -D UI_REVIEW -target "arm64-apple-macosx$CW_MACOS_MINIMUM" \
   -sdk "$SDK" -module-cache-path "$ROOT/build/ui-review-module-cache" \
   -framework SwiftUI -framework AppKit -framework WebKit -framework MapKit "$ROOT"/Sources/*.swift "$ROOT/tests/UIReviewApp.swift" \
-  -o "$APP/Contents/MacOS/ClaudeWatchUIReview"
+  -o "$APP/Contents/MacOS/AgentWatchUIReview"
 
 mkdir -p "$APP/Contents/Resources/Identity"
 cp -R "$ROOT/Resources/Identity/brands" "$ROOT/Resources/Identity/flags" "$ROOT/Resources/Identity/SOURCES.json" "$ROOT/Resources/Identity/FLAG-ICONS-LICENSE.txt" "$APP/Contents/Resources/Identity/"
@@ -37,9 +37,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>io.local.watchpanel.review</string>
-<key>CFBundleName</key><string>Claude Watch UI Review</string>
-<key>CFBundleDisplayName</key><string>Claude Watch UI Review</string>
-<key>CFBundleExecutable</key><string>ClaudeWatchUIReview</string>
+<key>CFBundleName</key><string>Agent Watch UI Review</string>
+<key>CFBundleDisplayName</key><string>Agent Watch UI Review</string>
+<key>CFBundleExecutable</key><string>AgentWatchUIReview</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0.0</string>
 <key>CFBundleVersion</key><string>1</string>

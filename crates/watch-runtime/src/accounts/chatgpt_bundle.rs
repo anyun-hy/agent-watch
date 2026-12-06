@@ -14,7 +14,7 @@ use crate::{
     config_store::ConfigStore,
     storage::{sha256, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     config::Config,
     error::{CoreError, Result},
     processes::Provider,
@@ -162,7 +162,9 @@ fn normalize_plan_label(raw: Option<&str>) -> Option<String> {
         "team" | "chatgpt_team" => "Team".into(),
         "enterprise" | "chatgpt_enterprise" => "Enterprise".into(),
         "edu" | "chatgpt_edu" => "Edu".into(),
-        "max" | "claude_max" => "Max".into(),
+        "ultra" | "claude_ultra" | "default_claude_ultra" | "chatgpt_ultra" | "max_20x"
+        | "claude_max_20x" | "default_claude_max_20x" => "Ultra".into(),
+        "max" | "claude_max" | "max_5x" | "claude_max_5x" | "default_claude_max_5x" => "Max".into(),
         "free" => "Free".into(),
         other => {
             let mut ch = other.chars();
@@ -219,12 +221,29 @@ fn parse_jwt_public_claims(jwt: &str) -> Option<Value> {
     serde_json::from_slice::<Value>(&decoded).ok()
 }
 
+fn decode_optional_base64_uuid(trimmed: &str) -> Option<String> {
+    if !(40..=64).contains(&trimmed.len()) || trimmed.contains('-') {
+        return None;
+    }
+    let bytes = decode_base64url_nopad(trimmed)?;
+    let decoded = std::str::from_utf8(&bytes).ok()?.trim();
+    if decoded.len() == 36 && Uuid::parse_str(decoded).is_ok() {
+        Some(decoded.to_owned())
+    } else {
+        None
+    }
+}
+
 pub fn short_device_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return None;
     }
-    let compact: String = trimmed.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    // Official Claude Desktop stores `ant-did` on disk as Base64(UUIDv4).
+    // Decode in-memory (read-only) so UI displays the real 8-hex UUID prefix.
+    let effective = decode_optional_base64_uuid(trimmed);
+    let source = effective.as_deref().unwrap_or(trimmed);
+    let compact: String = source.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
     (!compact.is_empty()).then(|| compact.to_ascii_uppercase())
 }
 
@@ -495,7 +514,7 @@ fn copy_regular_file_checked(src: &Path, dst: &Path) -> Result<(u64, usize)> {
     if dst.exists() {
         let _ = fs::remove_file(dst);
     }
-    if !claude_watch_system::anchored_files::clone_regular_file(src, dst).unwrap_or(false) {
+    if !agent_watch_system::anchored_files::clone_regular_file(src, dst).unwrap_or(false) {
         fs::copy(src, dst)
             .map_err(|_| CoreError::new("chatgpt_bundle_io", "复制账号凭据文件失败"))?;
     }

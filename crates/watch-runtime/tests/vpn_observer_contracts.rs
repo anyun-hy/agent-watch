@@ -1,4 +1,4 @@
-use claude_watch_core::{
+use agent_watch_core::{
     channel::NetworkBackendKind,
     config::Config,
     tag_config::Credentials,
@@ -7,7 +7,7 @@ use claude_watch_core::{
         VpnExpectation, VpnMatch,
     },
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     local_http::Client,
     macos::Mutator,
     proxy_mutations::{self, ProxyMutationAdapter},
@@ -188,7 +188,7 @@ impl MockControllerServer {
 }
 
 fn current_live_source_instance() -> String {
-    let me = claude_watch_system::inspect_process_identity(std::process::id()).unwrap();
+    let me = agent_watch_system::inspect_process_identity(std::process::id()).unwrap();
     format!("pid:{}:{}:{}", me.pid, me.start_seconds, me.start_microseconds)
 }
 
@@ -206,9 +206,9 @@ fn live_owner_fixture() -> (MockControllerServer, VpnExpectation) {
 }
 
 fn captured_listener(server: &MockControllerServer, captured_at: f64, sequence: u64, origin: &str)
-    -> claude_watch_runtime::vpn_observer::KernelListenerSnapshot {
-    claude_watch_runtime::vpn_observer::KernelListenerSnapshot {
-        evidence: claude_watch_core::tag_flow::CommandEvidence { status: 0,
+    -> agent_watch_runtime::vpn_observer::KernelListenerSnapshot {
+    agent_watch_runtime::vpn_observer::KernelListenerSnapshot {
+        evidence: agent_watch_core::tag_flow::CommandEvidence { status: 0,
             stdout: format!("tcp4 0 0 127.0.0.1.{} *.* LISTEN 0 0 1 1 fixture:{} 0\n", server.port, std::process::id()),
             stderr: String::new(), source: "native-listener".into() },
         captured_at, origin_id: Some(origin.into()), sequence: Some(sequence),
@@ -217,7 +217,7 @@ fn captured_listener(server: &MockControllerServer, captured_at: f64, sequence: 
 
 #[test]
 fn listener_event_only_refreshes_vpn_facts_on_change_recovery_or_deadline() {
-    use claude_watch_core::error::CoreError;
+    use agent_watch_core::error::CoreError;
     let (server, expectation) = live_owner_fixture();
     let frame = Arc::new(Mutex::new(captured_listener(&server, 1000.0, 1, "A")));
     let input = Arc::clone(&frame);
@@ -242,7 +242,7 @@ fn listener_event_only_refreshes_vpn_facts_on_change_recovery_or_deadline() {
     assert_eq!(std::fs::read(store.paths.base().join("vpn-observation.json")).unwrap(), original);
     assert_eq!(
         observer.state.current_observation().unwrap().valid_until,
-        1000.0 + claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS
+        1000.0 + agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS
     );
     *frame.lock().unwrap() = captured_listener(&server, 1002.4, 10, "A");
     observer.observe_listener_event(&reader, &expectation, true, 1002.5, || None, |obs| { sent.push(obs.clone()); Ok(()) }).unwrap();
@@ -251,7 +251,7 @@ fn listener_event_only_refreshes_vpn_facts_on_change_recovery_or_deadline() {
     assert_eq!(sent[1].epoch, sent[0].epoch);
     assert_eq!(
         sent[1].valid_until,
-        1002.4 + claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS
+        1002.4 + agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS
     );
     // A replacement during a healthy epoch withdraws evidence before HTTP resumes.
     *frame.lock().unwrap() = captured_listener(&server, 1002.6, 1, "A2");
@@ -270,7 +270,7 @@ fn listener_event_only_refreshes_vpn_facts_on_change_recovery_or_deadline() {
     assert!(sent[4].source_error.is_none());
     assert_ne!(sent[4].epoch, sent[3].epoch);
     let count = server.request_paths.lock().unwrap().len();
-    let stale_at = 1003.3 - claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS - 1.0;
+    let stale_at = 1003.3 - agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS - 1.0;
     for (at, sequence, expected) in [(1003.2, 1, "vpn_listener_snapshot_out_of_order"), (stale_at, 2, "vpn_listener_snapshot_stale")] {
         *frame.lock().unwrap() = captured_listener(&server, at, sequence, "B");
         let error = observer.observe_listener_event(&reader, &expectation, false, 1003.3, || None, |_| panic!("invalid frame published")).unwrap_err();
@@ -313,14 +313,14 @@ fn vpn_deadline_rechecks_selected_node_even_when_listener_identity_is_unchanged(
     let mut observer = VpnObserver::new("node-change", None);
     observer.observe_listener_event(&reader, &expectation, true, 1000.0, || None, |_| Ok(())).unwrap();
     let original = observer.state.current_observation().unwrap().clone();
-    assert!(claude_watch_core::vpn::compare_vpn(&expectation, &original, 1000.0).is_matched());
+    assert!(agent_watch_core::vpn::compare_vpn(&expectation, &original, 1000.0).is_matched());
     *frame.lock().unwrap() = captured_listener(&server, 1002.0, 2, "A");
     observer.observe_listener_event(&reader, &expectation, true, 1002.4, || None, |_| Ok(())).unwrap();
     let next = observer.state.current_observation().unwrap();
     assert_eq!(next.source_instance, original.source_instance);
     assert_eq!(next.selected_node, ObservedField::Known("JP".into()));
     assert_ne!(next.epoch, original.epoch);
-    assert!(!claude_watch_core::vpn::compare_vpn(&expectation, next, 1002.4).is_matched());
+    assert!(!agent_watch_core::vpn::compare_vpn(&expectation, next, 1002.4).is_matched());
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn batch_listener_reads_are_two_per_sample_and_same_frame_cannot_renew_evidence(
             Some(snapshot.clone())
         }));
     let mut observer = VpnObserver::new("snapshot", None);
-    let ttl = claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS;
+    let ttl = agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS;
     for now in [1000.0, 1001.0] {
         let result = observer.observe_from_reader(&reader, &expectation, false, now).unwrap();
         assert_eq!(result.verdict, VpnMatch::Matched);
@@ -371,14 +371,14 @@ fn collector_replacement_or_frame_replay_fails_source_pair_verification() {
 
 #[test]
 fn fresh_frame_handoff_preserves_original_deadline_and_listener_errors() {
-    use claude_watch_core::error::CoreError;
-    use claude_watch_runtime::{commands::{Output, ReadCommand, ReadRunner},
+    use agent_watch_core::error::CoreError;
+    use agent_watch_runtime::{commands::{Output, ReadCommand, ReadRunner},
         vpn_observer::read_vpn_kernel_snapshot_checked};
     use std::time::Duration;
     let (server, expectation) = live_owner_fixture();
     // Reproduce the captured timing: frame 1282 expires at 1010.580;
     // the newly delivered frame must replace it before that deadline.
-    let ttl = claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS;
+    let ttl = agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS;
     let frame = Arc::new(Mutex::new(captured_listener(&server, 1007.080, 1282, "collector-A")));
     let input = frame.clone();
     let reader = HttpControllerVpnReader::new_live("tag", server.credentials())
@@ -390,8 +390,8 @@ fn fresh_frame_handoff_preserves_original_deadline_and_listener_errors() {
     let fresh = observer.observe_from_reader(&reader, &expectation, false, 1010.144).unwrap();
     assert!(fresh.verdict.is_matched());
     assert_eq!(fresh.observation.valid_until, 1009.402 + ttl);
-    assert!(claude_watch_core::vpn::compare_vpn(&expectation, &fresh.observation, 1010.823).is_matched());
-    assert_eq!(claude_watch_core::vpn::compare_vpn(&expectation, &fresh.observation, 1009.402 + ttl), VpnMatch::Stale);
+    assert!(agent_watch_core::vpn::compare_vpn(&expectation, &fresh.observation, 1010.823).is_matched());
+    assert_eq!(agent_watch_core::vpn::compare_vpn(&expectation, &fresh.observation, 1009.402 + ttl), VpnMatch::Stale);
 
     struct FailedListener;
     impl ReadRunner for FailedListener {
@@ -431,7 +431,7 @@ fn cross_user_owner_probe_is_authoritative_and_reverified_each_sample() {
     let reader = HttpControllerVpnReader::new_live("tag", server.credentials())
         .with_listener_owner_probe(Box::new(move |_, remaining| {
             assert!(!remaining.is_zero());
-            assert!(remaining <= claude_watch_runtime::vpn_observer::VPN_OBSERVATION_BUDGET);
+            assert!(remaining <= agent_watch_runtime::vpn_observer::VPN_OBSERVATION_BUDGET);
             observed.fetch_add(1, Ordering::SeqCst);
             Some(std::process::id())
         }));
@@ -469,7 +469,7 @@ fn owner_handoff_during_recheck_never_produces_verified_instance() {
 
 #[test]
 fn exhausted_sample_budget_fails_closed_without_timestamp_renewal() {
-    use claude_watch_runtime::vpn_observer::{DEFAULT_VPN_OBSERVATION_TTL_SECONDS, VPN_OBSERVATION_BUDGET};
+    use agent_watch_runtime::vpn_observer::{DEFAULT_VPN_OBSERVATION_TTL_SECONDS, VPN_OBSERVATION_BUDGET};
     let (server, expectation) = live_owner_fixture();
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
@@ -497,7 +497,7 @@ fn exhausted_sample_budget_fails_closed_without_timestamp_renewal() {
 #[test]
 #[ignore = "macOS read-only host diagnostic; owns its temporary controller listener"]
 fn owned_controller_live_kernel_source_finishes_inside_evidence_ttl() {
-    use claude_watch_runtime::{commands::SystemRunner, vpn_observer::{
+    use agent_watch_runtime::{commands::SystemRunner, vpn_observer::{
         read_vpn_kernel_snapshot, VPN_OBSERVATION_BUDGET,
     }};
     let (server, expectation) = live_owner_fixture();
@@ -511,7 +511,7 @@ fn owned_controller_live_kernel_source_finishes_inside_evidence_ttl() {
         }));
     let started = std::time::Instant::now();
     let transition = VpnObserver::new("owned-live-controller", None)
-        .observe_from_reader(&reader, &expectation, false, claude_watch_runtime::native::now()).unwrap();
+        .observe_from_reader(&reader, &expectation, false, agent_watch_runtime::native::now()).unwrap();
     let elapsed = started.elapsed();
     eprintln!("owned controller + live kernel owner double-check elapsed={elapsed:?}; budget={VPN_OBSERVATION_BUDGET:?}");
     assert_eq!(transition.observation.source_instance, Some(current_live_source_instance()));
@@ -875,12 +875,12 @@ fn v06_v07_unsampled_system_proxy_is_unknown_live_source_pid_verified_and_revisi
 
     reader_unknown_sys.system_proxy_override = Some(ObservedField::Known(true));
     let _ = (
-        claude_watch_runtime::vpn_observer::parse_scutil_proxy_output(
+        agent_watch_runtime::vpn_observer::parse_scutil_proxy_output(
             &format!("ExceptionsList : <array> {{\n}}\nHTTPEnable : 1\nHTTPPort : {proxy_port}\nHTTPProxy : 127.0.0.1\nHTTPSEnable : 1\nHTTPSPort : {proxy_port}\nHTTPSProxy : 127.0.0.1\n"),
             "127.0.0.1",
             Some(proxy_port),
         ),
-        claude_watch_runtime::vpn_observer::parse_scutil_proxy_output(
+        agent_watch_runtime::vpn_observer::parse_scutil_proxy_output(
             "HTTPEnable : 0\nHTTPSEnable : 0\n",
             "127.0.0.1",
             Some(proxy_port),
@@ -890,7 +890,7 @@ fn v06_v07_unsampled_system_proxy_is_unknown_live_source_pid_verified_and_revisi
 
 #[test]
 fn r2_rules_digest_cache_invalidates_on_revision_or_instance_change_before_reuse_and_scutil_proxy_parser_verifies_endpoints() {
-    use claude_watch_runtime::vpn_observer::{parse_scutil_proxy_output, VpnSourceReader};
+    use agent_watch_runtime::vpn_observer::{parse_scutil_proxy_output, VpnSourceReader};
 
     struct MockRevisionRulesReader {
         source_instance: std::sync::Mutex<Option<String>>,
@@ -904,16 +904,16 @@ fn r2_rules_digest_cache_invalidates_on_revision_or_instance_change_before_reuse
             expectation: &VpnExpectation,
             include_rules: bool,
             sample_seq: u64,
-            epoch: claude_watch_core::vpn::VpnEpoch,
+            epoch: agent_watch_core::vpn::VpnEpoch,
             now: f64,
-        ) -> claude_watch_core::vpn::VpnObservation {
-            claude_watch_core::vpn::VpnObservation {
+        ) -> agent_watch_core::vpn::VpnObservation {
+            agent_watch_core::vpn::VpnObservation {
                 source: "tag".into(),
                 source_instance: self.source_instance.lock().unwrap().clone(),
                 source_revision: self.revision.lock().unwrap().clone(),
                 upstream_endpoint: Some(expectation.proxy_url.clone()),
                 upstream_protocol: ObservedField::Known(
-                    claude_watch_core::vpn::UpstreamProtocol::MixedHttp,
+                    agent_watch_core::vpn::UpstreamProtocol::MixedHttp,
                 ),
                 running_mode: ObservedField::Known("rule".into()),
                 tun_enabled: ObservedField::Known(false),
@@ -929,7 +929,7 @@ fn r2_rules_digest_cache_invalidates_on_revision_or_instance_change_before_reuse
                 sample_started_at: now,
                 observed_at: now,
                 valid_until: now + 3.5,
-                consistency: claude_watch_core::vpn::ObservationConsistency::RevisionVerified,
+                consistency: agent_watch_core::vpn::ObservationConsistency::RevisionVerified,
                 source_error: None,
                 sample_seq,
                 epoch,
@@ -1011,7 +1011,7 @@ fn r2_rules_digest_cache_invalidates_on_revision_or_instance_change_before_reuse
 
 #[test]
 fn steady_state_controller_check_extends_valid_until_without_rotating_epoch_and_catches_node_switch() {
-    use claude_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS;
+    use agent_watch_runtime::vpn_observer::DEFAULT_VPN_OBSERVATION_TTL_SECONDS;
 
     let (server, expectation) = live_owner_fixture();
     let pid = std::process::id();
@@ -1071,15 +1071,15 @@ fn steady_state_controller_check_extends_valid_until_without_rotating_epoch_and_
     assert!(ran_drift);
     let latest = published.last().unwrap();
     assert!(matches!(
-        claude_watch_core::vpn::compare_vpn(&drifted_exp, latest, 2030.0),
+        agent_watch_core::vpn::compare_vpn(&drifted_exp, latest, 2030.0),
         VpnMatch::Mismatched { .. }
     ));
 }
 
 #[test]
 fn sub_group_selector_digest_rotates_epoch_load_balance_fails_closed_and_mihomo_log_stream_wakes_immediately() {
-    use claude_watch_core::tag_config::fast_controller_snapshot;
-    use claude_watch_runtime::vpn_observer::{
+    use agent_watch_core::tag_config::fast_controller_snapshot;
+    use agent_watch_runtime::vpn_observer::{
         classify_mihomo_log_line_wake, vpn_controller_config_paths, VpnSourceReader,
     };
 
@@ -1107,9 +1107,9 @@ fn sub_group_selector_digest_rotates_epoch_load_balance_fails_closed_and_mihomo_
             expectation: &VpnExpectation,
             _include_rules: bool,
             sample_seq: u64,
-            epoch: claude_watch_core::vpn::VpnEpoch,
+            epoch: agent_watch_core::vpn::VpnEpoch,
             now: f64,
-        ) -> claude_watch_core::vpn::VpnObservation {
+        ) -> agent_watch_core::vpn::VpnObservation {
             let (configs, proxies) = self.samples.lock().unwrap().remove(0);
             let snap = fast_controller_snapshot(
                 "http://127.0.0.1:9090",
@@ -1129,7 +1129,7 @@ fn sub_group_selector_digest_rotates_epoch_load_balance_fails_closed_and_mihomo_
             let source_error = snap
                 .load_balance_active
                 .then(|| "vpn_load_balance_forbidden".to_string());
-            claude_watch_core::vpn::VpnObservation {
+            agent_watch_core::vpn::VpnObservation {
                 source: "tag".into(),
                 source_instance: (!snap.load_balance_active)
                     .then(current_live_source_instance),

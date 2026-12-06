@@ -1,5 +1,5 @@
 [package]
-name = "claude-watch-gateway-broker"
+name = "agent-watch-gateway-broker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ name = "watch-gateway-broker"
 path = "src/main.rs"
 
 [dependencies]
-claude-watch-system = { path = "../watch-system" }
+agent-watch-system = { path = "../watch-system" }
 serde.workspace = true
 serde_json.workspace = true
 

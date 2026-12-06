@@ -5,7 +5,7 @@ use crate::{
     release_native::{FixedCommand, FixedCommandExecutor},
     storage::{sha256, strict_json, StateStore},
 };
-use claude_watch_core::error::{CoreError, Result};
+use agent_watch_core::error::{CoreError, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -16,7 +16,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-const LABEL: &str = "io.local.claudewatch.agent";
+const LABEL: &str = "io.local.watchpanel.agent";
+const LEGACY_LABEL: &str = "io.local.claudewatch.agent";
 const COMPONENTS: [&str; 5] = [
     "watch-engine",
     "watch-native-observer",
@@ -454,6 +455,18 @@ fn install_mode<E: FixedCommandExecutor>(
     cleanup.preserve = true;
     let had_runtime = runtime.exists();
     let outcome = (|| {
+        // Retire a legacy `io.local.claudewatch.agent` LaunchAgent only when its
+        // plist is actually present on disk, so fresh installs and contract fixtures
+        // never emit unexpected launchctl invocations.
+        let legacy_plist = store
+            .paths
+            .home
+            .join(format!("Library/LaunchAgents/{LEGACY_LABEL}.plist"));
+        if legacy_plist.exists() && !legacy_plist.is_symlink() {
+            let legacy_job = format!("gui/{uid}/{LEGACY_LABEL}");
+            let _ = run(executor, "/bin/launchctl", vec!["bootout".into(), legacy_job]);
+            let _ = fs::remove_file(&legacy_plist);
+        }
         crate::release_native::stop_user_agent(executor, uid, &runtime)?;
         if had_runtime {
             fs::rename(&runtime, &previous)
@@ -771,7 +784,7 @@ mod tests {
     #[test]
     fn status_summary_reads_last_exit_code_after_lwcr_nested_block() {
         let sample = "\
-gui/501/io.local.claudewatch.agent = {
+gui/501/io.local.watchpanel.agent = {
 \tstate = running
 \tLWCR = {
 \t\t\"reqs\" => {

@@ -1,9 +1,9 @@
 //! Command dispatch policy shared by the executable and isolated contracts.
-use claude_watch_core::{
+use agent_watch_core::{
     cli::Request,
     error::{CoreError, Result},
 };
-use claude_watch_runtime::{
+use agent_watch_runtime::{
     accounts::AccountStore,
     audit_store::{AuditOptions, AuditScope, AuditStore},
     channel_policy_status::StatusFrame,
@@ -22,9 +22,9 @@ use claude_watch_runtime::{
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 static LISTENER_STREAM: std::sync::OnceLock<
-    Arc<claude_watch_runtime::native_listener::ListenerStream>,
+    Arc<agent_watch_runtime::native_listener::ListenerStream>,
 > = std::sync::OnceLock::new();
-pub(crate) fn listener_stream() -> Option<Arc<claude_watch_runtime::native_listener::ListenerStream>> {
+pub(crate) fn listener_stream() -> Option<Arc<agent_watch_runtime::native_listener::ListenerStream>> {
     LISTENER_STREAM.get().cloned()
 }
 pub type Host = Macos<Arc<SystemRunner>, UreqTransport, NativePlatformMutator>;
@@ -89,7 +89,7 @@ pub fn initialize_native_listener(request: &Request) -> Result<()> {
     let exe = std::env::current_exe()
         .map_err(|_| CoreError::new("executable_unavailable", "无法定位原生组件"))?;
     let stream =
-        claude_watch_runtime::native_listener::ListenerStream::start(runner, &exe)?;
+        agent_watch_runtime::native_listener::ListenerStream::start(runner, &exe)?;
     LISTENER_STREAM
         .set(stream)
         .map_err(|_| CoreError::new("native_listener_already_initialized", "采样通道已初始化"))
@@ -110,7 +110,7 @@ pub fn host(paths: Paths, authority: Authority) -> Result<Host> {
         storage,
         authority,
         mutator,
-        probes: Arc::new(claude_watch_runtime::online_probes::NativeProbes),
+        probes: Arc::new(agent_watch_runtime::online_probes::NativeProbes),
     })
 }
 pub(crate) fn process_component() -> Result<PathBuf> {
@@ -161,9 +161,9 @@ fn project_session_heartbeat(
 
 pub fn session_view(host: &Host) -> Value {
     let now = native::now();
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&host.storage);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&host.storage);
     let evidence = (ConfigStore { storage: host.storage.clone() }).load().ok()
-        .map(|config| claude_watch_runtime::channel_policy_status::guard_summary(&frame, &config, now))
+        .map(|config| agent_watch_runtime::channel_policy_status::guard_summary(&frame, &config, now))
         .unwrap_or(Value::Null);
     session_view_from_frame(host, &frame, &evidence, now)
 }
@@ -202,9 +202,9 @@ fn session_view_for_family_from_frame(
     };
     match SessionStore::for_family(host.storage.clone(), family).load(now) {
         Ok(Some(s)) => {
-            let mut status = claude_watch_core::session::status(&s, now, running);
+            let mut status = agent_watch_core::session::status(&s, now, running);
             project_session_heartbeat(&mut status, &s.session_id, running, row);
-            if s.state == claude_watch_core::session::Phase::Ended && unmanaged_only {
+            if s.state == agent_watch_core::session::Phase::Ended && unmanaged_only {
                 status["state"] = json!("unmanaged");
                 status["sampled_at"] = json!(now);
                 status["reason"] = unmanaged_reason();
@@ -257,12 +257,12 @@ fn enrich_background_services(value: &mut Value) {
 fn background(host: &Host) -> Result<Value> {
     let config = (ConfigStore { storage: host.storage.clone() }).load()?;
     let now = native::now();
-    let frame = claude_watch_runtime::channel_policy_status::read_frame(&host.storage);
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&host.storage);
     let frame = StatusFrame::new(&frame, &config, now);
     let evidence = frame.guard_summary();
     background_from_frame(host, &config, &frame, &evidence, now)
 }
-fn background_from_frame(host: &Host, config: &claude_watch_core::config::Config, frame: &StatusFrame<'_>, evidence: &Value, now: f64) -> Result<Value> {
+fn background_from_frame(host: &Host, config: &agent_watch_core::config::Config, frame: &StatusFrame<'_>, evidence: &Value, now: f64) -> Result<Value> {
     let health = host.backend_health_from_frame(frame, evidence);
     let mut value = services::service_status_with_health(host, config, health, now)?;
     enrich_background_services(&mut value);
@@ -297,7 +297,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
     let mut host = host(paths, Authority::ReadOnly)?;
     match request.command.as_str() {
         "self-check" => {
-            use claude_watch_runtime::commands::{ReadCommand, ReadRunner};
+            use agent_watch_runtime::commands::{ReadCommand, ReadRunner};
             use std::time::Duration;
             let current = std::env::current_exe()
                 .map_err(|_| CoreError::new("runtime_incomplete", "无法定位运行组件"))?;
@@ -313,7 +313,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
             if out.status != 0 {
                 return Err(CoreError::new("runtime_incomplete", "缺少运行组件校验清单"));
             }
-            let manifest = claude_watch_runtime::storage::strict_json(&out.stdout)?;
+            let manifest = agent_watch_runtime::storage::strict_json(&out.stdout)?;
             if manifest["Architecture"] != "arm64" {
                 return Err(CoreError::new(
                     "architecture_mismatch",
@@ -347,7 +347,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 }
                 let bytes = std::fs::read(path)
                     .map_err(|_| CoreError::new("runtime_incomplete", "原生运行组件不可读取"))?;
-                if manifest["RuntimeHashes"][name] != claude_watch_runtime::storage::sha256(&bytes)
+                if manifest["RuntimeHashes"][name] != agent_watch_runtime::storage::sha256(&bytes)
                 {
                     return Err(CoreError::new(
                         "runtime_hash_mismatch",
@@ -388,11 +388,11 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let accounts = AccountStore::new(host.storage.clone(), super::ReadOnlyAccounts)
                 .status()?
                 .value();
-            let chatgpt_accounts = claude_watch_runtime::accounts::chatgpt::status(&host.storage, &host.runner)
+            let chatgpt_accounts = agent_watch_runtime::accounts::chatgpt::status(&host.storage, &host.runner)
                 .unwrap_or_else(|err| json!({"error":err.message}));
             let env = host.environment().ok();
             let ai_versions =
-                claude_watch_runtime::ai_versions::inspect(&host.storage, host.runner.as_ref());
+                agent_watch_runtime::ai_versions::inspect(&host.storage, host.runner.as_ref());
             let claude_version = if !ai_versions.claude.desktop.selected_version.is_empty() {
                 ai_versions.claude.desktop.selected_version.as_str()
             } else {
@@ -426,7 +426,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     .unwrap_or("")
             };
             let now = native::now();
-            let frame = claude_watch_runtime::channel_policy_status::read_frame(&host.storage);
+            let frame = agent_watch_runtime::channel_policy_status::read_frame(&host.storage);
             let frame = StatusFrame::new(&frame, &config, now);
             let evidence = frame.guard_summary();
             let policy_sync_state = frame.policy_sync_state();
@@ -435,7 +435,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 json!({"status":"ok","config":config.value()?,"legacy_openai_force_review":legacy_openai_force_review,"accounts":accounts,"chatgpt_accounts":chatgpt_accounts,"audit":audit,"service_status":service_status,"netcoffee_lookup":audit["netcoffee_lookup"],"source_notices":audit.get("source_notices").unwrap_or(&json!([])),
                 "policy_sync_state": policy_sync_state,
                 "repair":host.storage.read_json(&host.storage.paths.base().join("last-repair.json"),Value::Null)?,"guard":evidence,
-                "update_recovery_required":host.storage.paths.base().join("update-transaction.json").exists(),"update_status":claude_watch_runtime::update::read_update_status(&host.storage),"setup_recovery_required":host.storage.paths.base().join("setup-transaction.json").exists()||host.storage.paths.base().join("service-transaction.json").exists()||host.storage.paths.watch().join("agent-install-transaction.json").exists(),"proxy_groups":[],
+                "update_recovery_required":host.storage.paths.base().join("update-transaction.json").exists(),"update_status":agent_watch_runtime::update::read_update_status(&host.storage),"setup_recovery_required":host.storage.paths.base().join("setup-transaction.json").exists()||host.storage.paths.base().join("service-transaction.json").exists()||host.storage.paths.watch().join("agent-install-transaction.json").exists(),"proxy_groups":[],
                 "claude_version":claude_version,
                 "claude_build":claude_build,
                 "chatgpt_version":chatgpt_version,
@@ -472,8 +472,8 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
             // requirements preview shows which part of the check is running
             // rather than sitting still until the whole audit finishes.
             if !environment && scope == AuditScope::Full {
-                claude_watch_runtime::setup_progress::emit(
-                    claude_watch_runtime::setup_progress::Phase::CollectEvidence,
+                agent_watch_runtime::setup_progress::emit(
+                    agent_watch_runtime::setup_progress::Phase::CollectEvidence,
                 );
             }
             let (audit, guard_diagnostics) = if environment {
@@ -496,12 +496,12 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 )
             };
             if !environment && scope == AuditScope::Full {
-                claude_watch_runtime::setup_progress::emit(
-                    claude_watch_runtime::setup_progress::Phase::VerifyLaunchConditions,
+                agent_watch_runtime::setup_progress::emit(
+                    agent_watch_runtime::setup_progress::Phase::VerifyLaunchConditions,
                 );
             }
             Ok(Some(if environment {
-                let mut receipt = claude_watch_runtime::environment_display::receipt(
+                let mut receipt = agent_watch_runtime::environment_display::receipt(
                     &host.storage,
                     audit,
                     session_view(&host),
@@ -542,10 +542,10 @@ pub fn recover_maintenance(request: &Request, paths: Paths) -> Result<Value> {
             .and_then(|u| u32::try_from(u).ok())
             .filter(|u| *u > 0)
             .ok_or_else(|| CoreError::new("uid_unavailable", "当前用户身份未确认"))?;
-        let value = claude_watch_runtime::agent_install::recover(
+        let value = agent_watch_runtime::agent_install::recover(
             &storage,
             uid,
-            &mut claude_watch_runtime::release_native::SystemExecutor,
+            &mut agent_watch_runtime::release_native::SystemExecutor,
         )?;
         if value["status"] == "partial" {
             return Ok(value);
@@ -565,7 +565,7 @@ pub fn recover_maintenance(request: &Request, paths: Paths) -> Result<Value> {
         restored.push(json!({"component":"services","result":value}));
     }
     if storage.paths.base().join("setup-transaction.json").exists() {
-        let value = claude_watch_runtime::onboarding::recover(&storage, &mut host)?;
+        let value = agent_watch_runtime::onboarding::recover(&storage, &mut host)?;
         if value["status"] == "partial" {
             return Ok(value);
         }
@@ -580,14 +580,14 @@ pub fn recover_maintenance(request: &Request, paths: Paths) -> Result<Value> {
 /// constructing any adapter capable of controlling the desktop.
 pub enum OperationOutcome {
     Receipt(Value),
-    CliExit(claude_watch_runtime::controlled::CliOutcome),
+    CliExit(agent_watch_runtime::controlled::CliOutcome),
 }
 pub(crate) fn dispatch_launch(
     request: &Request,
     storage: &StateStore,
-    desktop: &mut impl claude_watch_runtime::controlled::DesktopSystem,
+    desktop: &mut impl agent_watch_runtime::controlled::DesktopSystem,
 ) -> Result<OperationOutcome> {
-    let controller = claude_watch_runtime::controlled::Controller::new(storage.clone());
+    let controller = agent_watch_runtime::controlled::Controller::new(storage.clone());
     if request.launch_target().cli() {
         Ok(OperationOutcome::CliExit(controller.launch_cli(desktop, &request.child_args)?))
     } else {
@@ -595,7 +595,7 @@ pub(crate) fn dispatch_launch(
         Ok(OperationOutcome::Receipt(controller.launch(desktop)?))
     }
 }
-pub(crate) fn native_desktop_for_request<R: claude_watch_runtime::commands::ReadRunner>(
+pub(crate) fn native_desktop_for_request<R: agent_watch_runtime::commands::ReadRunner>(
     request: &Request,
     storage: &StateStore,
     runner: R,
@@ -603,7 +603,7 @@ pub(crate) fn native_desktop_for_request<R: claude_watch_runtime::commands::Read
     authority: Authority,
 ) -> Result<NativeDesktop<R>> {
     let mut desktop = NativeDesktop::new(runner, process_helper, authority)?;
-    desktop.set_discovery(claude_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home));
+    desktop.set_discovery(agent_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home));
     if request.command == "launch" {
         let target = request.launch_target();
         if target.cli() {
@@ -617,17 +617,17 @@ pub(crate) fn native_desktop_for_request<R: claude_watch_runtime::commands::Read
     Ok(desktop)
 }
 #[allow(dead_code)]
-pub fn managed_entry_bundle_id(target: claude_watch_core::processes::LaunchTarget) -> &'static str {
-    claude_watch_runtime::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(target)
+pub fn managed_entry_bundle_id(target: agent_watch_core::processes::LaunchTarget) -> &'static str {
+    agent_watch_runtime::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(target)
 }
 pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<OperationOutcome>> {
-    use claude_watch_runtime::{
+    use agent_watch_runtime::{
         account_native::AccountRuntimeHost, audit_store::AuditSystem, controlled::Controller,
         desktop_native::DesktopRuntime, receipt_store::ReceiptStore,
     };
     use std::time::Instant;
     if request.command == "process-exit" {
-        use claude_watch_runtime::process_exit::{self, ExitPlan};
+        use agent_watch_runtime::process_exit::{self, ExitPlan};
         let runner = runner()?;
         if request.action.as_deref() == Some("prepare") {
             let protected = request.value("protect-pid").map(|value| value.parse::<u32>()
@@ -645,12 +645,12 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         }
         let helper = process_component()?;
         let receipt = process_exit::execute(&runner, &paths, &plan,
-            |process| claude_watch_runtime::desktop_native::request_appkit_quit(&helper, process))?;
+            |process| agent_watch_runtime::desktop_native::request_appkit_quit(&helper, process))?;
         return Ok(Some(OperationOutcome::Receipt(serde_json::to_value(receipt)
             .map_err(|_| CoreError::new("invalid_exit_receipt", "退出回执编码失败"))?)));
     }
     if request.command == "evidence" {
-        use claude_watch_core::evidence::{EvidenceAction, EvidenceRequest};
+        use agent_watch_core::evidence::{EvidenceAction, EvidenceRequest};
         let input: EvidenceRequest = serde_json::from_value(super::bounded_input(8192)?)
             .map_err(|_| CoreError::new("invalid_evidence_request", "检测请求格式无效"))?;
         input.validate()?;
@@ -659,8 +659,8 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             EvidenceAction::Refresh
         } else { EvidenceAction::Inspect };
         if input.action != expected_action { return Err(CoreError::new("invalid_evidence_request", "检测动作不一致")); }
-        let result = claude_watch_runtime::evidence_client::request_daemon_evidence(
-            &paths, &input, std::time::Duration::from_secs(claude_watch_core::evidence::REQUEST_TIMEOUT_SECONDS))?;
+        let result = agent_watch_runtime::evidence_client::request_daemon_evidence(
+            &paths, &input, std::time::Duration::from_secs(agent_watch_core::evidence::REQUEST_TIMEOUT_SECONDS))?;
         return Ok(Some(OperationOutcome::Receipt(result)));
     }
     let account_action = request.command == "account"
@@ -715,7 +715,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 observed_ip.to_owned()
             }
         };
-        let valid_target_ip = claude_watch_core::network::public_unicast(&target_ip)
+        let valid_target_ip = agent_watch_core::network::public_unicast(&target_ip)
             .ok_or_else(|| CoreError::new("invalid_ip", "实测出口 IP 无效或非公网单播 IP"))?;
 
         let node_name = request.value("node").map(str::to_owned).or_else(|| {
@@ -785,7 +785,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             let current =
                 receipts.dns_status(context, false, native::now(), |at| format!("{at:.0}"));
             return Ok(Some(OperationOutcome::Receipt(
-                json!({"status":"ok","context_id":receipt["context"],"sampled_at":receipt["finished_at"],"dns_row":claude_watch_core::receipts::dns_row(&current),"receipt":receipt}),
+                json!({"status":"ok","context_id":receipt["context"],"sampled_at":receipt["finished_at"],"dns_row":agent_watch_core::receipts::dns_row(&current),"receipt":receipt}),
             )));
         }
         return Ok(Some(OperationOutcome::Receipt(
@@ -797,7 +797,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         let slot = request.value("slot").unwrap_or("");
         let url = request.value("url");
         let network = host.network.clone();
-        let receipt = claude_watch_runtime::controlled_browser::launch_controlled_browser(
+        let receipt = agent_watch_runtime::controlled_browser::launch_controlled_browser(
             &storage,
             &mut host,
             &network,
@@ -821,7 +821,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     }
     let mut desktop = native_desktop_for_request(request, &storage, host.runner.clone(), process_helper, authority)?;
     if account_action && request.value("product") == Some("chatgpt") {
-        let slot = claude_watch_runtime::accounts::chatgpt::Slot::parse(request.target.as_deref())?;
+        let slot = agent_watch_runtime::accounts::chatgpt::Slot::parse(request.target.as_deref())?;
         desktop.select_chatgpt_account_client()?;
         let launch_after = !request.flag("no-launch");
         let mut runtime = DesktopRuntime { desktop: &mut desktop, network: host.network.clone(),
@@ -832,9 +832,9 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     }
     if account_action {
         if request.action.as_deref() == Some("switch") {
-            desktop.select_target(claude_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
+            desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
         } else if request.action.as_deref() == Some("recover") {
-            let _ = desktop.select_target(claude_watch_core::processes::LaunchTarget::ClaudeDesktop);
+            let _ = desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop);
         }
         let config = ConfigStore {
             storage: storage.clone(),

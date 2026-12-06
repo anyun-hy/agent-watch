@@ -6,7 +6,7 @@ use crate::{
     sampler::parse_process_table,
     storage::{sha256, StateStore},
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     processes::Identity,
 };
@@ -518,7 +518,7 @@ const MAX_CONSECUTIVE_RESPONSE_TIMEOUTS: u32 = 3;
 
 pub struct ListenerStream {
     requests: Mutex<Option<SampleRequests>>,
-    notifications: Arc<claude_watch_system::network_events::LocalNotifications>,
+    notifications: Arc<agent_watch_system::network_events::LocalNotifications>,
     root: PathBuf,
     worker: Identity,
     supervisor: Identity,
@@ -562,7 +562,7 @@ impl ListenerStream {
                 };
                 // A private pathname alone does not authenticate a same-UID
                 // client. Bind the connection to its kernel lifetime first.
-                let Some(peer) = claude_watch_system::unix_stream_peer_process(&connection) else { continue; };
+                let Some(peer) = agent_watch_system::unix_stream_peer_process(&connection) else { continue; };
                 if peer.ppid != input.supervisor.pid || peer.uid != input.worker.uid || peer.executable_path != "/bin/zsh" {
                     continue;
                 }
@@ -1301,7 +1301,7 @@ mod tests {
         *fixture.stream.state.0.lock().unwrap() = None;
         fixture.stream.revision.store(0, Ordering::Release);
         let subscription = fixture.stream.subscribe_frames().unwrap();
-        let mut events = claude_watch_system::network_events::NetworkEventWatcher::new(&[]);
+        let mut events = agent_watch_system::network_events::NetworkEventWatcher::new(&[]);
         assert_eq!(events.wait_with_readers(Duration::ZERO, &[subscription.as_fd()]).1, None);
         let mut publisher = fixture.stream.start_publisher(fixture.store.clone(), fixture.source.clone()).unwrap();
         publisher.finish().unwrap();

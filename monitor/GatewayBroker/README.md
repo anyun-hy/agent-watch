@@ -83,7 +83,7 @@ real-host acceptance steps requiring separate authorization.
 
 ## Bounded production diagnostics
 
-The administrator install prepares `/Library/Logs/ClaudeWatchGateway` as a
+The administrator install prepares `/Library/Logs/AgentWatchGateway` as a
 root-owned 0755 directory. The broker writes 0644 JSON-lines files
 `events.jsonl`, `events.jsonl.1`, and `events.jsonl.2`, each limited to 1 MiB.
 The stable `.write.lock` is private and is not exported. Unknown files, writable

@@ -1,7 +1,7 @@
 //! Persistent `0600` store and authoritative launch-gate integration for per-slot
 //! IP, ISP/ASN, city, VPN node, and host environment bindings (`SlotEnvironmentPassport`).
 //!
-//! Stored inside `~/Library/Application Support/ClaudeWatch/slot-bindings.json`, which is
+//! Stored inside `~/Library/Application Support/AgentWatch/slot-bindings.json`, which is
 //! itself protected by kernel Seatbelt `(deny file-read* file-write*)` against all AI clients.
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     storage::StateStore,
     vpn_vault::VpnVaultStore,
 };
-use claude_watch_core::{
+use agent_watch_core::{
     error::{CoreError, Result},
     network::public_unicast,
     processes::LaunchTarget,
