@@ -268,13 +268,34 @@ private func environment() throws -> [String: Any] {
         for (name, style) in styles { let f = DateFormatter(); if let locale { f.locale = locale }; f.dateStyle = style; f.timeStyle = .none; values[name] = f.dateFormat ?? "" }
         return values
     }
+    let currentLocale = Locale.current
+    func regionalReferenceLocale(_ targetIdentifier: String) -> Locale {
+        let target = Locale(identifier: targetIdentifier)
+        guard let targetRegion = target.language.region?.identifier, !targetRegion.isEmpty else {
+            return target
+        }
+        let lang = currentLocale.language.languageCode?.identifier ?? "en"
+        let baseIdentifier: String
+        if let script = currentLocale.language.script?.identifier, !script.isEmpty {
+            baseIdentifier = "\(lang)-\(script)_\(targetRegion)"
+        } else {
+            baseIdentifier = "\(lang)_\(targetRegion)"
+        }
+        var comps = Locale.Components(identifier: baseIdentifier)
+        comps.region = Locale.Region(targetRegion)
+        comps.calendar = target.calendar.identifier
+        return Locale(components: comps)
+    }
     var references = [String: [String: String]](), samples = [String: String]()
     for locale in ["en_US", "ja_JP", "zh_CN", "zh_TW", "zh_HK", "en_SG", "en_GB", "de_DE", "fr_FR", "ko_KR", "en_AU", "en_CA"] {
-        references[locale] = patterns(Locale(identifier: locale)); let f = DateFormatter(); f.locale = Locale(identifier: locale); f.dateStyle = .short; f.timeStyle = .none; samples[locale] = f.string(from: sample)
+        let refLocale = regionalReferenceLocale(locale)
+        references[locale] = patterns(refLocale)
+        let f = DateFormatter(); f.locale = refLocale; f.dateStyle = .short; f.timeStyle = .none
+        samples[locale] = f.string(from: sample)
     }
-    let current = DateFormatter(); current.dateStyle = .short; current.timeStyle = .none
-    let regional: [String: Any] = ["state": "available", "configured_locale": preferences["AppleLocale"] as? String ?? "", "effective_locale": Locale.current.identifier,
-        "patterns": patterns(nil), "short_sample": current.string(from: sample), "reference_patterns": references, "reference_samples": samples, "has_custom_formats": preferences["AppleICUDateFormatStrings"] != nil]
+    let current = DateFormatter(); current.locale = currentLocale; current.dateStyle = .short; current.timeStyle = .none
+    let regional: [String: Any] = ["state": "available", "configured_locale": preferences["AppleLocale"] as? String ?? "", "effective_locale": currentLocale.identifier,
+        "patterns": patterns(currentLocale), "short_sample": current.string(from: sample), "reference_patterns": references, "reference_samples": samples, "has_custom_formats": preferences["AppleICUDateFormatStrings"] != nil]
     var network = [String: Any](), ipv6 = "unknown", ipv6Method: String? = nil, proxy = [String: Any]()
     if let store = SCDynamicStoreCreate(nil, "ClaudeWatch.ReadOnly" as CFString, nil, nil) {
         let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any] ?? [:]

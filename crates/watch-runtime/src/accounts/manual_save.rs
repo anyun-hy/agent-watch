@@ -71,13 +71,71 @@ pub struct ClaudeLocalProfileReading {
 }
 
 fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<String> {
-    for key in ["rateLimitTier", "subscriptionType", "planType", "billingType"] {
+    let is_enterprise = oa
+        .get("isEnterprise")
+        .or_else(|| oa.get("organizationIsEnterprise"))
+        .and_then(Value::as_bool)
+        == Some(true);
+
+    if let Some(caps) = oa.get("capabilities").and_then(Value::as_array) {
+        let has = |needle: &str| {
+            caps.iter()
+                .filter_map(Value::as_str)
+                .any(|c| c.eq_ignore_ascii_case(needle))
+        };
+        if has("claude_max") {
+            if let Some(tier) = oa
+                .get("rateLimitTier")
+                .or_else(|| oa.get("rate_limit_tier"))
+                .and_then(Value::as_str)
+            {
+                let tl = tier.to_ascii_lowercase();
+                if tl.contains("20x") {
+                    return Some("Max 20x".into());
+                }
+                if tl.contains("5x") {
+                    return Some("Max 5x".into());
+                }
+            }
+            return Some("Max".into());
+        }
+        if has("raven_enterprise") {
+            return Some("Enterprise".into());
+        }
+        if has("raven") {
+            return Some(if is_enterprise { "Enterprise" } else { "Team" }.into());
+        }
+        if has("claude_pro") {
+            return Some("Pro".into());
+        }
+        if has("claude_free") {
+            return Some("Free".into());
+        }
+    }
+
+    for key in [
+        "rateLimitTier",
+        "rate_limit_tier",
+        "planDisplayName",
+        "plan_display_name",
+        "paidAccountTier",
+        "subscriptionType",
+        "subscription_type",
+        "organizationType",
+        "organization_type",
+        "planType",
+        "billingType",
+        "billing_type",
+    ] {
         if let Some(raw) = oa.get(key).and_then(Value::as_str) {
             let lower = raw.trim().to_ascii_lowercase();
-            if lower.contains("max_20x") || lower.contains("max20x") {
+            if lower.is_empty() {
+                continue;
+            }
+            if lower.contains("max_20x") || lower.contains("max20x") || lower.contains("max 20x") {
                 return Some("Max 20x".into());
             }
-            if lower.contains("max_5x") || lower.contains("max5x") {
+            if lower.contains("max_5x") || lower.contains("max5x") || lower.contains("max 5x") {
                 return Some("Max 5x".into());
             }
             if lower.contains("max") {
@@ -86,18 +144,103 @@ fn extract_claude_plan_type(oa: &serde_json::Map<String, Value>) -> Option<Strin
             if lower.contains("enterprise") {
                 return Some("Enterprise".into());
             }
-            if lower.contains("team") {
-                return Some("Team".into());
+            if lower.contains("team") || lower == "raven" {
+                return Some(if is_enterprise { "Enterprise" } else { "Team" }.into());
             }
-            if lower.contains("pro") || lower == "stripe_subscription" {
+            if lower.contains("pro")
+                || lower.starts_with("stripe_subscription")
+                || lower.starts_with("apple_")
+                || lower.starts_with("google_")
+            {
                 return Some("Pro".into());
             }
-            if lower == "free" {
+            if lower == "free" || lower == "claude_free" {
                 return Some("Free".into());
             }
         }
     }
     None
+}
+
+fn inspect_desktop_leveldb_plan_hint(store: &StateStore, profile_dir: &Path) -> Option<String> {
+    let ldb_dir = profile_dir.join("Local Storage/leveldb");
+    if store.guarded(&ldb_dir).is_err() || !ldb_dir.is_dir() {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(&ldb_dir) else {
+        return None;
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| matches!(ext, "log" | "ldb"))
+        })
+        .collect();
+    files.sort_by_key(|p| {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .map(std::cmp::Reverse)
+    });
+    let mut budget = 2 * 1024 * 1024usize;
+    let mut saw_max20 = false;
+    let mut saw_max5 = false;
+    let mut saw_max = false;
+    let mut saw_enterprise = false;
+    let mut saw_team = false;
+    let mut saw_pro = false;
+    let mut saw_free = false;
+    for path in files.into_iter().take(6) {
+        if budget == 0 || store.guarded(&path).is_err() {
+            break;
+        }
+        let Ok(Some(bytes)) = store.read_bytes(&path, budget.min(512 * 1024)) else {
+            continue;
+        };
+        budget = budget.saturating_sub(bytes.len());
+        let text = String::from_utf8_lossy(&bytes);
+        if text.contains("default_claude_max_20x") {
+            saw_max20 = true;
+        }
+        if text.contains("default_claude_max_5x") {
+            saw_max5 = true;
+        }
+        if text.contains("\"claude_max\"") {
+            saw_max = true;
+        }
+        if text.contains("\"raven_enterprise\"") {
+            saw_enterprise = true;
+        }
+        if text.contains("\"claude_team\"") {
+            saw_team = true;
+        }
+        if text.contains("\"claude_pro\"") {
+            saw_pro = true;
+        }
+        if text.contains("\"claude_free\"") {
+            saw_free = true;
+        }
+    }
+    if saw_max20 {
+        Some("Max 20x".into())
+    } else if saw_max5 {
+        Some("Max 5x".into())
+    } else if saw_max {
+        Some("Max".into())
+    } else if saw_enterprise {
+        Some("Enterprise".into())
+    } else if saw_team {
+        Some("Team".into())
+    } else if saw_pro {
+        Some("Pro".into())
+    } else if saw_free {
+        Some("Free".into())
+    } else {
+        None
+    }
 }
 
 impl ClaudeLocalProfileReading {
@@ -201,6 +344,7 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
     let mut display_name: Option<String> = None;
     let mut email: Option<String> = None;
     let mut plan_type: Option<String> = None;
+    let mut matched_free_eligible_oauth_account = false;
 
     let mut cli_candidates = vec![store.paths.home.join(".claude.json")];
     if let Some(slot_parent) = profile_dir.parent() {
@@ -212,7 +356,7 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
             break;
         }
         if store.guarded(&candidate).is_ok() {
-            if let Ok(Some(bytes)) = store.read_bytes(&candidate, 512 * 1024) {
+            if let Ok(Some(bytes)) = store.read_bytes(&candidate, 2 * 1024 * 1024) {
                 if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
                     if let Some(oa) = doc.get("oauthAccount").and_then(Value::as_object) {
                         let oa_uuid = clean_public_text(
@@ -243,12 +387,51 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
                                 );
                             }
                             if plan_type.is_none() {
+                                if let Some(claude_oauth) =
+                                    doc.get("claudeAiOauth").and_then(Value::as_object)
+                                {
+                                    plan_type = extract_claude_plan_type(claude_oauth);
+                                }
+                            }
+                            if plan_type.is_none() {
                                 plan_type = extract_claude_plan_type(oa);
+                            }
+                            if plan_type.is_none() {
+                                let billing_none = match oa.get("billingType") {
+                                    None | Some(Value::Null) => true,
+                                    Some(Value::String(s)) => {
+                                        let b = s.trim().to_ascii_lowercase();
+                                        b.is_empty() || b == "none"
+                                    }
+                                    _ => false,
+                                };
+                                let oauth_sub_none = doc
+                                    .pointer("/claudeAiOauth/subscriptionType")
+                                    .is_none_or(|v| v.is_null());
+                                if billing_none && oauth_sub_none {
+                                    matched_free_eligible_oauth_account = true;
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if plan_type.as_deref() == Some("Pro") {
+        // Both Pro and Max share `stripe_subscription*` in `oauthAccount.billingType`;
+        // upgrade to `Max` / `Max 5x` / `Max 20x` if the slot's Desktop cache proves Max.
+        if let Some(ldb_plan) = inspect_desktop_leveldb_plan_hint(store, profile_dir) {
+            if ldb_plan.starts_with("Max") {
+                plan_type = Some(ldb_plan);
+            }
+        }
+    } else if plan_type.is_none() {
+        if matched_free_eligible_oauth_account {
+            plan_type = Some("Free".into());
+        } else {
+            plan_type = inspect_desktop_leveldb_plan_hint(store, profile_dir);
         }
     }
 
@@ -740,5 +923,117 @@ impl<O: AccountOs> AccountStore<O> {
             obj.insert("userID".into(), json!(fresh_uid));
             let _ = self.storage.atomic_json(&claude_json, &doc);
         }
+    }
+}
+
+#[cfg(test)]
+mod plan_and_socket_safety_tests {
+    use super::*;
+    use crate::storage::Paths;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn inspect_claude_profile_detects_free_pro_and_max_tiers_offline() {
+        let short_id = &Uuid::new_v4().simple().to_string()[..8];
+        let base_tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| PathBuf::from("/private/tmp"));
+        let tmp = if Path::new("/private/tmp").is_dir() {
+            PathBuf::from(format!("/private/tmp/cw-{short_id}"))
+        } else {
+            base_tmp.join(format!("cw-{short_id}"))
+        };
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = StateStore::new(Paths::new(&tmp).unwrap());
+        let active = store.paths.active();
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::write(active.join("ant-did"), "mdg4mmyx-1234-5678").unwrap();
+        std::fs::write(
+            active.join("config.json"),
+            serde_json::to_vec(&json!({
+                "windowSizeWasSignedIn": true,
+                "lastKnownAccountUuid": "11111111-2222-3333-4444-555555555555"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 1. Signed-in Free account (`billingType: null` in `oauthAccount`) -> "Free"
+        std::fs::write(
+            tmp.join(".claude.json"),
+            serde_json::to_vec(&json!({
+                "oauthAccount": {
+                    "accountUuid": "11111111-2222-3333-4444-555555555555",
+                    "displayName": "Hy",
+                    "emailAddress": "user@example.com",
+                    "billingType": null
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let free_reading = inspect_claude_profile(&store, &active);
+        assert_eq!(free_reading.plan_type.as_deref(), Some("Free"));
+        assert_eq!(free_reading.device_id_short.as_deref(), Some("MDG4MMYX"));
+
+        // 2. Top-level `claudeAiOauth` with `default_claude_max_20x` -> "Max 20x"
+        std::fs::write(
+            tmp.join(".claude.json"),
+            serde_json::to_vec(&json!({
+                "oauthAccount": {
+                    "accountUuid": "11111111-2222-3333-4444-555555555555",
+                    "emailAddress": "max@example.com",
+                    "billingType": "stripe_subscription_annual"
+                },
+                "claudeAiOauth": {
+                    "subscriptionType": "max",
+                    "rateLimitTier": "default_claude_max_20x"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let max_reading = inspect_claude_profile(&store, &active);
+        assert_eq!(max_reading.plan_type.as_deref(), Some("Max 20x"));
+
+        // 3. Stripe subscription upgraded to Max 5x via slot's Desktop LevelDB public capability
+        std::fs::write(
+            tmp.join(".claude.json"),
+            serde_json::to_vec(&json!({
+                "oauthAccount": {
+                    "accountUuid": "11111111-2222-3333-4444-555555555555",
+                    "emailAddress": "pro-or-max@example.com",
+                    "billingType": "stripe_subscription_contract"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inspect_claude_profile(&store, &active).plan_type.as_deref(), Some("Pro"));
+        let ldb = active.join("Local Storage/leveldb");
+        std::fs::create_dir_all(&ldb).unwrap();
+        std::fs::write(
+            ldb.join("000003.log"),
+            br#"{"capabilities":["chat","claude_max"],"rate_limit_tier":"default_claude_max_5x"}"#,
+        )
+        .unwrap();
+        assert_eq!(inspect_claude_profile(&store, &active).plan_type.as_deref(), Some("Max 5x"));
+
+        // 4. Ephemeral AF_UNIX socket inside persistent `cowork-vm-service-store` never aborts vault pack,
+        //    while persistent store files remain 100% preserved and verified.
+        let store_dir = active.join("cowork-vm-service-store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        std::fs::write(store_dir.join("duet-tasks.json"), br#"{"tasks":["t1"]}"#).unwrap();
+        let sock_path = store_dir.join("ipc.sock");
+        let _listener = UnixListener::bind(&sock_path).unwrap();
+        let capsule = tmp.join("capsule.enc");
+        crate::encrypted_vault::seal_directory_to_file(&store, &active, &capsule, "test-aad").unwrap();
+        let unpacked = tmp.join("unpacked");
+        crate::encrypted_vault::extract_directory_from_file(&store, &capsule, &unpacked, "test-aad").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(unpacked.join("cowork-vm-service-store/duet-tasks.json")).unwrap(),
+            r#"{"tasks":["t1"]}"#
+        );
+        assert!(!unpacked.join("cowork-vm-service-store/ipc.sock").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -85,7 +85,10 @@ struct SwitcherPage: View {
                     }
                 }
             } message: { Text(tr(pendingMessage)) }
-            .sheet(isPresented: $showReview) { changeReview }
+            .sheet(isPresented: $showReview) {
+                changeReview
+                    .watchDisplayEnvironment()
+            }
             .sheet(isPresented: $showEnvironmentAdjustment) {
                 EnvironmentSettingsSheet(
                     store: store,
@@ -93,6 +96,7 @@ struct SwitcherPage: View {
                     p: p,
                     onClose: { showEnvironmentAdjustment = false }
                 )
+                .watchDisplayEnvironment()
             }
     }
     private var header: some View {
@@ -606,6 +610,8 @@ struct SwitcherPage: View {
                                     await store.preview("repair")
                                     if let plan = store.plan, !plan.actions.isEmpty, !store.failure {
                                         showReview = true
+                                    } else if !store.failure {
+                                        _ = await store.detectCurrentEnvironment()
                                     }
                                 }
                             } label: {
@@ -673,6 +679,18 @@ struct SwitcherPage: View {
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                    if store.failure, !store.message.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle.fill").foregroundStyle(p.red)
+                            Text(tr(store.message))
+                                .font(WatchTypography.caption)
+                                .foregroundStyle(p.text)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                    }
                 } else if ipChangedOnly {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill").foregroundStyle(p.amber)
@@ -1540,6 +1558,7 @@ struct EnvironmentCheckTile: View {
         EnvironmentCheckDetails(row: row, p: p, pinned: presentation.isPinned,
             togglePin: { presentation.togglePin(); updateHover() }, close: dismiss, stale: stale,
             onConfirmBaseline: onConfirmBaseline)
+            .watchDisplayEnvironment()
             .onHover { inside in
                 presentation.hoverDetails(inside)
                 updateHover()

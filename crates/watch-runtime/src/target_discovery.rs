@@ -35,12 +35,14 @@ pub const BUNDLED_CLI_ENTRIES: [&str; 4] = [
     "Contents/Resources/CodexCLI.app/Contents/MacOS/codex",
     "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
 ];
-pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 5] = [
+pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 7] = [
     "Contents/Resources/codex-cli/bin/codex-exec-server",
     "Contents/Resources/codex-cli/bin/codex-code-mode-host",
     "Contents/Resources/cua_node/bin/node",
     "Contents/Resources/rg",
     "Contents/Resources/codex-cli/codex-path/rg",
+    "Contents/Resources/app.asar.unpacked/resources/github-mcp/github-mcp-server",
+    "Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper",
 ];
 
 pub const CONTROLLED_BROWSER_CANDIDATES: [(&str, &str, &str); 3] = [
@@ -1391,6 +1393,7 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                 }
             }
             for extra_dir in [bundle.join("Contents/Helpers"), bundle.join("Contents/Resources/native")] {
+                let mut nested_helper_apps = Vec::new();
                 for file in self.entries(&extra_dir) {
                     if self.remaining == 0 {
                         self.issues.push("discovery_source_budget_exhausted".into());
@@ -1398,6 +1401,10 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                     }
                     self.remaining -= 1;
                     self.watch(&file);
+                    if file.extension().and_then(|s| s.to_str()) == Some("app") && file.is_dir() {
+                        nested_helper_apps.push(file);
+                        continue;
+                    }
                     if let Ok(file) = fs::canonicalize(file) {
                         self.watch(&file);
                         if file.starts_with(bundle)
@@ -1405,6 +1412,25 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                             && !record.child_executables.contains(&file)
                         {
                             record.child_executables.push(file);
+                        }
+                    }
+                }
+                for helper_app in nested_helper_apps {
+                    for file in self.entries(&helper_app.join("Contents/MacOS")) {
+                        if self.remaining == 0 {
+                            self.issues.push("discovery_source_budget_exhausted".into());
+                            break;
+                        }
+                        self.remaining -= 1;
+                        self.watch(&file);
+                        if let Ok(file) = fs::canonicalize(file) {
+                            self.watch(&file);
+                            if file.starts_with(bundle)
+                                && executable_file(&file)
+                                && !record.child_executables.contains(&file)
+                            {
+                                record.child_executables.push(file);
+                            }
                         }
                     }
                 }

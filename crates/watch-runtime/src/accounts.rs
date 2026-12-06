@@ -75,7 +75,9 @@ const TRANSIENT: &[&str] = &[
     "Claude Extensions Settings",
     "vm_bundles",
     "local-agent-mode-sessions",
+    "cowork-vm-service",
     "logs",
+    "main.log",
     "Dictionaries",
     "WebStorage",
     "DawnCache",
@@ -1316,6 +1318,11 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) -> Result<()
                     .into_owned(),
                 json!({"size":m.len(),"sha256":hex_digest(h.finalize().as_slice())}),
             );
+        } else if {
+            use std::os::unix::fs::FileTypeExt;
+            m.file_type().is_socket()
+        } {
+            continue;
         } else {
             return Err(err(
                 "unsupported_account_entry",
@@ -1368,6 +1375,11 @@ fn copy_dir<O: AccountOs>(s: &Path, t: &Path, os: &mut O, m: &mut CopyMetrics) -
                 fs::Permissions::from_mode(0o600 | (x.permissions().mode() & 0o100)),
             )
             .map_err(io)?
+        } else if {
+            use std::os::unix::fs::FileTypeExt;
+            x.file_type().is_socket()
+        } {
+            continue;
         } else {
             return Err(err(
                 "unsupported_account_entry",

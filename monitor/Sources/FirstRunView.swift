@@ -138,8 +138,8 @@ struct FirstRunView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await initialization.returnedFromAccessibilitySettings() }
         }
-        .sheet(item: $showingApproval) { request in authorization(request) }
-        .sheet(isPresented: $showingReport) { report }
+        .sheet(item: $showingApproval) { request in authorization(request).watchDisplayEnvironment() }
+        .sheet(isPresented: $showingReport) { report.watchDisplayEnvironment() }
     }
     private var header: some View {
         HStack(alignment: .top, spacing: 16) {

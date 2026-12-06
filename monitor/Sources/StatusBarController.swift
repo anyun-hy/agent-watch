@@ -139,6 +139,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             onRefresh: { [weak self] in self?.refreshNow() },
             onQuit: { [weak self] in self?.quitFromMenu() }
         )
+        .watchDisplayEnvironment()
         let hosting = NSHostingController(rootView: content)
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting

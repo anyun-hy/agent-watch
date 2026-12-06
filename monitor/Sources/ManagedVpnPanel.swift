@@ -119,6 +119,7 @@ struct VpnNodesPage: View {
         }
         .sheet(isPresented: $showImportSheet) {
             ManagedVpnImportSheet(store: store, p: p) { showImportSheet = false }
+                .watchDisplayEnvironment()
         }
         .confirmationDialog(
             "确认启用独立内置 VPN 隧道",
@@ -676,8 +677,8 @@ struct VpnNodesPage: View {
                             get: { selectedRunningMode },
                             set: { handleRunningModeSelection($0) }
                         )) {
-                            Text("全局模式 (global)").tag("global")
-                            Text("规则分流模式 (rule)").tag("rule")
+                            Text(tr("全局模式 (global)")).tag("global")
+                            Text(tr("规则分流模式 (rule)")).tag("rule")
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)

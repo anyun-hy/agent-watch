@@ -12,7 +12,7 @@ struct SessionProtectionEvidence {
         guard let session = (product == .claude ? receipt.session_guard : receipt.openai_session_guard) else { return nil }
         let backendReady = receipt.protection_ready ?? ((receipt.guard_backend_healthy ?? receipt.backend_healthy) &&
             receipt.services.first(where: { $0.id == "guard" })?.healthy == true)
-        return .init(session: session, observedAt: (session.state == "idle" || session.state == "missing" || session.state == "pending") ? receipt.observed_at : (session.sampled_at ?? 0), backendReady: backendReady, product: product, readError: error)
+        return .init(session: session, observedAt: (session.state == "idle" || session.state == "missing" || session.state == "pending" || session.state == "unmanaged") ? receipt.observed_at : (session.sampled_at ?? 0), backendReady: backendReady, product: product, readError: error)
     }
 
     func isStale(at now: Double) -> Bool {
@@ -77,6 +77,13 @@ struct SessionProtectionPresentation {
             return .init(title: "正在建立受控会话", detail: "正在绑定 \(appName) 启动进程，完成后自动更新。", symbol: "clock", tone: "info")
         case "missing":
             return .init(title: "等待受控启动", detail: "使用“启动 \(launchName)”受控启动时自动建立会话，无需手动配置。", symbol: "shield", tone: "info")
+        case "unmanaged":
+            return .init(
+                title: "外部直接启动 · 未纳入沙箱",
+                detail: session.reason?.detail ?? "检测到从外部直接启动的 \(appName) 进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」。",
+                symbol: "exclamationmark.shield",
+                tone: "warning"
+            )
         default:
             return .init(title: "本轮保护检测未完成", detail: session.reason?.detail ?? "尚未取得有效的本轮保护检测结果，正在等待下一轮采样。",
                          symbol: "clock", tone: "info")

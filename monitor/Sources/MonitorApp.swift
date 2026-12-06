@@ -241,6 +241,7 @@ struct MonitorView: View {
         .onChange(of: store.page) { _, page in if restoresNavigation { savedPage = page.rawValue } }
         .sheet(isPresented: $store.showUpdateSheet) {
             AppUpdateCenterSheet(store: store, p: p)
+                .watchDisplayEnvironment()
         }
         .alert(
             confirmRecoveryAction == .update ? "恢复整包更新" : "恢复未完成变更",
@@ -682,8 +683,7 @@ struct ClaudeWatchApp: App {
     var body: some Scene {
         WindowGroup("Agent Watch") {
             MonitorEntryView(store: store, initialization: initialization)
-                .environment(\.locale, displayPrefs.activeLocale)
-                .id("\(displayPrefs.effectiveLanguage.rawValue)-\(displayPrefs.fontScale.rawValue)")
+                .watchDisplayEnvironment()
                 .onAppear {
                     delegate.attachStatusBar(store: store, initialization: initialization)
                 }
@@ -768,6 +768,7 @@ enum ClaudeWatchMain {
         if CommandLine.arguments.dropFirst().first == "--notification-deliver" {
             WatchNotificationWorker.run(arguments: CommandLine.arguments)
         }
+        WatchDisplayPreferences.syncLaunchLanguageDefaults()
         ClaudeWatchApp.main()
     }
 }

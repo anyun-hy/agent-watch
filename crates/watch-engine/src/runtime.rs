@@ -190,15 +190,35 @@ fn session_view_for_family_from_frame(
             !state["active_member_pids"].as_array().is_none_or(Vec::is_empty)
                 || !state["unmanaged_member_pids"].as_array().is_none_or(Vec::is_empty)
         });
+    let unmanaged_only = row["channel_permit"]["reason_code"] == "unmanaged_existing_processes"
+        && !state["unmanaged_member_pids"].as_array().is_none_or(Vec::is_empty);
+    let unmanaged_reason = || {
+        json!({
+            "code": "unmanaged_existing_processes",
+            "detail": "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」",
+            "source": "channel_supervisor",
+            "observed_at": now,
+        })
+    };
     match SessionStore::for_family(host.storage.clone(), family).load(now) {
         Ok(Some(s)) => {
             let mut status = claude_watch_core::session::status(&s, now, running);
             project_session_heartbeat(&mut status, &s.session_id, running, row);
-            if row["session_id"] == s.session_id && row["session_guard"]["current"].is_object() {
+            if s.state == claude_watch_core::session::Phase::Ended && unmanaged_only {
+                status["state"] = json!("unmanaged");
+                status["sampled_at"] = json!(now);
+                status["reason"] = unmanaged_reason();
+            } else if row["session_id"] == s.session_id && row["session_guard"]["current"].is_object() {
                 status["current"] = row["session_guard"]["current"].clone();
             }
             status
         }
+        Ok(None) if unmanaged_only => json!({
+            "state": "unmanaged",
+            "phase": "ended",
+            "sampled_at": now,
+            "reason": unmanaged_reason(),
+        }),
         Ok(None) => json!({"state":if running==Some(false){"idle"}else{"missing"},
             "detail":if running==Some(false){"后台保护待命，无需操作"}else{"尚无受控启动会话"}}),
         Err(e) => json!({"state":"unknown","reason":{"code":e.code,"detail":e.message}}),

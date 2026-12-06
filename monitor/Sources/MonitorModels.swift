@@ -575,6 +575,9 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
     var protectionScopeLabel: String {
         if hasExpiredSubscription { return "受控范围与通道状态待核验" }
         guard managedMemberCount > 0 else {
+            if reason_code == "unmanaged_existing_processes" || (session_id == nil && hasUnmanagedMembers) {
+                return "外部启动 · 未纳入沙箱"
+            }
             if supervisedMemberCount > 0 { return "已纳入监管 · 保护待核验" }
             if session_id?.isEmpty == false { return "接管范围待核验" }
             return hasUnmanagedMembers ? "发现但未接管" : "受控网关待命"
@@ -601,6 +604,9 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
                 return (protectionScopeLabel, .blocked)
             }
             return (protectionScopeLabel, .warning)
+        }
+        if reason_code == "unmanaged_existing_processes" || (session_id == nil && hasUnmanagedMembers) {
+            return ("外部启动 · 未纳入沙箱", .warning)
         }
         if supervisedMemberCount > 0 {
             return ("已纳入监管 · 保护待核验", .warning)

@@ -114,6 +114,44 @@ pub fn date_check(local: &Value, expected_locale: Option<&str>) -> &'static str 
         "fail"
     }
 }
+pub fn locale_region_matches(actual: &str, expected: &str) -> bool {
+    if actual.is_empty() || expected.is_empty() {
+        return false;
+    }
+    if actual == expected {
+        return true;
+    }
+    let expected_base = expected.split('@').next().unwrap_or("");
+    let Some((_, expected_region)) = expected_base.rsplit_once('_') else {
+        return false;
+    };
+    if expected_region.len() != 2 || !expected_region.bytes().all(|b| b.is_ascii_uppercase()) {
+        return false;
+    }
+    let mut parts = actual.split('@');
+    let Some(actual_base) = parts.next() else {
+        return false;
+    };
+    if let Some(modifier) = parts.next() {
+        if parts.next().is_some() || modifier != "calendar=gregorian" {
+            return false;
+        }
+    }
+    let Some((lang_part, actual_region)) = actual_base.rsplit_once('_') else {
+        return false;
+    };
+    if actual_region != expected_region {
+        return false;
+    }
+    let mut subtags = lang_part.split('-');
+    let Some(primary) = subtags.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    subtags.all(|sub| (2..=8).contains(&sub.len()) && sub.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
 pub fn locale_check(local: &Value, expected: Option<&str>) -> &'static str {
     let Some(expected) = expected.filter(|v| !v.is_empty()) else {
         return "unknown";
@@ -125,7 +163,7 @@ pub fn locale_check(local: &Value, expected: Option<&str>) -> &'static str {
     else {
         return "unknown";
     };
-    if actual != expected {
+    if !locale_region_matches(actual, expected) {
         "fail"
     } else {
         date_check(local, Some(expected))
@@ -161,5 +199,40 @@ pub fn expected_date_summary(local: &Value, locale: Option<&str>) -> String {
     {
         Some(sample) => format!("{label} · 示例 {sample}"),
         None => label.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_region_matches_preserves_independent_ui_language() {
+        assert!(locale_region_matches("ja_JP", "ja_JP"));
+        assert!(locale_region_matches("en_JP", "ja_JP"));
+        assert!(locale_region_matches("zh-Hans_JP", "ja_JP"));
+        assert!(locale_region_matches("en_JP@calendar=gregorian", "ja_JP"));
+        assert!(!locale_region_matches("en_US", "ja_JP"));
+        assert!(!locale_region_matches("ja_JP@calendar=japanese", "ja_JP"));
+        assert!(!locale_region_matches("en_JP@rg=uszzzz", "ja_JP"));
+
+        let en_jp_patterns = json!({
+            "short": "y/MM/dd",
+            "medium": "MMM d, y",
+            "long": "MMMM d, y",
+        });
+        let local = json!({
+            "locale": "en_JP",
+            "date_format": {
+                "state": "available",
+                "configured_locale": "en_JP",
+                "effective_locale": "en_JP",
+                "patterns": en_jp_patterns,
+                "reference_patterns": { "ja_JP": en_jp_patterns },
+                "short_sample": "2026/10/23",
+                "reference_samples": { "ja_JP": "2026/10/23" },
+            }
+        });
+        assert_eq!(locale_check(&local, Some("ja_JP")), "ok");
     }
 }

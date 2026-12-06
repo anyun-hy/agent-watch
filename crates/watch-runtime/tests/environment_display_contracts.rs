@@ -436,3 +436,32 @@ fn ip_history_enriches_change_timestamps_and_recent_runs() {
     assert_eq!(entries[2]["ip"], json!("1.0.0.1"));
     let _ = fs::remove_dir_all(home);
 }
+
+#[test]
+fn unmanaged_session_state_surfaces_explicit_unprotected_warning_instead_of_verifying() {
+    let (home, store) = store();
+    let unmanaged_session = json!({
+        "state": "unmanaged",
+        "phase": "ended",
+        "sampled_at": NOW,
+        "reason": {
+            "code": "unmanaged_existing_processes",
+            "detail": "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱",
+        }
+    });
+    let out = receipt(&store, audit(), unmanaged_session, false).unwrap();
+    let guard = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "guard")
+        .unwrap();
+    assert_eq!(guard["state"], json!("warn"));
+    assert_eq!(guard["current"], json!("外部启动 · 未纳入沙箱"));
+    assert_eq!(out["policy_evaluation"]["ready"], json!(false));
+    assert!(out["policy_evaluation"]["blocked"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("guard")));
+    let _ = fs::remove_dir_all(home);
+}

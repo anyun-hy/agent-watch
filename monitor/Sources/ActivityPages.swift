@@ -276,6 +276,7 @@ struct EventTimelinePage: View {
                 }.frame(height: 360)
             }
             .padding(24).frame(width: 720).foregroundStyle(p.text).background(p.surface)
+            .watchDisplayEnvironment()
         }
     }
 

@@ -86,6 +86,7 @@ struct GraphLaunchButton: View {
                 onCompleted: { preflightRequest = nil },
                 onCancel: { preflightRequest = nil }
             )
+            .watchDisplayEnvironment()
         }
     }
 

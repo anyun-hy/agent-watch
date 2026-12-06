@@ -88,6 +88,7 @@ struct NetworkPanoramaPage: View {
         }
         .sheet(isPresented: $showApiKeySheet) {
             ipapiKeyConfigSheet
+                .watchDisplayEnvironment()
         }
     }
 

@@ -610,7 +610,24 @@ fn apply_session_rows(
 ) -> Option<String> {
     let state = text(session, "state");
     let mut policy_message = None;
-    if matches!(state.as_str(), "locked" | "unknown" | "pending") {
+    if state == "unmanaged" {
+        let explanation = text(&session["reason"], "detail");
+        let explanation = if explanation.is_empty() {
+            "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱".to_owned()
+        } else {
+            explanation
+        };
+        if let Some(row) = row(rows, "guard") {
+            row["state"] = json!("warn");
+            row["name"] = json!("会话保护");
+            row["current"] = json!("外部启动 · 未纳入沙箱");
+            row["detail"] = json!(format!("{explanation}；守护后台心跳本身正常。"));
+            row["required"] = json!(true);
+            row["reference"] = json!("受控启动或开启 Dock 自动进沙箱后全程受保护");
+            row["source"] = json!("Seatbelt 通道监管状态");
+        }
+        policy_message = Some(explanation);
+    } else if matches!(state.as_str(), "locked" | "unknown" | "pending") {
         let row_state = if state == "locked" { "fail" } else { "unknown" };
         let explanation = text(&session["reason"], "detail");
         let explanation = if explanation.is_empty() {

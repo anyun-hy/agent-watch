@@ -249,6 +249,7 @@ struct UnifiedProductAccountCard: View {
                 },
                 onCancel: { launchRequest = nil }
             )
+            .watchDisplayEnvironment()
         }
         .sheet(isPresented: Binding(
             get: { bindingSlotID != nil },
@@ -265,6 +266,7 @@ struct UnifiedProductAccountCard: View {
                     p: p,
                     onClose: { bindingSlotID = nil }
                 )
+                .watchDisplayEnvironment()
             }
         }
         .sheet(isPresented: $showHealthSheet) {
@@ -280,6 +282,7 @@ struct UnifiedProductAccountCard: View {
                 },
                 onClose: { showHealthSheet = false }
             )
+            .watchDisplayEnvironment()
         }
         .sheet(isPresented: $showConfigSheet) {
             ProductLaunchConfigSheet(
@@ -291,6 +294,7 @@ struct UnifiedProductAccountCard: View {
                 onConfirmPrune: onConfirmPrune,
                 onClose: { showConfigSheet = false }
             )
+            .watchDisplayEnvironment()
         }
     }
 
@@ -465,12 +469,17 @@ struct UnifiedProductAccountCard: View {
                 }
 
                 if let devID, !devID.isEmpty {
-                    Text("设备 #\(devID)")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 4))
+                    HStack(spacing: 4) {
+                        Image(systemName: "cpu")
+                            .font(.system(size: 10))
+                        Text(tr("设备指纹 \(devID)"))
+                            .font(WatchTypography.monoSmall)
+                    }
+                    .foregroundStyle(p.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 4))
+                    .help(tr("本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）"))
                 }
 
                 Spacer(minLength: 4)
@@ -624,9 +633,13 @@ private struct CockpitSlotCard: View {
                         Badge(text: plan, color: p.blue)
                     }
                     if let dev = slot.device_id_short, !dev.isEmpty {
-                        Text("#\(dev)")
+                        Text(tr("设备指纹 \(dev)"))
                             .font(WatchTypography.monoSmall)
                             .foregroundStyle(p.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+                            .help(tr("本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）"))
                     }
                 }
 
@@ -1620,10 +1633,10 @@ struct ProductLaunchConfigSheet: View {
                 }
                 Spacer()
                 Picker("", selection: $preferredTerminal) {
-                    Text("自动识别 (推荐)").tag("auto")
+                    Text(tr("自动识别 (推荐)")).tag("auto")
                     Text("Ghostty").tag("ghostty")
                     Text("iTerm2").tag("iterm")
-                    Text("macOS 终端").tag("terminal")
+                    Text(tr("macOS 终端")).tag("terminal")
                 }
                 .pickerStyle(.menu)
                 .frame(width: 175)
@@ -1664,8 +1677,8 @@ struct ProductLaunchConfigSheet: View {
                             }
                         }
                     )) {
-                        Text("立即强杀 (SIGKILL · 最严)").tag("force")
-                        Text("正常退出 (SIGTERM · 保草稿)").tag("close")
+                        Text(tr("立即强杀 (SIGKILL · 最严)")).tag("force")
+                        Text(tr("正常退出 (SIGTERM · 保草稿)")).tag("close")
                     }
                     .pickerStyle(.menu)
                     .frame(width: 205)

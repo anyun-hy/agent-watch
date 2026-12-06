@@ -133,8 +133,6 @@ def render_localizable_strings(data: dict, lang: str) -> str:
         entries[zh_key] = val
 
     for t in templates:
-        if not t.get("swift_interp", False):
-            continue
         zh_tpl = t["zh"]
         target_tpl = zh_tpl if lang == "zh-Hans" else t[lang]
         k = len(extract_placeholders(zh_tpl))

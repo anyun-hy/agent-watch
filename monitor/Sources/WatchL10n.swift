@@ -155,8 +155,7 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
             cachedLanguage = language
             stateLock.unlock()
             UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
-            let resolved = effectiveLanguage
-            UserDefaults.standard.set([resolved.localeIdentifier], forKey: "AppleLanguages")
+            Self.applyAppleLanguagesOverride(for: language)
             revision &+= 1
         }
     }
@@ -183,6 +182,21 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
         self.cachedFontScale = savedScale
         self.language = savedLang
         self.fontScale = savedScale
+        Self.applyAppleLanguagesOverride(for: savedLang)
+    }
+
+    static func syncLaunchLanguageDefaults() {
+        let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
+            .flatMap(WatchLanguage.init(rawValue:)) ?? .system
+        applyAppleLanguagesOverride(for: savedLang)
+    }
+
+    private static func applyAppleLanguagesOverride(for setting: WatchLanguage) {
+        if setting == .system {
+            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+        } else {
+            UserDefaults.standard.set([setting.localeIdentifier], forKey: "AppleLanguages")
+        }
     }
 
     var currentLanguageSetting: WatchLanguage {
@@ -409,4 +423,20 @@ enum WatchL10n {
 @inline(__always)
 func tr(_ text: String) -> String {
     WatchL10n.translate(text)
+}
+
+private struct WatchDisplayEnvironmentModifier: ViewModifier {
+    @ObservedObject private var prefs = WatchDisplayPreferences.shared
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.locale, prefs.activeLocale)
+            .id("\(prefs.effectiveLanguage.rawValue)-\(prefs.fontScale.rawValue)")
+    }
+}
+
+extension View {
+    func watchDisplayEnvironment() -> some View {
+        modifier(WatchDisplayEnvironmentModifier())
+    }
 }

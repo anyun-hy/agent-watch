@@ -104,13 +104,18 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
             json!(config.network_service),
         );
     }
-    if !config.locale.is_empty() && text(local, "locale") != config.locale {
+    let actual_locale = text(local, "locale");
+    let locale_needs_repair = !config.locale.is_empty()
+        && (!region::locale_region_matches(actual_locale, &config.locale)
+            || (actual_locale != config.locale
+                && region::date_check(local, Some(&config.locale)) == "fail"));
+    if locale_needs_repair {
         add(
             &mut actions,
             "locale",
             "设置地区与日期格式（保留界面语言）",
             "preferences",
-            json!(text(local, "locale")),
+            json!(actual_locale),
             json!(config.locale),
         );
     }
@@ -624,5 +629,50 @@ mod region_update_tests {
         assert_eq!(reloaded.timezone, "America/Los_Angeles");
         assert_eq!(reloaded.locale, "en_US");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn make_plan_accepts_same_region_gregorian_locale_and_repairs_non_gregorian_override() {
+        let mut cfg = Config::default();
+        cfg.country = "JP".into();
+        cfg.timezone = "Asia/Tokyo".into();
+        cfg.locale = "ja_JP".into();
+        cfg.require_english = false;
+        cfg.timezone_watchdog = false;
+        cfg.auto_update = false;
+
+        let en_jp_patterns = json!({
+            "short": "y/MM/dd",
+            "medium": "MMM d, y",
+            "long": "MMMM d, y",
+        });
+        let aligned_local = json!({
+            "timezone": "Asia/Tokyo",
+            "locale": "en_JP",
+            "accepted_locale": "ja_JP",
+            "ipv6": "ok",
+            "language": "(\"en-JP\")",
+            "watchdog": {"registered": false, "target": Value::Null},
+            "updater": {"registered": false},
+            "date_format": {
+                "state": "available",
+                "has_custom_formats": false,
+                "configured_locale": "en_JP",
+                "patterns": en_jp_patterns,
+                "reference_patterns": { "ja_JP": en_jp_patterns },
+            }
+        });
+        let aligned_plan = make_plan(&cfg, &aligned_local, None).unwrap();
+        assert!(aligned_plan["actions"].as_array().unwrap().is_empty());
+
+        let mut imperial_local = aligned_local.clone();
+        imperial_local["locale"] = json!("ja_JP@calendar=japanese");
+        imperial_local["date_format"]["configured_locale"] = json!("ja_JP@calendar=japanese");
+        imperial_local["date_format"]["patterns"]["short"] = json!("Gy/MM/dd");
+        let repair_plan = make_plan(&cfg, &imperial_local, None).unwrap();
+        let actions = repair_plan["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["id"], "locale");
+        assert_eq!(actions[0]["after"], "ja_JP");
     }
 }

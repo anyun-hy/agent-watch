@@ -27540,6 +27540,54 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
+    },
+    "本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）": {
+      "zh-Hant": "本槽位專屬隔離裝置指紋（切號時與另一槽位完全獨立，防止多號同機關聯）",
+      "en": "Isolated device fingerprint dedicated to this slot (completely independent across slots to prevent multi-account correlation)",
+      "ja": "このスロット専用の分離デバイス指紋（別スロットと完全に独立し、複数アカウントの紐付けを防止）",
+      "ko": "이 슬롯 전용 격리 기기 지문 (계정 전환 시 다른 슬롯과 완전히 독립되어 다중 계정 연관 방지)"
+    },
+    "外部启动 · 未纳入沙箱": {
+      "zh-Hant": "外部啓動 · 未納入沙箱",
+      "en": "External Launch · Unsandboxed",
+      "ja": "外部起動 · サンドボックス対象外",
+      "ko": "외부 실행 · 샌드박스 미적용"
+    },
+    "外部直接启动 · 未纳入沙箱": {
+      "zh-Hant": "外部直接啓動 · 未納入沙箱",
+      "en": "Launched Externally · Unsandboxed",
+      "ja": "外部から直接起動 · サンドボックス対象外",
+      "ko": "외부 직접 실행 · 샌드박스 미적용"
+    },
+    "受控启动或开启 Dock 自动进沙箱后全程受保护": {
+      "zh-Hant": "受控啓動或開啓 Dock 自動進沙箱後全程受保護",
+      "en": "Fully protected when using Controlled Launch or enabling Dock Sandbox Auto-Takeover",
+      "ja": "制御付き起動または Dock 自動サンドボックス引継ぎを有効にすると常時保護されます",
+      "ko": "제어 실행 또는 Dock 자동 샌드박스 전환 활성화 시 전 과정 보호됨"
+    },
+    "Seatbelt 通道监管状态": {
+      "zh-Hant": "Seatbelt 通道監管狀態",
+      "en": "Seatbelt Channel Supervision State",
+      "ja": "Seatbelt チャネル監視状態",
+      "ko": "Seatbelt 채널 감독 상태"
+    },
+    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱": {
+      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱",
+      "en": "Detected client process launched directly outside Agent Watch without Seatbelt sandbox protection",
+      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt 制御サンドボックス対象外）",
+      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지됨 (Seatbelt 제어 샌드박스 미적용)"
+    },
+    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」": {
+      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」",
+      "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config",
+      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください",
+      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요"
+    },
+    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」；守护后台心跳本身正常。": {
+      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」；守護後台心跳本身正常。",
+      "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config. Daemon heartbeat itself is healthy.",
+      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください。デーモン心拍自体は正常です。",
+      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요. 데몬 하트비트 자체는 정상입니다."
     }
   },
   "templates": [
@@ -32270,6 +32318,22 @@
       "ja": "🌐 スロット {0} の制御隔離ブラウザを起動",
       "ko": "🌐 슬롯 {0} 제어 격리 브라우저 실행",
       "swift_interp": false
+    },
+    {
+      "zh": "设备指纹 {0}",
+      "zh-Hant": "裝置指紋 {0}",
+      "en": "Device ID {0}",
+      "ja": "端末指紋 {0}",
+      "ko": "기기 지문 {0}",
+      "swift_interp": true
+    },
+    {
+      "zh": "检测到从外部直接启动的 {0} 进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」。",
+      "zh-Hant": "檢測到從外部直接啓動的 {0} 程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」。",
+      "en": "Detected {0} launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config.",
+      "ja": "外部から直接起動された {0} プロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください。",
+      "ko": "외부에서 직접 실행된 {0} 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요.",
+      "swift_interp": true
     }
   ]
 }

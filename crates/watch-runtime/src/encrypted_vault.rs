@@ -356,6 +356,11 @@ fn pack_walk(
                 .map_err(|_| vault_err("vault_pack_failed", "读取待归档文件失败"))?;
             zip.write_all(&bytes)
                 .map_err(|_| vault_err("vault_pack_failed", "写入归档数据失败"))?;
+        } else if {
+            use std::os::unix::fs::FileTypeExt;
+            meta.file_type().is_socket()
+        } {
+            continue;
         } else {
             return Err(vault_err("unsupported_account_entry", "账号目录包含非常规文件"));
         }
