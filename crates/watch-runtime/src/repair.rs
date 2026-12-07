@@ -199,12 +199,20 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
             Value::Null,
         );
     }
+    let binds_proxy_context = actions
+        .iter()
+        .any(|x| matches!(text(x, "id"), "enable_tun" | "rules"));
     for action in &mut actions {
         if matches!(text(action, "id"), "enable_tun" | "rules") {
             action["context"] = local["context"].clone();
         }
     }
-    let base = json!({"schema":1,"actions":actions,"desired_config":config.value()?,"config_hash":saved_hash,"context":local.get("context").cloned().unwrap_or(Value::Null),"note":"未列出的设置不会改变"});
+    let plan_context = if binds_proxy_context {
+        local.get("context").cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let base = json!({"schema":1,"actions":actions,"desired_config":config.value()?,"config_hash":saved_hash,"context":plan_context,"note":"未列出的设置不会改变"});
     let mut out = base;
     out["id"] = json!(policy_digest(&out)?);
     Ok(out)
@@ -427,11 +435,19 @@ pub fn apply_plan_with_options<S: RepairSystem>(
                 .unwrap()
                 .push(json!({"action":a,"status":"ok"})),
             Err(e) => {
+                let action_title = text(a, "title");
+                let label = if action_title.is_empty() {
+                    text(a, "id")
+                } else {
+                    action_title
+                };
                 receipt["status"] = json!("partial");
+                receipt["code"] = json!(e.code.clone());
+                receipt["message"] = json!(format!("「{label}」未完成确认：{}", e.message));
                 receipt["actions"]
                     .as_array_mut()
                     .unwrap()
-                    .push(json!({"action":a,"status":"failed","code":e.code}));
+                    .push(json!({"action":a,"status":"failed","code":e.code,"message":e.message}));
                 store.atomic_json(&store.paths.base().join("last-repair.json"), &receipt)?;
                 return Ok(receipt);
             }
@@ -445,6 +461,7 @@ pub fn apply_plan_with_options<S: RepairSystem>(
     {
         receipt["status"] = json!("partial");
         receipt["code"] = json!("external_change");
+        receipt["message"] = json!("应用变更期间本地配置已被更新，请刷新预览后重试");
         store.atomic_json(&store.paths.base().join("last-repair.json"), &receipt)?;
         return Ok(receipt);
     }
@@ -674,5 +691,79 @@ mod region_update_tests {
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0]["id"], "locale");
         assert_eq!(actions[0]["after"], "ja_JP");
+    }
+
+    #[test]
+    fn host_only_plan_id_is_stable_across_transient_proxy_context_and_partial_receipt_has_message() {
+        let mut cfg = Config::default();
+        cfg.enabled = true;
+        cfg.country = "KR".into();
+        cfg.timezone = "Asia/Seoul".into();
+        cfg.locale = "ko_KR".into();
+        cfg.timezone_watchdog = true;
+        cfg.auto_update = true;
+        cfg.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
+        let saved_hash = config_hash(&cfg).unwrap();
+
+        let local_a = json!({
+            "mode": "managed-vpn",
+            "proxy": "ok",
+            "tun": "not_required",
+            "timezone": "Asia/Tokyo",
+            "locale": "ja_JP",
+            "accepted_locale": "ja_JP",
+            "saved_config_hash": saved_hash,
+            "ipv6": "ok",
+            "language": ["en-US"],
+            "watchdog": {"registered": true, "target": "Asia/Tokyo"},
+            "updater": {"registered": false},
+            "context": {"proxy_pid": 41001, "sampled_at": 1796615800.111}
+        });
+        let mut local_b = local_a.clone();
+        local_b["context"] = json!({"proxy_pid": 41999, "sampled_at": 1796615809.999});
+
+        let plan_a = make_plan(&cfg, &local_a, None).unwrap();
+        let plan_b = make_plan(&cfg, &local_b, None).unwrap();
+        assert!(plan_a["context"].is_null());
+        assert_eq!(plan_a["id"], plan_b["id"]);
+
+        struct FailingTimezoneHost {
+            local_val: Value,
+        }
+        impl RepairSystem for FailingTimezoneHost {
+            fn local(&self, _config: &Config) -> Result<Value> {
+                Ok(self.local_val.clone())
+            }
+            fn apply(&mut self, action: &Value) -> Result<()> {
+                if action["id"] == "timezone" {
+                    return Err(err("mutation_unconfirmed", "设置未能通过回读确认"));
+                }
+                Ok(())
+            }
+            fn egress_reference(&self, _config: &Config) -> Result<Value> {
+                Ok(Value::Null)
+            }
+        }
+
+        let tmp = std::env::temp_dir().join(format!("cw-repair-partial-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = StateStore::new(Paths::new(&tmp).unwrap());
+        store
+            .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+            .unwrap();
+        let mut failing_host = FailingTimezoneHost { local_val: local_b };
+        let plan_id = plan_a["id"].as_str().unwrap();
+        let receipt =
+            apply_plan_with_options(&store, &mut failing_host, &cfg, plan_id, true, None).unwrap();
+        assert_eq!(receipt["status"], "partial");
+        assert_eq!(receipt["code"], "mutation_unconfirmed");
+        assert!(
+            receipt["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("设置未能通过回读确认"),
+            "partial receipt must carry an explicit user-facing message"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

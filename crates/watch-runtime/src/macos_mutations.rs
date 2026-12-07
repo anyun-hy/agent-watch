@@ -111,6 +111,9 @@ pub trait MutationRunner: Send {
     fn defaults(&mut self, command: DefaultsCommand) -> Result<()>;
     fn updater(&mut self, enabled: bool) -> Result<()>;
     fn read(&mut self, state: StateRead) -> Result<Value>;
+    fn readback_retry_budget(&self) -> (usize, Duration) {
+        (0, Duration::ZERO)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -621,6 +624,10 @@ impl MutationRunner for NativeMutationRunner {
             }
         }
     }
+
+    fn readback_retry_budget(&self) -> (usize, Duration) {
+        (18, Duration::from_millis(80))
+    }
 }
 
 pub struct FixedMacosMutator<R: MutationRunner = NativeMutationRunner> {
@@ -704,11 +711,16 @@ impl<R: MutationRunner> FixedMacosMutator<R> {
         code: &str,
         message: &str,
     ) -> Result<()> {
-        if self.runner.read(state)? == expected {
-            Ok(())
-        } else {
-            Err(err(code, message))
+        let (retries, interval) = self.runner.readback_retry_budget();
+        for attempt in 0..=retries {
+            if self.runner.read(state.clone())? == expected {
+                return Ok(());
+            }
+            if attempt < retries && !interval.is_zero() {
+                std::thread::sleep(interval);
+            }
         }
+        Err(err(code, message))
     }
 
     fn confirm_applied(&mut self, action: &Value) -> Result<()> {

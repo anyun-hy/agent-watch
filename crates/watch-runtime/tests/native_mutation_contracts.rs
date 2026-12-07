@@ -284,3 +284,71 @@ fn administrative_maintenance_verbs_remain_typed_and_cannot_carry_shell_argument
     runner.admin(AdminCommand::Uninstall).unwrap();
     assert_eq!(runner.calls, ["status", "legacy-stop", "uninstall"]);
 }
+
+struct DelayedReadbackRunner {
+    current_timezone: Value,
+    pending_timezone: Option<Value>,
+    reads_until_visible: usize,
+    retry_budget: (usize, std::time::Duration),
+}
+
+impl MutationRunner for DelayedReadbackRunner {
+    fn admin(&mut self, command: AdminCommand) -> Result<()> {
+        if let AdminCommand::Timezone(v) = command {
+            self.pending_timezone = Some(json!(v));
+        }
+        Ok(())
+    }
+
+    fn defaults(&mut self, _command: DefaultsCommand) -> Result<()> {
+        Ok(())
+    }
+
+    fn updater(&mut self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn read(&mut self, state: StateRead) -> Result<Value> {
+        if matches!(state, StateRead::Timezone) {
+            if let Some(next) = self.pending_timezone.clone() {
+                if self.reads_until_visible == 0 {
+                    self.current_timezone = next;
+                    self.pending_timezone = None;
+                } else {
+                    self.reads_until_visible -= 1;
+                }
+            }
+            return Ok(self.current_timezone.clone());
+        }
+        Ok(Value::Null)
+    }
+
+    fn readback_retry_budget(&self) -> (usize, std::time::Duration) {
+        self.retry_budget
+    }
+}
+
+#[test]
+fn bounded_readback_polling_tolerates_propagation_lag_and_fails_when_budget_exhausted() {
+    let action = json!({"id":"timezone", "before":"Asia/Tokyo", "after":"Asia/Seoul"});
+
+    let converging = DelayedReadbackRunner {
+        current_timezone: json!("Asia/Tokyo"),
+        pending_timezone: None,
+        // Initial pre-check consumes 0 pending reads (`pending_timezone` is None);
+        // after `admin(Timezone)`, 2 stale reads occur before attempt 2 converges.
+        reads_until_visible: 2,
+        retry_budget: (4, std::time::Duration::from_millis(1)),
+    };
+    let mut m_ok = FixedMacosMutator::with_runner(converging);
+    m_ok.apply(&action).unwrap();
+
+    let exhausted = DelayedReadbackRunner {
+        current_timezone: json!("Asia/Tokyo"),
+        pending_timezone: None,
+        reads_until_visible: 5,
+        retry_budget: (2, std::time::Duration::from_millis(1)),
+    };
+    let mut m_err = FixedMacosMutator::with_runner(exhausted);
+    assert_eq!(m_err.apply(&action).unwrap_err().code, "mutation_unconfirmed");
+}

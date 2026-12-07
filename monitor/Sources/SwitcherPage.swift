@@ -1414,12 +1414,30 @@ struct SwitcherPage: View {
             }
         }.padding(24).frame(width: 590).foregroundStyle(p.text).background(p.surface).interactiveDismissDisabled(store.busy)
     }
+    private var gatewayBrokerAdminReady: Bool {
+        FileManager.default.fileExists(atPath: "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/control.sock")
+    }
     private func changeRow(_ action: SwitcherRepairAction) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let adminReady = gatewayBrokerAdminReady
+        let badgeText: String = {
+            if action.scope == "administrator" {
+                return adminReady ? "已授权免密" : "管理员"
+            }
+            if action.scope == "preferences" { return "系统偏好" }
+            if action.scope == "application" { return "应用" }
+            return "本工具"
+        }()
+        let badgeColor: Color = {
+            if action.scope == "administrator" {
+                return adminReady ? p.mint : p.amber
+            }
+            return p.blue
+        }()
+        return VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text(tr(action.title)).font(WatchTypography.bodyStrong)
                 Spacer()
-                Badge(text: action.scope == "administrator" ? "管理员" : action.scope == "preferences" ? "系统偏好" : action.scope == "application" ? "应用" : "本工具", color: action.scope == "administrator" ? p.amber : p.blue)
+                Badge(text: badgeText, color: badgeColor)
             }
             Text(tr(action.detail ?? "具体值未返回，请重新生成预览。")).font(WatchTypography.caption).foregroundStyle(p.secondary).textSelection(.enabled)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
@@ -2449,14 +2467,21 @@ private struct EnvironmentSettingsSheet: View {
                     Text("将同步执行的本机系统修改（\(plan.actions.count) 项）")
                         .font(WatchTypography.small.weight(.semibold))
                         .foregroundStyle(p.secondary)
+                    let adminReady = FileManager.default.fileExists(
+                        atPath: "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/control.sock"
+                    )
                     ForEach(plan.actions) { action in
                         HStack {
                             Text("• \(tr(action.title))")
                                 .font(WatchTypography.caption)
                             Spacer()
                             Badge(
-                                text: action.scope == "administrator" ? "需管理员授权" : "系统偏好",
-                                color: action.scope == "administrator" ? p.amber : p.blue
+                                text: action.scope == "administrator"
+                                    ? (adminReady ? "已授权免密" : "需管理员授权")
+                                    : (action.scope == "preferences" ? "系统偏好" : "本工具"),
+                                color: action.scope == "administrator"
+                                    ? (adminReady ? p.mint : p.amber)
+                                    : p.blue
                             )
                         }
                     }

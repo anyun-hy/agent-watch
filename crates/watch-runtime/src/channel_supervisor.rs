@@ -1266,6 +1266,9 @@ impl ChannelSupervisor {
         if current == previous { return; }
         if let (Some(logger), Some(VpnMatch::Unknown { reasons })) = (&self.diagnostics, current) {
             for reason in reasons {
+                if Self::is_transient_vpn_handshake_reason(&reason) {
+                    continue;
+                }
                 let mut diagnostic = self.diagnostic(None, "vpn_observation_unavailable");
                 diagnostic.state = Some("unknown".into());
                 diagnostic.reason_code = Some("vpn_observation_unknown".into());
@@ -1277,21 +1280,62 @@ impl ChannelSupervisor {
         }
     }
 
+    fn is_transient_vpn_handshake_reason(reason: &str) -> bool {
+        let code = reason.split(':').next().unwrap_or(reason).trim();
+        matches!(
+            code,
+            "managed_vpn_starting" | "managed_vpn_verifying" | "vpn_mode_switching"
+        )
+    }
+
     fn current_fresh_egress_pair(&self, now: f64) -> Option<(String, String)> {
-        self.latest_egress
-            .values()
-            .filter_map(|raw| Egress::fresh(raw, now, session::GUARD_EGRESS_TTL))
-            .max_by(|a, b| a.observed_at.total_cmp(&b.observed_at))
-            .map(|e| (e.ip, e.country))
+        let mode_str = match self.config.effective_vpn_source_mode() {
+            agent_watch_core::vpn_profile::VpnSourceMode::Managed => "managed",
+            agent_watch_core::vpn_profile::VpnSourceMode::External => "external",
+        };
+        let obs = self.latest_vpn_observation.as_ref();
+        let obs_epoch_id = crate::egress_watch::format_vpn_epoch_id(obs.map(|o| &o.epoch));
+        let obs_node = obs
+            .and_then(|o| o.selected_node.known())
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let active_ctx = self
+            .latest_local_guard
+            .get("context_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+
+        self.latest_live_egress
+            .as_ref()
+            .filter(|snap| {
+                snap.observed_at.is_finite()
+                    && snap.observed_at > 0.0
+                    && (now - snap.observed_at) <= session::GUARD_EGRESS_TTL
+                    && snap.vpn_mode == mode_str
+                    && match (&obs_epoch_id, &snap.vpn_epoch_id) {
+                        (Some(expected), Some(actual)) => expected == actual,
+                        _ => true,
+                    }
+                    && match (obs_node, snap.selected_node.as_deref()) {
+                        (Some(expected), Some(actual)) if !actual.trim().is_empty() => {
+                            expected == actual
+                        }
+                        _ => true,
+                    }
+            })
+            .map(|snap| (snap.ip.clone(), snap.country.clone()))
             .or_else(|| {
-                self.latest_live_egress
-                    .as_ref()
-                    .filter(|snap| {
-                        snap.observed_at.is_finite()
-                            && snap.observed_at > 0.0
-                            && (now - snap.observed_at) <= session::GUARD_EGRESS_TTL
+                self.latest_egress
+                    .values()
+                    .filter(|raw| match (active_ctx, raw.get("context_id").and_then(Value::as_str)) {
+                        (Some(expected), Some(actual)) if !actual.trim().is_empty() => {
+                            expected == actual
+                        }
+                        _ => true,
                     })
-                    .map(|snap| (snap.ip.clone(), snap.country.clone()))
+                    .filter_map(|raw| Egress::fresh(raw, now, session::GUARD_EGRESS_TTL))
+                    .max_by(|a, b| a.observed_at.total_cmp(&b.observed_at))
+                    .map(|e| (e.ip, e.country))
             })
     }
 
@@ -1557,6 +1601,17 @@ impl ChannelSupervisor {
         let egress_changed = current_egress.is_some() && current_egress != self.last_audit_egress;
 
         if !(mode_changed || node_changed || verdict_changed || egress_changed) {
+            return;
+        }
+        // Suppress transient handshake unavailable events while a managed VPN node
+        // switch is actively booting (`managed_vpn_starting` / `managed_vpn_verifying`),
+        // avoiding redundant `vpn_unavailable -> matched_recovered -> egress_changed` bursts.
+        if !mode_changed
+            && self
+                .latest_vpn_unavailable_reason
+                .as_deref()
+                .is_some_and(Self::is_transient_vpn_handshake_reason)
+        {
             return;
         }
         // Wait until we have at least one verdict/node/egress or an explicit mode switch.
@@ -2145,6 +2200,15 @@ impl ChannelSupervisor {
                         self.upstream_endpoint = ep.clone();
                     }
                 }
+                let obs_node_changed = self
+                    .latest_vpn_observation
+                    .as_ref()
+                    .and_then(|o| o.selected_node.known())
+                    != observation.selected_node.known();
+                if epoch_changed || obs_node_changed {
+                    self.latest_egress.clear();
+                    self.latest_live_egress = None;
+                }
                 self.latest_vpn_observation = Some(observation);
                 self.latest_vpn_unavailable_reason = None;
                 self.record_vpn_observation_failure(previous_match, now);
@@ -2168,6 +2232,10 @@ impl ChannelSupervisor {
                 let previous_match = self.compute_vpn_match(now);
                 let newly_unavailable = self.latest_vpn_observation.take().is_some()
                     || self.latest_vpn_unavailable_reason.is_none();
+                if newly_unavailable {
+                    self.latest_egress.clear();
+                    self.latest_live_egress = None;
+                }
                 self.latest_vpn_unavailable_reason = Some(reason);
                 self.record_vpn_observation_failure(previous_match, now);
                 self.maybe_emit_vpn_transition_event(now);
@@ -2181,6 +2249,8 @@ impl ChannelSupervisor {
                 }
             }
             SupervisionEvent::NetworkContextChanged { context_id, .. } => {
+                self.latest_egress.clear();
+                self.latest_live_egress = None;
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     if let Some(track) = self.tracks.get_mut(&family) {
@@ -2320,6 +2390,21 @@ impl ChannelSupervisor {
                 let new_version = Self::compute_policy_version(&config)?;
                 let vpn_mode_changed =
                     config.effective_vpn_source_mode() != self.config.effective_vpn_source_mode();
+                let managed_node_changed = config.effective_vpn_source_mode()
+                    == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+                    && config
+                        .managed_vpn
+                        .as_ref()
+                        .map(|m| (&m.selected_node_id, &m.selected_node_name))
+                        != self
+                            .config
+                            .managed_vpn
+                            .as_ref()
+                            .map(|m| (&m.selected_node_id, &m.selected_node_name));
+                if vpn_mode_changed || managed_node_changed {
+                    self.latest_egress.clear();
+                    self.latest_live_egress = None;
+                }
                 if vpn_mode_changed {
                     // Retiring the previous VPN mode clears its `observer_boot_id` so
                     // switching between External and Managed modes never locks out the
@@ -2396,8 +2481,12 @@ impl ChannelSupervisor {
                     let permit_renewal_due = self.tracks.get(&family)
                         .and_then(|track| track.current_permit.as_ref())
                         .is_some_and(|p| {
-                            p.state == ChannelPermitState::Permitted
-                                && (now >= p.valid_until || p.valid_until - now <= PERMIT_RENEWAL_LEAD_SECONDS)
+                            matches!(
+                                p.state,
+                                ChannelPermitState::Permitted
+                                    | ChannelPermitState::PendingVerification
+                            ) && (now >= p.valid_until
+                                || p.valid_until - now <= PERMIT_RENEWAL_LEAD_SECONDS)
                         });
                     if vpn_stale_at_deadline || permit_renewal_due || (recovery_due && !woke_from_sleep) {
                         self.evaluate_family(&family, now)?;
@@ -3827,10 +3916,14 @@ impl ChannelSupervisor {
                     && p.members == members && allowed_processes == track.commanded_processes
                     && p.backend == backend && p.coverage_scope == coverage_scope
                     && (p.state != ChannelPermitState::Permitted || p.vpn_epoch == vpn_epoch)
-                    && now >= p.issued_at && (p.state != ChannelPermitState::Permitted
-                        || (now < p.valid_until && p.valid_until <= valid_until
-                            && (p.valid_until == valid_until
-                                || p.valid_until - now > PERMIT_RENEWAL_LEAD_SECONDS)))
+                    && now >= p.issued_at
+                    && (!matches!(
+                        p.state,
+                        ChannelPermitState::Permitted | ChannelPermitState::PendingVerification
+                    ) || (now < p.valid_until
+                        && p.valid_until <= valid_until
+                        && (p.valid_until == valid_until
+                            || p.valid_until - now > PERMIT_RENEWAL_LEAD_SECONDS)))
             })
         }) { return Ok(()); }
 
@@ -4009,7 +4102,10 @@ impl ChannelSupervisor {
         for track in self.tracks.values() {
             if let Some(permit) = &track.current_permit {
                 consider(permit.valid_until);
-                if permit.state == ChannelPermitState::Permitted {
+                if matches!(
+                    permit.state,
+                    ChannelPermitState::Permitted | ChannelPermitState::PendingVerification
+                ) {
                     if let Some(renew_at) = permit_renewal_wakeup(permit.issued_at, permit.valid_until) {
                         consider(renew_at);
                     }

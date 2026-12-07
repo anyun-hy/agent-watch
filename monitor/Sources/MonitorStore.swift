@@ -763,8 +763,17 @@ final class MonitorStore: ObservableObject {
         guard automatic || initializing else { pendingBackgroundRead = false; return }
         refreshBackgroundIfNeeded(at: Date())
     }
+    private var isVpnHandshakeTransitioning: Bool {
+        if managedVpn.busy && !managedVpn.batchProbing && managedVpn.probingNodeIDs.isEmpty {
+            return true
+        }
+        let reasons = snapshot?.vpnSupervision?.unknownOrStaleReasons ?? []
+        return reasons.contains("managed_vpn_starting")
+            || reasons.contains("managed_vpn_verifying")
+            || reasons.contains("vpn_mode_switching")
+    }
     private func refreshEnvironmentIfNeeded() {
-        guard !initializing else { return }
+        guard !initializing, !isVpnHandshakeTransitioning else { return }
         let usableContext = currentEnvironmentRefreshContext()
         let busy = switcher.readingEnvironment || switcher.busy
         guard let trigger = environmentRefreshScheduler.claim(

@@ -2919,3 +2919,194 @@ fn controlled_browser_token_supervision_permits_when_desktop_closed_and_cuts_0ms
         "Controlled Browser active socket must be shut down at 0ms on egress drift"
     );
 }
+
+#[test]
+fn vpn_node_switch_clears_stale_egress_and_renews_idle_pending_lease_across_ttl() {
+    use agent_watch_core::{
+        channel::ChannelPermitState,
+        vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation},
+    };
+
+    let (_dir, store) = setup_store();
+    let now = 1_710_000_000.0;
+    seed_receipts(&store, now, "JP");
+    let enforcer = Arc::new(LocalTunnelEnforcer::new("vpn-switch-idle-lease"));
+    enforcer.activate_interception(now).unwrap();
+
+    let mut supervisor = ChannelSupervisor::new(store.clone(), Some(enforcer.clone()), None).unwrap();
+    let obs_jp = VpnObservation {
+        source: "tag".into(),
+        source_instance: Some("fixture-vpn:1".into()),
+        source_revision: Some("1".into()),
+        upstream_endpoint: Some("http://127.0.0.1:17890".into()),
+        upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+        running_mode: ObservedField::Known("rule".into()),
+        tun_enabled: ObservedField::Known(false),
+        system_proxy_enabled: ObservedField::Known(false),
+        selected_group: ObservedField::Known("PROXY".into()),
+        selected_node: ObservedField::Known("🇯🇵 日本家宽 01".into()),
+        proxy_chain: ObservedField::Known(vec!["PROXY".into(), "🇯🇵 日本家宽 01".into()]),
+        rules_digest: ObservedField::Unknown("not_required".into()),
+        sample_started_at: now,
+        observed_at: now,
+        valid_until: now + 300.0,
+        consistency: ObservationConsistency::RevisionVerified,
+        source_error: None,
+        sample_seq: 1,
+        epoch: VpnEpoch::new("fixture-vpn", 1),
+    };
+    supervisor
+        .handle_event(SupervisionEvent::VpnObservationUpdated {
+            observation: obs_jp,
+            observed_at: now,
+        })
+        .unwrap();
+
+    let mut jp_egress = fixture_egress(now, "222.10.86.16", "JP");
+    jp_egress["vpn_mode"] = json!("external");
+    jp_egress["vpn_epoch_id"] = json!("fixture-vpn:1");
+    jp_egress["selected_node"] = json!("🇯🇵 日本家宽 01");
+    supervisor
+        .handle_event(SupervisionEvent::EnvironmentUpdated {
+            egress: jp_egress,
+            local_guard: fixture_local(),
+            observed_at: now,
+        })
+        .unwrap();
+    let idle_snap = supervisor
+        .handle_event(inventory_event("claude", vec![], now))
+        .unwrap();
+    assert_eq!(
+        idle_snap.families["claude"].permit_state,
+        ChannelPermitState::PendingVerification
+    );
+    assert_eq!(idle_snap.families["claude"].reason_code, "idle_no_process");
+
+    // Next evidence deadline must schedule proactive renewal before the 60s permit TTL expires.
+    let deadline = supervisor
+        .next_evidence_deadline(now)
+        .expect("idle PendingVerification permit must register a proactive renewal deadline");
+    assert!(
+        deadline <= now + 46.0,
+        "expected renewal deadline around T+45s, got {}",
+        deadline - now
+    );
+
+    // Fire LeaseExpired at the renewal lead deadline (T+45s), then verify across T+65s (> 60s TTL)
+    // that `enforce_active_deadlines` never cuts or logs `permit_lease_expired`.
+    supervisor
+        .handle_event(SupervisionEvent::LeaseExpired {
+            woke_from_sleep: false,
+            observed_at: now + 45.5,
+        })
+        .unwrap();
+    let expired_receipts = enforcer.enforce_active_deadlines(now + 65.0, false).unwrap();
+    assert!(
+        expired_receipts.is_empty(),
+        "proactively renewed idle PendingVerification lease must not expire at T+65s"
+    );
+
+    let seq_before_switch = published_events::after(&store, 0)
+        .last()
+        .map(|e| e.event_seq)
+        .unwrap_or(0);
+
+    // Transient VPN switch handshake (`managed_vpn_verifying`) holds traffic fail-closed
+    // without spamming `vpn_unavailable` transition events.
+    supervisor
+        .handle_event(SupervisionEvent::VpnObservationUnavailable {
+            reason: "managed_vpn_verifying: switching managed node".into(),
+            observed_at: now + 66.0,
+        })
+        .unwrap();
+
+    // Now VPN finishes switching to `🇰🇷 韩国家宽 02` (epoch 2) BEFORE EgressWatch finishes
+    // probing the new Korean exit IP. The `vpn-transition` audit record must NOT
+    // stamp the stale `222.10.86.16` / `JP` egress onto `🇰🇷 韩国家宽 02`.
+    let obs_kr = VpnObservation {
+        source: "tag".into(),
+        source_instance: Some("fixture-vpn:2".into()),
+        source_revision: Some("2".into()),
+        upstream_endpoint: Some("http://127.0.0.1:17890".into()),
+        upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+        running_mode: ObservedField::Known("rule".into()),
+        tun_enabled: ObservedField::Known(false),
+        system_proxy_enabled: ObservedField::Known(false),
+        selected_group: ObservedField::Known("PROXY".into()),
+        selected_node: ObservedField::Known("🇰🇷 韩国家宽 02".into()),
+        proxy_chain: ObservedField::Known(vec!["PROXY".into(), "🇰🇷 韩国家宽 02".into()]),
+        rules_digest: ObservedField::Unknown("not_required".into()),
+        sample_started_at: now + 66.5,
+        observed_at: now + 66.5,
+        valid_until: now + 366.5,
+        consistency: ObservationConsistency::RevisionVerified,
+        source_error: None,
+        sample_seq: 2,
+        epoch: VpnEpoch::new("fixture-vpn", 2),
+    };
+    supervisor
+        .handle_event(SupervisionEvent::VpnObservationUpdated {
+            observation: obs_kr,
+            observed_at: now + 66.5,
+        })
+        .unwrap();
+
+    let post_switch_events = published_events::after(&store, seq_before_switch);
+    assert!(
+        post_switch_events
+            .iter()
+            .all(|e| e.family_state.reason_code != "permit_lease_expired"),
+        "idle channel must not emit permit_lease_expired"
+    );
+
+    let events_raw =
+        fs::read_to_string(store.paths.base().join("events.jsonl")).unwrap_or_default();
+    let mut saw_kr_transition = false;
+    for line in events_raw.lines().filter(|l| !l.trim().is_empty()) {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        if entry["category"] == "vpn-transition" {
+            assert_ne!(
+                entry["action"], "vpn_unavailable",
+                "transient managed_vpn_verifying handshake must not emit vpn_unavailable transition: {entry}"
+            );
+            if entry["vpn_audit"]["current_node"] == "🇰🇷 韩国家宽 02" {
+                saw_kr_transition = true;
+                assert!(
+                    entry["vpn_audit"]["current_ip"].is_null()
+                        && entry["vpn_audit"]["current_country"].is_null(),
+                    "new node transition before EgressWatch probe must not inherit previous node IP/country: {entry}"
+                );
+            }
+        }
+    }
+    assert!(
+        saw_kr_transition,
+        "expected vpn-transition event for new node 🇰🇷 韩国家宽 02"
+    );
+
+    let diag_path = store.paths.base().join("diagnostic-events.jsonl");
+    if diag_path.exists() {
+        let raw = fs::read_to_string(&diag_path).unwrap();
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            assert_ne!(
+                entry["reason_code"], "permit_lease_expired",
+                "diagnostic log must not contain permit_lease_expired: {entry}"
+            );
+            if entry["reason_code"] == "vpn_observation_unavailable" {
+                assert_ne!(
+                    entry["detail"], "managed_vpn_verifying: switching managed node",
+                    "transient managed_vpn_verifying handshake must not be logged as error"
+                );
+            }
+            if entry["kind"] == "vpn-transition"
+                && entry["selected_node"] == "🇰🇷 韩国家宽 02"
+            {
+                assert!(
+                    entry["egress_ip"].is_null() && entry["egress_country"].is_null(),
+                    "new node transition before EgressWatch probe must not inherit previous node IP/country: {entry}"
+                );
+            }
+        }
+    }
+}

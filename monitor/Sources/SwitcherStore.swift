@@ -2134,12 +2134,16 @@ final class SwitcherStore: ObservableObject {
         } else {
             await perform([planCommand, "--apply", "--plan-id", plan.id])
         }
-        self.plan = nil
-        pendingRegionFlags = []
-        if isRegionUpdate && !failure {
-            await load()
-            await refreshBackground()
-            _ = await detectCurrentEnvironment()
+        if !failure {
+            self.plan = nil
+            pendingRegionFlags = []
+            if isRegionUpdate {
+                await load()
+                await refreshBackground()
+                _ = await detectCurrentEnvironment()
+            } else {
+                await refreshBackground()
+            }
         } else {
             await refreshBackground()
         }

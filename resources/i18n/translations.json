@@ -27672,6 +27672,18 @@
       "en": "Cloudflare trace and ipquery.io fallback egress metadata disagree",
       "ja": "Cloudflare トレースと ipquery.io 予備出口情報が一致しません",
       "ko": "Cloudflare 추적과 ipquery.io 예비 출구 정보가 일치하지 않습니다"
+    },
+    "已授权免密": {
+      "zh-Hant": "已授權免密",
+      "en": "Authorized (No Password)",
+      "ja": "認証済み（パスワード不要）",
+      "ko": "인증됨(비밀번호 불필요)"
+    },
+    "应用变更期间本地配置已被更新，请刷新预览后重试": {
+      "zh-Hant": "套用變更期間本機設定已被更新，請重新整理預覽後重試",
+      "en": "Local configuration changed while applying updates; refresh preview and try again",
+      "ja": "変更適用中にローカル設定が更新されました。プレビューを更新して再試行してください",
+      "ko": "변경 적용 중 로컬 구성이 업데이트되었습니다. 미리보기를 새로고침한 후 다시 시도하세요"
     }
   },
   "templates": [
@@ -32425,6 +32437,14 @@
       "en": "In rule mode, target AI domain egress ({0}) differs from primary probe egress ({1})",
       "ja": "ルールモードで対象 AI ドメインの実測出口 ({0}) が主プローブ出口 ({1}) と一致しません",
       "ko": "규칙 모드에서 대상 AI 도메인 실측 출구({0})가 기본 프로브 출구({1})와 일치하지 않습니다"
+    },
+    {
+      "zh": "「{0}」未完成确认：{1}",
+      "zh-Hant": "「{0}」未完成確認：{1}",
+      "en": "\"{0}\" could not be confirmed: {1}",
+      "ja": "「{0}」の確認が完了しませんでした：{1}",
+      "ko": "\"{0}\" 확인을 완료하지 못했습니다: {1}",
+      "swift_interp": false
     }
   ]
 }
