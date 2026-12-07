@@ -176,8 +176,8 @@ impl Request {
             "observe" => (&[], &["json", "processes-only"], &["home"]),
             "snapshot" => (&[], &["full", "without-channel-events"], &[]),
             "ai-probe" => (&[], &[], &["service"]),
-            "ip-intel" => (&[], &[], &["ip"]),
-            "bgp-topology" => (&[], &[], &["ip", "date"]),
+            "ip-intel" => (&[], &["refresh"], &["ip"]),
+            "bgp-topology" => (&[], &["refresh"], &["ip", "date"]),
             "dns-probe" => (&[], &[], &[]),
             "server-reference" => (&[], &[], &["host", "ip"]),
             "coffee" => (

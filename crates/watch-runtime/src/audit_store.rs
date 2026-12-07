@@ -59,6 +59,14 @@ pub trait AuditSystem {
         Ok((self.network()?, self.local_for_target(config, target)?))
     }
     fn online(&mut self, config: &Config, local: &Value) -> Result<Value>;
+    fn online_display(
+        &mut self,
+        config: &Config,
+        local: &Value,
+        _force_refresh: bool,
+    ) -> Result<Value> {
+        self.online(config, local)
+    }
     fn online_for_target(
         &mut self,
         config: &Config,
@@ -85,6 +93,17 @@ pub trait AuditSystem {
             let _ = self.refresh_stun(context);
         }
         self.online_for_target(config, local, target)
+    }
+    fn online_for_audit(
+        &mut self,
+        config: &Config,
+        local: &Value,
+        target: agent_watch_core::processes::LaunchTarget,
+        refresh_stun: bool,
+        _launch: bool,
+        _force_refresh: bool,
+    ) -> Result<Value> {
+        self.online_with_fresh_stun(config, local, target, refresh_stun)
     }
     /// A launch may ask the adapter to refresh a bounded DNS/WebRTC probe. A
     /// missing probe is not made safe; persisted current-context receipts decide.
@@ -384,6 +403,7 @@ impl AuditStore {
         let (online_result, probe_output) = std::thread::scope(|s| {
             let probe_handle = run_online.then(|| probe.map(|f| s.spawn(f))).flatten();
             let online_result = if run_online {
+                let force_live_metadata = options.launch || force_refresh_stun;
                 if guard_capture.is_some() {
                     if refresh_stun {
                         let context = before
@@ -395,9 +415,16 @@ impl AuditStore {
                     // A display round reports both services side by side, so the
                     // environment grid can show a ChatGPT card next to the Claude
                     // one. A launch round only measures the service it supervises.
-                    system.online(&config, &before)
+                    system.online_display(&config, &before, force_live_metadata)
                 } else {
-                    system.online_with_fresh_stun(&config, &before, target, refresh_stun)
+                    system.online_for_audit(
+                        &config,
+                        &before,
+                        target,
+                        refresh_stun,
+                        options.launch,
+                        force_live_metadata,
+                    )
                 }
             } else {
                 Ok(json!({"query_errors":{"online": {"source":"audit","message":"联网检测未获允许或传输未确认"}}}))
@@ -437,15 +464,19 @@ impl AuditStore {
                     receipts.webrtc_status_for_network(before_context, observed_ip, check_now);
                 dns_status["state"] == "ok"
                     && webrtc_status["state"] == "ok"
-                    && agent_watch_core::receipts::network_reusable(
+                    && agent_watch_core::receipts::network_reusable_within(
                         &dns_receipt,
                         before_context,
                         observed_ip,
+                        check_now,
+                        agent_watch_core::receipts::NETWORK_REUSE_LAUNCH_MAX_AGE,
                     )
-                    && agent_watch_core::receipts::network_reusable(
+                    && agent_watch_core::receipts::network_reusable_within(
                         &webrtc_receipt,
                         before_context,
                         observed_ip,
+                        check_now,
+                        agent_watch_core::receipts::NETWORK_REUSE_LAUNCH_MAX_AGE,
                     )
             };
         let mut bound_before = before.clone();

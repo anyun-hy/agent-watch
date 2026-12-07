@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const DNS_DISPLAY_TTL: f64 = 300.0;
 pub const DNS_LAUNCH_TTL: f64 = 30.0;
 pub const MAX_PROBE_BYTES: usize = 768_000;
+/// Bounded maximum reuse age (`30 minutes`) for launch preflight DNS / WebRTC
+/// receipts on an unchanged `(context_id, egress_ip)` so dual-stack / remote DNS
+/// protection is periodically re-verified rather than trusted indefinitely on launch.
+pub const NETWORK_REUSE_LAUNCH_MAX_AGE: f64 = 1800.0;
 /// A UDP/STUN probe is cached as a receipt for this window so one server's
 /// packet loss cannot flip the row between sampling rounds.  Upstream
 /// `stun-probe.py` never required every server to answer, so a cached
@@ -93,6 +97,25 @@ pub fn network_reusable(receipt: &Value, context: &str, current_ip: Option<&str>
         && (receipt["comparison"]["state"] == "ok" || receipt["risk"]["state"] == "ok")
         && public(&receipt["network_egress_ip"]).is_some_and(|ip|
             current_ip.and_then(public_unicast).as_deref() == Some(ip.as_str()))
+}
+
+pub fn network_reusable_within(
+    receipt: &Value,
+    context: &str,
+    current_ip: Option<&str>,
+    now: f64,
+    max_age: f64,
+) -> bool {
+    if !network_reusable(receipt, context, current_ip) {
+        return false;
+    }
+    let sampled = receipt
+        .get("finished_at")
+        .or_else(|| receipt.get("sampled_at"))
+        .and_then(Value::as_f64);
+    now.is_finite()
+        && max_age.is_finite()
+        && sampled.is_some_and(|at| (0.0..=max_age).contains(&(now - at)))
 }
 fn bound_egress(local: &Value) -> Option<String> {
     (local["evidence_network_bound"] == true).then(|| public(&local["evidence_egress_ip"])).flatten()

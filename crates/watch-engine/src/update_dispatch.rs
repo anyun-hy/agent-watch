@@ -42,12 +42,36 @@ fn preferred_update_proxy(config: &agent_watch_core::config::Config) -> Option<S
     None
 }
 
-fn validate_staged_dir(base: &Path, raw: &str) -> Result<PathBuf> {
-    let candidate = PathBuf::from(raw);
-    if !candidate.is_absolute() {
+fn rewrite_legacy_stage_path(paths: &Paths, candidate: PathBuf) -> PathBuf {
+    if let Ok(rel) = candidate.strip_prefix(paths.legacy_watch()) {
+        return paths.watch().join(rel);
+    }
+    let marker = Path::new("Library/Application Support/ClaudeWatch");
+    let comps: Vec<_> = candidate.components().collect();
+    let marker_comps: Vec<_> = marker.components().collect();
+    if comps.len() > marker_comps.len() {
+        for idx in 1..=(comps.len() - marker_comps.len()) {
+            if comps[idx..idx + marker_comps.len()] == marker_comps[..] {
+                let prefix: PathBuf = comps[..idx].iter().collect();
+                if fs::canonicalize(&prefix).ok().as_ref() == Some(&paths.home) {
+                    let tail: PathBuf = comps[idx + marker_comps.len()..].iter().collect();
+                    return paths.watch().join(tail);
+                }
+            }
+        }
+    }
+    candidate
+}
+
+fn validate_staged_dir(storage: &StateStore, raw: &str) -> Result<PathBuf> {
+    let _ = storage.migrate_legacy_watch_dir_if_needed();
+    let raw_candidate = PathBuf::from(raw.trim());
+    if !raw_candidate.is_absolute() {
         return Err(CoreError::new("invalid_update_stage", "暂存目录必须是绝对路径"));
     }
-    let canonical_base = fs::canonicalize(base)
+    let candidate = rewrite_legacy_stage_path(&storage.paths, raw_candidate);
+    let base = storage.paths.base();
+    let canonical_base = fs::canonicalize(&base)
         .map_err(|_| CoreError::new("invalid_update_stage", "无法定位状态根目录"))?;
     let meta = fs::symlink_metadata(&candidate)
         .map_err(|_| CoreError::new("invalid_update_stage", "更新暂存目录不存在"))?;
@@ -308,6 +332,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         return Ok(None);
     }
     let storage = StateStore::new(paths.clone());
+    let _ = storage.migrate_legacy_watch_dir_if_needed();
     let config = ConfigStore {
         storage: storage.clone(),
     }
@@ -325,7 +350,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
 
     if let Some(raw_stage) = request.value("install-staged") {
         request.require_apply()?;
-        let stage_dir = validate_staged_dir(&paths.base(), raw_stage)?;
+        let stage_dir = validate_staged_dir(&storage, raw_stage)?;
         if request.flag("detach") {
             record_update_progress(
                 &storage,
@@ -436,12 +461,12 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         let retained_staged_dir = prev_status
             .get("staged_dir")
             .and_then(Value::as_str)
-            .filter(|dir| {
+            .filter(|_| {
                 prev_status.get("version") == receipt.get("version")
                     && prev_status.get("build") == receipt.get("build")
-                    && validate_staged_dir(&paths.base(), dir).is_ok()
             })
-            .map(str::to_owned);
+            .and_then(|dir| validate_staged_dir(&storage, dir).ok())
+            .map(|p| p.display().to_string());
         if let Some(ref dir) = retained_staged_dir {
             receipt["staged_dir"] = json!(dir);
         }
@@ -632,5 +657,42 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 request.flag("relaunch"),
             )?))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn legacy_claudewatch_staged_dir_migrates_and_validates_cleanly() {
+        let raw_home = std::env::temp_dir().join(format!("cw-upd-stage-{}", Uuid::new_v4()));
+        fs::create_dir_all(&raw_home).unwrap();
+        let paths = Paths::new(&raw_home).unwrap();
+        let storage = StateStore::new(paths.clone());
+
+        let legacy_stage_raw = raw_home
+            .join("Library/Application Support/ClaudeWatch/switcher/update-stage-4630");
+        fs::create_dir_all(&legacy_stage_raw).unwrap();
+
+        let validated =
+            validate_staged_dir(&storage, &legacy_stage_raw.display().to_string()).unwrap();
+        let expected = fs::canonicalize(paths.base().join("update-stage-4630")).unwrap();
+        assert_eq!(validated, expected);
+        assert!(paths.watch().is_dir());
+        assert!(!paths.legacy_watch().exists());
+
+        // Even after migration has already occurred, passing the legacy path string still resolves cleanly
+        let second =
+            validate_staged_dir(&storage, &legacy_stage_raw.display().to_string()).unwrap();
+        assert_eq!(second, expected);
+
+        // Outside directories or wrong names remain strictly rejected
+        let wrong_name = paths.base().join("not-a-stage");
+        fs::create_dir_all(&wrong_name).unwrap();
+        assert!(validate_staged_dir(&storage, &wrong_name.display().to_string()).is_err());
+
+        let _ = fs::remove_dir_all(paths.home);
     }
 }

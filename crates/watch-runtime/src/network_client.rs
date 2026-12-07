@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const CACHE_TTL: Duration = Duration::from_secs(300);
+pub const CACHE_TTL: Duration = Duration::from_secs(1800);
 pub const MAX_BODY: usize = 512 * 1024;
 pub const DEFAULT_PROXY: &str = "http://127.0.0.1:7890";
 pub const DEFAULT_PROXY_7897: &str = "http://127.0.0.1:7897";
@@ -443,7 +443,15 @@ impl Receipt {
             "last_good": self.last_good.as_ref().map(|receipt| receipt.display_value()),
         })
     }
-    fn error(kind: &str, query: &str, url: &str, begun: f64, code: &str, message: &str) -> Self {
+    fn error_with_transport(
+        kind: &str,
+        query: &str,
+        url: &str,
+        begun: f64,
+        code: &str,
+        message: &str,
+        transport: String,
+    ) -> Self {
         Self {
             kind: kind.into(),
             query: query.into(),
@@ -463,12 +471,23 @@ impl Receipt {
             context_id: None,
             measurement_at: None,
             response_headers: HashMap::new(),
-            transport: "HTTPS CONNECT via explicit loopback proxy".into(),
+            transport,
             cache_state: "miss".into(),
             cache_age: None,
             retry_after: None,
             last_good: None,
         }
+    }
+    fn error(kind: &str, query: &str, url: &str, begun: f64, code: &str, message: &str) -> Self {
+        Self::error_with_transport(
+            kind,
+            query,
+            url,
+            begun,
+            code,
+            message,
+            "Direct HTTPS (no loopback proxy)".into(),
+        )
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -490,6 +509,7 @@ pub struct NetworkClient<T: Transport> {
     proxy: Option<String>,
     timeout: Duration,
     connect_timeout: Option<Duration>,
+    force_refresh: bool,
     cache: Arc<Cache>,
     storage: Option<StateStore>,
 }
@@ -500,6 +520,7 @@ impl<T: Transport> Clone for NetworkClient<T> {
             proxy: self.proxy.clone(),
             timeout: self.timeout,
             connect_timeout: self.connect_timeout,
+            force_refresh: self.force_refresh,
             cache: self.cache.clone(),
             storage: self.storage.clone(),
         }
@@ -581,6 +602,7 @@ impl<T: Transport> NetworkClient<T> {
             proxy,
             timeout: Duration::from_secs(16),
             connect_timeout: Some(Duration::from_secs(5)),
+            force_refresh: false,
             cache: Arc::default(),
             storage: None,
         })
@@ -600,6 +622,14 @@ impl<T: Transport> NetworkClient<T> {
         } else {
             next.proxy = None;
         }
+        next
+    }
+    pub fn proxy_url(&self) -> Option<&str> {
+        self.proxy.as_deref()
+    }
+    pub fn with_force_refresh(&self, force: bool) -> Self {
+        let mut next = self.clone();
+        next.force_refresh = force;
         next
     }
     pub fn proxy_description(&self) -> String {
@@ -675,7 +705,14 @@ impl<T: Transport> NetworkClient<T> {
         if let Some(good) = &entry.good {
             let ttl = if matches!(
                 kind,
-                "ripe-asn" | "peeringdb-asn" | "ripe-as-overview" | "ripe-asn-whois"
+                "ripe-asn"
+                    | "peeringdb-asn"
+                    | "ripe-as-overview"
+                    | "ripe-asn-whois"
+                    | "ripe-whois"
+                    | "ripe-abuse"
+                    | "ripe-netinfo"
+                    | "ripe-network-info"
             ) {
                 86400.0
             } else if kind == "ripe-bgp-state" {
@@ -757,13 +794,22 @@ impl<T: Transport> NetworkClient<T> {
             max_body,
             safe_headers: vec![],
         });
+        let transport_desc = self.proxy_description();
         let mut out = match response {
             Err(e) => {
                 let clean_detail = match redact_secret {
                     Some(secret) if !secret.is_empty() => e.detail.replace(secret, "[REDACTED]"),
                     _ => e.detail,
                 };
-                Receipt::error(kind, query, &public_url, started, &e.code, &clean_detail)
+                Receipt::error_with_transport(
+                    kind,
+                    query,
+                    &public_url,
+                    started,
+                    &e.code,
+                    &clean_detail,
+                    transport_desc,
+                )
             }
             Ok(r) => {
                 let retry_after = r.headers.get("retry-after").and_then(|v| v.parse().ok());
@@ -793,7 +839,7 @@ impl<T: Transport> NetworkClient<T> {
                     context_id: None,
                     measurement_at: None,
                     response_headers,
-                    transport: "HTTPS CONNECT via explicit loopback proxy".into(),
+                    transport: transport_desc,
                     cache_state: "miss".into(),
                     cache_age: None,
                     retry_after,
@@ -867,13 +913,15 @@ impl<T: Transport> NetworkClient<T> {
     }
     fn cached_with_wire_url(
         &self,
-        key: String,
+        raw_key: String,
         kind: &str,
         query: &str,
         public_url: String,
         wire_url: String,
         redact_secret: Option<String>,
     ) -> Receipt {
+        let proxy_scope = self.proxy.as_deref().unwrap_or("direct");
+        let key = format!("proxy={proxy_scope}|{raw_key}");
         loop {
             let mut entries = self.cache.entries.lock().expect("cache lock");
             let t = now();
@@ -891,8 +939,10 @@ impl<T: Transport> NetworkClient<T> {
                     *entry = disk;
                 }
             }
-            if let Some(value) = Self::cached_result(entry, t, kind, query, &public_url) {
-                return value;
+            if !self.force_refresh {
+                if let Some(value) = Self::cached_result(entry, t, kind, query, &public_url) {
+                    return value;
+                }
             }
             if entry.loading {
                 drop(self.cache.wake.wait(entries).expect("cache lock"));
@@ -900,17 +950,38 @@ impl<T: Transport> NetworkClient<T> {
             }
             entry.loading = true;
             drop(entries);
+            let lock_wait_started = now();
             let disk_lock = self.disk_lock(&key);
             // The lock holder before us may have completed while we waited.
             // Re-read its durable success, failure or 429 cooling receipt before
             // deciding whether an HTTP request is still permitted.
             if let Some(mut disk) = self.disk_entry(&key) {
                 disk.loading = false;
-                if let Some(value) = Self::cached_result(&disk, now(), kind, query, &public_url) {
-                    let mut entries = self.cache.entries.lock().expect("cache lock");
-                    *entries.get_mut(&key).expect("entry") = disk;
-                    self.cache.wake.notify_all();
-                    return value;
+                if !self.force_refresh {
+                    if let Some(value) = Self::cached_result(&disk, now(), kind, query, &public_url)
+                    {
+                        let mut entries = self.cache.entries.lock().expect("cache lock");
+                        *entries.get_mut(&key).expect("entry") = disk;
+                        self.cache.wake.notify_all();
+                        return value;
+                    }
+                } else if let Some(ref good) = disk.good {
+                    let t_now = now();
+                    if good.kind == kind
+                        && good.query == query
+                        && good.source_url == public_url
+                        && good.status == "complete"
+                        && good.finished_at > lock_wait_started
+                        && (0.0..=2.0).contains(&(t_now - good.finished_at))
+                    {
+                        let mut entries = self.cache.entries.lock().expect("cache lock");
+                        *entries.get_mut(&key).expect("entry") = disk.clone();
+                        self.cache.wake.notify_all();
+                        let mut value = good.clone();
+                        value.cache_state = "hit".into();
+                        value.cache_age = Some(t_now - good.finished_at);
+                        return value;
+                    }
                 }
             }
             let disk_lock = match disk_lock {
@@ -1422,6 +1493,8 @@ pub fn lookup_organization(receipt: &Receipt) -> String {
         .get("asOrganization")
         .or_else(|| data.pointer("/asn/org"))
         .or_else(|| data.get("asn_org"))
+        .or_else(|| data.pointer("/isp/org"))
+        .or_else(|| data.pointer("/isp/isp"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())

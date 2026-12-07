@@ -53,6 +53,17 @@ pub const PRE_DIAL_EGRESS_FRESH_WINDOW_SECONDS: f64 = 5.0;
 /// keep-alive recycling rather than an unexpected upstream tunnel drop.
 const SENTINEL_CLEAN_KEEPALIVE_MIN_AGE: Duration = Duration::from_secs(45);
 
+/// Bounded client-side keep-alive recycle lifetime so idle connections rotate cleanly
+/// before NAT/firewall silent drops and refresh `live_egress` / `PreDialEgressGate`.
+const SENTINEL_CLIENT_MAX_LIFETIME: Duration = Duration::from_secs(240);
+
+/// TTL for populated `(city, asn, is_hosting)` metadata in `EgressWatch` (`30 minutes`).
+pub const GEO_METADATA_CACHE_TTL: Duration = Duration::from_secs(1800);
+
+/// Short retry cooldown when geo enrichment fails or returns empty metadata, ensuring
+/// transient startup timeouts never permanently cache an empty `IpGeoMetadata`.
+const GEO_METADATA_EMPTY_RETRY_BACKOFF: Duration = Duration::from_secs(15);
+
 /// Authoritative live exit-IP projection published inside `state/channel-supervision.json`
 /// (`"live_egress"`) for 0ms Swift UI push and cross-family supervision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,7 +128,12 @@ pub fn extract_geo_metadata_from_lookup(data: &Value) -> IpGeoMetadata {
                 .map(|n| format!("AS{n}"))
                 .or_else(|| v.as_str().map(str::to_owned))
         })
-        .or_else(|| data.get("asn").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| data.pointer("/isp/asn").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| data.get("asn").and_then(|v| {
+            v.as_u64()
+                .map(|n| format!("AS{n}"))
+                .or_else(|| v.as_str().map(str::to_owned))
+        }))
         .or_else(|| data.get("org").and_then(Value::as_str).map(str::to_owned));
     let asn = normalize_asn(raw_asn.as_deref());
 
@@ -141,6 +157,10 @@ pub fn extract_geo_metadata_from_lookup(data: &Value) -> IpGeoMetadata {
         || data.pointer("/privacy/proxy") == Some(&Value::Bool(true))
         || data.pointer("/privacy/vpn") == Some(&Value::Bool(true))
         || data.pointer("/privacy/tor") == Some(&Value::Bool(true))
+        || data.pointer("/risk/is_datacenter") == Some(&Value::Bool(true))
+        || data.pointer("/risk/is_proxy") == Some(&Value::Bool(true))
+        || data.pointer("/risk/is_vpn") == Some(&Value::Bool(true))
+        || data.pointer("/risk/is_tor") == Some(&Value::Bool(true))
         || asn_type_hosting
         || company_type_hosting;
 
@@ -162,40 +182,67 @@ pub fn resolve_ip_geo_metadata<T: Transport>(
     ip: &str,
     observed_at: f64,
 ) -> IpGeoMetadata {
-    if let Ok(audit) = storage.read_json(&storage.paths.base().join("last-audit.json"), Value::Null) {
-        let audit_ip = audit
-            .pointer("/egress_reference/ip")
-            .or_else(|| audit.pointer("/display_facts/online/trace/ip"))
-            .and_then(Value::as_str);
-        if audit_ip == Some(ip) {
-            if let Some(lookup_data) = audit
-                .pointer("/display_facts/online/lookup/data")
-                .filter(|v| v.is_object())
-            {
-                let meta = extract_geo_metadata_from_lookup(lookup_data);
-                if meta.city.is_some() || meta.asn.is_some() {
-                    return meta;
-                }
-            }
-            let geo_city = audit
-                .pointer("/display_facts/online/geo/city")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let geo_asn = normalize_asn(
-                audit
+    for file_name in ["last-environment-detection.json", "last-audit.json"] {
+        if let Ok(audit) = storage.read_json(&storage.paths.base().join(file_name), Value::Null) {
+            let audit_ip = audit
+                .pointer("/egress_reference/ip")
+                .or_else(|| audit.pointer("/display_facts/online/trace/ip"))
+                .and_then(Value::as_str);
+            if audit_ip == Some(ip) {
+                let geo_city = audit
+                    .pointer("/display_facts/online/geo/city")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let raw_asn_str = audit
                     .pointer("/display_facts/online/asn/asn")
-                    .and_then(Value::as_str),
-            );
-            let geo_hosting = audit.pointer("/display_facts/online/geo/hosting") == Some(&Value::Bool(true))
-                || audit.pointer("/display_facts/online/geo/is_datacenter") == Some(&Value::Bool(true));
-            if geo_city.is_some() || geo_asn.is_some() {
-                return IpGeoMetadata {
-                    city: geo_city,
-                    asn: geo_asn,
-                    is_hosting: geo_hosting,
-                };
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        audit
+                            .pointer("/display_facts/online/asn/number")
+                            .and_then(|v| {
+                                v.as_u64()
+                                    .filter(|n| *n > 0)
+                                    .map(|n| format!("AS{n}"))
+                                    .or_else(|| v.as_str().map(str::to_owned))
+                            })
+                    });
+                let geo_asn = normalize_asn(raw_asn_str.as_deref());
+                let geo_hosting =
+                    audit.pointer("/display_facts/online/geo/hosting") == Some(&Value::Bool(true))
+                        || audit.pointer("/display_facts/online/geo/is_datacenter")
+                            == Some(&Value::Bool(true))
+                        || audit.pointer("/display_facts/online/geo/proxy")
+                            == Some(&Value::Bool(true))
+                        || audit.pointer("/display_facts/online/geo/tor")
+                            == Some(&Value::Bool(true));
+
+                if let Some(lookup_data) = audit
+                    .pointer("/display_facts/online/lookup/data")
+                    .or_else(|| audit.pointer("/netcoffee_lookup/data"))
+                    .filter(|v| v.is_object())
+                {
+                    let mut meta = extract_geo_metadata_from_lookup(lookup_data);
+                    if meta.city.is_none() {
+                        meta.city = geo_city.clone();
+                    }
+                    if meta.asn.is_none() {
+                        meta.asn = geo_asn.clone();
+                    }
+                    meta.is_hosting |= geo_hosting;
+                    if meta.city.is_some() || meta.asn.is_some() || meta.is_hosting {
+                        return meta;
+                    }
+                }
+                if geo_city.is_some() || geo_asn.is_some() || geo_hosting {
+                    return IpGeoMetadata {
+                        city: geo_city,
+                        asn: geo_asn,
+                        is_hosting: geo_hosting,
+                    };
+                }
             }
         }
     }
@@ -217,11 +264,40 @@ pub fn resolve_ip_geo_metadata<T: Transport>(
                 return meta;
             }
         }
+    } else if let Some(ref last_good) = lookup.last_good {
+        if last_good.query == ip {
+            if let Some(ref data) = last_good.data {
+                let meta = extract_geo_metadata_from_lookup(data);
+                if meta.city.is_some() || meta.asn.is_some() || meta.is_hosting {
+                    return meta;
+                }
+            }
+        }
     }
     let fallback = client.metadata_for_context("geoip", ctx, ip, observed_at);
     if fallback.status == "complete" {
         if let Some(ref data) = fallback.data {
-            return extract_geo_metadata_from_lookup(data);
+            let meta = extract_geo_metadata_from_lookup(data);
+            if meta.city.is_some() || meta.asn.is_some() || meta.is_hosting {
+                return meta;
+            }
+        }
+    }
+    let ipq = client.ipquery(ip);
+    if ipq.status == "complete" {
+        if let Some(ref data) = ipq.data {
+            let mut meta = extract_geo_metadata_from_lookup(data);
+            if meta.asn.is_none() {
+                let (ripe_asn, _) = crate::network_client::extract_ripe_network_info(
+                    &client.ripe_network_info(ip),
+                );
+                if let Some(n) = ripe_asn {
+                    meta.asn = Some(format!("AS{n}"));
+                }
+            }
+            if meta.city.is_some() || meta.asn.is_some() || meta.is_hosting {
+                return meta;
+            }
         }
     }
     IpGeoMetadata::default()
@@ -490,11 +566,32 @@ pub struct EgressWatchHandle {
     wake_tx: UnixStream,
 }
 
+#[derive(Clone)]
+struct CachedGeoEntry {
+    meta: IpGeoMetadata,
+    cached_at: Instant,
+}
+
+impl CachedGeoEntry {
+    fn is_populated(&self) -> bool {
+        self.meta.city.is_some() || self.meta.asn.is_some() || self.meta.is_hosting
+    }
+
+    fn is_fresh(&self, now: Instant) -> bool {
+        let ttl = if self.is_populated() {
+            GEO_METADATA_CACHE_TTL
+        } else {
+            GEO_METADATA_EMPTY_RETRY_BACKOFF
+        };
+        now.saturating_duration_since(self.cached_at) < ttl
+    }
+}
+
 #[derive(Default)]
 struct EgressWatchShared {
     target: Option<ActiveUpstreamTarget>,
     immediate_requested: bool,
-    geo_cache: BTreeMap<String, IpGeoMetadata>,
+    geo_cache: BTreeMap<String, CachedGeoEntry>,
 }
 
 impl EgressWatchHandle {
@@ -526,17 +623,32 @@ impl EgressWatchHandle {
     }
 
     pub fn cached_geo(&self, ip: &str) -> Option<IpGeoMetadata> {
-        self.state.lock().ok().and_then(|g| g.geo_cache.get(ip).cloned())
+        let now = Instant::now();
+        self.state.lock().ok().and_then(|g| {
+            g.geo_cache
+                .get(ip)
+                .filter(|entry| entry.is_populated() && entry.is_fresh(now))
+                .map(|entry| entry.meta.clone())
+        })
     }
 
     pub fn cache_geo(&self, ip: String, meta: IpGeoMetadata) {
+        if meta.city.is_none() && meta.asn.is_none() && !meta.is_hosting {
+            return;
+        }
         if let Ok(mut guard) = self.state.lock() {
-            if guard.geo_cache.len() >= 64 {
+            if guard.geo_cache.len() >= 64 && !guard.geo_cache.contains_key(&ip) {
                 if let Some(first) = guard.geo_cache.keys().next().cloned() {
                     guard.geo_cache.remove(&first);
                 }
             }
-            guard.geo_cache.insert(ip, meta);
+            guard.geo_cache.insert(
+                ip,
+                CachedGeoEntry {
+                    meta,
+                    cached_at: Instant::now(),
+                },
+            );
         }
     }
 }
@@ -564,6 +676,46 @@ fn parse_loopback_proxy_addr(proxy_url: &str) -> Option<SocketAddr> {
     format!("{host}:{port}").parse().ok()
 }
 
+trait SentinelStream: Read + Write {
+    fn configure_initial_timeouts(&self);
+    fn set_watch_read_timeout(&self, timeout: Option<Duration>);
+    fn shutdown_both(&self);
+    fn raw_fd_hint(&self) -> i32;
+}
+
+impl SentinelStream for TcpStream {
+    fn configure_initial_timeouts(&self) {
+        let _ = self.set_nodelay(true);
+        let _ = self.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = self.set_write_timeout(Some(Duration::from_secs(2)));
+    }
+    fn set_watch_read_timeout(&self, timeout: Option<Duration>) {
+        let _ = self.set_read_timeout(timeout);
+    }
+    fn shutdown_both(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+    fn raw_fd_hint(&self) -> i32 {
+        self.as_raw_fd()
+    }
+}
+
+impl SentinelStream for UnixStream {
+    fn configure_initial_timeouts(&self) {
+        let _ = self.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = self.set_write_timeout(Some(Duration::from_secs(2)));
+    }
+    fn set_watch_read_timeout(&self, timeout: Option<Duration>) {
+        let _ = self.set_read_timeout(timeout);
+    }
+    fn shutdown_both(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+    fn raw_fd_hint(&self) -> i32 {
+        self.as_raw_fd()
+    }
+}
+
 /// Opens 1 proxied HTTP keep-alive sentinel stream (`CONNECT` -> `GET /cdn-cgi/trace`)
 /// to `sentinel_origin` (default `"1.1.1.1:80"`), invokes `on_established` if the
 /// initial `150B` trace response returns a valid public `(ip, country)`, and blocks
@@ -574,18 +726,37 @@ pub fn run_keepalive_sentinel_once<F>(
     sentinel_origin: &str,
     wake_rx: &UnixStream,
     stop: &AtomicBool,
-    mut on_established: F,
+    on_established: F,
 ) -> SentinelOutcome
 where
     F: FnMut(String, String),
 {
-    let mut stream = match TcpStream::connect_timeout(&proxy_addr, Duration::from_secs(2)) {
+    run_keepalive_sentinel_with_connector(
+        || TcpStream::connect_timeout(&proxy_addr, Duration::from_secs(2)),
+        sentinel_origin,
+        wake_rx,
+        stop,
+        on_established,
+    )
+}
+
+fn run_keepalive_sentinel_with_connector<S, C, F>(
+    mut connect_proxy: C,
+    sentinel_origin: &str,
+    wake_rx: &UnixStream,
+    stop: &AtomicBool,
+    mut on_established: F,
+) -> SentinelOutcome
+where
+    S: SentinelStream,
+    C: FnMut() -> std::io::Result<S>,
+    F: FnMut(String, String),
+{
+    let mut stream = match connect_proxy() {
         Ok(s) => s,
         Err(e) => return SentinelOutcome::ConnectFailed(format!("proxy_connect_failed:{e}")),
     };
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    stream.configure_initial_timeouts();
 
     let host_header = sentinel_origin
         .split(':')
@@ -596,7 +767,7 @@ where
         "CONNECT {sentinel_origin} HTTP/1.1\r\nHost: {sentinel_origin}\r\nProxy-Connection: keep-alive\r\n\r\n"
     );
     if stream.write_all(connect_req.as_bytes()).is_err() {
-        let _ = stream.shutdown(Shutdown::Both);
+        stream.shutdown_both();
         return SentinelOutcome::ConnectFailed("proxy_connect_write_failed".into());
     }
 
@@ -604,12 +775,12 @@ where
     let mut byte = [0u8; 1];
     while header_buf.len() < 8192 {
         if stop.load(Ordering::Acquire) {
-            let _ = stream.shutdown(Shutdown::Both);
+            stream.shutdown_both();
             return SentinelOutcome::Interrupted;
         }
         match stream.read(&mut byte) {
             Ok(0) => {
-                let _ = stream.shutdown(Shutdown::Both);
+                stream.shutdown_both();
                 return SentinelOutcome::ConnectFailed("proxy_connect_eof".into());
             }
             Ok(_) => {
@@ -619,7 +790,7 @@ where
                 }
             }
             Err(e) => {
-                let _ = stream.shutdown(Shutdown::Both);
+                stream.shutdown_both();
                 return SentinelOutcome::ConnectFailed(format!("proxy_connect_read_failed:{e}"));
             }
         }
@@ -631,7 +802,19 @@ where
         .and_then(|line| line.split_whitespace().nth(1))
         == Some("200");
     if !status_200 {
-        let _ = stream.shutdown(Shutdown::Both);
+        stream.shutdown_both();
+        // When plain `:80` CONNECT is disabled on an HTTP proxy (`SSL_ports` policy),
+        // fall back to `:443` CONNECT tunnel watch so tunnel resets are still caught
+        // at ~1 RTT and `PreDialEgressGate` stays fresh on bounded recycles.
+        if sentinel_origin.ends_with(":80") {
+            let https_origin = format!("{host_header}:443");
+            return run_https_connect_fallback_with_connector(
+                connect_proxy,
+                &https_origin,
+                wake_rx,
+                stop,
+            );
+        }
         return SentinelOutcome::ConnectFailed("proxy_connect_rejected".into());
     }
 
@@ -639,7 +822,7 @@ where
         "GET /cdn-cgi/trace HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: WatchSentinel/1.0\r\nAccept: text/plain\r\nConnection: keep-alive\r\n\r\n"
     );
     if stream.write_all(trace_req.as_bytes()).is_err() {
-        let _ = stream.shutdown(Shutdown::Both);
+        stream.shutdown_both();
         return SentinelOutcome::UnexpectedTunnelDrop("sentinel_trace_write_failed".into());
     }
 
@@ -649,7 +832,7 @@ where
     while resp_head.len() < 8192 {
         match stream.read(&mut byte) {
             Ok(0) => {
-                let _ = stream.shutdown(Shutdown::Both);
+                stream.shutdown_both();
                 return SentinelOutcome::UnexpectedTunnelDrop("sentinel_trace_header_eof".into());
             }
             Ok(_) => {
@@ -659,7 +842,7 @@ where
                 }
             }
             Err(e) => {
-                let _ = stream.shutdown(Shutdown::Both);
+                stream.shutdown_both();
                 return SentinelOutcome::UnexpectedTunnelDrop(format!("sentinel_trace_header_err:{e}"));
             }
         }
@@ -690,20 +873,24 @@ where
     }
 
     let established_at = Instant::now();
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    stream.set_watch_read_timeout(Some(Duration::from_millis(250)));
     let _ = wake_rx.set_nonblocking(true);
     let mut scratch = [0u8; 64];
     let mut wake_buf = [0u8; 64];
 
     while !stop.load(Ordering::Acquire) {
+        if established_at.elapsed() >= SENTINEL_CLIENT_MAX_LIFETIME {
+            stream.shutdown_both();
+            return SentinelOutcome::GracefulKeepAliveRecycle;
+        }
         if (&*wake_rx).read(&mut wake_buf).is_ok_and(|n| n > 0) {
             while (&*wake_rx).read(&mut wake_buf).is_ok_and(|n| n > 0) {}
-            let _ = stream.shutdown(Shutdown::Both);
+            stream.shutdown_both();
             return SentinelOutcome::Interrupted;
         }
         match stream.read(&mut scratch) {
             Ok(0) => {
-                let _ = stream.shutdown(Shutdown::Both);
+                stream.shutdown_both();
                 if established_at.elapsed() >= SENTINEL_CLEAN_KEEPALIVE_MIN_AGE {
                     return SentinelOutcome::GracefulKeepAliveRecycle;
                 }
@@ -719,15 +906,118 @@ where
                 ) =>
             {
                 // Healthy silent keep-alive hold: 0 bytes on the wire.
-                let _ = stream.as_raw_fd();
+                let _ = stream.raw_fd_hint();
             }
             Err(e) => {
-                let _ = stream.shutdown(Shutdown::Both);
+                stream.shutdown_both();
                 return SentinelOutcome::UnexpectedTunnelDrop(format!("sentinel_reset:{e}"));
             }
         }
     }
-    let _ = stream.shutdown(Shutdown::Both);
+    stream.shutdown_both();
+    SentinelOutcome::Interrupted
+}
+
+/// Fallback `:443` `CONNECT` tunnel sentinel used when a proxy rejects plain `:80` `CONNECT`.
+/// Holds the `:443` TCP tunnel for a bounded window (`<= 4s`, well under pre-TLS server idle
+/// cutoffs and inside `PRE_DIAL_EGRESS_FRESH_WINDOW_SECONDS`), returning `GracefulKeepAliveRecycle`
+/// on normal window completion or `UnexpectedTunnelDrop` on early TCP reset.
+fn run_https_connect_fallback_with_connector<S, C>(
+    mut connect_proxy: C,
+    https_origin: &str,
+    wake_rx: &UnixStream,
+    stop: &AtomicBool,
+) -> SentinelOutcome
+where
+    S: SentinelStream,
+    C: FnMut() -> std::io::Result<S>,
+{
+    const HTTPS_FALLBACK_HOLD_WINDOW: Duration = Duration::from_secs(4);
+    let mut stream = match connect_proxy() {
+        Ok(s) => s,
+        Err(e) => return SentinelOutcome::ConnectFailed(format!("proxy_443_connect_failed:{e}")),
+    };
+    stream.configure_initial_timeouts();
+    let connect_req = format!(
+        "CONNECT {https_origin} HTTP/1.1\r\nHost: {https_origin}\r\nProxy-Connection: keep-alive\r\n\r\n"
+    );
+    if stream.write_all(connect_req.as_bytes()).is_err() {
+        stream.shutdown_both();
+        return SentinelOutcome::ConnectFailed("proxy_443_connect_write_failed".into());
+    }
+    let mut header_buf = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    while header_buf.len() < 8192 {
+        if stop.load(Ordering::Acquire) {
+            stream.shutdown_both();
+            return SentinelOutcome::Interrupted;
+        }
+        match stream.read(&mut byte) {
+            Ok(0) => {
+                stream.shutdown_both();
+                return SentinelOutcome::ConnectFailed("proxy_443_connect_eof".into());
+            }
+            Ok(_) => {
+                header_buf.push(byte[0]);
+                if header_buf.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(e) => {
+                stream.shutdown_both();
+                return SentinelOutcome::ConnectFailed(format!("proxy_443_connect_read_failed:{e}"));
+            }
+        }
+    }
+    let connect_head = String::from_utf8_lossy(&header_buf);
+    let status_200 = connect_head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        == Some("200");
+    if !status_200 {
+        stream.shutdown_both();
+        return SentinelOutcome::ConnectFailed("proxy_443_connect_rejected".into());
+    }
+
+    let established_at = Instant::now();
+    stream.set_watch_read_timeout(Some(Duration::from_millis(250)));
+    let _ = wake_rx.set_nonblocking(true);
+    let mut scratch = [0u8; 64];
+    let mut wake_buf = [0u8; 64];
+    while !stop.load(Ordering::Acquire) {
+        if established_at.elapsed() >= HTTPS_FALLBACK_HOLD_WINDOW {
+            stream.shutdown_both();
+            return SentinelOutcome::GracefulKeepAliveRecycle;
+        }
+        if (&*wake_rx).read(&mut wake_buf).is_ok_and(|n| n > 0) {
+            while (&*wake_rx).read(&mut wake_buf).is_ok_and(|n| n > 0) {}
+            stream.shutdown_both();
+            return SentinelOutcome::Interrupted;
+        }
+        match stream.read(&mut scratch) {
+            Ok(0) => {
+                stream.shutdown_both();
+                if established_at.elapsed() >= Duration::from_secs(3) {
+                    return SentinelOutcome::GracefulKeepAliveRecycle;
+                }
+                return SentinelOutcome::UnexpectedTunnelDrop("sentinel_443_early_eof".into());
+            }
+            Ok(_) => {}
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => {
+                stream.shutdown_both();
+                return SentinelOutcome::UnexpectedTunnelDrop(format!("sentinel_443_reset:{e}"));
+            }
+        }
+    }
+    stream.shutdown_both();
     SentinelOutcome::Interrupted
 }
 
@@ -766,29 +1056,54 @@ where
             let mut backoff = Duration::from_millis(250);
             let mut last_sampled_target: Option<ActiveUpstreamTarget> = None;
             let mut last_sampled_ip: Option<String> = None;
+            let mut last_published_at: Option<Instant> = None;
+
+            let lookup_or_enrich_geo = |target: &ActiveUpstreamTarget,
+                                        ip: &str,
+                                        observed_at: f64,
+                                        shared_ref: &Arc<Mutex<EgressWatchShared>>|
+             -> IpGeoMetadata {
+                let now_inst = Instant::now();
+                let cached = shared_ref.lock().ok().and_then(|g| {
+                    g.geo_cache
+                        .get(ip)
+                        .filter(|entry| entry.is_fresh(now_inst))
+                        .map(|entry| entry.meta.clone())
+                });
+                match cached {
+                    Some(m) => m,
+                    None => {
+                        let fetched = enrich_meta(target, ip, observed_at);
+                        if let Ok(mut guard) = shared_ref.lock() {
+                            if guard.geo_cache.len() >= 64 && !guard.geo_cache.contains_key(ip) {
+                                if let Some(first) = guard.geo_cache.keys().next().cloned() {
+                                    guard.geo_cache.remove(&first);
+                                }
+                            }
+                            guard.geo_cache.insert(
+                                ip.to_owned(),
+                                CachedGeoEntry {
+                                    meta: fetched.clone(),
+                                    cached_at: Instant::now(),
+                                },
+                            );
+                        }
+                        fetched
+                    }
+                }
+            };
 
             let sample_and_publish = |target: &ActiveUpstreamTarget,
                                       last_ip: &mut Option<String>,
+                                      last_pub: &mut Option<Instant>,
                                       shared_ref: &Arc<Mutex<EgressWatchShared>>|
              -> bool {
                 let Ok((ip, country, observed_at)) = probe_trace(&target.upstream_endpoint) else {
                     return false;
                 };
-                let cached = shared_ref
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.geo_cache.get(&ip).cloned());
-                let meta = match cached {
-                    Some(m) => m,
-                    None => {
-                        let fetched = enrich_meta(target, &ip, observed_at);
-                        if let Ok(mut guard) = shared_ref.lock() {
-                            guard.geo_cache.insert(ip.clone(), fetched.clone());
-                        }
-                        fetched
-                    }
-                };
+                let meta = lookup_or_enrich_geo(target, &ip, observed_at, shared_ref);
                 *last_ip = Some(ip.clone());
+                *last_pub = Some(Instant::now());
                 let snap = LiveEgressSnapshot {
                     ip,
                     country,
@@ -829,7 +1144,12 @@ where
 
                 let target_changed = last_sampled_target.as_ref() != Some(&active_target);
                 if immediate || target_changed || last_sampled_ip.is_none() {
-                    if sample_and_publish(&active_target, &mut last_sampled_ip, &shared) {
+                    if sample_and_publish(
+                        &active_target,
+                        &mut last_sampled_ip,
+                        &mut last_published_at,
+                        &shared,
+                    ) {
                         last_sampled_target = Some(active_target.clone());
                         backoff = Duration::from_millis(250);
                     } else {
@@ -854,28 +1174,22 @@ where
                     continue;
                 };
 
-                let mut sentinel_saw_drift = false;
+                let mut sentinel_established_trace = false;
                 let outcome = run_keepalive_sentinel_once(
                     proxy_addr,
                     &origin,
                     &wake_rx,
                     &stop,
                     |ip, country| {
-                        if last_sampled_ip.as_deref() != Some(ip.as_str()) {
-                            sentinel_saw_drift = true;
+                        sentinel_established_trace = true;
+                        let refresh_due = last_published_at
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(180));
+                        if last_sampled_ip.as_deref() != Some(ip.as_str()) || refresh_due {
                             let observed_at = crate::native::now();
-                            let meta = shared
-                                .lock()
-                                .ok()
-                                .and_then(|g| g.geo_cache.get(&ip).cloned())
-                                .unwrap_or_else(|| {
-                                    let m = enrich_meta(&active_target, &ip, observed_at);
-                                    if let Ok(mut g) = shared.lock() {
-                                        g.geo_cache.insert(ip.clone(), m.clone());
-                                    }
-                                    m
-                                });
+                            let meta =
+                                lookup_or_enrich_geo(&active_target, &ip, observed_at, &shared);
                             last_sampled_ip = Some(ip.clone());
+                            last_published_at = Some(Instant::now());
                             on_live_egress(
                                 LiveEgressSnapshot {
                                     ip,
@@ -908,13 +1222,27 @@ where
                     }
                     SentinelOutcome::GracefulKeepAliveRecycle => {
                         backoff = Duration::from_millis(250);
-                        let _ = sentinel_saw_drift;
+                        // When `:443` fallback recycled (no plaintext trace on `:80`), refresh via HTTPS `probe_trace`
+                        // so `PreDialEgressGate` and `live_egress` remain continuously verified!
+                        if !sentinel_established_trace {
+                            let _ = sample_and_publish(
+                                &active_target,
+                                &mut last_sampled_ip,
+                                &mut last_published_at,
+                                &shared,
+                            );
+                        }
                     }
                     SentinelOutcome::UnexpectedTunnelDrop(reason) => {
                         // Upstream PPPoE redial or tunnel reset (`~1 RTT`): engage 0ms hold
                         // and immediately probe a fresh 5-tuple `150B` trace!
                         on_unexpected_drop(&reason);
-                        let _ = sample_and_publish(&active_target, &mut last_sampled_ip, &shared);
+                        let _ = sample_and_publish(
+                            &active_target,
+                            &mut last_sampled_ip,
+                            &mut last_published_at,
+                            &shared,
+                        );
                         let mut buf = [0u8; 64];
                         let _ = wake_rx.set_nonblocking(false);
                         let _ = wake_rx.set_read_timeout(Some(backoff));
@@ -924,8 +1252,7 @@ where
                         backoff = (backoff * 2).min(Duration::from_secs(5));
                     }
                     SentinelOutcome::ConnectFailed(_) => {
-                        // Plain `:80` CONNECT may be disabled on some proxies; wait bounded
-                        // backoff or next wake without spinning CPU.
+                        // Proxy unavailable; wait bounded backoff or next wake without spinning CPU.
                         let mut buf = [0u8; 64];
                         let _ = wake_rx.set_nonblocking(false);
                         let _ = wake_rx.set_read_timeout(Some(backoff.max(Duration::from_secs(2))));
@@ -955,4 +1282,122 @@ pub fn live_egress_to_evidence_json(snap: &LiveEgressSnapshot) -> Value {
         "source": "EgressWatch trace",
         "context_id": snap.context_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::network_client::{Request, Response, TransportError};
+    use crate::storage::Paths;
+    use std::collections::VecDeque;
+
+    struct FailTransport;
+    impl Transport for FailTransport {
+        fn get(&self, _req: &Request) -> std::result::Result<Response, TransportError> {
+            Err(TransportError::new("timeout", "offline"))
+        }
+    }
+
+    #[test]
+    fn resolve_ip_geo_metadata_reads_numeric_asn_and_proxy_tor_flags_from_persisted_audit() {
+        let root = std::env::temp_dir().join(format!("cw-ew-geo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+        store
+            .atomic_json(
+                &store.paths.base().join("last-audit.json"),
+                &json!({
+                    "egress_reference": { "ip": "106.178.10.20", "country": "JP" },
+                    "display_facts": {
+                        "online": {
+                            "geo": { "city": "Osaka", "proxy": true },
+                            "asn": { "number": 2516, "organization": "KDDI" }
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+        let net = NetworkClient::new(Arc::new(FailTransport), None).unwrap();
+        let meta = resolve_ip_geo_metadata(&store, &net, None, "ctx-1", "106.178.10.20", 100.0);
+        assert_eq!(meta.city.as_deref(), Some("Osaka"));
+        assert_eq!(meta.asn.as_deref(), Some("AS2516"));
+        assert!(meta.is_hosting, "proxy/tor flags must mark is_hosting risk");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn egress_watch_handle_never_permanently_caches_empty_geo_metadata() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (handle, worker) = spawn_egress_watch_worker(
+            stop.clone(),
+            None,
+            |_ep| Err(CoreError::new("offline", "offline")),
+            |_t, _ip, _at| IpGeoMetadata::default(),
+            |_snap, _t| {},
+            |_r| {},
+        )
+        .unwrap();
+        handle.cache_geo("1.1.1.1".into(), IpGeoMetadata::default());
+        assert_eq!(handle.cached_geo("1.1.1.1"), None);
+
+        let populated = IpGeoMetadata {
+            city: Some("Tokyo".into()),
+            asn: Some("AS2516".into()),
+            is_hosting: false,
+        };
+        handle.cache_geo("1.1.1.1".into(), populated.clone());
+        assert_eq!(handle.cached_geo("1.1.1.1"), Some(populated));
+
+        stop.store(true, Ordering::Release);
+        handle.request_immediate_probe();
+        let _ = worker.join();
+    }
+
+    #[test]
+    fn sentinel_falls_back_to_443_connect_when_80_connect_is_disabled() {
+        let (c1, mut s1) = UnixStream::pair().unwrap();
+        let (c2, mut s2) = UnixStream::pair().unwrap();
+        let mut client_streams = VecDeque::from([c1, c2]);
+        let (wake_tx, wake_rx) = UnixStream::pair().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let wake_for_server = wake_tx.try_clone().unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            // 1st connection: reject CONNECT *:80 with 403
+            let mut buf = [0u8; 512];
+            let n1 = s1.read(&mut buf).unwrap();
+            let req1 = String::from_utf8_lossy(&buf[..n1]);
+            assert!(req1.starts_with("CONNECT 1.1.1.1:80"));
+            s1.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap();
+            drop(s1);
+
+            // 2nd connection: accept CONNECT *:443 with 200 and hold tunnel open while waking sentinel
+            let n2 = s2.read(&mut buf).unwrap();
+            let req2 = String::from_utf8_lossy(&buf[..n2]);
+            assert!(req2.starts_with("CONNECT 1.1.1.1:443"));
+            s2.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .unwrap();
+            thread::sleep(Duration::from_millis(40));
+            let _ = (&wake_for_server).write(&[b'W']);
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+            drop(s2);
+        });
+
+        let outcome = run_keepalive_sentinel_with_connector(
+            || {
+                client_streams
+                    .pop_front()
+                    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotConnected, "exhausted"))
+            },
+            "1.1.1.1:80",
+            &wake_rx,
+            &stop,
+            |_, _| {},
+        );
+        let _ = done_tx.send(());
+        server.join().unwrap();
+        assert_eq!(outcome, SentinelOutcome::Interrupted);
+    }
 }

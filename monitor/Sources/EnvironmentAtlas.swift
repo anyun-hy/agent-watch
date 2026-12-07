@@ -10,6 +10,7 @@ struct EnvironmentAtlasPlate: View {
     let historical: Bool
     let previousObserved: Double?
     var compact: Bool = false
+    var geoCountryCode: String? = nil
     var geoCoordinate: CLLocationCoordinate2D? = nil
     var geoCity: String? = nil
     var ispSummary: String? = nil
@@ -37,7 +38,7 @@ struct EnvironmentAtlasPlate: View {
         guard let live = liveEgress else { return nil }
         let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ip.isEmpty else { return nil }
-        if ip != receiptExitIP || live.observed_at >= result.observed_at {
+        if ip == receiptExitIP || live.observed_at >= result.observed_at {
             return live
         }
         return nil
@@ -131,6 +132,9 @@ struct EnvironmentAtlasPlate: View {
         if let liveCity = activeLiveEgress?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !liveCity.isEmpty {
             return liveCity
         }
+        if let envCity = result.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !envCity.isEmpty {
+            return envCity
+        }
         return nil
     }
     private var effectiveObservedAt: Double {
@@ -141,12 +145,30 @@ struct EnvironmentAtlasPlate: View {
     }
 
     private var countryCode: String? {
-        if let live = activeLiveEgress, !live.country.isEmpty {
-            return CountryIdentity.code(live.country, country: live.country)
+        if let live = activeLiveEgress, !live.country.isEmpty,
+           let code = CountryIdentity.code(live.country, country: live.country) {
+            return code
         }
-        // Country already supplied by the egress receipt; no city lookup.
-        let raw = result.display_facts?.online?.geo?.country ?? result.egress_reference?.country
-        return CountryIdentity.code(raw, country: raw)
+        for candidate in [
+            result.display_facts?.online?.geo?.country,
+            result.egress_reference?.country,
+            result.display_facts?.online?.trace?.loc,
+            geoCountryCode
+        ] {
+            if let raw = candidate, !raw.isEmpty,
+               let code = CountryIdentity.code(raw, country: raw) {
+                return code
+            }
+        }
+        if let raw = egressValue {
+            let parts = raw.components(separatedBy: " / ")
+            if parts.count == 2,
+               let countryPart = parts[1].components(separatedBy: " · ").first,
+               let code = CountryIdentity.code(countryPart, country: countryPart) {
+                return code
+            }
+        }
+        return nil
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -307,14 +329,6 @@ struct EnvironmentAtlasPlate: View {
             }
             Divider().padding(.vertical, compact ? 1 : 2)
             if let modeAndNode { Label(tr(modeAndNode), systemImage: "arrow.triangle.branch").lineLimit(1) }
-            if liveOverrideChangedIP || syncingEnvironment {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text(tr(liveOverrideChangedIP ? "实时出口已推送 · 正在同步详细环境项…" : "正在同步详细环境项…"))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.blue)
-                }
-            }
             HStack(spacing: 14) {
                 if !liveOverrideChangedIP,
                    let zone = result.display_facts?.online?.geo?.timezone.flatMap(TimeZone.init(identifier:)) {
@@ -323,6 +337,16 @@ struct EnvironmentAtlasPlate: View {
                     }
                 }
                 Text(tr("采样于 ") + environmentSummaryTime(effectiveObservedAt))
+                Spacer(minLength: 4)
+                if liveOverrideChangedIP || syncingEnvironment {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(tr("同步中…"))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.blue)
+                            .lineLimit(1)
+                    }
+                }
             }
             if !compact, let previousObserved, previousObserved > 0 { Text(tr("上一轮 ") + environmentSummaryTime(previousObserved)) }
         }.font(WatchTypography.caption).foregroundStyle(p.secondary)

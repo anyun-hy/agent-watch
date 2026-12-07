@@ -225,7 +225,7 @@ private final class IpIntelRunner: @unchecked Sendable {
         if child?.isRunning == true { child?.terminate() }
     }
 
-    func run(ip: String?) -> IpIntelReport {
+    func run(ip: String?, force: Bool = false) -> IpIntelReport {
         let query = ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let engine = Bundle.main.url(forResource: "watch-engine", withExtension: nil),
               FileManager.default.isExecutableFile(atPath: engine.path) else {
@@ -234,7 +234,9 @@ private final class IpIntelRunner: @unchecked Sendable {
         let task = Process()
         let out = Pipe()
         task.executableURL = engine
-        task.arguments = query.isEmpty ? ["ip-intel"] : ["ip-intel", "--ip", query]
+        var args = query.isEmpty ? ["ip-intel"] : ["ip-intel", "--ip", query]
+        if force { args.append("--refresh") }
+        task.arguments = args
         task.standardOutput = out
         task.standardError = FileHandle.nullDevice
 
@@ -370,7 +372,7 @@ final class BgpTopologyRunner: @unchecked Sendable {
         }
     }
 
-    func run(ip: String?, date: String?) -> BgpTopologyReport {
+    func run(ip: String?, date: String?, force: Bool = false) -> BgpTopologyReport {
         let queryIP = ip?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let queryDate = date?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard let engine = Bundle.main.url(forResource: "watch-engine", withExtension: nil),
@@ -383,6 +385,7 @@ final class BgpTopologyRunner: @unchecked Sendable {
         var args = ["bgp-topology"]
         if !queryIP.isEmpty { args += ["--ip", queryIP] }
         if !queryDate.isEmpty && queryDate != "live" { args += ["--date", queryDate] }
+        if force { args.append("--refresh") }
         task.arguments = args
         task.standardOutput = out
         task.standardError = FileHandle.nullDevice
@@ -443,7 +446,7 @@ final class IpIntelStore: ObservableObject {
     var selectedIP: String { customQueryIP ?? currentExitIP }
 
     let isFixture: Bool
-    private let ttl: TimeInterval = 300
+    private let ttl: TimeInterval = 1800
     private var runner: IpIntelRunner?
     private var activeGeneration: UUID?
     private var activeQueryTargetIP: String?
@@ -502,9 +505,9 @@ final class IpIntelStore: ObservableObject {
             if isRunning && !activeQueryIsCustom && activeQueryTargetIP == ip {
                 return
             }
-            query(ip: ip, force: !isFresh(ip), isCustom: false)
+            query(ip: ip, force: false, isCustom: false)
         } else if !isFresh(ip) && !isRunning {
-            query(ip: ip, force: reports[ip] != nil, isCustom: false)
+            query(ip: ip, force: false, isCustom: false)
         }
     }
 
@@ -692,7 +695,9 @@ final class IpIntelStore: ObservableObject {
         activeQueryIsCustom = isCustom
         runner = activeRunner
         isRunning = true
-        errorMessage = nil
+        if isCustom || force || currentReport == nil {
+            errorMessage = nil
+        }
         if let ip, !ip.isEmpty {
             if isCustom {
                 customQueryIP = (ip == currentExitIP) ? nil : ip
@@ -705,7 +710,7 @@ final class IpIntelStore: ObservableObject {
 
         Task { [weak self] in
             let report = await Task.detached(priority: .utility) {
-                activeRunner.run(ip: ip)
+                activeRunner.run(ip: ip, force: force)
             }.value
             guard let self, self.activeGeneration == gen else { return }
             let wasCustom = self.activeQueryIsCustom
@@ -727,7 +732,12 @@ final class IpIntelStore: ObservableObject {
                 }
                 self.errorMessage = nil
             } else {
-                self.errorMessage = report.error ?? "未取得权威 IP 风控画像"
+                // SWR: keep existing verified report for the same IP on transient background refresh failure
+                let targetKey = (ip?.isEmpty == false) ? LeakIPAddress(ip!)?.canonical : self.currentExitIP
+                let hasSameIpGood = targetKey.flatMap { self.reports[$0]?.isComplete } == true
+                if wasCustom || force || !hasSameIpGood {
+                    self.errorMessage = report.error ?? "未取得权威 IP 风控画像"
+                }
             }
         }
     }
@@ -771,7 +781,7 @@ final class IpIntelStore: ObservableObject {
 
         Task { [weak self] in
             let report = await Task.detached(priority: .utility) {
-                nextRunner.run(ip: targetIP, date: normalizedDate)
+                nextRunner.run(ip: targetIP, date: normalizedDate, force: force)
             }.value
             guard let self, self.activeBgpGeneration == gen else { return }
             self.activeBgpGeneration = nil

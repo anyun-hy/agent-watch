@@ -321,3 +321,132 @@ fn environment_observes_homepage_challenge_instead_of_trace_status() {
     assert!(!detail.contains("需要浏览器验证"), "{detail}");
     assert!(!detail.contains("未提供密钥"), "{detail}");
 }
+
+#[test]
+fn external_mode_binds_verified_proxy_falls_back_to_ipquery_and_catches_rule_split_leak() {
+    struct ExternalMock {
+        rule_leak: bool,
+    }
+    impl Transport for ExternalMock {
+        fn get(&self, req: &Request) -> std::result::Result<Response, TransportError> {
+            // Every metadata & service lookup in external mode must bind the explicit loopback proxy
+            if !req.url.contains("www.cloudflare.com/cdn-cgi/trace") {
+                assert_eq!(
+                    req.proxy.as_deref(),
+                    Some("http://127.0.0.1:7890"),
+                    "url={} missed explicit loopback proxy",
+                    req.url
+                );
+            }
+            if req.url.contains("www.cloudflare.com/cdn-cgi/trace") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: b"ip=106.178.10.20\nloc=JP\n".to_vec(),
+                });
+            }
+            if req.url.starts_with("https://api.ipapi.is/")
+                || req.url.starts_with("https://ipinfo.io/")
+            {
+                return Ok(Response {
+                    status: 429,
+                    headers: HashMap::new(),
+                    body: b"{}".to_vec(),
+                });
+            }
+            if req.url.starts_with("https://api.ipquery.io/106.178.10.20") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: br#"{"ip":"106.178.10.20","isp":{"asn":"AS2516","org":"KDDI CORPORATION"},"location":{"country":"Japan","country_code":"JP","state":"Osaka","city":"Osaka","timezone":"Asia/Tokyo"},"risk":{"is_datacenter":false,"is_vpn":false,"is_proxy":false,"is_tor":false}}"#.to_vec(),
+                });
+            }
+            if req.url.contains("stat.ripe.net/data/rir-stats-country") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: br#"{"data":{"located_resources":[{"resource":"2516","location":"JP"}],"result_time":"2026-12-01T00:00:00"}}"#.to_vec(),
+                });
+            }
+            if req.url == "https://claude.ai/cdn-cgi/trace" {
+                let ip = if self.rule_leak {
+                    "220.181.38.148"
+                } else {
+                    "106.178.10.20"
+                };
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: format!("ip={ip}\nloc=JP\n").into_bytes(),
+                });
+            }
+            Ok(Response {
+                status: 200,
+                headers: HashMap::new(),
+                body: Vec::new(),
+            })
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("mac-ext-proxy-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let local = json!({
+        "context_id": "ctx-ext",
+        "proxy": "ok",
+        "verified_proxy_url": "http://127.0.0.1:7890",
+        "tag": { "api": { "mode": "rule" } }
+    });
+
+    // 1. Aligned AI trace + ipquery fallback -> clean geo, city, ASN, and zero noisy source notices!
+    let mut macos_ok = Macos {
+        request_evidence: false,
+        runner: R,
+        network: NetworkClient::new(Arc::new(ExternalMock { rule_leak: false }), None).unwrap(),
+        storage: StateStore::new(Paths::new(&root).unwrap()),
+        authority: Authority::ReadOnly,
+        mutator: M,
+        probes: Arc::new(|| json!({"complete":false,"observations":[]})),
+    };
+    let out_ok = AuditSystem::online_for_audit(
+        &mut macos_ok,
+        &Config::default(),
+        &local,
+        agent_watch_core::processes::LaunchTarget::ClaudeDesktop,
+        false,
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(out_ok["geo"]["country"], "JP");
+    assert_eq!(out_ok["geo"]["timezone"], "Asia/Tokyo");
+    assert_eq!(out_ok["geo"]["city"], "Osaka");
+    assert_eq!(out_ok["asn"]["number"], 2516);
+    assert_eq!(out_ok["asn"]["registered_country"], "JP");
+    assert!(out_ok["query_errors"].get("ip_intel").is_none());
+    assert!(out_ok["query_errors"].get("geo").is_none());
+    assert!(out_ok["query_errors"].get("egress_consistency").is_none());
+
+    // 2. External rule mode split-tunnel mismatch (`claude.ai/cdn-cgi/trace` != main `trace` IP) -> caught!
+    let mut macos_leak = Macos {
+        request_evidence: false,
+        runner: R,
+        network: NetworkClient::new(Arc::new(ExternalMock { rule_leak: true }), None).unwrap(),
+        storage: StateStore::new(Paths::new(&root).unwrap()),
+        authority: Authority::ReadOnly,
+        mutator: M,
+        probes: Arc::new(|| json!({"complete":false,"observations":[]})),
+    };
+    let out_leak = AuditSystem::online_for_audit(
+        &mut macos_leak,
+        &Config::default(),
+        &local,
+        agent_watch_core::processes::LaunchTarget::ClaudeDesktop,
+        false,
+        true,
+        true,
+    )
+    .unwrap();
+    assert!(out_leak["query_errors"].get("egress_consistency").is_some());
+
+    let _ = fs::remove_dir_all(root);
+}

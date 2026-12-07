@@ -3510,17 +3510,40 @@ impl ChannelSupervisor {
                         if let Some(exit) =
                             Egress::fresh(&egress, now, session::GUARD_EGRESS_TTL)
                         {
+                            if exit.ip != s.baseline.ip {
+                                return self.record_async_audit_failure(
+                                    family,
+                                    current_session.as_ref(),
+                                    "egress_ip_changed",
+                                    now,
+                                );
+                            }
+                            if exit.country != s.baseline.country {
+                                return self.record_async_audit_failure(
+                                    family,
+                                    current_session.as_ref(),
+                                    "egress_country_changed",
+                                    now,
+                                );
+                            }
                             let mut restored = s.clone();
                             restored.state = Phase::Active;
                             restored.context_id = context_id.to_string();
-                            restored.baseline = exit;
+                            restored.baseline = session::Egress {
+                                ip: s.baseline.ip.clone(),
+                                country: s.baseline.country.clone(),
+                                observed_at: exit.observed_at,
+                                source: exit.source,
+                            };
                             restored.reason = None;
-                            self.record_session_baseline_geo(
-                                &restored.session_id,
-                                &restored.baseline.ip,
-                                Some(&audit),
-                                Some(&egress),
-                            );
+                            if !self.session_baseline_geo.contains_key(&restored.session_id) {
+                                self.record_session_baseline_geo(
+                                    &restored.session_id,
+                                    &restored.baseline.ip,
+                                    Some(&audit),
+                                    Some(&egress),
+                                );
+                            }
                             return self.commit_channel_recovery(
                                 family, &sessions, s, &restored, recovered_permit, requested_at, now,
                             );
@@ -3945,6 +3968,34 @@ impl ChannelSupervisor {
         }
         self.refresh_verdict_and_emit(family, now);
         Ok(())
+    }
+
+    /// Earliest remaining boundary for proactive controlled-path egress renewal
+    /// (`observed_at + 2/3 * GUARD_EGRESS_TTL` = `600s`) when active supervised
+    /// families exist, preventing false 900s `egress_evidence_expired` cutoffs.
+    pub fn next_proactive_egress_renewal_at(&self) -> Option<f64> {
+        let lead_interval = session::GUARD_EGRESS_TTL * 2.0 / 3.0;
+        let mut earliest: Option<f64> = None;
+        for (family, track) in &self.tracks {
+            let has_active_members = !track.desktops.is_empty() || !track.processes.is_empty();
+            let is_permitted = track
+                .current_permit
+                .as_ref()
+                .is_some_and(|p| p.state == ChannelPermitState::Permitted);
+            if !has_active_members && !is_permitted {
+                continue;
+            }
+            let due = self
+                .latest_egress
+                .get(family)
+                .and_then(|raw| raw.get("observed_at").and_then(Value::as_f64))
+                .filter(|at| at.is_finite() && *at > 0.0)
+                .map(|at| at + lead_interval);
+            if let Some(at) = due {
+                earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+            }
+        }
+        earliest
     }
 
     /// Earliest remaining boundary for the authority's existing deadline path.

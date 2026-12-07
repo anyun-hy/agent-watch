@@ -2234,6 +2234,7 @@ impl ProductionChannelStack {
         let mut reviewed_at = None;
         let mut retry_review = None;
         let mut next_heartbeat = producer.map(|_| Instant::now());
+        let mut last_proactive_egress_request: Option<Instant> = None;
         let pulse_event = |event: &SupervisionEvent| matches!(event,
             SupervisionEvent::VpnObservationUpdated { .. } | SupervisionEvent::VpnObservationUnavailable { .. }
             | SupervisionEvent::PolicyUpdated { .. } | SupervisionEvent::ExecutorRestarted { .. });
@@ -2257,6 +2258,20 @@ impl ProductionChannelStack {
                 next_heartbeat = Some(Instant::now() + agent_watch_runtime::macos::GUARD_SERVICE_PULSE_MAX_AGE * 2 / 3);
             }
             let now = native::now();
+            if self
+                .supervisor
+                .next_proactive_egress_renewal_at()
+                .is_some_and(|due| now >= due)
+                && last_proactive_egress_request
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+            {
+                self.active_guard.request_immediate_probe();
+                if let Some(ref mut wake) = self.sampling_wake {
+                    use std::io::Write;
+                    let _ = wake.write(&[1]);
+                }
+                last_proactive_egress_request = Some(Instant::now());
+            }
             let rollback = reviewed_at.is_some_and(|at| now < at);
             let due = reviewed_at.and_then(|at| self.supervisor.next_evidence_deadline(at));
             if reviewed_at.is_none() || rollback || due.is_some_and(|at| now >= at)
@@ -2289,6 +2304,14 @@ impl ProductionChannelStack {
                 .map(|at| at.saturating_duration_since(Instant::now()));
             if let Some(at) = reviewed_at.and_then(|last| self.supervisor.next_evidence_deadline(last)) {
                 let due = Duration::from_secs_f64((at - native::now()).max(0.0));
+                wait = Some(wait.map_or(due, |budget| budget.min(due)));
+            }
+            if let Some(egress_due_at) = self.supervisor.next_proactive_egress_renewal_at() {
+                let cooldown_floor = last_proactive_egress_request
+                    .map(|t| Duration::from_secs(30).saturating_sub(t.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                let due = Duration::from_secs_f64((egress_due_at - native::now()).max(0.0))
+                    .max(cooldown_floor);
                 wait = Some(wait.map_or(due, |budget| budget.min(due)));
             }
             let received = match wait {
@@ -2894,11 +2917,21 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                                 let active_set = collector_active.active_families();
                                 let immediate = collector_active.take_immediate_probe();
                                 let families_changed = !active_set.is_empty() && active_set != last_probed_families;
+                                let proactive_renewal_due = !active_set.is_empty()
+                                    && last_probed_at.is_some_and(|at| {
+                                        at.elapsed()
+                                            >= Duration::from_secs_f64(
+                                                agent_watch_core::session::GUARD_EGRESS_TTL
+                                                    * 2.0
+                                                    / 3.0,
+                                            )
+                                    });
                                 let should_probe = last_probed_at.is_none()
                                     || immediate
                                     || last_was_unknown
                                     || round.is_err()
-                                    || families_changed;
+                                    || families_changed
+                                    || proactive_renewal_due;
                                 if should_probe {
                                     let probe_families: Vec<&str> = if active_set.is_empty() {
                                         families.clone()

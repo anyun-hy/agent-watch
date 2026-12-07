@@ -65,6 +65,8 @@ final class MonitorStore: ObservableObject {
     private var rereadExpiredSnapshot: Double?
     private var lastAcceptedFreshSnapshotAt: Double?
     private var wakeToken: NSObjectProtocol?
+    private var timeZoneToken: NSObjectProtocol?
+    private var localeToken: NSObjectProtocol?
     private var workspaceObserver: WorkspaceAppObserver?
     private var lastBackgroundRead: Date = .distantPast
     private var backgroundReadRunning = false
@@ -106,12 +108,14 @@ final class MonitorStore: ObservableObject {
             self?.switcher.acceptEvidenceFailure(kind, detail: detail)
         }
         self.switcher.onDNSReceiptRecorded = { [weak self] in
-            self?.requestEnvironmentRefreshAfterDNS()
+            self?.connectionEvidenceUpdated.send()
+            self?.scheduleEvidenceExpiry()
         }
         self.switcher.onWebRTCRiskRecorded = { [weak self] in
             guard let self, !self.initializing else { return }
             self.refreshBackgroundIfNeeded(at: Date())
-            self.requestEnvironmentRefreshAfterDNS()
+            self.connectionEvidenceUpdated.send()
+            self.scheduleEvidenceExpiry()
         }
         self.switcher.onBackgroundUpdated = { [weak self] in
             self?.connectionEvidenceUpdated.send()
@@ -161,6 +165,8 @@ final class MonitorStore: ObservableObject {
         expiryTask?.cancel()
         backgroundRetry?.cancel()
         if let wakeToken { NSWorkspace.shared.notificationCenter.removeObserver(wakeToken) }
+        if let timeZoneToken { NotificationCenter.default.removeObserver(timeZoneToken) }
+        if let localeToken { NotificationCenter.default.removeObserver(localeToken) }
     }
     func start() {
         guard !started else { return }
@@ -178,9 +184,42 @@ final class MonitorStore: ObservableObject {
                         self.historyUpdated.send()
                     }
                     if self.automatic && !self.initializing {
+                        self.environmentRefreshScheduler.requestRefresh()
+                        self.refreshEnvironmentIfNeeded()
                         self.ipIntel.refreshIfStaleOnWake()
                         self.leakChecks.autoLoadIfNeeded(.dns)
                         self.leakChecks.autoLoadIfNeeded(.webrtc)
+                    }
+                }
+            }
+            timeZoneToken = NotificationCenter.default.addObserver(
+                forName: .NSSystemTimeZoneDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    NSTimeZone.resetSystemTimeZone()
+                    self.advanceClock(at: Date())
+                    if self.automatic && !self.initializing {
+                        self.environmentRefreshScheduler.requestRefresh()
+                        self.refreshEnvironmentIfNeeded()
+                        self.refresh()
+                    }
+                }
+            }
+            localeToken = NotificationCenter.default.addObserver(
+                forName: NSLocale.currentLocaleDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.advanceClock(at: Date())
+                    if self.automatic && !self.initializing {
+                        self.environmentRefreshScheduler.requestRefresh()
+                        self.refreshEnvironmentIfNeeded()
+                        self.refresh()
                     }
                 }
             }
@@ -282,8 +321,13 @@ final class MonitorStore: ObservableObject {
     }
 
     private static var updateProgressFileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/AgentWatch/state/update-progress.json")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let primary = home.appendingPathComponent("Library/Application Support/AgentWatch/state/update-progress.json")
+        if FileManager.default.fileExists(atPath: primary.path) {
+            return primary
+        }
+        let legacy = home.appendingPathComponent("Library/Application Support/ClaudeWatch/state/update-progress.json")
+        return FileManager.default.fileExists(atPath: legacy.path) ? legacy : primary
     }
 
     /// Phase 1: Download & cryptographically verify the signed update archive into
@@ -867,15 +911,6 @@ final class MonitorStore: ObservableObject {
     private func freshProxy(in snapshot: MonitorSnapshot?, at date: Date) -> ProxySnapshot? {
         guard snapshot?.proxyError == nil else { return nil }
         return freshRawProxy(in: snapshot, at: date)
-    }
-    private func requestEnvironmentRefreshAfterDNS() {
-        // Do not merge a DNS-only receipt into a prior observation.  The next
-        // stable full observation atomically refreshes both environment and
-        // display-only launch-preview rows.
-        guard automatic else { return }
-        guard !environmentRefreshScheduler.isInFlight else { return }
-        environmentRefreshScheduler.requestRefresh()
-        refreshEnvironmentIfNeeded()
     }
     private func refreshEnvironmentQuality(_ result: CurrentEnvironmentReceipt) {
         if let raw = result.rows.first(where: { $0.id == "egress" })?.current,

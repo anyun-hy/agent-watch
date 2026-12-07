@@ -43,6 +43,7 @@ struct SwitcherPage: View {
     @State private var pendingDestructive = false
     @State private var pendingArguments: [String] = []
     @State private var applyingSetup = false
+    @State private var showSourceNoticePopover = false
 
     private func confirm(_ title: String, _ message: String, _ args: [String], action: String, destructive: Bool = false) {
         pendingTitle = title; pendingMessage = message; pendingArguments = args
@@ -110,6 +111,46 @@ struct SwitcherPage: View {
             }
             Spacer(minLength: 8)
             if section == .environment {
+                if !store.sourceNotices.isEmpty {
+                    let noticeTint = sourceNoticeTint(store.sourceNotices)
+                    Button {
+                        showSourceNoticePopover.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(tr("数据源状态"))
+                                .font(WatchTypography.small.weight(.semibold))
+                        }
+                        .foregroundStyle(noticeTint)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(noticeTint.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(noticeTint.opacity(0.32), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showSourceNoticePopover, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(tr("数据源状态"))
+                                .font(WatchTypography.captionStrong)
+                                .foregroundStyle(p.text)
+                            ForEach(store.sourceNotices) { item in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tr(item.title))
+                                        .font(WatchTypography.small.weight(.semibold))
+                                        .foregroundStyle(p.text)
+                                    Text(tr(item.detail))
+                                        .font(WatchTypography.small)
+                                        .foregroundStyle(p.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .frame(width: 320, alignment: .leading)
+                        .watchDisplayEnvironment()
+                    }
+                }
                 EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
                     if store.readingEnvironment { store.cancelCurrentDetection() }
                     else if let monitor {
@@ -158,8 +199,32 @@ struct SwitcherPage: View {
     }
     private func matchedExitIntel(_ result: CurrentEnvironmentReceipt?) -> IpIntelReport? {
         guard let r = ipIntel?.currentReport, r.isComplete else { return nil }
-        guard let exitIP = effectiveHeroExitIP(result), r.ip == exitIP else { return nil }
+        guard let exitIP = effectiveHeroExitIP(result),
+              (r.ip == exitIP || r.query == exitIP) else { return nil }
         return r
+    }
+    private func exitGeoCountryCode(_ result: CurrentEnvironmentReceipt) -> String? {
+        let heroIP = effectiveHeroExitIP(result)
+        if let live = monitor?.liveEgress {
+            let liveIP = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (heroIP == nil || liveIP == heroIP || live.observed_at >= result.observed_at),
+               !live.country.isEmpty,
+               let cc = CountryIdentity.code(live.country, country: live.country) {
+                return cc
+            }
+        }
+        for candidate in [
+            result.display_facts?.online?.geo?.country,
+            result.egress_reference?.country,
+            result.display_facts?.online?.trace?.loc,
+            matchedExitIntel(result)?.countryCode
+        ] {
+            if let raw = candidate, !raw.isEmpty,
+               let cc = CountryIdentity.code(raw, country: raw) {
+                return cc
+            }
+        }
+        return nil
     }
     private func exitGeoCoordinate(_ result: CurrentEnvironmentReceipt) -> CLLocationCoordinate2D? {
         guard let report = matchedExitIntel(result) else { return nil }
@@ -171,8 +236,18 @@ struct SwitcherPage: View {
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
     private func exitGeoCity(_ result: CurrentEnvironmentReceipt) -> String? {
-        let cc = result.egress_reference?.country ?? result.display_facts?.online?.geo?.country
+        let cc = exitGeoCountryCode(result)
         let reg = matchedExitIntel(result)?.region ?? result.display_facts?.online?.geo?.region
+        let heroIP = effectiveHeroExitIP(result)
+        if let live = monitor?.liveEgress,
+           (heroIP == nil || live.ip.trimmingCharacters(in: .whitespacesAndNewlines) == heroIP),
+           let liveCity = live.city?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !liveCity.isEmpty {
+            return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: liveCity)
+        }
+        if let envCity = result.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !envCity.isEmpty {
+            return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: envCity)
+        }
         if let report = matchedExitIntel(result) {
             if let city = report.city, !city.isEmpty {
                 return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: city)
@@ -180,12 +255,6 @@ struct SwitcherPage: View {
             if let geoCity = report.geo_consistency?.sources.first(where: { !$0.city.isEmpty })?.city {
                 return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: geoCity)
             }
-        }
-        if let liveCity = monitor?.liveEgress?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !liveCity.isEmpty {
-            return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: liveCity)
-        }
-        if let envCity = result.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines), !envCity.isEmpty {
-            return SlotPassportModel.canonicalDisplayCity(countryCode: cc, region: reg, rawCity: envCity)
         }
         return nil
     }
@@ -196,7 +265,17 @@ struct SwitcherPage: View {
             let parts = [org, asnText].compactMap { $0 }.filter { !$0.isEmpty }
             if !parts.isEmpty { return parts.joined(separator: " · ") }
         }
-        if let liveAsn = monitor?.liveEgress?.asn?.trimmingCharacters(in: .whitespacesAndNewlines), !liveAsn.isEmpty {
+        if let asnFacts = result.display_facts?.online?.asn {
+            let org = asnFacts.organization?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let asnText = asnFacts.number.flatMap { $0 > 0 ? "AS\($0)" : nil }
+            let parts = [org, asnText].compactMap { $0 }.filter { !$0.isEmpty }
+            if !parts.isEmpty { return parts.joined(separator: " · ") }
+        }
+        let heroIP = effectiveHeroExitIP(result)
+        if let live = monitor?.liveEgress,
+           (heroIP == nil || live.ip.trimmingCharacters(in: .whitespacesAndNewlines) == heroIP),
+           let liveAsn = live.asn?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !liveAsn.isEmpty {
             return liveAsn
         }
         return nil
@@ -216,26 +295,13 @@ struct SwitcherPage: View {
     }
     private var homeHeroPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !store.detectionError.isEmpty {
+            if !store.detectionError.isEmpty && store.currentEnvironment == nil {
                 InlineNotice(title: "本轮检测未完成", detail: store.detectionError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
             }
-            if !store.sourceNotices.isEmpty {
-                InlineNotice(title: "数据源状态", detail: store.sourceNotices.map { $0.title + "：" + $0.detail }.joined(separator: "\n"),
-                             symbol: "antenna.radiowaves.left.and.right", tint: sourceNoticeTint(store.sourceNotices), p: p)
-            }
             if let result = store.currentEnvironment {
-                if let recommendation = EnvironmentModeRecommendation.evaluate(result.display_facts?.local?.rules) {
-                    InlineNotice(title: recommendation.title, detail: recommendation.detail,
-                                 symbol: "lightbulb", tint: p.blue, p: p)
-                }
                 if let facts = result.facts, facts.state == "fail" {
                     InlineNotice(title: "当前环境风险", detail: facts.risks?.compactMap { $0.reason ?? $0.id }.joined(separator: "\n") ?? "本轮环境检测发现风险。",
                                  symbol: "exclamationmark.shield", tint: p.red, p: p)
-                }
-                if let transition = result.context_transition, transition.state != "stable" {
-                    InlineNotice(title: transition.state == "changed" ? "检测期间环境已变化" : "环境采样暂不可用",
-                                 detail: contextTransitionDetail(transition),
-                                 symbol: "arrow.triangle.2.circlepath", tint: p.amber, p: p)
                 }
                 if result.candidates.count > 1 {
                     InlineNotice(title: "检测到多个运行中的代理候选", detail: result.candidates.joined(separator: "、") + "。请核对实际监听入口与路由后重新检测；当前保持未确认。", symbol: "exclamationmark.triangle", tint: p.amber, p: p)
@@ -247,12 +313,14 @@ struct SwitcherPage: View {
                     let previousRows = Dictionary(store.previousEnvironment.map { $0.rows.map { ($0.id, $0) } } ?? [],
                                                   uniquingKeysWith: { first, _ in first })
                     let checks = AtlasCheckGroups(rows: result.rows, historical: historical)
+                    let resolvedCC = exitGeoCountryCode(result)
                     VStack(alignment: .leading, spacing: 10) {
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .top, spacing: 14) {
                                 EnvironmentAtlasPlate(result: result, p: p, historical: historical,
                                                       previousObserved: store.previousEnvironment?.observed_at,
                                                       compact: true,
+                                                      geoCountryCode: resolvedCC,
                                                       geoCoordinate: exitGeoCoordinate(result),
                                                       geoCity: exitGeoCity(result),
                                                       ispSummary: exitIspSummary(result),
@@ -267,6 +335,7 @@ struct SwitcherPage: View {
                                 EnvironmentAtlasPlate(result: result, p: p, historical: historical,
                                                       previousObserved: store.previousEnvironment?.observed_at,
                                                       compact: true,
+                                                      geoCountryCode: resolvedCC,
                                                       geoCoordinate: exitGeoCoordinate(result),
                                                       geoCity: exitGeoCity(result),
                                                       ispSummary: exitIspSummary(result),
@@ -294,14 +363,6 @@ struct SwitcherPage: View {
                             }
                         }
                     }
-                }
-                let hasAttention = !AtlasCheckGroups(rows: result.rows, historical: store.currentEnvironmentIsHistorical).attention.isEmpty
-                if !store.webRTCReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.webRTCReceiptError)) {
-                    InlineNotice(title: "WebRTC 保护判定未提交", detail: store.webRTCReceiptError,
-                                 symbol: "exclamationmark.shield", tint: p.amber, p: p)
-                }
-                if !store.dnsReceiptError.isEmpty && (hasAttention || !isTransientReceiptMessage(store.dnsReceiptError)) {
-                    InlineNotice(title: "DNS 结果尚未同步到启动预检", detail: store.dnsReceiptError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
                 }
             } else {
                 Surface(p) {

@@ -198,6 +198,12 @@ struct EnvironmentDisplayFacts: Decodable {
 struct EnvironmentOnlineFacts: Decodable {
     var trace: EnvironmentTraceFacts?
     var geo: EnvironmentGeoFacts?
+    var asn: EnvironmentAsnFacts? = nil
+}
+struct EnvironmentAsnFacts: Decodable {
+    var number: Int?
+    var organization: String?
+    var registered_country: String? = nil
 }
 struct EnvironmentTraceFacts: Decodable {
     var ip: String?
@@ -350,6 +356,27 @@ struct BackgroundServiceRow: Decodable, Identifiable {
     }
 }
 struct PolicyIssue: Decodable, Identifiable { let id, title, detail: String }
+private func resolveValidStagedUpdateDirectory(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !trimmed.isEmpty else {
+        return nil
+    }
+    if FileManager.default.fileExists(atPath: trimmed) {
+        return trimmed
+    }
+    let legacyMarker = "/Library/Application Support/ClaudeWatch/"
+    if trimmed.contains(legacyMarker) {
+        let migrated = trimmed.replacingOccurrences(
+            of: legacyMarker,
+            with: "/Library/Application Support/AgentWatch/"
+        )
+        if FileManager.default.fileExists(atPath: migrated) {
+            return migrated
+        }
+    }
+    return nil
+}
+
 struct UpdateProgressModel: Decodable, Equatable {
     let phase: String
     let percent: Int?
@@ -361,12 +388,7 @@ struct UpdateProgressModel: Decodable, Equatable {
     let error_code: String?
 
     var validStagedDir: String? {
-        guard let dir = stage_dir?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !dir.isEmpty,
-              FileManager.default.fileExists(atPath: dir) else {
-            return nil
-        }
-        return dir
+        resolveValidStagedUpdateDirectory(stage_dir)
     }
 }
 
@@ -388,9 +410,7 @@ struct UpdateStatusReceipt: Decodable, Equatable {
         (status == "available" || status == "staged") && !(version ?? "").isEmpty
     }
     var validStagedDir: String? {
-        let raw = (staged_dir ?? stage_dir)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !raw.isEmpty, FileManager.default.fileExists(atPath: raw) else { return nil }
-        return raw
+        resolveValidStagedUpdateDirectory(staged_dir ?? stage_dir)
     }
     var versionLabel: String {
         guard let version, !version.isEmpty else { return "" }
@@ -1866,6 +1886,24 @@ final class SwitcherStore: ObservableObject {
         if kind == .dns {
             initializationDNSReceipt = metadata
             dnsReceiptError = item.stored ? "" : item.detail
+            if item.stored,
+               !currentEnvironmentIsHistorical,
+               let env = currentEnvironment,
+               (env.context_id == nil || env.context_id == reply.context_id),
+               let existing = env.rows.first(where: { $0.id == "dns" }),
+               ["ok", "fail", "unknown"].contains(item.state) {
+                var updated = EnvironmentCheckRow(
+                    id: existing.id,
+                    name: existing.name,
+                    state: item.state,
+                    detail: item.detail.isEmpty ? existing.detail : item.detail,
+                    scope: existing.scope,
+                    required: existing.required
+                )
+                updated.sampled_at = item.probe?.finishedAt ?? existing.sampled_at
+                updated.sample_reused = (item.validity == "network")
+                currentEnvironment?.replaceDNSRow(updated)
+            }
             if item.stored { onDNSReceiptRecorded?() }
         } else {
             initializationWebRTCReceipt = metadata

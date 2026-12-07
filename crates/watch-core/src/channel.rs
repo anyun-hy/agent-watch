@@ -920,6 +920,19 @@ pub fn verify_channel_recovery(
             "当前出口仍处风险区或不晚于阻断时刻，不能恢复通道",
         ));
     }
+    if let Some(expected_ip) = previous
+        .baseline_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if exit.ip != expected_ip {
+            return Err(CoreError::new(
+                "egress_ip_changed",
+                "当前出口 IP 与会话基准不一致，不能在同一会话内自动恢复通道",
+            ));
+        }
+    }
     let ev: ControlledPathEvidence = serde_json::from_value(egress.clone()).map_err(|_| {
         CoreError::new(
             "evidence_not_from_controlled_path",
@@ -1417,6 +1430,32 @@ mod tests {
         assert_eq!(recovered.policy_version, v2);
         assert_eq!(recovered.permit_generation, 3);
         assert_eq!(recovered.command_seq, 6);
+        assert_eq!(recovered.baseline_ip.as_deref(), Some("1.1.1.1"));
+
+        // Different exit IP during same-session recovery must be rejected so session baseline IP stays immutable
+        let mut changed_ip_egress = fresh_egress.clone();
+        changed_ip_egress["ip"] = json!("8.8.4.4");
+        assert_eq!(
+            verify_channel_recovery(
+                &revoked,
+                1003.0,
+                Some("s1"),
+                true,
+                1005.0,
+                &v2,
+                &changed_ip_egress,
+                Some("s1"),
+                &v2,
+                "ctx-2",
+                3,
+                6,
+                1006.0,
+                10.0,
+            )
+            .unwrap_err()
+            .code,
+            "egress_ip_changed"
+        );
     }
 
     #[test]

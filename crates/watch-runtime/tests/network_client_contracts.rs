@@ -536,3 +536,53 @@ fn fresh_child_route_probe_uses_its_verified_proxy_and_never_the_metadata_cache(
     );
     assert_eq!(transport.0.lock().unwrap().len(), 3);
 }
+
+#[test]
+fn proxy_scoped_cache_isolates_direct_failures_and_force_refresh_bypasses_backoff() {
+    struct ProxyAware(AtomicUsize);
+    impl Transport for ProxyAware {
+        fn get(&self, r: &Request) -> Result<Response, TransportError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if r.proxy.is_none() {
+                return Err(TransportError::new("timeout", "direct host routing blocked"));
+            }
+            Ok(Response {
+                status: 200,
+                headers: HashMap::new(),
+                body: br#"{"ip":"1.1.1.1","country_code":"JP"}"#.to_vec(),
+            })
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("watch-proxy-scope-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let store = StateStore::new(Paths::new(&root).unwrap());
+    let transport = Arc::new(ProxyAware(AtomicUsize::new(0)));
+    let direct = NetworkClient::new(transport.clone(), None)
+        .unwrap()
+        .with_state_store(store.clone());
+
+    let direct_fail = direct.metadata("lookup", "1.1.1.1");
+    assert_eq!(direct_fail.status, "timeout");
+    assert_eq!(direct_fail.transport, "Direct HTTPS (no loopback proxy)");
+
+    // Proxied client on the exact same StateStore must NOT be poisoned by direct failure!
+    let proxied = direct.with_proxy(Some(DEFAULT_PROXY.into()));
+    let proxied_ok = proxied.metadata("lookup", "1.1.1.1");
+    assert_eq!(proxied_ok.status, "complete");
+    assert_eq!(
+        proxied_ok.transport,
+        format!("HTTPS CONNECT via {DEFAULT_PROXY}")
+    );
+    assert_eq!(transport.0.load(Ordering::SeqCst), 2);
+
+    // Explicit `with_force_refresh(true)` performs a live query instead of returning cached hit
+    let forced = proxied
+        .with_force_refresh(true)
+        .metadata("lookup", "1.1.1.1");
+    assert_eq!(forced.status, "complete");
+    assert_eq!(forced.cache_state, "miss");
+    assert_eq!(transport.0.load(Ordering::SeqCst), 3);
+
+    let _ = std::fs::remove_dir_all(root);
+}

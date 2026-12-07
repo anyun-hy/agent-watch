@@ -1061,6 +1061,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         include_claude: bool,
         include_chatgpt: bool,
         refresh_stun: bool,
+        verify_ai_trace: bool,
+        force_refresh: bool,
     ) -> Result<Value> {
         let context = local
             .get("context_id")
@@ -1094,12 +1096,39 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 "query_errors": {"egress": {"source": "managed-vpn", "message": "独立内置 VPN 尚未启动，拒绝直连探测"}},
             }));
         }
-        let bound_client = match managed_proxy {
-            Some(ref ep) => self.network.with_proxy(Some(ep.clone())),
-            None => self.network.clone(),
+        let external_proxy = if !managed_mode {
+            local
+                .get("verified_proxy_url")
+                .and_then(Value::as_str)
+                .filter(|s| agent_watch_core::config::valid_loopback_proxy(s))
+                .map(str::to_owned)
+                .or_else(|| {
+                    let configured = config.proxy_url.trim();
+                    (!configured.is_empty()
+                        && agent_watch_core::config::valid_loopback_proxy(configured))
+                    .then(|| configured.to_owned())
+                })
+                .or_else(|| {
+                    (local.get("proxy").and_then(Value::as_str) == Some("ok"))
+                        .then(|| crate::network_client::default_proxy_url().to_owned())
+                })
+                .or_else(|| self.network.proxy_url().map(str::to_owned))
+        } else {
+            None
+        };
+        let active_proxy = managed_proxy.clone().or(external_proxy);
+        let bound_client = match active_proxy {
+            Some(ref ep) => self
+                .network
+                .with_proxy(Some(ep.clone()))
+                .with_force_refresh(force_refresh),
+            None => self.network.with_force_refresh(force_refresh),
         };
         let network = &bound_client;
         let managed_ep_ref = managed_proxy.as_deref();
+        let is_external_rule_mode = !managed_mode
+            && (local.pointer("/tag/api/mode").and_then(Value::as_str) == Some("rule")
+                || local.pointer("/rules/actual_mode").and_then(Value::as_str) == Some("rule"));
         let storage = &self.storage;
         let (egress, services, openai_services, fresh_stun, trace, geo, geo_sampled_at, lookup, lookup_receipt, lookup_bound, asn, organization, mut query_errors, asn_value) =
             std::thread::scope(|scope| {
@@ -1115,6 +1144,14 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         scope.spawn(move || network.service_metadata("openai_api")),
                     )
                 });
+                let ai_trace_task = (verify_ai_trace && is_external_rule_mode).then(|| {
+                    let target_svc = if include_chatgpt && !include_claude {
+                        "chatgpt"
+                    } else {
+                        "claude"
+                    };
+                    scope.spawn(move || network.service_metadata(target_svc))
+                });
                 let stun_task = (refresh_stun && !managed_mode).then(|| {
                     scope.spawn(move || {
                         let probe = crate::online_probes::default_stun_value();
@@ -1129,9 +1166,35 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     .get("observed_at")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.);
-                let lookup_receipt = (!ip.is_empty()).then(|| {
+                let raw_lookup_receipt = (!ip.is_empty()).then(|| {
                     network.metadata_for_context("lookup", context, ip, measured_at)
                 });
+                // Stale-While-Revalidate (SWR) on background non-forced reads: when `trace`
+                // confirms the exit IP is unchanged and a background refresh hits transient
+                // cooldown/timeout, allow consuming verified same-IP `last_good` enrichment.
+                let swr_lookup_good = (!force_refresh)
+                    .then(|| {
+                        raw_lookup_receipt
+                            .as_ref()
+                            .filter(|r| r.status != "complete")
+                            .and_then(|r| r.last_good.as_deref())
+                            .filter(|good| {
+                                good.status == "complete"
+                                    && good.http_status == Some(200)
+                                    && good.query == ip
+                                    && good
+                                        .data
+                                        .as_ref()
+                                        .and_then(|d| d.get("ip"))
+                                        .and_then(Value::as_str)
+                                        .and_then(agent_watch_core::network::public_unicast)
+                                        .as_deref()
+                                        == Some(ip)
+                            })
+                            .cloned()
+                    })
+                    .flatten();
+                let lookup_receipt = swr_lookup_good.or(raw_lookup_receipt);
                 let lookup = lookup_receipt
                     .as_ref()
                     .map(crate::network_client::Receipt::display_value)
@@ -1269,21 +1332,36 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     }] = json!({"source":source,"message":message});
                     conflict = actual_conflict;
                 }
-                let single_zone_country = geo["country"].as_str().is_some_and(|country| {
+                let mut single_zone_country = geo["country"].as_str().is_some_and(|country| {
                     crate::region_catalog::system_catalog()
                         .get(country)
                         .is_some_and(|zones| zones.len() == 1)
                 });
                 let mut fallback_geo_receipt: Option<crate::network_client::Receipt> = None;
                 let mut fallback_ip_explicitly_bound = false;
+                let mut fallback_geo_succeeded = false;
                 if !ip.is_empty()
                     && !conflict
                     && (!lookup_bound
                         || geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country))
                 {
-                    let fallback = network
+                    let raw_fallback = network
                         .metadata_for_context("geoip", context, ip, measured_at);
+                    let swr_fallback = (!force_refresh)
+                        .then(|| {
+                            (raw_fallback.status != "complete")
+                                .then_some(raw_fallback.last_good.as_deref())
+                                .flatten()
+                                .filter(|good| {
+                                    good.status == "complete"
+                                        && good.http_status == Some(200)
+                                        && good.query == ip
+                                })
+                                .cloned()
+                        })
+                        .flatten();
+                    let fallback = swr_fallback.unwrap_or(raw_fallback);
                     let need_geo = geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country);
                     if let Some(data) = fallback.data.as_ref().filter(|data| data.is_object()) {
@@ -1307,6 +1385,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                     country.len() == 2 && country.bytes().all(|byte| byte.is_ascii_uppercase())
                                 });
                             if bound && country.as_deref() == trace["loc"].as_str() {
+                                fallback_geo_succeeded = true;
                                 geo = json!({"ip":ip,"country":country,"timezone":data.get("timezone").cloned().unwrap_or(Value::Null),
                                     "country_source":"ipinfo.io geoip fallback","timezone_source":"ipinfo.io geoip fallback"});
                                 let fb_region = data
@@ -1332,7 +1411,13 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                     geo["city"] = json!(norm_city);
                                 }
                                 geo_sampled_at = Some(fallback.finished_at);
+                                single_zone_country = geo["country"].as_str().is_some_and(|cc| {
+                                    crate::region_catalog::system_catalog()
+                                        .get(cc)
+                                        .is_some_and(|zones| zones.len() == 1)
+                                });
                             } else if country.is_some() && returned_ip.is_some() {
+                                conflict = true;
                                 query_errors["egress_consistency"] = json!({"source":"Cloudflare trace / ipinfo.io","message":"Cloudflare 与 ipinfo.io 备用出口资料不一致"});
                             } else {
                                 query_errors["geo"] = json!({"source":"ipinfo.io geoip","message":"备用地理响应缺少有效 IP 或国家字段"});
@@ -1344,6 +1429,113 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     }
                     fallback_geo_receipt = Some(fallback);
                 }
+
+                // Third-tier fallback (`ipquery.io` + `RIPEstat`) when both `ipapi.is` and `ipinfo.io` failed/cooled down
+                let mut ipquery_receipt: Option<crate::network_client::Receipt> = None;
+                let mut ipquery_bound = false;
+                let both_primary_geo_failed = !lookup_bound && !fallback_geo_succeeded;
+                if !ip.is_empty()
+                    && !conflict
+                    && both_primary_geo_failed
+                    && (geo["country"].is_null()
+                        || (geo["timezone"].is_null() && !single_zone_country))
+                {
+                    let raw_ipq = network.ipquery(ip);
+                    let swr_ipq = (!force_refresh)
+                        .then(|| {
+                            (raw_ipq.status != "complete")
+                                .then_some(raw_ipq.last_good.as_deref())
+                                .flatten()
+                                .filter(|good| {
+                                    good.status == "complete"
+                                        && good.http_status == Some(200)
+                                        && good.query == ip
+                                })
+                                .cloned()
+                        })
+                        .flatten();
+                    let ipq = swr_ipq.unwrap_or(raw_ipq);
+                    if let Some(data) = ipq
+                        .data
+                        .as_ref()
+                        .filter(|d| ipq.status == "complete" && ipq.http_status == Some(200) && d.is_object())
+                    {
+                        let returned_ip = data
+                            .get("ip")
+                            .and_then(Value::as_str)
+                            .and_then(agent_watch_core::network::public_unicast);
+                        let country = data
+                            .pointer("/location/country_code")
+                            .and_then(Value::as_str)
+                            .map(|c| c.trim().to_ascii_uppercase())
+                            .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()));
+                        if returned_ip.as_deref() == Some(ip) {
+                            if country.as_deref() == trace["loc"].as_str() {
+                                ipquery_bound = true;
+                                let tz = data
+                                    .pointer("/location/timezone")
+                                    .cloned()
+                                    .unwrap_or(Value::Null);
+                                geo = json!({
+                                    "ip": ip,
+                                    "country": country,
+                                    "timezone": tz,
+                                    "country_source": "ipquery.io fallback",
+                                    "timezone_source": "ipquery.io fallback",
+                                });
+                                let ipq_region = data
+                                    .pointer("/location/state")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                if let Some(reg) = ipq_region {
+                                    geo["region"] = json!(reg);
+                                }
+                                let ipq_city = data
+                                    .pointer("/location/city")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                if let Some(norm_city) =
+                                    agent_watch_core::slot_passport::canonical_city(
+                                        country.as_deref(),
+                                        ipq_region,
+                                        ipq_city,
+                                    )
+                                {
+                                    geo["city"] = json!(norm_city);
+                                }
+                                if data.pointer("/risk/is_datacenter") == Some(&Value::Bool(true)) {
+                                    geo["hosting"] = json!(true);
+                                    geo["is_datacenter"] = json!(true);
+                                }
+                                if data.pointer("/risk/is_proxy") == Some(&Value::Bool(true))
+                                    || data.pointer("/risk/is_vpn") == Some(&Value::Bool(true))
+                                {
+                                    geo["proxy"] = json!(true);
+                                }
+                                if data.pointer("/risk/is_tor") == Some(&Value::Bool(true)) {
+                                    geo["tor"] = json!(true);
+                                }
+                                geo_sampled_at = Some(ipq.finished_at);
+                                single_zone_country = geo["country"].as_str().is_some_and(|cc| {
+                                    crate::region_catalog::system_catalog()
+                                        .get(cc)
+                                        .is_some_and(|zones| zones.len() == 1)
+                                });
+                            } else if country.is_some() {
+                                conflict = true;
+                                query_errors["egress_consistency"] = json!({
+                                    "source": "Cloudflare trace / ipquery.io",
+                                    "message": "Cloudflare 与 ipquery.io 备用出口资料不一致"
+                                });
+                            }
+                        }
+                    }
+                    ipquery_receipt = Some(ipq);
+                }
+
+                let ripe_netinfo_receipt: Option<crate::network_client::Receipt>;
                 let (asn, organization, asn_receipt, asn_source) = if let Some(primary_asn) = lookup_receipt
                     .as_ref()
                     .filter(|_| lookup_bound)
@@ -1358,6 +1550,29 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     if let Some(fallback_asn) = crate::network_client::lookup_asn(fallback_receipt) {
                         let org = crate::network_client::lookup_organization(fallback_receipt);
                         (Some(fallback_asn), org, Some(fallback_receipt), "ipinfo.io + RIPEstat")
+                    } else {
+                        (None, String::new(), None, "ipapi.is lookup")
+                    }
+                } else if let Some(ipq_ref) = ipquery_receipt.as_ref().filter(|_| ipquery_bound) {
+                    if let Some(ipq_asn) = crate::network_client::lookup_asn(ipq_ref) {
+                        let org = crate::network_client::lookup_organization(ipq_ref);
+                        (Some(ipq_asn), org, Some(ipq_ref), "ipquery.io + RIPEstat")
+                    } else {
+                        let netinfo = network.ripe_network_info(ip);
+                        let (ripe_asn, _) = crate::network_client::extract_ripe_network_info(&netinfo);
+                        ripe_netinfo_receipt = Some(netinfo);
+                        if let Some(n) = ripe_asn {
+                            (Some(n), String::new(), ripe_netinfo_receipt.as_ref(), "RIPEstat network-info")
+                        } else {
+                            (None, String::new(), None, "ipapi.is lookup")
+                        }
+                    }
+                } else if !ip.is_empty() && !conflict && both_primary_geo_failed {
+                    let netinfo = network.ripe_network_info(ip);
+                    let (ripe_asn, _) = crate::network_client::extract_ripe_network_info(&netinfo);
+                    ripe_netinfo_receipt = Some(netinfo);
+                    if let Some(n) = ripe_asn {
+                        (Some(n), String::new(), ripe_netinfo_receipt.as_ref(), "RIPEstat network-info")
                     } else {
                         (None, String::new(), None, "ipapi.is lookup")
                     }
@@ -1384,13 +1599,37 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             .chars()
                             .take(80)
                             .collect::<String>());
-                        if !lookup_bound && !conflict && !geo["country"].is_null() {
-                            if let Some(obj) = query_errors.as_object_mut() {
-                                obj.remove("ip_intel");
-                            }
-                        }
                     } else {
                         query_errors["asn"] = json!({"source":"RIPEstat ASN","message":registration.error.unwrap_or_else(||"ASN 注册国家没有返回完整结果".into())});
+                    }
+                }
+                let verified_geo_and_asn = !conflict
+                    && !geo["country"].is_null()
+                    && (!geo["timezone"].is_null() || single_zone_country)
+                    && asn.is_some();
+                if verified_geo_and_asn {
+                    if let Some(obj) = query_errors.as_object_mut() {
+                        obj.remove("ip_intel");
+                        obj.remove("geo");
+                    }
+                }
+                if let Some(ai_trace_handle) = ai_trace_task {
+                    let ai_receipt = ai_trace_handle.join().unwrap();
+                    if ai_receipt.status == "complete" && !ip.is_empty() {
+                        if let Some(parsed) =
+                            agent_watch_core::ip_intel::parse_cloudflare_trace(&ai_receipt.raw)
+                        {
+                            if let Some(ai_ip) =
+                                agent_watch_core::network::public_unicast(&parsed.ip)
+                            {
+                                if ai_ip != ip {
+                                    query_errors["egress_consistency"] = json!({
+                                        "source": ai_receipt.source_url,
+                                        "message": format!("规则模式下目标 AI 域名实测出口 ({ai_ip}) 与主探测出口 ({ip}) 不一致")
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 let services = claude_task.map(|(h, a)| (h.join().unwrap(), a.join().unwrap()));
@@ -1553,7 +1792,10 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
     fn online(&mut self, c: &Config, l: &Value) -> Result<Value> {
         // The environment view is not tied to one family: it reports both
         // services so the grid can show a ChatGPT card beside the Claude one.
-        self.online_facts(c, l, true, true, false)
+        self.online_facts(c, l, true, true, false, false, false)
+    }
+    fn online_display(&mut self, c: &Config, l: &Value, force_refresh: bool) -> Result<Value> {
+        self.online_facts(c, l, true, true, false, false, force_refresh)
     }
     fn online_for_target(
         &mut self,
@@ -1570,7 +1812,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
                 | agent_watch_core::processes::Provider::Chatgpt
                 | agent_watch_core::processes::Provider::Openai
         );
-        self.online_facts(c, l, !openai, openai, false)
+        self.online_facts(c, l, !openai, openai, false, false, false)
     }
     fn online_with_fresh_stun(
         &mut self,
@@ -1585,7 +1827,32 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
                 | agent_watch_core::processes::Provider::Chatgpt
                 | agent_watch_core::processes::Provider::Openai
         );
-        self.online_facts(c, l, !openai, openai, refresh_stun)
+        self.online_facts(c, l, !openai, openai, refresh_stun, false, refresh_stun)
+    }
+    fn online_for_audit(
+        &mut self,
+        c: &Config,
+        l: &Value,
+        target: agent_watch_core::processes::LaunchTarget,
+        refresh_stun: bool,
+        launch: bool,
+        force_refresh: bool,
+    ) -> Result<Value> {
+        let openai = matches!(
+            target.provider(),
+            agent_watch_core::processes::Provider::Codex
+                | agent_watch_core::processes::Provider::Chatgpt
+                | agent_watch_core::processes::Provider::Openai
+        );
+        self.online_facts(
+            c,
+            l,
+            !openai,
+            openai,
+            refresh_stun,
+            launch,
+            force_refresh || launch,
+        )
     }
     fn refresh_leaks(&mut self, local: &Value, include_webrtc: bool) -> Result<(Option<Value>, Option<Value>)> {
         use agent_watch_core::evidence::{EvidenceAction, EvidencePurpose, EvidenceRequest, ProbeKind};
@@ -1599,7 +1866,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
             action: EvidenceAction::Refresh,
             purpose: if include_webrtc { EvidencePurpose::Launch } else { EvidencePurpose::Display },
             kinds: if include_webrtc { vec![ProbeKind::Dns, ProbeKind::WebRtc] } else { vec![ProbeKind::Dns] },
-            expected_context: Some(context.into()), expected_ip: None, force: false };
+            expected_context: Some(context.into()), expected_ip: None, force: include_webrtc };
         crate::evidence_client::request_daemon_evidence(&self.storage.paths, &request,
             Duration::from_secs(agent_watch_core::evidence::REQUEST_TIMEOUT_SECONDS))?;
         Ok((None, None))
@@ -1680,7 +1947,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
     fn egress_for_local(&self, config: &Config, local: &Value) -> Result<Value> {
         // The caller already checked this local sample. Exit confirmation
         // needs the exit and its metadata, not another Claude service probe.
-        let online = self.online_facts(config, local, false, false, false)?;
+        let online = self.online_facts(config, local, false, false, false, false, false)?;
         let trace = &online["trace"];
         Ok(json!({"trace":{"ip":trace["ip"],"loc":trace["loc"]},"geo":online["geo"]}))
     }

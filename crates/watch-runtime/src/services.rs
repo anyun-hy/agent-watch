@@ -276,10 +276,20 @@ pub fn latest_egress_reference(store: &StateStore) -> Value {
 }
 
 fn watchdog_reference(store: &StateStore, now: f64) -> Result<(String, String)> {
+    let frame = crate::channel_policy_status::read_frame(store);
+    let live_egress = frame.get("live_egress").filter(|live| {
+        live.get("observed_at")
+            .and_then(Value::as_f64)
+            .is_some_and(|at| {
+                at.is_finite()
+                    && (0.0..=agent_watch_core::session::GUARD_EGRESS_TTL).contains(&(now - at))
+            })
+    });
     for name in ["last-environment-detection.json", "last-audit.json"] {
         let r = store.read_json(&store.paths.base().join(name), Value::Null)?;
         let refv = &r["egress_reference"];
         let age = now - refv["checked_at"].as_f64().unwrap_or(-1.);
+        let ref_ip = text(refv, "ip");
         let country = text(refv, "country");
         let timezone = text(refv, "timezone");
         let stable = r
@@ -293,9 +303,14 @@ fn watchdog_reference(store: &StateStore, now: f64) -> Result<(String, String)> 
                         .any(|x| text(x, "id") == *id && text(x, "state") == "ok")
                 })
             });
+        let live_supervised_same_exit = age >= 0.0
+            && !ref_ip.is_empty()
+            && live_egress.is_some_and(|live| {
+                text(live, "ip") == ref_ip && text(live, "country").eq_ignore_ascii_case(country)
+            });
         if stable
             && safe
-            && (0.0..=300.0).contains(&age)
+            && ((0.0..=300.0).contains(&age) || live_supervised_same_exit)
             && country != "CN"
             && !country.is_empty()
             && timezone.contains('/')

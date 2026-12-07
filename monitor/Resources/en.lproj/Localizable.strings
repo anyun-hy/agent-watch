@@ -604,6 +604,7 @@
 "Cloudflare trace 未返回有效公网 IP/国家" = "Cloudflare trace did not return a valid public IP/country";
 "Cloudflare trace（直连未受控）" = "Cloudflare trace (Direct / uncontrolled)";
 "Cloudflare 与 Net.Coffee 本轮出口一致" = "Cloudflare and Net.Coffee egress match in this round";
+"Cloudflare 与 ipquery.io 备用出口资料不一致" = "Cloudflare trace and ipquery.io fallback egress metadata disagree";
 "Cloudflare 已返回出口；交叉核对暂未完成" = "Cloudflare returned egress; cross-check not yet completed";
 "Cloudflare 落地 %@ · %@" = "Cloudflare Edge %@ · %@";
 "Cloudflare 落地 %@ · %lld" = "Cloudflare Edge %@ · %lld";
@@ -2261,6 +2262,7 @@
 "同城同运营商 · IP 未变" = "Same City & ISP · IP Unchanged";
 "同城同运营商局端地址池正常重拨" = "Normal redial within same-city & same-ISP pool";
 "同时将本机 Mac 时区、地区格式及所需 IPv6 对齐到此设置" = "Also align Mac system timezone, region format, and IPv6 state to this target";
+"同步中…" = "Syncing…";
 "同步为当前出口地区 (%@)…" = "Sync to Current Egress Region (%@)…";
 "同步为当前出口地区 (%lld)…" = "Sync to Current Egress Region (%lld)…";
 "同步为当前出口地区 (%llu)…" = "Sync to Current Egress Region (%llu)…";
@@ -3394,6 +3396,7 @@
 "当前出口 %@" = "Current exit %@";
 "当前出口 %lld" = "Current exit %lld";
 "当前出口 %llu" = "Current exit %llu";
+"当前出口 IP 与会话基准不一致，不能在同一会话内自动恢复通道" = "Current egress IP differs from the session baseline; channel cannot be auto-recovered within the same session";
 "当前出口 IP 与基准 %@ 一致。" = "Current egress IP matches baseline %@.";
 "当前出口 IP 与基准 %lld 一致。" = "Current egress IP matches baseline %lld.";
 "当前出口 IP 与基准 %llu 一致。" = "Current egress IP matches baseline %llu.";
@@ -5833,6 +5836,10 @@
 "规则分流模式 (rule)" = "Rule Routing Mode (rule)";
 "规则标记不完整或重复；未修改配置" = "Rule markers incomplete or duplicated; configuration left unchanged";
 "规则模式" = "Rule Mode";
+"规则模式下目标 AI 域名实测出口 (%@) 与主探测出口 (%@) 不一致" = "In rule mode, target AI domain egress (%@) differs from primary probe egress (%@)";
+"规则模式下目标 AI 域名实测出口 (%@) 与主探测出口 (%lld) 不一致" = "In rule mode, target AI domain egress (%@) differs from primary probe egress (%lld)";
+"规则模式下目标 AI 域名实测出口 (%lld) 与主探测出口 (%@) 不一致" = "In rule mode, target AI domain egress (%lld) differs from primary probe egress (%@)";
+"规则模式下目标 AI 域名实测出口 (%lld) 与主探测出口 (%lld) 不一致" = "In rule mode, target AI domain egress (%lld) differs from primary probe egress (%lld)";
 "规则模式未提供这条连接的命中规则" = "Rule mode did not report a matched rule for this connection";
 "规则表缺失 %@ 项域名覆盖。" = "Rule table missing %@ required domains.";
 "规则表缺失 %lld 项域名覆盖。" = "Rule table missing %lld required domains.";

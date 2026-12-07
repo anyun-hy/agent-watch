@@ -27654,6 +27654,24 @@
       "en": "Switched to \"Relay via Host VPN\"; no external VPN detected yet—please start your external VPN first (direct NIC blocked).",
       "ja": "「本機前置トンネル経由」に切り替えました。外部 VPN が未検出のため、先に外部 VPN を起動してください（物理 NIC 直結遮断中）。",
       "ko": "\"호스트 전치 터널 경유\"로 전환되었습니다. 아직 외부 VPN이 감지되지 않았으니 먼저 외부 VPN을 시작하세요 (물리 랜카드 직결 차단됨)."
+    },
+    "同步中…": {
+      "zh-Hant": "同步中…",
+      "en": "Syncing…",
+      "ja": "同期中…",
+      "ko": "동기화 중…"
+    },
+    "当前出口 IP 与会话基准不一致，不能在同一会话内自动恢复通道": {
+      "zh-Hant": "當前出口 IP 與工作階段基準不一致，不能在同一工作階段內自動恢復通道",
+      "en": "Current egress IP differs from the session baseline; channel cannot be auto-recovered within the same session",
+      "ja": "現在の出口 IP がセッション基準と一致しないため、同一セッション内でチャネルを自動復旧できません",
+      "ko": "현재 출구 IP가 세션 기준과 일치하지 않아 동일 세션 내에서 채널을 자동 복구할 수 없습니다"
+    },
+    "Cloudflare 与 ipquery.io 备用出口资料不一致": {
+      "zh-Hant": "Cloudflare 與 ipquery.io 備用出口資料不一致",
+      "en": "Cloudflare trace and ipquery.io fallback egress metadata disagree",
+      "ja": "Cloudflare トレースと ipquery.io 予備出口情報が一致しません",
+      "ko": "Cloudflare 추적과 ipquery.io 예비 출구 정보가 일치하지 않습니다"
     }
   },
   "templates": [
@@ -32400,6 +32418,13 @@
       "ja": "外部から直接起動された {0} プロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください。",
       "ko": "외부에서 직접 실행된 {0} 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요.",
       "swift_interp": true
+    },
+    {
+      "zh": "规则模式下目标 AI 域名实测出口 ({0}) 与主探测出口 ({1}) 不一致",
+      "zh-Hant": "規則模式下目標 AI 網域實測出口 ({0}) 與主探測出口 ({1}) 不一致",
+      "en": "In rule mode, target AI domain egress ({0}) differs from primary probe egress ({1})",
+      "ja": "ルールモードで対象 AI ドメインの実測出口 ({0}) が主プローブ出口 ({1}) と一致しません",
+      "ko": "규칙 모드에서 대상 AI 도메인 실측 출구({0})가 기본 프로브 출구({1})와 일치하지 않습니다"
     }
   ]
 }

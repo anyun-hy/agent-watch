@@ -137,7 +137,9 @@ struct NetworkPanoramaPage: View {
                 }
             }
 
-            if let err = ipIntel.errorMessage, !err.isEmpty {
+            if let err = ipIntel.errorMessage,
+               !err.isEmpty,
+               (ipIntel.customQueryIP != nil || ipIntel.currentReport == nil) {
                 InlineNotice(title: "IP 情报查询提示", detail: err, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
             }
         }
@@ -472,9 +474,35 @@ struct NetworkPanoramaPage: View {
             GridItem(.flexible(minimum: 220), spacing: 12),
             GridItem(.flexible(minimum: 220), spacing: 12)
         ]
-        let report = ipIntel.currentReport
+        let activeExitIP: String? = {
+            if let custom = ipIntel.customQueryIP, !custom.isEmpty { return custom }
+            if let liveIP = store.liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines), !liveIP.isEmpty {
+                return liveIP
+            }
+            if let envIP = store.switcher.currentEnvironment?.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines), !envIP.isEmpty {
+                return envIP
+            }
+            return ipIntel.currentExitIP.isEmpty ? nil : ipIntel.currentExitIP
+        }()
+        let report: IpIntelReport? = {
+            guard let candidate = ipIntel.currentReport, candidate.isComplete else { return nil }
+            guard let target = activeExitIP else { return candidate }
+            return (candidate.ip == target || candidate.query == target) ? candidate : nil
+        }()
         let scoreVal = report?.score?.value
         let scoreColor = scoreTint(scoreVal)
+        let fallbackPuritySubtitle: String = {
+            if let r = report {
+                return "\(r.usage?.native_label ?? "待核验") · \(r.usage?.label ?? r.ip ?? "")"
+            }
+            let live = store.liveEgress
+            let envOnline = store.switcher.currentEnvironment?.display_facts?.online
+            let cc = live?.country ?? envOnline?.geo?.country ?? store.switcher.currentEnvironment?.egress_reference?.country ?? envOnline?.trace?.loc
+            let city = live?.city ?? envOnline?.geo?.city
+            let asn = live?.asn ?? envOnline?.asn?.number.flatMap { $0 > 0 ? "AS\($0)" : nil }
+            let parts = [cc, city, asn].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return parts.isEmpty ? "多源风控与滥用率评估" : parts.joined(separator: " · ")
+        }()
 
         let aiVerdict = effectiveAIState.verdict
         let aiColor = style.verdictColor(aiVerdict.state)
@@ -495,7 +523,7 @@ struct NetworkPanoramaPage: View {
                 kpiCard(
                     index: "01 · 出口纯净度",
                     title: scoreVal.map { "\($0) / 100 · \(report?.score?.label ?? "")" } ?? (ipIntel.isRunning ? "正在评估…" : "待扫描"),
-                    subtitle: report.map { "\($0.usage?.native_label ?? "待核验") · \($0.usage?.label ?? $0.ip ?? "")" } ?? "多源风控与滥用率评估",
+                    subtitle: fallbackPuritySubtitle,
                     symbol: "shield.lefthalf.filled.badge.checkmark",
                     tint: scoreColor,
                     passed: passed,

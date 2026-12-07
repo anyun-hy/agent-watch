@@ -67,7 +67,8 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
     };
     let client = NetworkClient::new(Arc::new(UreqTransport), Some(active_proxy))
         .map_err(|error| CoreError::new(&error.code, &error.detail))?
-        .with_state_store(storage);
+        .with_state_store(storage)
+        .with_force_refresh(request.flag("refresh"));
     if request.command == "bgp-topology" {
         return Ok(Some(collect_bgp_topology(
             &client,

@@ -389,6 +389,8 @@ impl Default for NetworkEventWatcher {
         Self::new(&[
             "com.apple.system.config.network_change",
             "com.apple.system.clock_set",
+            "com.apple.system.timezone",
+            "AppleLanguagePreferencesChangedNotification",
             CHANNEL_UPDATE_NOTIFICATION,
             "com.apple.powermanagement.systempowerstate",
             SYSTEM_WAKE_NOTIFICATION,
@@ -618,6 +620,11 @@ mod tests {
         let names: Vec<&str> = watcher.registrations.iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&CHANNEL_UPDATE_NOTIFICATION), "{names:?}");
         assert!(names.contains(&SYSTEM_WAKE_NOTIFICATION), "{names:?}");
+        assert!(names.contains(&"com.apple.system.timezone"), "{names:?}");
+        assert!(
+            names.contains(&"AppleLanguagePreferencesChangedNotification"),
+            "{names:?}"
+        );
         assert!(
             names.iter().all(|name| !name.contains("claude")),
             "Darwin notification names must never contain legacy claude strings: {names:?}"
