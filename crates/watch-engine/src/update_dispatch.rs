@@ -69,7 +69,34 @@ fn validate_staged_dir(storage: &StateStore, raw: &str) -> Result<PathBuf> {
     if !raw_candidate.is_absolute() {
         return Err(CoreError::new("invalid_update_stage", "暂存目录必须是绝对路径"));
     }
-    let candidate = rewrite_legacy_stage_path(&storage.paths, raw_candidate);
+    let candidate = rewrite_legacy_stage_path(&storage.paths, raw_candidate.clone());
+    if candidate != raw_candidate && fs::symlink_metadata(&candidate).is_err() {
+        if let (Ok(raw_meta), Ok(home_meta), Ok(legacy_base)) = (
+            fs::symlink_metadata(&raw_candidate),
+            fs::symlink_metadata(&storage.paths.home),
+            fs::canonicalize(storage.paths.legacy_watch().join("switcher")),
+        ) {
+            #[cfg(unix)]
+            let same_owner = {
+                use std::os::unix::fs::MetadataExt;
+                raw_meta.uid() == home_meta.uid()
+            };
+            #[cfg(not(unix))]
+            let same_owner = true;
+            if same_owner && raw_meta.is_dir() && !raw_meta.file_type().is_symlink() {
+                if let Ok(canonical_raw) = fs::canonicalize(&raw_candidate) {
+                    let valid_name = canonical_raw
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.starts_with("update-stage-"));
+                    if valid_name && canonical_raw.parent() == Some(legacy_base.as_path()) {
+                        let _ = storage.private_dir(&storage.paths.base());
+                        let _ = fs::rename(&canonical_raw, &candidate);
+                    }
+                }
+            }
+        }
+    }
     let base = storage.paths.base();
     let canonical_base = fs::canonicalize(&base)
         .map_err(|_| CoreError::new("invalid_update_stage", "无法定位状态根目录"))?;
@@ -692,6 +719,18 @@ mod tests {
         let wrong_name = paths.base().join("not-a-stage");
         fs::create_dir_all(&wrong_name).unwrap();
         assert!(validate_staged_dir(&storage, &wrong_name.display().to_string()).is_err());
+
+        // Coexisting case: `AgentWatch` already exists when a still-running legacy `v4.6.1`
+        // GUI downloads a new stage into `ClaudeWatch/switcher/update-stage-*`.
+        let coexisting_legacy = raw_home
+            .join("Library/Application Support/ClaudeWatch/switcher/update-stage-4631");
+        fs::create_dir_all(coexisting_legacy.join("payload")).unwrap();
+        let relocated =
+            validate_staged_dir(&storage, &coexisting_legacy.display().to_string()).unwrap();
+        let expected_relocated = fs::canonicalize(paths.base().join("update-stage-4631")).unwrap();
+        assert_eq!(relocated, expected_relocated);
+        assert!(relocated.join("payload").is_dir());
+        assert!(!coexisting_legacy.exists());
 
         let _ = fs::remove_dir_all(paths.home);
     }

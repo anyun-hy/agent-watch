@@ -163,7 +163,6 @@ jobs:
             --public-key "crates/watch-core/src/default_release_public_key.pem" \
             --notes-file "$NOTES_FILE"
           cp "monitor/dist/${{ steps.meta.outputs.dmg_name }}" "release-assets/"
-          cp "monitor/dist/${{ steps.meta.outputs.dmg_name }}.sha256" "release-assets/"
 
       - name: Publish GitHub Release
         shell: bash
