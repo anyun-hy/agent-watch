@@ -27684,6 +27684,48 @@
       "en": "Local configuration changed while applying updates; refresh preview and try again",
       "ja": "変更適用中にローカル設定が更新されました。プレビューを更新して再試行してください",
       "ko": "변경 적용 중 로컬 구성이 업데이트되었습니다. 미리보기를 새로고침한 후 다시 시도하세요"
+    },
+    "读取 Codex 会话目录失败": {
+      "zh-Hant": "讀取 Codex 工作階段目錄失敗",
+      "en": "Failed to read Codex session directory",
+      "ja": "Codex セッションディレクトリの読み取りに失敗しました",
+      "ko": "Codex 세션 디렉터리를 읽지 못했습니다"
+    },
+    "创建 Codex 槽位隔离目录失败": {
+      "zh-Hant": "建立 Codex 槽位隔離目錄失敗",
+      "en": "Failed to create Codex slot isolation directory",
+      "ja": "Codex スロット隔離ディレクトリの作成に失敗しました",
+      "ko": "Codex 슬롯 격리 디렉터리를 생성하지 못했습니다"
+    },
+    "遍历 Codex 会话目录失败": {
+      "zh-Hant": "走訪 Codex 工作階段目錄失敗",
+      "en": "Failed to traverse Codex session directory",
+      "ja": "Codex セッションディレクトリの走査に失敗しました",
+      "ko": "Codex 세션 디렉터리를 탐색하지 못했습니다"
+    },
+    "提交 Codex 槽位会话存档失败": {
+      "zh-Hant": "提交 Codex 槽位工作階段存檔失敗",
+      "en": "Failed to commit Codex slot session archive",
+      "ja": "Codex スロットセッションアーカイブの確定に失敗しました",
+      "ko": "Codex 슬롯 세션 아카이브 커밋에 실패했습니다"
+    },
+    "检测到外部切号工具正在操作 ~/.codex 锁文件，为防止凭据撞车已拒绝切换": {
+      "zh-Hant": "檢測到外部切號工具正在操作 ~/.codex 鎖定檔案，為防止憑證衝突已拒絕切換",
+      "en": "Detected an external account switcher locking ~/.codex; switch refused to prevent credential collision",
+      "ja": "外部アカウント切替ツールが ~/.codex ロックファイルを操作中のため、認証情報の競合を防ぐため切替を拒否しました",
+      "ko": "외부 계정 전환 도구가 ~/.codex 잠금 파일을 조작 중이므로 자격 증명 충돌 방지를 위해 전환을 거부했습니다"
+    },
+    "检测到外部 CLAUDE_CONFIG_DIR 与当前激活槽位不一致，为防止账号串槽已拒绝启动": {
+      "zh-Hant": "檢測到外部 CLAUDE_CONFIG_DIR 與目前啟用槽位不一致，為防止帳號串槽已拒絕啟動",
+      "en": "Detected external CLAUDE_CONFIG_DIR inconsistent with the active slot; launch refused to prevent cross-slot leakage",
+      "ja": "外部 CLAUDE_CONFIG_DIR が現在のアクティブスロットと一致しないため、アカウント混在防止のため起動を拒否しました",
+      "ko": "외부 CLAUDE_CONFIG_DIR이 현재 활성 슬롯과 일치하지 않아 계정 혼용 방지를 위해 실행을 거부했습니다"
+    },
+    "进程归属不完整，未切换账号槽位": {
+      "zh-Hant": "程序歸屬不完整，未切換帳號槽位",
+      "en": "Process ownership inventory incomplete; account slot was not switched",
+      "ja": "プロセス帰属情報が不完全なため、アカウントスロットを切り替えませんでした",
+      "ko": "프로세스 귀속 정보가 불완전하여 계정 슬롯을 전환하지 않았습니다"
     }
   },
   "templates": [
@@ -32444,6 +32486,78 @@
       "en": "\"{0}\" could not be confirmed: {1}",
       "ja": "「{0}」の確認が完了しませんでした：{1}",
       "ko": "\"{0}\" 확인을 완료하지 못했습니다: {1}",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到仍有运行中的 Claude Code CLI 进程 (PID {0})，请先在终端退出或点击「强制结束 Claude」后再切换槽位",
+      "zh-Hant": "檢測到仍有執行中的 Claude Code CLI 程序 (PID {0})，請先在終端機退出或點擊「強制結束 Claude」後再切換槽位",
+      "en": "Detected running Claude Code CLI process(es) (PID {0}); exit in Terminal or click \"Force Quit Claude\" before switching slots",
+      "ja": "実行中の Claude Code CLI プロセス (PID {0}) を検出しました。ターミナルで終了するか「Claude を強制終了」をクリックしてからスロットを切り替えてください",
+      "ko": "실행 중인 Claude Code CLI 프로세스(PID {0})가 감지되었습니다. 터미널에서 종료하거나 \"Claude 강제 종료\"를 클릭한 후 슬롯을 전환하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到仍有运行中的 Claude Code CLI 进程 (PID {0})，请先退出后再切换槽位",
+      "zh-Hant": "檢測到仍有執行中的 Claude Code CLI 程序 (PID {0})，請先退出後再切換槽位",
+      "en": "Detected running Claude Code CLI process(es) (PID {0}); exit them before switching slots",
+      "ja": "実行中の Claude Code CLI プロセス (PID {0}) を検出しました。終了してからスロットを切り替えてください",
+      "ko": "실행 중인 Claude Code CLI 프로세스(PID {0})가 감지되었습니다. 종료한 후 슬롯을 전환하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到仍有运行中的 Codex CLI 进程 (PID {0})，请先在终端退出或点击「强制结束 ChatGPT / Codex」后再切换槽位",
+      "zh-Hant": "檢測到仍有執行中的 Codex CLI 程序 (PID {0})，請先在終端機退出或點擊「強制結束 ChatGPT / Codex」後再切換槽位",
+      "en": "Detected running Codex CLI process(es) (PID {0}); exit in Terminal or click \"Force Quit ChatGPT / Codex\" before switching slots",
+      "ja": "実行中の Codex CLI プロセス (PID {0}) を検出しました。ターミナルで終了するか「ChatGPT / Codex を強制終了」をクリックしてからスロットを切り替えてください",
+      "ko": "실행 중인 Codex CLI 프로세스(PID {0})가 감지되었습니다. 터미널에서 종료하거나 \"ChatGPT / Codex 강제 종료\"를 클릭한 후 슬롯을 전환하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到仍有运行中的 Codex CLI 或 app-server 后台进程 (PID {0})，请先退出或点击「强制结束 ChatGPT / Codex」后再切换槽位",
+      "zh-Hant": "檢測到仍有執行中的 Codex CLI 或 app-server 後台程序 (PID {0})，請先退出或點擊「強制結束 ChatGPT / Codex」後再切換槽位",
+      "en": "Detected running Codex CLI or background app-server process(es) (PID {0}); exit them or click \"Force Quit ChatGPT / Codex\" before switching slots",
+      "ja": "実行中の Codex CLI または app-server バックグラウンドプロセス (PID {0}) を検出しました。終了するか「ChatGPT / Codex を強制終了」をクリックしてからスロットを切り替えてください",
+      "ko": "실행 중인 Codex CLI 또는 app-server 백그라운드 프로세스(PID {0})가 감지되었습니다. 종료하거나 \"ChatGPT / Codex 강제 종료\"를 클릭한 후 슬롯을 전환하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到外部认证环境变量 {0}，为防止跨槽位凭证污染已拒绝启动受控 Claude CLI",
+      "zh-Hant": "檢測到外部認證環境變數 {0}，為防止跨槽位憑證污染已拒絕啟動受控 Claude CLI",
+      "en": "Detected external auth environment variable {0}; refused to launch controlled Claude CLI to prevent cross-slot credential contamination",
+      "ja": "外部認証環境変数 {0} を検出しました。スロット間の認証情報汚染を防ぐため制御付き Claude CLI の起動を拒否しました",
+      "ko": "외부 인증 환경 변수 {0}이(가) 감지되어 슬롯 간 자격 증명 오염 방지를 위해 제어된 Claude CLI 실행을 거부했습니다",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到外部云端路由环境变量 {0}，为防止跨槽位账号串流已拒绝启动",
+      "zh-Hant": "檢測到外部雲端路由環境變數 {0}，為防止跨槽位帳號串流已拒絕啟動",
+      "en": "Detected external cloud routing environment variable {0}; refused to launch to prevent cross-slot routing leakage",
+      "ja": "外部クラウドルーティング環境変数 {0} を検出しました。スロット間の経路混在を防ぐため起動を拒否しました",
+      "ko": "외부 클라우드 라우팅 환경 변수 {0}이(가) 감지되어 슬롯 간 경로 혼용 방지를 위해 실행을 거부했습니다",
+      "swift_interp": false
+    },
+    {
+      "zh": "当前出口 IP ({0}) 已绑定给另一槽位 {1}，为防止跨号共 IP 关联，请先切换 VPN 节点后再使用槽位 {2}",
+      "zh-Hant": "目前出口 IP ({0}) 已綁定給另一槽位 {1}，為防止跨號共 IP 關聯，請先切換 VPN 節點後再使用槽位 {2}",
+      "en": "Current egress IP ({0}) is bound to sibling slot {1}; switch VPN nodes before using slot {2} to prevent cross-account IP correlation",
+      "ja": "現在の出口 IP ({0}) は別スロット {1} にバインドされています。アカウント間の同一 IP 関連付けを防ぐため、VPN ノードを切り替えてからスロット {2} を使用してください",
+      "ko": "현재 출구 IP({0})가 다른 슬롯 {1}에 바인딩되어 있습니다. 계정 간 동일 IP 연관 방지를 위해 VPN 노드를 먼저 전환한 후 슬롯 {2}를 사용하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "当前托管 VPN 节点「{0}」已绑定给另一槽位 {1}，请先切换节点后再使用槽位 {2}",
+      "zh-Hant": "目前託管 VPN 節點「{0}」已綁定給另一槽位 {1}，請先切換節點後再使用槽位 {2}",
+      "en": "Current managed VPN node \"{0}\" is bound to sibling slot {1}; switch nodes before using slot {2}",
+      "ja": "現在の管理 VPN ノード「{0}」は別スロット {1} にバインドされています。ノードを切り替えてからスロット {2} を使用してください",
+      "ko": "현재 관리형 VPN 노드 \"{0}\"이(가) 다른 슬롯 {1}에 바인딩되어 있습니다. 노드를 전환한 후 슬롯 {2}를 사용하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "当前 VPN 节点「{0}」已绑定给另一槽位 {1}，请先切换节点后再使用槽位 {2}",
+      "zh-Hant": "目前 VPN 節點「{0}」已綁定給另一槽位 {1}，請先切換節點後再使用槽位 {2}",
+      "en": "Current VPN node \"{0}\" is bound to sibling slot {1}; switch nodes before using slot {2}",
+      "ja": "現在の VPN ノード「{0}」は別スロット {1} にバインドされています。ノードを切り替えてからスロット {2} を使用してください",
+      "ko": "현재 VPN 노드 \"{0}\"이(가) 다른 슬롯 {1}에 바인딩되어 있습니다. 노드를 전환한 후 슬롯 {2}를 사용하세요",
       "swift_interp": false
     }
   ]

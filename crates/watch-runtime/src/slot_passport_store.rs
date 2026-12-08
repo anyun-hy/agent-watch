@@ -833,6 +833,92 @@ pub fn check_slot_passport(
     }))
 }
 
+fn check_sibling_live_collision(
+    sibling: &SlotEnvironmentPassport,
+    obs: &LiveSlotObservation,
+    target_slot: &str,
+    sibling_slot_id: &str,
+) -> Result<()> {
+    if !sibling.enabled {
+        return Ok(());
+    }
+    if let (Some(ref sib_ip), Some(ref cur_ip)) = (&sibling.bound_ip, &obs.egress_ip) {
+        if !sib_ip.is_empty() && sib_ip == cur_ip {
+            return Err(CoreError::new(
+                "slot_environment_mismatch",
+                &format!(
+                    "当前出口 IP ({cur_ip}) 已绑定给另一槽位 {sibling_slot_id}，为防止跨号共 IP 关联，请先切换 VPN 节点后再使用槽位 {target_slot}"
+                ),
+            ));
+        }
+    }
+    if let (Some(ref sib_id), Some(ref cur_id)) =
+        (&sibling.bound_managed_node_id, &obs.active_managed_node_id)
+    {
+        if !sib_id.is_empty() && sib_id == cur_id {
+            let label = obs
+                .active_node_name
+                .as_deref()
+                .or(sibling.bound_node_name.as_deref())
+                .unwrap_or(cur_id.as_str());
+            return Err(CoreError::new(
+                "slot_environment_mismatch",
+                &format!(
+                    "当前托管 VPN 节点「{label}」已绑定给另一槽位 {sibling_slot_id}，请先切换节点后再使用槽位 {target_slot}"
+                ),
+            ));
+        }
+    }
+    if let (Some(ref sib_node), Some(ref cur_node)) =
+        (&sibling.bound_node_name, &obs.active_node_name)
+    {
+        if !sib_node.trim().is_empty() && sib_node.trim() == cur_node.trim() {
+            return Err(CoreError::new(
+                "slot_environment_mismatch",
+                &format!(
+                    "当前 VPN 节点「{cur_node}」已绑定给另一槽位 {sibling_slot_id}，请先切换节点后再使用槽位 {target_slot}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Enforces `SlotEnvironmentPassport` (and sibling exclusive-IP/node non-collision) during
+/// quiet slot switches (`--no-launch`) whenever live VPN/egress state is observable.
+pub fn verify_quiet_switch_slot_passport_gate(
+    store: &StateStore,
+    product: &str,
+    target_slot: &str,
+) -> Result<()> {
+    let prod = normalize_product(product)?;
+    let slot_id = normalize_slot(target_slot)?;
+    let doc = load_doc(store);
+    let sib_id = sibling_slot(slot_id);
+    let sibling = doc.bindings.get(&key_for(prod, sib_id));
+    let passport = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled);
+    if passport.is_none() && sibling.filter(|s| s.enabled).is_none() {
+        return Ok(());
+    }
+    let obs = collect_live_observation(store, None, None);
+    let has_live_signal = obs.egress_ip.is_some()
+        || obs.active_node_name.is_some()
+        || obs.active_managed_node_id.is_some();
+    if !has_live_signal {
+        return Ok(());
+    }
+    if let Some(sib) = sibling {
+        check_sibling_live_collision(sib, &obs, slot_id, sib_id)?;
+    }
+    if let Some(p) = passport {
+        let verdict = evaluate_slot_passport(p, &obs, sibling);
+        if !verdict.passed {
+            return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
+        }
+    }
+    Ok(())
+}
+
 /// Resolves which slot (`A` or `B`) is currently active for `target` and enforces its
 /// `SlotEnvironmentPassport` (if enabled) inside the Rust controlled-launch gate!
 pub fn verify_launch_slot_passport_gate(
@@ -859,21 +945,27 @@ pub fn verify_launch_slot_passport_gate(
                     .map(|s| s.slot.label().to_string())
             })
     } else {
-        store
-            .read_json(&store.paths.accounts().join("state.json"), Value::Null)
-            .ok()
-            .and_then(|v| v.get("current").and_then(Value::as_str).map(str::to_owned))
+        crate::accounts::active_claude_slot_for_home(&store.paths.home).or_else(|| {
+            store
+                .read_json(&store.paths.accounts().join("state.json"), Value::Null)
+                .ok()
+                .and_then(|v| v.get("current").and_then(Value::as_str).map(str::to_owned))
+        })
     };
 
     let Some(slot_id) = resolved_slot.as_deref().and_then(|s| normalize_slot(s).ok()) else {
         return Ok(());
     };
     let doc = load_doc(store);
+    let sib_id = sibling_slot(slot_id);
+    let sibling = doc.bindings.get(&key_for(prod, sib_id));
+    let obs = collect_live_observation(store, Some(audit), Some(egress));
+    if let Some(sib) = sibling {
+        check_sibling_live_collision(sib, &obs, slot_id, sib_id)?;
+    }
     let Some(passport) = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled) else {
         return Ok(());
     };
-    let sibling = doc.bindings.get(&key_for(prod, sibling_slot(slot_id)));
-    let obs = collect_live_observation(store, Some(audit), Some(egress));
     let verdict = evaluate_slot_passport(passport, &obs, sibling);
     if !verdict.passed {
         return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
@@ -1115,6 +1207,28 @@ mod tests {
             &json!({ "ip": "222.10.91.12", "country": "JP" }),
         )
         .unwrap();
+
+        // Quiet switch (`--no-launch`) or launch into unconfigured Slot B while VPN is STILL
+        // on Slot A's bound exclusive IP (`222.10.88.38`) or bound node (`🇯🇵 日本家宽 01`)
+        // must fail closed with `slot_environment_mismatch`!
+        assert_eq!(
+            verify_quiet_switch_slot_passport_gate(&store, "claude", "B")
+                .unwrap_err()
+                .code,
+            "slot_environment_mismatch"
+        );
+        assert_eq!(
+            verify_launch_slot_passport_gate(
+                &store,
+                LaunchTarget::ClaudeDesktop,
+                Some("B"),
+                &redial_audit,
+                &json!({ "ip": "222.10.91.12", "country": "JP" }),
+            )
+            .unwrap_err()
+            .code,
+            "slot_environment_mismatch"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

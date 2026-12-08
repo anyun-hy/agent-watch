@@ -63,6 +63,64 @@ pub fn classified_roots(round: &ProcessRound) -> impl Iterator<Item = &Target> {
     })
 }
 
+/// Returns currently running verified CLI / `app-server` root PIDs for `family` (`"claude"` or `"openai"`).
+/// Used by account switching to refuse mutating credentials on disk while a terminal CLI or
+/// background `codex app-server` is still actively sending requests.
+pub fn active_family_cli_pids<R: ReadRunner>(
+    runner: &R,
+    paths: &Paths,
+    family: &str,
+    include_managed_app_server: bool,
+) -> Result<Vec<u32>> {
+    let round = Sampler::new(runner, paths.clone()).processes()?;
+    if !round.complete {
+        return Err(CoreError::new(
+            "process_inventory_incomplete",
+            "进程归属不完整，未切换账号槽位",
+        ));
+    }
+    let mut protected = BTreeSet::from([1, std::process::id()]);
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        let Some(identity) = inspect_process_identity(pid) else {
+            break;
+        };
+        if identity.ppid <= 1 || !protected.insert(identity.ppid) {
+            break;
+        }
+        pid = identity.ppid;
+    }
+    let family_of = |target: &Target| PolicyCatalog::family_for(target.kind.provider()).map(|f| f.id);
+    let mut out = Vec::new();
+    for target in classified_roots(&round) {
+        if family_of(target) != Some(family) || target.kind.role() != ProcessRole::Cli {
+            continue;
+        }
+        if protected.contains(&target.identity.pid) {
+            continue;
+        }
+        if !include_managed_app_server
+            && round
+                .match_evidence
+                .get(&target.identity.pid)
+                .is_some_and(|e| e.reason == MatchReason::ManagedAppServer)
+        {
+            continue;
+        }
+        if let Some(live) = inspect_process_identity(target.identity.pid) {
+            if live.uid == round.uid
+                && live.start_seconds == target.identity.start_seconds
+                && live.start_microseconds == target.identity.start_microseconds
+            {
+                out.push(target.identity.pid);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
 pub fn prepare<R: ReadRunner>(runner: &R, paths: &Paths, family: &str, desktop_only: bool,
     protect_pid: Option<u32>) -> Result<ExitPlan> {
     let round = Sampler::new(runner, paths.clone()).processes()?;

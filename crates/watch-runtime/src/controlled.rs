@@ -61,6 +61,12 @@ pub trait DesktopSystem {
     fn open_chatgpt_profile(&mut self, _profile: &crate::accounts::chatgpt::Profile) -> Result<u32> {
         Err(CoreError::new("unsupported_chatgpt_profile", "当前桌面客户端不支持切换 ChatGPT 账号"))
     }
+    fn active_standalone_cli_pids(&mut self) -> Result<Vec<u32>> {
+        Ok(Vec::new())
+    }
+    fn active_all_cli_and_server_pids(&mut self) -> Result<Vec<u32>> {
+        Ok(Vec::new())
+    }
 
 }
 pub trait CliProcess {

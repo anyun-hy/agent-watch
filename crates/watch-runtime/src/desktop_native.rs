@@ -613,13 +613,22 @@ impl<R: ReadRunner> NativeDesktop<R> {
         if record.executable.as_ref() != Some(&selected.path) || sha != selected.sha || script != selected.script {
             return Err(CoreError::new("cli_source_changed", "已选 CLI 或解释器版本已变化，未启动"));
         }
+        let cli_store = StateStore::new(crate::storage::Paths {
+            home: selected.home.clone(),
+        });
+        let claude_slot_cfg_dir = if self.target == LaunchTarget::ClaudeCli {
+            crate::accounts::prepare_claude_cli_slot_environment(&cli_store, |k| {
+                std::env::var(k).ok()
+            })?
+        } else {
+            None
+        };
         if let Some(combo) = &script {
             // The caller hint and daemon discovery run in different processes.
             // Wait briefly for the exact daemon revision instead of selecting
             // a different interpreter or attempting an unapproved launch.
             // Registration still performs the authoritative recheck.
-            let store = StateStore::new(crate::storage::Paths { home: selected.home.clone() });
-            wait_for_script_approval(&store, executor_boot_id, &serde_json::json!(combo), Instant::now() + Duration::from_secs(2))?;
+            wait_for_script_approval(&cli_store, executor_boot_id, &serde_json::json!(combo), Instant::now() + Duration::from_secs(2))?;
         }
         let extra_deny_read_write_paths =
             crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths(
@@ -628,9 +637,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 &selected.home,
             );
         let block_external_bypasses = (crate::config_store::ConfigStore {
-            storage: StateStore::new(crate::storage::Paths {
-                home: selected.home.clone(),
-            }),
+            storage: cli_store,
         })
         .load()
         .map(|cfg| cfg.block_external_bypasses)
@@ -676,6 +683,11 @@ impl<R: ReadRunner> NativeDesktop<R> {
             if key.to_str().is_some_and(|k| loader_startup_input(k) || (script.is_some() && script_startup_input(k))) {
                 command = command.env_remove(key);
             }
+        }
+        if let Some(slot_cfg_dir) = claude_slot_cfg_dir {
+            command = command.env("CLAUDE_CONFIG_DIR", slot_cfg_dir);
+        } else if self.target == LaunchTarget::ClaudeCli {
+            command = command.env_remove("CLAUDE_CONFIG_DIR");
         }
         start_cli_process(command, state)
     }
@@ -1400,6 +1412,40 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
 
     fn open_chatgpt_profile(&mut self, profile: &crate::accounts::chatgpt::Profile) -> Result<u32> {
         self.open_desktop_profile(Some(profile))
+    }
+
+    fn active_standalone_cli_pids(&mut self) -> Result<Vec<u32>> {
+        let fam = if matches!(
+            self.desktop.target(),
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli
+        ) {
+            "claude"
+        } else {
+            "openai"
+        };
+        crate::process_exit::active_family_cli_pids(
+            &self.desktop.runner,
+            &self.storage.paths,
+            fam,
+            false,
+        )
+    }
+
+    fn active_all_cli_and_server_pids(&mut self) -> Result<Vec<u32>> {
+        let fam = if matches!(
+            self.desktop.target(),
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli
+        ) {
+            "claude"
+        } else {
+            "openai"
+        };
+        crate::process_exit::active_family_cli_pids(
+            &self.desktop.runner,
+            &self.storage.paths,
+            fam,
+            true,
+        )
     }
 }
 

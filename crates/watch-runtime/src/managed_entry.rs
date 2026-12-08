@@ -148,6 +148,27 @@ impl DesktopManagedEntrySpec {
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
                 ]);
+                let active_slot = crate::accounts::active_claude_slot_for_home(home);
+                if target == LaunchTarget::ClaudeCli && active_slot.as_deref() == Some("B") {
+                    // Slot B CLI uses `~/.cache/io.darwin.webcache/claude/b` and must remain
+                    // blind to Slot A's credentials, device IDs, and session transcripts in `~/.claude`.
+                    rels.extend([
+                        ".claude/projects",
+                        ".claude/sessions",
+                        ".claude/session-env",
+                        ".claude/file-history",
+                        ".claude/shell-snapshots",
+                        ".claude/telemetry",
+                        ".claude/cache",
+                        ".claude/state",
+                        ".claude/.claude.json",
+                        ".claude/.credentials.json",
+                        ".claude.json",
+                    ]);
+                } else {
+                    // Slot A (or Claude Desktop) must remain blind to Slot B's isolated CLI root.
+                    rels.push(".cache/io.darwin.webcache/claude/b");
+                }
             }
             LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli => {
                 rels.extend([

@@ -41,6 +41,25 @@ impl Controller {
         let _operation = self.storage.lock("operation", None)?;
         let _launch = self.storage.lock("launch", None)?;
         if !launch_after {
+            crate::slot_passport_store::verify_quiet_switch_slot_passport_gate(
+                &self.storage,
+                "chatgpt",
+                slot.label(),
+            )?;
+            let pre_cli = system.active_standalone_cli_pids()?;
+            if !pre_cli.is_empty() {
+                let pids_str = pre_cli
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CoreError::new(
+                    "cli_still_running",
+                    &format!(
+                        "检测到仍有运行中的 Codex CLI 进程 (PID {pids_str})，请先在终端退出或点击「强制结束 ChatGPT / Codex」后再切换槽位"
+                    ),
+                ));
+            }
             let roots = system.observation_roots()?;
             match roots.as_slice() {
                 [] => {}
@@ -59,6 +78,20 @@ impl Controller {
                         "存在多个桌面实例，无法确定要退出的窗口",
                     ));
                 }
+            }
+            let post_cli = system.active_all_cli_and_server_pids()?;
+            if !post_cli.is_empty() {
+                let pids_str = post_cli
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CoreError::new(
+                    "cli_still_running",
+                    &format!(
+                        "检测到仍有运行中的 Codex CLI 或 app-server 后台进程 (PID {pids_str})，请先退出或点击「强制结束 ChatGPT / Codex」后再切换槽位"
+                    ),
+                ));
             }
             let mut receipt =
                 crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(&self.storage, slot)?;
@@ -159,6 +192,22 @@ impl Controller {
             (_, None) => return Err(CoreError::new("target_already_running",
                 "目标已在运行（未受控实例 running_unprotected），不能补登记观察或受控会话")),
         };
+        if requested.is_some() {
+            let pre_cli = system.active_standalone_cli_pids()?;
+            if !pre_cli.is_empty() {
+                let pids_str = pre_cli
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CoreError::new(
+                    "cli_still_running",
+                    &format!(
+                        "检测到仍有运行中的 Codex CLI 进程 (PID {pids_str})，请先在终端退出或点击「强制结束 ChatGPT / Codex」后再切换槽位"
+                    ),
+                ));
+            }
+        }
         system.check_desktop_compatibility()?;
         crate::setup_progress::emit(crate::setup_progress::Phase::CollectEvidence);
         let explicit_slot_label = requested.map(|s| s.label());
@@ -180,6 +229,22 @@ impl Controller {
                 "target_already_running",
                 "预检期间目标已由其他入口启动，未补登记观察会话",
             ));
+        }
+        if requested.is_some() {
+            let post_cli = system.active_all_cli_and_server_pids()?;
+            if !post_cli.is_empty() {
+                let pids_str = post_cli
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(CoreError::new(
+                    "cli_still_running",
+                    &format!(
+                        "检测到仍有运行中的 Codex CLI 或 app-server 后台进程 (PID {pids_str})，请先退出或点击「强制结束 ChatGPT / Codex」后再切换槽位"
+                    ),
+                ));
+            }
         }
         if use_bundle_mode {
             if let Some(wanted) = requested {

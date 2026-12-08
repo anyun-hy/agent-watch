@@ -849,42 +849,80 @@ impl<O: AccountOs> AccountStore<O> {
         fs::remove_file(self.storage.paths.journal()).map_err(io)
     }
 
-    /// Account-scoped keys inside `~/.claude.json` that carry user/org identity or feature-gate
-    /// hashes and must never linger from a previous slot after switching accounts.
+    /// Account-scoped keys inside `~/.claude.json` (and `~/.claude/.claude.json`) that carry
+    /// user/org/device identity and must be isolated per slot.
     const CLAUDE_CLI_ACCOUNT_SCOPED_KEYS: &[&str] = &[
         "oauthAccount",
         "userID",
+        "machineID",
         "firstStartTime",
         "accountUuid",
         "organizationUuid",
         "claudeAiOauth",
-        "cachedStatsigGates",
-        "cachedGrowthBookFeatures",
-        "s1mAccessCache",
         "penguinModeOrgEnabled",
         "customApiKeyResponses",
     ];
 
-    /// Captures all account-scoped fields from `~/.claude.json` so they are stored inside
-    /// the slot's encrypted metadata envelope rather than a separate plaintext file.
-    pub(super) fn capture_claude_cli_account_snapshot(&self) -> Option<Value> {
-        let claude_json = self.storage.paths.home.join(".claude.json");
-        if self.storage.guarded(&claude_json).is_err() || !claude_json.is_file() {
+    /// Ephemeral experiment, feature-flag, roster, and org caches inside `~/.claude.json`
+    /// that must be purged on every slot switch so server-assigned feature/org buckets never
+    /// correlate Slot A and Slot B.
+    const CLAUDE_CLI_PURGED_CORRELATION_CACHE_KEYS: &[&str] = &[
+        "cachedStatsigGates",
+        "cachedGrowthBookFeatures",
+        "cachedGrowthBookFeaturesAt",
+        "cachedExperimentData",
+        "cachedExperimentFeatures",
+        "cachedFeatureFlags",
+        "cachedFeatureFlagsAt",
+        "cachedArtifactRoster",
+        "clientDataCacheSlots",
+        "groveConfigCache",
+        "groveChoiceSeenAt",
+        "modelAccessCache",
+        "orgModelDefaultCache",
+        "passesEligibilityCache",
+        "s1mAccessCache",
+        "cachedExtraUsageDisabledReason",
+    ];
+
+    fn read_claude_json_object(&self, path: &Path) -> Option<serde_json::Map<String, Value>> {
+        if self.storage.guarded(path).is_err() || !path.is_file() {
             return None;
         }
-        let bytes = self.storage.read_bytes(&claude_json, 2 * 1024 * 1024).ok()??;
+        let bytes = self.storage.read_bytes(path, 2 * 1024 * 1024).ok()??;
         let doc = serde_json::from_slice::<Value>(&bytes).ok()?;
-        let obj = doc.as_object()?;
+        doc.as_object().cloned()
+    }
+
+    /// Captures all account-scoped fields from `~/.claude.json` and `~/.claude/.claude.json`
+    /// so they are stored inside the slot's encrypted metadata envelope rather than plaintext.
+    pub(super) fn capture_claude_cli_account_snapshot(&self) -> Option<Value> {
+        let outer_obj = self.read_claude_json_object(&self.storage.paths.home.join(".claude.json"));
+        let inner_obj =
+            self.read_claude_json_object(&self.storage.paths.home.join(".claude/.claude.json"));
+        if outer_obj.is_none() && inner_obj.is_none() {
+            return None;
+        }
         let mut snap = serde_json::Map::new();
         for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
-            if let Some(val) = obj.get(key).filter(|v| !v.is_null()) {
-                snap.insert(key.to_string(), val.clone());
+            let val = outer_obj
+                .as_ref()
+                .and_then(|o| o.get(key))
+                .filter(|v| !v.is_null())
+                .or_else(|| {
+                    inner_obj
+                        .as_ref()
+                        .and_then(|o| o.get(key))
+                        .filter(|v| !v.is_null())
+                });
+            if let Some(v) = val {
+                snap.insert(key.to_string(), v.clone());
             }
         }
         if snap.is_empty() {
             return None;
         }
-        snap.insert("schema".into(), json!(2));
+        snap.insert("schema".into(), json!(3));
         Some(Value::Object(snap))
     }
 
@@ -901,53 +939,241 @@ impl<O: AccountOs> AccountStore<O> {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
     }
 
-    /// Synchronizes `~/.claude.json` to match the newly activated slot while purging all
-    /// account/org/feature-gate keys left over from the outgoing slot.
-    pub(super) fn restore_claude_cli_account_snapshot(&self, slot: &str, target_was_stored: bool) {
-        let claude_json = self.storage.paths.home.join(".claude.json");
-        if self.storage.guarded(&claude_json).is_err() || !claude_json.is_file() {
-            return;
-        }
-        let Ok(Some(bytes)) = self.storage.read_bytes(&claude_json, 2 * 1024 * 1024) else {
-            return;
-        };
-        let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
-            return;
-        };
-        let Some(obj) = doc.as_object_mut() else {
-            return;
-        };
-        let other_slot = if slot == "A" { "B" } else { "A" };
-        let other_uid = self
-            .read_slot_cli_snapshot(other_slot)
-            .and_then(|v| v.get("userID").and_then(Value::as_str).map(str::to_owned));
+    fn fresh_hex64_id() -> String {
+        format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+    }
 
-        if let Some(snap) = self.read_slot_cli_snapshot(slot) {
-            if let Some(snap_obj) = snap.as_object() {
-                for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
-                    obj.remove(key);
-                    if let Some(v) = snap_obj.get(key).filter(|v| !v.is_null()) {
-                        obj.insert(key.to_string(), v.clone());
-                    }
-                }
+    /// Synchronizes both `~/.claude.json` and `~/.claude/.claude.json` to match the newly
+    /// activated slot while guaranteeing distinct `userID` + `machineID` across slots and
+    /// purging all cross-slot experiment/org feature caches and transient cache directories.
+    pub(super) fn restore_claude_cli_account_snapshot(&self, slot: &str, target_was_stored: bool) {
+        let other_slot = if slot == "A" { "B" } else { "A" };
+        let other_snap = self.read_slot_cli_snapshot(other_slot);
+        let other_uid = other_snap
+            .as_ref()
+            .and_then(|v| v.get("userID").and_then(Value::as_str).map(str::to_owned));
+        let other_mid = other_snap
+            .as_ref()
+            .and_then(|v| v.get("machineID").and_then(Value::as_str).map(str::to_owned));
+
+        let snap = self.read_slot_cli_snapshot(slot);
+        let resolved_ids: Option<(String, String)> = if let Some(ref s) = snap {
+            if let Some(snap_obj) = s.as_object() {
                 let snap_uid = snap_obj.get("userID").and_then(Value::as_str);
                 let final_uid = match (snap_uid, other_uid.as_deref()) {
                     (Some(u), Some(other)) if !u.is_empty() && u != other => u.to_owned(),
                     (Some(u), None) if !u.is_empty() => u.to_owned(),
-                    _ => format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+                    _ => Self::fresh_hex64_id(),
                 };
-                obj.insert("userID".into(), json!(final_uid));
-                let _ = self.storage.atomic_json(&claude_json, &doc);
+                let snap_mid = snap_obj.get("machineID").and_then(Value::as_str);
+                let final_mid = match (snap_mid, other_mid.as_deref()) {
+                    (Some(m), Some(other)) if !m.is_empty() && m != other => m.to_owned(),
+                    (Some(m), None) if !m.is_empty() => m.to_owned(),
+                    _ => Self::fresh_hex64_id(),
+                };
+                Some((final_uid, final_mid))
+            } else {
+                None
             }
         } else if !target_was_stored {
-            for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
-                obj.remove(key);
+            Some((Self::fresh_hex64_id(), Self::fresh_hex64_id()))
+        } else {
+            None
+        };
+
+        let outer_path = self.storage.paths.home.join(".claude.json");
+        let inner_path = self.storage.paths.home.join(".claude/.claude.json");
+
+        for (is_inner, path) in [(false, outer_path), (true, inner_path)] {
+            if self.storage.guarded(&path).is_err() || !path.is_file() {
+                continue;
             }
-            let fresh_uid = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            obj.insert("userID".into(), json!(fresh_uid));
-            let _ = self.storage.atomic_json(&claude_json, &doc);
+            let Ok(Some(bytes)) = self.storage.read_bytes(&path, 2 * 1024 * 1024) else {
+                continue;
+            };
+            let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            let Some(obj) = doc.as_object_mut() else {
+                continue;
+            };
+
+            for &cache_key in Self::CLAUDE_CLI_PURGED_CORRELATION_CACHE_KEYS {
+                obj.remove(cache_key);
+            }
+
+            if let Some((ref final_uid, ref final_mid)) = resolved_ids {
+                for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
+                    obj.remove(key);
+                }
+                if let Some(snap_obj) = snap.as_ref().and_then(Value::as_object) {
+                    for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
+                        if is_inner && !matches!(key, "userID" | "machineID" | "firstStartTime") {
+                            continue;
+                        }
+                        if let Some(v) = snap_obj.get(key).filter(|v| !v.is_null()) {
+                            obj.insert(key.to_string(), v.clone());
+                        }
+                    }
+                }
+                obj.insert("userID".into(), json!(final_uid));
+                obj.insert("machineID".into(), json!(final_mid));
+                let _ = self.storage.atomic_json(&path, &doc);
+            }
+        }
+
+        for transient_sub in [".claude/cache", ".claude/telemetry"] {
+            let p = self.storage.paths.home.join(transient_sub);
+            if p.exists()
+                && fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+                && self.storage.guarded(&p).is_ok()
+            {
+                let _ = fs::remove_dir_all(&p);
+            }
         }
     }
+}
+
+/// Returns the currently selected Claude account slot (`"A"` or `"B"`), or `None` when
+/// multi-account switching has not been initialized yet.
+pub fn active_claude_slot_for_home(home: &Path) -> Option<String> {
+    let paths = crate::storage::Paths::new(home).ok()?;
+    let store = StateStore::new(paths);
+    let state_path = store.paths.base().join("accounts.json");
+    if !state_path.is_file() || store.guarded(&state_path).is_err() {
+        return None;
+    }
+    let val = store.read_json(&state_path, Value::Null).ok()?;
+    val.get("current")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "A" | "B"))
+        .map(str::to_owned)
+}
+
+/// Neutral per-slot `CLAUDE_CONFIG_DIR` for Slot B (`~/.cache/io.darwin.webcache/claude/b`),
+/// avoiding any tool/switcher identifier in child process environment variables.
+pub fn claude_slot_b_config_dir(home: &Path) -> PathBuf {
+    home.join(".cache/io.darwin.webcache/claude/b")
+}
+
+/// Validates caller environment for conflicting Anthropic auth overrides and prepares
+/// the physical per-slot `CLAUDE_CONFIG_DIR` for controlled `ClaudeCli` execution:
+/// - Slot A (or uninitialized): returns `Ok(None)` so `CLAUDE_CONFIG_DIR` is unset (`~/.claude`).
+/// - Slot B: prepares `~/.cache/io.darwin.webcache/claude/b` (`0700`), symlinking pure
+///   account-agnostic tool directories (`skills`, `agents`, `plugins`) and sanitized
+///   `settings.json`, and returns `Ok(Some(dir))`.
+pub fn prepare_claude_cli_slot_environment<F>(
+    store: &StateStore,
+    env_lookup: F,
+) -> Result<Option<PathBuf>>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for var in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+    ] {
+        if env_lookup(var).is_some_and(|v| !v.trim().is_empty()) {
+            return Err(err(
+                "cli_auth_env_conflict",
+                &format!(
+                    "检测到外部认证环境变量 {var}，为防止跨槽位凭证污染已拒绝启动受控 Claude CLI"
+                ),
+            ));
+        }
+    }
+    for cloud_var in [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ] {
+        if env_lookup(cloud_var).is_some_and(|v| {
+            let t = v.trim();
+            !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+        }) {
+            return Err(err(
+                "cli_auth_env_conflict",
+                &format!(
+                    "检测到外部云端路由环境变量 {cloud_var}，为防止跨槽位账号串流已拒绝启动"
+                ),
+            ));
+        }
+    }
+
+    let slot = active_claude_slot_for_home(&store.paths.home);
+    let default_dir = store.paths.home.join(".claude");
+    let slot_b_dir = claude_slot_b_config_dir(&store.paths.home);
+    let expected_dir = if slot.as_deref() == Some("B") {
+        &slot_b_dir
+    } else {
+        &default_dir
+    };
+
+    if let Some(raw_override) = env_lookup("CLAUDE_CONFIG_DIR").filter(|v| !v.trim().is_empty()) {
+        let override_path = PathBuf::from(raw_override.trim());
+        let canon_override = fs::canonicalize(&override_path).unwrap_or(override_path);
+        let canon_expected = fs::canonicalize(expected_dir).unwrap_or_else(|_| expected_dir.clone());
+        if canon_override != canon_expected {
+            return Err(err(
+                "cli_config_dir_conflict",
+                "检测到外部 CLAUDE_CONFIG_DIR 与当前激活槽位不一致，为防止账号串槽已拒绝启动",
+            ));
+        }
+    }
+
+    if slot.as_deref() != Some("B") {
+        return Ok(None);
+    }
+
+    for parent in [
+        store.paths.home.join(".cache"),
+        store.paths.home.join(".cache/io.darwin.webcache"),
+        store.paths.home.join(".cache/io.darwin.webcache/claude"),
+        slot_b_dir.clone(),
+    ] {
+        store.private_dir(&parent)?;
+    }
+
+    // Link pure account-agnostic user tool assets (`skills`, `agents`, `plugins`) without
+    // ever sharing `projects/`, `sessions/`, `session-env/`, `.claude.json`, or `.credentials.json`.
+    for shared_tool_dir in ["skills", "agents", "plugins"] {
+        let src = default_dir.join(shared_tool_dir);
+        let dst = slot_b_dir.join(shared_tool_dir);
+        if !dst.exists()
+            && fs::symlink_metadata(&dst).is_err()
+            && fs::symlink_metadata(&src).is_ok_and(|m| m.is_dir())
+        {
+            let _ = std::os::unix::fs::symlink(&src, &dst);
+        }
+    }
+
+    // Copy sanitized `settings.json` once if missing in Slot B, stripping any embedded auth env keys.
+    let src_settings = default_dir.join("settings.json");
+    let dst_settings = slot_b_dir.join("settings.json");
+    if !dst_settings.exists()
+        && src_settings.is_file()
+        && store.guarded(&src_settings).is_ok()
+    {
+        if let Ok(Some(bytes)) = store.read_bytes(&src_settings, 512 * 1024) {
+            if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(env_obj) = doc.get_mut("env").and_then(Value::as_object_mut) {
+                    for k in [
+                        "ANTHROPIC_API_KEY",
+                        "ANTHROPIC_AUTH_TOKEN",
+                        "CLAUDE_CODE_OAUTH_TOKEN",
+                        "CLAUDE_CONFIG_DIR",
+                    ] {
+                        env_obj.remove(k);
+                    }
+                }
+                let _ = store.atomic_json(&dst_settings, &doc);
+            }
+        }
+    }
+
+    Ok(Some(slot_b_dir))
 }
 
 #[cfg(test)]

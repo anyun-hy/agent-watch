@@ -25,7 +25,8 @@ pub mod chatgpt_bundle;
 mod commit_recovery;
 mod manual_save;
 pub use manual_save::{
-    inspect_claude_profile, observe_claude_source, observe_claude_source_optional,
+    active_claude_slot_for_home, claude_slot_b_config_dir, inspect_claude_profile,
+    observe_claude_source, observe_claude_source_optional, prepare_claude_cli_slot_environment,
     ClaudeLocalProfileReading, SaveCurrentAccount,
 };
 
@@ -54,10 +55,14 @@ const TRANSIENT: &[&str] = &[
     "Extensions Update Cache",
     "fcache",
     "claude-code",
+    "claude-code-fixed",
     "claude-code-spare",
     "downloads-under-way",
     "dxt-staging",
     "uv-runtime",
+    "venv",
+    ".venv",
+    "__pycache__",
     "blob_storage",
     "sentry",
     "Cookies-journal",
@@ -74,7 +79,6 @@ const TRANSIENT: &[&str] = &[
     "Claude Extensions",
     "Claude Extensions Settings",
     "vm_bundles",
-    "local-agent-mode-sessions",
     "cowork-vm-service",
     "logs",
     "main.log",
@@ -124,6 +128,12 @@ pub trait AccountOs {
     fn claude_running(&mut self) -> Result<bool>;
     fn launch_claude(&mut self) -> Result<()>;
     fn preflight(&mut self) -> Result<()>;
+    fn active_cli_pids(&mut self) -> Result<Vec<u32>> {
+        Ok(Vec::new())
+    }
+    fn verify_quiet_switch_passport(&mut self, _target: &str) -> Result<()> {
+        Ok(())
+    }
     fn clone_file(&mut self, _source: &Path, _target: &Path) -> Result<bool> {
         Ok(false)
     }
@@ -764,6 +774,22 @@ impl<O: AccountOs> AccountStore<O> {
         }
         if launch_after {
             self.os.preflight()?;
+        } else {
+            self.os.verify_quiet_switch_passport(target)?;
+        }
+        let pre_cli_pids = self.os.active_cli_pids()?;
+        if !pre_cli_pids.is_empty() {
+            let pids_str = pre_cli_pids
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(err(
+                "cli_still_running",
+                &format!(
+                    "检测到仍有运行中的 Claude Code CLI 进程 (PID {pids_str})，请先在终端退出或点击「强制结束 Claude」后再切换槽位"
+                ),
+            ));
         }
         let mut copies = vec![];
         // A missing target is deliberately a fresh profile.  This is how the
@@ -779,6 +805,20 @@ impl<O: AccountOs> AccountStore<O> {
         self.os.quit_claude()?;
         if self.os.claude_running()? {
             return Err(err("claude_restarted", "Claude 尚在运行，未准备资料"));
+        }
+        let post_cli_pids = self.os.active_cli_pids()?;
+        if !post_cli_pids.is_empty() {
+            let pids_str = post_cli_pids
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(err(
+                "cli_still_running",
+                &format!(
+                    "检测到仍有运行中的 Claude Code CLI 进程 (PID {pids_str})，请先退出后再切换槽位"
+                ),
+            ));
         }
         let token = Uuid::new_v4().simple().to_string();
         let work = self
@@ -817,17 +857,10 @@ impl<O: AccountOs> AccountStore<O> {
                 } else {
                     copies.push(self.copy_tree(&self.profile(target), &next)?);
                 }
-                // Anti-correlation guard without synthetic spoofing: if `ant-did` accidentally
-                // matches between active and target (e.g. manual directory copy), remove the
-                // duplicate from `next` so official Claude Desktop natively generates an
-                // authentic Base64 `ant-did` (`mode 0600`) on launch.
-                let outgoing_did = fs::read_to_string(self.storage.paths.active().join("ant-did")).ok();
-                let incoming_did = fs::read_to_string(next.join("ant-did")).ok();
-                if let (Some(a), Some(b)) = (outgoing_did, incoming_did) {
-                    if !a.trim().is_empty() && a.trim() == b.trim() {
-                        let _ = fs::remove_file(next.join("ant-did"));
-                    }
-                }
+                // Anti-correlation guard without synthetic spoofing: deduplicate `ant-did`
+                // and `ccd-ids.json` salt across slots, and prune cross-account entries in
+                // `ant-device-registry.json` so official Claude Desktop regenerates fresh native IDs.
+                sanitize_staged_claude_desktop_identifiers(&self.storage.paths.active(), &next);
             } else if current.is_none() && target == "A" && self.storage.paths.active().exists() {
                 // Upstream's first-save/same-target case restores A into DATA
                 // before opening Claude, while retaining a separately staged A.
@@ -866,8 +899,8 @@ impl<O: AccountOs> AccountStore<O> {
             }
             if self.storage.paths.active().exists() {
                 fs::rename(self.storage.paths.active(), work.join("previous-active")).map_err(io)?;
-                // Preserve shared non-credential directories & MCP config (`Cache`, `claude-code`,
-                // `claude_desktop_config.json`, `local-agent-mode-sessions`) in-place via O(1) rename.
+                // Preserve shared account-agnostic runtime binaries & MCP config (`claude-code`,
+                // `claude_desktop_config.json`, `Claude Extensions`, `vm_bundles`) in-place via O(1) rename.
                 let prev_active = work.join("previous-active");
                 for shared_name in PRESERVED_SHARED_ENTRIES {
                     let src_shared = prev_active.join(shared_name);
@@ -877,6 +910,7 @@ impl<O: AccountOs> AccountStore<O> {
                     }
                 }
             }
+            purge_claude_external_http_storages(&self.storage);
             self.os.checkpoint("old_moved")?;
             fs::rename(&next, self.storage.paths.active()).map_err(io)?;
             self.os.checkpoint("installed")?;
@@ -1289,6 +1323,9 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) -> Result<()
         let p = e.path();
         let m = fs::symlink_metadata(&p).map_err(io)?;
         if m.file_type().is_symlink() {
+            if is_inside_local_agent_sessions(root, &p) {
+                continue;
+            }
             return Err(err(
                 "unsupported_account_entry",
                 "账号数据含符号链接；停止复制",
@@ -1329,6 +1366,18 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) -> Result<()
     Ok(())
 }
 fn copy_dir<O: AccountOs>(s: &Path, t: &Path, os: &mut O, m: &mut CopyMetrics) -> Result<()> {
+    let mut m_metrics = CopyMetrics::default();
+    copy_dir_rooted(s, s, t, os, &mut m_metrics)?;
+    *m = m_metrics;
+    Ok(())
+}
+fn copy_dir_rooted<O: AccountOs>(
+    root: &Path,
+    s: &Path,
+    t: &Path,
+    os: &mut O,
+    m: &mut CopyMetrics,
+) -> Result<()> {
     let sm = fs::symlink_metadata(s).map_err(io)?;
     if sm.file_type().is_symlink() || !sm.is_dir() {
         return Err(err("unsupported_account_entry", "复制源不是普通目录"));
@@ -1345,13 +1394,16 @@ fn copy_dir<O: AccountOs>(s: &Path, t: &Path, os: &mut O, m: &mut CopyMetrics) -
         let b = t.join(&n);
         let x = fs::symlink_metadata(&a).map_err(io)?;
         if x.file_type().is_symlink() {
+            if is_inside_local_agent_sessions(root, &a) {
+                continue;
+            }
             return Err(err(
                 "unsupported_account_entry",
                 "账号数据含符号链接；停止复制",
             ));
         }
         if x.is_dir() {
-            copy_dir(&a, &b, os, m)?
+            copy_dir_rooted(root, &a, &b, os, m)?
         } else if x.is_file() {
             if os.clone_file(&a, &b)? {
                 m.cloned_files += 1
@@ -1384,6 +1436,101 @@ fn copy_dir<O: AccountOs>(s: &Path, t: &Path, os: &mut O, m: &mut CopyMetrics) -
         }
     }
     Ok(())
+}
+
+fn is_inside_local_agent_sessions(root: &Path, entry: &Path) -> bool {
+    entry
+        .strip_prefix(root)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .is_some_and(|c| c.as_os_str() == "local-agent-mode-sessions")
+}
+
+fn read_last_known_account_uuid(profile_dir: &Path) -> Option<String> {
+    let cfg_path = profile_dir.join("config.json");
+    let raw = fs::read(&cfg_path).ok()?;
+    let val = serde_json::from_slice::<Value>(&raw).ok()?;
+    val.get("lastKnownAccountUuid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn sanitize_staged_claude_desktop_identifiers(outgoing_active: &Path, incoming_next: &Path) {
+    // 1. Deduplicate `ant-did` if accidentally identical between outgoing and incoming slots.
+    let outgoing_did = fs::read_to_string(outgoing_active.join("ant-did")).ok();
+    let incoming_did = fs::read_to_string(incoming_next.join("ant-did")).ok();
+    if let (Some(a), Some(b)) = (outgoing_did, incoming_did) {
+        if !a.trim().is_empty() && a.trim() == b.trim() {
+            let _ = fs::remove_file(incoming_next.join("ant-did"));
+        }
+    }
+
+    // 2. Deduplicate `ccd-ids.json` (`{"salt": "..."}`) if identical across slots.
+    let outgoing_ccd = fs::read_to_string(outgoing_active.join("ccd-ids.json")).ok();
+    let incoming_ccd_path = incoming_next.join("ccd-ids.json");
+    if let (Some(a_raw), Ok(b_raw)) = (outgoing_ccd, fs::read_to_string(&incoming_ccd_path)) {
+        let same_salt = match (
+            serde_json::from_str::<Value>(&a_raw),
+            serde_json::from_str::<Value>(&b_raw),
+        ) {
+            (Ok(a_v), Ok(b_v)) => {
+                let a_s = a_v.get("salt").and_then(Value::as_str).unwrap_or("").trim();
+                let b_s = b_v.get("salt").and_then(Value::as_str).unwrap_or("").trim();
+                !a_s.is_empty() && a_s == b_s
+            }
+            _ => !a_raw.trim().is_empty() && a_raw.trim() == b_raw.trim(),
+        };
+        if same_salt {
+            let _ = fs::remove_file(&incoming_ccd_path);
+        }
+    }
+
+    // 3. Prune any cross-account UUID mappings from `ant-device-registry.json`.
+    let reg_path = incoming_next.join("ant-device-registry.json");
+    if reg_path.is_file() {
+        let incoming_uuid = read_last_known_account_uuid(incoming_next);
+        let outgoing_uuid = read_last_known_account_uuid(outgoing_active);
+        if let Ok(raw) = fs::read(&reg_path) {
+            if let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(&raw) {
+                let orig_len = map.len();
+                if let Some(ref keep_uuid) = incoming_uuid {
+                    map.retain(|k, _| k.eq_ignore_ascii_case(keep_uuid));
+                } else if let Some(ref drop_uuid) = outgoing_uuid {
+                    map.retain(|k, _| !k.eq_ignore_ascii_case(drop_uuid));
+                }
+                if map.is_empty() {
+                    let _ = fs::remove_file(&reg_path);
+                } else if map.len() != orig_len {
+                    if let Ok(encoded) = serde_json::to_vec(&Value::Object(map)) {
+                        let _ = fs::write(&reg_path, encoded);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn purge_claude_external_http_storages(store: &StateStore) {
+    let http_root = store.paths.home.join("Library/HTTPStorages");
+    for rel in [
+        "com.anthropic.claudefordesktop",
+        "com.anthropic.claudefordesktop.binarycookies",
+    ] {
+        let target = http_root.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || store.guarded(&target).is_err() {
+            continue;
+        }
+        if meta.is_dir() {
+            let _ = fs::remove_dir_all(&target);
+        } else {
+            let _ = fs::remove_file(&target);
+        }
+    }
 }
 
 fn hex_digest(bytes: &[u8]) -> String {

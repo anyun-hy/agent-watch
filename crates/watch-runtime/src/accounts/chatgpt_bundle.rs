@@ -6,7 +6,10 @@
 //! 1. Never exposes raw OAuth tokens, refresh tokens, or cookie values in receipts or logs.
 //! 2. Auto Write-Back before switching so rotated single-use `refresh_token`s are never lost.
 //! 3. Per-slot isolated device identifiers (`installation_id` / `ant-did`) to prevent cross-account linkability.
-//! 4. Preserves 100% of shared user history (`~/.codex/sessions`, `AGENTS.md`, `skills`, `config.toml`) and skips multi-GB caches.
+//! 4. 100% per-slot physical isolation of Codex sessions (`~/.codex/sessions`, `archived_sessions`,
+//!    `history.jsonl`) and SQLite databases (`state_*.sqlite`, `thread_history_*.sqlite`,
+//!    `.codex-global-state.*`, `memories*.sqlite`) via APFS copy-on-write cloning, preserving only
+//!    pure account-agnostic static config (`AGENTS.md`, `skills`, `config.toml`, `hooks.json`).
 
 use crate::{
     accounts::{inspect_claude_profile, AccountOs, AccountStore},
@@ -712,6 +715,7 @@ pub fn save_chatgpt_bundle(
     expected_token: Option<&str>,
 ) -> Result<Value> {
     let _op = store.lock("operation", None)?;
+    check_external_codex_mutation_locks(store)?;
     let codex_dir = active_codex_dir(store);
     let reading = inspect_codex_auth(store, &codex_dir);
     if reading.login_state != "logged_in" {
@@ -756,6 +760,7 @@ pub fn save_chatgpt_bundle(
     let stage = temp_stage_dir(store, &format!("stage-{}", destination.label()))?;
     let res = (|| {
         let meta = stage_active_chatgpt_to_dir(store, destination, &stage, None)?;
+        snapshot_codex_workspace_to_slot(store, destination)?;
         publish_staged_bundle(store, destination, &stage, &meta)?;
         write_bundle_state(store, Some(destination))?;
         Ok(meta)
@@ -797,11 +802,326 @@ fn remove_entry_if_present(dir: &Path, name: &str) {
     }
 }
 
+const CODEX_ACCOUNT_SCOPED_DIRS: &[&str] = &[
+    "sessions",
+    "archived_sessions",
+    "attachments",
+    "dictation-history",
+    "ambient-suggestions",
+    "automations",
+    "generated_images",
+];
+
+const CODEX_ACCOUNT_SCOPED_FILES: &[&str] = &[
+    "history.jsonl",
+    "history.jsonl.bak",
+    ".codex-global-state.json",
+    ".codex-global-state.json.bak",
+    ".codex-global-state.json.bak.bak",
+    "external_agent_session_imports.json",
+];
+
+fn is_account_scoped_codex_sqlite(name: &str) -> bool {
+    name.ends_with(".sqlite")
+        && !name.starts_with("logs_")
+        && !name.starts_with(".opencodex-native-main.")
+}
+
+fn is_transient_codex_root_entry(name: &str) -> bool {
+    matches!(name, "cache" | ".tmp")
+        || name.starts_with("logs_")
+        || name.starts_with("..codex-global-state.json.tmp-")
+        || name.ends_with(".sqlite-wal")
+        || name.ends_with(".sqlite-shm")
+        || name.ends_with(".sqlite-journal")
+}
+
+fn codex_slot_workspace_dir(store: &StateStore, slot: Slot) -> PathBuf {
+    crate::encrypted_vault::container_root(store)
+        .join("codex-ws")
+        .join(slot.label().to_ascii_lowercase())
+}
+
+fn copy_tree_apfs_unbounded(src: &Path, dst: &Path) -> Result<()> {
+    let meta = match fs::symlink_metadata(src) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(CoreError::new("chatgpt_bundle_io", "读取 Codex 会话目录失败")),
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_file() {
+        let _ = copy_regular_file_checked(src, dst)?;
+        return Ok(());
+    }
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst)
+        .map_err(|_| CoreError::new("chatgpt_bundle_io", "创建 Codex 槽位隔离目录失败"))?;
+    let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(src)
+        .map_err(|_| CoreError::new("chatgpt_bundle_io", "遍历 Codex 会话目录失败"))?
+    {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(name_str.as_ref(), "LOCK" | ".DS_Store") || name_str.ends_with(".tmp") {
+            continue;
+        }
+        let child_src = entry.path();
+        let Ok(cm) = fs::symlink_metadata(&child_src) else { continue };
+        if cm.file_type().is_symlink() {
+            continue;
+        }
+        let child_dst = dst.join(&name);
+        if cm.is_dir() {
+            copy_tree_apfs_unbounded(&child_src, &child_dst)?;
+        } else if cm.is_file() {
+            let _ = copy_regular_file_checked(&child_src, &child_dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_codex_workspace_to_slot(store: &StateStore, slot: Slot) -> Result<()> {
+    let codex_src = active_codex_dir(store);
+    let ws_root = crate::encrypted_vault::container_root(store).join("codex-ws");
+    store.private_dir(&ws_root)?;
+    let stage = ws_root.join(format!(".stage-{}-{}", slot.label(), Uuid::new_v4().simple()));
+    store.private_dir(&stage)?;
+
+    let copy_res = (|| -> Result<()> {
+        if codex_src.is_dir() && store.guarded(&codex_src).is_ok() {
+            for &dir_name in CODEX_ACCOUNT_SCOPED_DIRS {
+                let s = codex_src.join(dir_name);
+                if s.is_dir() {
+                    copy_tree_apfs_unbounded(&s, &stage.join(dir_name))?;
+                }
+            }
+            for &file_name in CODEX_ACCOUNT_SCOPED_FILES {
+                let s = codex_src.join(file_name);
+                if s.is_file() {
+                    let _ = copy_regular_file_checked(&s, &stage.join(file_name))?;
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&codex_src) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name();
+                    let fname_str = fname.to_string_lossy();
+                    if is_account_scoped_codex_sqlite(&fname_str) {
+                        let p = entry.path();
+                        if fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file()) {
+                            let _ = copy_regular_file_checked(&p, &stage.join(&fname))?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = copy_res {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+
+    let final_dst = codex_slot_workspace_dir(store, slot);
+    let prev_backup = ws_root.join(format!(".prev-{}-{}", slot.label(), Uuid::new_v4().simple()));
+    if final_dst.exists() {
+        let _ = fs::rename(&final_dst, &prev_backup);
+    }
+    if let Err(_) = fs::rename(&stage, &final_dst) {
+        if prev_backup.exists() && !final_dst.exists() {
+            let _ = fs::rename(&prev_backup, &final_dst);
+        }
+        let _ = fs::remove_dir_all(&stage);
+        return Err(CoreError::new("chatgpt_bundle_io", "提交 Codex 槽位会话存档失败"));
+    }
+    if prev_backup.exists() {
+        let _ = fs::remove_dir_all(&prev_backup);
+    }
+    Ok(())
+}
+
+fn restore_codex_workspace_from_slot(store: &StateStore, slot: Slot) -> Result<()> {
+    let slot_ws = codex_slot_workspace_dir(store, slot);
+    if !slot_ws.is_dir() {
+        return Ok(());
+    }
+    let codex_dst = active_codex_dir(store);
+    store.private_dir(&codex_dst)?;
+    if let Ok(entries) = fs::read_dir(&slot_ws) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let src = entry.path();
+            let dst = codex_dst.join(&name);
+            copy_tree_apfs_unbounded(&src, &dst)?;
+        }
+    }
+
+    // Deduplicate `electron-local-remote-control-installation-id` inside `.codex-global-state.json`
+    // across Slot A and Slot B so remote-control telemetry never links the two slots.
+    let sibling = match slot {
+        Slot::A => Slot::B,
+        Slot::B => Slot::A,
+    };
+    let sibling_gs = codex_slot_workspace_dir(store, sibling).join(".codex-global-state.json");
+    let active_gs = codex_dst.join(".codex-global-state.json");
+    if active_gs.is_file() && sibling_gs.is_file() {
+        if let (Ok(mut cur_val), Ok(sib_val)) = (
+            fs::read(&active_gs).and_then(|b| Ok(serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null))),
+            fs::read(&sibling_gs).and_then(|b| Ok(serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null))),
+        ) {
+            let key = "electron-local-remote-control-installation-id";
+            let cur_id = cur_val.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+            let sib_id = sib_val.get(key).and_then(Value::as_str).unwrap_or("").trim();
+            if !cur_id.is_empty() && cur_id == sib_id {
+                if let Some(obj) = cur_val.as_object_mut() {
+                    obj.insert(key.into(), json!(Uuid::new_v4().to_string()));
+                    let _ = store.atomic_json(&active_gs, &cur_val);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_external_codex_mutation_locks(store: &StateStore) -> Result<()> {
+    let codex_dir = active_codex_dir(store);
+    let now_sys = std::time::SystemTime::now();
+    for lock_dir_name in [
+        ".cockpit-profile-mutation-locks",
+        ".cockpit-token-locks",
+    ] {
+        let dir = codex_dir.join(lock_dir_name);
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if let Ok(meta) = entry.metadata() {
+                    let fresh = meta
+                        .modified()
+                        .ok()
+                        .and_then(|m| now_sys.duration_since(m).ok())
+                        .is_some_and(|age| age.as_secs() <= 30);
+                    if fresh {
+                        return Err(CoreError::new(
+                            "external_codex_switcher_locked",
+                            "检测到外部切号工具正在操作 ~/.codex 锁文件，为防止凭据撞车已拒绝切换",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn purge_codex_workspace_runtime_state(store: &StateStore) {
+    let codex_dst = active_codex_dir(store);
+    if !codex_dst.is_dir() || store.guarded(&codex_dst).is_err() {
+        return;
+    }
+    for &dir_name in CODEX_ACCOUNT_SCOPED_DIRS {
+        remove_entry_if_present(&codex_dst, dir_name);
+    }
+    for &file_name in CODEX_ACCOUNT_SCOPED_FILES {
+        remove_entry_if_present(&codex_dst, file_name);
+    }
+    if let Ok(entries) = fs::read_dir(&codex_dst) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let fname_str = fname.to_string_lossy();
+            if is_account_scoped_codex_sqlite(&fname_str) || is_transient_codex_root_entry(&fname_str) {
+                remove_entry_if_present(&codex_dst, &fname_str);
+            }
+        }
+    }
+}
+
+fn purge_openai_external_correlation_traces(store: &StateStore) {
+    let http_root = store.paths.home.join("Library/HTTPStorages");
+    if http_root.is_dir() {
+        for rel in [
+            "com.openai.codex",
+            "com.openai.codex.binarycookies",
+            "com.openai.chat",
+            "com.openai.chat.binarycookies",
+            "com.openai.sky.CUAService",
+            "com.openai.sky.CUAService.binarycookies",
+            "com.openai.sky.CUAService.cli",
+            "com.openai.sky.CUAService.cli.binarycookies",
+        ] {
+            remove_entry_if_present(&http_root, rel);
+        }
+    }
+
+    let prefs_root = store.paths.home.join("Library/Preferences");
+    if prefs_root.is_dir() {
+        if let Ok(entries) = fs::read_dir(&prefs_root) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name();
+                let fname_str = fname.to_string_lossy();
+                if fname_str.starts_with("com.openai.chat.RemoteFeatureFlags.")
+                    && fname_str.ends_with(".plist")
+                {
+                    remove_entry_if_present(&prefs_root, &fname_str);
+                }
+            }
+        }
+        for cua_plist in [
+            "com.openai.sky.CUAService.plist",
+            "com.openai.sky.CUAService.cli.plist",
+        ] {
+            let plist_path = prefs_root.join(cua_plist);
+            if fs::symlink_metadata(&plist_path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                && store.guarded(&plist_path).is_ok()
+            {
+                for statsig_key in [
+                    "com.Statsig.InternalStore.stableIDKey",
+                    "com.Statsig.InternalStore.localStorageKeyV2",
+                    "com.Statsig.InternalStore.cacheKeyMappingKey",
+                ] {
+                    let _ = std::process::Command::new("/usr/libexec/PlistBuddy")
+                        .arg("-c")
+                        .arg(format!("Delete :{statsig_key}"))
+                        .arg(&plist_path)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                }
+            }
+        }
+    }
+
+    // On real host switches, clear any stale Keychain `Codex Auth` entry so `~/.codex/auth.json`
+    // remains the single authoritative credential source.
+    if std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .as_deref()
+        == Some(store.paths.home.as_path())
+    {
+        let _ = std::process::Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", "Codex Auth"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
 /// Wipes outgoing per-account storage (`Cookies`, `IndexedDB`, `DIPS`, `Local Storage`,
-/// `Session Storage`, `SharedStorage`) AND cross-session correlation caches (`Cache` ETags,
-/// `Shared Dictionary`, `Service Worker`, `Network Persistent State` QUIC tickets) from
-/// `Application Support/Codex` before installing another slot or starting a fresh login.
+/// `Session Storage`, `SharedStorage`), Codex sessions & SQLite state databases, AND
+/// external `HTTPStorages` / `Statsig` plists before installing another slot or fresh login.
 fn purge_codex_active_cross_account_state(store: &StateStore) {
+    purge_codex_workspace_runtime_state(store);
+    purge_openai_external_correlation_traces(store);
     let app_dst = active_codex_app_support_dir(store);
     if !app_dst.is_dir() || store.guarded(&app_dst).is_err() {
         return;
@@ -956,6 +1276,7 @@ fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path
             }
         }
     }
+    restore_codex_workspace_from_slot(store, slot)?;
     Ok(())
 }
 
@@ -994,6 +1315,7 @@ fn reset_active_for_fresh_login(store: &StateStore) -> Result<String> {
 /// 3. Atomically installs target slot's credential bundle (or resets active credentials with a
 ///    brand-new isolated `installation_id` when switching into an empty slot to sign in a new account).
 pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<Value> {
+    check_external_codex_mutation_locks(store)?;
     let state = read_bundle_state(store);
     let active_reading = inspect_codex_auth(store, &active_codex_dir(store));
 
@@ -1018,6 +1340,7 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                 },
             };
             if can_writeback {
+                let _ = snapshot_codex_workspace_to_slot(store, prev_slot);
                 if let Ok(stage) = temp_stage_dir(store, &format!("wb-{}", prev_slot.label())) {
                     if let Ok(wb_meta) = stage_active_chatgpt_to_dir(
                         store,
@@ -1050,6 +1373,7 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
         // First time binding already-signed-in native profile into Slot A
         let stage = temp_stage_dir(store, "init-A")?;
         let meta = stage_active_chatgpt_to_dir(store, Slot::A, &stage, None)?;
+        snapshot_codex_workspace_to_slot(store, Slot::A)?;
         publish_staged_bundle(store, Slot::A, &stage, &meta)?;
         (false, meta.email, meta.plan_type, meta.device_id_short)
     } else {
@@ -1453,25 +1777,34 @@ mod tests {
         )
         .unwrap();
 
-        // Switch to empty Slot B (fresh login): must auto-write-back `rt_v2_rotated` to A,
-        // preserve `sessions/keep.jsonl`, clear active `auth.json`, wipe Slot A's `IndexedDB`,
-        // `DIPS`, and HTTP ETag `Cache/`, and mint distinct `installation_id` + executor ID!
+        // Switch to empty Slot B (fresh login): must auto-write-back `rt_v2_rotated` AND Slot A's
+        // `sessions/` to A's isolated workspace, wipe `sessions/` from active `~/.codex` so zero
+        // Slot A session UUIDs / encrypted_content leak to Slot B, clear active `auth.json`, wipe
+        // Slot A's `IndexedDB`, `DIPS`, and HTTP ETag `Cache/`, and mint distinct device IDs!
         let sw_b = switch_chatgpt_bundle_files(&store, Slot::B).unwrap();
         assert_eq!(sw_b["fresh_login"], true);
         assert!(!codex.join("auth.json").exists());
         assert!(!app_sup.join("Default/IndexedDB").exists(), "Slot A IndexedDB must be wiped on switch to B");
         assert!(!app_sup.join("Default/DIPS").exists(), "Slot A DIPS must be wiped on switch to B");
         assert!(!app_sup.join("Default/Cache").exists(), "HTTP ETag Cache must be purged on switch");
-        assert_eq!(fs::read_to_string(codex.join("sessions/keep.jsonl")).unwrap(), "shared history");
+        assert!(
+            !codex.join("sessions/keep.jsonl").exists(),
+            "Slot A sessions must be physically isolated from Slot B"
+        );
         let new_dev = read_device_id_short(&store, &codex.join("installation_id")).unwrap();
         assert_ne!(new_dev, "11111111");
         let new_exec = fs::read_to_string(app_sup.join(".codex-tpp-local-executor-installation-id")).unwrap();
         assert_ne!(new_exec.trim(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 
         // Switch back to Slot A: must restore rotated `rt_v2_rotated`, original `11111111` device ID,
-        // original executor ID, AND Slot A's isolated `IndexedDB` + `DIPS`!
+        // original executor ID, Slot A's isolated `sessions/keep.jsonl`, AND `IndexedDB` + `DIPS`!
         let sw_a = switch_chatgpt_bundle_files(&store, Slot::A).unwrap();
         assert_eq!(sw_a["fresh_login"], false);
+        assert_eq!(
+            fs::read_to_string(codex.join("sessions/keep.jsonl")).unwrap(),
+            "shared history",
+            "Slot A sessions must be restored intact when switching back to Slot A"
+        );
         let restored: Value = serde_json::from_slice(&fs::read(codex.join("auth.json")).unwrap()).unwrap();
         assert_eq!(restored["tokens"]["refresh_token"], "rt_v2_rotated");
         assert_eq!(
@@ -1503,6 +1836,119 @@ mod tests {
             assert!(!raw.windows(b"rt_v2_rotated".len()).any(|w| w == b"rt_v2_rotated"));
             assert!(!raw.windows(b"statsig_stable_id_slot_A".len()).any(|w| w == b"statsig_stable_id_slot_A"));
         }
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_slot_switch_isolates_sqlite_global_state_scrubs_external_cookies_statsig_and_honors_locks() {
+        let root = std::env::temp_dir().join(format!("cw-gpt-iso-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        let codex = store.paths.home.join(".codex");
+        fs::create_dir_all(codex.join("sessions/2026/12/07")).unwrap();
+        fs::create_dir_all(codex.join("archived_sessions")).unwrap();
+        fs::create_dir_all(codex.join("cache")).unwrap();
+
+        // Static shared config vs Slot A runtime state & SQLite databases
+        fs::write(codex.join("AGENTS.md"), "# Shared Repo Rules").unwrap();
+        fs::write(codex.join("config.toml"), "model = \"gpt-5\"\n").unwrap();
+        fs::write(
+            codex.join("sessions/2026/12/07/rollout-a.jsonl"),
+            r#"{"payload":{"creator_account_id":"acct_alpha","encrypted_content":"cipher_a"}}"#,
+        )
+        .unwrap();
+        fs::write(codex.join("history.jsonl"), r#"{"session_id":"sess-a"}"#).unwrap();
+        fs::write(codex.join("state_5.sqlite"), b"sqlite-slot-a-threads").unwrap();
+        fs::write(codex.join("thread_history_1.sqlite"), b"sqlite-slot-a-items").unwrap();
+        fs::write(codex.join("logs_2.sqlite"), b"ephemeral-70mb-debug-log").unwrap();
+        fs::write(codex.join("cache/model_etag.json"), b"etag-a").unwrap();
+        fs::write(
+            codex.join(".codex-global-state.json"),
+            serde_json::to_vec(&json!({
+                "electron-local-remote-control-installation-id": "rc-id-same",
+                "electron-owner-atoms:alpha": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Seed external macOS HTTPStorages & Preferences residue
+        let http_dir = store.paths.home.join("Library/HTTPStorages");
+        let prefs_dir = store.paths.home.join("Library/Preferences");
+        fs::create_dir_all(&http_dir).unwrap();
+        fs::create_dir_all(&prefs_dir).unwrap();
+        fs::write(http_dir.join("com.openai.codex.binarycookies"), b"cf_bm_a").unwrap();
+        fs::write(
+            prefs_dir.join("com.openai.chat.RemoteFeatureFlags.11111111-2222-3333-4444-555555555555.plist"),
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>",
+        )
+        .unwrap();
+        fs::write(
+            prefs_dir.join("com.openai.sky.CUAService.cli.plist"),
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>com.Statsig.InternalStore.stableIDKey</key><string>stable-a</string><key>KeepKey</key><string>ok</string></dict></plist>",
+        )
+        .unwrap();
+
+        let jwt_a = make_fake_jwt(&json!({
+            "email": "alpha@example.com",
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "plus" }
+        }));
+        fs::write(
+            codex.join("auth.json"),
+            serde_json::to_vec(&json!({
+                "auth_mode": "chatgpt",
+                "tokens": { "id_token": jwt_a, "access_token": "acc_a", "refresh_token": "rt_a" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Active external `.cockpit-profile-mutation-locks` file must block concurrent mutation
+        let ext_lock_dir = codex.join(".cockpit-profile-mutation-locks");
+        fs::create_dir_all(&ext_lock_dir).unwrap();
+        fs::write(ext_lock_dir.join("active.lock"), b"locked").unwrap();
+        assert_eq!(
+            save_chatgpt_bundle(&store, Slot::A, None).unwrap_err().code,
+            "external_codex_switcher_locked"
+        );
+        fs::remove_file(ext_lock_dir.join("active.lock")).unwrap();
+
+        // Save Slot A and switch to empty Slot B
+        save_chatgpt_bundle(&store, Slot::A, None).unwrap();
+        let sw_b = switch_chatgpt_bundle_files(&store, Slot::B).unwrap();
+        assert_eq!(sw_b["fresh_login"], true);
+
+        // Slot B must see ZERO Slot A sessions, SQLite DBs, global state, logs, HTTPStorages, or Statsig IDs!
+        assert!(!codex.join("sessions").exists());
+        assert!(!codex.join("history.jsonl").exists());
+        assert!(!codex.join("state_5.sqlite").exists());
+        assert!(!codex.join("thread_history_1.sqlite").exists());
+        assert!(!codex.join(".codex-global-state.json").exists());
+        assert!(!codex.join("logs_2.sqlite").exists());
+        assert!(!codex.join("cache").exists());
+        // Static user config remains untouched
+        assert_eq!(fs::read_to_string(codex.join("AGENTS.md")).unwrap(), "# Shared Repo Rules");
+        assert_eq!(fs::read_to_string(codex.join("config.toml")).unwrap(), "model = \"gpt-5\"\n");
+        // External traces scrubbed
+        assert!(!http_dir.join("com.openai.codex.binarycookies").exists());
+        assert!(!prefs_dir
+            .join("com.openai.chat.RemoteFeatureFlags.11111111-2222-3333-4444-555555555555.plist")
+            .exists());
+        let scrubbed_plist = fs::read_to_string(prefs_dir.join("com.openai.sky.CUAService.cli.plist")).unwrap();
+        assert!(!scrubbed_plist.contains("stableIDKey"), "{scrubbed_plist}");
+        assert!(scrubbed_plist.contains("KeepKey"), "{scrubbed_plist}");
+
+        // Switch back to Slot A: Slot A's sessions, `state_5.sqlite`, `thread_history_1.sqlite`,
+        // `history.jsonl`, and `.codex-global-state.json` restore bit-for-bit!
+        switch_chatgpt_bundle_files(&store, Slot::A).unwrap();
+        assert!(codex.join("sessions/2026/12/07/rollout-a.jsonl").is_file());
+        assert_eq!(fs::read(codex.join("state_5.sqlite")).unwrap(), b"sqlite-slot-a-threads");
+        assert_eq!(
+            fs::read(codex.join("thread_history_1.sqlite")).unwrap(),
+            b"sqlite-slot-a-items"
+        );
+        assert!(codex.join(".codex-global-state.json").is_file());
 
         fs::remove_dir_all(root).unwrap();
     }

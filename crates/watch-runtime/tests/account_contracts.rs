@@ -983,3 +983,231 @@ fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_p
     assert_eq!(after_a["oauthAccount"]["emailAddress"], "slot-a@example.com");
     assert_eq!(fs::read_to_string(active.join("Cookies")).unwrap(), "secret-cookie-slot-A");
 }
+
+#[test]
+fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_and_gates() {
+    use agent_watch_core::processes::LaunchTarget;
+    use agent_watch_runtime::{
+        accounts::{claude_slot_b_config_dir, prepare_claude_cli_slot_environment},
+        managed_entry::DesktopManagedEntrySpec,
+    };
+
+    let f = Fixture::new();
+    let mut store = observed_store(&f);
+    let home = store.storage.paths.home.clone();
+    let active = store.storage.paths.active();
+
+    // Seed Claude Desktop active profile for Slot A (`uuid-a`), including Cowork data,
+    // cross-account residue in `ant-device-registry.json`, `ccd-ids.json`, and external HTTPStorages.
+    file(&active.join("Cookies"), "cookie-a");
+    file(
+        &active.join("config.json"),
+        r#"{"windowSizeWasSignedIn":true,"lastKnownAccountUuid":"uuid-a"}"#,
+    );
+    file(
+        &active.join("ant-device-registry.json"),
+        r#"{"uuid-a":"dev-a","uuid-stale-other":"dev-other"}"#,
+    );
+    file(&active.join("ccd-ids.json"), r#"{"salt":"shared-salt-1"}"#);
+    file(
+        &active.join("local-agent-mode-sessions/uuid-a/org-a/scheduled-tasks.json"),
+        r#"{"scheduledTasks":["daily-report"]}"#,
+    );
+    file(
+        &active.join("local-agent-mode-sessions/skills-plugin/morning/SKILL.md"),
+        "# Morning Skill",
+    );
+    file(
+        &active.join("local-agent-mode-sessions/uuid-a/.venv/bin/python"),
+        "skipped-venv",
+    );
+    file(
+        &home.join("Library/HTTPStorages/com.anthropic.claudefordesktop.binarycookies"),
+        "cf-cookie-slot-a",
+    );
+
+    // Seed both `~/.claude.json` and `~/.claude/.claude.json` + shared `skills` + `settings.json`
+    let outer_json = home.join(".claude.json");
+    let inner_json = home.join(".claude/.claude.json");
+    file(&home.join(".claude/skills/demo/SKILL.md"), "shared-skill");
+    file(&home.join(".claude/cache/ephemeral.bin"), "stale-cache");
+    file(
+        &home.join(".claude/settings.json"),
+        r#"{"model":"opus","env":{"ANTHROPIC_API_KEY":"leaked-key","SAFE_FLAG":"1"}}"#,
+    );
+    fs::write(
+        &outer_json,
+        serde_json::to_vec(&serde_json::json!({
+            "oauthAccount": { "emailAddress": "slot-a@example.com", "accountUuid": "uuid-a" },
+            "userID": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+            "machineID": "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111",
+            "cachedExperimentData": { "exp": 1 },
+            "cachedFeatureFlags": { "flag": true },
+            "clientDataCacheSlots": { "s": 1 },
+            "orgModelDefaultCache": { "org": "opus" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &inner_json,
+        serde_json::to_vec(&serde_json::json!({
+            "userID": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+            "machineID": "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111",
+            "firstStartTime": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let read = read_current(&mut store, "slot-a@example.com");
+    store.save_current("A", &read).unwrap();
+
+    // Slot A CLI config dir is `None` (default `~/.claude`), and Seatbelt blocks Slot B's root.
+    assert!(
+        prepare_claude_cli_slot_environment(&store.storage, |_| None)
+            .unwrap()
+            .is_none()
+    );
+    let denies_a =
+        DesktopManagedEntrySpec::target_deny_read_write_paths(LaunchTarget::ClaudeCli, false, &home);
+    assert!(denies_a.contains(&claude_slot_b_config_dir(&home).to_string_lossy().into_owned()));
+
+    // Switch to empty Slot B
+    let mut switcher = AccountStore::new(
+        f.storage(),
+        Fake {
+            running: false,
+            launch_fails: false,
+            clones: 0,
+            fail_preflight: false,
+            fail_stage: None,
+            quits: 0,
+        },
+    );
+    switcher.switch("B", &config(), false).unwrap();
+
+    // External HTTPStorages cookie and `.claude/cache` must be wiped on switch
+    assert!(!home
+        .join("Library/HTTPStorages/com.anthropic.claudefordesktop.binarycookies")
+        .exists());
+    assert!(!home.join(".claude/cache").exists());
+    // Slot A Cowork sessions must NOT appear in fresh Slot B
+    assert!(!active.join("local-agent-mode-sessions").exists());
+
+    // Both `~/.claude.json` and `~/.claude/.claude.json` must have fresh distinct `machineID` & `userID`
+    // and zero experiment caches
+    let outer_b: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
+    let inner_b: serde_json::Value = serde_json::from_slice(&fs::read(&inner_json).unwrap()).unwrap();
+    assert_ne!(
+        outer_b["machineID"].as_str().unwrap(),
+        "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
+    );
+    assert_eq!(outer_b["machineID"], inner_b["machineID"]);
+    assert_eq!(outer_b["userID"], inner_b["userID"]);
+    assert!(outer_b.get("cachedExperimentData").is_none());
+    assert!(outer_b.get("cachedFeatureFlags").is_none());
+    assert!(outer_b.get("clientDataCacheSlots").is_none());
+    assert!(outer_b.get("orgModelDefaultCache").is_none());
+
+    // Slot B CLI environment maps to `~/.cache/io.darwin.webcache/claude/b`, symlinks `skills/`,
+    // strips `ANTHROPIC_API_KEY` from `settings.json`, blocks auth env conflicts, and Seatbelt-blinds `~/.claude/projects`!
+    assert_eq!(
+        prepare_claude_cli_slot_environment(&store.storage, |k| {
+            (k == "ANTHROPIC_API_KEY").then(|| "sk-ant-conflict".into())
+        })
+        .unwrap_err()
+        .code,
+        "cli_auth_env_conflict"
+    );
+    assert_eq!(
+        prepare_claude_cli_slot_environment(&store.storage, |k| {
+            (k == "CLAUDE_CONFIG_DIR").then(|| home.join(".claude").to_string_lossy().into_owned())
+        })
+        .unwrap_err()
+        .code,
+        "cli_config_dir_conflict"
+    );
+    let slot_b_dir = prepare_claude_cli_slot_environment(&store.storage, |_| None)
+        .unwrap()
+        .expect("Slot B must use dedicated CLAUDE_CONFIG_DIR");
+    assert_eq!(slot_b_dir, claude_slot_b_config_dir(&home));
+    assert!(slot_b_dir.join("skills/demo/SKILL.md").is_file());
+    let b_settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(slot_b_dir.join("settings.json")).unwrap()).unwrap();
+    assert!(b_settings["env"].get("ANTHROPIC_API_KEY").is_none());
+    assert_eq!(b_settings["env"]["SAFE_FLAG"], "1");
+
+    let denies_b =
+        DesktopManagedEntrySpec::target_deny_read_write_paths(LaunchTarget::ClaudeCli, false, &home);
+    assert!(denies_b.contains(&home.join(".claude/projects").to_string_lossy().into_owned()));
+    assert!(denies_b.contains(&home.join(".claude.json").to_string_lossy().into_owned()));
+    assert!(!denies_b.contains(&slot_b_dir.to_string_lossy().into_owned()));
+
+    // Simulate Slot B leaving a colliding `ccd-ids.json` salt in active before switching back to Slot A
+    file(&active.join("ccd-ids.json"), r#"{"salt":"shared-salt-1"}"#);
+
+    // Switch back to Slot A: Cowork sessions restore intact (minus `.venv`), `uuid-stale-other` is
+    // pruned from `ant-device-registry.json`, colliding `ccd-ids.json` is cleared for native regen,
+    // and Slot A's original `machineID` restores!
+    switcher.switch("A", &config(), false).unwrap();
+    assert_eq!(
+        fs::read_to_string(
+            active.join("local-agent-mode-sessions/uuid-a/org-a/scheduled-tasks.json")
+        )
+        .unwrap(),
+        r#"{"scheduledTasks":["daily-report"]}"#
+    );
+    assert!(active
+        .join("local-agent-mode-sessions/skills-plugin/morning/SKILL.md")
+        .is_file());
+    assert!(!active
+        .join("local-agent-mode-sessions/uuid-a/.venv")
+        .exists());
+    assert!(
+        !active.join("ccd-ids.json").exists(),
+        "colliding ccd-ids.json salt must be removed so official client regenerates a fresh salt"
+    );
+    let reg_a: serde_json::Value =
+        serde_json::from_slice(&fs::read(active.join("ant-device-registry.json")).unwrap())
+            .unwrap();
+    assert_eq!(reg_a["uuid-a"], "dev-a");
+    assert!(reg_a.get("uuid-stale-other").is_none());
+
+    let outer_a: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
+    assert_eq!(
+        outer_a["machineID"],
+        "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
+    );
+
+    // Verify active CLI process gate (`cli_still_running`) blocks switch before mutating state
+    struct BusyCliOs;
+    impl AccountOs for BusyCliOs {
+        fn claude_version(&mut self) -> agent_watch_core::error::Result<Option<String>> {
+            Ok(Some("1.0".into()))
+        }
+        fn quit_claude(&mut self) -> agent_watch_core::error::Result<()> {
+            panic!("must not quit desktop when terminal CLI is still active")
+        }
+        fn claude_running(&mut self) -> agent_watch_core::error::Result<bool> {
+            Ok(false)
+        }
+        fn launch_claude(&mut self) -> agent_watch_core::error::Result<()> {
+            Ok(())
+        }
+        fn preflight(&mut self) -> agent_watch_core::error::Result<()> {
+            Ok(())
+        }
+        fn active_cli_pids(&mut self) -> agent_watch_core::error::Result<Vec<u32>> {
+            Ok(vec![42424])
+        }
+    }
+    let mut blocked_switcher = AccountStore::new(f.storage(), BusyCliOs);
+    assert_eq!(
+        blocked_switcher
+            .switch_with_options("B", &config(), true, false)
+            .unwrap_err()
+            .code,
+        "cli_still_running"
+    );
+}

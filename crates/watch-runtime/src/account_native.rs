@@ -82,6 +82,21 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
         }
         Ok(())
     }
+    fn active_cli_pids(&mut self) -> Result<Vec<u32>> {
+        crate::process_exit::active_family_cli_pids(
+            &self.desktop.runner,
+            &self.storage.paths,
+            "claude",
+            true,
+        )
+    }
+    fn verify_quiet_switch_passport(&mut self, target: &str) -> Result<()> {
+        crate::slot_passport_store::verify_quiet_switch_slot_passport_gate(
+            &self.storage,
+            "claude",
+            target,
+        )
+    }
     fn clone_file(&mut self, source: &std::path::Path, target: &std::path::Path) -> Result<bool> {
         crate::accounts::clone_regular_file(source, target)
     }
