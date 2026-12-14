@@ -716,6 +716,7 @@ where
     }
 
     cleanup_stale_chromium_singleton_locks(&profile_dir);
+    crate::browser_geolocation::enforce_chromium_profile_geolocation_disabled(&profile_dir)?;
 
     let sibling_slot = if norm_slot == "A" { "B" } else { "A" };
     let sibling_dir = slot_profile_dir_path(storage, spec.webcache_ns, sibling_slot)?;
@@ -948,6 +949,17 @@ mod tests {
         cleanup_stale_chromium_singleton_locks(&claude_a);
         assert!(fs::symlink_metadata(claude_a.join("SingletonLock")).is_err());
         assert!(fs::symlink_metadata(claude_a.join("SingletonCookie")).is_err());
+
+        crate::browser_geolocation::enforce_chromium_profile_geolocation_disabled(&claude_a)
+            .unwrap();
+        let prefs: Value = serde_json::from_slice(
+            &fs::read(claude_a.join("Default/Preferences")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            prefs.pointer("/profile/default_content_setting_values/geolocation"),
+            Some(&json!(2))
+        );
 
         let _ = fs::remove_dir_all(root);
     }

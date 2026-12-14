@@ -12,7 +12,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub const CHECKS: [(&str, &str); 16] = [
+pub const CHECKS: [(&str, &str); 18] = [
     ("desktop_compatibility", "桌面启动兼容性"),
     ("proxy", "代理内核"),
     ("tun", "TUN 网卡"),
@@ -20,6 +20,8 @@ pub const CHECKS: [(&str, &str); 16] = [
     ("ip_history", "IP 一致性"),
     ("timezone", "时区"),
     ("locale", "地区与日期格式"),
+    ("location", "系统地理定位"),
+    ("browser_location", "浏览器定位服务"),
     ("ipv6", "IPv6 策略"),
     ("dns", "DNS"),
     ("stun", "UDP/STUN 出口"),
@@ -470,9 +472,98 @@ pub fn evaluate_target(
         "本机环境",
     ));
     let require_ipv6_off = config.require_ipv6_off_for(target);
+    let require_location_off = config.require_location_off_for(target);
+    let require_browser_location_off = config.require_browser_location_off_for(target);
     let require_dns = config.require_dns_for(target);
     let require_stun = config.require_stun_for(target);
     let require_pinned_rules = config.require_pinned_rules_for(target);
+    if let Some(raw_loc) = local.get("location").filter(|v| !v.is_null()) {
+        let raw_state = raw_loc
+            .as_str()
+            .unwrap_or_else(|| text(raw_loc, "state"))
+            .trim();
+        let (loc_state, loc_detail) = match raw_state {
+            "ok" => (
+                "ok",
+                "系统定位服务已关闭（已阻断 Wi-Fi BSSID 物理定位与自动时区回跳风险）",
+            ),
+            "fail" if require_location_off => (
+                "fail",
+                "系统定位服务未关闭，可能通过周边 Wi-Fi 暴露真实物理位置；请前往系统设置关闭",
+            ),
+            "fail" => (
+                "warn",
+                "系统定位服务未关闭（当前策略设为仅提醒，建议前往系统设置关闭以防物理位置暴露）",
+            ),
+            _ => ("unknown", "未能确认 macOS 系统定位服务开关状态"),
+        };
+        rows.push(row(
+            "location",
+            loc_state,
+            loc_detail,
+            require_location_off,
+            "macOS CoreLocation 系统总开关",
+        ));
+    }
+    if let Some(raw_browser_loc) = local.get("browser_location").filter(|v| !v.is_null()) {
+        let raw_state = raw_browser_loc
+            .as_str()
+            .unwrap_or_else(|| text(raw_browser_loc, "state"))
+            .trim();
+        let custom_detail = text(raw_browser_loc, "detail").trim();
+        let (b_state, b_detail) = match raw_state {
+            "ok" => (
+                "ok",
+                if custom_detail.is_empty() {
+                    "本机已装浏览器均已关闭网站定位权限（受控隔离浏览器启动时亦自动强制锁死定位）"
+                        .to_string()
+                } else {
+                    custom_detail.to_string()
+                },
+            ),
+            "fail" if require_browser_location_off => (
+                "fail",
+                if custom_detail.is_empty() {
+                    "检测到本机浏览器未关闭网站定位权限，请在浏览器设置中设为「不允许网站查看您的位置」"
+                        .to_string()
+                } else {
+                    custom_detail.to_string()
+                },
+            ),
+            "fail" => (
+                "warn",
+                if custom_detail.is_empty() {
+                    "检测到本机浏览器未关闭网站定位权限（当前策略设为仅提醒，未阻断启动）"
+                        .to_string()
+                } else {
+                    format!("{custom_detail}（当前策略设为仅提醒，未阻断启动）")
+                },
+            ),
+            _ => (
+                "unknown",
+                if custom_detail.is_empty() {
+                    "未能确认本机浏览器网站定位权限状态".to_string()
+                } else {
+                    custom_detail.to_string()
+                },
+            ),
+        };
+        let mut b_row = row(
+            "browser_location",
+            b_state,
+            b_detail,
+            require_browser_location_off,
+            "本机已安装浏览器定位权限只读检查；受控隔离浏览器启动时自动强制锁死定位",
+        );
+        if let Some(url) = raw_browser_loc
+            .get("settings_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            b_row["settings_url"] = json!(url.trim());
+        }
+        rows.push(b_row);
+    }
     rows.push(row(
         "ipv6",
         text(local, "ipv6"),
@@ -842,9 +933,12 @@ pub fn evaluate_target(
         "预检通过，仅限当前策略和采样范围".into()
     };
     let mut result = json!({"schema":1,"observed_at":now,"expires_at":now+30.0,"context":local.get("context").unwrap_or(&json!("")),"policy":policy,
-        "rows":rows,"ready":blocked.is_empty() && config.enabled,"blocked":blocked,"message":message,"ip_intel":online.get("ip_intel").cloned().unwrap_or(Value::Null),"netcoffee_lookup":online["netcoffee_lookup"],
+        "rows":rows,"ready":blocked.is_empty() && config.enabled,"blocked":blocked,"message":message,"netcoffee_lookup":online["netcoffee_lookup"],
         "source_notices":p::source_notices(online),"egress_reference":{"ip":address,"country":country,"timezone":measured["timezone"],"checked_at":now,
         "context":local.get("context").unwrap_or(&json!(""))},"facts":automatic});
+    if let Some(ip_intel) = online.get("ip_intel") {
+        result["ip_intel"] = ip_intel.clone();
+    }
     if !target.protected() {
         result["launch_target"] = json!(target);
         result["authorization_scope"] = json!("observation");
@@ -1196,5 +1290,139 @@ mod managed_vpn_audit_tests {
         )
         .unwrap();
         assert_eq!(eval_confirmed["ready"], json!(true));
+    }
+
+    #[test]
+    fn system_and_browser_geolocation_gates_block_by_default_and_downgrade_to_warn_when_disabled() {
+        let mut cfg = Config::default_for_new_install();
+        cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
+        cfg.require_ipv6_off = false;
+        cfg.require_english = false;
+
+        let zones: ZoneCatalog = serde_json::from_value(json!({
+            "US": ["America/Los_Angeles"]
+        }))
+        .unwrap();
+        let online_ok = json!({
+            "trace": {"ip": "106.154.12.34", "loc": "US"},
+            "geo": {"ip": "106.154.12.34", "country": "US", "timezone": "America/Los_Angeles"},
+            "service_responses": {
+                "claude": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": 100.0},
+                "api": {"status": "ok", "transport_reached": true, "http_status": 401, "queried_at": 100.0}
+            }
+        });
+        let make_local = |loc: &str, browser_loc: Value| {
+            json!({
+                "mode": "managed-vpn",
+                "proxy": "ok",
+                "tun": "not_required",
+                "rules": {"state": "ok", "detail": "单节点强制出站"},
+                "timezone": "America/Los_Angeles",
+                "locale": "en_US",
+                "date_format": {
+                    "state": "available",
+                    "configured_locale": "en_US",
+                    "patterns": {"short": "M/d/yy", "medium": "MMM d, y", "long": "MMMM d, y"},
+                    "reference_patterns": {
+                        "en_US": {"short": "M/d/yy", "medium": "MMM d, y", "long": "MMMM d, y"}
+                    }
+                },
+                "location": loc,
+                "browser_location": browser_loc,
+                "ipv6": "ok",
+                "language": "en-US",
+                "guard": true,
+                "guard_state": "ok",
+                "context": "ctx-geo-1"
+            })
+        };
+
+        // 1. Both system location & browser location OFF -> ready=true
+        let local_all_off = make_local(
+            "ok",
+            json!({"state": "ok", "detail": "Google Chrome (Default) 已关闭网站定位"}),
+        );
+        let eval_ok = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_all_off,
+                online: &online_ok,
+                history: &[],
+                zones: &zones,
+                policy: "pol-geo",
+                now: 1000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-14 11:20:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_ok["ready"], json!(true));
+
+        // 2. System location ON (`fail`) or Browser location ON (`fail`) -> hard-blocks by default
+        let local_both_on = make_local(
+            "fail",
+            json!({
+                "state": "fail",
+                "detail": "Google Chrome (Default) 未关闭网站定位权限",
+                "settings_url": "chrome://settings/content/location"
+            }),
+        );
+        let eval_blocked = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_both_on,
+                online: &online_ok,
+                history: &[],
+                zones: &zones,
+                policy: "pol-geo",
+                now: 1000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-14 11:20:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_blocked["ready"], json!(false));
+        let blocked_ids = eval_blocked["blocked"].as_array().unwrap();
+        assert!(blocked_ids.contains(&json!("location")));
+        assert!(blocked_ids.contains(&json!("browser_location")));
+        let b_row = eval_blocked["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "browser_location")
+            .unwrap();
+        assert_eq!(b_row["settings_url"], json!("chrome://settings/content/location"));
+
+        // 3. Disabling both gates downgrades to `warn` and unblocks launch
+        cfg.require_location_off = Some(false);
+        cfg.require_browser_location_off = Some(false);
+        let eval_warn = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_both_on,
+                online: &online_ok,
+                history: &[],
+                zones: &zones,
+                policy: "pol-geo",
+                now: 1000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-14 11:20:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_warn["ready"], json!(true));
+        for id in ["location", "browser_location"] {
+            let r = eval_warn["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap();
+            assert_eq!(r["state"], json!("warn"));
+            assert_eq!(r["required"], json!(false));
+        }
     }
 }

@@ -39,6 +39,14 @@ pub struct Config {
     pub gpt_require_dns: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpt_require_pinned_rules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_location_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpt_require_location_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_browser_location_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpt_require_browser_location_off: Option<bool>,
     pub guard_enabled: bool,
     pub timezone_watchdog: bool,
     pub auto_update: bool,
@@ -102,6 +110,10 @@ impl Default for Config {
             gpt_require_stun: None,
             gpt_require_dns: None,
             gpt_require_pinned_rules: None,
+            require_location_off: None,
+            gpt_require_location_off: None,
+            require_browser_location_off: None,
+            gpt_require_browser_location_off: None,
             guard_enabled: false,
             timezone_watchdog: false,
             auto_update: false,
@@ -224,6 +236,32 @@ impl Config {
         }
     }
 
+    pub fn effective_require_location_off(&self) -> bool {
+        self.require_location_off.unwrap_or(true)
+    }
+
+    pub fn require_location_off_for(&self, target: crate::processes::LaunchTarget) -> bool {
+        if Self::is_openai_target(target) {
+            self.gpt_require_location_off
+                .unwrap_or_else(|| self.effective_require_location_off())
+        } else {
+            self.effective_require_location_off()
+        }
+    }
+
+    pub fn effective_require_browser_location_off(&self) -> bool {
+        self.require_browser_location_off.unwrap_or(true)
+    }
+
+    pub fn require_browser_location_off_for(&self, target: crate::processes::LaunchTarget) -> bool {
+        if Self::is_openai_target(target) {
+            self.gpt_require_browser_location_off
+                .unwrap_or_else(|| self.effective_require_browser_location_off())
+        } else {
+            self.effective_require_browser_location_off()
+        }
+    }
+
     pub fn from_value(value: Value) -> Result<Self> {
         let incoming = value.as_object().ok_or_else(|| invalid("配置必须是对象"))?;
         let mut defaults =
@@ -243,6 +281,10 @@ impl Config {
             "gpt_require_stun",
             "gpt_require_dns",
             "gpt_require_pinned_rules",
+            "require_location_off",
+            "gpt_require_location_off",
+            "require_browser_location_off",
+            "gpt_require_browser_location_off",
             "auto_adopt_claude_desktop",
             "auto_adopt_openai_desktop",
         ] {
@@ -259,6 +301,10 @@ impl Config {
                     | "gpt_require_stun"
                     | "gpt_require_dns"
                     | "gpt_require_pinned_rules"
+                    | "require_location_off"
+                    | "gpt_require_location_off"
+                    | "require_browser_location_off"
+                    | "gpt_require_browser_location_off"
                     | "auto_adopt_claude_desktop"
                     | "auto_adopt_openai_desktop"
             ) {

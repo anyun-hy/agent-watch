@@ -1310,19 +1310,23 @@ struct MandatoryLaunchPreflightSheet: View {
 
     private var gateRowEgress: some View {
         let eval = activeEvaluation
+        let egressGateIDs: Set<String> = ["egress", "ip_history", "timezone", "locale", "ipv6", "language", "location", "browser_location"]
         let egressRow = eval?.rows.first(where: { $0.id == "egress" })
-        let blocked = eval?.blocked.contains(where: { ["egress", "ip_history", "timezone", "locale", "ipv6", "language"].contains($0) }) == true
+        let blocked = eval?.blocked.contains(where: { egressGateIDs.contains($0) }) == true
         let ipDriftBlocked = eval?.blocked.contains("ip_history") == true
+        let locationBlocked = eval?.blocked.contains("location") == true
+        let browserLocationRow = eval?.rows.first(where: { $0.id == "browser_location" })
+        let browserLocationBlocked = eval?.blocked.contains("browser_location") == true
         let ipText = eval?.egress_reference?.ip ?? egressRow?.current ?? "待采样"
         let ccText = eval?.egress_reference?.country ?? ""
         let summary = eval == nil ? "核验中…" : (blocked ? "存在阻断" : "\(ipText)\(ccText.isEmpty ? "" : " · \(ccText)")")
         let detail: String = {
             if let eval {
-                let failedRows = eval.rows.filter { eval.blocked.contains($0.id) && ["egress", "ip_history", "timezone", "locale", "ipv6", "language"].contains($0.id) }
+                let failedRows = eval.rows.filter { eval.blocked.contains($0.id) && egressGateIDs.contains($0.id) }
                 if let first = failedRows.first {
                     return "\(first.name)：\(first.detail)"
                 }
-                return "出口地区非高危区 · 时区/地区格式/IPv6 与环境设置一致"
+                return "出口地区非高危区 · 时区/地区格式/定位关闭/IPv6 与环境设置一致"
             }
             return "正在探测当前代理出口 IP 与本机系统环境对齐状态…"
         }()
@@ -1333,7 +1337,23 @@ struct MandatoryLaunchPreflightSheet: View {
                 HStack(spacing: 6) {
                     Text("① 实测出口 IP 与系统环境对齐").font(WatchTypography.captionStrong)
                     Spacer()
-                    if ipDriftBlocked {
+                    if locationBlocked {
+                        Button("前往关闭定位…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    } else if browserLocationBlocked {
+                        Button("复制浏览器定位设置") {
+                            let url = browserLocationRow?.settings_url ?? "chrome://settings/content/location"
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(url, forType: .string)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    } else if ipDriftBlocked {
                         Button("核准此新 IP") {
                             Task {
                                 _ = await store.confirmBaseline()

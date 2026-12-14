@@ -18,6 +18,7 @@ pub mod audit_store;
 pub mod audit_process;
 pub mod background_evidence;
 pub mod bgp_topology_collector;
+pub mod browser_geolocation;
 pub mod build_identity;
 pub mod channel_enforcer;
 mod channel_history;

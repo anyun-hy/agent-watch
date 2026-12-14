@@ -1459,6 +1459,7 @@ struct EnvironmentCheckTile: View {
     @State private var presentation = EnvironmentDetailPresentation()
     @State private var previewTask: Task<Void, Never>?
     @State private var closeTask: Task<Void, Never>?
+    @State private var copiedBrowserGeoURL = false
     private var tint: Color {
         if stale || row.state == "info" || row.state == "cached" { return p.secondary }
         return row.state == "ok" ? p.mint : row.state == "fail" ? p.red : p.amber
@@ -1588,6 +1589,40 @@ struct EnvironmentCheckTile: View {
                                 .controlSize(.small)
                                 Text("点击卡片查看完整轨迹")
                                     .font(WatchTypography.small).foregroundStyle(p.secondary)
+                            }
+                            .padding(.top, 2)
+                        }
+                        if !stale, row.id == "location", (row.state == "fail" || row.state == "warn") {
+                            HStack(spacing: 8) {
+                                Button {
+                                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                } label: {
+                                    Label("前往关闭系统定位…", systemImage: "location.slash.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Text("关闭后点击重新检查")
+                                    .font(WatchTypography.small).foregroundStyle(p.secondary)
+                            }
+                            .padding(.top, 2)
+                        }
+                        if !stale, row.id == "browser_location", (row.state == "fail" || row.state == "warn") {
+                            let targetURL = row.settings_url ?? "chrome://settings/content/location"
+                            HStack(spacing: 8) {
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(targetURL, forType: .string)
+                                    copiedBrowserGeoURL = true
+                                } label: {
+                                    Label(copiedBrowserGeoURL ? "已复制设置地址" : "复制定位设置地址", systemImage: copiedBrowserGeoURL ? "checkmark.circle.fill" : "doc.on.doc")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Text(targetURL)
+                                    .font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
+                                    .lineLimit(1)
                             }
                             .padding(.top, 2)
                         }

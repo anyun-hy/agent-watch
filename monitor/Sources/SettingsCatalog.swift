@@ -31,10 +31,14 @@ enum Setting {
     static let requireDNS = FlagSetting(key: "require_dns")
     static let requireStun = FlagSetting(key: "require_stun")
     static let requirePinnedRules = FlagSetting(key: "require_pinned_rules")
+    static let requireLocationOff = FlagSetting(key: "require_location_off")
+    static let requireBrowserLocationOff = FlagSetting(key: "require_browser_location_off")
     static let gptRequireIPv6Off = FlagSetting(key: "gpt_require_ipv6_off")
     static let gptRequireDNS = FlagSetting(key: "gpt_require_dns")
     static let gptRequireStun = FlagSetting(key: "gpt_require_stun")
     static let gptRequirePinnedRules = FlagSetting(key: "gpt_require_pinned_rules")
+    static let gptRequireLocationOff = FlagSetting(key: "gpt_require_location_off")
+    static let gptRequireBrowserLocationOff = FlagSetting(key: "gpt_require_browser_location_off")
     static let updateURL = TextSetting(key: "update_url")
     static let updatePublicKey = TextSetting(key: "update_public_key")
     static let country = TextSetting(key: "country")
@@ -104,6 +108,12 @@ struct PrelaunchGateDescriptor: Identifiable {
         switch product {
         case .claude:
             return [
+                .init(id: "claude_location", title: "要求系统地理定位已关闭",
+                      detail: "阻断 CoreLocation Wi-Fi 定位与自动时区回跳", symbol: "location.slash",
+                      setting: Setting.requireLocationOff, fallback: nil, badge: nil),
+                .init(id: "claude_browser_location", title: "要求浏览器定位已关闭",
+                      detail: "核验本机浏览器禁止网站获取位置（受控浏览器自动锁死）", symbol: "safari",
+                      setting: Setting.requireBrowserLocationOff, fallback: nil, badge: nil),
                 .init(id: "claude_ipv6", title: "要求 IPv6 已关闭",
                       detail: "防止双栈网络下 IPv6 旁路直连", symbol: "network.slash",
                       setting: Setting.requireIPv6Off, fallback: nil, badge: nil),
@@ -122,6 +132,12 @@ struct PrelaunchGateDescriptor: Identifiable {
             ]
         case .openAI:
             return [
+                .init(id: "gpt_location", title: "要求系统地理定位已关闭",
+                      detail: "阻断 CoreLocation Wi-Fi 定位与自动时区回跳", symbol: "location.slash",
+                      setting: Setting.gptRequireLocationOff, fallback: Setting.requireLocationOff, badge: nil),
+                .init(id: "gpt_browser_location", title: "要求浏览器定位已关闭",
+                      detail: "核验本机浏览器禁止网站获取位置（受控浏览器自动锁死）", symbol: "safari",
+                      setting: Setting.gptRequireBrowserLocationOff, fallback: Setting.requireBrowserLocationOff, badge: nil),
                 .init(id: "gpt_ipv6", title: "要求 IPv6 已关闭",
                       detail: "防止双栈网络下 IPv6 旁路直连", symbol: "network.slash",
                       setting: Setting.gptRequireIPv6Off, fallback: Setting.requireIPv6Off, badge: nil),

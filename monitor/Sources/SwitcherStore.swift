@@ -25,6 +25,7 @@ struct EnvironmentCheckRow: Decodable, Identifiable {
     /// hit or a cached query) rather than a probe from the current round.
     var sample_reused: Bool? = nil
     var query_error: String? = nil
+    var settings_url: String? = nil
 
     // ISP & Network Attribution
     var isp: String? = nil
@@ -73,6 +74,8 @@ struct EnvironmentCheckRow: Decodable, Identifiable {
         case "ip_history": return "arrow.triangle.2.circlepath"
         case "timezone": return "clock"
         case "locale": return "calendar"
+        case "location": return "location.slash"
+        case "browser_location": return "safari"
         case "ipv6": return "6.circle"
         case "dns": return "server.rack"
         case "stun": return "antenna.radiowaves.left.and.right"
@@ -1499,7 +1502,14 @@ final class SwitcherStore: ObservableObject {
     func isOn(_ key: FlagSetting, fallback: FlagSetting? = nil) -> Bool {
         if let value = settings[key.key] as? Bool { return value }
         if let fallback, let fallbackValue = settings[fallback.key] as? Bool { return fallbackValue }
-        if key == Setting.blockExternalBypasses || fallback == Setting.blockExternalBypasses { return true }
+        let defaultTrueKeys: Set<FlagSetting> = [
+            Setting.blockExternalBypasses,
+            Setting.requireLocationOff,
+            Setting.gptRequireLocationOff,
+            Setting.requireBrowserLocationOff,
+            Setting.gptRequireBrowserLocationOff
+        ]
+        if defaultTrueKeys.contains(key) || (fallback.map(defaultTrueKeys.contains) ?? false) { return true }
         return false
     }
     func value(_ key: TextSetting) -> String {

@@ -88,6 +88,17 @@ pub fn capabilities_for_request(
     )
     .map_err(|error| error.to_string())?;
 
+    // Physically sever macOS CoreLocation / locationd IPC and database reads inside
+    // all supervised AI clients and controlled browsers so Wi-Fi BSSID geolocation
+    // cannot bypass the proxy tunnel even if Location Services is toggled on mid-session.
+    for rule in [
+        "(deny mach-lookup (global-name-prefix \"com.apple.locationd\"))",
+        "(deny file-read* (subpath \"/var/db/locationd\") (subpath \"/private/var/db/locationd\"))",
+    ] {
+        caps.add_platform_rule(rule)
+            .map_err(|error| error.to_string())?;
+    }
+
     if isolate_host_process_list {
         caps.add_platform_rule("(deny process-info*)")
             .map_err(|error| error.to_string())?;
@@ -606,6 +617,13 @@ mod tests {
                 sec.status.success(),
                 "security list-keychains failed under nono Seatbelt: stderr={}",
                 String::from_utf8_lossy(&sec.stderr)
+            );
+            // 4. CoreLocation database paths are denied by Seatbelt (`EPERM` / `PermissionDenied`).
+            let loc_err = fs::read_dir("/private/var/db/locationd").unwrap_err();
+            assert_eq!(
+                loc_err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "expected PermissionDenied reading /private/var/db/locationd, got: {loc_err:?}"
             );
             println!("b2_keychain_and_canonical_deny=verified");
             return;

@@ -583,7 +583,7 @@ enum AtlasSubject: String, CaseIterable, Identifiable {
     var ids: [String] {
         switch self {
         case .exit: ["egress", "ip_history", "asn", "proxy", "tun", "routing"]
-        case .time: ["timezone", "locale", "language"]
+        case .time: ["timezone", "locale", "language", "location", "browser_location"]
         case .leaks: ["dns", "stun", "ipv6"]
         case .services: ["reachability", "chatgpt_reachability", "guard"]
         case .other: []

@@ -1,3 +1,4 @@
+import CoreLocation
 import Darwin
 import Dispatch
 import Foundation
@@ -324,10 +325,19 @@ private func environment() throws -> [String: Any] {
             for key in ["HTTPEnable", "HTTPProxy", "HTTPPort", "HTTPSEnable", "HTTPSProxy", "HTTPSPort", "SOCKSEnable", "SOCKSProxy", "SOCKSPort", "ProxyAutoConfigEnable"] { if let value = raw[key] { proxy[key] = value } }
         }
     }
+    let locationState = CLLocationManager.locationServicesEnabled() ? "fail" : "ok"
+    var browserGeoPolicies = [String: Int]()
+    for domain in ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser",
+                   "company.thebrowser.Browser", "org.chromium.Chromium", "com.vivaldi.Vivaldi"] {
+        if let num = CFPreferencesCopyAppValue("DefaultGeolocationSetting" as CFString, domain as CFString) as? NSNumber {
+            browserGeoPolicies[domain] = num.intValue
+        }
+    }
     let claude = Bundle(path: "/Applications/Claude.app")
     let chatgpt = Bundle(path: "/Applications/ChatGPT.app")
     return ["timezone": TimeZone.current.identifier, "locale": preferences["AppleLocale"] as? String ?? "", "language": "(" + languages.map { "\"" + $0 + "\"" }.joined(separator: ",") + ")",
-        "app_language": (app["AppleLanguages"] as? [String]) as Any? ?? NSNull(), "date_format": regional, "network": network, "ipv6": ipv6, "ipv6_method": ipv6Method as Any? ?? NSNull(), "system_proxy": proxy,
+        "app_language": (app["AppleLanguages"] as? [String]) as Any? ?? NSNull(), "date_format": regional, "location": locationState, "browser_geolocation_policies": browserGeoPolicies,
+        "network": network, "ipv6": ipv6, "ipv6_method": ipv6Method as Any? ?? NSNull(), "system_proxy": proxy,
         "claude_app": ["path": "/Applications/Claude.app", "bundle_id": claude?.bundleIdentifier ?? "", "version": claude?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "", "build": claude?.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""],
         "chatgpt_app": ["path": "/Applications/ChatGPT.app", "bundle_id": chatgpt?.bundleIdentifier ?? "", "version": chatgpt?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "", "build": chatgpt?.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""]]
 }

@@ -27786,6 +27786,150 @@
       "en": "Review & Resync Entry",
       "ja": "エントリを確認・再同期",
       "ko": "진입점 확인 및 재동기화"
+    },
+    "系统地理定位": {
+      "zh-Hant": "系統地理定位",
+      "en": "System Location Services",
+      "ja": "システム位置情報サービス",
+      "ko": "시스템 위치 서비스"
+    },
+    "浏览器定位服务": {
+      "zh-Hant": "瀏覽器定位服務",
+      "en": "Browser Geolocation",
+      "ja": "ブラウザ位置情報サービス",
+      "ko": "브라우저 위치 서비스"
+    },
+    "要求系统地理定位已关闭": {
+      "zh-Hant": "要求系統地理定位已關閉",
+      "en": "Require System Location Services Off",
+      "ja": "システム位置情報オフを必須にする",
+      "ko": "시스템 위치 서비스 끄기 필수"
+    },
+    "阻断 CoreLocation Wi-Fi 定位与自动时区回跳": {
+      "zh-Hant": "阻斷 CoreLocation Wi-Fi 定位與自動時區回跳",
+      "en": "Block CoreLocation Wi-Fi geolocation & automatic timezone revert",
+      "ja": "CoreLocation Wi-Fi 測位とタイムゾーン自動巻き戻りを防止",
+      "ko": "CoreLocation Wi-Fi 위치 측정 및 시간대 자동 복귀 차단"
+    },
+    "要求浏览器定位已关闭": {
+      "zh-Hant": "要求瀏覽器定位已關閉",
+      "en": "Require Browser Geolocation Off",
+      "ja": "ブラウザの位置情報オフを必須にする",
+      "ko": "브라우저 위치 권한 차단 필수"
+    },
+    "核验本机浏览器禁止网站获取位置（受控浏览器自动锁死）": {
+      "zh-Hant": "核驗本機瀏覽器禁止網站取得位置（受控瀏覽器自動鎖死）",
+      "en": "Verify host browsers block site geolocation (auto-locked in controlled browser)",
+      "ja": "ホストブラウザの位置情報ブロックを確認（制御ブラウザは自動ロック）",
+      "ko": "호스트 브라우저의 사이트 위치 차단 확인(제어 브라우저는 자동 잠금)"
+    },
+    "前往关闭系统定位…": {
+      "zh-Hant": "前往關閉系統定位…",
+      "en": "Open Location Settings…",
+      "ja": "システム位置情報をオフにする…",
+      "ko": "시스템 위치 서비스 끄러 가기…"
+    },
+    "前往关闭定位…": {
+      "zh-Hant": "前往關閉定位…",
+      "en": "Turn Off Location…",
+      "ja": "位置情報をオフにする…",
+      "ko": "위치 서비스 끄기…"
+    },
+    "关闭后点击重新检查": {
+      "zh-Hant": "關閉後點擊重新檢查",
+      "en": "Click Re-check after turning off",
+      "ja": "オフにした後に再チェックをクリック",
+      "ko": "끈 후 다시 확인을 클릭하세요"
+    },
+    "复制定位设置地址": {
+      "zh-Hant": "複製定位設定位址",
+      "en": "Copy Location Settings URL",
+      "ja": "位置情報設定 URL をコピー",
+      "ko": "위치 설정 주소 복사"
+    },
+    "已复制设置地址": {
+      "zh-Hant": "已複製設定位址",
+      "en": "Settings URL Copied",
+      "ja": "設定 URL をコピーしました",
+      "ko": "설정 주소 복사됨"
+    },
+    "复制浏览器定位设置": {
+      "zh-Hant": "複製瀏覽器定位設定",
+      "en": "Copy Browser Location URL",
+      "ja": "ブラウザ位置情報設定をコピー",
+      "ko": "브라우저 위치 설정 복사"
+    },
+    "出口地区非高危区 · 时区/地区格式/定位关闭/IPv6 与环境设置一致": {
+      "zh-Hant": "出口地區非高危區 · 時區/地區格式/定位關閉/IPv6 與環境設定一致",
+      "en": "Safe egress region · Timezone, locale, geolocation off & IPv6 aligned",
+      "ja": "安全な出口地域 · タイムゾーン/地域形式/位置情報オフ/IPv6 が整合",
+      "ko": "안전한 출구 지역 · 시간대/지역 형식/위치 끔/IPv6 일치"
+    },
+    "系统定位服务已关闭（已阻断 Wi-Fi BSSID 物理定位与自动时区回跳风险）": {
+      "zh-Hant": "系統定位服務已關閉（已阻斷 Wi-Fi BSSID 物理定位與自動時區回跳風險）",
+      "en": "System Location Services is off (Wi-Fi BSSID triangulation & auto-timezone revert blocked)",
+      "ja": "システム位置情報サービスはオフです（Wi-Fi BSSID 測位と自動タイムゾーン変更を防止済）",
+      "ko": "시스템 위치 서비스가 꺼져 있습니다(Wi-Fi BSSID 물리 위치 노출 및 시간대 자동 변경 차단됨)"
+    },
+    "系统定位服务未关闭，可能通过周边 Wi-Fi 暴露真实物理位置；请前往系统设置关闭": {
+      "zh-Hant": "系統定位服務未關閉，可能透過周邊 Wi-Fi 暴露真實物理位置；請前往系統設定關閉",
+      "en": "System Location Services is on and may expose physical location via nearby Wi-Fi; turn it off in System Settings",
+      "ja": "システム位置情報がオンのため周辺 Wi-Fi から実際の位置が漏洩する恐れがあります。システム設定でオフにしてください",
+      "ko": "시스템 위치 서비스가 켜져 있어 주변 Wi-Fi로 실제 위치가 노출될 수 있습니다. 시스템 설정에서 꺼주세요"
+    },
+    "系统定位服务未关闭（当前策略设为仅提醒，建议前往系统设置关闭以防物理位置暴露）": {
+      "zh-Hant": "系統定位服務未關閉（目前策略設為僅提醒，建議前往系統設定關閉以防物理位置暴露）",
+      "en": "System Location Services is on (warn-only policy; turning it off in System Settings is recommended)",
+      "ja": "システム位置情報がオンです（現在は警告のみ。位置漏洩防止のためシステム設定でオフを推奨）",
+      "ko": "시스템 위치 서비스가 켜져 있습니다(현재 경고 전용 정책; 물리 위치 노출 방지를 위해 끄기 권장)"
+    },
+    "未能确认 macOS 系统定位服务开关状态": {
+      "zh-Hant": "未能確認 macOS 系統定位服務開關狀態",
+      "en": "Unable to verify macOS System Location Services status",
+      "ja": "macOS システム位置情報サービスの状態を確認できませんでした",
+      "ko": "macOS 시스템 위치 서비스 상태를 확인할 수 없습니다"
+    },
+    "macOS CoreLocation 系统总开关": {
+      "zh-Hant": "macOS CoreLocation 系統總開關",
+      "en": "macOS CoreLocation master switch",
+      "ja": "macOS CoreLocation マスタースイッチ",
+      "ko": "macOS CoreLocation 마스터 스위치"
+    },
+    "关闭系统定位（阻断 Wi-Fi BSSID 定位与时区跳变）": {
+      "zh-Hant": "關閉系統定位（阻斷 Wi-Fi BSSID 定位與時區跳變）",
+      "en": "Turn off System Location Services (blocks Wi-Fi BSSID location & timezone drift)",
+      "ja": "システム位置情報オフ（Wi-Fi BSSID 測位とタイムゾーン変動を防止）",
+      "ko": "시스템 위치 끄기(Wi-Fi BSSID 위치 측정 및 시간대 변경 차단)"
+    },
+    "禁止网站查看位置（geolocation = 2）": {
+      "zh-Hant": "禁止網站查看位置（geolocation = 2）",
+      "en": "Do not allow sites to see your location (geolocation = 2)",
+      "ja": "サイトに位置情報の取得を許可しない（geolocation = 2）",
+      "ko": "사이트에서 내 위치를 보도록 허용 안 함(geolocation = 2)"
+    },
+    "已装浏览器 Preferences / Firefox prefs.js（受控浏览器自动锁死）": {
+      "zh-Hant": "已裝瀏覽器 Preferences / Firefox prefs.js（受控瀏覽器自動鎖死）",
+      "en": "Installed browser Preferences / Firefox prefs.js (auto-locked in controlled browser)",
+      "ja": "インストール済ブラウザ Preferences / Firefox prefs.js（制御ブラウザは自動ロック）",
+      "ko": "설치된 브라우저 Preferences / Firefox prefs.js(제어 브라우저는 자동 잠금)"
+    },
+    "本机已安装浏览器定位权限只读检查；受控隔离浏览器启动时自动强制锁死定位": {
+      "zh-Hant": "本機已安裝瀏覽器定位權限唯讀檢查；受控隔離瀏覽器啟動時自動強制鎖死定位",
+      "en": "Read-only geolocation audit of installed browsers; controlled isolated browser auto-locks geolocation on launch",
+      "ja": "インストール済ブラウザの位置情報設定の読み取り専用検査。制御分離ブラウザは起動時に自動ロック",
+      "ko": "설치된 브라우저 위치 권한 읽기 전용 점검; 제어 격리 브라우저는 실행 시 위치 권한 자동 잠금"
+    },
+    "已受控锁死": {
+      "zh-Hant": "已受控鎖死",
+      "en": "Auto-Locked",
+      "ja": "制御ロック済",
+      "ko": "제어 잠금됨"
+    },
+    "未检测到开启定位的第三方浏览器配置（Safari 随系统定位同步失效；受控隔离浏览器启动时自动强制锁死定位）": {
+      "zh-Hant": "未偵測到開啟定位的第三方瀏覽器設定（Safari 隨系統定位同步失效；受控隔離瀏覽器啟動時自動強制鎖死定位）",
+      "en": "No location-enabled third-party browser profiles found (Safari follows System Location Services; controlled browser auto-locks geolocation)",
+      "ja": "位置情報が有効なサードパーティブラウザプロファイルなし（Safari はシステム位置情報に連動、制御ブラウザは自動ロック）",
+      "ko": "위치가 켜진 타사 브라우저 프로필 없음(Safari는 시스템 위치 서비스와 연동되며 제어 브라우저는 자동 잠금됨)"
     }
   },
   "templates": [
@@ -32690,6 +32834,54 @@
       "en": "Cleared and unbound ChatGPT / Codex Slot {0} archive and dedicated environment binding; slot is now empty.",
       "ja": "ChatGPT / Codex スロット {0} のアーカイブと専用環境バインドを消去・解除し、空きスロットに戻しました。",
       "ko": "ChatGPT / Codex 슬롯 {0}의 아카이브 및 전용 환경 바인딩을 비우고 해제하여 빈 슬롯으로 복원했습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "{0} 个配置未关闭",
+      "zh-Hant": "{0} 個設定未關閉",
+      "en": "{0} profile(s) not off",
+      "ja": "{0} 件のプロファイルが未オフ",
+      "ko": "{0}개 프로필 미차단",
+      "swift_interp": false
+    },
+    {
+      "zh": "{0} 项高危放行",
+      "zh-Hant": "{0} 項高危放行",
+      "en": "{0} risky site grant(s)",
+      "ja": "{0} 件の高リスク許可",
+      "ko": "{0}개 고위험 허용",
+      "swift_interp": false
+    },
+    {
+      "zh": "已关闭（{0} 个配置）",
+      "zh-Hant": "已關閉（{0} 個設定）",
+      "en": "Off ({0} profile(s))",
+      "ja": "オフ（{0} 件のプロファイル）",
+      "ko": "꺼짐({0}개 프로필)",
+      "swift_interp": false
+    },
+    {
+      "zh": "已核验本机 {0} 个浏览器配置均已禁止网站获取位置；受控隔离浏览器启动时亦自动强制锁死定位",
+      "zh-Hant": "已核驗本機 {0} 個瀏覽器設定均已禁止網站取得位置；受控隔離瀏覽器啟動時亦自動強制鎖死定位",
+      "en": "Verified {0} host browser profile(s) block site geolocation; controlled isolated browser also auto-locks geolocation on launch",
+      "ja": "本機の {0} 件のブラウザプロファイルすべてで位置情報ブロックを確認済。制御分離ブラウザも起動時に自動ロックされます",
+      "ko": "호스트 브라우저 프로필 {0}개 모두 사이트 위치 차단 확인됨; 제어 격리 브라우저도 실행 시 자동 잠금됩니다",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到 {0} 尚未关闭网站定位权限{1}",
+      "zh-Hant": "偵測到 {0} 尚未關閉網站定位權限{1}",
+      "en": "Detected site geolocation still enabled in {0}{1}",
+      "ja": "{0} でサイトの位置情報権限がオフになっていません{1}",
+      "ko": "{0}에서 사이트 위치 권한이 아직 차단되지 않았습니다{1}",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到 {0} 已对 AI 站点显式放行定位权限；请立即在浏览器中清除站点定位权限并关闭网站定位{1}",
+      "zh-Hant": "偵測到 {0} 已對 AI 站點顯式放行定位權限；請立即在瀏覽器中清除站點定位權限並關閉網站定位{1}",
+      "en": "Detected explicit AI site geolocation grant in {0}; clear site permissions and block geolocation immediately{1}",
+      "ja": "{0} で AI サイトへの位置情報許可が検出されました。直ちに許可を削除し位置情報をブロックしてください{1}",
+      "ko": "{0}에서 AI 사이트에 대한 위치 권한 허용이 감지되었습니다. 즉시 사이트 권한을 지우고 위치를 차단하세요{1}",
       "swift_interp": false
     }
   ]

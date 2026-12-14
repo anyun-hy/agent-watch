@@ -726,8 +726,7 @@ enum InitializationEnvironmentGate {
         // checks alone — never a partial or unknown set.
         let required: Set<String> = ["proxy", "tun", "egress", "ip_history", "timezone", "locale", "ipv6",
                                      "dns", "stun", "guard", "routing", "language", "asn", "reachability"]
-        var expected = required
-        expected.insert("chatgpt_reachability")
+        let optionalExtras: Set<String> = ["chatgpt_reachability", "location", "browser_location"]
         var mandatory: Set<String> = ["proxy", "egress", "timezone", "locale", "guard", "reachability"]
         let isManagedVpn = (settings["vpn_source_mode"] as? String) == "managed"
         let relayViaHost = ((settings["managed_vpn"] as? [String: Any])?["relay_via_host_vpn"] as? Bool) == true
@@ -744,8 +743,15 @@ enum InitializationEnvironmentGate {
         }
         let ids = policy.rows.map(\.id)
         let found = Set(ids)
+        if found.contains("location"), (settings["require_location_off"] as? Bool ?? true) {
+            mandatory.insert("location")
+        }
+        if found.contains("browser_location"), (settings["require_browser_location_off"] as? Bool ?? true) {
+            mandatory.insert("browser_location")
+        }
         guard ids.count == found.count,
-              found == required || found == expected,
+              found.isSuperset(of: required),
+              found.subtracting(required).isSubset(of: optionalExtras),
               mandatory.allSatisfy({ id in policy.rows.contains { $0.id == id && $0.required } }) else {
             return .failed(code: "required_checks_missing", detail: "最终回执缺少必检项目或项目要求不符，未允许进入主界面。")
         }

@@ -214,6 +214,33 @@ fn present_rows(audit: &Value) -> Vec<Value> {
                 "本轮出口国家的地区与日期格式".into(),
                 "Foundation 日期模板 / AppleLocale / 本轮出口国家".into(),
             ),
+            "location" => (
+                match text(local, "location").as_str() {
+                    "ok" => "已关闭".into(),
+                    "fail" => "未关闭".into(),
+                    _ => "未知".into(),
+                },
+                "关闭系统定位（阻断 Wi-Fi BSSID 定位与时区跳变）".into(),
+                "CoreLocation CLLocationManager.locationServicesEnabled()".into(),
+            ),
+            "browser_location" => {
+                let raw = &local["browser_location"];
+                let cur = if raw.is_object() && !text(raw, "current").is_empty() {
+                    text(raw, "current")
+                } else {
+                    let state_str = text(raw, "state");
+                    match raw.as_str().unwrap_or(state_str.as_str()) {
+                        "ok" => "已关闭".into(),
+                        "fail" => "未关闭".into(),
+                        _ => "未知".into(),
+                    }
+                };
+                (
+                    cur,
+                    "禁止网站查看位置（geolocation = 2）".into(),
+                    "已装浏览器 Preferences / Firefox prefs.js（受控浏览器自动锁死）".into(),
+                )
+            }
             "ipv6" => (
                 match text(local, "ipv6").as_str() {
                     "ok" => "已关闭".into(),
