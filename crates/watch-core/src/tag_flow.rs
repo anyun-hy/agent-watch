@@ -111,7 +111,7 @@ pub struct CommandEvidence {
     pub stderr: String,
     pub source: String,
 }
-fn owner_from_field(value: &str) -> Option<u32> {
+fn owner_name_and_pid_from_field(value: &str) -> Option<(&str, u32)> {
     let (name, pid) = value.split_once(':')?;
     if name.is_empty()
         || name.chars().any(|c| c == ':' || c.is_whitespace())
@@ -120,7 +120,15 @@ fn owner_from_field(value: &str) -> Option<u32> {
     {
         return None;
     }
-    pid.parse::<u32>().ok().filter(|v| *v > 0)
+    let parsed = pid.parse::<u32>().ok().filter(|v| *v > 0)?;
+    Some((name, parsed))
+}
+fn owner_from_field(value: &str) -> Option<u32> {
+    owner_name_and_pid_from_field(value).map(|(_, pid)| pid)
+}
+fn is_known_proxy_kernel_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("mihomo") || lower.starts_with("clash") || lower.starts_with("sing-box")
 }
 fn kernel_listener_owners(kernel: &CommandEvidence, port: u16) -> (BTreeSet<u32>, bool) {
     kernel_listener_owners_at(kernel, port, None)
@@ -162,6 +170,8 @@ fn kernel_listener_owners_at(kernel: &CommandEvidence, port: u16, address: Optio
     (owners, incomplete)
 }
 pub fn detect_kernel_listener_port(kernel: &CommandEvidence) -> Option<u16> {
+    let mut proxy_private = Vec::new();
+    let mut proxy_wildcard = Vec::new();
     let mut candidates = Vec::new();
     for line in kernel.stdout.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
@@ -171,10 +181,22 @@ pub fn detect_kernel_listener_port(kernel: &CommandEvidence) -> Option<u16> {
         {
             if let Some((host, raw_port)) = fields[3].rsplit_once('.') {
                 if let Ok(port) = raw_port.parse::<u16>() {
-                    let is_loopback = ["127.0.0.1", "*", "0.0.0.0", "::", "::1"].contains(&host);
-                    if is_loopback && port > 1024 {
+                    let is_private = ["127.0.0.1", "::1", "localhost"].contains(&host);
+                    let is_wildcard = ["*", "0.0.0.0", "::"].contains(&host);
+                    if (is_private || is_wildcard) && port > 1024 {
                         if port == 7897 || port == 7890 {
                             return Some(port);
+                        }
+                        let is_proxy_owner = fields[6..]
+                            .iter()
+                            .filter_map(|v| owner_name_and_pid_from_field(v))
+                            .any(|(name, _)| is_known_proxy_kernel_name(name));
+                        if is_proxy_owner {
+                            if is_private {
+                                proxy_private.push(port);
+                            } else {
+                                proxy_wildcard.push(port);
+                            }
                         }
                         candidates.push(port);
                     }
@@ -182,7 +204,119 @@ pub fn detect_kernel_listener_port(kernel: &CommandEvidence) -> Option<u16> {
             }
         }
     }
-    candidates.into_iter().next()
+    if proxy_private.contains(&7891) {
+        return Some(7891);
+    }
+    proxy_private
+        .into_iter()
+        .next()
+        .or_else(|| {
+            if proxy_wildcard.contains(&7891) {
+                Some(7891)
+            } else {
+                proxy_wildcard.into_iter().next()
+            }
+        })
+        .or_else(|| candidates.into_iter().next())
+}
+
+/// Resolves the active TAG / Mihomo proxy listener port from a kernel listener table,
+/// restricting discovery to processes matching TAG/Mihomo identity (never arbitrary
+/// desktop apps like ToDesk on port 20000) and prioritizing configured HTTP/Mixed ports
+/// and private loopback (`127.0.0.1` / `::1`) ahead of wildcard internal listeners (e.g. `*.7874`).
+pub fn detect_tag_listener_port(
+    kernel: &CommandEvidence,
+    processes: Option<&BTreeMap<u32, Value>>,
+    uid: u32,
+    preferred_ports: &[u16],
+) -> Option<u16> {
+    let mut tag_private = Vec::new();
+    let mut tag_wildcard = Vec::new();
+    let mut explicit_non_tag = Vec::new();
+
+    for line in kernel.stdout.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() < 6
+            || !["tcp4", "tcp6", "tcp46"].contains(&fields[0])
+            || fields[5] != "LISTEN"
+        {
+            continue;
+        }
+        let Some((host, raw_port)) = fields[3].rsplit_once('.') else {
+            continue;
+        };
+        let Ok(port) = raw_port.parse::<u16>() else {
+            continue;
+        };
+        if port <= 1024 {
+            continue;
+        }
+        let is_private = ["127.0.0.1", "::1", "localhost"].contains(&host);
+        let is_wildcard = ["*", "0.0.0.0", "::"].contains(&host);
+        if !is_private && !is_wildcard {
+            continue;
+        }
+        let owners: Vec<_> = fields[6..]
+            .iter()
+            .filter_map(|v| owner_name_and_pid_from_field(v))
+            .collect();
+        if owners.len() != 1 {
+            continue;
+        }
+        let (name, pid) = owners[0];
+        let is_tag = match processes {
+            Some(table) if !table.is_empty() => {
+                table.get(&pid).is_some_and(|row| is_tag_process(row, uid))
+            }
+            _ => is_known_proxy_kernel_name(name),
+        };
+        if is_tag {
+            if is_private {
+                if !tag_private.contains(&port) {
+                    tag_private.push(port);
+                }
+            } else if !tag_wildcard.contains(&port) {
+                tag_wildcard.push(port);
+            }
+        } else if (preferred_ports.contains(&port) || matches!(port, 7897 | 7890 | 7891))
+            && !explicit_non_tag.contains(&port)
+        {
+            explicit_non_tag.push(port);
+        }
+    }
+
+    for &pref in preferred_ports {
+        if tag_private.contains(&pref) {
+            return Some(pref);
+        }
+    }
+    for &pref in preferred_ports {
+        if tag_wildcard.contains(&pref) {
+            return Some(pref);
+        }
+    }
+    for fallback in [7897u16, 7890, 7891] {
+        if tag_private.contains(&fallback) {
+            return Some(fallback);
+        }
+    }
+    if let Some(&port) = tag_private.first() {
+        return Some(port);
+    }
+    for fallback in [7897u16, 7890, 7891] {
+        if tag_wildcard.contains(&fallback) {
+            return Some(fallback);
+        }
+    }
+    if let Some(&port) = tag_wildcard.first() {
+        return Some(port);
+    }
+    for &pref in preferred_ports {
+        if explicit_non_tag.contains(&pref) {
+            return Some(pref);
+        }
+    }
+    explicit_non_tag.into_iter().next()
 }
 pub fn listener_fallback(
     lsof: CommandEvidence,

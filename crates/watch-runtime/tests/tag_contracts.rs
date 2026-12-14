@@ -852,3 +852,143 @@ fn controlled_gateway_two_hop_correlation_preserves_client_identity_and_fails_cl
     assert_eq!(rejected["association"], "unconfirmed");
     assert_eq!(rejected["policy"], "unconfirmed");
 }
+
+#[test]
+fn tagv2_non_default_mixed_port_7891_ignores_todesk_20000_and_wildcard_7874_and_correlates_flows() {
+    use agent_watch_core::tag_flow::{ControlledGatewayHop, CorrelationInput, Flow};
+
+    let verge_yaml = "enable_tun_mode: true\nenable_system_proxy: false\nverge_mixed_port: 7891\n";
+    let config_yaml = "redir-port: 7895\nmixed-port: 7891\nsocks-port: 7898\nport: 7899\nmode: global\nexternal-controller: 127.0.0.1:9097\n";
+    assert_eq!(config::parse_yaml_proxy_ports(verge_yaml), vec![7891]);
+    assert_eq!(
+        config::parse_yaml_proxy_ports(config_yaml),
+        vec![7891, 7899, 7898]
+    );
+
+    let kernel = CommandEvidence {
+        status: 0,
+        stdout: [
+            "tcp4       0      0  *.20000                *.*                    LISTEN                 0            0  131072  131072           ToDesk:22398  00000",
+            "tcp4       0      0  *.5000                 *.*                    LISTEN                 0            0  131072  131072    ControlCenter:99994  00100",
+            "tcp4       0      0  198.18.0.1.54575       *.*                    LISTEN                 0            0  131072  131072   mihomotag-serv:82162  00180",
+            "tcp46      0      0  *.7874                 *.*                    LISTEN                 0            0  131072  131072   mihomotag-serv:82162  00180",
+            "tcp4       0      0  127.0.0.1.7891         *.*                    LISTEN                 0            0  131072  131072   mihomotag-serv:82162  00180",
+            "tcp4       0      0  127.0.0.1.63676        *.*                    LISTEN                 0            0  131072  131072            tagv2:81992  00100",
+        ]
+        .join("\n"),
+        stderr: String::new(),
+        source: "netstat".into(),
+    };
+
+    let mut processes: BTreeMap<u32, Value> = BTreeMap::new();
+    processes.insert(
+        22398,
+        json!({"uid": 501, "stamp": "Tue Dec 8 15:03:00 2026", "executable": "/Applications/ToDesk.app/Contents/MacOS/ToDesk"}),
+    );
+    processes.insert(
+        99994,
+        json!({"uid": 501, "stamp": "Tue Dec 8 09:00:00 2026", "executable": "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"}),
+    );
+    processes.insert(
+        81992,
+        json!({"uid": 501, "stamp": "Tue Dec 8 14:59:20 2026", "executable": "/Applications/TAGv2.app/Contents/MacOS/tagv2"}),
+    );
+    processes.insert(
+        82162,
+        json!({"uid": 0, "stamp": "Tue Dec 8 14:59:25 2026", "executable": "/Applications/TAGv2.app/Contents/MacOS/mihomotag-serv"}),
+    );
+
+    // Even with stale saved 7890 or empty preferences, discovery must select 7891 (never ToDesk 20000 or wildcard 7874).
+    assert_eq!(
+        tag_flow::detect_tag_listener_port(&kernel, Some(&processes), 501, &[7891, 7899, 7898, 7890]),
+        Some(7891)
+    );
+    assert_eq!(
+        tag_flow::detect_tag_listener_port(&kernel, Some(&processes), 501, &[7890]),
+        Some(7891)
+    );
+    assert_eq!(
+        tag_flow::detect_tag_listener_port(&kernel, Some(&processes), 501, &[]),
+        Some(7891)
+    );
+    assert_eq!(tag_flow::detect_kernel_listener_port(&kernel), Some(7891));
+
+    let empty_lsof = CommandEvidence {
+        status: 1,
+        stdout: String::new(),
+        stderr: String::new(),
+        source: "lsof".into(),
+    };
+    let listener = tag_flow::listener_fallback_for_port(empty_lsof, Some(&kernel), 7891);
+    let entry = tag_flow::inspect_entry(&processes, &processes, &listener, true, 501);
+    assert_eq!(entry["state"], "verified");
+    assert_eq!(entry["endpoint"], "http://127.0.0.1:7891");
+    assert_eq!(entry["public_listener"], false);
+    assert_eq!(entry["owners"][0]["pid"], 82162);
+
+    // Controlled gateway hop forwarding into 127.0.0.1:7891 must correlate cleanly via active_ports.
+    let configs = json!({"mode": "global", "mixed-port": 7891, "port": 7899, "socks-port": 7898});
+    let active_ports = config::active_proxy_ports(&configs);
+    assert_eq!(active_ports, vec![7891, 7899, 7898]);
+
+    let api = json!({
+        "state": "available",
+        "mode": "global",
+        "covers_7890": true,
+        "active_ports": active_ports,
+        "selected_node": "JP11",
+        "global_node": "JP11",
+        "route_chains": {"GLOBAL": ["JP11", "GLOBAL"]},
+    });
+    let client_flow = Flow::from_value(json!({
+        "pid": 65390,
+        "protocol": "tcp",
+        "local": ["127.0.0.1", 51200],
+        "peer": ["127.0.0.1", 1023],
+    }))
+    .unwrap();
+    let hop = ControlledGatewayHop {
+        client_pid: 65390,
+        client_local: ("127.0.0.1".into(), 51200),
+        gateway_listen: ("127.0.0.1".into(), 1023),
+        gateway_pid: 28704,
+        gateway_start: Some(NOW - 60.0),
+        upstream_local: ("127.0.0.1".into(), 51201),
+        upstream_peer: ("127.0.0.1".into(), 7891),
+        target_destination: Some("api.anthropic.com:443".into()),
+    };
+    let records = vec![json!({
+        "id": "conn-7891",
+        "start": "2023-11-14T22:13:10Z",
+        "metadata": {
+            "network": "tcp",
+            "sourceIP": "127.0.0.1",
+            "sourcePort": "51201",
+            "processID": 28704,
+            "destinationIP": "160.79.104.10",
+            "destinationPort": "443",
+            "type": "HTTP Connect",
+            "host": "api.anthropic.com"
+        },
+        "chains": ["JP11", "GLOBAL"],
+        "rule": "Match",
+        "rulePayload": ""
+    })];
+    let matched = tag_flow::correlate(CorrelationInput {
+        flow: &client_flow,
+        stamp: "Tue Nov 14 22:12:50 2023",
+        process_start: Some(NOW - 30.0),
+        api: &api,
+        records: &records,
+        group: "GLOBAL",
+        expected_node: "JP11",
+        now: NOW,
+        fakeip_evidence: &json!({}),
+        interface: None,
+        gateway_port: Some(1023),
+        gateway_hop: Some(&hop),
+    });
+    assert_eq!(matched["association"], "correlated");
+    assert_eq!(matched["policy"], "match");
+    assert_eq!(matched["gateway_upstream"], "127.0.0.1:7891");
+}

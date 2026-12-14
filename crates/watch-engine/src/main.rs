@@ -215,6 +215,19 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             AccountStore::new(storage, ReadOnlyAccounts)
                 .save_current(request.target.as_deref().unwrap_or(""), &input).map(Some)
         }
+        ("account", Some("unbind")) if request.value("product") == Some("chatgpt") => {
+            use agent_watch_runtime::accounts::chatgpt;
+            request.require_apply()?;
+            let slot = chatgpt::Slot::parse(request.target.as_deref())?;
+            chatgpt::unbind(&storage, slot).map(Some)
+        }
+        ("account", Some("unbind")) => {
+            request.require_apply()?;
+            let slot = request.target.as_deref().unwrap_or("");
+            AccountStore::new(storage, ReadOnlyAccounts)
+                .unbind_slot(slot)
+                .map(Some)
+        }
         ("account", Some("status")) if request.value("product") == Some("chatgpt") =>
             agent_watch_runtime::accounts::chatgpt::status_with_login(&storage, runtime::runner()?.as_ref()).map(Some),
         ("account", Some("status")) => Ok(Some(

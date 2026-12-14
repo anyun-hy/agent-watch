@@ -1236,3 +1236,129 @@ fn sub_group_selector_digest_rotates_epoch_load_balance_fails_closed_and_mihomo_
         &mut seen,
     ));
 }
+
+#[test]
+fn unix_socket_controller_resolves_port_shift_7890_to_7891_without_listener_owner_deadlock() {
+    let proxies = json!({"proxies": {
+        "GLOBAL": {"name": "GLOBAL", "type": "Selector", "now": "JP-11"},
+        "JP-11": {"name": "JP-11", "type": "Shadowsocks"}
+    }});
+    let rules = json!({"rules": ["MATCH,,GLOBAL"]});
+    // Controller talks over Unix socket and configures `mixed-port: 7891` (no TCP listener on 9097 or 7890).
+    let server = MockControllerServer::start(
+        Some(7891),
+        vec![json!({
+            "mode": "global",
+            "mixed-port": 7891,
+            "port": 0,
+            "socks-port": 0,
+            "tun": {"enable": true},
+            "revision": "tagv2-r1"
+        })],
+        vec![proxies],
+        rules,
+    );
+
+    let mut expectation = VpnExpectation::unconfigured();
+    expectation.configured = true;
+    expectation.proxy_mode = "tag".into();
+    expectation.proxy_url = "http://127.0.0.1:7890".into();
+    expectation.proxy_group = "GLOBAL".into();
+    expectation.running_mode = Some("global".into());
+    expectation.require_tun = Some(true);
+    expectation.expected_node = Some("JP-11".into());
+    expectation.expected_chain = vec!["GLOBAL".into(), "JP-11".into()];
+
+    let me = std::process::id();
+    let make_frame = |captured_at: f64, seq: u64, include_7891: bool| {
+        let mut lines = vec![
+            "tcp4 0 0 *.20000 *.* LISTEN 0 0 131072 131072 ToDesk:22398 0".to_string(),
+            format!("tcp46 0 0 *.7874 *.* LISTEN 0 0 131072 131072 mihomotag-serv:{me} 0"),
+        ];
+        if include_7891 {
+            lines.push(format!(
+                "tcp4 0 0 127.0.0.1.7891 *.* LISTEN 0 0 131072 131072 mihomotag-serv:{me} 0"
+            ));
+        }
+        agent_watch_runtime::vpn_observer::KernelListenerSnapshot {
+            evidence: agent_watch_core::tag_flow::CommandEvidence {
+                status: 0,
+                stdout: lines.join("\n") + "\n",
+                stderr: String::new(),
+                source: "native-listener".into(),
+            },
+            captured_at,
+            origin_id: Some("tagv2-origin".into()),
+            sequence: Some(seq),
+        }
+    };
+
+    let current_frame = Arc::new(Mutex::new(make_frame(5000.0, 1, true)));
+    let probe_frame = Arc::clone(&current_frame);
+    let mut reader = HttpControllerVpnReader::new_live("tag", server.credentials())
+        .with_kernel_tun_probe(Arc::new(|_| Some(true)))
+        .with_listener_snapshot_result(Box::new(move |_| Ok(probe_frame.lock().unwrap().clone())));
+    reader.system_proxy_override = Some(ObservedField::Known(false));
+
+    let (_dir, store) = setup_store();
+    let mut observer = VpnObserver::new("tagv2-unix-7891", Some(store));
+    let mut published = Vec::new();
+
+    // 1. Even though neither TCP controller port nor old proxy port 7890 is in netstat,
+    //    Unix socket controller query discovers 7891 and verifies the live listener PID across before/after frames.
+    observer
+        .observe_listener_event(&reader, &expectation, true, 5000.0, || None, |obs| {
+            published.push(obs.clone());
+            Ok(())
+        })
+        .expect("Unix socket controller with live 7891 listener must not deadlock on vpn_listener_owner_unavailable");
+    assert_eq!(published.len(), 1);
+    let obs = &published[0];
+    assert!(obs.source_error.is_none(), "unexpected source_error: {:?}", obs.source_error);
+    assert_eq!(obs.upstream_endpoint.as_deref(), Some("http://127.0.0.1:7891"));
+    assert_eq!(obs.source_instance, Some(current_live_source_instance()));
+
+    // 2. Verdict remains strictly fail-closed as Mismatched on `proxy_url` (7890 vs 7891),
+    //    and candidate expectation generation succeeds for one-click UI rebinding to 7891.
+    let verdict = agent_watch_core::vpn::compare_vpn(&expectation, obs, 5000.1);
+    match verdict {
+        VpnMatch::Mismatched { ref differences } => {
+            assert!(
+                differences.iter().any(|d| d.field == "proxy_url"
+                    && d.expected == "http://127.0.0.1:7890"
+                    && d.observed == "http://127.0.0.1:7891"),
+                "expected clear proxy_url mismatch diff, got: {differences:?}"
+            );
+        }
+        other => panic!("expected Mismatched verdict on proxy_url, got: {other:?}"),
+    }
+    let candidate = obs
+        .to_candidate_expectation()
+        .expect("healthy 7891 observation must produce rebindable candidate expectation");
+    assert_eq!(candidate.proxy_url, "http://127.0.0.1:7891");
+
+    // 3. Steady non-refresh frames while still on 7891 must NOT re-query the controller socket.
+    let requests_after_initial = server.request_paths.lock().unwrap().len();
+    *current_frame.lock().unwrap() = make_frame(5002.0, 2, true);
+    observer
+        .observe_listener_event(&reader, &expectation, false, 5002.1, || None, |obs| {
+            published.push(obs.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        server.request_paths.lock().unwrap().len(),
+        requests_after_initial,
+        "steady non-refresh listener frames must not spin on controller socket"
+    );
+
+    // 4. If 7891 also disappears (no proxy listener at all), observer must fail closed with vpn_listener_owner_unavailable.
+    *current_frame.lock().unwrap() = make_frame(5004.0, 3, false);
+    let err = observer
+        .observe_listener_event(&reader, &expectation, false, 5004.1, || None, |obs| {
+            published.push(obs.clone());
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(err.code, "vpn_listener_owner_unavailable");
+}

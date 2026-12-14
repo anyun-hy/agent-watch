@@ -302,12 +302,24 @@ impl StateStore {
             .custom_flags(NOFOLLOW)
             .open(path)
             .map_err(io_error)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(CoreError::new("busy", "已有切换、修复或升级操作正在进行"))
+        let max_attempts = if matches!(name, "events" | "traffic-events" | "diagnostic-events") {
+            12usize
+        } else {
+            1usize
+        };
+        let mut attempt = 0usize;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    attempt += 1;
+                    if attempt >= max_attempts {
+                        return Err(CoreError::new("busy", "已有切换、修复或升级操作正在进行"));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(TryLockError::Error(error)) => return Err(io_error(error)),
             }
-            Err(TryLockError::Error(error)) => return Err(io_error(error)),
         }
         if name == "operation" {
             let agent_journal = self.paths.watch().join("agent-install-transaction.json");

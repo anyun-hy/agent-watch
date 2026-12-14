@@ -2280,8 +2280,10 @@ impl ChannelSupervisor {
                 local_guard,
                 ..
             } => {
-                self.sync_live_egress_from_raw(&egress, None, now);
                 let measured_family = egress["family"].as_str().unwrap_or("*");
+                if measured_family == "*" {
+                    self.sync_live_egress_from_raw(&egress, None, now);
+                }
                 if let Some(families) = egress["families"].as_object() {
                     for (family, evidence) in families {
                         if PolicyCatalog::family(family).is_some() {
@@ -4002,10 +4004,14 @@ impl ChannelSupervisor {
             permit.state,
             ChannelPermitState::Permitted | ChannelPermitState::PendingVerification
         ) && self.tracks.get(family).is_some_and(|t| {
-            let expected_enforcement = if permit.state == ChannelPermitState::Permitted {
-                ChannelEnforcementState::Forwarding
-            } else {
-                ChannelEnforcementState::Blocked
+            let enforcement_matches = |st: ChannelEnforcementState| match permit.state {
+                ChannelPermitState::Permitted => st == ChannelEnforcementState::Forwarding,
+                ChannelPermitState::PendingVerification => matches!(
+                    st,
+                    ChannelEnforcementState::PendingVerification
+                        | ChannelEnforcementState::Blocked
+                ),
+                ChannelPermitState::Revoked => st == ChannelEnforcementState::Blocked,
             };
             t.permit_generation == permit.permit_generation
                 && t.session_id == permit.session_id
@@ -4014,10 +4020,11 @@ impl ChannelSupervisor {
                     old.state == permit.state
                         && old.reason_code == permit.reason_code
                         && old.policy_version == permit.policy_version
-                        && old.vpn_epoch == permit.vpn_epoch
+                        && (permit.state != ChannelPermitState::Permitted
+                            || old.vpn_epoch == permit.vpn_epoch)
                 })
                 && t.latest_receipt.as_ref().is_some_and(|old_r| {
-                    old_r.enforcement_state == expected_enforcement
+                    enforcement_matches(old_r.enforcement_state)
                         && old_r.error_code.is_none()
                 })
                 && t.commanded_processes == command.allowed_processes
@@ -4239,7 +4246,9 @@ impl ChannelSupervisor {
             && accepted
             && matches!(
                 receipt_for_log.enforcement_state,
-                ChannelEnforcementState::Forwarding | ChannelEnforcementState::Blocked
+                ChannelEnforcementState::Forwarding
+                    | ChannelEnforcementState::PendingVerification
+                    | ChannelEnforcementState::Blocked
             )
             && receipt_for_log.error_code.is_none();
         if changed && !suppress_steady_log {

@@ -723,13 +723,74 @@ pub fn bind_slot_passport(
     }))
 }
 
+/// Removes a slot passport while the caller already holds `store.lock("operation", None)`.
+pub(crate) fn remove_slot_passport_unlocked(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+) -> Result<bool> {
+    let prod = normalize_product(product)?;
+    let sl = normalize_slot(slot)?;
+    let mut doc = load_doc(store);
+    let existed = doc.bindings.remove(&key_for(prod, sl)).is_some();
+    if existed {
+        save_doc(store, &doc)?;
+    }
+    Ok(existed)
+}
+
+/// True when `slot` (`"A"` or `"B"`) currently holds an archived credential capsule
+/// or is the active bound slot for `product` (`"claude"` or `"chatgpt"`).
+pub fn slot_has_bound_account(store: &StateStore, product: &str, slot: &str) -> bool {
+    let Ok(prod) = normalize_product(product) else {
+        return false;
+    };
+    let Ok(sl) = normalize_slot(slot) else {
+        return false;
+    };
+    if prod == "claude" {
+        let slot_dir = store.paths.accounts().join(sl);
+        slot_dir.join("c0.dat").is_file()
+            || slot_dir.join("profile").is_dir()
+            || crate::accounts::active_claude_slot_for_home(&store.paths.home).as_deref()
+                == Some(sl)
+    } else {
+        let Ok(parsed_slot) = crate::accounts::chatgpt::Slot::parse(Some(sl)) else {
+            return false;
+        };
+        crate::accounts::chatgpt_bundle::has_saved_bundle(store, parsed_slot)
+            || crate::accounts::chatgpt_bundle::read_bundle_state(store)
+                .active_slot
+                .as_deref()
+                == Some(sl)
+            || crate::accounts::chatgpt::slot_has_legacy_binding(store, parsed_slot)
+    }
+}
+
+/// Returns the sibling slot's passport only when cross-slot collision is meaningful:
+/// an orphaned `slot_passport` on a completely empty sibling slot must never lock out
+/// a populated active/archived target slot.
+fn effective_sibling_for_gate<'a>(
+    store: &StateStore,
+    doc: &'a SlotBindingsDoc,
+    prod: &str,
+    target_slot: &str,
+) -> Option<&'a SlotEnvironmentPassport> {
+    let sib_id = sibling_slot(target_slot);
+    let sib = doc.bindings.get(&key_for(prod, sib_id)).filter(|p| p.enabled)?;
+    let target_has_account = slot_has_bound_account(store, prod, target_slot);
+    let sibling_has_account = slot_has_bound_account(store, prod, sib_id);
+    if target_has_account && !sibling_has_account {
+        return None;
+    }
+    Some(sib)
+}
+
 pub fn unbind_slot_passport(store: &StateStore, product: &str, slot: &str) -> Result<Value> {
     let prod = normalize_product(product)?;
     let sl = normalize_slot(slot)?;
     let _op = store.lock("operation", None)?;
-    let mut doc = load_doc(store);
-    doc.bindings.remove(&key_for(prod, sl));
-    save_doc(store, &doc)?;
+    let _ = remove_slot_passport_unlocked(store, prod, sl)?;
     Ok(json!({
         "status": "ok",
         "product": prod,
@@ -801,8 +862,30 @@ pub fn check_slot_passport(
             obs.is_hosting = true;
         }
     }
-    let sibling = doc.bindings.get(&key_for(prod, sibling_slot(sl)));
+    let sib_id = sibling_slot(sl);
+    let sibling = effective_sibling_for_gate(store, &doc, prod, sl);
     let Some(passport) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
+        if let Some(sib) = sibling {
+            if let Err(collision) = check_sibling_live_collision(sib, &obs, sl, sib_id) {
+                return Ok(json!({
+                    "status": "ok",
+                    "product": prod,
+                    "slot": sl,
+                    "configured": true,
+                    "passed": false,
+                    "slot_passport": sib,
+                    "verdict": SlotPassportVerdict {
+                        configured: true,
+                        passed: false,
+                        ip_policy: "sibling_guard".into(),
+                        subnet_note: None,
+                        blockers: Vec::new(),
+                        summary: collision.message,
+                    },
+                    "observation": obs,
+                }));
+            }
+        }
         return Ok(json!({
             "status": "ok",
             "product": prod,
@@ -895,9 +978,9 @@ pub fn verify_quiet_switch_slot_passport_gate(
     let slot_id = normalize_slot(target_slot)?;
     let doc = load_doc(store);
     let sib_id = sibling_slot(slot_id);
-    let sibling = doc.bindings.get(&key_for(prod, sib_id));
+    let sibling = effective_sibling_for_gate(store, &doc, prod, slot_id);
     let passport = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled);
-    if passport.is_none() && sibling.filter(|s| s.enabled).is_none() {
+    if passport.is_none() && sibling.is_none() {
         return Ok(());
     }
     let obs = collect_live_observation(store, None, None);
@@ -958,7 +1041,7 @@ pub fn verify_launch_slot_passport_gate(
     };
     let doc = load_doc(store);
     let sib_id = sibling_slot(slot_id);
-    let sibling = doc.bindings.get(&key_for(prod, sib_id));
+    let sibling = effective_sibling_for_gate(store, &doc, prod, slot_id);
     let obs = collect_live_observation(store, Some(audit), Some(egress));
     if let Some(sib) = sibling {
         check_sibling_live_collision(sib, &obs, slot_id, sib_id)?;
@@ -1229,6 +1312,67 @@ mod tests {
             .code,
             "slot_environment_mismatch"
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn empty_sibling_orphan_passport_never_locks_out_populated_active_slot() {
+        let root = std::env::temp_dir().join(format!("cw-orphan-sibling-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+
+        let detection_doc = json!({
+            "egress_reference": { "ip": "218.221.20.14", "country": "JP" },
+            "display_facts": {
+                "local": {
+                    "timezone": "Asia/Tokyo",
+                    "locale": "ja_JP",
+                    "tag": { "api": { "mode": "rule", "selected_node": "🇯🇵 日本家宽 10丨3x JP" } }
+                },
+                "online": {
+                    "geo": { "country": "JP", "city": "Tokyo", "region": "Tokyo" },
+                    "asn": { "asn": "AS2527" }
+                }
+            }
+        });
+        store
+            .atomic_json(
+                &store.paths.base().join("last-environment-detection.json"),
+                &detection_doc,
+            )
+            .unwrap();
+
+        // Bind Slot B's passport while Slot B is completely empty, while Slot A has a real active account.
+        bind_slot_passport(
+            &store,
+            "chatgpt",
+            "B",
+            &json!({ "ip_policy": "same_isp_city" }),
+        )
+        .unwrap();
+        crate::encrypted_vault::write_blob_json(
+            &store,
+            "chatgpt:bundle-state-v1",
+            &json!({ "schema": 1, "active_slot": "A", "updated_at": 1000.0 }),
+        )
+        .unwrap();
+        assert!(slot_has_bound_account(&store, "chatgpt", "A"));
+        assert!(!slot_has_bound_account(&store, "chatgpt", "B"));
+
+        // Launching or checking populated Slot A on `218.221.20.14` MUST NOT be blocked by empty Slot B!
+        let chk_a = check_slot_passport(&store, "chatgpt", "A", None).unwrap();
+        assert_eq!(chk_a["passed"], true);
+        verify_quiet_switch_slot_passport_gate(&store, "chatgpt", "A").unwrap();
+        verify_launch_slot_passport_gate(
+            &store,
+            LaunchTarget::ChatgptDesktop,
+            Some("A"),
+            &detection_doc,
+            &json!({ "ip": "218.221.20.14", "country": "JP" }),
+        )
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(root);
     }

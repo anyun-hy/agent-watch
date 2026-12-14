@@ -34,7 +34,7 @@ pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
         ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
-            | ("account", Some("switch" | "save" | "bind-env" | "unbind-env" | "recover"))
+            | ("account", Some("switch" | "save" | "unbind" | "bind-env" | "unbind-env" | "recover"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
     ) || matches!(
@@ -78,6 +78,23 @@ pub fn initialize_native_listener(request: &Request) -> Result<()> {
     match std::env::var("CW_NATIVE_LISTENER_STREAM") {
         Err(std::env::VarError::NotPresent) => return Ok(()),
         Ok(v) if v == "1" && matches!(request.command.as_str(), "daemon" | "proxy-check") => {}
+        Ok(v) if v == "1" => {
+            // If a daemon worker spawned a management subcommand (e.g. Dock auto-adopt `launch`)
+            // and `CW_NATIVE_LISTENER_SUPERVISOR_PID` belongs to the outer collector rather than
+            // our immediate parent, ignore the inherited listener stream instead of aborting.
+            let ppid = std::os::unix::process::parent_id();
+            let direct_supervisor = std::env::var("CW_NATIVE_LISTENER_SUPERVISOR_PID")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u32>().ok())
+                .is_some_and(|sup| sup == ppid);
+            if !direct_supervisor && std::env::var_os("CW_NATIVE_LISTENER_SUPERVISOR_PID").is_some() {
+                return Ok(());
+            }
+            return Err(CoreError::new(
+                "native_listener_arguments",
+                "系统采样通道仅用于固定后台或只读代理检查",
+            ));
+        }
         _ => {
             return Err(CoreError::new(
                 "native_listener_arguments",

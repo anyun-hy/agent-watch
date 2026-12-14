@@ -65,6 +65,9 @@ struct UnifiedProductAccountCard: View {
 
     @State private var launchRequest: CockpitLaunchRequest?
     @State private var bindingSlotID: String?
+    @State private var confirmUnbindSlotID: String?
+    @State private var unbindingSlotID: String?
+    @State private var unbindingPassportSlotID: String?
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
     @State private var savingSlotID: String?
@@ -161,6 +164,8 @@ struct UnifiedProductAccountCard: View {
                                 isBusy: isCardBusy,
                                 isSavingThisSlot: savingSlotID == slot.id,
                                 isSwitchingThisSlot: switchingSlotID == slot.id,
+                                isUnbindingThisSlot: unbindingSlotID == slot.id,
+                                isUnbindingPassportThisSlot: unbindingPassportSlotID == slot.id,
                                 isLaunchingBrowserThisSlot: store.isLaunchingBrowser(product, slot: slot.id),
                                 p: p,
                                 onSaveQuietly: { targetSlot in
@@ -189,6 +194,16 @@ struct UnifiedProductAccountCard: View {
                                 },
                                 onEditPassport: { targetSlot in
                                     bindingSlotID = targetSlot
+                                },
+                                onUnbindPassport: { targetSlot in
+                                    Task {
+                                        unbindingPassportSlotID = targetSlot
+                                        _ = await store.unbindSlotPassport(product, slot: targetSlot)
+                                        unbindingPassportSlotID = nil
+                                    }
+                                },
+                                onRequestUnbindSlot: { targetSlot in
+                                    confirmUnbindSlotID = targetSlot
                                 }
                             )
                         }
@@ -296,10 +311,39 @@ struct UnifiedProductAccountCard: View {
             )
             .watchDisplayEnvironment()
         }
+        .alert(
+            tr("解绑 \(moduleTitle) 槽位 \(confirmUnbindSlotID ?? "")？"),
+            isPresented: Binding(
+                get: { confirmUnbindSlotID != nil },
+                set: { if !$0 { confirmUnbindSlotID = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                confirmUnbindSlotID = nil
+            }
+            if let targetSlot = confirmUnbindSlotID {
+                Button(tr("确认解绑槽位 \(targetSlot)"), role: .destructive) {
+                    confirmUnbindSlotID = nil
+                    Task {
+                        unbindingSlotID = targetSlot
+                        _ = await store.unbindAccountSlot(product, slot: targetSlot)
+                        unbindingSlotID = nil
+                    }
+                }
+            }
+        } message: {
+            let targetSlot = confirmUnbindSlotID ?? ""
+            let isCur = accountState?.current == targetSlot
+                || (accountState?.current == nil && accountState?.selected == targetSlot)
+            Text(tr(isCur
+                ? "将解除槽位 \(targetSlot) 的加密归档快照与专属 IP/环境绑定，回退为「本机已登录 · 待存槽」。不会退出或删除您本机当前已登录的账号与聊天记录。"
+                : "将清除槽位 \(targetSlot) 已保存的加密凭据快照、独立浏览器缓存与专属 IP/环境绑定，使槽位 \(targetSlot) 恢复为空槽以便重新绑定新账号。"))
+        }
     }
 
     private var isCardBusy: Bool {
         store.busy || store.hasUnsavedSettings || savingSlotID != nil || switchingSlotID != nil
+            || unbindingSlotID != nil || unbindingPassportSlotID != nil
             || (product == .openAI && store.switchingChatGPTSlot != nil)
             || (product == .claude && (store.accounts?.recovery_required == true || store.accounts?.legacy_conflict != nil))
     }
@@ -547,6 +591,8 @@ private struct CockpitSlotCard: View {
     let isBusy: Bool
     let isSavingThisSlot: Bool
     let isSwitchingThisSlot: Bool
+    let isUnbindingThisSlot: Bool
+    let isUnbindingPassportThisSlot: Bool
     let isLaunchingBrowserThisSlot: Bool
     let p: Palette
     let onSaveQuietly: (String) -> Void
@@ -554,6 +600,8 @@ private struct CockpitSlotCard: View {
     let onSwitchAndLaunch: (String, Bool) -> Void
     let onLaunchBrowser: (String) -> Void
     let onEditPassport: (String) -> Void
+    let onUnbindPassport: (String) -> Void
+    let onRequestUnbindSlot: (String) -> Void
 
     private var isUnarchivedActive: Bool {
         slot.profile_state == "active_unarchived" && !isArchived
@@ -706,6 +754,17 @@ private struct CockpitSlotCard: View {
                 .font(WatchTypography.small)
                 .foregroundStyle(p.blue)
                 .disabled(isBusy)
+
+                Button {
+                    onUnbindPassport(slot.id)
+                } label: {
+                    Text(isUnbindingPassportThisSlot ? "解绑中…" : "解绑")
+                }
+                .buttonStyle(.borderless)
+                .font(WatchTypography.small)
+                .foregroundStyle(p.amber)
+                .disabled(isBusy)
+                .help("一键解除本槽位的专属 IP 与环境绑定（恢复沿用全局环境设置）")
             }
             .padding(.top, 2)
         } else {
@@ -788,30 +847,67 @@ private struct CockpitSlotCard: View {
                 .controlSize(.small)
                 .disabled(isBusy)
             } else {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14))
-                    Text("生效中")
-                        .font(WatchTypography.captionStrong)
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14))
+                        Text("生效中")
+                            .font(WatchTypography.captionStrong)
+                    }
+                    .foregroundStyle(p.mint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(p.mint.opacity(0.12), in: Capsule())
+
+                    Menu {
+                        Button {
+                            onSaveQuietly(slot.id)
+                        } label: {
+                            Label("更新保存当前登录至此槽", systemImage: "tray.and.arrow.down")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            onRequestUnbindSlot(slot.id)
+                        } label: {
+                            Label("解绑此槽位存档…", systemImage: "link.badge.plus")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 14))
+                            .foregroundStyle(p.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(isBusy)
+                    .help("更新保存当前登录凭据，或解绑此槽位存档（不影响本机当前登录状态）")
                 }
-                .foregroundStyle(p.mint)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(p.mint.opacity(0.12), in: Capsule())
             }
         } else if isArchived {
             if isDesktopRunning {
-                Button {
-                    onSwitchAndLaunch(slot.id, false)
-                } label: {
-                    Label("切换并重开", systemImage: "arrow.triangle.2.circlepath")
-                        .font(WatchTypography.captionStrong)
+                VStack(alignment: .trailing, spacing: 5) {
+                    Button {
+                        onSwitchAndLaunch(slot.id, false)
+                    } label: {
+                        Label("切换并重开", systemImage: "arrow.triangle.2.circlepath")
+                            .font(WatchTypography.captionStrong)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.blue)
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                    .help("预检通过后安全退出当前桌面端、自动回写令牌并切换至槽位 \(slot.id)")
+
+                    Button {
+                        onRequestUnbindSlot(slot.id)
+                    } label: {
+                        Text(isUnbindingThisSlot ? "解绑中…" : "解绑槽位…")
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.blue)
-                .controlSize(.small)
-                .disabled(isBusy)
-                .help("预检通过后安全退出当前桌面端、自动回写令牌并切换至槽位 \(slot.id)")
             } else {
                 VStack(alignment: .trailing, spacing: 5) {
                     Button {
@@ -834,15 +930,27 @@ private struct CockpitSlotCard: View {
                     .disabled(isBusy)
                     .help("后台静默替换凭据包并同步 CLI（不打开桌面窗口）")
 
-                    Button {
-                        onSwitchAndLaunch(slot.id, false)
-                    } label: {
-                        Text("切换并启动…")
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.blue)
+                    HStack(spacing: 8) {
+                        Button {
+                            onSwitchAndLaunch(slot.id, false)
+                        } label: {
+                            Text("切换并启动…")
+                                .font(WatchTypography.small)
+                                .foregroundStyle(p.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+
+                        Button {
+                            onRequestUnbindSlot(slot.id)
+                        } label: {
+                            Text(isUnbindingThisSlot ? "解绑中…" : "解绑槽位…")
+                                .font(WatchTypography.small)
+                                .foregroundStyle(p.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
                 }
             }
         } else {
@@ -1379,6 +1487,17 @@ struct MandatoryLaunchPreflightSheet: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.mini)
                                 .disabled(checking || monitor.managedVpn.busy)
+                            }
+                            if blocked && !missingIP {
+                                Button(tr("解除槽位 \(pp.slot) 环境绑定")) {
+                                    Task {
+                                        _ = await store.unbindSlotPassport(product, slot: pp.slot)
+                                        await runLivePreflightCheck()
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(checking || executing || store.busy)
                             }
                             Text(blocked ? tr(missingIP ? "未读到出口 IP" : "专属环境不符") : verifiedBadge)
                                 .font(WatchTypography.monoSmall)

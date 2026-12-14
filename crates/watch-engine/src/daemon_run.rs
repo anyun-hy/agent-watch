@@ -1064,11 +1064,16 @@ fn spawn_vpn_observation_worker(
                         },
                     );
                 }
-                // Fast-path debounce for spurious macOS `network_change` broadcasts (e.g. mDNS /
-                // secondary interface DHCP renewal): verify default route + kernel listener PID +
-                // local VPN controller state in ~30-50ms BEFORE revoking the active channel epoch.
+                // Fast-path debounce for spurious macOS `network_change` broadcasts and no-op
+                // external VPN config touches (`watched_file_changed:*`, e.g. TAGv2 periodic YAML
+                // flushes): verify default route + kernel listener PID + freshly reloaded local
+                // VPN controller state in ~30-50ms BEFORE revoking the active channel epoch.
+                let is_watched_vpn_file = invalidation
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("watched_file_changed:"));
                 if !wake
-                    && invalidation.as_deref() == Some("darwin_notification:com.apple.system.config.network_change")
+                    && (invalidation.as_deref() == Some("darwin_notification:com.apple.system.config.network_change")
+                        || is_watched_vpn_file)
                     && custom_reader.is_none()
                     && expectation.configured
                     && observer.observed_listener_pid().is_some()
@@ -1076,6 +1081,11 @@ fn spawn_vpn_observation_worker(
                 {
                     let current_route = read_route_fingerprint();
                     if current_route.is_some() && current_route == last_route_fingerprint {
+                        if is_watched_vpn_file {
+                            // Force re-reading controller endpoint/secret from disk in case the YAML
+                            // touch actually modified controller credentials or ports.
+                            live_reader = None;
+                        }
                         if live_reader.is_none() {
                             if let Ok(credentials) = resolve_vpn_controller_credentials(&storage, &expectation.proxy_mode) {
                                 live_reader = Some(
@@ -2091,6 +2101,9 @@ impl ProductionChannelStack {
                                 }
                                 if let Ok(engine) = std::env::current_exe() {
                                     let _ = std::process::Command::new(engine)
+                                        .env_remove("CW_NATIVE_LISTENER_STREAM")
+                                        .env_remove("CW_NATIVE_LISTENER_SOCKET")
+                                        .env_remove("CW_NATIVE_LISTENER_SUPERVISOR_PID")
                                         .args([
                                             "launch",
                                             "--home",
@@ -2475,6 +2488,24 @@ fn evidence_signature(rows: &Value) -> Option<String> {
         return None;
     }
     Some(Value::Array(rows.clone()).to_string())
+}
+
+/// Deduplicated `(pid, category)` signature for sensitive-directory alerts so
+/// opening/closing individual FD numbers within an already-reported `(pid, category)`
+/// does not re-trigger alert notifications every round.
+fn sensitive_files_signature(rows: &Value) -> Option<String> {
+    let rows = rows.as_array()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let pairs: std::collections::BTreeSet<(u64, &str)> = rows
+        .iter()
+        .filter_map(|r| Some((r["pid"].as_u64()?, r["category"].as_str().unwrap_or(""))))
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    Some(serde_json::to_string(&pairs).ok()?)
 }
 
 /// A process inventory has no reliable global launch notification for CLI
@@ -3035,6 +3066,15 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
         let mut requested_revision = None;
         let mut missing_frame = None;
         let mut rounds = 0u64;
+        let mut last_verified_family_inventory: std::collections::BTreeMap<
+            &'static str,
+            (
+                Vec<(agent_watch_core::session::Desktop, bool, String)>,
+                Vec<agent_watch_core::channel::BoundProcessToken>,
+            ),
+        > = std::collections::BTreeMap::new();
+        let mut transient_incomplete_streak: std::collections::BTreeMap<&'static str, u8> =
+            std::collections::BTreeMap::new();
         loop {
             if stop.load(Ordering::Acquire) {
                 return Ok(json!({"status":"stopped","rounds":rounds}));
@@ -3066,18 +3106,70 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
             }
             .load()?;
             let pin = pinned_node(&storage.paths, &config.proxy_group);
-            let publish_inventory = |result: std::result::Result<&agent_watch_runtime::sampler::ProcessRound, &CoreError>| {
+            let mut publish_inventory = |result: std::result::Result<&agent_watch_runtime::sampler::ProcessRound, &CoreError>| {
                 if guard.is_none() { return; }
                 guard_rounds.publish(result.cloned().map_err(Clone::clone));
                 let at = result.as_ref().map_or_else(|_| native::now(), |round| round.observed_at);
                 for family in PolicyCatalog::families() {
                     let Some(target) = PolicyCatalog::guard_target(family) else { continue; };
-                    let observation = match result.ok().and_then(|round|
-                        agent_watch_runtime::desktop_native::supervision_inventory(round, target.provider()).ok()) {
-                        Some((desktops, processes)) => SupervisionEvent::ProcessInventoryUpdated {
-                            family: family.id.into(), desktops, processes, observed_at: at,
+                    let provider = target.provider();
+                    let observation = match result {
+                        Ok(round) => match agent_watch_runtime::desktop_native::supervision_inventory(round, provider) {
+                            Ok((desktops, processes)) => {
+                                transient_incomplete_streak.insert(family.id, 0);
+                                last_verified_family_inventory
+                                    .insert(family.id, (desktops.clone(), processes.clone()));
+                                SupervisionEvent::ProcessInventoryUpdated {
+                                    family: family.id.into(),
+                                    desktops,
+                                    processes,
+                                    observed_at: at,
+                                }
+                            }
+                            Err(_) => {
+                                let streak = transient_incomplete_streak
+                                    .get(family.id)
+                                    .copied()
+                                    .unwrap_or(0);
+                                let preserved = (streak == 0)
+                                    .then(|| last_verified_family_inventory.get(family.id))
+                                    .flatten()
+                                    .filter(|prev| {
+                                        agent_watch_runtime::desktop_native::can_preserve_verified_inventory_on_transient_round(
+                                            round, provider, prev,
+                                        )
+                                    });
+                                if let Some(prev) = preserved {
+                                    transient_incomplete_streak.insert(family.id, 1);
+                                    SupervisionEvent::ProcessInventoryUpdated {
+                                        family: family.id.into(),
+                                        desktops: prev.0.clone(),
+                                        processes: prev.1.clone(),
+                                        observed_at: at,
+                                    }
+                                } else {
+                                    transient_incomplete_streak
+                                        .insert(family.id, streak.saturating_add(1));
+                                    last_verified_family_inventory.remove(family.id);
+                                    SupervisionEvent::ProcessInventoryUnavailable {
+                                        family: family.id.into(),
+                                        observed_at: at,
+                                    }
+                                }
+                            }
                         },
-                        None => SupervisionEvent::ProcessInventoryUnavailable { family: family.id.into(), observed_at: at },
+                        Err(_) => {
+                            let streak = transient_incomplete_streak
+                                .get(family.id)
+                                .copied()
+                                .unwrap_or(0);
+                            transient_incomplete_streak.insert(family.id, streak.saturating_add(1));
+                            last_verified_family_inventory.remove(family.id);
+                            SupervisionEvent::ProcessInventoryUnavailable {
+                                family: family.id.into(),
+                                observed_at: at,
+                            }
+                        }
                     };
                     let _ = event_tx.send(observation);
                 }
@@ -3126,7 +3218,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                 }
                 // Report each distinct sensitive-file evidence set once;
                 // service-name candidates remain in the event log only.
-                let files_signature = evidence_signature(&snapshot["activity"]["files"]["rows"]);
+                let files_signature = sensitive_files_signature(&snapshot["activity"]["files"]["rows"]);
                 if files_signature.is_some() && files_signature != reported_files {
                     alerts.enqueue(Alert{title:"Agent Watch：敏感目录文件描述符".into(),message:"未关联会话的进程持有敏感目录文件描述符；这不是完整的文件读取记录。详情见事件记录。".into(),severity:Severity::Warning});
                 }

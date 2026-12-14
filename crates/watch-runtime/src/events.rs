@@ -1025,20 +1025,25 @@ impl EventStore {
                     &self.cooldowns_path(),
                     &serde_json::to_value(&cooldowns).map_err(|_| invalid("冷却状态无效"))?,
                 )?;
-                self.append(
-                    "alert-failed",
-                    EventFields {
-                        status: Some("failed".into()),
-                        operation: Some(alert_purpose(&alert.title).into()),
-                        code: Some(if valid_label(&error.code, 80) {
-                            error.code
-                        } else {
-                            "notify_failed".into()
-                        }),
-                        ..Default::default()
-                    },
-                    at,
-                )?;
+                let suppress_repeat_unauth = error.code == "notification_not_authorized"
+                    && consecutive_failures > 1
+                    && alert.title != "Agent-Watch-Test";
+                if !suppress_repeat_unauth {
+                    self.append(
+                        "alert-failed",
+                        EventFields {
+                            status: Some("failed".into()),
+                            operation: Some(alert_purpose(&alert.title).into()),
+                            code: Some(if valid_label(&error.code, 80) {
+                                error.code
+                            } else {
+                                "notify_failed".into()
+                            }),
+                            ..Default::default()
+                        },
+                        at,
+                    )?;
+                }
                 Ok(AlertOutcome::Failed("notification_failed".into()))
             }
         }

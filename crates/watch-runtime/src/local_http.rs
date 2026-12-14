@@ -202,6 +202,9 @@ impl Client {
     pub fn base(&self) -> String {
         self.credentials.base()
     }
+    pub fn uses_unix_socket(&self) -> bool {
+        self.credentials.unix_socket().is_some()
+    }
     pub fn get(&self, path: &str) -> Result<Value, Error> {
         self.get_before(path, Instant::now() + self.timeout)
     }
@@ -337,6 +340,10 @@ impl Client {
         tag_config::api_snapshot(&self.base(), group, &configs, &proxies, &connections, rules)
             .map(|(mut api, rows)| {
                 api["network_config"] = diagnostic_network_config(&configs, &proxies, &api["rules"]);
+                let active_ports = tag_config::active_proxy_ports(&configs);
+                if !active_ports.is_empty() {
+                    api["active_ports"] = json!(active_ports);
+                }
                 (api, rows)
             })
             .unwrap_or_else(|_| unavailable())

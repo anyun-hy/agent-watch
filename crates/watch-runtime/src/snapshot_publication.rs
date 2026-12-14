@@ -390,27 +390,65 @@ fn record_activity(
             now,
         )?;
     }
-    for (field, list, kind) in [
-        ("files", "rows", "sensitive-open-descriptor"),
-        ("services", "candidates", "launchd-label-candidate"),
-    ] {
-        let before = previous[field][list].as_array();
-        for row in current[field][list].as_array().into_iter().flatten() {
+    // Deduplicate sensitive open descriptors by `(pid, category)` so normal workspace
+    // compilations opening/closing multiple FD numbers under Desktop/Documents emit at most
+    // one summary event per `(pid, category)` appearance instead of per-FD log storms.
+    {
+        let prev_pairs: std::collections::BTreeSet<(u32, String)> = previous["files"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let pid = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok())?;
+                let cat = row["category"].as_str()?.to_owned();
+                Some((pid, cat))
+            })
+            .collect();
+        let mut curr_counts: std::collections::BTreeMap<(u32, String), u32> =
+            std::collections::BTreeMap::new();
+        for row in current["files"]["rows"].as_array().into_iter().flatten() {
+            let Some(pid) = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
+                continue;
+            };
+            if current["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|v| v["pid"] == row["pid"] && v["authorized"] == true)
+            {
+                continue;
+            }
+            let Some(cat) = row["category"].as_str() else {
+                continue;
+            };
+            let entry = curr_counts.entry((pid, cat.to_owned())).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        for ((pid, cat), fd_count) in curr_counts {
+            if prev_pairs.contains(&(pid, cat.clone())) {
+                continue;
+            }
+            log.append(
+                "sensitive-open-descriptor",
+                EventFields {
+                    pid: Some(pid),
+                    count: Some(fd_count),
+                    code: Some(cat),
+                    ..Default::default()
+                },
+                now,
+            )?;
+        }
+    }
+    {
+        let before = previous["services"]["candidates"].as_array();
+        for row in current["services"]["candidates"].as_array().into_iter().flatten() {
             if before.is_some_and(|values| values.contains(row)) {
                 continue;
             }
             let pid = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok());
-            if field == "files"
-                && current["targets"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|v| v["pid"] == row["pid"] && v["authorized"] == true)
-            {
-                continue;
-            }
             log.append(
-                kind,
+                "launchd-label-candidate",
                 EventFields {
                     pid,
                     count: row["fd"].as_u64().and_then(|v| u32::try_from(v).ok()),

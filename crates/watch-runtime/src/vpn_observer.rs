@@ -533,9 +533,16 @@ impl HttpControllerVpnReader {
         None
     }
 
-    fn listener_owners(&self, snapshot: &KernelListenerSnapshot, upstream: Option<&str>) -> Vec<(u16, Option<ListenerOwner>)> {
+    fn listener_owners_for(
+        &self,
+        snapshot: &KernelListenerSnapshot,
+        upstreams: &[Option<&str>],
+    ) -> Vec<(u16, Option<ListenerOwner>)> {
         let mut owners = Vec::new();
-        for endpoint in [Some(self.client.base().as_str()), upstream].into_iter().flatten() {
+        for endpoint in std::iter::once(Some(self.client.base().as_str()))
+            .chain(upstreams.iter().copied())
+            .flatten()
+        {
             let Some(port) = Url::parse(endpoint).ok().filter(|url| url.host_str().is_some_and(is_loopback_host))
                 .and_then(|url| url.port()) else { continue };
             if owners.iter().any(|(previous, _)| *previous == port) { continue; }
@@ -548,18 +555,22 @@ impl HttpControllerVpnReader {
         owners
     }
 
-    fn bind_snapshot_owner(&self, snapshot: &KernelListenerSnapshot, upstream: Option<&str>) -> Option<(u16, u32, u64, u32)> {
-        self.listener_owners(snapshot, upstream).into_iter().find_map(|(port, owner)| {
+    fn bind_snapshot_owner_for(
+        &self,
+        snapshot: &KernelListenerSnapshot,
+        upstreams: &[Option<&str>],
+    ) -> Option<(u16, u32, u64, u32)> {
+        self.listener_owners_for(snapshot, upstreams).into_iter().find_map(|(port, owner)| {
             owner.map(|(pid, seconds, micros)| (port, pid, seconds, micros))
         })
     }
 
-    fn verify_snapshot_pair(
+    fn verify_snapshot_pair_for(
         &self,
         before: Option<&KernelListenerSnapshot>,
         owner: Option<(u16, u32, u64, u32)>,
         after: Option<&KernelListenerSnapshot>,
-        upstream: Option<&str>,
+        upstreams: &[Option<&str>],
         received_at: f64,
     ) -> std::result::Result<(String, f64), String> {
         let (Some(before), Some(after)) = (before, after) else { return Err("vpn_listener_unavailable".into()); };
@@ -574,7 +585,7 @@ impl HttpControllerVpnReader {
             || before.sequence.zip(after.sequence).is_some_and(|(a, b)| b < a || (a == b && before.captured_at != after.captured_at))
         { return Err("vpn_listener_source_changed_during_sample".into()); }
         let Some((port, pid, seconds, micros)) = owner else { return Err("vpn_listener_owner_unavailable".into()); };
-        if self.bind_snapshot_owner(after, upstream) != Some((port, pid, seconds, micros)) {
+        if self.bind_snapshot_owner_for(after, upstreams) != Some((port, pid, seconds, micros)) {
             return Err("vpn_listener_owner_changed_during_sample".into());
         }
         Ok((format!("pid:{pid}:{seconds}:{micros}"), valid_until))
@@ -934,16 +945,45 @@ fn reconcile_tun_with_kernel_probe(
     }
 }
 
+fn read_macos_scutil_proxy_raw(deadline: Instant) -> Option<String> {
+    let command = Exec::cmd("/usr/sbin/scutil").args(&["--proxy"]).env("LC_ALL", "C");
+    bounded_proxy_output(command, deadline)
+}
+
+fn evaluate_scutil_proxy_sample(
+    raw: Option<&str>,
+    host: &str,
+    port: Option<u16>,
+) -> ObservedField<bool> {
+    match raw {
+        Some(text) => parse_scutil_proxy_output(text, host, port),
+        None => ObservedField::Unknown("system_proxy_unavailable".into()),
+    }
+}
+
+fn resolve_observed_proxy_host_port<'a>(
+    observed_upstream: Option<&str>,
+    fallback_host: &'a str,
+    fallback_port: Option<u16>,
+) -> (String, Option<u16>) {
+    if let Some(parsed) = observed_upstream
+        .and_then(normalize_loopback_http_endpoint)
+        .and_then(|u| Url::parse(&u).ok())
+    {
+        if let Some(host) = parsed.host_str() {
+            return (host.to_string(), parsed.port());
+        }
+    }
+    (fallback_host.to_string(), fallback_port)
+}
+
 fn sample_macos_system_proxy_readonly(
     expected_host: &str,
     expected_port: Option<u16>,
     deadline: Instant,
 ) -> ObservedField<bool> {
-    let command = Exec::cmd("/usr/sbin/scutil").args(&["--proxy"]).env("LC_ALL", "C");
-    match bounded_proxy_output(command, deadline) {
-        Some(text) => parse_scutil_proxy_output(&text, expected_host, expected_port),
-        None => ObservedField::Unknown("system_proxy_unavailable".into()),
-    }
+    let raw = read_macos_scutil_proxy_raw(deadline);
+    evaluate_scutil_proxy_sample(raw.as_deref(), expected_host, expected_port)
 }
 
 fn bounded_proxy_output(command: Exec, deadline: Instant) -> Option<String> {
@@ -1040,18 +1080,9 @@ impl HttpControllerVpnReader {
         let before_result = prefetched.map(|(_, frame)| Ok(frame))
             .or_else(|| snapshot_probe.map(|probe| probe(deadline.saturating_duration_since(Instant::now()))));
         let before_listener = before_result.as_ref().and_then(|result| result.as_ref().ok());
-        let before_owners = before_listener.map(|snapshot| self.listener_owners(snapshot, Some(&expectation.proxy_url)));
-        let before_owner = before_owners.as_ref().and_then(|owners| owners.iter()
-            .find_map(|(port, owner)| owner.map(|(pid, seconds, micros)| (*port, pid, seconds, micros))));
 
-        let pre_sys_proxy = if let Some(ref ov) = self.system_proxy_override {
-            Some(ov.clone())
-        } else if expectation.require_system_proxy.is_some() {
-            Some(sample_macos_system_proxy_readonly(
-                &expected_host,
-                expected_port,
-                deadline,
-            ))
+        let pre_scutil_raw = if self.system_proxy_override.is_none() && expectation.require_system_proxy.is_some() {
+            Some(read_macos_scutil_proxy_raw(deadline))
         } else {
             None
         };
@@ -1064,6 +1095,17 @@ impl HttpControllerVpnReader {
             deadline,
         ) {
             Ok((snap, mut consistency)) => {
+                let candidate_upstreams = [
+                    snap.upstream_endpoint.as_deref(),
+                    Some(expectation.proxy_url.as_str()),
+                ];
+                let before_owners = before_listener
+                    .map(|snapshot| self.listener_owners_for(snapshot, &candidate_upstreams));
+                let before_owner = before_owners.as_ref().and_then(|owners| {
+                    owners.iter().find_map(|(port, owner)| {
+                        owner.map(|(pid, seconds, micros)| (*port, pid, seconds, micros))
+                    })
+                });
                 let (verified_instance, source_valid_until, listener_error) = if let Some(snapshot_probe) = snapshot_probe {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     let after = (!remaining.is_zero()).then(|| snapshot_probe(remaining));
@@ -1073,10 +1115,10 @@ impl HttpControllerVpnReader {
                         Some(error) => Err(error.code.clone()),
                         None if after.as_ref().and_then(|result| result.as_ref().ok()).is_some_and(|frame|
                             before_owners.as_ref().is_some_and(|owners|
-                                *owners != self.listener_owners(frame, Some(&expectation.proxy_url)))) =>
+                                *owners != self.listener_owners_for(frame, &candidate_upstreams))) =>
                             Err("vpn_listener_owner_changed_during_sample".into()),
-                        None => self.verify_snapshot_pair(before_listener, before_owner,
-                            after.as_ref().and_then(|result| result.as_ref().ok()), snap.upstream_endpoint.as_deref(),
+                        None => self.verify_snapshot_pair_for(before_listener, before_owner,
+                            after.as_ref().and_then(|result| result.as_ref().ok()), &candidate_upstreams,
                             now + started.elapsed().as_secs_f64()),
                     };
                     match verified {
@@ -1086,20 +1128,19 @@ impl HttpControllerVpnReader {
                 } else {
                     (self.verify_source_instance(snap.upstream_endpoint.as_deref(), probe, deadline), None, None)
                 };
-                let system_proxy_enabled = match pre_sys_proxy {
-                    Some(pre) => {
-                        if self.system_proxy_override.is_some() {
-                            pre
-                        } else {
-                            let post = sample_macos_system_proxy_readonly(
-                                &expected_host,
-                                expected_port,
-                                deadline,
-                            );
-                            reconcile_system_proxy_samples(pre, post, &mut consistency)
-                        }
-                    }
-                    None => ObservedField::Unknown("system_proxy_not_sampled".into()),
+                let (sys_host, sys_port) = resolve_observed_proxy_host_port(
+                    snap.upstream_endpoint.as_deref(),
+                    &expected_host,
+                    expected_port,
+                );
+                let system_proxy_enabled = if let Some(ref ov) = self.system_proxy_override {
+                    ov.clone()
+                } else if let Some(ref pre_raw) = pre_scutil_raw {
+                    let pre = evaluate_scutil_proxy_sample(pre_raw.as_deref(), &sys_host, sys_port);
+                    let post = sample_macos_system_proxy_readonly(&sys_host, sys_port, deadline);
+                    reconcile_system_proxy_samples(pre, post, &mut consistency)
+                } else {
+                    ObservedField::Unknown("system_proxy_not_sampled".into())
                 };
                 if let Some(ref reason) = listener_error {
                     consistency = ObservationConsistency::Unavailable(reason.clone());
@@ -1231,10 +1272,8 @@ impl HttpControllerVpnReader {
             .unwrap_or_else(|| "127.0.0.1".into());
         let expected_port = parsed_proxy.as_ref().and_then(Url::port);
 
-        let pre_sys_proxy = if let Some(ref ov) = self.system_proxy_override {
-            Some(ov.clone())
-        } else if expectation.require_system_proxy.is_some() {
-            Some(sample_macos_system_proxy_readonly(&expected_host, expected_port, deadline))
+        let pre_scutil_raw = if self.system_proxy_override.is_none() && expectation.require_system_proxy.is_some() {
+            Some(read_macos_scutil_proxy_raw(deadline))
         } else {
             None
         };
@@ -1270,16 +1309,19 @@ impl HttpControllerVpnReader {
                 "稳态读取期间监听进程发生变化",
             ));
         }
-        let system_proxy_enabled = match pre_sys_proxy {
-            Some(pre) => {
-                if self.system_proxy_override.is_some() {
-                    pre
-                } else {
-                    let post = sample_macos_system_proxy_readonly(&expected_host, expected_port, deadline);
-                    reconcile_system_proxy_samples(pre, post, &mut consistency)
-                }
-            }
-            None => ObservedField::Unknown("system_proxy_not_sampled".into()),
+        let (sys_host, sys_port) = resolve_observed_proxy_host_port(
+            snap.upstream_endpoint.as_deref(),
+            &expected_host,
+            expected_port,
+        );
+        let system_proxy_enabled = if let Some(ref ov) = self.system_proxy_override {
+            ov.clone()
+        } else if let Some(ref pre_raw) = pre_scutil_raw {
+            let pre = evaluate_scutil_proxy_sample(pre_raw.as_deref(), &sys_host, sys_port);
+            let post = sample_macos_system_proxy_readonly(&sys_host, sys_port, deadline);
+            reconcile_system_proxy_samples(pre, post, &mut consistency)
+        } else {
+            ObservedField::Unknown("system_proxy_not_sampled".into())
         };
         if let ObservationConsistency::Unavailable(ref reason)
             | ObservationConsistency::InconsistentSnapshot(ref reason) = consistency
@@ -1406,10 +1448,14 @@ impl VpnObserver {
             // the collector to supply a frame captured on the new side of it.
             return Ok(());
         }
-        let owners = reader.listener_owners(&frame, Some(&expectation.proxy_url));
-        if owners.iter().all(|(_, owner)| owner.is_none()) {
-            return Err(CoreError::new("vpn_listener_owner_unavailable", "无法确认监听进程身份"));
-        }
+        let known_upstream = self
+            .state
+            .current_observation()
+            .and_then(|o| o.upstream_endpoint.clone());
+        let owners = reader.listener_owners_for(
+            &frame,
+            &[known_upstream.as_deref(), Some(&expectation.proxy_url)],
+        );
         let mut changed = false;
         if let Some(previous) = &self.listener_frame {
             let same_origin = previous.origin == frame.origin_id;
@@ -1423,14 +1469,27 @@ impl VpnObserver {
             }
             changed = !same_origin || owners != previous.owners;
         }
-        self.listener_frame = Some(VpnListenerFrame {
-            origin: frame.origin_id.clone(), sequence: frame.sequence, captured_at: frame.captured_at, owners,
-        });
-        if changed && self.state.current_observation().is_some_and(VpnObservationState::healthy) {
+        let all_owners_missing = owners.iter().all(|(_, owner)| owner.is_none());
+        if all_owners_missing && !reader.client.uses_unix_socket() {
+            return Err(CoreError::new("vpn_listener_owner_unavailable", "无法确认监听进程身份"));
+        }
+        let frame_meta = (frame.origin_id.clone(), frame.sequence, frame.captured_at);
+        let frame_for_post_resolve = all_owners_missing.then(|| frame.clone());
+        if !all_owners_missing {
+            self.listener_frame = Some(VpnListenerFrame {
+                origin: frame_meta.0.clone(),
+                sequence: frame_meta.1,
+                captured_at: frame_meta.2,
+                owners,
+            });
+            if changed && self.state.current_observation().is_some_and(VpnObservationState::healthy) {
+                publish(&self.handle_invalidation_event("vpn_listener_identity_changed", expectation, received).observation)?;
+            } else if !refresh && self.state.current_observation()
+                .is_some_and(|obs| VpnObservationState::healthy(obs) && obs.is_fresh(received)) {
+                return Ok(());
+            }
+        } else if self.state.current_observation().is_some_and(VpnObservationState::healthy) {
             publish(&self.handle_invalidation_event("vpn_listener_identity_changed", expectation, received).observation)?;
-        } else if !refresh && self.state.current_observation()
-            .is_some_and(|obs| VpnObservationState::healthy(obs) && obs.is_fresh(received)) {
-            return Ok(());
         }
         let sample = reader.read_observation_with_probes(expectation, self.state.needs_rules_refresh(expectation, now),
             self.state.last_sample_seq().saturating_add(1), self.state.current_epoch(), now, None,
@@ -1438,6 +1497,48 @@ impl VpnObserver {
         // A complete frame and a failure can arrive while HTTP is outstanding.
         // Consume the sticky failure before accepting or persisting the result.
         if let Some(error) = collector_loss() { return Err(error); }
+        if let Some(ref pre_frame) = frame_for_post_resolve {
+            let resolved_owners = reader.listener_owners_for(
+                pre_frame,
+                &[sample.upstream_endpoint.as_deref(), Some(&expectation.proxy_url)],
+            );
+            if resolved_owners.iter().all(|(_, owner)| owner.is_none())
+                || sample.source_error.is_some()
+            {
+                let code = sample
+                    .source_error
+                    .as_deref()
+                    .unwrap_or("vpn_listener_owner_unavailable");
+                return Err(CoreError::new(code, "无法确认监听进程身份"));
+            }
+            self.listener_frame = Some(VpnListenerFrame {
+                origin: frame_meta.0,
+                sequence: frame_meta.1,
+                captured_at: frame_meta.2,
+                owners: resolved_owners,
+            });
+        } else if sample.upstream_endpoint != known_upstream {
+            if let Some(ref mut stored) = self.listener_frame {
+                // Keep tracked ports synchronized when controller's actual upstream port changed.
+                if let Some(new_port) = sample
+                    .upstream_endpoint
+                    .as_deref()
+                    .and_then(|ep| Url::parse(ep).ok())
+                    .filter(|url| url.host_str().is_some_and(is_loopback_host))
+                    .and_then(|url| url.port())
+                {
+                    if !stored.owners.iter().any(|(p, _)| *p == new_port) {
+                        if let Some((pid, sec, usec)) = sample
+                            .source_instance
+                            .as_deref()
+                            .and_then(parse_source_instance_identity)
+                        {
+                            stored.owners.push((new_port, Some((pid, sec, usec))));
+                        }
+                    }
+                }
+            }
+        }
         let received = now + started.elapsed().as_secs_f64();
         let transition = self.state.apply_sample(sample, expectation, received)?;
         publish(&transition.observation)?;

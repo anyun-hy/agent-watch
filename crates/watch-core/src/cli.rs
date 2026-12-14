@@ -108,6 +108,7 @@ impl Request {
                     "current",
                     "identity",
                     "save",
+                    "unbind",
                     "switch",
                     "check",
                     "bind-env",
@@ -246,8 +247,8 @@ impl Request {
             let action = request.action.as_deref();
             let product = request.value("product").unwrap_or("claude");
             match (product, action) {
-                ("claude", Some("status" | "current" | "identity" | "save" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
-                ("chatgpt", Some("status" | "identity" | "save" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
+                ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
+                ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
                 _ => return Err(invalid()),
             }
             if let Some(target) = positionals.first() {
@@ -257,7 +258,7 @@ impl Request {
                 request.target = Some(target.clone());
                 positionals.remove(0);
             }
-            if (matches!(action, Some("save" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
+            if (matches!(action, Some("save" | "unbind" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
                 || (matches!(action, Some("identity" | "current" | "check" | "prune-cli")) && request.target.is_some())
                 || (request.value("product") == Some("chatgpt")
                     && matches!(action, Some("status" | "switch"))
@@ -490,6 +491,13 @@ mod cli_target_contracts {
             assert_eq!(save.target.as_deref(), Some("B"));
             save.require_apply().unwrap();
             assert!(parse(&["account", "save", "--product", product]).is_err());
+            let unbind = parse(&["account", "unbind", "B", "--product", product, "--apply"]).unwrap();
+            assert_eq!(unbind.target.as_deref(), Some("B"));
+            unbind.require_apply().unwrap();
+            let unbind_preview = parse(&["account", "unbind", "A", "--product", product]).unwrap();
+            assert_eq!(unbind_preview.require_apply().unwrap_err().code, "explicit_apply_required");
+            assert!(parse(&["account", "unbind", "--product", product, "--apply"]).is_err());
+            assert!(parse(&["account", "unbind", "C", "--product", product, "--apply"]).is_err());
         }
         for args in [&["account","recover","--product","chatgpt"][..],
                      &["account","identity","B","--product","chatgpt"],

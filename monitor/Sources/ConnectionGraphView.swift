@@ -9,18 +9,23 @@ private enum GraphNodeID: String {
 private struct ManagedEntryReadonlyStrip: View {
     @ObservedObject var control: ManagedEntryControl
     let product: MonitoredProduct
+    var hasUnmanagedRunning: Bool = false
     let p: Palette
     let onOpenProtection: () -> Void
     private var state: ManagedEntryControl.State { control.state(for: product) }
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: state.report?.entry_generated == true ? "shield.checkered" : "shield")
-                .foregroundStyle(state.report?.entry_generated == true ? p.mint : p.secondary)
+            let active = state.report?.activation_configured == true || state.report?.entry_generated == true
+            Image(systemName: active ? "shield.checkered" : "shield")
+                .foregroundStyle(hasUnmanagedRunning ? p.amber : (active ? p.mint : p.secondary))
             Text("受控桌面入口").font(WatchTypography.caption.weight(.medium))
             if let report = state.report {
-                Badge(text: report.entry_generated ? "已生成" : "未生成",
-                      color: report.entry_generated ? p.mint : p.secondary)
+                Badge(text: report.activation_configured ? "官方图标已接管" : (report.entry_generated ? "已生成" : "未生成"),
+                      color: (report.activation_configured || report.entry_generated) ? p.mint : p.secondary)
+                if hasUnmanagedRunning {
+                    Badge(text: "检测到未受控实例", color: p.amber)
+                }
                 Text(tr("· " + report.status_label))
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -28,7 +33,7 @@ private struct ManagedEntryReadonlyStrip: View {
                 Badge(text: state.busy ? "读取中" : "状态待读取", color: p.secondary)
             }
             Spacer(minLength: 12)
-            PageLink(title: "前往保护与设置", p: p, action: onOpenProtection)
+            PageLink(title: hasUnmanagedRunning ? "核对并重新同步入口" : "前往保护与设置", p: p, action: onOpenProtection)
         }
         .padding(.horizontal, 23).padding(.vertical, 8)
         .background(p.elevated.opacity(0.22))
@@ -290,6 +295,7 @@ struct ConnectionGraphView: View {
             ManagedEntryReadonlyStrip(
                 control: store.managedEntryControl,
                 product: selectedProduct,
+                hasUnmanagedRunning: !store.unmanagedPids(for: selectedProduct).isEmpty,
                 p: p,
                 onOpenProtection: { store.page = .protection }
             )
@@ -890,20 +896,30 @@ private struct FlowRibbon: View {
     let animate: Bool
     let showsArrow: Bool
 
+    @State private var appActive: Bool = NSApplication.shared.isActive
+    @State private var windowVisible: Bool = Self.hasVisibleWindow()
+
+    private static func hasVisibleWindow() -> Bool {
+        let windows = NSApplication.shared.windows
+        if windows.isEmpty { return true }
+        return windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+    }
+
     private var observed: Bool { state == .confirmed || state == .mismatch }
+    private var shouldAnimate: Bool { animate && observed && appActive && windowVisible }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: !animate || !observed)) { context in
-            let progress = animate && observed
+        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !shouldAnimate)) { context in
+            let progress = shouldAnimate
                 ? CGFloat((context.date.timeIntervalSinceReferenceDate * 0.22).truncatingRemainder(dividingBy: 1))
                 : 0
             ZStack(alignment: .topLeading) {
                 if observed {
-                    path.stroke(tint.opacity(dark ? 0.16 : 0.12), style: StrokeStyle(lineWidth: 12, lineCap: .round)).blur(radius: 7)
-                    path.stroke(tint.opacity(dark ? 0.26 : 0.22), style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                    path.stroke(tint.opacity(animate ? (dark ? 0.32 : 0.34) : (dark ? 0.72 : 0.82)),
+                    path.stroke(tint.opacity(dark ? 0.13 : 0.10), style: StrokeStyle(lineWidth: 12, lineCap: .round))
+                    path.stroke(tint.opacity(dark ? 0.24 : 0.20), style: StrokeStyle(lineWidth: 7.5, lineCap: .round))
+                    path.stroke(tint.opacity(shouldAnimate ? (dark ? 0.34 : 0.36) : (dark ? 0.72 : 0.82)),
                                 style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
-                    if animate {
+                    if shouldAnimate {
                         movingMarks(progress: progress)
                     }
                 } else {
@@ -916,6 +932,17 @@ private struct FlowRibbon: View {
                         .rotationEffect(.degrees(angle)).position(end)
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            appActive = true
+            windowVisible = Self.hasVisibleWindow()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            appActive = false
+            windowVisible = Self.hasVisibleWindow()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+            windowVisible = Self.hasVisibleWindow()
         }
     }
 
@@ -933,8 +960,7 @@ private struct FlowRibbon: View {
     }
 
     private func mark(_ segment: Path) -> some View {
-        segment.stroke(tint.opacity(dark ? 0.50 : 0.42), style: StrokeStyle(lineWidth: 8, lineCap: .round))
-            .blur(radius: 3)
+        segment.stroke(tint.opacity(dark ? 0.36 : 0.28), style: StrokeStyle(lineWidth: 7.5, lineCap: .round))
             .overlay {
                 segment.stroke(tint, style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
             }

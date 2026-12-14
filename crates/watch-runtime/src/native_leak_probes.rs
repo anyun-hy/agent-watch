@@ -1443,6 +1443,7 @@ mod tests {
         assert_eq!(dns_rec["comparison"]["state"], "ok");
         assert_eq!(dns_rec["comparison"]["reason"], "fake_ip_intercepted");
         assert_eq!(dns_rec["dns"]["countries"], json!(["JP"]));
+        assert_eq!(dns_rec["dns"]["egress_ips"], json!(["106.178.191.20"]));
         let status_view = receipts::dns_status(&dns_rec, &Value::Null, "ctx-tag-jp", false, 1002.0, |at| format!("{at:.0}"));
         assert!(status_view["detail"].as_str().unwrap_or("").contains("Fake-IP"));
 

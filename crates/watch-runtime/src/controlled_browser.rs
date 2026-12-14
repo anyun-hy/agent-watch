@@ -165,6 +165,30 @@ pub fn slot_profile_dir_path(
         .join(format!("slot-{hex16}")))
 }
 
+/// Scrubs and removes the isolated controlled-browser profile directory for an
+/// unbound inactive slot without creating key files if never initialized.
+pub fn purge_slot_browser_profile(storage: &StateStore, product: &str, slot: &str) {
+    if !storage
+        .paths
+        .watch()
+        .join("state/webcache-slot-key.bin")
+        .is_file()
+    {
+        return;
+    }
+    let Ok(spec) = resolve_product_spec(product) else {
+        return;
+    };
+    let Ok(dir) = slot_profile_dir_path(storage, spec.webcache_ns, slot) else {
+        return;
+    };
+    if storage.guarded(&dir).is_ok()
+        && fs::symlink_metadata(&dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+    {
+        crate::encrypted_vault::scrub_and_remove_tree(&dir);
+    }
+}
+
 pub fn prepare_slot_profile_dir(
     storage: &StateStore,
     webcache_ns: &str,

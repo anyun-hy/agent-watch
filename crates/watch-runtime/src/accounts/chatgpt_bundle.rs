@@ -789,6 +789,69 @@ pub fn save_chatgpt_bundle(
     }))
 }
 
+/// Unbinds an archived ChatGPT / Codex account slot (`Slot::A` or `Slot::B`) and its linked
+/// `SlotEnvironmentPassport` while strictly preserving the user's currently active local
+/// `~/.codex` / `Application Support/Codex` login and conversation history untouched.
+pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
+    let _op = store.lock("operation", None)?;
+    check_external_codex_mutation_locks(store)?;
+    migrate_legacy_chatgpt_bundles_once(store);
+
+    let bundle_state = read_bundle_state(store);
+    let is_active = bundle_state.active_slot.as_deref() == Some(target.label());
+    let had_bundle = has_saved_bundle(store, target) || read_bundle_metadata(store, target).is_some();
+
+    crate::encrypted_vault::delete_blob(store, &bundle_capsule_key(target));
+    crate::encrypted_vault::delete_blob(store, &bundle_meta_key(target));
+
+    let slot_ws = codex_slot_workspace_dir(store, target);
+    if store.guarded(&slot_ws).is_ok() && slot_ws.exists() {
+        crate::encrypted_vault::scrub_and_remove_tree(&slot_ws);
+    }
+
+    if is_active {
+        write_bundle_state(store, None)?;
+    }
+
+    let sibling_has_bundle = has_saved_bundle(store, target.other());
+    let had_legacy = super::chatgpt::clear_legacy_slot_unlocked(
+        store,
+        target,
+        is_active,
+        sibling_has_bundle,
+    )?;
+
+    if !is_active {
+        crate::controlled_browser::purge_slot_browser_profile(store, "chatgpt", target.label());
+    }
+    let passport_removed = crate::slot_passport_store::remove_slot_passport_unlocked(
+        store,
+        "chatgpt",
+        target.label(),
+    )?;
+
+    let sl = target.label();
+    let message = if is_active {
+        format!(
+            "已解除 ChatGPT / Codex 槽位 {sl} 的归档与专属环境绑定（本机当前已登录状态与会话历史完整保留）。"
+        )
+    } else if had_bundle || had_legacy || passport_removed {
+        format!("已清空并解除 ChatGPT / Codex 槽位 {sl} 的存档与专属环境绑定，槽位已恢复为空槽。")
+    } else {
+        format!("ChatGPT / Codex 槽位 {sl} 当前已为空槽。")
+    };
+
+    Ok(json!({
+        "status": "ok",
+        "product": "chatgpt",
+        "account": target,
+        "unbound": true,
+        "preserved_active_login": is_active,
+        "passport_removed": passport_removed,
+        "message": message,
+    }))
+}
+
 fn remove_entry_if_present(dir: &Path, name: &str) {
     let target = dir.join(name);
     let Ok(meta) = fs::symlink_metadata(&target) else { return };
@@ -1949,6 +2012,26 @@ mod tests {
             b"sqlite-slot-a-items"
         );
         assert!(codex.join(".codex-global-state.json").is_file());
+
+        // Unbinding active Slot A preserves live `~/.codex/auth.json` & sessions untouched,
+        // removes archived capsule + `slot_passport`, and detaches `active_slot`.
+        crate::slot_passport_store::bind_slot_passport(
+            &store,
+            "chatgpt",
+            "A",
+            &json!({ "bound_ip": "106.154.12.34", "bound_country": "JP", "ip_policy": "exact_ip" }),
+        )
+        .unwrap();
+        let unb_a = unbind_chatgpt_slot(&store, Slot::A).unwrap();
+        assert_eq!(unb_a["status"], "ok");
+        assert_eq!(unb_a["preserved_active_login"], true);
+        assert_eq!(unb_a["passport_removed"], true);
+        assert!(!has_saved_bundle(&store, Slot::A));
+        assert!(read_bundle_state(&store).active_slot.is_none());
+        assert!(crate::slot_passport_store::read_slot_passport(&store, "chatgpt", "A").is_none());
+        // Live session & auth files MUST remain 100% intact!
+        assert!(codex.join("auth.json").is_file());
+        assert!(codex.join("sessions/2026/12/07/rollout-a.jsonl").is_file());
 
         fs::remove_dir_all(root).unwrap();
     }

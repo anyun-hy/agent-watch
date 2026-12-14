@@ -519,10 +519,15 @@ pub fn record_dns(probe: &Value, local: &Value, expected: Option<&str>, now: f64
     } else {
         dns_countries
     };
+    let effective_dns_ips = if ai_dns_protected && !http.is_empty() {
+        http.iter().map(|v| v.0.clone()).collect::<Vec<_>>()
+    } else {
+        dns.iter().map(|v| v.0.clone()).collect::<Vec<_>>()
+    };
     let context = local_context(local, expected, false)?;
     let is_native = provider == "native";
     let mut dns_section = json!({
-        "egress_ips": dns.iter().map(|v| v.0.clone()).collect::<Vec<_>>(),
+        "egress_ips": effective_dns_ips,
         "countries": effective_dns_countries,
         "source": if fake_ip_intercepted {
             "Fake-IP 本地接管实证 + 远端代理出口"

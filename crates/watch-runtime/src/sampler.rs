@@ -551,17 +551,81 @@ impl<R: ReadRunner> Sampler<R> {
             Some(_) => Err(CoreError::new("process_observation_stale", "本轮系统进程观察已过期")),
             None => self.process_table(),
         };
+        let store = StateStore::new(self.paths.clone());
+        let saved_config = crate::config_store::ConfigStore {
+            storage: store.clone(),
+        }
+        .load()
+        .ok();
+        let candidate_paths = [
+            self.paths.home.join("Library/Application Support/com.tag.lab.v2/config.yaml"),
+            self.paths.home.join("Library/Application Support/com.tag.lab.v2/verge.yaml"),
+            self.paths.home.join("Library/Application Support/com.tag.lab/mihomo/runtime.yaml"),
+            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
+            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml"),
+            self.paths.home.join(".config/clash-verge/clash-verge.yaml"),
+            self.paths.home.join(".config/clash/config.yaml"),
+            self.paths.home.join(".config/mihomo/config.yaml"),
+        ];
+        let mut yaml_ports = Vec::new();
+        for path in &candidate_paths {
+            if let Ok(Some(bytes)) = store.read_bytes(path, tag_config::CONFIG_LIMIT) {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    for p in tag_config::parse_yaml_proxy_ports(&text) {
+                        if !yaml_ports.contains(&p) {
+                            yaml_ports.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        let configured_port = saved_config
+            .as_ref()
+            .and_then(|cfg| {
+                cfg.vpn_expectation
+                    .as_ref()
+                    .filter(|e| e.configured && !e.proxy_url.trim().is_empty())
+                    .map(|e| e.proxy_url.as_str())
+                    .or_else(|| (!cfg.proxy_url.trim().is_empty()).then_some(cfg.proxy_url.as_str()))
+            })
+            .and_then(agent_watch_core::vpn::normalize_loopback_http_endpoint)
+            .and_then(|u| url::Url::parse(&u).ok())
+            .and_then(|u| u.port())
+            .filter(|&p| p > 0);
+        let mut preferred_ports = Vec::new();
+        for p in yaml_ports.iter().copied().chain(configured_port) {
+            if !preferred_ports.contains(&p) {
+                preferred_ports.push(p);
+            }
+        }
         let kernel_snapshot = crate::vpn_observer::read_vpn_kernel_snapshot(&self.runner, Duration::from_secs(3));
         let kernel_at = kernel_snapshot.as_ref().map(|snapshot| snapshot.captured_at);
         let kernel = kernel_snapshot.map(|snapshot| snapshot.evidence)
             .ok_or_else(|| CoreError::new("listener_snapshot_unavailable", "系统监听快照不可读取"));
+        let detected_port = kernel
+            .as_ref()
+            .ok()
+            .and_then(|k| {
+                tag_flow::detect_tag_listener_port(
+                    k,
+                    before.as_ref().ok(),
+                    processes.uid,
+                    &preferred_ports,
+                )
+            })
+            .or_else(|| yaml_ports.first().copied());
         let listener_at = native::now();
-        let listener =
-            self.command_evidence(ReadCommand::LsofListener, Duration::from_secs(3), "lsof");
-        let listener = listener.map(|v| tag_flow::listener_fallback(v, kernel.as_ref().ok()));
+        let lsof_cmd = match detected_port {
+            Some(port) if port != 7890 && port != 7897 => ReadCommand::LsofTcpListener { port },
+            _ => ReadCommand::LsofListener,
+        };
+        let listener = self.command_evidence(lsof_cmd, Duration::from_secs(3), "lsof");
+        let listener = listener.map(|v| match detected_port {
+            Some(port) => tag_flow::listener_fallback_for_port(v, kernel.as_ref().ok(), port),
+            None => tag_flow::listener_fallback(v, kernel.as_ref().ok()),
+        });
         report["listener_observed_at"] = listener.as_ref().ok().and_then(|listener|
             if listener.source == "netstat" { kernel_at } else { Some(listener_at) }).map_or(Value::Null, |at| json!(at));
-        let detected_port = kernel.as_ref().ok().and_then(tag_flow::detect_kernel_listener_port);
         let test_port = detected_port.unwrap_or(7897);
         let reachable = self.runner.loopback_tcp_reachable(test_port, Duration::from_millis(500))
             || (test_port != 7897 && self.runner.loopback_tcp_reachable(7897, Duration::from_millis(500)))
@@ -595,20 +659,9 @@ impl<R: ReadRunner> Sampler<R> {
             entry["collection"] = json!({"kernel":summary(&kernel),"listener":summary(&listener)});
         }
         report["entry"] = entry.clone();
-        let candidate_paths = [
-            self.paths.home.join("Library/Application Support/com.tag.lab.v2/config.yaml"),
-            self.paths.home.join("Library/Application Support/com.tag.lab.v2/verge.yaml"),
-            self.paths.home.join("Library/Application Support/com.tag.lab/mihomo/runtime.yaml"),
-            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
-            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml"),
-            self.paths.home.join(".config/clash-verge/clash-verge.yaml"),
-            self.paths.home.join(".config/clash/config.yaml"),
-            self.paths.home.join(".config/mihomo/config.yaml"),
-        ];
         let mut config = None;
         let mut config_path = candidate_paths[0].clone();
         if entry["state"] == "verified" {
-            let store = StateStore::new(self.paths.clone());
             for path in &candidate_paths {
                 if let Ok(Some(bytes)) = store.read_bytes(path, tag_config::CONFIG_LIMIT) {
                     if let Ok(mut text) = String::from_utf8(bytes) {
@@ -670,12 +723,7 @@ impl<R: ReadRunner> Sampler<R> {
         };
         report["expected_group"] = json!(effective_group);
         let observed = api["selected_node"].as_str().unwrap_or("");
-        let saved_vpn_exp = crate::config_store::ConfigStore {
-            storage: StateStore::new(self.paths.clone()),
-        }
-        .load()
-        .ok()
-        .and_then(|c| c.vpn_expectation);
+        let saved_vpn_exp = saved_config.and_then(|c| c.vpn_expectation);
         let configured_node = saved_vpn_exp
             .as_ref()
             .filter(|e| e.configured)

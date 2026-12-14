@@ -2336,6 +2336,38 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
+    /// Unbinds an archived account capsule (and its linked `SlotEnvironmentPassport`) from `slot` (`A` or `B`)
+    /// without signing out or deleting the user's currently active local login session.
+    func unbindAccountSlot(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        if isFixture && accountCommandFixture == nil {
+            let msg = "隔离预览：已解绑槽位 \(slot) 存档与专属环境绑定（当前本机登录保持不变）。"
+            accountFeedback[product] = msg
+            return .success(msg)
+        }
+        do {
+            let data = try await accountCommand(["account", "unbind", slot, "--product", prodArg, "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已解除槽位 \(slot) 的账号归档与专属环境绑定。"
+            forgetManualAccount(product)
+            accountFeedback[product] = msg
+            if product == .claude {
+                let st = try await accountCommand(["status"])
+                try consumeStatus(st)
+            } else if isFixture {
+                let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
+                consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
+            } else {
+                await readChatGPTAccounts()
+            }
+            return .success(msg)
+        } catch {
+            accountFeedback[product] = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
     func checkSlotPassport(
         _ product: MonitoredProduct,
         slot: String,

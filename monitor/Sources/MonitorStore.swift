@@ -67,8 +67,14 @@ final class MonitorStore: ObservableObject {
     private var wakeToken: NSObjectProtocol?
     private var timeZoneToken: NSObjectProtocol?
     private var localeToken: NSObjectProtocol?
+    private var appActiveToken: NSObjectProtocol?
+    private var occlusionToken: NSObjectProtocol?
     private var workspaceObserver: WorkspaceAppObserver?
     private var lastBackgroundRead: Date = .distantPast
+    private var lastSnapshotRead: Date = .distantPast
+    private var snapshotThrottleRetry: DispatchWorkItem?
+    private var pendingHistoryBroadcast = false
+    private var didLogScheduleContextMissing = false
     private var backgroundReadRunning = false
     private var pendingBackgroundRead = false
     private var backgroundRetry: DispatchWorkItem?
@@ -221,6 +227,25 @@ final class MonitorStore: ObservableObject {
                         self.refreshEnvironmentIfNeeded()
                         self.refresh()
                     }
+                }
+            }
+            appActiveToken = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.resumeForegroundRefreshIfNeeded()
+                }
+            }
+            occlusionToken = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.isForegroundUIVisible else { return }
+                    self.resumeForegroundRefreshIfNeeded()
                 }
             }
         }
@@ -549,15 +574,74 @@ final class MonitorStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, next - time), execute: task)
     }
 
+    private var isForegroundUIVisible: Bool {
+        if switcher.isFixture { return true }
+        if NSApplication.shared.isActive { return true }
+        let windows = NSApplication.shared.windows
+        return windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+    }
+
+    private func resumeForegroundRefreshIfNeeded() {
+        guard started, (automatic || initializing) else { return }
+        let hadThrottledSnapshot = (snapshotThrottleRetry != nil)
+            || Date().timeIntervalSince(lastSnapshotRead) >= 2.5
+        snapshotThrottleRetry?.cancel()
+        snapshotThrottleRetry = nil
+        if pendingHistoryBroadcast {
+            pendingHistoryBroadcast = false
+            historyUpdated.send()
+        }
+        if hadThrottledSnapshot {
+            refresh()
+        }
+        if Date().timeIntervalSince(lastBackgroundRead) >= 5.0 {
+            refreshBackgroundIfNeeded(at: Date())
+        }
+    }
+
+    private func requestAutomaticSnapshotRefresh(at date: Date = Date()) {
+        if initializing || isForegroundUIVisible {
+            snapshotThrottleRetry?.cancel()
+            snapshotThrottleRetry = nil
+            refresh()
+            return
+        }
+        let minInterval: TimeInterval = 15.0
+        let remaining = lastSnapshotRead.addingTimeInterval(minInterval).timeIntervalSince(date)
+        if remaining <= 0 {
+            snapshotThrottleRetry?.cancel()
+            snapshotThrottleRetry = nil
+            refresh()
+            return
+        }
+        guard snapshotThrottleRetry == nil else { return }
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.snapshotThrottleRetry = nil
+            if self.automatic || self.initializing {
+                self.refresh()
+            }
+        }
+        snapshotThrottleRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: retry)
+    }
+
     func publicationsDidChange(_ changes: MonitorPublications, at date: Date = Date()) {
         guard automatic || initializing else { return }
         if changes.contains(.service) { refreshBackgroundIfNeeded(at: date) }
-        if changes.contains(.snapshot) { refresh() }
-        if changes.contains(.history) { historyUpdated.send() }
+        if changes.contains(.snapshot) { requestAutomaticSnapshotRefresh(at: date) }
+        if changes.contains(.history) {
+            if isForegroundUIVisible || initializing {
+                pendingHistoryBroadcast = false
+                historyUpdated.send()
+            } else {
+                pendingHistoryBroadcast = true
+            }
+        }
     }
 
     func handleChannelUpdate() {
-        if automatic || initializing { refresh() }
+        if automatic || initializing { requestAutomaticSnapshotRefresh() }
     }
     func triggerFullEnvironmentScan() {
         refresh(manual: true)
@@ -583,6 +667,7 @@ final class MonitorStore: ObservableObject {
         let shouldRead = refreshGate.request(manual: manual)
         if refreshing != refreshGate.manualVisible { refreshing = refreshGate.manualVisible }
         guard shouldRead else { return }
+        lastSnapshotRead = Date()
         Task {
             let result = await Task.detached(priority: .utility) {
                 SnapshotRunner.run()
@@ -741,7 +826,8 @@ final class MonitorStore: ObservableObject {
         pendingBackgroundRead = true
         guard !backgroundReadRunning, !switcher.busy else { return }
         backgroundRetry?.cancel()
-        let remaining = lastBackgroundRead.addingTimeInterval(5).timeIntervalSince(date)
+        let minInterval: TimeInterval = (isForegroundUIVisible || initializing) ? 5 : 15
+        let remaining = lastBackgroundRead.addingTimeInterval(minInterval).timeIntervalSince(date)
         if !force && remaining > 0 {
             let retry = DispatchWorkItem { [weak self] in self?.drainPendingBackgroundRead() }
             backgroundRetry = retry
@@ -775,6 +861,9 @@ final class MonitorStore: ObservableObject {
     private func refreshEnvironmentIfNeeded() {
         guard !initializing, !isVpnHandshakeTransitioning else { return }
         let usableContext = currentEnvironmentRefreshContext()
+        if usableContext != nil {
+            didLogScheduleContextMissing = false
+        }
         let busy = switcher.readingEnvironment || switcher.busy
         guard let trigger = environmentRefreshScheduler.claim(
             context: usableContext,
@@ -782,7 +871,8 @@ final class MonitorStore: ObservableObject {
             switcherBusy: busy,
             observedAt: snapshot?.proxy.map { Date(timeIntervalSince1970: $0.observedAt) }
         ) else {
-            if usableContext == nil, case .rustCandidate? = BundledBackendVariant.current() {
+            if usableContext == nil, !didLogScheduleContextMissing, case .rustCandidate? = BundledBackendVariant.current() {
+                didLogScheduleContextMissing = true
                 LeakDiagnosticTrace.shared.schedule(kind: "dns", event: "schedule_context_missing")
             }
             return

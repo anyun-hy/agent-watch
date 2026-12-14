@@ -27726,6 +27726,66 @@
       "en": "Process ownership inventory incomplete; account slot was not switched",
       "ja": "プロセス帰属情報が不完全なため、アカウントスロットを切り替えませんでした",
       "ko": "프로세스 귀속 정보가 불완전하여 계정 슬롯을 전환하지 않았습니다"
+    },
+    "解绑": {
+      "zh-Hant": "解綁",
+      "en": "Unbind",
+      "ja": "解除",
+      "ko": "해제"
+    },
+    "解绑中…": {
+      "zh-Hant": "解綁中…",
+      "en": "Unbinding…",
+      "ja": "解除中…",
+      "ko": "해제 중…"
+    },
+    "解绑槽位…": {
+      "zh-Hant": "解綁槽位…",
+      "en": "Unbind Slot…",
+      "ja": "スロット解除…",
+      "ko": "슬롯 해제…"
+    },
+    "解绑此槽位存档…": {
+      "zh-Hant": "解綁此槽位存檔…",
+      "en": "Unbind Slot Archive…",
+      "ja": "このスロットのアーカイブを解除…",
+      "ko": "이 슬롯 아카이브 해제…"
+    },
+    "更新保存当前登录至此槽": {
+      "zh-Hant": "更新保存當前登入至此槽",
+      "en": "Update Slot with Current Sign-In",
+      "ja": "現在のログインでこのスロットを更新保存",
+      "ko": "현재 로그인을 이 슬롯에 업데이트 저장"
+    },
+    "一键解除本槽位的专属 IP 与环境绑定（恢复沿用全局环境设置）": {
+      "zh-Hant": "一鍵解除本槽位的專屬 IP 與環境綁定（恢復沿用全局環境設置）",
+      "en": "Unbind this slot's dedicated IP and environment settings in one click (revert to global environment).",
+      "ja": "このスロットの専用 IP と環境バインドをワンクリックで解除します（グローバル環境設定に戻ります）。",
+      "ko": "이 슬롯의 전용 IP 및 환경 바인딩을 원클릭으로 해제합니다(전역 환경 설정으로 복원)."
+    },
+    "更新保存当前登录凭据，或解绑此槽位存档（不影响本机当前登录状态）": {
+      "zh-Hant": "更新保存當前登入憑據，或解綁此槽位存檔（不影響本機當前登入狀態）",
+      "en": "Update saved credentials from active sign-in, or unbind this slot archive (keeps current local sign-in intact).",
+      "ja": "現在のログイン資格情報を更新保存するか、このスロットのアーカイブを解除します（現在のローカルログイン状態は維持されます）。",
+      "ko": "현재 로그인 자격 증명을 업데이트 저장하거나 이 슬롯 아카이브를 해제합니다(현재 로컬 로그인 상태 유지)."
+    },
+    "官方图标已接管": {
+      "zh-Hant": "官方圖標已接管",
+      "en": "Official Icon Adopted",
+      "ja": "公式アイコン自動保護",
+      "ko": "공식 아이콘 자동 보호"
+    },
+    "检测到未受控实例": {
+      "zh-Hant": "檢測到未受控實例",
+      "en": "Unmanaged Instance Detected",
+      "ja": "未管理インスタンス検出",
+      "ko": "비제어 인스턴스 감지됨"
+    },
+    "核对并重新同步入口": {
+      "zh-Hant": "核對並重新同步入口",
+      "en": "Review & Resync Entry",
+      "ja": "エントリを確認・再同期",
+      "ko": "진입점 확인 및 재동기화"
     }
   },
   "templates": [
@@ -32558,6 +32618,78 @@
       "en": "Current VPN node \"{0}\" is bound to sibling slot {1}; switch nodes before using slot {2}",
       "ja": "現在の VPN ノード「{0}」は別スロット {1} にバインドされています。ノードを切り替えてからスロット {2} を使用してください",
       "ko": "현재 VPN 노드 \"{0}\"이(가) 다른 슬롯 {1}에 바인딩되어 있습니다. 노드를 전환한 후 슬롯 {2}를 사용하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "解绑 {0} 槽位 {1}？",
+      "zh-Hant": "解綁 {0} 槽位 {1}？",
+      "en": "Unbind {0} Slot {1}?",
+      "ja": "{0} スロット {1} のバインドを解除しますか？",
+      "ko": "{0} 슬롯 {1} 바인딩을 해제하시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "确认解绑槽位 {0}",
+      "zh-Hant": "確認解綁槽位 {0}",
+      "en": "Unbind Slot {0}",
+      "ja": "スロット {0} を解除",
+      "ko": "슬롯 {0} 해제 확인",
+      "swift_interp": true
+    },
+    {
+      "zh": "解除槽位 {0} 环境绑定",
+      "zh-Hant": "解除槽位 {0} 環境綁定",
+      "en": "Unbind Slot {0} Environment",
+      "ja": "スロット {0} の環境バインドを解除",
+      "ko": "슬롯 {0} 환경 바인딩 해제",
+      "swift_interp": true
+    },
+    {
+      "zh": "将解除槽位 {0} 的加密归档快照与专属 IP/环境绑定，回退为「本机已登录 · 待存槽」。不会退出或删除您本机当前已登录的账号与聊天记录。",
+      "zh-Hant": "將解除槽位 {0} 的加密歸檔快照與專屬 IP/環境綁定，回退為「本機已登入 · 待存槽」。不會登出或刪除您本機當前已登入的帳號與聊天記錄。",
+      "en": "Removes Slot {0}'s encrypted archive snapshot and dedicated IP/environment binding, reverting it to 'Signed In Locally · Unsaved'. Your active local sign-in and chat history will NOT be signed out or deleted.",
+      "ja": "スロット {0} の暗号化アーカイブと専用 IP・環境バインドを解除し、「ローカルログイン済み・未保存」に戻します。現在ログイン中のアカウントやチャット履歴はログアウト・削除されません。",
+      "ko": "슬롯 {0}의 암호화된 아카이브 스냅샷과 전용 IP/환경 바인딩을 해제하여 '로컬 로그인됨 · 미저장' 상태로 되돌립니다. 현재 로그인된 계정과 대화 기록은 로그아웃되거나 삭제되지 않습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "将清除槽位 {0} 已保存的加密凭据快照、独立浏览器缓存与专属 IP/环境绑定，使槽位 {1} 恢复为空槽以便重新绑定新账号。",
+      "zh-Hant": "將清除槽位 {0} 已保存的加密憑據快照、獨立瀏覽器快取與專屬 IP/環境綁定，使槽位 {1} 恢復為空槽以便重新綁定新帳號。",
+      "en": "Clears Slot {0}'s archived encrypted credentials, isolated browser cache, and dedicated IP/environment binding, restoring Slot {1} to an empty slot ready for a new account.",
+      "ja": "スロット {0} に保存された暗号化資格情報、分離ブラウザキャッシュ、専用 IP・環境バインドを消去し、スロット {1} を新しいアカウント用の空きスロットに戻します。",
+      "ko": "슬롯 {0}에 저장된 암호화 자격 증명, 격리 브라우저 캐시 및 전용 IP/환경 바인딩을 삭제하여 슬롯 {1}을(를) 새 계정을 바인딩할 수 있는 빈 슬롯으로 복원합니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "已解除 Claude 槽位 {0} 的归档与专属环境绑定（本机当前已登录状态与会话记录完整保留）。",
+      "zh-Hant": "已解除 Claude 槽位 {0} 的歸檔與專屬環境綁定（本機當前已登入狀態與會話記錄完整保留）。",
+      "en": "Unbound Claude Slot {0} archive and dedicated environment binding (active local sign-in and chat history preserved intact).",
+      "ja": "Claude スロット {0} のアーカイブと専用環境バインドを解除しました（現在のローカルログイン状態と会話履歴はそのまま保持されます）。",
+      "ko": "Claude 슬롯 {0}의 아카이브 및 전용 환경 바인딩을 해제했습니다(현재 로컬 로그인 상태와 대화 기록은 그대로 유지됨).",
+      "swift_interp": false
+    },
+    {
+      "zh": "已清空并解除 Claude 槽位 {0} 的存档与专属环境绑定，槽位已恢复为空槽。",
+      "zh-Hant": "已清空並解除 Claude 槽位 {0} 的存檔與專屬環境綁定，槽位已恢復為空槽。",
+      "en": "Cleared and unbound Claude Slot {0} archive and dedicated environment binding; slot is now empty.",
+      "ja": "Claude スロット {0} のアーカイブと専用環境バインドを消去・解除し、空きスロットに戻しました。",
+      "ko": "Claude 슬롯 {0}의 아카이브 및 전용 환경 바인딩을 비우고 해제하여 빈 슬롯으로 복원했습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "已解除 ChatGPT / Codex 槽位 {0} 的归档与专属环境绑定（本机当前已登录状态与会话历史完整保留）。",
+      "zh-Hant": "已解除 ChatGPT / Codex 槽位 {0} 的歸檔與專屬環境綁定（本機當前已登入狀態與會話歷史完整保留）。",
+      "en": "Unbound ChatGPT / Codex Slot {0} archive and dedicated environment binding (active local sign-in and session history preserved intact).",
+      "ja": "ChatGPT / Codex スロット {0} のアーカイブと専用環境バインドを解除しました（現在のローカルログイン状態とセッション履歴はそのまま保持されます）。",
+      "ko": "ChatGPT / Codex 슬롯 {0}의 아카이브 및 전용 환경 바인딩을 해제했습니다(현재 로컬 로그인 상태와 세션 기록은 그대로 유지됨).",
+      "swift_interp": false
+    },
+    {
+      "zh": "已清空并解除 ChatGPT / Codex 槽位 {0} 的存档与专属环境绑定，槽位已恢复为空槽。",
+      "zh-Hant": "已清空並解除 ChatGPT / Codex 槽位 {0} 的存檔與專屬環境綁定，槽位已恢復為空槽。",
+      "en": "Cleared and unbound ChatGPT / Codex Slot {0} archive and dedicated environment binding; slot is now empty.",
+      "ja": "ChatGPT / Codex スロット {0} のアーカイブと専用環境バインドを消去・解除し、空きスロットに戻しました。",
+      "ko": "ChatGPT / Codex 슬롯 {0}의 아카이브 및 전용 환경 바인딩을 비우고 해제하여 빈 슬롯으로 복원했습니다.",
       "swift_interp": false
     }
   ]

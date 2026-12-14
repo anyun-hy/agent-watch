@@ -73,6 +73,57 @@ pub fn supervision_inventory(round: &crate::sampler::ProcessRound, provider: Pro
     Ok((desktops, verified))
 }
 
+/// Checks whether a single transient `!round.complete` process scan (caused by an
+/// unrelated short-lived process exiting mid-enumeration) still preserves 100% of
+/// the previously verified family members with live matching kernel `audit_token`s
+/// and zero newly-appeared unverified family processes.
+pub fn can_preserve_verified_inventory_on_transient_round(
+    round: &crate::sampler::ProcessRound,
+    provider: Provider,
+    previous: &GuardInventory,
+) -> bool {
+    if round.complete || previous.1.is_empty() || round.diagnostic_reasons.is_empty() {
+        return false;
+    }
+    if !round.diagnostic_reasons.keys().all(|code| {
+        matches!(
+            code.as_str(),
+            "identity_unavailable" | "inventory_count_mismatch"
+        )
+    }) {
+        return false;
+    }
+    let current_tokens = channel_process_tokens(&round.targets, provider);
+    if current_tokens.len() != previous.1.len() {
+        return false;
+    }
+    previous.1.iter().all(|prev| {
+        let Some(expected_audit) = prev.audit_token else {
+            return false;
+        };
+        let matching_token = current_tokens.iter().any(|cur| {
+            cur.pid == prev.pid
+                && cur.uid == prev.uid
+                && cur.start_seconds == prev.start_seconds
+                && cur.start_microseconds == prev.start_microseconds
+                && cur.role == prev.role
+        });
+        if !matching_token {
+            return false;
+        }
+        let Some(target) = round.targets.iter().find(|t| t.identity.pid == prev.pid) else {
+            return false;
+        };
+        agent_watch_system::process_audit_token(
+            prev.pid,
+            prev.uid,
+            prev.start_seconds,
+            prev.start_microseconds,
+            &target.identity.executable,
+        ) == Some(expected_audit)
+    })
+}
+
 fn unknown_guard_egress(family: &str, code: &str) -> Value {
     serde_json::json!({"state":"unknown","family":family,"error":code,"via_controlled_path":false,"observed_at":native::now()})
 }

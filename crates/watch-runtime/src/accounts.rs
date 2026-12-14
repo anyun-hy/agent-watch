@@ -724,6 +724,61 @@ impl<O: AccountOs> AccountStore<O> {
         res?;
         self.status()
     }
+    /// Unbinds an archived Claude account slot (`"A"` or `"B"`) and its linked
+    /// `SlotEnvironmentPassport` without ever modifying or signing out the user's
+    /// currently active local Claude Desktop / CLI profile on disk.
+    pub fn unbind_slot(&self, target: &str) -> Result<Value> {
+        Self::valid(target)?;
+        let _guard = self.storage.lock("operation", None)?;
+        self.storage.initialize()?;
+        if self.storage.paths.journal().exists() {
+            return Err(err("recovery_required", "先恢复未完成的账号切换"));
+        }
+        let current = self.state()?;
+        let is_current = current.as_deref() == Some(target);
+        let slot_dir = self.slot(target);
+        self.storage.guarded(&slot_dir)?;
+        let had_stored = self.has_stored_slot(target) || slot_dir.exists();
+        if slot_dir.exists() {
+            crate::encrypted_vault::scrub_and_remove_tree(&slot_dir);
+        }
+        if target == "B" && !is_current {
+            let slot_b_cli = claude_slot_b_config_dir(&self.storage.paths.home);
+            if self.storage.guarded(&slot_b_cli).is_ok()
+                && fs::symlink_metadata(&slot_b_cli)
+                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+            {
+                crate::encrypted_vault::scrub_and_remove_tree(&slot_b_cli);
+            }
+        }
+        if is_current {
+            let (_, legacy_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
+            self.save_state(None, None, legacy_anchor.as_ref())?;
+        }
+        if !is_current {
+            crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
+        }
+        let passport_removed =
+            crate::slot_passport_store::remove_slot_passport_unlocked(&self.storage, "claude", target)?;
+        let message = if is_current {
+            format!(
+                "已解除 Claude 槽位 {target} 的归档与专属环境绑定（本机当前已登录状态与会话记录完整保留）。"
+            )
+        } else if had_stored || passport_removed {
+            format!("已清空并解除 Claude 槽位 {target} 的存档与专属环境绑定，槽位已恢复为空槽。")
+        } else {
+            format!("Claude 槽位 {target} 当前已为空槽。")
+        };
+        Ok(json!({
+            "status": "ok",
+            "product": "claude",
+            "account": target,
+            "unbound": true,
+            "preserved_active_login": is_current,
+            "passport_removed": passport_removed,
+            "message": message,
+        }))
+    }
     pub fn switch(
         &mut self,
         target: &str,

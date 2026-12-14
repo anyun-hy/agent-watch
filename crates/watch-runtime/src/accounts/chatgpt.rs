@@ -36,13 +36,13 @@ impl Slot {
             Self::B => "B",
         }
     }
-    fn other(self) -> Self {
+    pub(crate) fn other(self) -> Self {
         match self {
             Self::A => Self::B,
             Self::B => Self::A,
         }
     }
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Self::A => 0,
             Self::B => 1,
@@ -424,6 +424,56 @@ pub fn save<R: ReadRunner>(
         );
     }
     save_verified(store, runner, destination, token, identity::read)
+}
+
+pub(crate) fn slot_has_legacy_binding(store: &StateStore, slot: Slot) -> bool {
+    selection(store)
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.labels[slot.index()].is_some())
+}
+
+pub(crate) fn clear_legacy_slot_unlocked(
+    store: &StateStore,
+    target: Slot,
+    is_active: bool,
+    sibling_has_bundle: bool,
+) -> Result<bool> {
+    let mut had_legacy = false;
+    if let Some(mut sel) = selection(store)? {
+        if sel.labels[target.index()].take().is_some() {
+            had_legacy = true;
+        }
+        let any_labels_left = sel.labels.iter().any(Option::is_some);
+        if !any_labels_left && !sibling_has_bundle {
+            crate::encrypted_vault::delete_blob(store, SELECTION_KEY);
+            let legacy_slots = legacy_state_path(store);
+            if legacy_slots.exists() {
+                crate::encrypted_vault::scrub_and_remove_file(&legacy_slots);
+            }
+            let legacy_root_file = store.paths.base().join("chatgpt-account.json");
+            if legacy_root_file.exists() {
+                crate::encrypted_vault::scrub_and_remove_file(&legacy_root_file);
+            }
+        } else {
+            if sel.slot == target && sibling_has_bundle {
+                sel.slot = target.other();
+            }
+            write_selection(store, &sel)?;
+        }
+    }
+    if target == Slot::B && !is_active {
+        let sec = secondary_root(store);
+        if store.guarded(&sec).is_ok() && sec.exists() {
+            crate::encrypted_vault::scrub_and_remove_tree(&sec);
+            had_legacy = true;
+        }
+    }
+    Ok(had_legacy)
+}
+
+pub fn unbind(store: &StateStore, target: Slot) -> Result<Value> {
+    crate::accounts::chatgpt_bundle::unbind_chatgpt_slot(store, target)
 }
 
 fn save_verified<R: ReadRunner>(

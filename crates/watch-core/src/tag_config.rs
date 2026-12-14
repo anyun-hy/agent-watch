@@ -563,14 +563,74 @@ pub fn api_snapshot(
         }
     }
     direct_groups.sort();
-    let covers = ["port", "mixed-port", "socks-port"]
-        .iter()
-        .any(|key| configs.get(*key).and_then(Value::as_u64).is_some_and(|p| p > 0));
+    let covers = !active_proxy_ports(configs).is_empty();
     Ok((
         json!({"state":"available","controller":base,"mode":mode,"covers_7890":covers,
         "selected_node":selected,"route_chains":routes,"global_node":global,"direct_groups":direct_groups,"reason":"","rules":rules}),
         connections.clone(),
     ))
+}
+
+/// Extracts deduplicated non-zero proxy listener ports from controller `/configs`
+/// in HTTP-capable priority order (`mixed-port`, `port`, `socks-port`).
+pub fn active_proxy_ports(configs: &Value) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for key in ["mixed-port", "port", "socks-port"] {
+        if let Some(port) = configs
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+        {
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+    }
+    ports
+}
+
+/// Extracts deduplicated top-level proxy listener ports from TAG / Clash Verge / Mihomo
+/// YAML configuration text in HTTP-capable priority order without performing I/O.
+pub fn parse_yaml_proxy_ports(text: &str) -> Vec<u16> {
+    const KEYS: &[&str] = &[
+        "verge_mixed_port",
+        "mixed-port",
+        "verge_port",
+        "port",
+        "verge_socks_port",
+        "socks-port",
+    ];
+    let mut by_key: [Option<u16>; KEYS.len()] = [None; KEYS.len()];
+    for line in text.lines() {
+        if line.starts_with([' ', '\t', '#']) {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let Some(idx) = KEYS.iter().position(|k| *k == key) else {
+            continue;
+        };
+        if by_key[idx].is_some() {
+            continue;
+        }
+        if let Ok(scalar) = yaml_scalar(raw_val) {
+            if let Ok(port) = scalar.parse::<u16>() {
+                if port > 0 {
+                    by_key[idx] = Some(port);
+                }
+            }
+        }
+    }
+    let mut ports = Vec::new();
+    for port in by_key.into_iter().flatten() {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
 }
 
 pub fn is_load_balance_type(raw: &str) -> bool {
