@@ -1,4 +1,4 @@
-use super::{secondary_root, Slot};
+use super::{secondary_root_for_slot, Slot};
 use crate::{
     commands::ReadRunner,
     storage::StateStore,
@@ -15,9 +15,9 @@ use std::{
 use subprocess::{Exec, Redirection};
 
 pub(super) fn service_home(store: &StateStore, slot: Slot) -> PathBuf {
-    match slot {
-        Slot::A => store.paths.home.join(".codex"),
-        Slot::B => secondary_root(store).join("codex"),
+    match secondary_root_for_slot(store, slot) {
+        None => store.paths.home.join(".codex"),
+        Some(sec) => sec.join("codex"),
     }
 }
 
@@ -45,7 +45,7 @@ pub(super) fn slot_info(
     readings: &[Reading],
 ) -> Value {
     let (profile, id) = directory(store, slot);
-    let login = if slot == Slot::B && profile == "absent" {
+    let login = if slot != Slot::A && profile == "absent" {
         "uninitialized"
     } else {
         readings
@@ -61,7 +61,7 @@ pub(super) fn check_slots<R: ReadRunner>(store: &StateStore, runner: &R) -> Vec<
     if uid == 0 || store.paths.require_owner(uid).is_err() {
         return Vec::new();
     }
-    let homes: Vec<_> = [Slot::A, Slot::B]
+    let homes: Vec<_> = Slot::ALL
         .into_iter()
         .filter_map(|slot| directory(store, slot).1.map(|id| (slot, id)))
         .collect();

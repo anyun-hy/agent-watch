@@ -17,16 +17,22 @@ use std::{path::PathBuf, process::Command};
 pub enum Slot {
     A,
     B,
+    C,
+    D,
 }
 
 impl Slot {
+    pub const ALL: [Self; 4] = [Self::A, Self::B, Self::C, Self::D];
+
     pub fn parse(value: Option<&str>) -> Result<Self> {
         match value {
             Some("A") => Ok(Self::A),
             Some("B") => Ok(Self::B),
+            Some("C") => Ok(Self::C),
+            Some("D") => Ok(Self::D),
             _ => Err(CoreError::new(
                 "invalid_account",
-                "请选择 ChatGPT 账号 A 或 B",
+                "请选择 ChatGPT 账号槽位 A、B、C 或 D",
             )),
         }
     }
@@ -34,18 +40,32 @@ impl Slot {
         match self {
             Self::A => "A",
             Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
         }
     }
     pub(crate) fn other(self) -> Self {
         match self {
             Self::A => Self::B,
             Self::B => Self::A,
+            Self::C => Self::D,
+            Self::D => Self::C,
+        }
+    }
+    pub(crate) fn others(self) -> [Self; 3] {
+        match self {
+            Self::A => [Self::B, Self::C, Self::D],
+            Self::B => [Self::A, Self::C, Self::D],
+            Self::C => [Self::A, Self::B, Self::D],
+            Self::D => [Self::A, Self::B, Self::C],
         }
     }
     pub(crate) fn index(self) -> usize {
         match self {
             Self::A => 0,
             Self::B => 1,
+            Self::C => 2,
+            Self::D => 3,
         }
     }
 }
@@ -60,7 +80,7 @@ pub(crate) struct Selection {
     #[serde(default)]
     profile: Option<Slot>,
     #[serde(default)]
-    labels: [Option<String>; 2],
+    labels: Vec<Option<String>>,
 }
 
 const SELECTION_KEY: &str = "chatgpt:selection-v1";
@@ -79,11 +99,21 @@ impl Selection {
     pub(crate) fn profile(&self) -> Slot {
         self.profile.unwrap_or(self.slot)
     }
+    pub(crate) fn label_at(&self, slot: Slot) -> Option<&str> {
+        self.labels.get(slot.index()).and_then(Option::as_deref)
+    }
     fn physical_slot(&self, name: Slot) -> Slot {
         if self.slot == name {
             self.profile()
-        } else {
+        } else if matches!(
+            (self.slot, self.profile(), name),
+            (Slot::A | Slot::B, Slot::A | Slot::B, Slot::A | Slot::B)
+        ) {
             self.profile().other()
+        } else if name == self.profile() {
+            self.slot
+        } else {
+            name
         }
     }
 }
@@ -123,7 +153,7 @@ pub(crate) fn selection(store: &StateStore) -> Result<Option<Selection>> {
     validate_selection(value)
 }
 
-fn validate_selection(value: Selection) -> Result<Option<Selection>> {
+fn validate_selection(mut value: Selection) -> Result<Option<Selection>> {
     let invalid = || {
         CoreError::new(
             "chatgpt_account_state_invalid",
@@ -132,12 +162,14 @@ fn validate_selection(value: Selection) -> Result<Option<Selection>> {
     };
     if !matches!((value.schema, value.profile), (1, None) | (2, Some(_)))
         || !value.process.valid()
+        || value.labels.len() > Slot::ALL.len()
         || value.labels.iter().flatten().any(|label| {
             label.is_empty() || label.len() > 320 || label.chars().any(char::is_control)
         })
     {
         return Err(invalid());
     }
+    value.labels.resize(Slot::ALL.len(), None);
     Ok(Some(value))
 }
 
@@ -151,6 +183,8 @@ pub(crate) fn record(store: &StateStore, slot: Slot, process: &Identity) -> Resu
     } else {
         previous.as_ref().map_or(slot, |s| s.physical_slot(slot))
     };
+    let mut labels = previous.map(|s| s.labels).unwrap_or_default();
+    labels.resize(Slot::ALL.len(), None);
     write_selection(
         store,
         &Selection {
@@ -158,7 +192,7 @@ pub(crate) fn record(store: &StateStore, slot: Slot, process: &Identity) -> Resu
             slot,
             process: process.clone(),
             profile: Some(profile),
-            labels: previous.map(|s| s.labels).unwrap_or_default(),
+            labels,
         },
     )
 }
@@ -179,14 +213,25 @@ fn legacy_account_root(store: &StateStore) -> PathBuf {
         .join("Library/Application Support/Claude Watch Accounts/ChatGPT")
 }
 
+#[cfg(test)]
 fn secondary_root(store: &StateStore) -> PathBuf {
     // Stored under the neutral opaque container so no plain switcher directory name exists on disk.
     crate::encrypted_vault::container_root(store).join("p1")
 }
 
+pub(crate) fn secondary_root_for_slot(store: &StateStore, slot: Slot) -> Option<PathBuf> {
+    let dir = match slot {
+        Slot::A => return None,
+        Slot::B => "p1",
+        Slot::C => "p2",
+        Slot::D => "p3",
+    };
+    Some(crate::encrypted_vault::container_root(store).join(dir))
+}
+
 pub struct Profile {
     slot: Slot,
-    secondary_root: PathBuf,
+    secondary_root: Option<PathBuf>,
 }
 
 impl Profile {
@@ -199,10 +244,10 @@ impl Profile {
         } else {
             selection(store)?.map_or(slot, |s| s.physical_slot(slot))
         };
-        let secondary_root = secondary_root(store);
-        if slot == Slot::B {
-            store.private_dir(&secondary_root.join("codex"))?;
-            store.private_dir(&secondary_root.join("user-data"))?;
+        let secondary_root = secondary_root_for_slot(store, slot);
+        if let Some(ref root) = secondary_root {
+            store.private_dir(&root.join("codex"))?;
+            store.private_dir(&root.join("user-data"))?;
         }
         Ok(Self {
             slot,
@@ -211,17 +256,18 @@ impl Profile {
     }
 
     pub(crate) fn configure(&self, launcher: &mut Command, arguments: &mut Vec<String>) {
-        match self.slot {
-            Slot::A => {
+        let _ = self.slot;
+        match &self.secondary_root {
+            None => {
                 // Start ChatGPT with its normal Desktop/Dock defaults.
                 launcher
                     .env_remove("CODEX_HOME")
                     .env_remove("CODEX_ELECTRON_USER_DATA_PATH");
             }
-            Slot::B => {
-                let user_data = self.secondary_root.join("user-data");
+            Some(root) => {
+                let user_data = root.join("user-data");
                 launcher
-                    .env("CODEX_HOME", self.secondary_root.join("codex"))
+                    .env("CODEX_HOME", root.join("codex"))
                     .env("CODEX_ELECTRON_USER_DATA_PATH", &user_data);
                 arguments.push(format!("--user-data-dir={}", user_data.display()));
             }
@@ -248,27 +294,76 @@ fn status_receipt<R: ReadRunner>(
         store,
         &store.paths.home.join(".codex"),
     );
-    let selected = bundle_slot.or_else(|| selection.as_ref().map(|saved| saved.slot));
+    let raw_selected = bundle_slot.or_else(|| selection.as_ref().map(|saved| saved.slot));
     // Recheck the same libproc identity used to admit the desktop root at launch.
     // In whitelist bundle mode, the active bundle slot is authoritative even when Desktop is closed.
     let live_slot = selection
         .as_ref()
         .filter(|saved| process_is_live(runner, &saved.process))
         .map(|saved| saved.slot);
-    let current = bundle_slot.or(live_slot);
+    let raw_current = bundle_slot.or(live_slot);
     let any_saved_legacy = selection
         .as_ref()
         .is_some_and(|s| s.labels.iter().any(Option::is_some));
 
-    let accounts = [Slot::A, Slot::B].map(|slot| {
+    let in_place_changed = bundle_slot.is_some_and(|cur_slot| {
+        active_auth.login_state == "logged_in"
+            && crate::accounts::chatgpt_bundle::has_saved_bundle(store, cur_slot)
+            && crate::accounts::chatgpt_bundle::read_bundle_metadata(store, cur_slot)
+                .is_some_and(|m| {
+                    agent_watch_core::account::is_distinct_account_identity(
+                        None,
+                        m.email.as_deref(),
+                        None,
+                        active_auth.email.as_deref(),
+                    )
+                })
+    });
+    let selected = if in_place_changed { None } else { raw_selected };
+    let current = if in_place_changed { None } else { raw_current };
+
+    let active_unassigned = if in_place_changed {
+        let empty_slot = [Slot::B, Slot::C, Slot::D, Slot::A]
+            .into_iter()
+            .find(|&s| !crate::accounts::chatgpt_bundle::has_saved_bundle(store, s))
+            .map(|s| s.label().to_owned());
+        let recommended_slot = empty_slot.clone().unwrap_or_else(|| {
+            Slot::ALL
+                .into_iter()
+                .find(|&s| Some(s) != bundle_slot)
+                .unwrap_or(Slot::B)
+                .label()
+                .to_owned()
+        });
+        let prev_label = bundle_slot
+            .and_then(|s| crate::accounts::chatgpt_bundle::read_bundle_metadata(store, s))
+            .and_then(|m| m.email.or(m.display_name));
+        Some(json!({
+            "reason": "in_place_account_change",
+            "login_state": active_auth.login_state,
+            "account_label": active_auth.public_label(),
+            "email": active_auth.email,
+            "account_uuid_short": active_auth.account_id_short,
+            "plan_type": active_auth.plan_type,
+            "device_id_short": active_auth.device_id_short,
+            "previous_slot": bundle_slot.map(|s| s.label()),
+            "previous_slot_label": prev_label,
+            "recommended_slot": recommended_slot,
+            "empty_slot": empty_slot,
+            "legacy_current": Value::Null,
+            "legacy_backup_slot": Value::Null,
+        }))
+    } else {
+        None
+    };
+
+    let accounts = Slot::ALL.map(|slot| {
         let physical = selection.as_ref().map_or(slot, |s| s.physical_slot(slot));
-        let label = selection
-            .as_ref()
-            .and_then(|s| s.labels[slot.index()].as_deref());
+        let label = selection.as_ref().and_then(|s| s.label_at(slot));
         let mut row = login::slot_info(
             store,
             physical,
-            current == Some(slot),
+            current == Some(slot) && !in_place_changed,
             login.unwrap_or_default(),
         );
         row["id"] = json!(slot);
@@ -278,7 +373,7 @@ fn status_receipt<R: ReadRunner>(
         let has_bundle = crate::accounts::chatgpt_bundle::has_saved_bundle(store, slot);
         let meta = crate::accounts::chatgpt_bundle::read_bundle_metadata(store, slot);
         if has_bundle {
-            let is_cur = bundle_slot == Some(slot);
+            let is_cur = bundle_slot == Some(slot) && !in_place_changed;
             let slot_auth = is_cur.then(|| active_auth.clone());
             let resolved_label = slot_auth
                 .as_ref()
@@ -352,8 +447,9 @@ fn status_receipt<R: ReadRunner>(
     };
     Ok(
         json!({"schema":1, "product":"chatgpt", "selected": selected, "current": current, "recovery_required":false,
+        "active_unassigned": active_unassigned,
         "login_checked":login.is_some() || active_auth.login_state == "logged_in", "app_version": app_version, "build_version": build_version, "accounts":accounts,
-        "detail":"统一白名单凭据包切号：自动回写旋转令牌，A/B 独立设备标识隔离，共享会话历史。"}),
+        "detail":"统一白名单凭据包切号：自动回写旋转令牌，A–D 四槽独立设备标识与会话硬隔离。"}),
     )
 }
 
@@ -387,16 +483,13 @@ fn directory_has_data(store: &StateStore, path: &std::path::Path) -> Result<bool
 fn old_profile_occupied(store: &StateStore, physical: Slot) -> Result<bool> {
     // Older versions created these profiles before explicit saves existed.
     // Even an unsigned-in profile can contain history and preferences.
-    let directories = match physical {
-        Slot::A => vec![
+    let directories = match secondary_root_for_slot(store, physical) {
+        None => vec![
             store.paths.home.join(".codex"),
             store.paths.home.join("Library/Application Support/ChatGPT"),
             store.paths.home.join("Library/Application Support/Codex"),
         ],
-        Slot::B => vec![
-            secondary_root(store).join("codex"),
-            secondary_root(store).join("user-data"),
-        ],
+        Some(root) => vec![root.join("codex"), root.join("user-data")],
     };
     for path in directories {
         if directory_has_data(store, &path)? {
@@ -430,7 +523,7 @@ pub(crate) fn slot_has_legacy_binding(store: &StateStore, slot: Slot) -> bool {
     selection(store)
         .ok()
         .flatten()
-        .is_some_and(|s| s.labels[slot.index()].is_some())
+        .is_some_and(|s| s.label_at(slot).is_some())
 }
 
 pub(crate) fn clear_legacy_slot_unlocked(
@@ -441,6 +534,7 @@ pub(crate) fn clear_legacy_slot_unlocked(
 ) -> Result<bool> {
     let mut had_legacy = false;
     if let Some(mut sel) = selection(store)? {
+        sel.labels.resize(Slot::ALL.len(), None);
         if sel.labels[target.index()].take().is_some() {
             had_legacy = true;
         }
@@ -457,16 +551,21 @@ pub(crate) fn clear_legacy_slot_unlocked(
             }
         } else {
             if sel.slot == target && sibling_has_bundle {
-                sel.slot = target.other();
+                sel.slot = target
+                    .others()
+                    .into_iter()
+                    .find(|&s| crate::accounts::chatgpt_bundle::has_saved_bundle(store, s))
+                    .unwrap_or_else(|| target.other());
             }
             write_selection(store, &sel)?;
         }
     }
-    if target == Slot::B && !is_active {
-        let sec = secondary_root(store);
-        if store.guarded(&sec).is_ok() && sec.exists() {
-            crate::encrypted_vault::scrub_and_remove_tree(&sec);
-            had_legacy = true;
+    if !is_active {
+        if let Some(sec) = secondary_root_for_slot(store, target) {
+            if store.guarded(&sec).is_ok() && sec.exists() {
+                crate::encrypted_vault::scrub_and_remove_tree(&sec);
+                had_legacy = true;
+            }
         }
     }
     Ok(had_legacy)
@@ -515,6 +614,7 @@ fn save_verified<R: ReadRunner>(
         return Err(changed());
     }
     let mut labels = previous.map(|s| s.labels).unwrap_or_default();
+    labels.resize(Slot::ALL.len(), None);
     let occupied = || {
         CoreError::new(
             "chatgpt_slot_occupied",

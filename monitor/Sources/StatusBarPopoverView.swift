@@ -682,13 +682,19 @@ struct StatusBarPopoverView: View {
 
     private func activeSlotTag(for product: MonitoredProduct) -> String? {
         if product == .claude {
-            if let cur = switcher.accounts?.current { return "槽位 \(cur)" }
+            if switcher.accounts?.legacy_conflict != nil || switcher.accounts?.active_unassigned != nil {
+                return "待归槽"
+            }
+            if let cur = switcher.accounts?.effectiveCurrentSlot { return "槽位 \(cur)" }
             if switcher.accounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
                 return "待存槽"
             }
             return nil
         } else {
-            if let cur = switcher.chatGPTAccounts?.current ?? switcher.chatGPTAccounts?.selected {
+            if switcher.chatGPTAccounts?.active_unassigned != nil {
+                return "待归槽"
+            }
+            if let cur = switcher.chatGPTAccounts?.effectiveCurrentSlot {
                 return "槽位 \(cur)"
             }
             if switcher.chatGPTAccounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {

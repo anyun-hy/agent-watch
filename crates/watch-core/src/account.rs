@@ -5,6 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const ACCOUNT_SLOTS: [&str; 4] = ["A", "B", "C", "D"];
+
+pub fn is_valid_account_slot(id: &str) -> bool {
+    matches!(id, "A" | "B" | "C" | "D")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountOwnershipState {
     /// No external switcher is active; active directory matches Watch baseline.
@@ -55,8 +61,8 @@ pub fn evaluate_account_ownership(obs: &AccountOwnershipObservation) -> AccountO
         }
         Some(current) => {
             let legacy_str = current.current.as_deref();
-            // 1. Reject non-standard slots (e.g. C or D) immediately.
-            if !matches!(legacy_str, Some("A" | "B")) {
+            // 1. Reject non-standard slots outside A..D immediately.
+            if !matches!(legacy_str, Some("A" | "B" | "C" | "D")) {
                 return AccountOwnershipState::SplitBrainConflict {
                     watch_current: obs.watch_current.clone(),
                     legacy_current: current.current.clone(),
@@ -96,9 +102,61 @@ pub fn evaluate_account_ownership(obs: &AccountOwnershipObservation) -> AccountO
     }
 }
 
+/// Returns `true` when an active local account identity (`active_uuid` / `active_email`)
+/// provably belongs to a *different* account than a slot's archived identity
+/// (`stored_uuid` / `stored_email`).
+///
+/// Only returns `true` when both sides provide a non-empty comparable identifier
+/// (`uuid` checked first, falling back to `email` case-insensitively) and they disagree.
+/// When either side lacks identity metadata (e.g. legacy byte-only test fixtures), returns `false`.
+pub fn is_distinct_account_identity(
+    stored_uuid: Option<&str>,
+    stored_email: Option<&str>,
+    active_uuid: Option<&str>,
+    active_email: Option<&str>,
+) -> bool {
+    let norm = |opt: Option<&str>| opt.map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(s_u), Some(a_u)) = (norm(stored_uuid), norm(active_uuid)) {
+        return !s_u.eq_ignore_ascii_case(a_u);
+    }
+    if let (Some(s_e), Some(a_e)) = (norm(stored_email), norm(active_email)) {
+        return !s_e.eq_ignore_ascii_case(a_e);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_account_identity_compares_uuid_then_email() {
+        assert!(is_distinct_account_identity(
+            Some("5fdc8356-1111-2222-3333-444444444444"),
+            Some("old@example.com"),
+            Some("96135c64-aaaa-bbbb-cccc-dddddddddddd"),
+            Some("old@example.com"),
+        ));
+        assert!(!is_distinct_account_identity(
+            Some("5fdc8356-1111-2222-3333-444444444444"),
+            Some("old@example.com"),
+            Some("5FDC8356-1111-2222-3333-444444444444"),
+            Some("changed-alias@example.com"),
+        ));
+        assert!(is_distinct_account_identity(
+            None,
+            Some("slot-a@example.com"),
+            None,
+            Some("slot-b@example.com"),
+        ));
+        assert!(!is_distinct_account_identity(None, None, None, None));
+        assert!(!is_distinct_account_identity(
+            Some("5fdc8356"),
+            None,
+            None,
+            None,
+        ));
+    }
 
     #[test]
     fn exclusive_watch_when_no_legacy() {

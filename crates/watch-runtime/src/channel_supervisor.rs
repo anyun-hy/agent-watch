@@ -2891,7 +2891,7 @@ impl ChannelSupervisor {
             );
             let mem = self.session_baseline_geo.get(&s.session_id);
             let prod = if family == "claude" { "claude" } else { "chatgpt" };
-            let slot_passport = ["A", "B"]
+            let slot_passport = agent_watch_core::account::ACCOUNT_SLOTS
                 .into_iter()
                 .find_map(|slot| crate::slot_passport_store::read_slot_passport(&self.storage, prod, slot))
                 .filter(|p| p.bound_ip.as_deref().is_none_or(|bip| bip == s.baseline.ip));

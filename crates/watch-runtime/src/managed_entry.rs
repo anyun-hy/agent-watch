@@ -115,6 +115,7 @@ impl DesktopManagedEntrySpec {
             "Library/Application Support/ClaudeWatch",
             "Library/Application Support/Claude Watch Accounts",
             ".claude-switcher",
+            ".local/share/dev-spaces",
             ".Trash",
             "Applications/Agent Watch.app",
             "Applications/Claude (Controlled).app",
@@ -148,26 +149,33 @@ impl DesktopManagedEntrySpec {
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
                 ]);
-                let active_slot = crate::accounts::active_claude_slot_for_home(home);
-                if target == LaunchTarget::ClaudeCli && active_slot.as_deref() == Some("B") {
-                    // Slot B CLI uses `~/.cache/io.darwin.webcache/claude/b` and must remain
-                    // blind to Slot A's credentials, device IDs, and session transcripts in `~/.claude`.
-                    rels.extend([
-                        ".claude/projects",
-                        ".claude/sessions",
-                        ".claude/session-env",
-                        ".claude/file-history",
-                        ".claude/shell-snapshots",
-                        ".claude/telemetry",
-                        ".claude/cache",
-                        ".claude/state",
-                        ".claude/.claude.json",
-                        ".claude/.credentials.json",
-                        ".claude.json",
-                    ]);
-                } else {
-                    // Slot A (or Claude Desktop) must remain blind to Slot B's isolated CLI root.
-                    rels.push(".cache/io.darwin.webcache/claude/b");
+                // Symmetric 4-slot isolation for BOTH ClaudeDesktop (including built-in Code/Cowork)
+                // and ClaudeCli: allow only the active slot's `~/.cache/io.darwin.webcache/claude/<a..d>`,
+                // while kernel-blocking default unscoped `~/.claude` credentials/sessions and the other 3 slot buckets.
+                let cur_slot = crate::accounts::active_claude_slot_for_home(home)
+                    .unwrap_or_else(|| "A".to_string());
+                rels.extend([
+                    ".claude/projects",
+                    ".claude/sessions",
+                    ".claude/session-env",
+                    ".claude/file-history",
+                    ".claude/shell-snapshots",
+                    ".claude/telemetry",
+                    ".claude/cache",
+                    ".claude/state",
+                    ".claude/.claude.json",
+                    ".claude/.credentials.json",
+                    ".claude.json",
+                ]);
+                for (slot_label, rel_dir) in [
+                    ("A", ".cache/io.darwin.webcache/claude/a"),
+                    ("B", ".cache/io.darwin.webcache/claude/b"),
+                    ("C", ".cache/io.darwin.webcache/claude/c"),
+                    ("D", ".cache/io.darwin.webcache/claude/d"),
+                ] {
+                    if slot_label != cur_slot {
+                        rels.push(rel_dir);
+                    }
                 }
             }
             LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli => {
@@ -901,6 +909,7 @@ mod vault_deny_tests {
             assert!(paths.contains(&"/Users/tester/Library/Application Support/ClaudeWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude Watch Accounts".to_string()));
             assert!(paths.contains(&"/Users/tester/.claude-switcher".to_string()));
+            assert!(paths.contains(&"/Users/tester/.local/share/dev-spaces".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Logs/AgentWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Logs/ClaudeWatch".to_string()));
             assert!(paths.contains(&"/Users/tester/Library/Preferences/io.local.watchpanel.plist".to_string()));

@@ -1003,6 +1003,28 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 command.env_remove(key);
             }
         }
+        if spec.target == LaunchTarget::ClaudeDesktop {
+            for auth_var in [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_PROFILE",
+            ] {
+                command.env_remove(auth_var);
+            }
+            if let Some(ref h) = home {
+                if let Ok(paths) = crate::storage::Paths::new(h) {
+                    let store = StateStore::new(paths);
+                    let active_slot = crate::accounts::active_claude_slot_for_home(h)
+                        .unwrap_or_else(|| "A".to_string());
+                    if let Ok(slot_cfg_dir) =
+                        crate::accounts::ensure_claude_slot_cli_bucket_prepared(&store, &active_slot)
+                    {
+                        command.env("CLAUDE_CONFIG_DIR", slot_cfg_dir);
+                    }
+                }
+            }
+        }
         let mut child = command.arg("--launch-json")
             .arg(&req_json)
             .arg("--registration-socket")

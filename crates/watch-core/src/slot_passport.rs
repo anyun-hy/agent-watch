@@ -460,12 +460,33 @@ pub fn validate_no_sibling_collision(
     Ok(())
 }
 
+/// Rejects binding a slot to the same public IP or same VPN node already bound to any
+/// sibling slot (`A / B / C / D`) of the same AI product.
+pub fn validate_no_siblings_collision(
+    candidate: &SlotEnvironmentPassport,
+    siblings: &[SlotEnvironmentPassport],
+) -> Result<()> {
+    for sib in siblings {
+        validate_no_sibling_collision(candidate, Some(sib))?;
+    }
+    Ok(())
+}
+
 /// Evaluates whether the current live network & host environment satisfies the slot's
 /// dedicated `SlotEnvironmentPassport` before allowing controlled Desktop or CLI launch.
 pub fn evaluate_slot_passport(
     passport: &SlotEnvironmentPassport,
     obs: &LiveSlotObservation,
     sibling: Option<&SlotEnvironmentPassport>,
+) -> SlotPassportVerdict {
+    let slice: Vec<SlotEnvironmentPassport> = sibling.cloned().into_iter().collect();
+    evaluate_slot_passport_with_siblings(passport, obs, &slice)
+}
+
+pub fn evaluate_slot_passport_with_siblings(
+    passport: &SlotEnvironmentPassport,
+    obs: &LiveSlotObservation,
+    siblings: &[SlotEnvironmentPassport],
 ) -> SlotPassportVerdict {
     if !passport.enabled {
         return SlotPassportVerdict {
@@ -488,19 +509,25 @@ pub fn evaluate_slot_passport(
         .map(|s| s.trim().to_ascii_uppercase())
         .filter(|s| !s.is_empty());
 
-    // 1. Sibling IP anti-collision hard gate
-    if let (Some(cur_ip), Some(other)) = (live_ip, sibling.filter(|s| s.enabled && s.slot != passport.slot)) {
-        if other.bound_ip.as_deref().map(str::trim) == Some(cur_ip) {
-            blockers.push(SlotPassportBlocker {
-                code: "sibling_slot_ip_active".into(),
-                field: "egress_ip".into(),
-                expected: passport.bound_ip.clone().unwrap_or_else(|| format!("非槽位 {} 的独立 IP", other.slot)),
-                observed: cur_ip.to_owned(),
-                detail: format!(
-                    "当前实测出口 IP（{cur_ip}）属于槽位 {} 的专属 IP！您尚未切换 VPN 节点，已锁死启动以防串号关联。",
-                    other.slot
-                ),
-            });
+    // 1. Multi-sibling IP anti-collision hard gate across all other bound slots (A/B/C/D)
+    if let Some(cur_ip) = live_ip {
+        for other in siblings.iter().filter(|s| s.enabled && s.slot != passport.slot) {
+            if other.bound_ip.as_deref().map(str::trim) == Some(cur_ip) {
+                blockers.push(SlotPassportBlocker {
+                    code: "sibling_slot_ip_active".into(),
+                    field: "egress_ip".into(),
+                    expected: passport
+                        .bound_ip
+                        .clone()
+                        .unwrap_or_else(|| format!("非槽位 {} 的独立 IP", other.slot)),
+                    observed: cur_ip.to_owned(),
+                    detail: format!(
+                        "当前实测出口 IP（{cur_ip}）属于槽位 {} 的专属 IP！您尚未切换 VPN 节点，已锁死启动以防串号关联。",
+                        other.slot
+                    ),
+                });
+                break;
+            }
         }
     }
 

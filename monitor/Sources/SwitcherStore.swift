@@ -620,6 +620,8 @@ struct SwitcherAccountSlot: Decodable, Identifiable {
     var plan_type: String? = nil
     var device_id_short: String? = nil
     var slot_passport: SlotPassportModel? = nil
+    var cli_sync_state: String? = nil
+    var cli_account_label: String? = nil
 }
 
 struct ProductHealthCheckItem: Decodable, Identifiable, Equatable {
@@ -660,6 +662,23 @@ struct SwitcherAccountState: Decodable {
             return details.joined(separator: "\n")
         }
     }
+
+    struct ActiveUnassignedAccount: Decodable, Equatable {
+        let reason: String
+        let login_state: String
+        var account_label: String? = nil
+        var email: String? = nil
+        var account_uuid_short: String? = nil
+        var plan_type: String? = nil
+        var device_id_short: String? = nil
+        var previous_slot: String? = nil
+        var previous_slot_label: String? = nil
+        let recommended_slot: String
+        var empty_slot: String? = nil
+        var legacy_current: String? = nil
+        var legacy_backup_slot: String? = nil
+    }
+
     let current: String?
     let recovery_required: Bool
     var accounts: [SwitcherAccountSlot]
@@ -669,6 +688,14 @@ struct SwitcherAccountState: Decodable {
     var app_version: String? = nil
     var build_version: String? = nil
     var legacy_conflict: LegacyConflict? = nil
+    var active_unassigned: ActiveUnassignedAccount? = nil
+
+    var effectiveCurrentSlot: String? {
+        if active_unassigned != nil || legacy_conflict != nil {
+            return nil
+        }
+        return current ?? selected
+    }
 }
 struct AIDesktopInstallInfo: Decodable, Equatable, Identifiable {
     let path: String
@@ -1351,8 +1378,10 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
+    static let validAccountSlots = ["A", "B", "C", "D"]
+
     func saveManualAccount(_ product: MonitoredProduct, to slot: String, expectedToken: String) async {
-        guard !busy, !hasUnsavedSettings, ["A", "B"].contains(slot),
+        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot),
               let original = manualAccounts[product], original.canSave,
               original.source_token == expectedToken, let label = original.label else { return }
         busy = true
@@ -2178,10 +2207,10 @@ final class SwitcherStore: ObservableObject {
         await perform(args, refresh: false)
     }
 
-    /// Quiet background save to Slot A or B (`< 0.1s`) without launching or restarting Desktop.
+    /// Quiet background save to Slot A–D (`< 0.1s`) without launching or restarting Desktop.
     @discardableResult
     func saveActiveAccountQuietly(_ product: MonitoredProduct, to slot: String) async -> Bool {
-        guard !busy, !hasUnsavedSettings, ["A", "B"].contains(slot) else { return false }
+        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else { return false }
         guard let reading = await loadManualAccount(product), reading.canSave,
               let token = reading.source_token else {
             if accountFeedback[product] == nil {
@@ -2209,7 +2238,7 @@ final class SwitcherStore: ObservableObject {
     /// Quiet background credential swap (`--no-launch`) when Desktop is closed.
     @discardableResult
     func switchAccountQuietly(_ product: MonitoredProduct, to slot: String) async -> Bool {
-        guard !busy, !hasUnsavedSettings, ["A", "B"].contains(slot) else { return false }
+        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else { return false }
         accountFeedback[product] = nil
         if product == .openAI {
             await switchChatGPTAccount(to: slot, launchAfter: false)
@@ -2237,7 +2266,7 @@ final class SwitcherStore: ObservableObject {
                 checks: [
                     .init(id: "credential_health", title: "会话凭证与自动回写", status: "ok", summary: "正常 · 已就绪", detail: "白名单凭据包 · 切走自动回写已开启"),
                     .init(id: "desktop_cli_sync", title: "Desktop 与 CLI 同步", status: "ok", summary: "双端一致", detail: "桌面端与命令行共享当前槽位身份"),
-                    .init(id: "device_id_isolation", title: "A / B 设备指纹硬隔离", status: "ok", summary: "独立隔离", detail: "各槽位拥有独立设备标识"),
+                    .init(id: "device_id_isolation", title: "A–D 四槽设备指纹硬隔离", status: "ok", summary: "独立隔离", detail: "各槽位拥有独立设备标识"),
                     .init(id: "sandbox_gateway", title: "Seatbelt 沙箱网关与子进程白名单", status: "ok", summary: "已就绪", detail: "127.0.0.1:1023 · 已禁 QUIC/UDP"),
                     .init(id: "dock_auto_adopt", title: "Dock 原版图标沙箱自动接管", status: "ok", summary: "全模式已开启", detail: "外部与内置 VPN 下均自动转入受控网关"),
                     .init(id: "cutoff_policy", title: "异常断流与分流规则覆盖", status: "ok", summary: "立即强杀 (SIGKILL)", detail: "毫秒级断流 + 核心域名全覆盖")
@@ -2342,6 +2371,81 @@ final class SwitcherStore: ObservableObject {
             }
             return .success(msg)
         } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Atomically binds or aligns an externally switched / in-place replaced active account into `slot` (`A` or `B`),
+    /// optionally syncing a fresher sibling backup from `~/.claude-switcher` (read-only) and scrubbing correlation caches.
+    func reconcileActiveAccount(
+        _ product: MonitoredProduct,
+        to slot: String,
+        allowOverwrite: Bool,
+        syncLegacyBackup: Bool
+    ) async -> Result<String, Error> {
+        let prodArg = product == .claude ? "claude" : "chatgpt"
+        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else {
+            let errMsg = hasUnsavedSettings ? "请先保存或撤销未保存的设置草稿。" : "后台正在执行操作，请稍后再试。"
+            return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
+        }
+        if isFixture && accountCommandFixture == nil {
+            let msg = "隔离预览：已将当前活动账号安全归入槽位 \(slot)。"
+            accountFeedback[product] = msg
+            return .success(msg)
+        }
+        busy = true
+        defer { busy = false }
+        forgetManualAccount(product)
+        do {
+            var args = ["account", "reconcile", slot, "--product", prodArg, "--apply"]
+            if allowOverwrite { args.append("--allow-overwrite") }
+            if product == .claude && syncLegacyBackup { args.append("--sync-legacy") }
+            let data = try await accountCommand(args)
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已将当前活动账号安全归入槽位 \(slot)。"
+            accountFeedback[product] = msg
+            if product == .claude {
+                let st = try await accountCommand(["status"])
+                try consumeStatus(st)
+            } else if isFixture {
+                let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
+                consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
+            } else {
+                await readChatGPTAccounts()
+            }
+            return .success(msg)
+        } catch {
+            accountFeedback[product] = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
+    /// Resets ONLY the CLI OAuth login state (`.claude.json` `oauthAccount` + slot-scoped Keychain entry)
+    /// for a single Claude slot (`A..D`) while keeping its Desktop login and `projects/` history intact.
+    func resetClaudeSlotCLI(slot: String) async -> Result<String, Error> {
+        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else {
+            let errMsg = hasUnsavedSettings ? "请先保存或撤销未保存的设置草稿。" : "后台正在执行操作，请稍后再试。"
+            return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
+        }
+        if isFixture && accountCommandFixture == nil {
+            let msg = "隔离预览：已重置槽位 \(slot) 的 Claude CLI 登录态（桌面登录完整保留）。"
+            accountFeedback[.claude] = msg
+            return .success(msg)
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let data = try await accountCommand(["account", "reset-cli", slot, "--product", "claude", "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已重置槽位 \(slot) 的 Claude CLI 登录态。"
+            accountFeedback[.claude] = msg
+            let st = try await accountCommand(["status"])
+            try consumeStatus(st)
+            return .success(msg)
+        } catch {
+            accountFeedback[.claude] = error.localizedDescription
             return .failure(error)
         }
     }
@@ -2454,8 +2558,8 @@ final class SwitcherStore: ObservableObject {
             accountFeedback[product] = msg
             return
         }
-        guard ["A", "B"].contains(slot) else {
-            let msg = "槽位标识无效，仅支持槽位 A 或 B。"
+        guard Self.validAccountSlots.contains(slot) else {
+            let msg = "槽位标识无效，仅支持槽位 A、B、C 或 D。"
             failure = true
             message = msg
             accountFeedback[product] = msg
@@ -2603,9 +2707,9 @@ final class SwitcherStore: ObservableObject {
         if object?["product"] as? String == "chatgpt", let object,
            let data = try? JSONSerialization.data(withJSONObject: object),
            var state = try? JSONDecoder().decode(SwitcherAccountState.self, from: data),
-           state.accounts.map(\.id) == ["A", "B"],
+           (state.accounts.map(\.id) == Self.validAccountSlots || state.accounts.map(\.id) == ["A", "B"]),
            state.accounts.filter(\.current).map(\.id) == (state.current.map { [$0] } ?? []),
-           state.selected.map({ ["A", "B"].contains($0) }) ?? true {
+           state.selected.map({ Self.validAccountSlots.contains($0) }) ?? true {
             if state.login_checked != true, let previous = chatGPTAccounts {
                 for index in state.accounts.indices where state.accounts[index].stored == previous.accounts[index].stored &&
                     state.accounts[index].profile_state == previous.accounts[index].profile_state &&
@@ -2625,7 +2729,7 @@ final class SwitcherStore: ObservableObject {
 
     func perform(_ args: [String], input: Data? = nil, refresh: Bool = true, setupProgress: SetupProgressObserver? = nil) async {
         guard !busy else { return }
-        if args.starts(with: ["account", "switch"]) || args.starts(with: ["account", "recover"]) || (args.starts(with: ["account", "import"]) && args.contains("--apply")) {
+        if args.starts(with: ["account", "switch"]) || args.starts(with: ["account", "reconcile"]) || args.starts(with: ["account", "recover"]) || (args.starts(with: ["account", "import"]) && args.contains("--apply")) {
             forgetManualAccount(args.contains("chatgpt") ? .openAI : .claude)
         }
         busy = true
@@ -2709,7 +2813,7 @@ final class SwitcherStore: ObservableObject {
                                   profile_state: $0.id == args[2] ? "present" : $0.profile_state)
                         }, detail: previous.detail, selected: args[2], login_checked: previous.login_checked)
                     } else {
-                        accounts = .init(current: args[2], recovery_required: false, accounts: ["A", "B"].map {
+                        accounts = .init(current: args[2], recovery_required: false, accounts: Self.validAccountSlots.map {
                             .init(id: $0, stored: true, current: $0 == args[2])
                         }, detail: "隔离模拟账号")
                     }
@@ -3012,12 +3116,16 @@ final class SwitcherStore: ObservableObject {
                                        "network_service": "Wi-Fi", "proxy_group": ""],
             "accounts": ["current": NSNull(), "recovery_required": false,
                          "accounts": [["id": "A", "stored": false, "current": false],
-                                      ["id": "B", "stored": false, "current": false]],
+                                      ["id": "B", "stored": false, "current": false],
+                                      ["id": "C", "stored": false, "current": false],
+                                      ["id": "D", "stored": false, "current": false]],
                          "detail": "隔离账号槽位；没有真实登录信息"],
             "chatgpt_accounts": ["product": "chatgpt", "current": "A", "selected": "A", "login_checked": true, "recovery_required": false,
                                 "app_version": "26.1117.31558", "build_version": "29513",
                                 "accounts": [["id": "A", "stored": true, "current": true, "profile_state": "present", "login_state": "logged_in"],
-                                             ["id": "B", "stored": false, "current": false, "profile_state": "absent", "login_state": "uninitialized"]],
+                                             ["id": "B", "stored": false, "current": false, "profile_state": "absent", "login_state": "uninitialized"],
+                                             ["id": "C", "stored": false, "current": false, "profile_state": "absent", "login_state": "uninitialized"],
+                                             ["id": "D", "stored": false, "current": false, "profile_state": "absent", "login_state": "uninitialized"]],
                                 "detail": "隔离的 ChatGPT 桌面账号"],
             "claude_version": "fixture",
             "claude_build": "fixture",

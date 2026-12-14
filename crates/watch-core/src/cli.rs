@@ -109,6 +109,8 @@ impl Request {
                     "identity",
                     "save",
                     "unbind",
+                    "reconcile",
+                    "reset-cli",
                     "switch",
                     "check",
                     "bind-env",
@@ -118,7 +120,13 @@ impl Request {
                     "import",
                     "prune-cli",
                 ],
-                &["apply", "ack-unverified-version", "no-launch"],
+                &[
+                    "apply",
+                    "ack-unverified-version",
+                    "no-launch",
+                    "allow-overwrite",
+                    "sync-legacy",
+                ],
                 &["product"],
             ),
             "repair" | "fix" => (&[], &["apply"], &["plan-id", "allow-country"]),
@@ -247,18 +255,18 @@ impl Request {
             let action = request.action.as_deref();
             let product = request.value("product").unwrap_or("claude");
             match (product, action) {
-                ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
-                ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
+                ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "reconcile" | "reset-cli" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
+                ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "reconcile" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
                 _ => return Err(invalid()),
             }
             if let Some(target) = positionals.first() {
-                if !["A", "B"].contains(&target.as_str()) {
+                if !["A", "B", "C", "D"].contains(&target.as_str()) {
                     return Err(invalid());
                 }
                 request.target = Some(target.clone());
                 positionals.remove(0);
             }
-            if (matches!(action, Some("save" | "unbind" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
+            if (matches!(action, Some("save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
                 || (matches!(action, Some("identity" | "current" | "check" | "prune-cli")) && request.target.is_some())
                 || (request.value("product") == Some("chatgpt")
                     && matches!(action, Some("status" | "switch"))
@@ -311,7 +319,7 @@ impl Request {
         }
         if command == "browser-launch" {
             if !matches!(request.value("product"), Some("claude" | "chatgpt"))
-                || !matches!(request.value("slot"), Some("A" | "B"))
+                || !matches!(request.value("slot"), Some("A" | "B" | "C" | "D"))
             {
                 return Err(invalid());
             }
@@ -430,7 +438,13 @@ impl Request {
             "environment" => &["online", "record"],
             "setup" => &["online", "apply"],
             "check" | "checkdetail" => &["online", "require-ready", "no-report"],
-            "account" => &["apply", "ack-unverified-version", "no-launch"],
+            "account" => &[
+                "apply",
+                "ack-unverified-version",
+                "no-launch",
+                "allow-overwrite",
+                "sync-legacy",
+            ],
             "repair" | "fix" | "set-region" => &["apply"],
             "update" => &["apply", "auto", "recover", "relaunch", "detach"],
             "uninstall" => &[
@@ -497,14 +511,32 @@ mod cli_target_contracts {
             let unbind_preview = parse(&["account", "unbind", "A", "--product", product]).unwrap();
             assert_eq!(unbind_preview.require_apply().unwrap_err().code, "explicit_apply_required");
             assert!(parse(&["account", "unbind", "--product", product, "--apply"]).is_err());
-            assert!(parse(&["account", "unbind", "C", "--product", product, "--apply"]).is_err());
+            assert!(parse(&["account", "unbind", "C", "--product", product, "--apply"]).is_ok());
+            assert!(parse(&["account", "unbind", "D", "--product", product, "--apply"]).is_ok());
+            assert!(parse(&["account", "unbind", "E", "--product", product, "--apply"]).is_err());
+            let reconcile = parse(&[
+                "account",
+                "reconcile",
+                "C",
+                "--product",
+                product,
+                "--allow-overwrite",
+                "--sync-legacy",
+                "--apply",
+            ])
+            .unwrap();
+            assert_eq!(reconcile.target.as_deref(), Some("C"));
+            assert!(reconcile.flag("allow-overwrite"));
+            assert!(reconcile.flag("sync-legacy"));
+            reconcile.require_apply().unwrap();
+            assert!(parse(&["account", "reconcile", "--product", product, "--apply"]).is_err());
         }
         for args in [&["account","recover","--product","chatgpt"][..],
                      &["account","identity","B","--product","chatgpt"],
                      &["account","identity","A","--product","claude"],
                      &["account","current","--product","chatgpt"],
                      &["account","switch","--product","chatgpt"],
-                     &["account","switch","C","--product","chatgpt"],
+                     &["account","switch","E","--product","chatgpt"],
                      &["account","switch","B","--product","other"]] {
             assert!(parse(args).is_err());
         }
@@ -607,9 +639,12 @@ mod cli_target_contracts {
         let no_apply = parse(&["browser-launch", "--product", "claude", "--slot", "B"]).unwrap();
         assert_eq!(no_apply.require_apply().unwrap_err().code, "explicit_apply_required");
 
+        assert!(parse(&["browser-launch", "--product", "claude", "--slot", "C", "--apply"]).is_ok());
+        assert!(parse(&["browser-launch", "--product", "chatgpt", "--slot", "D", "--apply"]).is_ok());
+
         for bad in [
             &["browser-launch", "--product", "other", "--slot", "A", "--apply"][..],
-            &["browser-launch", "--product", "claude", "--slot", "C", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "E", "--apply"],
             &["browser-launch", "--product", "claude", "--apply"],
             &["browser-launch", "--slot", "A", "--apply"],
             &["browser-launch", "--product", "claude", "--slot", "A", "--url", "http://claude.ai", "--apply"],

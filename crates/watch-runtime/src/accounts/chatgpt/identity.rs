@@ -39,11 +39,8 @@ fn notice(state: &str, detail: &str) -> Value {
 }
 
 fn profile_from_open_state(store: &StateStore, pid: u32, listing: &str) -> Option<Slot> {
-    let homes = [
-        login::service_home(store, Slot::A),
-        login::service_home(store, Slot::B),
-    ];
-    let mut matches = [false; 2];
+    let homes = Slot::ALL.map(|s| login::service_home(store, s));
+    let mut matches = [false; 4];
     let mut expected_pid = false;
     let mut file_fd = false;
     for line in listing.lines() {
@@ -69,11 +66,12 @@ fn profile_from_open_state(store: &StateStore, pid: u32, listing: &str) -> Optio
             }
         }
     }
-    match matches {
-        [true, false] => Some(Slot::A),
-        [false, true] => Some(Slot::B),
-        _ => None,
-    }
+    let matched: Vec<Slot> = matches
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, ok)| ok.then(|| Slot::ALL[i]))
+        .collect();
+    (matched.len() == 1).then(|| matched[0])
 }
 
 fn open_profile<R: ReadRunner>(store: &StateStore, runner: &R, pid: u32) -> Result<Option<Slot>> {

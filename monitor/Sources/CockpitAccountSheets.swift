@@ -66,8 +66,11 @@ struct UnifiedProductAccountCard: View {
     @State private var launchRequest: CockpitLaunchRequest?
     @State private var bindingSlotID: String?
     @State private var confirmUnbindSlotID: String?
+    @State private var confirmOverwriteSlotID: String?
     @State private var unbindingSlotID: String?
     @State private var unbindingPassportSlotID: String?
+    @State private var reconcilingSlotID: String?
+    @State private var resettingCLISlotID: String?
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
     @State private var savingSlotID: String?
@@ -103,6 +106,9 @@ struct UnifiedProductAccountCard: View {
 
     private var activeSlotInfo: (slotID: String?, slot: SwitcherAccountSlot?) {
         guard let state = accountState else { return (nil, nil) }
+        if state.active_unassigned != nil || state.legacy_conflict != nil {
+            return (nil, nil)
+        }
         if let cur = state.current, let found = state.accounts.first(where: { $0.id == cur }) {
             return (cur, found)
         }
@@ -116,19 +122,25 @@ struct UnifiedProductAccountCard: View {
     }
 
     private var statusBadge: (text: String, color: Color) {
+        if let rec = reconcilingSlotID {
+            return ("正在同步至 \(rec)…", p.blue)
+        }
         if let sw = switchingSlotID ?? (product == .openAI ? store.switchingChatGPTSlot : nil) {
             return ("正在切换至 \(sw)…", p.blue)
         }
-        if let id = accountState?.current {
-            return (isDesktopRunning ? "运行中 · 槽位 \(id)" : "当前生效 · 槽位 \(id)", p.mint)
+        if product == .claude, store.accounts?.legacy_conflict != nil {
+            return ("跨工具切换 · 待同步", p.amber)
         }
-        if let id = accountState?.selected {
-            return ("当前生效 · 槽位 \(id)", p.mint)
+        if accountState?.active_unassigned != nil {
+            return ("新号已登录 · 待归槽", p.amber)
+        }
+        if let id = accountState?.effectiveCurrentSlot {
+            return (isDesktopRunning ? "运行中 · 槽位 \(id)" : "当前生效 · 槽位 \(id)", p.mint)
         }
         if accountState?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
             return ("本机已登录 · 待存槽", p.blue)
         }
-        return ("双槽位待命", p.secondary)
+        return ("四槽位待命", p.secondary)
     }
 
     private var cardSubtitle: String {
@@ -142,19 +154,16 @@ struct UnifiedProductAccountCard: View {
             VStack(alignment: .leading, spacing: 14) {
                 headerRow
                 recognizedAccountBar
-
-                if product == .claude, let conflict = store.accounts?.legacy_conflict {
-                    HStack(alignment: .center, spacing: 10) {
-                        InlineNotice(title: conflict.title, detail: conflict.summaryDetail,
-                                     symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-                        Button("重新核对") { Task { await store.load() } }
-                            .controlSize(.small)
-                            .disabled(store.busy)
-                    }
-                }
+                reconcileOrConflictBanner
 
                 if let state = accountState, !state.accounts.isEmpty {
-                    HStack(spacing: 12) {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 12, alignment: .top),
+                            GridItem(.flexible(), spacing: 12, alignment: .top)
+                        ],
+                        spacing: 12
+                    ) {
                         ForEach(state.accounts) { slot in
                             CockpitSlotCard(
                                 product: product,
@@ -166,6 +175,7 @@ struct UnifiedProductAccountCard: View {
                                 isSwitchingThisSlot: switchingSlotID == slot.id,
                                 isUnbindingThisSlot: unbindingSlotID == slot.id,
                                 isUnbindingPassportThisSlot: unbindingPassportSlotID == slot.id,
+                                isResettingCLIThisSlot: resettingCLISlotID == slot.id,
                                 isLaunchingBrowserThisSlot: store.isLaunchingBrowser(product, slot: slot.id),
                                 p: p,
                                 onSaveQuietly: { targetSlot in
@@ -204,6 +214,13 @@ struct UnifiedProductAccountCard: View {
                                 },
                                 onRequestUnbindSlot: { targetSlot in
                                     confirmUnbindSlotID = targetSlot
+                                },
+                                onResetSlotCLI: { targetSlot in
+                                    Task {
+                                        resettingCLISlotID = targetSlot
+                                        _ = await store.resetClaudeSlotCLI(slot: targetSlot)
+                                        resettingCLISlotID = nil
+                                    }
                                 }
                             )
                         }
@@ -275,7 +292,7 @@ struct UnifiedProductAccountCard: View {
                     product: product,
                     slotID: slotID,
                     existingPassport: accountState?.accounts.first(where: { $0.id == slotID })?.slot_passport,
-                    siblingPassport: accountState?.accounts.first(where: { $0.id != slotID })?.slot_passport,
+                    siblingPassports: accountState?.accounts.filter({ $0.id != slotID }).compactMap(\.slot_passport) ?? [],
                     store: store,
                     monitor: monitor,
                     p: p,
@@ -339,13 +356,226 @@ struct UnifiedProductAccountCard: View {
                 ? "将解除槽位 \(targetSlot) 的加密归档快照与专属 IP/环境绑定，回退为「本机已登录 · 待存槽」。不会退出或删除您本机当前已登录的账号与聊天记录。"
                 : "将清除槽位 \(targetSlot) 已保存的加密凭据快照、独立浏览器缓存与专属 IP/环境绑定，使槽位 \(targetSlot) 恢复为空槽以便重新绑定新账号。"))
         }
+        .alert(
+            tr("用当前新账号覆盖 \(moduleTitle) 槽位 \(confirmOverwriteSlotID ?? "")？"),
+            isPresented: Binding(
+                get: { confirmOverwriteSlotID != nil },
+                set: { if !$0 { confirmOverwriteSlotID = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                confirmOverwriteSlotID = nil
+            }
+            if let targetSlot = confirmOverwriteSlotID {
+                Button(tr("确认替换槽位 \(targetSlot)"), role: .destructive) {
+                    confirmOverwriteSlotID = nil
+                    Task {
+                        reconcilingSlotID = targetSlot
+                        _ = await store.reconcileActiveAccount(
+                            product,
+                            to: targetSlot,
+                            allowOverwrite: true,
+                            syncLegacyBackup: false
+                        )
+                        reconcilingSlotID = nil
+                    }
+                }
+            }
+        } message: {
+            let targetSlot = confirmOverwriteSlotID ?? ""
+            let oldLabel = accountState?.accounts.first(where: { $0.id == targetSlot })?.account_label
+            if let oldLabel, !oldLabel.isEmpty {
+                Text(tr("槽位 \(targetSlot) 原存档账号（\(oldLabel)）将被当前本机已登录的新账号替换覆盖。若想同时保留两个账号，请取消并选择存入另一空槽。"))
+            } else {
+                Text(tr("槽位 \(targetSlot) 中原有的账号快照将被当前本机已登录的新账号替换覆盖。"))
+            }
+        }
     }
 
     private var isCardBusy: Bool {
         store.busy || store.hasUnsavedSettings || savingSlotID != nil || switchingSlotID != nil
-            || unbindingSlotID != nil || unbindingPassportSlotID != nil
+            || reconcilingSlotID != nil || unbindingSlotID != nil || unbindingPassportSlotID != nil
             || (product == .openAI && store.switchingChatGPTSlot != nil)
+            || accountState?.active_unassigned != nil
             || (product == .claude && (store.accounts?.recovery_required == true || store.accounts?.legacy_conflict != nil))
+    }
+
+    @ViewBuilder
+    private var reconcileOrConflictBanner: some View {
+        let conflict = product == .claude ? store.accounts?.legacy_conflict : nil
+        let unassigned = accountState?.active_unassigned
+        if conflict != nil || unassigned != nil {
+            let isExternalLocked = conflict?.code == "external_switcher_locked"
+            let signedIn = unassigned?.login_state == "logged_in"
+            let emptySlot = unassigned?.empty_slot
+                ?? accountState?.accounts.first(where: { !$0.stored && $0.saved != true })?.id
+            let recommendedSlot = unassigned?.recommended_slot ?? emptySlot ?? "B"
+            let hasLegacyBackup = product == .claude && (unassigned?.legacy_backup_slot != nil)
+            let claudeRunningBlocked = product == .claude && hasAnyRunningProcess
+            let actionDisabled = store.busy || store.hasUnsavedSettings || reconcilingSlotID != nil || claudeRunningBlocked
+
+            let bannerTitle: String = {
+                if isExternalLocked { return "原版切换器正在操作" }
+                if conflict != nil {
+                    return signedIn ? "检测到外部切换的新账号 · 待同步归槽" : "检测到跨工具槽位变更 · 待对齐"
+                }
+                return "检测到本机已更换登录新账号 · 待归槽"
+            }()
+
+            let bannerDetail: String = {
+                if isExternalLocked {
+                    return "原版切换器当前持有操作锁，请等待其操作完成后点击「重新核对」。"
+                }
+                var lines: [String] = []
+                if let conflict {
+                    if let w = conflict.watch_current, let l = conflict.legacy_current {
+                        lines.append(tr("Agent Watch 记录：槽位 \(w) · 原版切换器当前记录：槽位 \(l)"))
+                    } else {
+                        lines.append(tr(conflict.message))
+                    }
+                }
+                if signedIn {
+                    let newAcc = unassigned?.account_label ?? store.manualAccounts[product]?.label ?? tr("当前已登录新账号")
+                    if let prevSlot = unassigned?.previous_slot {
+                        lines.append(tr("本机当前登录「\(newAcc)」，原槽位 \(prevSlot) 已存档旧号完好保留（未被覆盖）。"))
+                    } else {
+                        lines.append(tr("本机当前已登录「\(newAcc)」，各已存档槽位均受保护未覆盖。"))
+                    }
+                    if hasLegacyBackup, let bSlot = unassigned?.legacy_backup_slot {
+                        lines.append(tr("同步归槽时将自动读取原版切换器刚备份的槽位 \(bSlot) 最新快照、清理外围 HTTP 缓存并隔离 CLI 遥测标识。"))
+                    }
+                } else {
+                    lines.append(tr("当前活动目录尚未登录账号，原已存档槽位完好保留；可一键对齐至槽位 \(recommendedSlot) 后受控启动登录。"))
+                }
+                if claudeRunningBlocked {
+                    lines.append(tr("⚠️ 请先点击右上角关闭运行中的 Claude 进程，再执行一键同步归槽。"))
+                }
+                return lines.joined(separator: "\n")
+            }()
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.amber)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tr(bannerTitle))
+                            .font(WatchTypography.bodyStrong)
+                            .foregroundStyle(p.text)
+                        Text(bannerDetail)
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                }
+
+                HStack(spacing: 8) {
+                    if !isExternalLocked {
+                        if let emptySlot {
+                            let refOtherSlot = unassigned?.legacy_backup_slot
+                                ?? unassigned?.previous_slot
+                            let primaryLabel: String = {
+                                if reconcilingSlotID == emptySlot { return tr("正在同步…") }
+                                if signedIn {
+                                    if hasLegacyBackup, let backupSlot = refOtherSlot, !backupSlot.isEmpty {
+                                        return tr("同步新号至槽位 \(emptySlot)（并刷新 \(backupSlot) 备份）")
+                                    }
+                                    if let prevSlot = unassigned?.previous_slot, !prevSlot.isEmpty, prevSlot != emptySlot {
+                                        return tr("存入空槽 \(emptySlot)（保留 \(prevSlot) 原存档）")
+                                    }
+                                    return tr("存入空槽 \(emptySlot)（保留其余槽位原存档）")
+                                }
+                                return tr("对齐至空槽 \(emptySlot)")
+                            }()
+                            Button {
+                                Task {
+                                    reconcilingSlotID = emptySlot
+                                    _ = await store.reconcileActiveAccount(
+                                        product,
+                                        to: emptySlot,
+                                        allowOverwrite: false,
+                                        syncLegacyBackup: hasLegacyBackup
+                                    )
+                                    reconcilingSlotID = nil
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if reconcilingSlotID == emptySlot {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "checkmark.shield.fill")
+                                            .font(.system(size: 11))
+                                    }
+                                    Text(primaryLabel)
+                                        .font(WatchTypography.captionStrong)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.blue)
+                            .controlSize(.small)
+                            .disabled(actionDisabled)
+
+                            if signedIn {
+                                let occupiedSlots = (accountState?.accounts ?? []).filter {
+                                    $0.id != emptySlot && ($0.stored || $0.saved == true)
+                                }
+                                ForEach(occupiedSlots, id: \.id) { occupied in
+                                    Button(tr("替换槽位 \(occupied.id) 存档…")) {
+                                        confirmOverwriteSlotID = occupied.id
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(actionDisabled)
+                                }
+                            }
+                        } else if signedIn {
+                            ForEach(SwitcherStore.validAccountSlots, id: \.self) { slotID in
+                                Button(tr("替换槽位 \(slotID) 存档…")) {
+                                    confirmOverwriteSlotID = slotID
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(actionDisabled)
+                            }
+                        } else {
+                            Button(tr("对齐至槽位 \(recommendedSlot)")) {
+                                Task {
+                                    reconcilingSlotID = recommendedSlot
+                                    _ = await store.reconcileActiveAccount(
+                                        product,
+                                        to: recommendedSlot,
+                                        allowOverwrite: false,
+                                        syncLegacyBackup: hasLegacyBackup
+                                    )
+                                    reconcilingSlotID = nil
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.blue)
+                            .controlSize(.small)
+                            .disabled(actionDisabled)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button(tr("重新核对")) {
+                        Task {
+                            if product == .claude { await store.load() }
+                            else { await store.refreshChatGPTAccounts() }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.busy || reconcilingSlotID != nil)
+                }
+            }
+            .padding(12)
+            .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+        }
     }
 
     private var headerRow: some View {
@@ -482,10 +712,11 @@ struct UnifiedProductAccountCard: View {
 
     private var recognizedAccountBar: some View {
         let capture = store.manualAccounts[product]
+        let unassigned = accountState?.active_unassigned
         let active = activeSlotInfo.slot
-        let displayLabel = capture?.label ?? active?.account_label
-        let planType = capture?.plan_type ?? active?.plan_type
-        let devID = capture?.device_id_short ?? active?.device_id_short
+        let displayLabel = capture?.label ?? unassigned?.account_label ?? active?.account_label
+        let planType = capture?.plan_type ?? unassigned?.plan_type ?? active?.plan_type
+        let devID = capture?.device_id_short ?? unassigned?.device_id_short ?? active?.device_id_short
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -593,6 +824,7 @@ private struct CockpitSlotCard: View {
     let isSwitchingThisSlot: Bool
     let isUnbindingThisSlot: Bool
     let isUnbindingPassportThisSlot: Bool
+    let isResettingCLIThisSlot: Bool
     let isLaunchingBrowserThisSlot: Bool
     let p: Palette
     let onSaveQuietly: (String) -> Void
@@ -602,6 +834,7 @@ private struct CockpitSlotCard: View {
     let onEditPassport: (String) -> Void
     let onUnbindPassport: (String) -> Void
     let onRequestUnbindSlot: (String) -> Void
+    let onResetSlotCLI: (String) -> Void
 
     private var isUnarchivedActive: Bool {
         slot.profile_state == "active_unarchived" && !isArchived
@@ -612,7 +845,10 @@ private struct CockpitSlotCard: View {
     }
 
     private var isCurrentActive: Bool {
-        slot.current || (state.current == nil && state.selected == slot.id && isArchived)
+        guard state.active_unassigned == nil, state.legacy_conflict == nil else {
+            return false
+        }
+        return slot.current || (state.current == nil && state.selected == slot.id && isArchived)
     }
 
     private var hasAccountIdentity: Bool {
@@ -647,7 +883,7 @@ private struct CockpitSlotCard: View {
                 ? "自动回写当前槽位后切换并受控重开"
                 : "可静默秒切凭据（不启动），或预检后受控启动"
         }
-        return "自动回写保护原槽位 · 分配全新独立设备指纹登录第 2 账号"
+        return "自动回写保护原槽位 · 分配全新独立设备指纹登录新账号"
     }
 
     var body: some View {
@@ -687,7 +923,7 @@ private struct CockpitSlotCard: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
-                            .help(tr("本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）"))
+                            .help(tr("本槽位专属隔离设备指纹（切号时与其余槽位完全独立，防止多号同机关联）"))
                     }
                 }
 
@@ -706,6 +942,7 @@ private struct CockpitSlotCard: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
 
+                cliSyncStrip
                 passportStrip
             }
 
@@ -728,6 +965,55 @@ private struct CockpitSlotCard: View {
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(p.border.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             }
+        }
+    }
+
+    private func matchesLoggedInCLI(_ state: String?) -> Bool {
+        state == "synced" || state == "mismatch" || state == "desktop_unauthenticated"
+    }
+
+    @ViewBuilder
+    private var cliSyncStrip: some View {
+        if product == .claude, let syncState = slot.cli_sync_state, syncState != "empty" {
+            HStack(spacing: 6) {
+                switch syncState {
+                case "synced":
+                    Badge(text: "桌面 + CLI 同号", color: p.mint)
+                    if let cliLbl = slot.cli_account_label, !cliLbl.isEmpty {
+                        Text(cliLbl)
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                case "cli_unauthenticated":
+                    Badge(text: "CLI 待首次登录", color: p.secondary)
+                case "desktop_unauthenticated":
+                    Badge(text: "仅 CLI 已登录", color: p.blue)
+                    if let cliLbl = slot.cli_account_label, !cliLbl.isEmpty {
+                        Text(cliLbl)
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                case "mismatch":
+                    Badge(text: "⚠️ 桌面与 CLI 异号", color: p.red)
+                    Button {
+                        onResetSlotCLI(slot.id)
+                    } label: {
+                        Text(isResettingCLIThisSlot ? "重置中…" : "重置本槽 CLI 登录")
+                            .font(WatchTypography.small.weight(.semibold))
+                            .foregroundStyle(p.red)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isBusy)
+                    .help(tr("仅清理本槽位独立桶的 CLI 登录令牌（桌面端登录与对话历史完整保留），便于重新登录同号"))
+                default:
+                    EmptyView()
+                }
+            }
+            .padding(.top, 1)
         }
     }
 
@@ -864,6 +1150,14 @@ private struct CockpitSlotCard: View {
                             onSaveQuietly(slot.id)
                         } label: {
                             Label("更新保存当前登录至此槽", systemImage: "tray.and.arrow.down")
+                        }
+                        if product == .claude,
+                           matchesLoggedInCLI(slot.cli_sync_state) {
+                            Button {
+                                onResetSlotCLI(slot.id)
+                            } label: {
+                                Label("重置本槽 CLI 登录态", systemImage: "terminal")
+                            }
                         }
                         Divider()
                         Button(role: .destructive) {
@@ -1100,7 +1394,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 gateRowAccountAndDevice
             }
 
-            if let targetSlot = resolvedTargetSlotID, ["A", "B"].contains(targetSlot) {
+            if let targetSlot = resolvedTargetSlotID, SwitcherStore.validAccountSlots.contains(targetSlot) {
                 let isFreshLogin: Bool = {
                     if case .switchAndLaunch(_, _, let fresh) = request { return fresh }
                     return false
@@ -1974,7 +2268,7 @@ struct SlotPassportBindSheet: View {
     let product: MonitoredProduct
     let slotID: String
     let existingPassport: SlotPassportModel?
-    let siblingPassport: SlotPassportModel?
+    let siblingPassports: [SlotPassportModel]
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
     let p: Palette
@@ -1987,7 +2281,6 @@ struct SlotPassportBindSheet: View {
     @State private var liveObservation: LiveSlotObservationModel?
 
     private var productTitle: String { product == .claude ? "Claude" : "ChatGPT / Codex" }
-    private var siblingSlotID: String { slotID == "A" ? "B" : "A" }
 
     private static func nonEmpty(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
@@ -2061,10 +2354,12 @@ struct SlotPassportBindSheet: View {
         liveObservation = resp?.observation
     }
 
-    private var collidesWithSibling: Bool {
-        guard let sib = siblingPassport, sib.enabled, let curIP = liveIP, !curIP.isEmpty else { return false }
-        return sib.bound_ip == curIP
+    private var collidingSibling: SlotPassportModel? {
+        guard let curIP = liveIP, !curIP.isEmpty else { return nil }
+        return siblingPassports.first(where: { $0.enabled && $0.bound_ip == curIP })
     }
+
+    private var collidesWithSibling: Bool { collidingSibling != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -2120,10 +2415,10 @@ struct SlotPassportBindSheet: View {
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
 
-            if collidesWithSibling {
+            if let colliding = collidingSibling {
                 InlineNotice(
-                    title: "防串号撞车拦截：与槽位 \(siblingSlotID) 出口 IP 重复！",
-                    detail: "当前出口 IP（\(liveIP ?? "")）已绑定给槽位 \(siblingSlotID)。为杜绝两号共用同一 IP 连坐封号，请先在 VPN 中切换至另一条独立节点，点击右上角「刷新当前出口」后再绑定槽位 \(slotID)。",
+                    title: "防串号撞车拦截：与槽位 \(colliding.slot) 出口 IP 重复！",
+                    detail: "当前出口 IP（\(liveIP ?? "")）已绑定给槽位 \(colliding.slot)。为杜绝两号共用同一 IP 连坐封号，请先在 VPN 中切换至另一条独立节点，点击右上角「刷新当前出口」后再绑定槽位 \(slotID)。",
                     symbol: "exclamationmark.octagon.fill",
                     tint: p.red,
                     p: p

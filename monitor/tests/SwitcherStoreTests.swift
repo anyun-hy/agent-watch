@@ -430,7 +430,7 @@ struct SwitcherStoreTests {
         expect((try? JSONDecoder().decode(EnvironmentAuditReceipt.self, from: SwitcherStore.fixtureCurrentEnvironment())) == nil,
                "a direct-detection receipt cannot decode as a controlled-launch audit")
         expect(store.loaded, "fixture state loads")
-        expect(store.accounts?.accounts.count == 2, "A/B slots are represented")
+        expect(store.accounts?.accounts.count == 4, "A/B/C/D slots are represented")
         expect(store.accounts?.current == nil, "no invented logged-in account")
         expect(!store.hasUnsavedSettings, "initial state is clean")
         expect(store.environment?.rows.count == 11, "first open performs isolated local discovery")

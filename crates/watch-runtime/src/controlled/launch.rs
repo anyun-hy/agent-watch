@@ -237,6 +237,16 @@ impl Controller {
             &audit,
             &current,
         )?;
+        if matches!(
+            target,
+            agent_watch_core::processes::LaunchTarget::ClaudeDesktop
+                | agent_watch_core::processes::LaunchTarget::ClaudeCli
+        ) {
+            crate::accounts::verify_claude_slot_desktop_cli_consistency(
+                &self.storage,
+                explicit_slot,
+            )?;
+        }
         if !system.backend_healthy()? || !system.observation_owner()?.same_process(owner) {
             return Err(CoreError::new(
                 "launcher_context_changed",

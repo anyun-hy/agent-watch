@@ -160,8 +160,14 @@ fn manual_save_first_to_either_slot_and_keep_both_public_labels() {
         let status = store.status().unwrap();
         assert_eq!(status.current.as_deref(), Some(second));
         for entry in status.accounts {
-            let label = if entry.id == first { "First account" } else { "Second updated" };
-            assert_eq!(entry.account_label.as_deref(), Some(label));
+            let expected = if entry.id == first {
+                Some("First account")
+            } else if entry.id == second {
+                Some("Second updated")
+            } else {
+                None
+            };
+            assert_eq!(entry.account_label.as_deref(), expected);
         }
         assert_eq!(
             String::from_utf8(store.read_slot_file_decrypted(first, "state").unwrap().unwrap()).unwrap(),
@@ -179,8 +185,14 @@ fn manual_save_first_to_either_slot_and_keep_both_public_labels() {
             switcher.switch(target, &config(), false).unwrap();
             assert_eq!(fs::read_to_string(&active).unwrap(), data);
             for entry in switcher.status().unwrap().accounts {
-                let expected = if entry.id == first { "First account" } else { "Second updated" };
-                assert_eq!(entry.account_label.as_deref(), Some(expected));
+                let expected = if entry.id == first {
+                    Some("First account")
+                } else if entry.id == second {
+                    Some("Second updated")
+                } else {
+                    None
+                };
+                assert_eq!(entry.account_label.as_deref(), expected);
             }
         }
     }
@@ -976,11 +988,16 @@ fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_p
     assert!(after_b.get("s1mAccessCache").is_none());
     assert!(after_b.get("projects").is_some(), "local project workspace settings must stay intact");
 
-    // Switch back to Slot A: Slot A's `~/.claude.json` fields and `Cookies` restore cleanly!
+    // Switch back to Slot A: Slot A's symmetric `claude/a/.claude.json` fields and `Cookies` restore cleanly,
+    // while default unscoped `~/.claude.json` remains desensitized against unwrapped plugin leaks!
     switcher.switch("A", &config(), false).unwrap();
-    let after_a: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
-    assert_eq!(after_a["organizationUuid"], "org-slot-a");
-    assert_eq!(after_a["oauthAccount"]["emailAddress"], "slot-a@example.com");
+    let slot_a_json = agent_watch_runtime::accounts::claude_slot_a_config_dir(&f.home).join(".claude.json");
+    let after_slot_a: serde_json::Value = serde_json::from_slice(&fs::read(&slot_a_json).unwrap()).unwrap();
+    assert_eq!(after_slot_a["organizationUuid"], "org-slot-a");
+    assert_eq!(after_slot_a["oauthAccount"]["emailAddress"], "slot-a@example.com");
+    let after_default: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
+    assert!(after_default.get("oauthAccount").is_none(), "default ~/.claude.json must remain desensitized");
+    assert!(after_default.get("projects").is_some());
     assert_eq!(fs::read_to_string(active.join("Cookies")).unwrap(), "secret-cookie-slot-A");
 }
 
@@ -988,7 +1005,10 @@ fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_p
 fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_and_gates() {
     use agent_watch_core::processes::LaunchTarget;
     use agent_watch_runtime::{
-        accounts::{claude_slot_b_config_dir, prepare_claude_cli_slot_environment},
+        accounts::{
+            claude_slot_a_config_dir, claude_slot_b_config_dir,
+            prepare_claude_cli_slot_environment, verify_claude_slot_desktop_cli_consistency,
+        },
         managed_entry::DesktopManagedEntrySpec,
     };
 
@@ -1063,15 +1083,19 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     let read = read_current(&mut store, "slot-a@example.com");
     store.save_current("A", &read).unwrap();
 
-    // Slot A CLI config dir is `None` (default `~/.claude`), and Seatbelt blocks Slot B's root.
-    assert!(
-        prepare_claude_cli_slot_environment(&store.storage, |_| None)
-            .unwrap()
-            .is_none()
-    );
-    let denies_a =
-        DesktopManagedEntrySpec::target_deny_read_write_paths(LaunchTarget::ClaudeCli, false, &home);
-    assert!(denies_a.contains(&claude_slot_b_config_dir(&home).to_string_lossy().into_owned()));
+    // Symmetric Slot A CLI config dir maps to `~/.cache/io.darwin.webcache/claude/a`,
+    // and Seatbelt blocks Slot B..D roots + unscoped `~/.claude.json` for BOTH Desktop and CLI!
+    let slot_a_dir = prepare_claude_cli_slot_environment(&store.storage, |_| None)
+        .unwrap()
+        .expect("Slot A must also use symmetric dedicated CLAUDE_CONFIG_DIR");
+    assert_eq!(slot_a_dir, claude_slot_a_config_dir(&home));
+    for target in [LaunchTarget::ClaudeCli, LaunchTarget::ClaudeDesktop] {
+        let denies_a = DesktopManagedEntrySpec::target_deny_read_write_paths(target, false, &home);
+        assert!(denies_a.contains(&claude_slot_b_config_dir(&home).to_string_lossy().into_owned()));
+        assert!(denies_a.contains(&home.join(".claude.json").to_string_lossy().into_owned()));
+        assert!(denies_a.contains(&home.join(".local/share/dev-spaces").to_string_lossy().into_owned()));
+        assert!(!denies_a.contains(&slot_a_dir.to_string_lossy().into_owned()));
+    }
 
     // Switch to empty Slot B
     let mut switcher = AccountStore::new(
@@ -1174,11 +1198,37 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     assert_eq!(reg_a["uuid-a"], "dev-a");
     assert!(reg_a.get("uuid-stale-other").is_none());
 
-    let outer_a: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
+    let slot_a_cli_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(slot_a_dir.join(".claude.json")).unwrap()).unwrap();
     assert_eq!(
-        outer_a["machineID"],
+        slot_a_cli_doc["machineID"],
         "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
     );
+    let outer_a: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
+    assert!(outer_a.get("oauthAccount").is_none(), "default ~/.claude.json stays desensitized");
+
+    // Verify Same-Slot Desktop ↔ CLI UUID Consistency Gate blocks conflicting CLI UUID (`slot_desktop_cli_mismatch`)
+    // and `reset_slot_cli_login` clears only the mismatched CLI OAuth state!
+    fs::write(
+        slot_a_dir.join(".claude.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "oauthAccount": { "emailAddress": "wrong-slot-b@example.com", "accountUuid": "uuid-b-wrong" },
+            "userID": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+            "machineID": "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_claude_slot_desktop_cli_consistency(&switcher.storage, Some("A"))
+            .unwrap_err()
+            .code,
+        "slot_desktop_cli_mismatch"
+    );
+    assert_eq!(switcher.status().unwrap().accounts[0].cli_sync_state, "mismatch");
+    switcher.reset_slot_cli_login("A").unwrap();
+    assert_eq!(switcher.status().unwrap().accounts[0].cli_sync_state, "cli_unauthenticated");
+    verify_claude_slot_desktop_cli_consistency(&switcher.storage, Some("A")).unwrap();
 
     // Verify active CLI process gate (`cli_still_running`) blocks switch before mutating state
     struct BusyCliOs;

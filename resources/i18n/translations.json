@@ -637,6 +637,24 @@
       "ja": "AuditStore.local；環境とネットワーク診断とプロキシ・TUN・ルール判定を共有",
       "ko": "AuditStore.local; 환경 및 네트워크 진단과 프록시, TUN 및 규칙 판정 공유"
     },
+    "A–D 四槽全对称分桶（默认 ~/.claude 已脱敏防串号）": {
+      "zh-Hant": "A–D 四槽全對稱分桶（預設 ~/.claude 已脫敏防串號）",
+      "en": "A–D symmetric isolated buckets (default ~/.claude desensitized against cross-account leaks)",
+      "ja": "A–D 4スロット完全対称バケット（デフォルト ~/.claude は誤送信防止のため非ログイン化済み）",
+      "ko": "A–D 4슬롯 완전 대칭 버킷 (기본 ~/.claude는 계정 혼선 방지를 위해 비식별화됨)"
+    },
+    "A–D 四槽设备指纹硬隔离": {
+      "zh-Hant": "A–D 四槽裝置指紋硬隔離",
+      "en": "A–D 4-Slot Device Fingerprint Hard Isolation",
+      "ja": "A–D 4スロット端末フィンガープリント完全隔離",
+      "ko": "A–D 4슬롯 기기 지문 하드 격리"
+    },
+    "A（默认对称桶）": {
+      "zh-Hant": "A（預設對稱桶）",
+      "en": "A (default symmetric bucket)",
+      "ja": "A（デフォルト対称バケット）",
+      "ko": "A (기본 대칭 버킷)"
+    },
     "BGP 互联与宣告规模": {
       "zh-Hant": "BGP 互聯與宣告規模",
       "en": "BGP Peering & Announcement Scale",
@@ -738,6 +756,12 @@
       "en": "CLI installation identity not yet verified",
       "ja": "CLI インストールの身元が未検証です",
       "ko": "CLI 설치 신원이 아직 검증되지 않음"
+    },
+    "CLI 待首次登录": {
+      "zh-Hant": "CLI 待首次登入",
+      "en": "CLI Pending First Login",
+      "ja": "CLI 初回ログイン待ち",
+      "ko": "CLI 첫 로그인 대기"
     },
     "CLI 执行文件内容无法核验": {
       "zh-Hant": "CLI 執行檔案內容無法核驗",
@@ -2155,6 +2179,12 @@
       "ja": "OpenAI ポリシーディレクトリが利用できません",
       "ko": "OpenAI 정책 디렉터리를 사용할 수 없음"
     },
+    "PATH 存在裸二进制抢占": {
+      "zh-Hant": "PATH 存在裸二進位搶佔",
+      "en": "Unwrapped Binary Precedes in PATH",
+      "ja": "PATH で非制御バイナリが優先",
+      "ko": "PATH에서 비제어 바이너리 우선 감지"
+    },
     "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] 已拒绝沙箱外旁路请求 ($TOOL)：该操作脱离受控网关，存在暴露真实网络风险（建议保持拒绝）。\" >&2\nexit 1\n": {
       "zh-Hant": "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] 已拒絕沙箱外旁路請求 ($TOOL)：該操作脫離受控閘道，存在暴露真實網路風險（建議保持拒絕）。\" >&2\nexit 1\n",
       "en": "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] Out-of-sandbox bypass request blocked ($TOOL): this operation bypasses the Controlled Gateway and risks exposing your real network (keeping it blocked is recommended).\" >&2\nexit 1\n",
@@ -3391,6 +3421,18 @@
       "ja": "◈ 台湾",
       "ko": "◈ 대만"
     },
+    "⚠️ 桌面与 CLI 异号": {
+      "zh-Hant": "⚠️ 桌面與 CLI 異號",
+      "en": "⚠️ Desktop & CLI Mismatch",
+      "ja": "⚠️ Desktop と CLI のアカウント不一致",
+      "ko": "⚠️ 데스크톱 및 CLI 계정 불일치"
+    },
+    "⚠️ 请先点击右上角关闭运行中的 Claude 进程，再执行一键同步归槽。": {
+      "zh-Hant": "⚠️ 請先點擊右上角關閉執行中的 Claude 程序，再執行一鍵同步歸槽。",
+      "en": "⚠️ Close running Claude processes via the top-right button before syncing slots.",
+      "ja": "⚠️ 右上のボタンから実行中の Claude プロセスを終了してからスロット同期を実行してください。",
+      "ko": "⚠️ 오른쪽 상단 버튼으로 실행 중인 Claude 프로세스를 먼저 종료한 후 슬롯 동기화를 실행하세요."
+    },
     "⚡ 切至绑定节点": {
       "zh-Hant": "⚡ 切至綁定節點",
       "en": "⚡ Switch to Bound Node",
@@ -4147,6 +4189,12 @@
       "ja": "製品識別子は claude または chatgpt である必要があります",
       "ko": "제품 식별자는 claude 또는 chatgpt여야 합니다"
     },
+    "仅 CLI 已登录": {
+      "zh-Hant": "僅 CLI 已登入",
+      "en": "CLI Only Signed In",
+      "ja": "CLI のみログイン済み",
+      "ko": "CLI만 로그인됨"
+    },
     "仅 CLI 登录": {
       "zh-Hant": "僅 CLI 登入",
       "en": "CLI Sign-In Only",
@@ -4225,6 +4273,12 @@
       "ja": "アカウント A または B のみ指定可能です",
       "ko": "계정 A 또는 B만 허용됩니다"
     },
+    "仅接受账号槽位 A、B、C 或 D": {
+      "zh-Hant": "僅接受帳號槽位 A、B、C 或 D",
+      "en": "Only account slots A, B, C, or D are accepted",
+      "ja": "アカウントスロット A、B、C、または D のみ指定可能です",
+      "ko": "계정 슬롯 A, B, C 또는 D만 허용됩니다"
+    },
     "仅提示": {
       "zh-Hant": "僅提示",
       "en": "Alert Only",
@@ -4242,6 +4296,12 @@
       "en": "Controlled sandbox compatibility mode is allowed for desktop targets only",
       "ja": "制御サンドボックス互換モードはデスクトップ対象のみ有効化できます",
       "ko": "제어 샌드박스 호환 모드는 데스크톱 대상에만 활성화할 수 있습니다"
+    },
+    "仅清理本槽位独立桶的 CLI 登录令牌（桌面端登录与对话历史完整保留），便于重新登录同号": {
+      "zh-Hant": "僅清理本槽位獨立桶的 CLI 登入權杖（桌面端登入與對話歷史完整保留），便於重新登入同號",
+      "en": "Clears only this slot's isolated CLI login token (preserving Desktop sign-in and conversation history) so you can sign in with the matching account",
+      "ja": "このスロット専用バケットの CLI ログイントークンのみを消去します（デスクトップのログインと会話履歴は完全に保持）。同じアカウントで再ログインできます",
+      "ko": "이 슬롯 전용 버킷의 CLI 로그인 토큰만 정리합니다(데스크톱 로그인 및 대화 기록 완벽 유지). 동일한 계정으로 다시 로그인할 수 있습니다"
     },
     "仅统计本轮完整采样；历史路径不参与分类或计数。": {
       "zh-Hant": "僅統計本輪完整採樣；歷史路徑不參與分類或計數。",
@@ -7063,6 +7123,12 @@
       "ja": "旧版ガードは独立稼働を維持します。",
       "ko": "기존 가드는 독립 실행을 유지합니다."
     },
+    "原版切换器当前持有操作锁，请等待其操作完成后点击「重新核对」。": {
+      "zh-Hant": "原版切換器目前持有操作鎖，請等待其操作完成後點擊「重新核對」。",
+      "en": "Legacy claude-switcher currently holds an operation lock; wait for it to finish, then click Recheck.",
+      "ja": "旧スイッチャーが操作ロックを保持しています。完了後に「再確認」をクリックしてください。",
+      "ko": "기존 전환기가 작업 잠금을 보유 중입니다. 완료 후 '재확인'을 클릭하세요."
+    },
     "原版切换器当前账号与 Agent Watch 不一致": {
       "zh-Hant": "原版切換器當前帳號與 Agent Watch 不一致",
       "en": "Legacy switcher active account differs from Agent Watch",
@@ -7453,6 +7519,12 @@
       "ja": "デスクトップ・CLI 一致",
       "ko": "데스크톱·CLI 동기화됨"
     },
+    "双端同号一致": {
+      "zh-Hant": "雙端同號一致",
+      "en": "Both Ends Synced",
+      "ja": "両端で同一アカウント一致",
+      "ko": "양단 동일 계정 일치"
+    },
     "反向 DNS (rDNS)": {
       "zh-Hant": "反向 DNS (rDNS)",
       "en": "Reverse DNS (rDNS)",
@@ -7765,6 +7837,12 @@
       "ja": "Claude と ChatGPT / Codex を安全に制御起動し、ローカル A / B プロファイルスロットを管理します。",
       "ko": "Claude 및 ChatGPT / Codex를 안전하게 제어 실행하고 로컬 A / B 프로필 슬롯을 관리합니다."
     },
+    "受控启动 Claude 与 ChatGPT / Codex，管理本地 A–D 四槽隔离资料。": {
+      "zh-Hant": "受控啟動 Claude 與 ChatGPT / Codex，管理本機 A–D 四槽隔離資料。",
+      "en": "Launch Claude and ChatGPT / Codex under gateway supervision and manage local A–D isolated account slots.",
+      "ja": "Claude と ChatGPT / Codex を制御起動し、ローカルの A–D 4スロット隔離プロファイルを管理します。",
+      "ko": "Claude 및 ChatGPT / Codex를 제어 실행하고 로컬 A–D 4슬롯 격리 프로필을 관리합니다."
+    },
     "受控启动 nonce 无效": {
       "zh-Hant": "受控啓動 nonce 無效",
       "en": "Invalid controlled launch nonce",
@@ -7854,6 +7932,12 @@
       "en": "Controlled browser slot must be A or B",
       "ja": "制御ブラウザのスロット引数は A または B である必要があります",
       "ko": "제어 브라우저 슬롯 인수는 A 또는 B여야 합니다"
+    },
+    "受控浏览器槽位参数须为 A、B、C 或 D": {
+      "zh-Hant": "受控瀏覽器槽位參數須為 A、B、C 或 D",
+      "en": "Controlled browser slot argument must be A, B, C, or D",
+      "ja": "制御ブラウザのスロット引数は A、B、C、または D である必要があります",
+      "ko": "제어 브라우저 슬롯 인수는 A, B, C 또는 D여야 합니다"
     },
     "受控浏览器目标 URL 格式无效或长度超限": {
       "zh-Hant": "受控瀏覽器目標 URL 格式無效或長度超限",
@@ -8274,6 +8358,12 @@
       "en": "Also align Mac system timezone, region format, and IPv6 state to this target",
       "ja": "この Mac のタイムゾーン・地域書式・必要な IPv6 設定も同時に揃える",
       "ko": "이 Mac의 시간대, 지역 형식 및 필요한 IPv6 설정도 함께 맞춤"
+    },
+    "同槽 Desktop ↔ CLI 账号强一致与 PATH 体检": {
+      "zh-Hant": "同槽 Desktop ↔ CLI 帳號強一致與 PATH 體檢",
+      "en": "Same-Slot Desktop ↔ CLI Identity & PATH Check",
+      "ja": "同スロット Desktop ↔ CLI アカウント整合性と PATH 診断",
+      "ko": "동일 슬롯 Desktop ↔ CLI 계정 일치 및 PATH 점검"
     },
     "同步中…": {
       "zh-Hant": "同步中…",
@@ -9408,6 +9498,18 @@
       "en": "Enterprise Dedicated Network",
       "ja": "法人企業専用ネットワーク",
       "ko": "기업 전용 네트워크"
+    },
+    "四槽位待命": {
+      "zh-Hant": "四槽位待命",
+      "en": "4 Slots Ready",
+      "ja": "4スロット待機中",
+      "ko": "4슬롯 대기 중"
+    },
+    "四槽对称隔离就绪": {
+      "zh-Hant": "四槽對稱隔離就緒",
+      "en": "4-Slot Symmetric Isolation Ready",
+      "ja": "4スロット対称隔離準備完了",
+      "ko": "4슬롯 대칭 격리 준비 완료"
     },
     "回执中的 IP 不匹配或服务返回错误": {
       "zh-Hant": "回執中的 IP 不匹配或服務返回錯誤",
@@ -12133,6 +12235,12 @@
       "ja": "アプリコンポーネントを特定済み。TUN アドレスや未関連の宛先は検証済みプラットフォーム出口として扱われません。",
       "ko": "앱 구성요소 식별됨. TUN 주소나 연결되지 않은 대상은 검증된 플랫폼 출구로 간주되지 않습니다."
     },
+    "已识别本机当前 Claude 登录账号（检测到跨工具切换或目录变更，请在卡片横幅选择归入槽位）。": {
+      "zh-Hant": "已識別本機目前 Claude 登入帳號（偵測到跨工具切換或目錄變更，請在卡片橫幅選擇歸入槽位）。",
+      "en": "Identified active local Claude account (cross-tool switch detected; assign it to a slot in the banner).",
+      "ja": "現在の Claude ログインアカウントを認識しました（外部切替を検出。バナーからスロットを選択してください）。",
+      "ko": "현재 로컬 Claude 로그인 계정을 식별했습니다(외부 전환 감지됨; 배너에서 슬롯을 지정하세요)."
+    },
     "已读取": {
       "zh-Hant": "已讀取",
       "en": "Loaded",
@@ -13069,6 +13177,12 @@
       "ja": "すでに最新バージョンです。",
       "ko": "이미 최신 버전입니다."
     },
+    "当前已登录新账号": {
+      "zh-Hant": "目前登入的新帳號",
+      "en": "currently signed-in new account",
+      "ja": "現在ログイン中の新アカウント",
+      "ko": "현재 로그인된 새 계정"
+    },
     "当前已阻断启动": {
       "zh-Hant": "當前已阻斷啓動",
       "en": "Launch Currently Blocked",
@@ -13446,6 +13560,12 @@
       "en": "Source directory to archive is unreadable",
       "ja": "アーカイブ元ディレクトリを読み取れません",
       "ko": "보관할 원본 디렉터리를 읽을 수 없음"
+    },
+    "待归槽": {
+      "zh-Hant": "待歸槽",
+      "en": "Unassigned",
+      "ja": "スロット未割当",
+      "ko": "슬롯 미지정"
     },
     "待扫描": {
       "zh-Hant": "待掃描",
@@ -14880,6 +15000,12 @@
       "en": "Uninstall and cleanup run only after the new package passes version, DMG checksum, and signature checks; if preparation fails, the existing app and Watch data are preserved.",
       "ja": "新パッケージがバージョン・DMG チェックサム・署名検証を通過した後にのみアンインストールと整理を行います。準備失敗時は旧アプリと Watch データを保持します。",
       "ko": "새 패키지가 버전, DMG 체크섬 및 서명 검증을 통과한 후에만 제거 및 정리를 수행하며, 준비 실패 시 기존 앱과 Watch 데이터를 유지합니다."
+    },
+    "新号已登录 · 待归槽": {
+      "zh-Hant": "新號已登入 · 待歸槽",
+      "en": "New Account · Assign Slot",
+      "ja": "新規ログイン・スロット未割当",
+      "ko": "새 계정 로그인 · 슬롯 지정 대기"
     },
     "新应用签名校验失败，未执行卸载、数据清理或安装。": {
       "zh-Hant": "新應用簽章驗證失敗，未執行卸載、資料清理或安裝。",
@@ -17941,6 +18067,12 @@
       "ja": "ローカル通知ランナーが利用できません",
       "ko": "로컬 알림 실행기를 사용할 수 없음"
     },
+    "本槽位专属隔离设备指纹（切号时与其余槽位完全独立，防止多号同机关联）": {
+      "zh-Hant": "本槽位專屬隔離裝置指紋（切號時與其餘槽位完全獨立，防止多號同機關聯）",
+      "en": "Dedicated isolated device fingerprint for this slot (completely independent from all other slots to prevent multi-account correlation)",
+      "ja": "このスロット専用の隔離端末フィンガープリント（切替時も他の全スロットと完全に独立し、複数アカウントの同一端末関連付けを防止）",
+      "ko": "이 슬롯 전용 격리 기기 지문 (전환 시 나머지 모든 슬롯과 완전히 독립되어 다중 계정 기기 연관 방지)"
+    },
     "本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）": {
       "zh-Hant": "本槽位專屬隔離裝置指紋（切號時與另一槽位完全獨立，防止多號同機關聯）",
       "en": "Isolated device fingerprint dedicated to this slot (completely independent across slots to prevent multi-account correlation)",
@@ -18781,6 +18913,12 @@
       "ja": "接続を検証中",
       "ko": "연결 검증 중"
     },
+    "桌面 + CLI 同号": {
+      "zh-Hant": "桌面 + CLI 同號",
+      "en": "Desktop + CLI Synced",
+      "ja": "Desktop + CLI 同一アカウント",
+      "ko": "데스크톱 + CLI 동일 계정"
+    },
     "桌面入口不修改 shell": {
       "zh-Hant": "桌面入口不修改 shell",
       "en": "Desktop entry does not modify shell",
@@ -18792,6 +18930,12 @@
       "en": "Desktop Launch Compatibility",
       "ja": "デスクトップ起動互換性",
       "ko": "데스크톱 실행 호환성"
+    },
+    "桌面已绑 · CLI 待登录": {
+      "zh-Hant": "桌面已綁 · CLI 待登入",
+      "en": "Desktop Bound · CLI Pending",
+      "ja": "Desktop 連携済 · CLI 未ログイン",
+      "ko": "데스크톱 바인딩됨 · CLI 로그인 대기"
     },
     "桌面应用": {
       "zh-Hant": "桌面應用",
@@ -18991,6 +19135,12 @@
       "ja": "オリジナル切替ツールが操作中のため、アカウントを切り替えませんでした",
       "ko": "원본 전환기가 작업 중이어서 계정을 전환하지 않았습니다"
     },
+    "检测到原版切换器正在执行操作，请等待完成后再同步": {
+      "zh-Hant": "偵測到原版切換器正在執行操作，請等待完成後再同步",
+      "en": "Legacy claude-switcher is currently busy; wait for it to finish before syncing",
+      "ja": "旧スイッチャーが操作実行中です。完了するまで待ってから同期してください",
+      "ko": "기존 전환기가 작업 중입니다. 완료된 후 동기화하세요"
+    },
     "检测到外部 CLAUDE_CONFIG_DIR 与当前激活槽位不一致，为防止账号串槽已拒绝启动": {
       "zh-Hant": "檢測到外部 CLAUDE_CONFIG_DIR 與目前啟用槽位不一致，為防止帳號串槽已拒絕啟動",
       "en": "Detected external CLAUDE_CONFIG_DIR inconsistent with the active slot; launch refused to prevent cross-slot leakage",
@@ -19002,6 +19152,12 @@
       "en": "Detected an external account switcher locking ~/.codex; switch refused to prevent credential collision",
       "ja": "外部アカウント切替ツールが ~/.codex ロックファイルを操作中のため、認証情報の競合を防ぐため切替を拒否しました",
       "ko": "외부 계정 전환 도구가 ~/.codex 잠금 파일을 조작 중이므로 자격 증명 충돌 방지를 위해 전환을 거부했습니다"
+    },
+    "检测到外部切换的新账号 · 待同步归槽": {
+      "zh-Hant": "偵測到外部切換的新帳號 · 待同步歸槽",
+      "en": "External Account Switch Detected · Assign to Slot",
+      "ja": "外部で切り替えた新規アカウントを検出・スロット同期",
+      "ko": "외부 전환된 새 계정 감지됨 · 슬롯 동기화 대기"
     },
     "检测到多个 Claude 桌面主进程，请保留单个实例后再读取": {
       "zh-Hant": "檢測到多個 Claude 桌面主程序，請保留單個實例後再讀取",
@@ -19051,11 +19207,29 @@
       "ja": "未完了の環境またはバックグラウンド変更トランザクションを検出",
       "ko": "미완료 환경 또는 백그라운드 변경 트랜잭션 감지됨"
     },
+    "检测到本机已更换登录新的 Claude 账号（与原槽位存档不同），请在卡片横幅选择归入空槽或替换原槽位。": {
+      "zh-Hant": "偵測到本機已更換登入新的 Claude 帳號（與原槽位存檔不同），請在卡片橫幅選擇歸入空槽或替換原槽位。",
+      "en": "Detected a new Claude sign-in different from the archived slot; assign to an empty slot or replace in the banner.",
+      "ja": "保存済みスロットとは異なる新しい Claude アカウントを検出しました。バナーから空きスロット保存または置換を選択してください。",
+      "ko": "보관된 슬롯과 다른 새 Claude 계정 로그인이 감지되었습니다. 배너에서 빈 슬롯에 저장하거나 교체를 선택하세요."
+    },
+    "检测到本机已更换登录新账号 · 待归槽": {
+      "zh-Hant": "偵測到本機已更換登入新帳號 · 待歸槽",
+      "en": "New Local Sign-In Detected · Assign to Slot",
+      "ja": "新しいアカウントへのログインを検出・スロット割当",
+      "ko": "새로운 로컬 계정 로그인 감지됨 · 슬롯 지정 대기"
+    },
     "检测到本机已登录资料 · 可归档为槽位 A": {
       "zh-Hant": "檢測到本機已登入資料 · 可歸檔為槽位 A",
       "en": "Signed-in local profile detected · Ready to archive to Slot A",
       "ja": "本機のログイン済みプロファイルを検出 · スロット A に保存可能",
       "ko": "로컬 로그인 프로필 감지됨 · 슬롯 A로 보관 가능"
+    },
+    "检测到跨工具槽位变更 · 待对齐": {
+      "zh-Hant": "偵測到跨工具槽位變更 · 待對齊",
+      "en": "Cross-Tool Slot Change Detected · Align State",
+      "ja": "外部ツールのスロット変更を検出・状態同期",
+      "ko": "도구 간 슬롯 변경 감지됨 · 정렬 대기"
     },
     "检测到跨工具账号资料冲突": {
       "zh-Hant": "檢測到跨工具帳號資料衝突",
@@ -19308,6 +19482,12 @@
       "en": "Invalid slot ID; only Slot A or B is supported.",
       "ja": "スロット識別子が無効です。スロット A または B のみ対応しています。",
       "ko": "슬롯 식별자가 유효하지 않습니다. 슬롯 A 또는 B만 지원됩니다."
+    },
+    "槽位标识无效，仅支持槽位 A、B、C 或 D。": {
+      "zh-Hant": "槽位標識無效，僅支援槽位 A、B、C 或 D。",
+      "en": "Invalid slot ID; only slots A, B, C, or D are supported.",
+      "ja": "スロット識別子が無効です。スロット A、B、C、または D のみ対応しています。",
+      "ko": "슬롯 ID가 잘못되었습니다. 슬롯 A, B, C 또는 D만 지원됩니다."
     },
     "模拟": {
       "zh-Hant": "模擬",
@@ -22831,6 +23011,12 @@
       "ja": "現在有効なチャネルの出口帰属、IP クリーン度、AI エンドポイント疎通、およびシステムタイムゾーンの整合を一括検証します。",
       "ko": "현재 활성 채널의 출구 귀속, IP 청정도, AI 엔드포인트 연결성 및 시스템 시간대 정렬을 통합 검증합니다."
     },
+    "统一白名单凭据包切号：自动回写旋转令牌，A–D 四槽独立设备标识与会话硬隔离。": {
+      "zh-Hant": "統一白名單憑據包切號：自動回寫旋轉權杖，A–D 四槽獨立裝置標識與會話硬隔離。",
+      "en": "Unified whitelist credential-bundle switching: auto write-back of rotated tokens, with A–D 4-slot isolated device IDs and session storage.",
+      "ja": "統合ホワイトリスト資格情報バンドル切替：ローテーション済みトークンを自動書き戻し、A–D 4スロットの独立端末 ID とセッションを完全隔離します。",
+      "ko": "통합 화이트리스트 자격 증명 번들 전환: 회전된 토큰 자동 기록 및 A–D 4슬롯 독립 기기 ID와 세션 하드 격리."
+    },
     "统一管理后台守护、启动前门禁要求与异常会话处置策略。": {
       "zh-Hant": "統一管理後台守護、啓動前門禁要求與異常會話處置策略。",
       "en": "Manage background protection, pre-launch gate requirements, and abnormal session handling policies.",
@@ -23574,6 +23760,12 @@
       "en": "Auto-refresh requires re-confirmation; please check again.",
       "ja": "自動更新には再確認が必要です。もう一度検査してください。",
       "ko": "자동 새로고침에 재확인이 필요합니다. 다시 점검해 주세요."
+    },
+    "自动回写保护原槽位 · 分配全新独立设备指纹登录新账号": {
+      "zh-Hant": "自動回寫保護原槽位 · 分配全新獨立裝置指紋登入新帳號",
+      "en": "Auto write-back outgoing slot · Mint fresh isolated device fingerprint for new account",
+      "ja": "元スロットを自動保護 · 新規独立端末フィンガープリントで新アカウントにログイン",
+      "ko": "기존 슬롯 자동 보호 · 새 독립 기기 지문으로 새 계정 로그인"
     },
     "自动回写保护原槽位 · 分配全新独立设备指纹登录第 2 账号": {
       "zh-Hant": "自動回寫保護原槽位 · 分配全新獨立設備指紋登入第 2 帳號",
@@ -24565,6 +24757,12 @@
       "ja": "旧版 Claude Code をクリーンアップする前に、Claude デスクトップ版と CLI を終了してください",
       "ko": "구버전 Claude Code를 정리하기 전에 먼저 Claude 데스크톱 앱과 CLI를 종료해 주세요"
     },
+    "请先退出 Claude 桌面端后再执行槽位同步，以确保设备标识与外围缓存彻底隔离": {
+      "zh-Hant": "請先結束 Claude 桌面端後再執行槽位同步，以確保設備標識與外圍快取徹底隔離",
+      "en": "Quit Claude Desktop before syncing slots so device identifiers and HTTP caches are cleanly isolated",
+      "ja": "デバイス識別子と外部キャッシュを完全に分離するため、Claude デスクトップを終了してから同期してください",
+      "ko": "기기 식별자와 외부 캐시를 완전히 격리하려면 먼저 Claude 데스크톱을 종료한 후 슬롯을 동기화하세요"
+    },
     "请先预览并提交对应 plan-id": {
       "zh-Hant": "請先預覽並提交對應 plan-id",
       "en": "Please preview and submit the corresponding plan-id first",
@@ -24708,6 +24906,12 @@
       "en": "Please select ChatGPT Account A or B",
       "ja": "ChatGPT アカウント A または B を選択してください",
       "ko": "ChatGPT 계정 A 또는 B를 선택해 주세요"
+    },
+    "请选择 ChatGPT 账号槽位 A、B、C 或 D": {
+      "zh-Hant": "請選擇 ChatGPT 帳號槽位 A、B、C 或 D",
+      "en": "Please select ChatGPT account slot A, B, C, or D",
+      "ja": "ChatGPT アカウントスロット A、B、C、または D を選択してください",
+      "ko": "ChatGPT 계정 슬롯 A, B, C 또는 D를 선택해 주세요"
     },
     "请选择已识别的代理类型": {
       "zh-Hant": "請選擇已識別的代理類型",
@@ -25015,6 +25219,12 @@
       "ja": "アカウントスロットは A または B である必要があります",
       "ko": "계정 슬롯은 A 또는 B여야 합니다"
     },
+    "账号槽位必须为 A、B、C 或 D": {
+      "zh-Hant": "帳號槽位必須為 A、B、C 或 D",
+      "en": "Account slot must be A, B, C, or D",
+      "ja": "アカウントスロットは A、B、C、または D である必要があります",
+      "ko": "계정 슬롯은 A, B, C 또는 D여야 합니다"
+    },
     "账号槽位表示本地资料目录，不证明远端账号身份或钥匙串隔离": {
       "zh-Hant": "帳號槽位表示本地資料目錄，不證明遠端帳號身份或鑰匙串隔離",
       "en": "Account Slot indicates the local profile directory and does not prove remote identity or Keychain isolation",
@@ -25116,6 +25326,12 @@
       "en": "Geo-Broadcast IP",
       "ja": "越境ブロードキャスト IP",
       "ko": "국가 간 브로드캐스트 IP"
+    },
+    "跨工具切换 · 待同步": {
+      "zh-Hant": "跨工具切換 · 待同步",
+      "en": "External Switch · Pending Sync",
+      "ja": "外部ツール切替・同期待ち",
+      "ko": "외부 전환 · 동기화 대기"
     },
     "路径上下文已变化": {
       "zh-Hant": "路徑上下文已變化",
@@ -26905,6 +27121,24 @@
       "ja": "全エンドポイントを再テスト",
       "ko": "전체 엔드포인트 재측정"
     },
+    "重置中…": {
+      "zh-Hant": "重置中…",
+      "en": "Resetting…",
+      "ja": "リセット中…",
+      "ko": "초기화 중…"
+    },
+    "重置本槽 CLI 登录": {
+      "zh-Hant": "重置本槽 CLI 登入",
+      "en": "Reset Slot CLI Login",
+      "ja": "このスロットの CLI ログインをリセット",
+      "ko": "이 슬롯 CLI 로그인 초기화"
+    },
+    "重置本槽 CLI 登录态": {
+      "zh-Hant": "重置本槽 CLI 登入態",
+      "en": "Reset Slot CLI Login State",
+      "ja": "このスロットの CLI ログイン状態をリセット",
+      "ko": "이 슬롯 CLI 로그인 상태 초기화"
+    },
     "重装锁文件归属或类型异常。": {
       "zh-Hant": "重裝鎖檔案歸屬或類型異常。",
       "en": "Reinstall lock file has unexpected ownership or file type.",
@@ -27258,6 +27492,12 @@
       "en": "Account A or B required",
       "ja": "アカウント A または B が必要です",
       "ko": "계정 A 또는 B가 필요합니다"
+    },
+    "需要账号槽位 A、B、C 或 D": {
+      "zh-Hant": "需要帳號槽位 A、B、C 或 D",
+      "en": "Account slot A, B, C, or D required",
+      "ja": "アカウントスロット A、B、C、または D が必要です",
+      "ko": "계정 슬롯 A, B, C 또는 D가 필요합니다"
     },
     "需要账号认证": {
       "zh-Hant": "需要帳號認證",
@@ -32960,6 +33200,222 @@
       "en": "Detected explicit AI site geolocation grant in {0}; clear site permissions and block geolocation immediately{1}",
       "ja": "{0} で AI サイトへの位置情報許可が検出されました。直ちに許可を削除し位置情報をブロックしてください{1}",
       "ko": "{0}에서 AI 사이트에 대한 위치 권한 허용이 감지되었습니다. 즉시 사이트 권한을 지우고 위치를 차단하세요{1}",
+      "swift_interp": false
+    },
+    {
+      "zh": "正在同步至 {0}…",
+      "zh-Hant": "正在同步至 {0}…",
+      "en": "Syncing to {0}…",
+      "ja": "スロット {0} に同期中…",
+      "ko": "{0} 슬롯으로 동기화 중…",
+      "swift_interp": true
+    },
+    {
+      "zh": "用当前新账号覆盖 {0} 槽位 {1}？",
+      "zh-Hant": "用目前新帳號覆蓋 {0} 槽位 {1}？",
+      "en": "Replace {0} Slot {1} with Current Account?",
+      "ja": "現在の新アカウントで {0} スロット {1} を上書きしますか？",
+      "ko": "현재 새 계정으로 {0} 슬롯 {1}을(를) 덮어쓰시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "确认替换槽位 {0}",
+      "zh-Hant": "確認替換槽位 {0}",
+      "en": "Replace Slot {0}",
+      "ja": "スロット {0} を置換",
+      "ko": "슬롯 {0} 교체 확인",
+      "swift_interp": true
+    },
+    {
+      "zh": "槽位 {0} 原存档账号（{1}）将被当前本机已登录的新账号替换覆盖。若想同时保留两个账号，请取消并选择存入另一空槽。",
+      "zh-Hant": "槽位 {0} 原存檔帳號（{1}）將被目前本機已登入的新帳號替換覆蓋。若想同時保留兩個帳號，請取消並選擇存入另一空槽。",
+      "en": "Slot {0}'s archived account ({1}) will be replaced by the currently signed-in account. Cancel and save to the empty slot if you want to keep both accounts.",
+      "ja": "スロット {0} の保存済みアカウント（{1}）は現在ログイン中の新アカウントで上書きされます。両方保持する場合はキャンセルして空きスロットへ保存してください。",
+      "ko": "슬롯 {0}의 기존 보관 계정({1})이 현재 로그인된 새 계정으로 교체됩니다. 두 계정을 모두 유지하려면 취소하고 빈 슬롯에 저장하세요.",
+      "swift_interp": true
+    },
+    {
+      "zh": "槽位 {0} 中原有的账号快照将被当前本机已登录的新账号替换覆盖。",
+      "zh-Hant": "槽位 {0} 中原有的帳號快照將被目前本機已登入的新帳號替換覆蓋。",
+      "en": "Slot {0}'s existing account snapshot will be replaced by the currently signed-in account.",
+      "ja": "スロット {0} の既存アカウントスナップショットは現在ログイン中の新アカウントで上書きされます。",
+      "ko": "슬롯 {0}의 기존 계정 스냅샷이 현재 로그인된 새 계정으로 교체됩니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "Agent Watch 记录：槽位 {0} · 原版切换器当前记录：槽位 {1}",
+      "zh-Hant": "Agent Watch 記錄：槽位 {0} · 原版切換器目前記錄：槽位 {1}",
+      "en": "Agent Watch record: Slot {0} · Legacy switcher record: Slot {1}",
+      "ja": "Agent Watch 記録：スロット {0} · 旧スイッチャー現在記録：スロット {1}",
+      "ko": "Agent Watch 기록: 슬롯 {0} · 기존 전환기 현재 기록: 슬롯 {1}",
+      "swift_interp": true
+    },
+    {
+      "zh": "本机当前登录「{0}」，原槽位 {1} 已存档旧号完好保留（未被覆盖）。",
+      "zh-Hant": "本機目前登入「{0}」，原槽位 {1} 已存檔舊號完好保留（未被覆蓋）。",
+      "en": "Currently signed in as \"{0}\"; Slot {1}'s archived account remains intact and untouched.",
+      "ja": "現在「{0}」でログイン中です。元スロット {1} の保存済みアカウントは上書きされず保持されています。",
+      "ko": "현재 \"{0}\" 계정으로 로그인되어 있으며, 기존 슬롯 {1}의 보관된 계정은 덮어쓰이지 않고 안전하게 보존됩니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "本机当前已登录「{0}」，各已存档槽位均受保护未覆盖。",
+      "zh-Hant": "本機目前已登入「{0}」，各已存檔槽位均受保護未覆蓋。",
+      "en": "Currently signed in as \"{0}\"; all archived slots remain protected and untouched.",
+      "ja": "現在「{0}」でログイン中です。すべての保存済みスロットは保護されています。",
+      "ko": "현재 \"{0}\" 계정으로 로그인되어 있으며, 모든 보관 슬롯이 보호되고 있습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "同步归槽时将自动读取原版切换器刚备份的槽位 {0} 最新快照、清理外围 HTTP 缓存并隔离 CLI 遥测标识。",
+      "zh-Hant": "同步歸槽時將自動讀取原版切換器剛備份的槽位 {0} 最新快照、清理外圍 HTTP 快取並隔離 CLI 遙測標識。",
+      "en": "Syncing also refreshes Slot {0} from legacy switcher's latest backup, clears external HTTP caches, and isolates CLI telemetry IDs.",
+      "ja": "同期時に旧スイッチャーの最新スロット {0} バックアップを取り込み、外部 HTTP キャッシュ消去と CLI 識別子分離を自動実行します。",
+      "ko": "동기화 시 기존 전환기의 최신 슬롯 {0} 백업을 반영하고 외부 HTTP 캐시 정리 및 CLI 원격 측정 ID 격리를 자동 수행합니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "当前活动目录尚未登录账号，原已存档槽位完好保留；可一键对齐至槽位 {0} 后受控启动登录。",
+      "zh-Hant": "目前活動目錄尚未登入帳號，原已存檔槽位完好保留；可一鍵對齊至槽位 {0} 後受控啟動登入。",
+      "en": "Active profile is currently signed out and archived slots are intact; align to Slot {0} to launch and sign in.",
+      "ja": "現在のプロファイルは未ログインで保存済みスロットは無傷です。スロット {0} に同期して起動・ログインできます。",
+      "ko": "현재 활성 프로필이 로그아웃 상태이며 보관 슬롯은 안전합니다. 슬롯 {0}으로 정렬한 후 제어 실행하여 로그인하세요.",
+      "swift_interp": true
+    },
+    {
+      "zh": "同步新号至槽位 {0}（并刷新 {1} 备份）",
+      "zh-Hant": "同步新號至槽位 {0}（並重新整理 {1} 備份）",
+      "en": "Sync New Account to Slot {0} (& Refresh {1})",
+      "ja": "新アカウントをスロット {0} へ同期（{1} も最新化）",
+      "ko": "새 계정을 슬롯 {0}에 동기화 ({1} 백업 갱신)",
+      "swift_interp": true
+    },
+    {
+      "zh": "存入空槽 {0}（保留 {1} 原存档）",
+      "zh-Hant": "存入空槽 {0}（保留 {1} 原存檔）",
+      "en": "Save to Empty Slot {0} (Keep Slot {1})",
+      "ja": "空きスロット {0} に保存（{1} を保持）",
+      "ko": "빈 슬롯 {0}에 저장 ({1} 기존 보관 유지)",
+      "swift_interp": true
+    },
+    {
+      "zh": "对齐至空槽 {0}",
+      "zh-Hant": "對齊至空槽 {0}",
+      "en": "Align to Empty Slot {0}",
+      "ja": "空きスロット {0} に同期",
+      "ko": "빈 슬롯 {0}으로 정렬",
+      "swift_interp": true
+    },
+    {
+      "zh": "对齐至槽位 {0}",
+      "zh-Hant": "對齊至槽位 {0}",
+      "en": "Align to Slot {0}",
+      "ja": "スロット {0} に同期",
+      "ko": "슬롯 {0}으로 정렬",
+      "swift_interp": true
+    },
+    {
+      "zh": "替换槽位 {0} 存档…",
+      "zh-Hant": "替換槽位 {0} 存檔…",
+      "en": "Replace Slot {0} Archive…",
+      "ja": "スロット {0} のアーカイブを置換…",
+      "ko": "슬롯 {0} 보관 교체…",
+      "swift_interp": true
+    },
+    {
+      "zh": "Claude 已存档账号 ({0})",
+      "zh-Hant": "Claude 已存檔帳號 ({0})",
+      "en": "Archived Claude Account ({0})",
+      "ja": "Claude 保存済みアカウント ({0})",
+      "ko": "Claude 보관된 계정 ({0})",
+      "swift_interp": false
+    },
+    {
+      "zh": "已将当前新账号（{0}）安全归入槽位 {1}，同步刷新槽位 {2} 备份，并完成 CLI 与外围缓存隔离。",
+      "zh-Hant": "已將目前新帳號（{0}）安全歸入槽位 {1}，同步重新整理槽位 {2} 備份，並完成 CLI 與外圍快取隔離。",
+      "en": "Assigned new account ({0}) to Slot {1}, refreshed Slot {2} backup, and isolated CLI & external HTTP caches.",
+      "ja": "新規アカウント（{0}）をスロット {1} に保存し、スロット {2} バックアップの同期および CLI・外部キャッシュ分離を完了しました。",
+      "ko": "새 계정({0})을 슬롯 {1}에 안전하게 저장하고 슬롯 {2} 백업 갱신 및 CLI·외부 캐시 격리를 완료했습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "已将当前账号（{0}）安全归入槽位 {1}，并完成 CLI 与外围缓存隔离。",
+      "zh-Hant": "已將目前帳號（{0}）安全歸入槽位 {1}，並完成 CLI 與外圍快取隔離。",
+      "en": "Assigned current account ({0}) to Slot {1} and isolated CLI & external HTTP caches.",
+      "ja": "現在のアカウント（{0}）をスロット {1} に保存し、CLI と外部キャッシュの分離を完了しました。",
+      "ko": "현재 계정({0})을 슬롯 {1}에 안전하게 저장하고 CLI 및 외부 캐시 격리를 완료했습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "已对齐当前生效状态至空槽 {0}（原槽位 {1} 存档完好保留），可直接受控启动登录新账号。",
+      "zh-Hant": "已對齊目前生效狀態至空槽 {0}（原槽位 {1} 存檔完好保留），可直接受控啟動登入新帳號。",
+      "en": "Aligned active state to empty Slot {0} (Slot {1} archive preserved intact); ready for controlled launch & sign-in.",
+      "ja": "有効状態を空きスロット {0} に同期しました（スロット {1} のアーカイブは保持）。制御起動して新規ログインできます。",
+      "ko": "현재 활성 상태를 빈 슬롯 {0}으로 정렬했습니다(슬롯 {1} 보관 유지). 제어 실행하여 새 계정에 로그인할 수 있습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "存入空槽 {0}（保留其余槽位原存档）",
+      "zh-Hant": "存入空槽 {0}（保留其餘槽位原存檔）",
+      "en": "Save to Empty Slot {0} (Keep Existing Archives)",
+      "ja": "空きスロット {0} に保存（他スロットの保管を維持）",
+      "ko": "빈 슬롯 {0}에 저장 (나머지 슬롯 보관 유지)",
+      "swift_interp": false
+    },
+    {
+      "zh": "已对齐当前生效状态至空槽 {0}（其余已存档槽位完好保留），可直接受控启动登录新账号。",
+      "zh-Hant": "已對齊目前生效狀態至空槽 {0}（其餘已存檔槽位完好保留），可直接受控啟動登入新帳號。",
+      "en": "Aligned active state to empty Slot {0} (all other archived slots preserved intact); ready for controlled launch to sign in a new account.",
+      "ja": "現在の有効状態を空きスロット {0} に整合しました（他の保管済みスロットは完全に保持）。制御起動して新しいアカウントにログインできます。",
+      "ko": "현재 활성 상태를 빈 슬롯 {0}(으)로 정렬했습니다(나머지 보관 슬롯 완벽 유지). 제어 실행으로 새 계정에 로그인할 수 있습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "{0} 专属环境已锁",
+      "zh-Hant": "{0} 專屬環境已鎖",
+      "en": "{0} dedicated environment locked",
+      "ja": "{0} 専用環境ロック済み",
+      "ko": "{0} 전용 환경 잠금됨",
+      "swift_interp": false
+    },
+    {
+      "zh": "槽位 {0} 的 Claude 桌面端（{1}）与 CLI（{2}）登录了不同账号，为防止同槽异号混跑串号已阻断启动；请在账号卡片点击「重置本槽 CLI 登录」后再重新登录",
+      "zh-Hant": "槽位 {0} 的 Claude 桌面端（{1}）與 CLI（{2}）登入了不同帳號，為防止同槽異號混跑串號已阻斷啟動；請在帳號卡片點擊「重置本槽 CLI 登入」後再重新登入",
+      "en": "Claude Desktop ({1}) and CLI ({2}) in Slot {0} are signed in to different accounts; launch blocked to prevent cross-account mixing. Click 'Reset Slot CLI Login' on the slot card and sign in again",
+      "ja": "スロット {0} の Claude デスクトップ（{1}）と CLI（{2}）で異なるアカウントにログインしています。混在防止のため起動を遮断しました。カードの「このスロットの CLI ログインをリセット」から再ログインしてください",
+      "ko": "슬롯 {0}의 Claude 데스크톱({1})과 CLI({2})가 서로 다른 계정으로 로그인되어 있어 혼선 방지를 위해 실행을 차단했습니다. 카드에서 '이 슬롯 CLI 로그인 초기화'를 클릭한 후 다시 로그인하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "已重置槽位 {0} 的 Claude CLI 登录态（桌面端登录与历史会话完整保留），现在可启动受控 CLI 重新登录同号。",
+      "zh-Hant": "已重置槽位 {0} 的 Claude CLI 登入態（桌面端登入與歷史會話完整保留），現在可啟動受控 CLI 重新登入同號。",
+      "en": "Reset Claude CLI login state for Slot {0} (Desktop sign-in and conversation history preserved intact); you can now launch controlled CLI to sign in with the matching account.",
+      "ja": "スロット {0} の Claude CLI ログイン状態をリセットしました（デスクトップのログインと履歴は保持）。制御 CLI を起動して同じアカウントで再ログインできます。",
+      "ko": "슬롯 {0}의 Claude CLI 로그인 상태를 초기화했습니다(데스크톱 로그인 및 대화 기록 유지). 이제 제어 CLI를 실행하여 동일한 계정으로 로그인할 수 있습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到仍有运行中的 Claude Code CLI 进程 (PID {0})，请先退出后再重置本槽 CLI 登录",
+      "zh-Hant": "偵測到仍有執行中的 Claude Code CLI 程序 (PID {0})，請先結束後再重置本槽 CLI 登入",
+      "en": "Running Claude Code CLI process(es) detected (PID {0}); quit them before resetting this slot's CLI login",
+      "ja": "実行中の Claude Code CLI プロセス (PID {0}) が検出されました。終了してからこのスロットの CLI ログインをリセットしてください",
+      "ko": "실행 중인 Claude Code CLI 프로세스(PID {0})가 감지되었습니다. 종료한 후 이 슬롯의 CLI 로그인을 초기화하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "槽位 {0} 双端异号拦截",
+      "zh-Hant": "槽位 {0} 雙端異號攔截",
+      "en": "Slot {0} Dual-End Mismatch Blocked",
+      "ja": "スロット {0} 両端アカウント不一致遮断",
+      "ko": "슬롯 {0} 양단 계정 불일치 차단",
+      "swift_interp": false
+    },
+    {
+      "zh": "PATH 首选命中非受控命令 {0}（默认 ~/.claude 已脱敏不会偷拿 A 号发包，建议从本页受控启动 CLI）",
+      "zh-Hant": "PATH 首選命中非受控命令 {0}（預設 ~/.claude 已脫敏不會偷拿 A 號發包，建議從本頁受控啟動 CLI）",
+      "en": "PATH resolves first to unwrapped command {0} (default ~/.claude is desensitized so Slot A cannot leak; launching controlled CLI from this page is recommended)",
+      "ja": "PATH の先頭が非制御コマンド {0} に解決されています（デフォルト ~/.claude は非ログイン化済みのため A 漏洩は起きませんが、本画面からの制御 CLI 起動を推奨します）",
+      "ko": "PATH 첫 번째가 비제어 명령 {0}(으)로 연결됩니다(기본 ~/.claude가 비식별화되어 A 계정 유출은 없으나 이 페이지에서 제어 CLI 실행을 권장합니다)",
       "swift_interp": false
     }
   ]

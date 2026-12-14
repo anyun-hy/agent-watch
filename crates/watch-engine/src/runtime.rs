@@ -34,7 +34,7 @@ pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
         ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
-            | ("account", Some("switch" | "save" | "unbind" | "bind-env" | "unbind-env" | "recover"))
+            | ("account", Some("switch" | "save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "recover"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
     ) || matches!(
@@ -681,7 +681,10 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         return Ok(Some(OperationOutcome::Receipt(result)));
     }
     let account_action = request.command == "account"
-        && matches!(request.action.as_deref(), Some("switch" | "recover" | "import"));
+        && matches!(
+            request.action.as_deref(),
+            Some("switch" | "reconcile" | "reset-cli" | "recover" | "import")
+        );
     let confirm_baseline = request.command == "environment" && request.flag("confirm-baseline");
     if !account_action
         && !confirm_baseline
@@ -839,6 +842,14 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     let mut desktop = native_desktop_for_request(request, &storage, host.runner.clone(), process_helper, authority)?;
     if account_action && request.value("product") == Some("chatgpt") {
         let slot = agent_watch_runtime::accounts::chatgpt::Slot::parse(request.target.as_deref())?;
+        if request.action.as_deref() == Some("reconcile") {
+            let result = agent_watch_runtime::accounts::chatgpt_bundle::reconcile_chatgpt_bundle(
+                &storage,
+                slot,
+                request.flag("allow-overwrite"),
+            )?;
+            return Ok(Some(OperationOutcome::Receipt(result)));
+        }
         desktop.select_chatgpt_account_client()?;
         let launch_after = !request.flag("no-launch");
         let mut runtime = DesktopRuntime { desktop: &mut desktop, network: host.network.clone(),
@@ -850,7 +861,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     if account_action {
         if request.action.as_deref() == Some("switch") {
             desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
-        } else if request.action.as_deref() == Some("recover") {
+        } else if matches!(request.action.as_deref(), Some("recover" | "reconcile" | "reset-cli")) {
             let _ = desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop);
         }
         let config = ConfigStore {
@@ -875,7 +886,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                             request
                                 .target
                                 .as_deref()
-                                .ok_or_else(|| CoreError::new("invalid_account", "需要账号 A 或 B"))?,
+                                .ok_or_else(|| CoreError::new("invalid_account", "需要账号槽位 A、B、C 或 D"))?,
                             &config,
                             request.flag("ack-unverified-version"),
                             launch_after,
@@ -883,6 +894,24 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                         .value();
                     val["launched"] = json!(launch_after);
                     val
+                }
+                Some("reconcile") => {
+                    let target = request
+                        .target
+                        .as_deref()
+                        .ok_or_else(|| CoreError::new("invalid_account", "需要账号槽位 A、B、C 或 D"))?;
+                    accounts.reconcile_active_account(
+                        target,
+                        request.flag("allow-overwrite"),
+                        request.flag("sync-legacy"),
+                    )?
+                }
+                Some("reset-cli") => {
+                    let target = request
+                        .target
+                        .as_deref()
+                        .ok_or_else(|| CoreError::new("invalid_account", "需要账号槽位 A、B、C 或 D"))?;
+                    accounts.reset_slot_cli_login(target)?
                 }
                 Some("recover") => {
                     accounts.recover()?;

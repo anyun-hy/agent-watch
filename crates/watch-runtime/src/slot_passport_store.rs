@@ -18,8 +18,8 @@ use agent_watch_core::{
     processes::LaunchTarget,
     region::locale_for,
     slot_passport::{
-        canonical_city, evaluate_slot_passport, ipv4_or_v6_prefixes, normalize_asn,
-        validate_no_sibling_collision, LiveSlotObservation, SlotEnvironmentPassport, SlotIpPolicy,
+        canonical_city, evaluate_slot_passport_with_siblings, ipv4_or_v6_prefixes, normalize_asn,
+        validate_no_siblings_collision, LiveSlotObservation, SlotEnvironmentPassport, SlotIpPolicy,
         SlotPassportVerdict,
     },
     vpn_profile::VpnSourceMode,
@@ -53,12 +53,17 @@ fn normalize_slot(raw: &str) -> Result<&'static str> {
     match raw.trim() {
         "A" => Ok("A"),
         "B" => Ok("B"),
-        _ => Err(CoreError::new("invalid_account", "账号槽位必须为 A 或 B")),
+        "C" => Ok("C"),
+        "D" => Ok("D"),
+        _ => Err(CoreError::new("invalid_account", "账号槽位必须为 A、B、C 或 D")),
     }
 }
 
-fn sibling_slot(slot: &str) -> &'static str {
-    if slot == "A" { "B" } else { "A" }
+fn sibling_slots(slot: &str) -> Vec<&'static str> {
+    agent_watch_core::account::ACCOUNT_SLOTS
+        .into_iter()
+        .filter(|&s| s != slot)
+        .collect()
 }
 
 fn key_for(product: &str, slot: &str) -> String {
@@ -692,8 +697,11 @@ pub fn bind_slot_passport(
         updated_at: native::now(),
     };
 
-    let sibling = doc.bindings.get(&key_for(prod, sibling_slot(sl)));
-    validate_no_sibling_collision(&passport, sibling)?;
+    let siblings: Vec<SlotEnvironmentPassport> = sibling_slots(sl)
+        .into_iter()
+        .filter_map(|sib_id| doc.bindings.get(&key_for(prod, sib_id)).cloned())
+        .collect();
+    validate_no_siblings_collision(&passport, &siblings)?;
 
     doc.bindings.insert(key_for(prod, sl), passport.clone());
     save_doc(store, &doc)?;
@@ -767,23 +775,28 @@ pub fn slot_has_bound_account(store: &StateStore, product: &str, slot: &str) -> 
     }
 }
 
-/// Returns the sibling slot's passport only when cross-slot collision is meaningful:
+/// Returns all enabled sibling passports where cross-slot collision is meaningful:
 /// an orphaned `slot_passport` on a completely empty sibling slot must never lock out
 /// a populated active/archived target slot.
-fn effective_sibling_for_gate<'a>(
+fn effective_siblings_for_gate(
     store: &StateStore,
-    doc: &'a SlotBindingsDoc,
+    doc: &SlotBindingsDoc,
     prod: &str,
     target_slot: &str,
-) -> Option<&'a SlotEnvironmentPassport> {
-    let sib_id = sibling_slot(target_slot);
-    let sib = doc.bindings.get(&key_for(prod, sib_id)).filter(|p| p.enabled)?;
+) -> Vec<SlotEnvironmentPassport> {
     let target_has_account = slot_has_bound_account(store, prod, target_slot);
-    let sibling_has_account = slot_has_bound_account(store, prod, sib_id);
-    if target_has_account && !sibling_has_account {
-        return None;
-    }
-    Some(sib)
+    sibling_slots(target_slot)
+        .into_iter()
+        .filter_map(|sib_id| {
+            let sib = doc.bindings.get(&key_for(prod, sib_id)).filter(|p| p.enabled)?;
+            let sibling_has_account = slot_has_bound_account(store, prod, sib_id);
+            if target_has_account && !sibling_has_account {
+                None
+            } else {
+                Some(sib.clone())
+            }
+        })
+        .collect()
 }
 
 pub fn unbind_slot_passport(store: &StateStore, product: &str, slot: &str) -> Result<Value> {
@@ -862,11 +875,10 @@ pub fn check_slot_passport(
             obs.is_hosting = true;
         }
     }
-    let sib_id = sibling_slot(sl);
-    let sibling = effective_sibling_for_gate(store, &doc, prod, sl);
+    let siblings = effective_siblings_for_gate(store, &doc, prod, sl);
     let Some(passport) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
-        if let Some(sib) = sibling {
-            if let Err(collision) = check_sibling_live_collision(sib, &obs, sl, sib_id) {
+        for sib in &siblings {
+            if let Err(collision) = check_sibling_live_collision(sib, &obs, sl, &sib.slot) {
                 return Ok(json!({
                     "status": "ok",
                     "product": prod,
@@ -903,7 +915,7 @@ pub fn check_slot_passport(
             "observation": obs,
         }));
     };
-    let verdict = evaluate_slot_passport(passport, &obs, sibling);
+    let verdict = evaluate_slot_passport_with_siblings(passport, &obs, &siblings);
     Ok(json!({
         "status": "ok",
         "product": prod,
@@ -977,10 +989,9 @@ pub fn verify_quiet_switch_slot_passport_gate(
     let prod = normalize_product(product)?;
     let slot_id = normalize_slot(target_slot)?;
     let doc = load_doc(store);
-    let sib_id = sibling_slot(slot_id);
-    let sibling = effective_sibling_for_gate(store, &doc, prod, slot_id);
+    let siblings = effective_siblings_for_gate(store, &doc, prod, slot_id);
     let passport = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled);
-    if passport.is_none() && sibling.is_none() {
+    if passport.is_none() && siblings.is_empty() {
         return Ok(());
     }
     let obs = collect_live_observation(store, None, None);
@@ -990,11 +1001,11 @@ pub fn verify_quiet_switch_slot_passport_gate(
     if !has_live_signal {
         return Ok(());
     }
-    if let Some(sib) = sibling {
-        check_sibling_live_collision(sib, &obs, slot_id, sib_id)?;
+    for sib in &siblings {
+        check_sibling_live_collision(sib, &obs, slot_id, &sib.slot)?;
     }
     if let Some(p) = passport {
-        let verdict = evaluate_slot_passport(p, &obs, sibling);
+        let verdict = evaluate_slot_passport_with_siblings(p, &obs, &siblings);
         if !verdict.passed {
             return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
         }
@@ -1040,16 +1051,15 @@ pub fn verify_launch_slot_passport_gate(
         return Ok(());
     };
     let doc = load_doc(store);
-    let sib_id = sibling_slot(slot_id);
-    let sibling = effective_sibling_for_gate(store, &doc, prod, slot_id);
+    let siblings = effective_siblings_for_gate(store, &doc, prod, slot_id);
     let obs = collect_live_observation(store, Some(audit), Some(egress));
-    if let Some(sib) = sibling {
-        check_sibling_live_collision(sib, &obs, slot_id, sib_id)?;
+    for sib in &siblings {
+        check_sibling_live_collision(sib, &obs, slot_id, &sib.slot)?;
     }
     let Some(passport) = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled) else {
         return Ok(());
     };
-    let verdict = evaluate_slot_passport(passport, &obs, sibling);
+    let verdict = evaluate_slot_passport_with_siblings(passport, &obs, &siblings);
     if !verdict.passed {
         return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
     }

@@ -66,7 +66,7 @@ enum Page: String, CaseIterable {
     var caption: String {
         switch self {
         case .environment: return "统一核验当前生效通道的出口归属、IP 纯净度、AI 端点连通及系统时区对齐。"
-        case .switcher: return "受控启动 Claude 与 ChatGPT / Codex，管理本地 A / B 资料槽位。"
+        case .switcher: return "受控启动 Claude 与 ChatGPT / Codex，管理本地 A–D 四槽隔离资料。"
         case .vpn: return "切换复用外部 VPN 或独立内置 VPN，管理多节点订阅与实时延迟测速。"
         case .protection: return "统一管理后台守护、启动前门禁要求与异常会话处置策略。"
         case .network: return "查看实时链路拓扑、受控 AI 进程活动及网络连接详情。"

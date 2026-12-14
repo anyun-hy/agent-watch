@@ -88,9 +88,11 @@ pub fn normalize_browser_slot(slot: &str) -> Result<&'static str> {
     match slot.trim() {
         "A" | "a" => Ok("A"),
         "B" | "b" => Ok("B"),
+        "C" | "c" => Ok("C"),
+        "D" | "d" => Ok("D"),
         _ => Err(CoreError::new(
             "invalid_slot",
-            "受控浏览器槽位参数须为 A 或 B",
+            "受控浏览器槽位参数须为 A、B、C 或 D",
         )),
     }
 }
@@ -718,16 +720,13 @@ where
     cleanup_stale_chromium_singleton_locks(&profile_dir);
     crate::browser_geolocation::enforce_chromium_profile_geolocation_disabled(&profile_dir)?;
 
-    let sibling_slot = if norm_slot == "A" { "B" } else { "A" };
-    let sibling_dir = slot_profile_dir_path(storage, spec.webcache_ns, sibling_slot)?;
-
-    let mut extra_deny_read_write_paths = DesktopManagedEntrySpec::target_deny_read_write_paths(
-        spec.rep_target,
-        true,
-        &storage.paths.home,
-    );
-    for extra_path in [
-        sibling_dir,
+    let mut deny_candidates: Vec<PathBuf> = Vec::with_capacity(6);
+    for sib_slot in agent_watch_core::account::ACCOUNT_SLOTS {
+        if sib_slot != norm_slot {
+            deny_candidates.push(slot_profile_dir_path(storage, spec.webcache_ns, sib_slot)?);
+        }
+    }
+    deny_candidates.extend([
         storage
             .paths
             .home
@@ -740,7 +739,14 @@ where
             .paths
             .home
             .join("Library/Application Support/BraveSoftware"),
-    ] {
+    ]);
+
+    let mut extra_deny_read_write_paths = DesktopManagedEntrySpec::target_deny_read_write_paths(
+        spec.rep_target,
+        true,
+        &storage.paths.home,
+    );
+    for extra_path in deny_candidates {
         if let Some(s) = extra_path.to_str() {
             if s != profile_dir_str
                 && s.starts_with('/')
@@ -929,11 +935,15 @@ mod tests {
 
         let claude_a = prepare_slot_profile_dir(&store, "claude", "A").unwrap();
         let claude_b = prepare_slot_profile_dir(&store, "claude", "B").unwrap();
+        let claude_c = prepare_slot_profile_dir(&store, "claude", "C").unwrap();
+        let claude_d = prepare_slot_profile_dir(&store, "claude", "D").unwrap();
         let openai_a = prepare_slot_profile_dir(&store, "openai", "A").unwrap();
         let claude_a_again = prepare_slot_profile_dir(&store, "claude", "a").unwrap();
 
         assert_eq!(claude_a, claude_a_again, "same slot must be deterministic");
         assert_ne!(claude_a, claude_b, "Slot A and Slot B must never share cookies");
+        assert_ne!(claude_a, claude_c, "Slot A and Slot C must never share cookies");
+        assert_ne!(claude_c, claude_d, "Slot C and Slot D must never share cookies");
         assert_ne!(claude_a, openai_a, "Claude and OpenAI webcache must be isolated");
         assert!(claude_a.to_string_lossy().contains(".cache/io.darwin.webcache/claude/slot-"));
         assert_eq!(
