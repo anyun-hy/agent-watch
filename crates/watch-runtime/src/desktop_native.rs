@@ -1358,7 +1358,10 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
         self.started.elapsed()
     }
     fn wait(&mut self, d: Duration) {
-        let deadline = Instant::now() + d;
+        // Bound each poll step to 80ms because sandbox-launcher executes the desktop
+        // binary via raw UNIX `execve()`, which does not emit an NSWorkspace launch event.
+        let step = d.min(Duration::from_millis(80));
+        let deadline = Instant::now() + step;
         if self.desktop.launch_events.as_ref().is_none_or(|events| events.wait(Some(deadline)).is_err()) {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
@@ -1412,8 +1415,34 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
             }
             .load()
             .ok()
-            .map(|c| c.proxy_url.clone())
-            .filter(|p| !p.trim().is_empty())
+            .and_then(|c| {
+                if !c.proxy_url.trim().is_empty() {
+                    return Some(c.proxy_url.trim().to_string());
+                }
+                if c.effective_vpn_source_mode()
+                    == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+                {
+                    if let Some(addr) = crate::managed_vpn::read_runtime_state(&self.storage)
+                        .upstream_endpoint
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        return Some(if addr.starts_with("http://") || addr.starts_with("https://") {
+                            addr
+                        } else {
+                            format!("http://{addr}")
+                        });
+                    }
+                }
+                self.storage
+                    .read_json(&self.storage.paths.base().join("last-audit.json"), Value::Null)
+                    .ok()
+                    .and_then(|a| {
+                        a.pointer("/display_facts/local/verified_proxy_url")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                    })
+            })
         };
 
         if let Some(ref proxy) = controlled_proxy {

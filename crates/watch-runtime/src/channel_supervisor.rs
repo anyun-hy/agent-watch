@@ -2911,38 +2911,27 @@ impl ChannelSupervisor {
             let mut risks = Vec::new();
             let exp_deadline = exit_at + session::GUARD_EGRESS_TTL;
             let (obs_city, obs_asn, obs_hosting) = resolve_observed_geo(exit_ip);
-            if exit_country.eq_ignore_ascii_case("CN") {
-                risks.push(("egress_country_cn".to_owned(), exp_deadline));
-            }
-            if obs_hosting {
-                risks.push(("egress_hosting_risk".to_owned(), exp_deadline));
-            }
+            let live_obs = agent_watch_core::policy::ResidenceObservation {
+                ip: Some(exit_ip),
+                country: Some(exit_country),
+                city: obs_city.as_deref(),
+                region: latest_egress.get("region").and_then(Value::as_str),
+                asn: obs_asn.as_deref(),
+                is_hosting: obs_hosting,
+            };
             if let Some(s) = s_opt.filter(|s| matches!(s.state, Phase::Active | Phase::Locked)) {
-                if !s.baseline.country.trim().is_empty()
-                    && !exit_country.eq_ignore_ascii_case(s.baseline.country.trim())
-                    && !exit_country.eq_ignore_ascii_case("CN")
-                {
-                    risks.push(("egress_country_changed".to_owned(), exp_deadline));
-                }
                 let (exp_city, exp_asn) = resolve_expected_geo(s);
-                if let (Some(ec), Some(oc)) = (
-                    agent_watch_core::slot_passport::normalize_city_key(exp_city.as_deref()),
-                    agent_watch_core::slot_passport::normalize_city_key(obs_city.as_deref()),
-                ) {
-                    if ec != oc {
-                        risks.push(("egress_city_changed".to_owned(), exp_deadline));
-                    }
-                }
-                if let (Some(ea), Some(oa)) = (
-                    agent_watch_core::slot_passport::normalize_asn(exp_asn.as_deref()),
-                    agent_watch_core::slot_passport::normalize_asn(obs_asn.as_deref()),
-                ) {
-                    if ea != oa {
-                        risks.push(("egress_asn_changed".to_owned(), exp_deadline));
-                    }
-                }
-                if exit_ip != s.baseline.ip {
-                    risks.push(("egress_ip_changed".to_owned(), exp_deadline));
+                let baseline = agent_watch_core::policy::ResidenceBaseline {
+                    ip: Some(s.baseline.ip.as_str()),
+                    country: Some(s.baseline.country.as_str()),
+                    city: exp_city.as_deref(),
+                    region: s.extra.get("baseline_region").and_then(Value::as_str),
+                    asn: exp_asn.as_deref(),
+                };
+                for code in
+                    agent_watch_core::policy::evaluate_egress_residence(&baseline, &live_obs)
+                {
+                    risks.push((code.to_owned(), exp_deadline));
                 }
                 let extra = serde_json::to_value(&s.extra).unwrap_or(Value::Null);
                 let drift = receipts_store.probe_drift_risk_for_network(
@@ -2957,6 +2946,13 @@ impl ChannelSupervisor {
                     {
                         risks.push((code.to_owned(), at + session::RISK_EVIDENCE_TTL));
                     }
+                }
+            } else {
+                let baseline = agent_watch_core::policy::ResidenceBaseline::default();
+                for code in
+                    agent_watch_core::policy::evaluate_egress_residence(&baseline, &live_obs)
+                {
+                    risks.push((code.to_owned(), exp_deadline));
                 }
             }
             risks

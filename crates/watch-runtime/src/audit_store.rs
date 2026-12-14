@@ -396,42 +396,37 @@ impl AuditStore {
             && options.online
             && config.online_enabled
             && transport;
-        let run_online = (scope == AuditScope::Full || scope == AuditScope::Dns)
+        let run_online = scope == AuditScope::Full
             && options.online
             && config.online_enabled
             && transport;
-        let (online_result, probe_output) = std::thread::scope(|s| {
-            let probe_handle = run_online.then(|| probe.map(|f| s.spawn(f))).flatten();
-            let online_result = if run_online {
-                let force_live_metadata = options.launch || force_refresh_stun;
-                if guard_capture.is_some() {
-                    if refresh_stun {
-                        let context = before
-                            .get("context_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let _ = system.refresh_stun(context);
-                    }
-                    // A display round reports both services side by side, so the
-                    // environment grid can show a ChatGPT card next to the Claude
-                    // one. A launch round only measures the service it supervises.
-                    system.online_display(&config, &before, force_live_metadata)
-                } else {
-                    system.online_for_audit(
-                        &config,
-                        &before,
-                        target,
-                        refresh_stun,
-                        options.launch,
-                        force_live_metadata,
-                    )
+        let online_result = if run_online {
+            let force_live_metadata = options.launch || force_refresh_stun;
+            if guard_capture.is_some() {
+                if refresh_stun {
+                    let context = before
+                        .get("context_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let _ = system.refresh_stun(context);
                 }
+                // A display round reports both services side by side, so the
+                // environment grid can show a ChatGPT card next to the Claude
+                // one. A launch round only measures the service it supervises.
+                system.online_display(&config, &before, force_live_metadata)
             } else {
-                Ok(json!({"query_errors":{"online": {"source":"audit","message":"联网检测未获允许或传输未确认"}}}))
-            };
-            let probe_output = probe_handle.and_then(|handle| handle.join().ok());
-            (online_result, probe_output)
-        });
+                system.online_for_audit(
+                    &config,
+                    &before,
+                    target,
+                    refresh_stun,
+                    options.launch,
+                    force_live_metadata,
+                )
+            }
+        } else {
+            Ok(json!({"query_errors":{"online": {"source":"audit","message":"联网检测未获允许或传输未确认"}}}))
+        };
         let mut online = online_result?;
         let receipts = ReceiptStore {
             storage: self.storage.clone(),
@@ -521,6 +516,15 @@ impl AuditStore {
                 Err(error) => return Err(error),
             }
         }
+        // Execute the controlled-path egress probe AFTER slow STUN and DNS/WebRTC
+        // refreshes finish (and strictly BEFORE the closing `after` local context
+        // bracket) so `egress.observed_at` is always fresh (< 2s old) when
+        // `SessionStore::begin_channel_verified` checks `LAUNCH_EGRESS_TTL (15s)`.
+        let probe_output = if run_online {
+            probe.map(|f| f())
+        } else {
+            None
+        };
         let now = system.now();
         let after_config = ConfigStore {
             storage: self.storage.clone(),

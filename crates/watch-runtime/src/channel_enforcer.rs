@@ -472,6 +472,8 @@ type SocketAttributor =
 type ContextSocketAttributor = Arc<
     dyn Fn(&AcceptedConnectionContext) -> Option<(String, BoundProcessToken)> + Send + Sync,
 >;
+type DynamicSubtreeVerifier =
+    Arc<dyn Fn(&str, &[BoundProcessToken], &BoundProcessToken) -> bool + Send + Sync>;
 
 struct EnforcerInner {
     lease_watchdog: Option<thread::Thread>,
@@ -497,6 +499,7 @@ struct EnforcerInner {
     event_store: Option<crate::storage::StateStore>,
     socket_attributor: Option<SocketAttributor>,
     context_socket_attributor: Option<ContextSocketAttributor>,
+    dynamic_subtree_verifier: Option<DynamicSubtreeVerifier>,
     verified_peer_sockets: BTreeMap<SocketAddr, (String, BoundProcessToken)>,
     local_control_endpoints: BTreeSet<String>,
     local_listener_addr: Option<String>,
@@ -598,6 +601,7 @@ impl LocalTunnelEnforcer {
                 event_store: None,
                 socket_attributor: None,
                 context_socket_attributor: None,
+                dynamic_subtree_verifier: None,
                 verified_peer_sockets: BTreeMap::new(),
                 local_control_endpoints,
                 local_listener_addr: None,
@@ -972,6 +976,15 @@ impl LocalTunnelEnforcer {
     {
         let mut guard = self.lock()?;
         guard.context_socket_attributor = Some(Arc::new(attributor));
+        Ok(())
+    }
+
+    pub fn set_dynamic_subtree_verifier<F>(&self, verifier: F) -> Result<()>
+    where
+        F: Fn(&str, &[BoundProcessToken], &BoundProcessToken) -> bool + Send + Sync + 'static,
+    {
+        let mut guard = self.lock()?;
+        guard.dynamic_subtree_verifier = Some(Arc::new(verifier));
         Ok(())
     }
 
@@ -2686,13 +2699,14 @@ impl LocalTunnelEnforcer {
             let upstream_healthy = guard.upstream_healthy;
             let last_wall = guard.last_wall_now;
             let strict = guard.strict_peer_verification;
+            let subtree_verifier = guard.dynamic_subtree_verifier.clone();
             let Some(state) = guard.families.get_mut(family) else {
                 return Err(CoreError::new(
                     "channel_unconfigured_blocked",
                     "目标通道尚未建立许可，已拦截并阻断连接",
                 ));
             };
-            let Some(cmd) = state.command.clone() else {
+            let Some(mut cmd) = state.command.clone() else {
                 state.blocked_new_connections = state.blocked_new_connections.saturating_add(1);
                 return Err(CoreError::new(
                     "missing_channel_lease_blocked",
@@ -2700,27 +2714,39 @@ impl LocalTunnelEnforcer {
                 ));
             };
             if !Self::is_process_attributed(&cmd, process, strict) {
-                state.blocked_new_connections = state.blocked_new_connections.saturating_add(1);
-                let current_enf_state = state.enforcement_state;
-                Self::push_trace_locked(
-                    &mut guard,
-                    flow_id,
-                    family.into(),
-                    cmd.session_id,
-                    cmd.policy_version,
-                    cmd.permit_generation,
-                    cmd.command_seq,
-                    process.pid,
-                    process.role,
-                    ConnectionTracePhase::BlockedOnArrival,
-                    current_enf_state,
-                    "进程身份或家族归属未通过核验，已拦截并阻断".into(),
-                    now,
-                );
-                return Err(CoreError::new(
-                    "process_attribution_rejected",
-                    "连接所属进程未通过受控家族身份核验，已阻断",
-                ));
+                let verified_child = subtree_verifier
+                    .as_ref()
+                    .is_some_and(|verify| verify(family, &cmd.allowed_processes, process));
+                if verified_child {
+                    if let Some(ref mut live_cmd) = state.command {
+                        if live_cmd.allowed_processes.len() < 2048 {
+                            live_cmd.allowed_processes.push(process.clone());
+                        }
+                        cmd = live_cmd.clone();
+                    }
+                } else {
+                    state.blocked_new_connections = state.blocked_new_connections.saturating_add(1);
+                    let current_enf_state = state.enforcement_state;
+                    Self::push_trace_locked(
+                        &mut guard,
+                        flow_id,
+                        family.into(),
+                        cmd.session_id,
+                        cmd.policy_version,
+                        cmd.permit_generation,
+                        cmd.command_seq,
+                        process.pid,
+                        process.role,
+                        ConnectionTracePhase::BlockedOnArrival,
+                        current_enf_state,
+                        "进程身份或家族归属未通过核验，已拦截并阻断".into(),
+                        now,
+                    );
+                    return Err(CoreError::new(
+                        "process_attribution_rejected",
+                        "连接所属进程未通过受控家族身份核验，已阻断",
+                    ));
+                }
             }
             let current_policy = cmd.policy_version.clone();
             let (effective_state, reason) =

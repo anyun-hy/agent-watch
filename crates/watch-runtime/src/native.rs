@@ -424,8 +424,15 @@ impl<R: ReadRunner> Observer<'_, R> {
         Ok(value)
     }
     pub fn identities(&self, targets: &[Identity], round: &str) -> Result<BTreeMap<u32, Identity>> {
+        self.identities_with_exited(targets, round).map(|(alive, _)| alive)
+    }
+    pub fn identities_with_exited(
+        &self,
+        targets: &[Identity],
+        round: &str,
+    ) -> Result<(BTreeMap<u32, Identity>, BTreeSet<u32>)> {
         if targets.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok((BTreeMap::new(), BTreeSet::new()));
         }
         let (v, s, r) = self.call(
             ObserverAction::Identities,
@@ -434,6 +441,7 @@ impl<R: ReadRunner> Observer<'_, R> {
         let uid = envelope(&v, s, r, Some(round))?;
         let expected: BTreeMap<_, _> = targets.iter().map(|i| (i.pid, i)).collect();
         let mut result = BTreeMap::new();
+        let mut exited = BTreeSet::new();
         let mut seen = BTreeSet::new();
         for row in v["identities"]
             .as_array()
@@ -448,6 +456,9 @@ impl<R: ReadRunner> Observer<'_, R> {
                 return Err(invalid());
             }
             if row["state"] != "ok" {
+                if row["code"] == "process_exited" {
+                    exited.insert(pid);
+                }
                 continue;
             }
             let identity: Identity =
@@ -456,7 +467,7 @@ impl<R: ReadRunner> Observer<'_, R> {
                 result.insert(pid, identity);
             }
         }
-        Ok(result)
+        Ok((result, exited))
     }
     fn call(&self, action: ObserverAction, input: Value) -> Result<(Value, f64, f64)> {
         let bytes = if input.is_null() {

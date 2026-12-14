@@ -92,6 +92,103 @@ struct AnyunBrandBadge: View {
     }
 }
 
+/// Full-bounds hit-testable card button style with hover and press feedback for `NSPopover`.
+private struct PopoverCardButtonStyle: ButtonStyle {
+    let p: Palette
+    var cornerRadius: CGFloat = 8
+    var baseFill: Color
+    var hoverFill: Color
+    var baseStroke: Color
+    var hoverStroke: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        PopoverCardButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            baseFill: baseFill,
+            hoverFill: hoverFill,
+            baseStroke: baseStroke,
+            hoverStroke: hoverStroke
+        )
+    }
+
+    private struct PopoverCardButtonBody: View {
+        let configuration: Configuration
+        let cornerRadius: CGFloat
+        let baseFill: Color
+        let hoverFill: Color
+        let baseStroke: Color
+        let hoverStroke: Color
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .background(
+                    (configuration.isPressed ? hoverFill.opacity(0.95) : (isHovered ? hoverFill : baseFill)),
+                    in: RoundedRectangle(cornerRadius: cornerRadius)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(
+                            configuration.isPressed || isHovered ? hoverStroke : baseStroke,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Rectangle())
+                .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+                .opacity(configuration.isPressed ? 0.9 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
+/// Compact pill / row button style ensuring 100% rectangle hit-testing and tactile feedback.
+private struct PopoverPillButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 7
+    var baseFill: Color = .clear
+    var hoverFill: Color
+    var activeStroke: Color = .clear
+
+    func makeBody(configuration: Configuration) -> some View {
+        PopoverPillButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            baseFill: baseFill,
+            hoverFill: hoverFill,
+            activeStroke: activeStroke
+        )
+    }
+
+    private struct PopoverPillButtonBody: View {
+        let configuration: Configuration
+        let cornerRadius: CGFloat
+        let baseFill: Color
+        let hoverFill: Color
+        let activeStroke: Color
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .background(
+                    (configuration.isPressed || isHovered ? hoverFill : baseFill),
+                    in: RoundedRectangle(cornerRadius: cornerRadius)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(isHovered ? activeStroke : Color.clear, lineWidth: 0.9)
+                )
+                .contentShape(Rectangle())
+                .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+                .opacity(configuration.isPressed ? 0.88 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
 /// Read-only menu bar popover summarizing authoritative protection, egress,
 /// proxy, and AI client status from `MonitorStore` and `SwitcherStore`.
 /// Never introduces separate policy decisions or polling loops.
@@ -99,15 +196,24 @@ struct StatusBarPopoverView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject var switcher: SwitcherStore
     @ObservedObject var initialization: FirstRunInitialization
+    @ObservedObject var popoverState: StatusBarPopoverState
     @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
     @AppStorage("darkAppearance") private var dark = false
 
-    let isMainWindowVisible: () -> Bool
     let onOpenPage: (Page) -> Void
-    let onOpenProductConnections: (MonitoredProduct) -> Void
+    let onOpenEgress: (String?) -> Void
+    let onCopyEgressIP: (String) -> Void
+    let onOpenHeartbeat: () -> Void
+    let onOpenProduct: (MonitoredProduct) -> Void
+    let onOpenProductAccounts: (MonitoredProduct) -> Void
+    let onOpenUpdateCenter: () -> Void
     let onToggleWindow: () -> Void
     let onRefresh: () -> Void
     let onQuit: () -> Void
+
+    @State private var hoveredEgressRow = false
+    @State private var hoveredProduct: MonitoredProduct?
+    @State private var showInlineUpdateNote = false
 
     private var p: Palette { Palette(dark: dark) }
 
@@ -180,7 +286,27 @@ struct StatusBarPopoverView: View {
     }
 
     private var isRefreshing: Bool {
-        store.refreshing || switcher.refreshingBackground
+        popoverState.manualRefreshInFlight || store.refreshing || switcher.refreshingBackground
+    }
+
+    private var updateCheckDisabled: Bool {
+        if switcher.updateStatus?.isAvailable == true {
+            return false
+        }
+        return store.checkingForUpdate || switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture
+    }
+
+    private var updateButtonHelpText: String {
+        if switcher.updateStatus?.isAvailable == true {
+            return tr("打开新版本升级说明与安装面板")
+        }
+        if switcher.hasUnsavedSettings {
+            return tr("存在未保存的设置草稿，请先在主窗口保存或撤销")
+        }
+        if switcher.busy || store.checkingForUpdate {
+            return tr("正在执行后台检查，请稍候")
+        }
+        return tr("从已验签发布源检查 Agent Watch 新版本")
     }
 
     var body: some View {
@@ -196,11 +322,16 @@ struct StatusBarPopoverView: View {
                 productsCard
                 quickActionsGrid
             }
+            if showInlineUpdateNote,
+               let note = store.updateCheckNote,
+               switcher.updateStatus?.isAvailable != true {
+                inlineUpdateNoteRow(note)
+            }
             Divider().overlay(p.border.opacity(0.6))
             footerSection
         }
         .padding(14)
-        .frame(width: 380)
+        .frame(width: 388)
         .background(p.background)
         .foregroundStyle(p.text)
         .font(WatchTypography.caption)
@@ -224,38 +355,88 @@ struct StatusBarPopoverView: View {
                             .lineLimit(1)
                     }
                 }
-                HStack(spacing: 5) {
-                    Circle().fill(sessionColor).frame(width: 6, height: 6)
-                    Text(tr(session.title))
-                        .font(WatchTypography.small.weight(.medium))
-                        .foregroundStyle(sessionColor)
-                        .lineLimit(1)
+                Button {
+                    if initialization.entered {
+                        onOpenPage(.protection)
+                    } else {
+                        onToggleWindow()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(sessionColor).frame(width: 6, height: 6)
+                        Text(tr(session.title))
+                            .font(WatchTypography.small.weight(.medium))
+                            .foregroundStyle(sessionColor)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(sessionColor.opacity(0.75))
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
                 }
+                .buttonStyle(
+                    PopoverPillButtonStyle(
+                        cornerRadius: 5,
+                        baseFill: .clear,
+                        hoverFill: sessionColor.opacity(0.12)
+                    )
+                )
+                .padding(.leading, -5)
+                .help(tr("前往保护与设置"))
             }
             Spacer(minLength: 4)
-            Button(action: onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 26, height: 26)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
-            }
-            .buttonStyle(.plain)
-            .disabled(isRefreshing)
-            .opacity(isRefreshing ? 0.5 : 1)
-            .help("立即刷新后台与网络状态")
-            .accessibilityLabel("刷新状态")
+            refreshButton
         }
+    }
+
+    private var refreshButton: some View {
+        Button(action: onRefresh) {
+            HStack(spacing: 4) {
+                if popoverState.manualRefreshInFlight {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 12, height: 12)
+                } else if popoverState.refreshJustCompleted {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.mint)
+                    Text(tr("已刷新"))
+                        .font(WatchTypography.custom(11, weight: .medium))
+                        .foregroundStyle(p.mint)
+                        .lineLimit(1)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .medium))
+                }
+            }
+            .padding(.horizontal, popoverState.refreshJustCompleted ? 8 : 0)
+            .frame(minWidth: 28, minHeight: 28)
+        }
+        .buttonStyle(
+            PopoverCardButtonStyle(
+                p: p,
+                cornerRadius: 7,
+                baseFill: p.elevated,
+                hoverFill: p.blue.opacity(0.14),
+                baseStroke: p.border.opacity(0.45),
+                hoverStroke: p.blue.opacity(0.4)
+            )
+        )
+        .disabled(popoverState.manualRefreshInFlight)
+        .help(tr("立即刷新后台与网络状态"))
+        .accessibilityLabel(tr("刷新状态"))
     }
 
     private func updateBanner(_ available: UpdateStatusReceipt) -> some View {
         Button {
-            onOpenPage(.protection)
+            onOpenUpdateCenter()
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(p.blue)
-                Text("发现新版本 \(available.versionLabel)，前往安装")
+                Text(tr("发现新版本 \(available.versionLabel)，前往安装"))
                     .font(WatchTypography.small.weight(.medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
@@ -266,31 +447,46 @@ struct StatusBarPopoverView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(p.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.blue.opacity(0.35), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            PopoverCardButtonStyle(
+                p: p,
+                cornerRadius: 8,
+                baseFill: p.blue.opacity(0.14),
+                hoverFill: p.blue.opacity(0.22),
+                baseStroke: p.blue.opacity(0.35),
+                hoverStroke: p.blue.opacity(0.55)
+            )
+        )
     }
 
     private var firstRunBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("首次初始化尚未完成")
+            Text(tr("首次初始化尚未完成"))
                 .font(WatchTypography.captionStrong)
-            Text("请打开主窗口完成环境与权限核对后启用完整守护。")
+            Text(tr("请打开主窗口完成环境与权限核对后启用完整守护。"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 onToggleWindow()
             } label: {
-                Text("打开初始化向导")
+                Text(tr("打开初始化向导"))
                     .font(WatchTypography.small.weight(.medium))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(p.blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 7))
                     .foregroundStyle(p.blue)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PopoverCardButtonStyle(
+                    p: p,
+                    cornerRadius: 7,
+                    baseFill: p.blue.opacity(0.16),
+                    hoverFill: p.blue.opacity(0.24),
+                    baseStroke: p.blue.opacity(0.3),
+                    hoverStroke: p.blue.opacity(0.5)
+                )
+            )
         }
         .padding(10)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
@@ -298,45 +494,112 @@ struct StatusBarPopoverView: View {
     }
 
     private var networkCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Image(systemName: "globe.asia.australia")
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.secondary)
-                    .frame(width: 15)
-                Text("当前出口")
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                Spacer(minLength: 6)
-                if let egress = activeEgress, let ip = egress.ip {
-                    HStack(spacing: 5) {
-                        if let code = CountryIdentity.code(egress.country, country: egress.country) {
-                            CountryFlag(code: code, width: 14)
-                            Text("\(ip) · \(code)")
-                                .font(WatchTypography.small.weight(.medium))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        } else {
-                            Text(ip)
-                                .font(WatchTypography.small.weight(.medium))
-                                .monospacedDigit()
+        VStack(alignment: .leading, spacing: 3) {
+            egressRow
+            channelRow
+            heartbeatRow
+        }
+        .padding(6)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+    }
+
+    private var egressRow: some View {
+        let currentIP = activeEgress?.ip
+        let isCopied = currentIP != nil && popoverState.copiedEgressIP == currentIP
+
+        return HStack(spacing: 2) {
+            Button {
+                onOpenEgress(currentIP)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "globe.asia.australia")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.secondary)
+                        .frame(width: 15)
+                    Text(tr("当前出口"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                    Spacer(minLength: 6)
+                    if let egress = activeEgress, let ip = egress.ip {
+                        HStack(spacing: 5) {
+                            if let code = CountryIdentity.code(egress.country, country: egress.country) {
+                                CountryFlag(code: code, width: 14)
+                                Text("\(ip) · \(code)")
+                                    .font(WatchTypography.small.weight(.medium))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            } else {
+                                Text(ip)
+                                    .font(WatchTypography.small.weight(.medium))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        Text(tr(isRefreshing ? "正在读取…" : "等待采样"))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(p.secondary.opacity(0.65))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(tr("查看出口 IP 深度画像与环境诊断"))
+
+            if let ip = currentIP, !ip.isEmpty {
+                Button {
+                    onCopyEgressIP(ip)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .medium))
+                        if isCopied {
+                            Text(tr("已复制"))
+                                .font(WatchTypography.custom(10.5, weight: .medium))
                                 .lineLimit(1)
                         }
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                } else {
-                    Text(isRefreshing ? "正在读取…" : "等待采样")
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.secondary)
+                    .foregroundStyle(isCopied ? p.mint : p.secondary)
+                    .padding(.horizontal, isCopied ? 6 : 5)
+                    .padding(.vertical, 4)
                 }
+                .buttonStyle(
+                    PopoverPillButtonStyle(
+                        cornerRadius: 5,
+                        baseFill: isCopied ? p.mint.opacity(0.12) : .clear,
+                        hoverFill: p.blue.opacity(0.14),
+                        activeStroke: p.blue.opacity(0.32)
+                    )
+                )
+                .fixedSize()
+                .help(tr("复制当前出口 IP"))
+                .accessibilityLabel(tr("复制当前出口 IP"))
             }
+        }
+        .background(
+            hoveredEgressRow ? p.elevated.opacity(0.95) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .onHover { hoveredEgressRow = $0 }
+    }
 
+    private var channelRow: some View {
+        Button {
+            onOpenPage(.vpn)
+        } label: {
             HStack(spacing: 6) {
                 Image(systemName: "cable.connector")
                     .font(.system(size: 11))
                     .foregroundStyle(proxyStatusColor)
                     .frame(width: 15)
-                Text("生效通道")
+                Text(tr("生效通道"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 Spacer(minLength: 6)
@@ -345,27 +608,57 @@ struct StatusBarPopoverView: View {
                     .foregroundStyle(proxyStatusColor == p.amber ? p.amber : p.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(p.secondary.opacity(0.65))
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(
+            PopoverPillButtonStyle(
+                cornerRadius: 6,
+                baseFill: .clear,
+                hoverFill: p.elevated.opacity(0.95)
+            )
+        )
+        .help(tr("前往 VPN 与节点管理生效通道"))
+    }
 
+    private var heartbeatRow: some View {
+        let hasIssue = store.error != nil || (!store.live && store.snapshot != nil)
+        return Button {
+            onOpenHeartbeat()
+        } label: {
             HStack(spacing: 6) {
                 Image(systemName: "waveform.path.ecg")
                     .font(.system(size: 11))
                     .foregroundStyle(store.live ? p.mint : p.amber)
                     .frame(width: 15)
-                Text("采集心跳")
+                Text(tr("采集心跳"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 Spacer(minLength: 6)
-                Text(heartbeatSummaryText)
+                Text(tr(heartbeatSummaryText))
                     .font(WatchTypography.small)
                     .foregroundStyle(store.live ? p.secondary : p.amber)
                     .monospacedDigit()
                     .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(p.secondary.opacity(0.65))
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
-        .padding(10)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .buttonStyle(
+            PopoverPillButtonStyle(
+                cornerRadius: 6,
+                baseFill: .clear,
+                hoverFill: p.elevated.opacity(0.95)
+            )
+        )
+        .help(tr(hasIssue ? "查看事件记录与异常详情" : "查看实时连接与后台进程状态"))
     }
 
     private var heartbeatSummaryText: String {
@@ -377,12 +670,12 @@ struct StatusBarPopoverView: View {
     }
 
     private var productsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(MonitoredProduct.allCases) { product in
                 productRow(product)
             }
         }
-        .padding(10)
+        .padding(6)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
     }
@@ -411,41 +704,88 @@ struct StatusBarPopoverView: View {
         let channel = store.channelState(for: product)
         let status = productStatus(count: count, channel: channel)
         let slotTag = activeSlotTag(for: product)
+        let hasActiveSession = channel?.session_id?.isEmpty == false && channel?.reason_code != "idle_no_process"
+        let opensConnections = count > 0
+            || ((channel?.display_state == .blocked || channel?.display_state == .failed) && hasActiveSession)
+        let rowHelp = tr(opensConnections ? "查看该应用实时连接与网关状态" : "前往启动与账号启动应用或切换槽位")
+        let isRowHovered = hoveredProduct == product
 
-        return Button {
-            onOpenProductConnections(product)
-        } label: {
-            HStack(spacing: 8) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 16)
-                Text(product.title)
-                    .font(WatchTypography.small.weight(.medium))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                if let slotTag {
+        return HStack(spacing: 0) {
+            Button {
+                onOpenProduct(product)
+            } label: {
+                HStack(spacing: 8) {
+                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 16)
+                    Text(product.title)
+                        .font(WatchTypography.small.weight(.medium))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, slotTag == nil ? 0 : 6)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(rowHelp)
+
+            if let slotTag {
+                Button {
+                    onOpenProductAccounts(product)
+                } label: {
                     Text(tr(slotTag))
                         .font(WatchTypography.custom(11.5, weight: .medium))
                         .foregroundStyle(p.blue)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(p.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
                 }
-                Spacer(minLength: 6)
-                HStack(spacing: 5) {
-                    Circle().fill(status.color).frame(width: 5, height: 5)
-                    Text(tr(status.label))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(status.color)
-                        .lineLimit(1)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(p.secondary.opacity(0.7))
+                .buttonStyle(
+                    PopoverPillButtonStyle(
+                        cornerRadius: 4.5,
+                        baseFill: p.blue.opacity(0.11),
+                        hoverFill: p.blue.opacity(0.22),
+                        activeStroke: p.blue.opacity(0.45)
+                    )
+                )
+                .help(tr("前往启动与账号管理槽位"))
             }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
+
+            Button {
+                onOpenProduct(product)
+            } label: {
+                HStack(spacing: 5) {
+                    Spacer(minLength: 6)
+                    HStack(spacing: 5) {
+                        Circle().fill(status.color).frame(width: 5, height: 5)
+                        Text(tr(status.label))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(status.color)
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(isRowHovered ? p.blue : p.secondary.opacity(0.7))
+                }
+                .padding(.leading, 4)
+                .padding(.trailing, 6)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(rowHelp)
         }
-        .buttonStyle(.plain)
+        .background(
+            isRowHovered ? p.elevated.opacity(0.95) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .onHover { hovering in
+            if hovering {
+                hoveredProduct = product
+            } else if hoveredProduct == product {
+                hoveredProduct = nil
+            }
+        }
     }
 
     private func productStatus(count: Int, channel: FamilyChannelMonitorState?) -> (label: String, color: Color) {
@@ -494,52 +834,134 @@ struct StatusBarPopoverView: View {
                             .font(WatchTypography.small)
                             .foregroundStyle(p.text)
                             .lineLimit(1)
-                        Spacer(minLength: 0)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(p.secondary.opacity(0.55))
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(
+                    PopoverCardButtonStyle(
+                        p: p,
+                        cornerRadius: 8,
+                        baseFill: p.surface,
+                        hoverFill: p.elevated,
+                        baseStroke: p.border.opacity(0.6),
+                        hoverStroke: p.blue.opacity(0.45)
+                    )
+                )
             }
         }
+    }
+
+    private func inlineUpdateNoteRow(_ note: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: store.updateCheckFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(store.updateCheckFailed ? p.amber : p.mint)
+            Text(tr(note))
+                .font(WatchTypography.small)
+                .foregroundStyle(store.updateCheckFailed ? p.amber : p.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                showInlineUpdateNote = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(p.secondary)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(
+                PopoverPillButtonStyle(
+                    cornerRadius: 4,
+                    baseFill: .clear,
+                    hoverFill: p.elevated
+                )
+            )
+            .accessibilityLabel(tr("关闭提示"))
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            (store.updateCheckFailed ? p.amber : p.mint).opacity(0.10),
+            in: RoundedRectangle(cornerRadius: 7)
+        )
     }
 
     private var footerSection: some View {
         HStack(spacing: 8) {
             Button(action: onToggleWindow) {
                 HStack(spacing: 5) {
-                    Image(systemName: isMainWindowVisible() ? "macwindow.badge.minus" : "macwindow")
+                    Image(systemName: popoverState.isMainWindowVisible ? "macwindow.badge.minus" : "macwindow")
                         .font(.system(size: 11))
-                    Text(isMainWindowVisible() ? "隐藏主窗口" : "打开主窗口")
+                    Text(tr(popoverState.isMainWindowVisible ? "隐藏主窗口" : "打开主窗口"))
                         .font(WatchTypography.small.weight(.medium))
                 }
                 .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
+                .padding(.vertical, 5.5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PopoverCardButtonStyle(
+                    p: p,
+                    cornerRadius: 7,
+                    baseFill: p.elevated,
+                    hoverFill: p.blue.opacity(0.14),
+                    baseStroke: p.border.opacity(0.45),
+                    hoverStroke: p.blue.opacity(0.38)
+                )
+            )
 
             if switcher.updateSourceReady {
                 Button {
-                    Task { await store.checkForUpdates() }
+                    if switcher.updateStatus?.isAvailable == true {
+                        onOpenUpdateCenter()
+                    } else {
+                        showInlineUpdateNote = true
+                        Task {
+                            await store.checkForUpdates()
+                            if switcher.updateStatus?.isAvailable == true {
+                                showInlineUpdateNote = false
+                                onOpenUpdateCenter()
+                            }
+                        }
+                    }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: switcher.updateStatus?.isAvailable == true
-                              ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
-                            .font(.system(size: 10))
-                        Text(store.checkingForUpdate ? "检查中…"
-                             : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新")
+                        if store.checkingForUpdate {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .frame(width: 11, height: 11)
+                        } else {
+                            Image(systemName: switcher.updateStatus?.isAvailable == true
+                                  ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
+                                .font(.system(size: 10))
+                        }
+                        Text(tr(store.checkingForUpdate ? "检查中…"
+                             : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新"))
                             .font(WatchTypography.small)
                     }
                     .foregroundStyle(switcher.updateStatus?.isAvailable == true ? p.blue : p.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(p.elevated.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
                 }
-                .buttonStyle(.plain)
-                .disabled(store.checkingForUpdate || switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture)
+                .buttonStyle(
+                    PopoverCardButtonStyle(
+                        p: p,
+                        cornerRadius: 7,
+                        baseFill: switcher.updateStatus?.isAvailable == true ? p.blue.opacity(0.12) : p.elevated.opacity(0.65),
+                        hoverFill: p.blue.opacity(0.16),
+                        baseStroke: switcher.updateStatus?.isAvailable == true ? p.blue.opacity(0.35) : p.border.opacity(0.35),
+                        hoverStroke: p.blue.opacity(0.4)
+                    )
+                )
+                .disabled(updateCheckDisabled)
+                .opacity(updateCheckDisabled ? 0.45 : 1.0)
+                .help(updateButtonHelpText)
             }
 
             Spacer(minLength: 4)
@@ -548,14 +970,22 @@ struct StatusBarPopoverView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "power")
                         .font(.system(size: 10))
-                    Text("退出")
+                    Text(tr("退出"))
                         .font(WatchTypography.small)
                 }
                 .foregroundStyle(p.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PopoverPillButtonStyle(
+                    cornerRadius: 7,
+                    baseFill: .clear,
+                    hoverFill: p.red.opacity(0.13),
+                    activeStroke: p.red.opacity(0.35)
+                )
+            )
+            .help(tr("退出 Agent Watch 界面（后台守护按设置独立运行）"))
         }
     }
 }

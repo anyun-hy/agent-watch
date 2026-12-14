@@ -79,6 +79,23 @@ enum StatusBarIconRenderer {
     }
 }
 
+/// Live UI state owned by `StatusBarController` so the SwiftUI popover reacts
+/// immediately to window visibility changes, manual refresh, and IP copy feedback.
+@MainActor
+final class StatusBarPopoverState: ObservableObject {
+    @Published var isMainWindowVisible: Bool = false
+    @Published var manualRefreshInFlight: Bool = false
+    @Published var refreshJustCompleted: Bool = false
+    @Published var copiedEgressIP: String? = nil
+}
+
+private final class PopoverFirstMouseHostingController<Content: View>: NSHostingController<Content> {
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        view.window?.makeKey()
+    }
+}
+
 /// Menu-bar presence for Agent Watch. Left-click opens a live SwiftUI status
 /// popover; right-click opens a compact native menu. Closing the main window
 /// folds it into the menu bar while background supervision continues.
@@ -86,6 +103,7 @@ enum StatusBarIconRenderer {
 final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private let item: NSStatusItem
     private let popover = NSPopover()
+    private let popoverState = StatusBarPopoverState()
     private var quitting = false
     private weak var store: MonitorStore?
     private weak var initialization: FirstRunInitialization?
@@ -93,6 +111,8 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var currentIconStatus: TrayIconStatus = .idle
     private var globalClickMonitor: Any?
     private var localEventMonitor: Any?
+    private var refreshFeedbackResetTask: Task<Void, Never>?
+    private var copyFeedbackResetTask: Task<Void, Never>?
 
     override init() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -111,9 +131,19 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             self, selector: #selector(handleWindowKey(_:)),
             name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWindowVisibilityChanged(_:)),
+            name: NSWindow.didMiniaturizeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWindowVisibilityChanged(_:)),
+            name: NSWindow.didDeminiaturizeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWindowVisibilityChanged(_:)),
+            name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        NotificationCenter.default.addObserver(
             self, selector: #selector(handleAppResignActive(_:)),
             name: NSApplication.didResignActiveNotification, object: nil)
         adoptWindows()
+        syncMainWindowVisibility()
     }
 
     deinit {
@@ -128,19 +158,25 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         self.initialization = initialization
         subscriptions.removeAll()
 
+        popoverState.isMainWindowVisible = Self.mainWindowVisible()
         let content = StatusBarPopoverView(
             store: store,
             switcher: store.switcher,
             initialization: initialization,
-            isMainWindowVisible: { Self.mainWindowVisible() },
+            popoverState: popoverState,
             onOpenPage: { [weak self] page in self?.openPage(page) },
-            onOpenProductConnections: { [weak self] product in self?.openProductConnections(product) },
+            onOpenEgress: { [weak self] ip in self?.openEgressIPIntel(ip) },
+            onCopyEgressIP: { [weak self] ip in self?.copyEgressIP(ip) },
+            onOpenHeartbeat: { [weak self] in self?.openHeartbeatDestination() },
+            onOpenProduct: { [weak self] product in self?.openProductSmart(product) },
+            onOpenProductAccounts: { [weak self] product in self?.openPage(.switcher) },
+            onOpenUpdateCenter: { [weak self] in self?.openUpdateCenter() },
             onToggleWindow: { [weak self] in self?.toggleMainWindowFromPopover() },
             onRefresh: { [weak self] in self?.refreshNow() },
             onQuit: { [weak self] in self?.quitFromMenu() }
         )
         .watchDisplayEnvironment()
-        let hosting = NSHostingController(rootView: content)
+        let hosting = PopoverFirstMouseHostingController(rootView: content)
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting
 
@@ -247,8 +283,21 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     @objc private func handleWindowKey(_ note: Notification) {
-        guard let window = note.object as? NSWindow else { return }
-        adopt(window)
+        if let window = note.object as? NSWindow {
+            adopt(window)
+        }
+        syncMainWindowVisibility()
+    }
+
+    @objc private func handleWindowVisibilityChanged(_ note: Notification) {
+        syncMainWindowVisibility()
+    }
+
+    private func syncMainWindowVisibility() {
+        let visible = Self.mainWindowVisible()
+        if popoverState.isMainWindowVisible != visible {
+            popoverState.isMainWindowVisible = visible
+        }
     }
 
     private func adoptWindows() {
@@ -288,11 +337,19 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             if Self.mainWindowVisible() { hideMainWindow() } else { showMainWindow() }
             return
         }
+        syncMainWindowVisibility()
         if let switcher = store?.switcher, switcher.background == nil && !switcher.refreshingBackground {
             Task { await switcher.refreshBackground() }
         }
+        if !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.popover.isShown else { return }
+            self.popover.contentViewController?.view.window?.makeKey()
+        }
         installDismissMonitors()
     }
 
@@ -331,7 +388,9 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             if event.type != .keyDown {
                 let popoverWindow = self.popover.contentViewController?.view.window
                 let statusButtonWindow = self.item.button?.window
-                if event.window !== popoverWindow && event.window !== statusButtonWindow {
+                if event.window === popoverWindow, popoverWindow?.isKeyWindow == false {
+                    popoverWindow?.makeKey()
+                } else if event.window !== popoverWindow && event.window !== statusButtonWindow {
                     self.closePopover()
                 }
             }
@@ -353,18 +412,85 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private func openPage(_ page: Page) {
         closePopover()
         if let store, initialization?.entered == true {
+            if page == .environment {
+                store.panoramaFocus = .all
+            }
             UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
             store.page = page
         }
         showMainWindow()
     }
 
-    private func openProductConnections(_ product: MonitoredProduct) {
+    private func openEgressIPIntel(_ ip: String?) {
         closePopover()
         if let store, initialization?.entered == true {
-            store.showConnections(product)
+            if let ip, !ip.isEmpty {
+                store.panoramaFocus = .ipIntel
+                store.ipIntel.focusAndQuery(ip)
+            } else {
+                store.panoramaFocus = .all
+            }
+            UserDefaults.standard.set(Page.environment.rawValue, forKey: "selectedPage")
+            store.page = .environment
         }
         showMainWindow()
+    }
+
+    private func copyEgressIP(_ ip: String) {
+        guard !ip.isEmpty else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(ip, forType: .string)
+        popoverState.copiedEgressIP = ip
+        copyFeedbackResetTask?.cancel()
+        copyFeedbackResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            if self?.popoverState.copiedEgressIP == ip {
+                self?.popoverState.copiedEgressIP = nil
+            }
+        }
+    }
+
+    private func openHeartbeatDestination() {
+        guard let store else {
+            showMainWindow()
+            return
+        }
+        let hasIssue = store.error != nil || (!store.live && store.snapshot != nil)
+        openPage(hasIssue ? .events : .network)
+    }
+
+    private func openProductSmart(_ product: MonitoredProduct) {
+        closePopover()
+        if let store, initialization?.entered == true {
+            let procCount = store.snapshot?.processes.filter { $0.product == product }.count ?? 0
+            let channel = store.channelState(for: product)
+            let hasActiveSession = channel?.session_id?.isEmpty == false && channel?.reason_code != "idle_no_process"
+            let hasChannelAnomaly = (channel?.display_state == .blocked || channel?.display_state == .failed)
+                && (procCount > 0 || hasActiveSession)
+            if procCount > 0 || hasChannelAnomaly {
+                UserDefaults.standard.set(Page.network.rawValue, forKey: "selectedPage")
+                store.showConnections(product)
+            } else {
+                UserDefaults.standard.set(Page.switcher.rawValue, forKey: "selectedPage")
+                store.page = .switcher
+            }
+        }
+        showMainWindow()
+    }
+
+    private func openUpdateCenter() {
+        closePopover()
+        showMainWindow()
+        if let store, initialization?.entered == true {
+            if store.switcher.updateStatus?.isAvailable == true {
+                store.showUpdateSheet = true
+            } else {
+                UserDefaults.standard.set(Page.protection.rawValue, forKey: "selectedPage")
+                store.page = .protection
+            }
+        }
     }
 
     private func toggleMainWindowFromPopover() {
@@ -373,7 +499,27 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     @objc private func refreshNow() {
-        store?.refresh(manual: true)
+        guard let store, !popoverState.manualRefreshInFlight else { return }
+        refreshFeedbackResetTask?.cancel()
+        popoverState.refreshJustCompleted = false
+        popoverState.manualRefreshInFlight = true
+        store.refresh(manual: true)
+        Task { @MainActor [weak self] in
+            async let minSpin: Void = {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }()
+            await store.switcher.refreshBackground(maximumAge: 0)
+            _ = await minSpin
+            guard let self else { return }
+            self.popoverState.manualRefreshInFlight = false
+            self.popoverState.refreshJustCompleted = true
+            self.syncTrayStatus()
+            self.refreshFeedbackResetTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                guard !Task.isCancelled else { return }
+                self?.popoverState.refreshJustCompleted = false
+            }
+        }
     }
 
     private func buildMenu() -> NSMenu {
@@ -415,10 +561,14 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     @objc func showMainWindow() {
         closePopover()
+        adoptWindows()
         guard let window = NSApp.windows.first(where: { Self.isMainWindow($0) }) else { return }
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        syncMainWindowVisibility()
     }
 
     @objc func hideMainWindow() {
@@ -426,6 +576,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         for window in NSApp.windows where Self.isMainWindow(window) && !window.isMiniaturized {
             window.orderOut(nil)
         }
+        syncMainWindowVisibility()
     }
 
     @objc private func quitFromMenu() {
@@ -443,6 +594,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     func windowShouldClose(_ window: NSWindow) -> Bool {
         guard Self.isMainWindow(window), !quitting else { return true }
         window.orderOut(nil)
+        syncMainWindowVisibility()
         return false
     }
 }

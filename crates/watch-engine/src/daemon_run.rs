@@ -1928,6 +1928,10 @@ impl ProductionChannelStack {
                 self.supervisor.saved_policy_version().clone(), verifier, Some(self.supervisor.storage.clone())));
             let attribution_registry = Arc::clone(&reg);
             self.enforcer.set_accepted_connection_attributor(move |ctx| attribution_registry.attribute_accepted_connection(ctx, native::now()))?;
+            let subtree_registry = Arc::clone(&reg);
+            self.enforcer.set_dynamic_subtree_verifier(move |family, allowed, candidate| {
+                subtree_registry.verifies_live_child_of_allowed(family, allowed, candidate)
+            })?;
             // Retain this exact Arc even when only one listener starts successfully.
             self.sandbox_registry = Some(reg);
         }
@@ -2051,70 +2055,98 @@ impl ProductionChannelStack {
                 protected_pids.sort_unstable();
                 protected_pids.dedup();
                 if auto_adopt && self.activate_local_interception {
-                    for (desktop, _is_main, _) in desktops {
-                        if protected_pids.contains(&desktop.pid) {
-                            continue;
-                        }
-                        let key = (desktop.pid, desktop.start_seconds, desktop.start_microseconds);
-                        if !self.auto_adopt_handoff_seen.insert(key) {
-                            continue;
-                        }
-                        if self.auto_adopt_handoff_seen.len() > 128 {
-                            self.auto_adopt_handoff_seen.clear();
-                            self.auto_adopt_handoff_seen.insert(key);
-                        }
-                        let home_dir = self.supervisor.storage.paths.home.clone();
-                        let family_owned = family.clone();
-                        let desktop_copy = desktop.clone();
-                        let _ = thread::Builder::new()
-                            .name("auto-adopt-handoff".into())
-                            .spawn(move || {
-                                let Some(identity) = agent_watch_system::inspect_process_identity(desktop_copy.pid) else {
-                                    return;
-                                };
-                                if identity.start_seconds != desktop_copy.start_seconds
-                                    || identity.start_microseconds != desktop_copy.start_microseconds
-                                {
-                                    return;
-                                }
-                                let target_flag = if family_owned == "claude" {
-                                    "claude-desktop"
-                                } else if identity.executable_path.to_ascii_lowercase().contains("codex.app") {
-                                    "codex-desktop"
-                                } else {
-                                    "chatgpt-desktop"
-                                };
-                                let signal = agent_watch_system::terminate_bound_process(&identity);
-                                if !matches!(
-                                    signal,
-                                    agent_watch_system::BoundSignalResult::Sent
-                                        | agent_watch_system::BoundSignalResult::AlreadyExited
-                                ) {
-                                    return;
-                                }
-                                let wait_until = Instant::now() + Duration::from_secs(3);
-                                while !agent_watch_system::bound_lifetime_exited(&identity) {
-                                    if Instant::now() >= wait_until {
+                    let now_whole_sec = if delivered_at.is_finite() && delivered_at > 0.0 {
+                        delivered_at as u64
+                    } else {
+                        0
+                    };
+                    let foreground_launch_busy = self.supervisor.storage.lock("launch", None).is_err()
+                        || self.supervisor.storage.lock("operation", None).is_err();
+                    if !foreground_launch_busy {
+                        for (desktop, _is_main, _) in desktops {
+                            if protected_pids.contains(&desktop.pid) {
+                                continue;
+                            }
+                            // Give newly spawned processes a 4-second grace window to finish
+                            // `watch-sandbox-launcher` registration before assuming an unmanaged Dock launch.
+                            if now_whole_sec > 0
+                                && now_whole_sec.saturating_sub(desktop.start_seconds) < 4
+                            {
+                                continue;
+                            }
+                            let key = (desktop.pid, desktop.start_seconds, desktop.start_microseconds);
+                            if !self.auto_adopt_handoff_seen.insert(key) {
+                                continue;
+                            }
+                            if self.auto_adopt_handoff_seen.len() > 128 {
+                                self.auto_adopt_handoff_seen.clear();
+                                self.auto_adopt_handoff_seen.insert(key);
+                            }
+                            let store_for_handoff = self.supervisor.storage.clone();
+                            let home_dir = store_for_handoff.paths.home.clone();
+                            let family_owned = family.clone();
+                            let desktop_copy = desktop.clone();
+                            let _ = thread::Builder::new()
+                                .name("auto-adopt-handoff".into())
+                                .spawn(move || {
+                                    if store_for_handoff.lock("launch", None).is_err()
+                                        || store_for_handoff.lock("operation", None).is_err()
+                                    {
                                         return;
                                     }
-                                    thread::sleep(Duration::from_millis(50));
-                                }
-                                if let Ok(engine) = std::env::current_exe() {
-                                    let _ = std::process::Command::new(engine)
-                                        .env_remove("CW_NATIVE_LISTENER_STREAM")
-                                        .env_remove("CW_NATIVE_LISTENER_SOCKET")
-                                        .env_remove("CW_NATIVE_LISTENER_SUPERVISOR_PID")
-                                        .args([
-                                            "launch",
-                                            "--home",
-                                            &home_dir.to_string_lossy(),
-                                            "--target",
-                                            target_flag,
-                                            "--apply",
-                                        ])
-                                        .status();
-                                }
-                            });
+                                    let Some(identity) = agent_watch_system::inspect_process_identity(desktop_copy.pid) else {
+                                        return;
+                                    };
+                                    if identity.start_seconds != desktop_copy.start_seconds
+                                        || identity.start_microseconds != desktop_copy.start_microseconds
+                                    {
+                                        return;
+                                    }
+                                    let target_flag = if family_owned == "claude" {
+                                        "claude-desktop"
+                                    } else if identity.executable_path.to_ascii_lowercase().contains("codex.app") {
+                                        "codex-desktop"
+                                    } else {
+                                        "chatgpt-desktop"
+                                    };
+                                    let signal = agent_watch_system::terminate_bound_process(&identity);
+                                    if !matches!(
+                                        signal,
+                                        agent_watch_system::BoundSignalResult::Sent
+                                            | agent_watch_system::BoundSignalResult::AlreadyExited
+                                    ) {
+                                        return;
+                                    }
+                                    let wait_until = Instant::now() + Duration::from_secs(3);
+                                    while !agent_watch_system::bound_lifetime_exited(&identity) {
+                                        if Instant::now() >= wait_until {
+                                            return;
+                                        }
+                                        thread::sleep(Duration::from_millis(50));
+                                    }
+                                    if store_for_handoff.lock("launch", None).is_err() {
+                                        return;
+                                    }
+                                    if let Ok(engine) = std::env::current_exe() {
+                                        let _ = std::process::Command::new(engine)
+                                            .env_remove("CW_NATIVE_LISTENER_STREAM")
+                                            .env_remove("CW_NATIVE_LISTENER_SOCKET")
+                                            .env_remove("CW_NATIVE_LISTENER_SUPERVISOR_PID")
+                                            .args([
+                                                "launch",
+                                                "--home",
+                                                &home_dir.to_string_lossy(),
+                                                "--target",
+                                                target_flag,
+                                                "--apply",
+                                            ])
+                                            .stdin(std::process::Stdio::null())
+                                            .stdout(std::process::Stdio::null())
+                                            .stderr(std::process::Stdio::null())
+                                            .status();
+                                    }
+                                });
+                        }
                     }
                 }
                 let mut unprotected_pids: Vec<u32> = processes.iter()
@@ -2948,15 +2980,17 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                                 let active_set = collector_active.active_families();
                                 let immediate = collector_active.take_immediate_probe();
                                 let families_changed = !active_set.is_empty() && active_set != last_probed_families;
-                                let proactive_renewal_due = !active_set.is_empty()
-                                    && last_probed_at.is_some_and(|at| {
-                                        at.elapsed()
-                                            >= Duration::from_secs_f64(
-                                                agent_watch_core::session::GUARD_EGRESS_TTL
-                                                    * 2.0
-                                                    / 3.0,
-                                            )
-                                    });
+                                // Keep controlled-path egress evidence continuously warm (< 400s < 600s TTL)
+                                // even while idle so any newly launched desktop, CLI, or controlled browser
+                                // session transitions immediately (< 20ms) to Permitted without an initial audit block.
+                                let proactive_renewal_due = last_probed_at.is_some_and(|at| {
+                                    at.elapsed()
+                                        >= Duration::from_secs_f64(
+                                            agent_watch_core::session::GUARD_EGRESS_TTL
+                                                * 2.0
+                                                / 3.0,
+                                        )
+                                });
                                 let should_probe = last_probed_at.is_none()
                                     || immediate
                                     || last_was_unknown

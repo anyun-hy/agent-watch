@@ -1,7 +1,14 @@
 //! Controlled entry auditing and identity leases. The supervisor owns sessions.
 use super::*;
 use crate::accounts::chatgpt::{self, Profile, Slot};
-use agent_watch_core::processes::{Kind, Lease};
+use crate::session_store::SessionStore;
+use agent_watch_core::{
+    channel::BoundProcessToken,
+    policy::PolicyCatalog,
+    processes::{Kind, Lease, ProcessRole},
+    session::Phase,
+};
+use agent_watch_system::{inspect_process_identity, list_descendant_pids};
 
 impl Controller {
     fn record_launch(&self, target: LaunchTarget, pid: u32, now: f64) -> Option<Value> {
@@ -109,12 +116,107 @@ impl Controller {
         }
         Ok(())
     }
+    fn bind_or_begin_launched_channel_session(
+        &self,
+        target: LaunchTarget,
+        audit: &Value,
+        egress: &Value,
+        root_pid: u32,
+        expected_uid: u32,
+        expected_start_seconds: u64,
+        expected_start_microseconds: u32,
+        root_role: ProcessRole,
+        now: f64,
+    ) {
+        let Some(family) = PolicyCatalog::family_for(target.provider()).map(|f| f.id) else {
+            return;
+        };
+        let Some(live_root) = inspect_process_identity(root_pid) else {
+            return;
+        };
+        if live_root.uid != expected_uid
+            || (expected_start_seconds > 0
+                && (live_root.start_seconds != expected_start_seconds
+                    || live_root.start_microseconds != expected_start_microseconds))
+        {
+            return;
+        }
+        let mut tokens = vec![BoundProcessToken::with_system_identity(
+            live_root.pid,
+            live_root.uid,
+            live_root.start_seconds,
+            live_root.start_microseconds,
+            root_role,
+        )
+        .with_audit_token(live_root.audit_token)];
+        for child_pid in list_descendant_pids(&[live_root.pid], live_root.uid) {
+            let Some(child) = inspect_process_identity(child_pid) else {
+                continue;
+            };
+            if child.uid == live_root.uid {
+                tokens.push(
+                    BoundProcessToken::with_system_identity(
+                        child.pid,
+                        child.uid,
+                        child.start_seconds,
+                        child.start_microseconds,
+                        ProcessRole::Child,
+                    )
+                    .with_audit_token(child.audit_token),
+                );
+            }
+        }
+
+        let receipts = ReceiptStore {
+            storage: self.storage.clone(),
+        };
+        let sessions = SessionStore::for_family(self.storage.clone(), family);
+        let mut merged_into_existing = false;
+        if let Ok(locked) = sessions.lock() {
+            if let Ok(Some(mut existing)) = locked.load(now) {
+                let same_context = existing.state == Phase::Active
+                    && existing.context_id == audit["context_id"].as_str().unwrap_or("")
+                    && existing.baseline.ip == egress["ip"].as_str().unwrap_or("");
+                if same_context {
+                    let mut merged = SessionStore::channel_processes(&existing)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    for tok in &tokens {
+                        if !merged.iter().any(|m| m.same_verified_kernel_identity(tok)) {
+                            merged.push(tok.clone());
+                        }
+                    }
+                    existing
+                        .extra
+                        .insert("channel_processes_v1".into(), json!(merged));
+                    existing.desktop = None;
+                    existing.launcher = None;
+                    for key in [
+                        session::GROUP_KEY,
+                        session::GROUP_RECHECK_KEY,
+                        session::GROUP_CONTINUITY_KEY,
+                    ] {
+                        existing.extra.remove(key);
+                    }
+                    if locked.persist_recovery(&existing).is_ok() {
+                        merged_into_existing = true;
+                    }
+                }
+            }
+        }
+        if !merged_into_existing {
+            let _ = sessions.begin_channel_verified(&receipts, audit, egress, &tokens, now);
+        }
+        crate::native::notify_channel_update();
+    }
+
     fn observation_audit<S: DesktopSystem>(
         &self,
         system: &mut S,
         owner: &ProcessIdentity,
         explicit_slot: Option<&str>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Value)> {
         let target = system.launch_target();
         let audit = system.full_audit()?;
         let current = system.egress();
@@ -141,7 +243,7 @@ impl Controller {
                 "预检期间后台或启动器身份变化，未启动",
             ));
         }
-        Ok(audit)
+        Ok((audit, current))
     }
     fn launch_observation<S: DesktopSystem>(&self, system: &mut S, requested: Option<Slot>) -> Result<Value> {
         // Collection is an independent launch requirement. A missing
@@ -211,7 +313,8 @@ impl Controller {
         system.check_desktop_compatibility()?;
         crate::setup_progress::emit(crate::setup_progress::Phase::CollectEvidence);
         let explicit_slot_label = requested.map(|s| s.label());
-        let mut audit = self.observation_audit(system, &owner, explicit_slot_label)?;
+        let (mut audit, mut current_egress) =
+            self.observation_audit(system, &owner, explicit_slot_label)?;
         if slot.is_some() {
             system.check_desktop_compatibility()?;
         }
@@ -222,7 +325,8 @@ impl Controller {
                 return Err(CoreError::new("target_identity_changed", "ChatGPT 实例已变化，请重新选择账号"));
             }
             system.quit_chatgpt_for_switch(running)?;
-            audit = self.observation_audit(system, &owner, explicit_slot_label)?;
+            (audit, current_egress) =
+                self.observation_audit(system, &owner, explicit_slot_label)?;
         }
         if !system.observation_roots()?.is_empty() {
             return Err(CoreError::new(
@@ -289,6 +393,7 @@ impl Controller {
                         "目标身份变化或超时，未登记观察会话",
                     ));
                 }
+                let bind_now = system.now();
                 crate::lease_store::LeaseStore {
                     storage: self.storage.clone(),
                 }
@@ -299,9 +404,20 @@ impl Controller {
                         owner: None,
                         cli: false,
                     },
-                    system.now(),
+                    bind_now,
                 )?;
-                let logging_error = self.record_launch(target, root.identity.pid, system.now());
+                self.bind_or_begin_launched_channel_session(
+                    target,
+                    &audit,
+                    &current_egress,
+                    root.identity.pid,
+                    root.identity.uid,
+                    root.identity.start_seconds,
+                    root.identity.start_microseconds,
+                    ProcessRole::DesktopMain,
+                    bind_now,
+                );
+                let logging_error = self.record_launch(target, root.identity.pid, bind_now);
                 if let Some(slot) = slot {
                     chatgpt::record(&self.storage, slot, &root.identity)?;
                     if requested.is_some() {
@@ -341,7 +457,7 @@ impl Controller {
             ));
         }
         Self::require_launch_backend(system)?;
-        self.observation_audit(system, &owner, None)?;
+        let (cli_audit, cli_egress) = self.observation_audit(system, &owner, None)?;
         system.prepare_cli()?;
         if let Some(code) = system.cli_interrupted() {
             return Ok(CliOutcome {
@@ -361,7 +477,19 @@ impl Controller {
             });
         }
         let mut child = system.spawn_cli(args)?;
-        let _ = self.record_launch(target, owner.pid, system.now());
+        let cli_bind_now = system.now();
+        self.bind_or_begin_launched_channel_session(
+            target,
+            &cli_audit,
+            &cli_egress,
+            owner.pid,
+            owner.uid,
+            owner.start_seconds,
+            owner.start_microseconds,
+            ProcessRole::Cli,
+            cli_bind_now,
+        );
+        let _ = self.record_launch(target, owner.pid, cli_bind_now);
         drop(launch);
         drop(operation);
         let (code, mut diagnostic) = match child.wait() {

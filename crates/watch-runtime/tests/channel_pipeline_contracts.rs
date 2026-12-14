@@ -2593,7 +2593,7 @@ fn supervisor_enforces_non_cn_country_city_asn_and_hosting_residence_drift_codes
 
     for (scenario, next_ip, next_country, next_city, next_asn, is_hosting, expected_code) in [
         ("country_jump_us", "8.8.4.4", "US", "Tokyo", "AS2516", false, "egress_country_changed"),
-        ("city_jump_osaka", "1.1.1.1", "JP", "Osaka", "AS2516", false, "egress_city_changed"),
+        ("city_jump_osaka", "1.1.1.2", "JP", "Osaka", "AS2516", false, "egress_city_changed"),
         ("asn_jump_softbank", "1.1.1.1", "JP", "Tokyo", "AS17676", false, "egress_asn_changed"),
         ("hosting_idc_fall", "1.1.1.1", "JP", "Tokyo", "AS2516", true, "egress_hosting_risk"),
     ] {
@@ -2645,6 +2645,50 @@ fn supervisor_enforces_non_cn_country_city_asn_and_hosting_residence_drift_codes
             expected_code,
             "scenario {scenario} expected reason_code {expected_code}"
         );
+    }
+
+    // Same public IP (`1.1.1.1` -> `1.1.1.1`) with conflicting GeoIP provider city strings
+    // (`Tokyo` vs `Hatsudai` / `Osaka`, e.g. ipapi.is vs ipquery.io) MUST NOT false-kill the session!
+    {
+        let (_dir, store) = setup_store();
+        let now = 1_710_000_000.0;
+        seed_receipts(&store, now, "JP");
+        let enforcer = Arc::new(LocalTunnelEnforcer::new("residence-same-ip"));
+        enforcer.activate_interception(now).unwrap();
+        let mut supervisor = active_fixture_supervisor(
+            &store,
+            Some(enforcer),
+            vec![bound(9601, ProcessRole::DesktopMain)],
+            "claude",
+            now,
+        );
+        let mut base_egress = configured_egress(&store, now + 0.1, "1.1.1.1", "JP");
+        base_egress["city"] = json!("Hatsudai");
+        base_egress["asn"] = json!("AS2516");
+        supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: base_egress,
+                local_guard: fixture_local(),
+                observed_at: now + 0.1,
+            })
+            .unwrap();
+        for conflicting_city in ["Tokyo", "Osaka"] {
+            let mut same_ip_update = configured_egress(&store, now + 1.0, "1.1.1.1", "JP");
+            same_ip_update["city"] = json!(conflicting_city);
+            same_ip_update["asn"] = json!("AS2516");
+            let snap = supervisor
+                .handle_event(SupervisionEvent::EnvironmentUpdated {
+                    egress: same_ip_update,
+                    local_guard: fixture_local(),
+                    observed_at: now + 1.0,
+                })
+                .unwrap();
+            assert_eq!(
+                snap.families["claude"].permit_state,
+                ChannelPermitState::Permitted,
+                "same IP must never false-revoke on GeoIP city disagreement ({conflicting_city})"
+            );
+        }
     }
 }
 

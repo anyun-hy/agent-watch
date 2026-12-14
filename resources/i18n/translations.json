@@ -1237,6 +1237,12 @@
       "ja": "今回の出口は Cloudflare と Net.Coffee で一致",
       "ko": "이번 라운드 Cloudflare와 Net.Coffee 출구 일치"
     },
+    "Cloudflare 与 ipquery.io 备用出口资料不一致": {
+      "zh-Hant": "Cloudflare 與 ipquery.io 備用出口資料不一致",
+      "en": "Cloudflare trace and ipquery.io fallback egress metadata disagree",
+      "ja": "Cloudflare トレースと ipquery.io 予備出口情報が一致しません",
+      "ko": "Cloudflare 추적과 ipquery.io 예비 출구 정보가 일치하지 않습니다"
+    },
     "Cloudflare 已返回出口；交叉核对暂未完成": {
       "zh-Hant": "Cloudflare 已返回出口；交叉核對暫未完成",
       "en": "Cloudflare returned egress; cross-check not yet completed",
@@ -2341,6 +2347,12 @@
       "ja": "Seatbelt ゲートウェイは常にまずミリ秒単位で TCP 接続を遮断します。ここではクライアントプロセスも同時に強制終了するかを指定します。",
       "ko": "Seatbelt 게이트웨이는 항상 먼저 밀리초 단위로 TCP 연결을 차단하며, 여기서는 클라이언트 프로세스도 동시에 즉시 종료할지 결정합니다."
     },
+    "Seatbelt 通道监管状态": {
+      "zh-Hant": "Seatbelt 通道監管狀態",
+      "en": "Seatbelt Channel Supervision State",
+      "ja": "Seatbelt チャネル監視状態",
+      "ko": "Seatbelt 채널 감독 상태"
+    },
     "Shadowsocks 加密方式无效": {
       "zh-Hant": "Shadowsocks 加密方式無效",
       "en": "Invalid Shadowsocks cipher",
@@ -2526,6 +2538,18 @@
       "en": "UDP public reflection is blocked (0 public candidates) and host NICs have no direct public addresses; no leak risk",
       "ja": "UDP グローバル反射は遮断済み（公開候補 0 件）かつローカル NIC に直結グローバルアドレスがないためリークリスクなし",
       "ko": "UDP 공인 반사가 차단되었고(공인 후보 0개) 로컬 NIC에 직접 연결된 공인 주소가 없어 누출 위험 없음"
+    },
+    "UDP 已关闭/阻断（零公网暴露）": {
+      "zh-Hant": "UDP 已關閉/阻斷（零公網暴露）",
+      "en": "UDP disabled/blocked (zero public exposure)",
+      "ja": "UDP 無効化・遮断済み（公開露出ゼロ）",
+      "ko": "UDP 비활성화/차단됨 (공인 노출 제로)"
+    },
+    "UDP 已被上游节点或隧道关闭（零公网暴露）": {
+      "zh-Hant": "UDP 已被上游節點或隧道關閉（零公網暴露）",
+      "en": "UDP disabled by upstream node or tunnel (zero public exposure)",
+      "ja": "上流ノードまたはトンネルにより UDP 無効化済み（公開露出ゼロ）",
+      "ko": "상위 노드 또는 터널에서 UDP가 비활성화됨 (공인 노출 제로)"
     },
     "UDP/STUN 出口": {
       "zh-Hant": "UDP/STUN 出口",
@@ -3205,6 +3229,12 @@
       "ja": "launchd ジョブまたは収集ワーカーの身元検証に失敗しました",
       "ko": "launchd 작업 또는 수집 워커 신원 검증 실패"
     },
+    "macOS CoreLocation 系统总开关": {
+      "zh-Hant": "macOS CoreLocation 系統總開關",
+      "en": "macOS CoreLocation master switch",
+      "ja": "macOS CoreLocation マスタースイッチ",
+      "ko": "macOS CoreLocation 마스터 스위치"
+    },
     "macOS 原生采样组件未完成本轮读取": {
       "zh-Hant": "macOS 原生採樣組件未完成本輪讀取",
       "en": "macOS native collector did not complete this read round",
@@ -3462,6 +3492,12 @@
       "en": "Full Deep Scan",
       "ja": "一括ディープスキャン",
       "ko": "원클릭 전체 심층 스캔"
+    },
+    "一键解除本槽位的专属 IP 与环境绑定（恢复沿用全局环境设置）": {
+      "zh-Hant": "一鍵解除本槽位的專屬 IP 與環境綁定（恢復沿用全局環境設置）",
+      "en": "Unbind this slot's dedicated IP and environment settings in one click (revert to global environment).",
+      "ja": "このスロットの専用 IP と環境バインドをワンクリックで解除します（グローバル環境設定に戻ります）。",
+      "ko": "이 슬롯의 전용 IP 및 환경 바인딩을 원클릭으로 해제합니다(전역 환경 설정으로 복원)."
     },
     "上一次只读采样子进程尚未退出，未重复启动": {
       "zh-Hant": "上一次只讀採樣子程序尚未退出，未重復啓動",
@@ -5353,11 +5389,23 @@
       "ja": "前段トンネル経由",
       "ko": "상위 터널 경유"
     },
+    "借道前置隧道 · 外部 VPN 未启动": {
+      "zh-Hant": "借道前置隧道 · 外部 VPN 未啟動",
+      "en": "Host Relay · External VPN Inactive",
+      "ja": "ホスト前置トンネル · 外部 VPN 未起動",
+      "ko": "호스트 전치 터널 · 외부 VPN 미실행"
+    },
     "借道本机前置隧道（仅纯海外裸家宽使用）": {
       "zh-Hant": "借道本機前置隧道（僅純海外裸家寬使用）",
       "en": "Route via Host Upstream Tunnel (overseas native residential ISP only)",
       "ja": "ローカル前段トンネル経由（純粋な海外家庭用回線のみ使用）",
       "ko": "로컬 상위 터널 경유(순수 해외 가정용 회선 전용)"
+    },
+    "借道本机前置隧道（自动对接外部 VPN 隧道或 TUN · 仅纯海外裸家宽使用）": {
+      "zh-Hant": "借道本機前置隧道（自動對接外部 VPN 隧道或 TUN · 僅純海外裸家寬使用）",
+      "en": "Relay via Host VPN (Auto-chains external VPN proxy or TUN · Bare overseas residential only)",
+      "ja": "本機前置トンネル経由（外部 VPN プロキシまたは TUN に自動接続 · 海外生住宅回線専用）",
+      "ko": "호스트 전치 터널 경유 (외부 VPN 프록시 또는 TUN 자동 연결 · 순수 해외 가정용 IP 전용)"
     },
     "偏离预期": {
       "zh-Hant": "偏離預期",
@@ -5791,6 +5839,12 @@
       "ja": "閉じる",
       "ko": "닫기"
     },
+    "关闭后点击重新检查": {
+      "zh-Hant": "關閉後點擊重新檢查",
+      "en": "Click Re-check after turning off",
+      "ja": "オフにした後に再チェックをクリック",
+      "ko": "끈 후 다시 확인을 클릭하세요"
+    },
     "关闭后，受控 AI 或内部脚本可唤起宿主机外部浏览器、AppleScript 或外部容器，这些请求将绕开受控网关（尤其在仅开启内置独立 VPN 时会直接暴露本机真实 IP）。建议保持拒绝，并使用槽位卡片上的「🌐 受控浏览器」完成网页登录。": {
       "zh-Hant": "關閉後，受控 AI 或內部腳本可喚起宿主機外部瀏覽器、AppleScript 或外部容器，這些請求將繞開受控閘道（尤其在僅開啓內置獨立 VPN 時會直接暴露本機真實 IP）。建議保持拒絕，並使用槽位卡片上的「🌐 受控瀏覽器」完成網頁登入。",
       "en": "When disabled, controlled AIs or internal scripts can invoke host browsers, AppleScript, or external containers, bypassing the Controlled Gateway (exposing your real host IP directly when using only the Built-in VPN Tunnel). Keep this blocked and use \"🌐 Controlled Browser\" on the Slot card for web sign-in.",
@@ -5808,6 +5862,12 @@
       "en": "No extra icon when off; when on, clicking the official app icon automatically launches under protection (and cleans up legacy Controlled entries).",
       "ja": "オフ時は追加アイコンを生成しません。オンにすると公式アイコンのクリックだけで自動的に保護対象になります（旧 Controlled エントリも自動整理）。",
       "ko": "끄면 추가 아이콘을 만들지 않으며, 켜면 공식 원본 아이콘을 클릭할 때 자동으로 보호가 적용됩니다(기존 Controlled 항목 자동 정리)."
+    },
+    "关闭系统定位（阻断 Wi-Fi BSSID 定位与时区跳变）": {
+      "zh-Hant": "關閉系統定位（阻斷 Wi-Fi BSSID 定位與時區跳變）",
+      "en": "Turn off System Location Services (blocks Wi-Fi BSSID location & timezone drift)",
+      "ja": "システム位置情報オフ（Wi-Fi BSSID 測位とタイムゾーン変動を防止）",
+      "ko": "시스템 위치 끄기(Wi-Fi BSSID 위치 측정 및 시간대 변경 차단)"
     },
     "关闭警告": {
       "zh-Hant": "關閉警告",
@@ -6211,6 +6271,12 @@
       "ja": "非高リスク出口地域 · タイムゾーン/地域書式/IPv6 が環境設定と一致",
       "ko": "비고위험 출구 지역 · 시간대/지역 형식/IPv6가 환경 설정과 일치"
     },
+    "出口地区非高危区 · 时区/地区格式/定位关闭/IPv6 与环境设置一致": {
+      "zh-Hant": "出口地區非高危區 · 時區/地區格式/定位關閉/IPv6 與環境設定一致",
+      "en": "Safe egress region · Timezone, locale, geolocation off & IPv6 aligned",
+      "ja": "安全な出口地域 · タイムゾーン/地域形式/位置情報オフ/IPv6 が整合",
+      "ko": "안전한 출구 지역 · 시간대/지역 형식/위치 끔/IPv6 일치"
+    },
     "出口复核未取得完整且一致的资料，未执行变更；请重新检测": {
       "zh-Hant": "出口復核未取得完整且一致的資料，未執行變更；請重新檢測",
       "en": "Egress re-check did not obtain complete and consistent data; no changes applied. Please re-check",
@@ -6426,6 +6492,12 @@
       "en": "Switching node requires --id",
       "ja": "ノード切替には --id が必要です",
       "ko": "노드 전환에는 --id가 필요합니다"
+    },
+    "创建 Codex 槽位隔离目录失败": {
+      "zh-Hant": "建立 Codex 槽位隔離目錄失敗",
+      "en": "Failed to create Codex slot isolation directory",
+      "ja": "Codex スロット隔離ディレクトリの作成に失敗しました",
+      "ko": "Codex 슬롯 격리 디렉터리를 생성하지 못했습니다"
     },
     "创建会话存储目录失败": {
       "zh-Hant": "創建會話存儲目錄失敗",
@@ -6643,17 +6715,47 @@
       "ja": "VPN とノード管理へ移動",
       "ko": "VPN 및 노드 관리로 이동"
     },
+    "前往 VPN 与节点管理生效通道": {
+      "zh-Hant": "前往 VPN 與節點管理生效通道",
+      "en": "Manage active tunnel in VPN & Nodes",
+      "ja": "VPN とノードで有効チャネルを管理",
+      "ko": "VPN 및 노드에서 활성 채널 관리"
+    },
     "前往保护与设置": {
       "zh-Hant": "前往保護與設定",
       "en": "Go to Protection & Settings",
       "ja": "保護と設定へ移動",
       "ko": "보호 및 설정으로 이동"
     },
+    "前往关闭定位…": {
+      "zh-Hant": "前往關閉定位…",
+      "en": "Turn Off Location…",
+      "ja": "位置情報をオフにする…",
+      "ko": "위치 서비스 끄기…"
+    },
+    "前往关闭系统定位…": {
+      "zh-Hant": "前往關閉系統定位…",
+      "en": "Open Location Settings…",
+      "ja": "システム位置情報をオフにする…",
+      "ko": "시스템 위치 서비스 끄러 가기…"
+    },
     "前往同步环境设置 →": {
       "zh-Hant": "前往同步環境設定 →",
       "en": "Sync Environment Settings →",
       "ja": "環境設定の同期へ移動 →",
       "ko": "환경 설정 동기화로 이동 →"
+    },
+    "前往启动与账号启动应用或切换槽位": {
+      "zh-Hant": "前往啟動與帳號啟動應用或切換槽位",
+      "en": "Open Launch & Accounts to launch app or switch slots",
+      "ja": "起動とアカウントを開いて起動またはスロット切替",
+      "ko": "실행 및 계정으로 이동하여 앱 실행 또는 슬롯 전환"
+    },
+    "前往启动与账号管理槽位": {
+      "zh-Hant": "前往啟動與帳號管理槽位",
+      "en": "Manage profile slots in Launch & Accounts",
+      "ja": "起動とアカウントでスロットを管理",
+      "ko": "실행 및 계정에서 슬롯 관리"
     },
     "前往环境状态对齐时区 ↗": {
       "zh-Hant": "前往環境狀態對齊時區 ↗",
@@ -7669,6 +7771,12 @@
       "ja": "制御起動 nonce が無効",
       "ko": "제어 실행 nonce 무효"
     },
+    "受控启动或开启 Dock 自动进沙箱后全程受保护": {
+      "zh-Hant": "受控啓動或開啓 Dock 自動進沙箱後全程受保護",
+      "en": "Fully protected when using Controlled Launch or enabling Dock Sandbox Auto-Takeover",
+      "ja": "制御付き起動または Dock 自動サンドボックス引継ぎを有効にすると常時保護されます",
+      "ko": "제어 실행 또는 Dock 자동 샌드박스 전환 활성화 시 전 과정 보호됨"
+    },
     "受控启动的联网预检未允许": {
       "zh-Hant": "受控啓動的聯網預檢未允許",
       "en": "Online preflight for controlled launch not permitted",
@@ -8166,6 +8274,12 @@
       "en": "Also align Mac system timezone, region format, and IPv6 state to this target",
       "ja": "この Mac のタイムゾーン・地域書式・必要な IPv6 設定も同時に揃える",
       "ko": "이 Mac의 시간대, 지역 형식 및 필요한 IPv6 설정도 함께 맞춤"
+    },
+    "同步中…": {
+      "zh-Hant": "同步中…",
+      "en": "Syncing…",
+      "ja": "同期中…",
+      "ko": "동기화 중…"
     },
     "同步升级前端原生监控界面、Rust 权威守护进程与 Seatbelt 受控网关组件": {
       "zh-Hant": "同步升級前端原生監控界面、Rust 權威守護程序與 Seatbelt 受控閘道組件",
@@ -9625,11 +9739,23 @@
       "ja": "ネイティブ実行コンポーネントをコピーし、収集エージェント（io.local.watchpanel.agent）を登録します",
       "ko": "네이티브 런타임 구성 요소를 복사하고 백그라운드 수집 작업(io.local.watchpanel.agent)을 등록합니다"
     },
+    "复制定位设置地址": {
+      "zh-Hant": "複製定位設定位址",
+      "en": "Copy Location Settings URL",
+      "ja": "位置情報設定 URL をコピー",
+      "ko": "위치 설정 주소 복사"
+    },
     "复制归属信息": {
       "zh-Hant": "複製歸屬資訊",
       "en": "Copy Attribution Info",
       "ja": "帰属情報をコピー",
       "ko": "귀속 정보 복사"
+    },
+    "复制当前出口 IP": {
+      "zh-Hant": "複製目前出口 IP",
+      "en": "Copy current egress IP",
+      "ja": "現在の出口 IP をコピー",
+      "ko": "현재 출구 IP 복사"
     },
     "复制当前出口公网 IP": {
       "zh-Hant": "複製當前出口公網 IP",
@@ -9654,6 +9780,12 @@
       "en": "Copy verification failed or source data changed",
       "ja": "コピー検証に失敗したか元データが変化しました",
       "ko": "복사 검증 실패 또는 원본 데이터 변경됨"
+    },
+    "复制浏览器定位设置": {
+      "zh-Hant": "複製瀏覽器定位設定",
+      "en": "Copy Browser Location URL",
+      "ja": "ブラウザ位置情報設定をコピー",
+      "ko": "브라우저 위치 설정 복사"
     },
     "复制源不是普通目录": {
       "zh-Hant": "複製源不是普通目錄",
@@ -9751,6 +9883,12 @@
       "ja": "外部プロキシ振り分け",
       "ko": "외부 프록시 라우팅"
     },
+    "外部启动 · 未纳入沙箱": {
+      "zh-Hant": "外部啓動 · 未納入沙箱",
+      "en": "External Launch · Unsandboxed",
+      "ja": "外部起動 · サンドボックス対象外",
+      "ko": "외부 실행 · 샌드박스 미적용"
+    },
     "外部客户端待核验": {
       "zh-Hant": "外部用戶端待核驗",
       "en": "External Client Pending Check",
@@ -9762,6 +9900,12 @@
       "en": "External Client Not Ready",
       "ja": "外部クライアント未準備",
       "ko": "외부 클라이언트 준비 안 됨"
+    },
+    "外部直接启动 · 未纳入沙箱": {
+      "zh-Hant": "外部直接啓動 · 未納入沙箱",
+      "en": "Launched Externally · Unsandboxed",
+      "ja": "外部から直接起動 · サンドボックス対象外",
+      "ko": "외부 직접 실행 · 샌드박스 미적용"
     },
     "多个 Claude 主进程，无法确认当前账号窗口。": {
       "zh-Hant": "多個 Claude 主程序，無法確認當前帳號窗口。",
@@ -9942,6 +10086,12 @@
       "en": "Unsaved policy draft present; please save or discard changes before launching.",
       "ja": "未保存のポリシー下書きがあります。起動前に保存または破棄してください。",
       "ko": "저장되지 않은 정책 초안이 있습니다. 실행 전에 저장하거나 취소하세요."
+    },
+    "存在未保存的设置草稿，请先在主窗口保存或撤销": {
+      "zh-Hant": "存在未儲存的設定草稿，請先在主視窗儲存或撤銷",
+      "en": "Unsaved settings draft present; save or revert in the main window first",
+      "ja": "未保存の設定下書きがあります。先にメインウィンドウで保存または破棄してください",
+      "ko": "저장되지 않은 설정 초안이 있습니다. 먼저 기본 창에서 저장하거나 취소하세요"
     },
     "存在未完成的 Claude 账号切换事务，请先恢复后再读取。": {
       "zh-Hant": "存在未完成的 Claude 帳號切換事務，請先恢復後再讀取。",
@@ -10230,6 +10380,12 @@
       "en": "Official Native Install",
       "ja": "公式ネイティブ導入",
       "ko": "공식 네이티브 설치"
+    },
+    "官方图标已接管": {
+      "zh-Hant": "官方圖標已接管",
+      "en": "Official Icon Adopted",
+      "ja": "公式アイコン自動保護",
+      "ko": "공식 아이콘 자동 보호"
     },
     "官方图标自动接管仅适用于桌面端 AI 应用": {
       "zh-Hant": "官方圖標自動接管僅適用於桌面端 AI 應用",
@@ -11197,6 +11353,12 @@
       "ja": "外部 VPN を共有に戻しました。現在の VPN は検証済みで準備完了です",
       "ko": "외부 VPN 공유로 전환됨. 현재 VPN 검증 및 준비 완료"
     },
+    "已切换为「借道本机前置隧道」；当前尚未检测到外部 VPN 运行，请先启动外部前置 VPN（已阻断网卡直连）。": {
+      "zh-Hant": "已切換為「借道本機前置隧道」；當前尚未檢測到外部 VPN 運行，請先啟動外部前置 VPN（已阻斷網卡直連）。",
+      "en": "Switched to \"Relay via Host VPN\"; no external VPN detected yet—please start your external VPN first (direct NIC blocked).",
+      "ja": "「本機前置トンネル経由」に切り替えました。外部 VPN が未検出のため、先に外部 VPN を起動してください（物理 NIC 直結遮断中）。",
+      "ko": "\"호스트 전치 터널 경유\"로 전환되었습니다. 아직 외부 VPN이 감지되지 않았으니 먼저 외부 VPN을 시작하세요 (물리 랜카드 직결 차단됨)."
+    },
     "已切换为「借道本机前置隧道（纯海外落地 IP 模式）」。": {
       "zh-Hant": "已切換為「借道本機前置隧道（純海外落地 IP 模式）」。",
       "en": "Switched to \"Chain via Local Front Tunnel (Pure Overseas Landing IP Mode)\".",
@@ -11262,6 +11424,12 @@
       "en": "Subscription and associated nodes deleted",
       "ja": "サブスクリプションと関連ノードを削除しました",
       "ko": "구독 소스 및 연결된 노드 삭제됨"
+    },
+    "已刷新": {
+      "zh-Hant": "已重新整理",
+      "en": "Refreshed",
+      "ja": "更新済み",
+      "ko": "새로고침됨"
     },
     "已加载": {
       "zh-Hant": "已加載",
@@ -11335,6 +11503,12 @@
       "ja": "キャンセルしました。アンインストール、削除、パッケージ化、インストールはいずれも実行されていません。",
       "ko": "취소됨. 제거, 삭제, 패키징 또는 설치가 수행되지 않았습니다."
     },
+    "已受控锁死": {
+      "zh-Hant": "已受控鎖死",
+      "en": "Auto-Locked",
+      "ja": "制御ロック済",
+      "ko": "제어 잠금됨"
+    },
     "已向身份核验通过的进程发送强制退出请求": {
       "zh-Hant": "已向身份核驗通過的程序發送強制退出請求",
       "en": "Sent force-quit request to identity-verified process",
@@ -11388,6 +11562,12 @@
       "en": "Copied",
       "ja": "コピー済み",
       "ko": "복사됨"
+    },
+    "已复制设置地址": {
+      "zh-Hant": "已複製設定位址",
+      "en": "Settings URL Copied",
+      "ja": "設定 URL をコピーしました",
+      "ko": "설정 주소 복사됨"
     },
     "已复核同一 TAG 内核的 DNS 映射、完整连接与进程身份": {
       "zh-Hant": "已復核同一 TAG 核心的 DNS 映射、完整連接與程序身份",
@@ -11515,6 +11695,24 @@
       "ja": "オン",
       "ko": "켜짐"
     },
+    "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（已阻断网卡直连）": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置 VPN 未啟動（已阻斷網卡直連）",
+      "en": "\"Relay via Host VPN\" enabled, but external VPN is not running (direct NIC blocked)",
+      "ja": "「本機前置トンネル経由」有効・外部 VPN 未起動（物理 NIC 直結遮断中）",
+      "ko": "\"호스트 전치 터널 경유\" 활성화됨, 외부 VPN 미실행 (물리 랜카드 직결 차단됨)"
+    },
+    "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（无本地代理隧道或 TUN 网卡）": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置 VPN 未啟動（無本地代理隧道或 TUN 網卡）",
+      "en": "\"Relay via Host VPN\" enabled, but external VPN is not running (no local proxy tunnel or TUN interface)",
+      "ja": "「本機前置トンネル経由」有効・外部 VPN 未起動（ローカルプロキシまたは TUN なし）",
+      "ko": "\"호스트 전치 터널 경유\" 활성화됨, 외부 VPN 미실행 (로컬 프록시 또는 TUN 없음)"
+    },
+    "已开启「借道本机前置隧道」，但未检测到外部 VPN 运行（无外部代理隧道或 TUN 网卡）。请先启动外部前置 VPN，或切换回「单跳直出」；已阻断本机网卡直连以保护裸家宽节点。": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但未檢測到外部 VPN 運行（無外部代理隧道或 TUN 網卡）。請先啟動外部前置 VPN，或切換回「單跳直出」；已阻斷本機網卡直連以保護裸家寬節點。",
+      "en": "\"Relay via Host VPN\" is enabled, but no external VPN is running (no local proxy tunnel or TUN interface). Start your external VPN first or switch back to \"Single-Hop Direct\"; direct physical NIC dialing is blocked to protect bare residential nodes.",
+      "ja": "「本機前置トンネル経由」が有効ですが、実行中の外部 VPN（ローカルプロキシまたは TUN）が検出されません。先に外部 VPN を起動するか「単一ホップ直出」に戻してください。生住宅ノード保護のため物理 NIC 直結を遮断しています。",
+      "ko": "\"호스트 전치 터널 경유\"가 켜져 있으나 실행 중인 외부 VPN(로컬 프록시 또는 TUN)이 감지되지 않았습니다. 먼저 외부 VPN을 시작하거나 \"단일 홉 직출\"로 전환하세요. 가정용 노드 보호를 위해 물리 랜카드 직결이 차단되었습니다."
+    },
     "已开启：从 Dock 或 Spotlight 点击官方原版图标将自动接管保护": {
       "zh-Hant": "已開啓：從 Dock 或 Spotlight 點擊官方原版圖標將自動接管保護",
       "en": "Enabled: Clicking the official app icon in Dock or Spotlight automatically hands over to protected launch",
@@ -11562,6 +11760,12 @@
       "en": "Legacy service stopped per explicit command; original apps and account profiles kept",
       "ja": "明示的な指示により旧バックグラウンドを停止しました。元のアプリとアカウントデータは保持されています",
       "ko": "명시적 명령에 따라 이전 백그라운드 서비스를 중지했습니다. 원본 앱과 계정 데이터는 유지됩니다"
+    },
+    "已授权免密": {
+      "zh-Hant": "已授權免密",
+      "en": "Authorized (No Password)",
+      "ja": "認証済み（パスワード不要）",
+      "ko": "인증됨(비밀번호 불필요)"
     },
     "已提交账号标记发生外部变化": {
       "zh-Hant": "已提交帳號標記發生外部變化",
@@ -11899,6 +12103,12 @@
       "ja": "主要な不正対策データベースで公開または共有 Proxy として記録されています",
       "ko": "주요 사기 방지 핑거프린트 DB에서 공개 또는 공유 Proxy로 표시됨"
     },
+    "已装浏览器 Preferences / Firefox prefs.js（受控浏览器自动锁死）": {
+      "zh-Hant": "已裝瀏覽器 Preferences / Firefox prefs.js（受控瀏覽器自動鎖死）",
+      "en": "Installed browser Preferences / Firefox prefs.js (auto-locked in controlled browser)",
+      "ja": "インストール済ブラウザ Preferences / Firefox prefs.js（制御ブラウザは自動ロック）",
+      "ko": "설치된 브라우저 Preferences / Firefox prefs.js(제어 브라우저는 자동 잠금)"
+    },
     "已观测到连接，但尚无完整平台路径；最近路径仅为历史。": {
       "zh-Hant": "已觀測到連接，但尚無完整平台路徑；最近路徑僅為歷史。",
       "en": "Connections observed, but no complete platform path yet; latest path is historical only.",
@@ -12222,6 +12432,12 @@
       "en": "App Bundle Identity",
       "ja": "アプリバンドル識別情報",
       "ko": "앱 번들 신원"
+    },
+    "应用变更期间本地配置已被更新，请刷新预览后重试": {
+      "zh-Hant": "套用變更期間本機設定已被更新，請重新整理預覽後重試",
+      "en": "Local configuration changed while applying updates; refresh preview and try again",
+      "ja": "変更適用中にローカル設定が更新されました。プレビューを更新して再試行してください",
+      "ko": "변경 적용 중 로컬 구성이 업데이트되었습니다. 미리보기를 새로고침한 후 다시 시도하세요"
     },
     "应用后的日期格式未能核对": {
       "zh-Hant": "應用後的日期格式未能核對",
@@ -12696,6 +12912,12 @@
       "en": "Current Egress",
       "ja": "現在の出口",
       "ko": "현재 출구"
+    },
+    "当前出口 IP 与会话基准不一致，不能在同一会话内自动恢复通道": {
+      "zh-Hant": "當前出口 IP 與工作階段基準不一致，不能在同一工作階段內自動恢復通道",
+      "en": "Current egress IP differs from the session baseline; channel cannot be auto-recovered within the same session",
+      "ja": "現在の出口 IP がセッション基準と一致しないため、同一セッション内でチャネルを自動復旧できません",
+      "ko": "현재 출구 IP가 세션 기준과 일치하지 않아 동일 세션 내에서 채널을 자동 복구할 수 없습니다"
     },
     "当前出口 IP 与本次会话基准不同，保护正在处理。": {
       "zh-Hant": "當前出口 IP 與本次會話基準不同，保護正在處理。",
@@ -13789,6 +14011,12 @@
       "ja": "初期設定ウィザードを開く",
       "ko": "초기화 마법사 열기"
     },
+    "打开新版本升级说明与安装面板": {
+      "zh-Hant": "打開新版本升級說明與安裝面板",
+      "en": "Open release notes & update installer",
+      "ja": "新バージョンの更新内容とインストール画面を開く",
+      "ko": "새 버전 릴리스 노트 및 업데이트 패널 열기"
+    },
     "打开日志": {
       "zh-Hant": "打開日誌",
       "en": "Open Logs",
@@ -14346,6 +14574,12 @@
       "en": "Descriptor list truncated",
       "ja": "ディスクリプタ一覧が切り詰められました",
       "ko": "디스크립터 목록이 잘림"
+    },
+    "提交 Codex 槽位会话存档失败": {
+      "zh-Hant": "提交 Codex 槽位工作階段存檔失敗",
+      "en": "Failed to commit Codex slot session archive",
+      "ja": "Codex スロットセッションアーカイブの確定に失敗しました",
+      "ko": "Codex 슬롯 세션 아카이브 커밋에 실패했습니다"
     },
     "提交前活动资料发生变化，未覆盖": {
       "zh-Hant": "提交前活動資料發生變化，未覆蓋",
@@ -15829,6 +16063,18 @@
       "ja": "更新ジョブのパスが無効です",
       "ko": "업데이트 작업 경로가 유효하지 않음"
     },
+    "更新保存当前登录凭据，或解绑此槽位存档（不影响本机当前登录状态）": {
+      "zh-Hant": "更新保存當前登入憑據，或解綁此槽位存檔（不影響本機當前登入狀態）",
+      "en": "Update saved credentials from active sign-in, or unbind this slot archive (keeps current local sign-in intact).",
+      "ja": "現在のログイン資格情報を更新保存するか、このスロットのアーカイブを解除します（現在のローカルログイン状態は維持されます）。",
+      "ko": "현재 로그인 자격 증명을 업데이트 저장하거나 이 슬롯 아카이브를 해제합니다(현재 로컬 로그인 상태 유지)."
+    },
+    "更新保存当前登录至此槽": {
+      "zh-Hant": "更新保存當前登入至此槽",
+      "en": "Update Slot with Current Sign-In",
+      "ja": "現在のログインでこのスロットを更新保存",
+      "ko": "현재 로그인을 이 슬롯에 업데이트 저장"
+    },
     "更新信封格式错误": {
       "zh-Hant": "更新信封格式錯誤",
       "en": "Malformed update envelope",
@@ -16903,6 +17149,12 @@
       "ja": "インストール未検出",
       "ko": "설치 감지 안 됨"
     },
+    "未检测到开启定位的第三方浏览器配置（Safari 随系统定位同步失效；受控隔离浏览器启动时自动强制锁死定位）": {
+      "zh-Hant": "未偵測到開啟定位的第三方瀏覽器設定（Safari 隨系統定位同步失效；受控隔離瀏覽器啟動時自動強制鎖死定位）",
+      "en": "No location-enabled third-party browser profiles found (Safari follows System Location Services; controlled browser auto-locks geolocation)",
+      "ja": "位置情報が有効なサードパーティブラウザプロファイルなし（Safari はシステム位置情報に連動、制御ブラウザは自動ロック）",
+      "ko": "위치가 켜진 타사 브라우저 프로필 없음(Safari는 시스템 위치 서비스와 연동되며 제어 브라우저는 자동 잠금됨)"
+    },
     "未检测到独立 CLI": {
       "zh-Hant": "未檢測到獨立 CLI",
       "en": "Standalone CLI not detected",
@@ -17088,6 +17340,12 @@
       "en": "Could not determine default timezone for this region",
       "ja": "この地域の標準タイムゾーンを特定できませんでした",
       "ko": "해당 지역의 기본 시간대를 결정하지 못함"
+    },
+    "未能确认 macOS 系统定位服务开关状态": {
+      "zh-Hant": "未能確認 macOS 系統定位服務開關狀態",
+      "en": "Unable to verify macOS System Location Services status",
+      "ja": "macOS システム位置情報サービスの状態を確認できませんでした",
+      "ko": "macOS 시스템 위치 서비스 상태를 확인할 수 없습니다"
     },
     "未能确认唯一的本机 DNS 监听配置": {
       "zh-Hant": "未能確認唯一的本機 DNS 監聽設定",
@@ -17551,6 +17809,12 @@
       "ja": "この Mac には Claude デスクトップのプロファイルディレクトリがまだありません。先に Claude を起動してログインしてください。",
       "ko": "로컬에 Claude 데스크톱 프로필 디렉터리가 아직 생성되지 않았습니다. 먼저 Claude를 실행해 로그인을 완료하세요."
     },
+    "本机已安装浏览器定位权限只读检查；受控隔离浏览器启动时自动强制锁死定位": {
+      "zh-Hant": "本機已安裝瀏覽器定位權限唯讀檢查；受控隔離瀏覽器啟動時自動強制鎖死定位",
+      "en": "Read-only geolocation audit of installed browsers; controlled isolated browser auto-locks geolocation on launch",
+      "ja": "インストール済ブラウザの位置情報設定の読み取り専用検査。制御分離ブラウザは起動時に自動ロック",
+      "ko": "설치된 브라우저 위치 권한 읽기 전용 점검; 제어 격리 브라우저는 실행 시 위치 권한 자동 잠금"
+    },
     "本机已有 Claude 资料目录，但尚未发现有效登录标记；请打开 Claude 确认登录状态。": {
       "zh-Hant": "本機已有 Claude 資料目錄，但尚未發現有效登入標記；請打開 Claude 確認登入狀態。",
       "en": "Local Claude profile directory exists, but no valid sign-in marker was found. Open Claude to verify sign-in status.",
@@ -17676,6 +17940,12 @@
       "en": "Local notification runner unavailable",
       "ja": "ローカル通知ランナーが利用できません",
       "ko": "로컬 알림 실행기를 사용할 수 없음"
+    },
+    "本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）": {
+      "zh-Hant": "本槽位專屬隔離裝置指紋（切號時與另一槽位完全獨立，防止多號同機關聯）",
+      "en": "Isolated device fingerprint dedicated to this slot (completely independent across slots to prevent multi-account correlation)",
+      "ja": "このスロット専用の分離デバイス指紋（別スロットと完全に独立し、複数アカウントの紐付けを防止）",
+      "ko": "이 슬롯 전용 격리 기기 지문 (계정 전환 시 다른 슬롯과 완전히 독립되어 다중 계정 연관 방지)"
     },
     "本次初始化事务已不再可恢复": {
       "zh-Hant": "本次初始化事務已不再可恢復",
@@ -18229,11 +18499,23 @@
       "ja": "この IP を調査",
       "ko": "이 IP 조회"
     },
+    "查看事件记录与异常详情": {
+      "zh-Hant": "查看事件記錄與異常詳情",
+      "en": "View event log & anomaly details",
+      "ja": "イベント履歴と異常の詳細を表示",
+      "ko": "이벤트 기록 및 이상 세부 정보 보기"
+    },
     "查看代理与连接": {
       "zh-Hant": "查看代理與連接",
       "en": "View Proxy & Connections",
       "ja": "プロキシと接続を表示",
       "ko": "프록시 및 연결 보기"
+    },
+    "查看出口 IP 深度画像与环境诊断": {
+      "zh-Hant": "查看出口 IP 深度畫像與環境診斷",
+      "en": "Inspect egress IP intelligence & environment diagnostics",
+      "ja": "出口 IP 詳細分析と環境診断を表示",
+      "ko": "출구 IP 심층 프로필 및 환경 진단 보기"
     },
     "查看原版可导入资料": {
       "zh-Hant": "查看原版可匯入資料",
@@ -18246,6 +18528,12 @@
       "en": "View and filter key runtime events, gateway logs, and diagnostic export bundles.",
       "ja": "主要な稼働イベント、ゲートウェイ記録、診断エクスポートパッケージを表示・絞り込みます。",
       "ko": "주요 실행 이벤트, 게이트웨이 기록 및 진단 내보내기 패키지를 확인하고 필터링합니다."
+    },
+    "查看实时连接与后台进程状态": {
+      "zh-Hant": "查看即時連接與後台程序狀態",
+      "en": "View live connections & background processes",
+      "ja": "リアルタイム接続とバックグラウンドプロセスを表示",
+      "ko": "실시간 연결 및 백그라운드 프로세스 상태 보기"
     },
     "查看实时链路拓扑、受控 AI 进程活动及网络连接详情。": {
       "zh-Hant": "查看實時鏈路拓撲、受控 AI 程序活動及網路連接詳情。",
@@ -18294,6 +18582,12 @@
       "en": "View listener process, endpoint address, and configuration reference",
       "ja": "待受プロセス、入口アドレス、設定リファレンスを表示",
       "ko": "수신 프로세스, 진입 주소 및 구성 참조 보기"
+    },
+    "查看该应用实时连接与网关状态": {
+      "zh-Hant": "查看該應用即時連接與閘道狀態",
+      "en": "View live connections & gateway status for this app",
+      "ja": "このアプリのリアルタイム接続とゲートウェイ状態を表示",
+      "ko": "이 앱의 실시간 연결 및 게이트웨이 상태 보기"
     },
     "查看该应用连接": {
       "zh-Hant": "查看該應用連接",
@@ -18427,6 +18721,12 @@
       "ja": "クライアント優先言語が en-US であることを確認",
       "ko": "클라이언트 기본 언어가 en-US인지 확인"
     },
+    "核对并重新同步入口": {
+      "zh-Hant": "核對並重新同步入口",
+      "en": "Review & Resync Entry",
+      "ja": "エントリを確認・再同期",
+      "ko": "진입점 확인 및 재동기화"
+    },
     "核对结果": {
       "zh-Hant": "核對結果",
       "en": "Verification Result",
@@ -18468,6 +18768,12 @@
       "en": "Verify & Enable Standalone Built-in VPN",
       "ja": "独立内蔵 VPN を検証して有効化",
       "ko": "독립 내장 VPN 검증 및 활성화"
+    },
+    "核验本机浏览器禁止网站获取位置（受控浏览器自动锁死）": {
+      "zh-Hant": "核驗本機瀏覽器禁止網站取得位置（受控瀏覽器自動鎖死）",
+      "en": "Verify host browsers block site geolocation (auto-locked in controlled browser)",
+      "ja": "ホストブラウザの位置情報ブロックを確認（制御ブラウザは自動ロック）",
+      "ko": "호스트 브라우저의 사이트 위치 차단 확인(제어 브라우저는 자동 잠금)"
     },
     "核验连接中": {
       "zh-Hant": "核驗連接中",
@@ -18649,6 +18955,24 @@
       "ja": "中国の出口が検出されたため、Claude の終了を要求しました。",
       "ko": "중국 출구가 감지되어 Claude 종료를 요청했습니다."
     },
+    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱": {
+      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱",
+      "en": "Detected client process launched directly outside Agent Watch without Seatbelt sandbox protection",
+      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt 制御サンドボックス対象外）",
+      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지됨 (Seatbelt 제어 샌드박스 미적용)"
+    },
+    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」": {
+      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」",
+      "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config",
+      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください",
+      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요"
+    },
+    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」；守护后台心跳本身正常。": {
+      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」；守護後台心跳本身正常。",
+      "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config. Daemon heartbeat itself is healthy.",
+      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください。デーモン心拍自体は正常です。",
+      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요. 데몬 하트비트 자체는 정상입니다."
+    },
     "检测到公网候选与出口不一致": {
       "zh-Hant": "檢測到公網候選與出口不一致",
       "en": "Public candidate mismatch with egress IP detected",
@@ -18666,6 +18990,18 @@
       "en": "Original switcher is running an operation; account was not switched",
       "ja": "オリジナル切替ツールが操作中のため、アカウントを切り替えませんでした",
       "ko": "원본 전환기가 작업 중이어서 계정을 전환하지 않았습니다"
+    },
+    "检测到外部 CLAUDE_CONFIG_DIR 与当前激活槽位不一致，为防止账号串槽已拒绝启动": {
+      "zh-Hant": "檢測到外部 CLAUDE_CONFIG_DIR 與目前啟用槽位不一致，為防止帳號串槽已拒絕啟動",
+      "en": "Detected external CLAUDE_CONFIG_DIR inconsistent with the active slot; launch refused to prevent cross-slot leakage",
+      "ja": "外部 CLAUDE_CONFIG_DIR が現在のアクティブスロットと一致しないため、アカウント混在防止のため起動を拒否しました",
+      "ko": "외부 CLAUDE_CONFIG_DIR이 현재 활성 슬롯과 일치하지 않아 계정 혼용 방지를 위해 실행을 거부했습니다"
+    },
+    "检测到外部切号工具正在操作 ~/.codex 锁文件，为防止凭据撞车已拒绝切换": {
+      "zh-Hant": "檢測到外部切號工具正在操作 ~/.codex 鎖定檔案，為防止憑證衝突已拒絕切換",
+      "en": "Detected an external account switcher locking ~/.codex; switch refused to prevent credential collision",
+      "ja": "外部アカウント切替ツールが ~/.codex ロックファイルを操作中のため、認証情報の競合を防ぐため切替を拒否しました",
+      "ko": "외부 계정 전환 도구가 ~/.codex 잠금 파일을 조작 중이므로 자격 증명 충돌 방지를 위해 전환을 거부했습니다"
     },
     "检测到多个 Claude 桌面主进程，请保留单个实例后再读取": {
       "zh-Hant": "檢測到多個 Claude 桌面主程序，請保留單個實例後再讀取",
@@ -18690,6 +19026,12 @@
       "en": "New app version detected; background runtime components require an upgrade",
       "ja": "新しいバージョンのアプリを検出しました。バックグラウンド実行コンポーネントの同期更新が必要です",
       "ko": "새 버전의 앱이 감지되어 백그라운드 실행 구성요소를 함께 업그레이드해야 합니다"
+    },
+    "检测到未受控实例": {
+      "zh-Hant": "檢測到未受控實例",
+      "en": "Unmanaged Instance Detected",
+      "ja": "未管理インスタンス検出",
+      "ko": "비제어 인스턴스 감지됨"
     },
     "检测到未受控的来源实例": {
       "zh-Hant": "檢測到未受控的來源實例",
@@ -19201,6 +19543,12 @@
       "ja": "別の操作を実行中です。",
       "ko": "다른 작업을 실행 중입니다."
     },
+    "正在执行后台检查，请稍候": {
+      "zh-Hant": "正在執行後台檢查，請稍候",
+      "en": "Background check in progress, please wait",
+      "ja": "バックグラウンド確認を実行中です。しばらくお待ちください",
+      "ko": "백그라운드 확인 중입니다. 잠시만 기다려 주세요"
+    },
     "正在执行安全升级准备流程…": {
       "zh-Hant": "正在執行安全升級準備流程…",
       "en": "Running security update preparation…",
@@ -19284,6 +19632,12 @@
       "en": "Verifying 6 Claude anti-ban safety indicators…",
       "ja": "Claude の 6 つの凍結防止安全指標を検証中…",
       "ko": "Claude 6대 차단 방지 안전 지표 검증 중…"
+    },
+    "正在核验外部前置 VPN 隧道与内置节点连通状态": {
+      "zh-Hant": "正在核驗外部前置 VPN 隧道與內建節點連通狀態",
+      "en": "Verifying external host VPN tunnel and built-in node connectivity",
+      "ja": "外部前置 VPN トンネルと内蔵ノードの疎通を確認中",
+      "ko": "외부 전치 VPN 터널 및 내장 노드 연결 상태 확인 중"
     },
     "正在核验独立内置 VPN 远端连通性": {
       "zh-Hant": "正在核驗獨立內置 VPN 遠端連通性",
@@ -19741,6 +20095,12 @@
       "ja": "サンドボックス適用済み（対象プロセス検証待ち）",
       "ko": "샌드박스 적용됨 (대상 프로세스 검증 대기)"
     },
+    "沙箱已阻断直连 UDP（零公网暴露）": {
+      "zh-Hant": "沙盒已阻斷直連 UDP（零公網暴露）",
+      "en": "Direct UDP blocked by sandbox (zero public exposure)",
+      "ja": "サンドボックスが直接 UDP を遮断済み（公開露出ゼロ）",
+      "ko": "샌드박스가 직접 UDP를 차단함 (공인 노출 제로)"
+    },
     "沙箱注册 Unix 套接字绑定失败": {
       "zh-Hant": "沙箱註冊 Unix 套接字綁定失敗",
       "en": "Failed to bind sandbox registration Unix socket",
@@ -19980,6 +20340,12 @@
       "en": "Invalid measurement context ID",
       "ja": "計測コンテキスト ID が無効です",
       "ko": "유효하지 않은 측정 컨텍스트 ID"
+    },
+    "浏览器定位服务": {
+      "zh-Hant": "瀏覽器定位服務",
+      "en": "Browser Geolocation",
+      "ja": "ブラウザ位置情報サービス",
+      "ko": "브라우저 위치 서비스"
     },
     "海外 AI": {
       "zh-Hant": "海外 AI",
@@ -20328,6 +20694,12 @@
       "en": "Standalone built-in VPN core verified (no TUN · does not affect system VPN)",
       "ja": "独立内蔵 VPN コア検証済み（TUN なし · 本機 VPN に影響しません）",
       "ko": "독립 내장 VPN 코어 검증됨 (TUN 없음 · 시스템 VPN에 영향 없음)"
+    },
+    "独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）": {
+      "zh-Hant": "獨立內建 VPN 受控沙盒已強制阻斷直連 UDP/STUN（零公網暴露）",
+      "en": "Managed built-in VPN sandbox forcibly blocks direct UDP/STUN (zero public exposure)",
+      "ja": "独立内蔵 VPN の管理サンドボックスが直接 UDP/STUN を強制遮断済み（公開露出ゼロ）",
+      "ko": "독립 내장 VPN 제어 샌드박스가 직접 UDP/STUN을 강제 차단함 (공인 노출 제로)"
     },
     "独立内置 VPN 启动或连通性核验失败": {
       "zh-Hant": "獨立內置 VPN 啓動或連通性核驗失敗",
@@ -21241,6 +21613,12 @@
       "ja": "中国本土（CN）の出口は保護対象 AI アカウントのスロット環境として紐付けできません。",
       "ko": "중국 본토(CN) 출구는 보호 대상 AI 계정 슬롯 환경으로 바인딩할 수 없습니다."
     },
+    "禁止网站查看位置（geolocation = 2）": {
+      "zh-Hant": "禁止網站查看位置（geolocation = 2）",
+      "en": "Do not allow sites to see your location (geolocation = 2)",
+      "ja": "サイトに位置情報の取得を許可しない（geolocation = 2）",
+      "ko": "사이트에서 내 위치를 보도록 허용 안 함(geolocation = 2)"
+    },
     "福冈 (Fukuoka)": {
       "zh-Hant": "福岡 (Fukuoka)",
       "en": "Fukuoka (Fukuoka)",
@@ -21829,11 +22207,35 @@
       "ja": "システム読み取り専用サンプリングのタイムアウトまたは通信失敗",
       "ko": "시스템 읽기 전용 샘플링 시간 초과 또는 통신 실패"
     },
+    "系统地理定位": {
+      "zh-Hant": "系統地理定位",
+      "en": "System Location Services",
+      "ja": "システム位置情報サービス",
+      "ko": "시스템 위치 서비스"
+    },
     "系统定义文件路径无效": {
       "zh-Hant": "系統定義檔案路徑無效",
       "en": "Invalid system definition file path",
       "ja": "システム定義ファイルのパスが無効です",
       "ko": "시스템 정의 파일 경로가 유효하지 않습니다"
+    },
+    "系统定位服务已关闭（已阻断 Wi-Fi BSSID 物理定位与自动时区回跳风险）": {
+      "zh-Hant": "系統定位服務已關閉（已阻斷 Wi-Fi BSSID 物理定位與自動時區回跳風險）",
+      "en": "System Location Services is off (Wi-Fi BSSID triangulation & auto-timezone revert blocked)",
+      "ja": "システム位置情報サービスはオフです（Wi-Fi BSSID 測位と自動タイムゾーン変更を防止済）",
+      "ko": "시스템 위치 서비스가 꺼져 있습니다(Wi-Fi BSSID 물리 위치 노출 및 시간대 자동 변경 차단됨)"
+    },
+    "系统定位服务未关闭（当前策略设为仅提醒，建议前往系统设置关闭以防物理位置暴露）": {
+      "zh-Hant": "系統定位服務未關閉（目前策略設為僅提醒，建議前往系統設定關閉以防物理位置暴露）",
+      "en": "System Location Services is on (warn-only policy; turning it off in System Settings is recommended)",
+      "ja": "システム位置情報がオンです（現在は警告のみ。位置漏洩防止のためシステム設定でオフを推奨）",
+      "ko": "시스템 위치 서비스가 켜져 있습니다(현재 경고 전용 정책; 물리 위치 노출 방지를 위해 끄기 권장)"
+    },
+    "系统定位服务未关闭，可能通过周边 Wi-Fi 暴露真实物理位置；请前往系统设置关闭": {
+      "zh-Hant": "系統定位服務未關閉，可能透過周邊 Wi-Fi 暴露真實物理位置；請前往系統設定關閉",
+      "en": "System Location Services is on and may expose physical location via nearby Wi-Fi; turn it off in System Settings",
+      "ja": "システム位置情報がオンのため周辺 Wi-Fi から実際の位置が漏洩する恐れがあります。システム設定でオフにしてください",
+      "ko": "시스템 위치 서비스가 켜져 있어 주변 Wi-Fi로 실제 위치가 노출될 수 있습니다. 시스템 설정에서 꺼주세요"
     },
     "系统已授权": {
       "zh-Hant": "系統已授權",
@@ -23533,6 +23935,18 @@
       "ja": "起動前の実測グローバル IP がバインド済み IP と完全一致することを要求し、1 文字でも異なれば遮断します。",
       "ko": "매번 실행 전 실측 공인 IP가 바인딩된 IP와 정확히 일치해야 하며, 한 자리라도 다르면 차단합니다."
     },
+    "要求浏览器定位已关闭": {
+      "zh-Hant": "要求瀏覽器定位已關閉",
+      "en": "Require Browser Geolocation Off",
+      "ja": "ブラウザの位置情報オフを必須にする",
+      "ko": "브라우저 위치 권한 차단 필수"
+    },
+    "要求系统地理定位已关闭": {
+      "zh-Hant": "要求系統地理定位已關閉",
+      "en": "Require System Location Services Off",
+      "ja": "システム位置情報オフを必須にする",
+      "ko": "시스템 위치 서비스 끄기 필수"
+    },
     "要求：": {
       "zh-Hant": "要求：",
       "en": "Required: ",
@@ -23682,6 +24096,30 @@
       "en": "Failed to parse sandbox registration response",
       "ja": "サンドボックス登録応答の解析に失敗しました",
       "ko": "샌드박스 등록 응답 파싱 실패"
+    },
+    "解绑": {
+      "zh-Hant": "解綁",
+      "en": "Unbind",
+      "ja": "解除",
+      "ko": "해제"
+    },
+    "解绑中…": {
+      "zh-Hant": "解綁中…",
+      "en": "Unbinding…",
+      "ja": "解除中…",
+      "ko": "해제 중…"
+    },
+    "解绑槽位…": {
+      "zh-Hant": "解綁槽位…",
+      "en": "Unbind Slot…",
+      "ja": "スロット解除…",
+      "ko": "슬롯 해제…"
+    },
+    "解绑此槽位存档…": {
+      "zh-Hant": "解綁此槽位存檔…",
+      "en": "Unbind Slot Archive…",
+      "ja": "このスロットのアーカイブを解除…",
+      "ko": "이 슬롯 아카이브 해제…"
     },
     "解除此槽位绑定": {
       "zh-Hant": "解除此槽位綁定",
@@ -24312,6 +24750,12 @@
       "en": "Please re-read the current Claude account",
       "ja": "現在の Claude アカウントを再読み取りしてください",
       "ko": "현재 Claude 계정을 다시 읽어 주세요"
+    },
+    "读取 Codex 会话目录失败": {
+      "zh-Hant": "讀取 Codex 工作階段目錄失敗",
+      "en": "Failed to read Codex session directory",
+      "ja": "Codex セッションディレクトリの読み取りに失敗しました",
+      "ko": "Codex 세션 디렉터리를 읽지 못했습니다"
     },
     "读取中": {
       "zh-Hant": "讀取中",
@@ -25255,6 +25699,12 @@
       "ja": "プロセスは終了しましたが、強制ステップ記録を確認できません",
       "ko": "프로세스가 종료되었으나 강제 단계 기록을 확인할 수 없습니다"
     },
+    "进程归属不完整，未切换账号槽位": {
+      "zh-Hant": "程序歸屬不完整，未切換帳號槽位",
+      "en": "Process ownership inventory incomplete; account slot was not switched",
+      "ja": "プロセス帰属情報が不完全なため、アカウントスロットを切り替えませんでした",
+      "ko": "프로세스 귀속 정보가 불완전하여 계정 슬롯을 전환하지 않았습니다"
+    },
     "进程归属不完整，未生成退出计划": {
       "zh-Hant": "程序歸屬不完整，未生成退出計劃",
       "en": "Process attribution incomplete; quit plan not generated",
@@ -25615,6 +26065,12 @@
       "ja": "Agent Watch を終了",
       "ko": "Agent Watch 종료"
     },
+    "退出 Agent Watch 界面（后台守护按设置独立运行）": {
+      "zh-Hant": "結束 Agent Watch 介面（後台守護按設定獨立執行）",
+      "en": "Quit Agent Watch UI (background daemon continues per settings)",
+      "ja": "Agent Watch 画面を終了（バックグラウンド保護は設定に従い継続）",
+      "ko": "Agent Watch UI 종료 (백그라운드 보호는 설정에 따라 계속 실행됨)"
+    },
     "退出后进程仍在运行": {
       "zh-Hant": "退出後程序仍在運行",
       "en": "Process still running after quit attempt",
@@ -25872,6 +26328,12 @@
       "en": "Channel process identity lost",
       "ja": "チャネルプロセスの身元が失われました",
       "ko": "채널 프로세스 신원 유실됨"
+    },
+    "遍历 Codex 会话目录失败": {
+      "zh-Hant": "走訪 Codex 工作階段目錄失敗",
+      "en": "Failed to traverse Codex session directory",
+      "ja": "Codex セッションディレクトリの走査に失敗しました",
+      "ko": "Codex 세션 디렉터리를 탐색하지 못했습니다"
     },
     "遍历会话存储目录失败": {
       "zh-Hant": "遍歷會話存儲目錄失敗",
@@ -26496,6 +26958,12 @@
       "en": "Prevents direct IPv6 bypass on dual-stack networks",
       "ja": "デュアルスタック環境での IPv6 バイパス直結を防止",
       "ko": "듀얼 스택 네트워크에서 IPv6 우회 직결 방지"
+    },
+    "阻断 CoreLocation Wi-Fi 定位与自动时区回跳": {
+      "zh-Hant": "阻斷 CoreLocation Wi-Fi 定位與自動時區回跳",
+      "en": "Block CoreLocation Wi-Fi geolocation & automatic timezone revert",
+      "ja": "CoreLocation Wi-Fi 測位とタイムゾーン自動巻き戻りを防止",
+      "ko": "CoreLocation Wi-Fi 위치 측정 및 시간대 자동 복귀 차단"
     },
     "阻断时出口：": {
       "zh-Hant": "阻斷時出口：",
@@ -27540,396 +28008,6 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
-    },
-    "本槽位专属隔离设备指纹（切号时与另一槽位完全独立，防止多号同机关联）": {
-      "zh-Hant": "本槽位專屬隔離裝置指紋（切號時與另一槽位完全獨立，防止多號同機關聯）",
-      "en": "Isolated device fingerprint dedicated to this slot (completely independent across slots to prevent multi-account correlation)",
-      "ja": "このスロット専用の分離デバイス指紋（別スロットと完全に独立し、複数アカウントの紐付けを防止）",
-      "ko": "이 슬롯 전용 격리 기기 지문 (계정 전환 시 다른 슬롯과 완전히 독립되어 다중 계정 연관 방지)"
-    },
-    "外部启动 · 未纳入沙箱": {
-      "zh-Hant": "外部啓動 · 未納入沙箱",
-      "en": "External Launch · Unsandboxed",
-      "ja": "外部起動 · サンドボックス対象外",
-      "ko": "외부 실행 · 샌드박스 미적용"
-    },
-    "外部直接启动 · 未纳入沙箱": {
-      "zh-Hant": "外部直接啓動 · 未納入沙箱",
-      "en": "Launched Externally · Unsandboxed",
-      "ja": "外部から直接起動 · サンドボックス対象外",
-      "ko": "외부 직접 실행 · 샌드박스 미적용"
-    },
-    "受控启动或开启 Dock 自动进沙箱后全程受保护": {
-      "zh-Hant": "受控啓動或開啓 Dock 自動進沙箱後全程受保護",
-      "en": "Fully protected when using Controlled Launch or enabling Dock Sandbox Auto-Takeover",
-      "ja": "制御付き起動または Dock 自動サンドボックス引継ぎを有効にすると常時保護されます",
-      "ko": "제어 실행 또는 Dock 자동 샌드박스 전환 활성화 시 전 과정 보호됨"
-    },
-    "Seatbelt 通道监管状态": {
-      "zh-Hant": "Seatbelt 通道監管狀態",
-      "en": "Seatbelt Channel Supervision State",
-      "ja": "Seatbelt チャネル監視状態",
-      "ko": "Seatbelt 채널 감독 상태"
-    },
-    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱": {
-      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱",
-      "en": "Detected client process launched directly outside Agent Watch without Seatbelt sandbox protection",
-      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt 制御サンドボックス対象外）",
-      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지됨 (Seatbelt 제어 샌드박스 미적용)"
-    },
-    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」": {
-      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」",
-      "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config",
-      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください",
-      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요"
-    },
-    "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」；守护后台心跳本身正常。": {
-      "zh-Hant": "檢測到從外部直接啓動的用戶端程序，未納入 Seatbelt 受控沙箱；請關閉後使用「受控啓動」，或在專屬設定中開啓「Dock 原版圖標點擊自動進 Seatbelt 沙箱」；守護後台心跳本身正常。",
-      "en": "Detected client process launched externally outside the Seatbelt sandbox; close it and use \"Controlled Launch\", or enable \"Clicking original Dock icon launches into Seatbelt sandbox\" in Config. Daemon heartbeat itself is healthy.",
-      "ja": "外部から直接起動されたクライアントプロセスを検出しました（Seatbelt サンドボックス対象外）。終了して「制御付き起動」を使うか、専用設定で「Dock 公式アイコンクリックで Seatbelt サンドボックスへ自動移行」を有効にしてください。デーモン心拍自体は正常です。",
-      "ko": "외부에서 직접 실행된 클라이언트 프로세스가 감지되어 Seatbelt 샌드박스가 적용되지 않았습니다. 종료 후 '제어 실행'을 사용하거나 전용 구성에서 'Dock 원본 아이콘 클릭 시 Seatbelt 샌드박스로 자동 전환'을 켜세요. 데몬 하트비트 자체는 정상입니다."
-    },
-    "独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）": {
-      "zh-Hant": "獨立內建 VPN 受控沙盒已強制阻斷直連 UDP/STUN（零公網暴露）",
-      "en": "Managed built-in VPN sandbox forcibly blocks direct UDP/STUN (zero public exposure)",
-      "ja": "独立内蔵 VPN の管理サンドボックスが直接 UDP/STUN を強制遮断済み（公開露出ゼロ）",
-      "ko": "독립 내장 VPN 제어 샌드박스가 직접 UDP/STUN을 강제 차단함 (공인 노출 제로)"
-    },
-    "UDP 已被上游节点或隧道关闭（零公网暴露）": {
-      "zh-Hant": "UDP 已被上游節點或隧道關閉（零公網暴露）",
-      "en": "UDP disabled by upstream node or tunnel (zero public exposure)",
-      "ja": "上流ノードまたはトンネルにより UDP 無効化済み（公開露出ゼロ）",
-      "ko": "상위 노드 또는 터널에서 UDP가 비활성화됨 (공인 노출 제로)"
-    },
-    "沙箱已阻断直连 UDP（零公网暴露）": {
-      "zh-Hant": "沙盒已阻斷直連 UDP（零公網暴露）",
-      "en": "Direct UDP blocked by sandbox (zero public exposure)",
-      "ja": "サンドボックスが直接 UDP を遮断済み（公開露出ゼロ）",
-      "ko": "샌드박스가 직접 UDP를 차단함 (공인 노출 제로)"
-    },
-    "UDP 已关闭/阻断（零公网暴露）": {
-      "zh-Hant": "UDP 已關閉/阻斷（零公網暴露）",
-      "en": "UDP disabled/blocked (zero public exposure)",
-      "ja": "UDP 無効化・遮断済み（公開露出ゼロ）",
-      "ko": "UDP 비활성화/차단됨 (공인 노출 제로)"
-    },
-    "借道前置隧道 · 外部 VPN 未启动": {
-      "zh-Hant": "借道前置隧道 · 外部 VPN 未啟動",
-      "en": "Host Relay · External VPN Inactive",
-      "ja": "ホスト前置トンネル · 外部 VPN 未起動",
-      "ko": "호스트 전치 터널 · 외부 VPN 미실행"
-    },
-    "借道本机前置隧道（自动对接外部 VPN 隧道或 TUN · 仅纯海外裸家宽使用）": {
-      "zh-Hant": "借道本機前置隧道（自動對接外部 VPN 隧道或 TUN · 僅純海外裸家寬使用）",
-      "en": "Relay via Host VPN (Auto-chains external VPN proxy or TUN · Bare overseas residential only)",
-      "ja": "本機前置トンネル経由（外部 VPN プロキシまたは TUN に自動接続 · 海外生住宅回線専用）",
-      "ko": "호스트 전치 터널 경유 (외부 VPN 프록시 또는 TUN 자동 연결 · 순수 해외 가정용 IP 전용)"
-    },
-    "已开启「借道本机前置隧道」，但未检测到外部 VPN 运行（无外部代理隧道或 TUN 网卡）。请先启动外部前置 VPN，或切换回「单跳直出」；已阻断本机网卡直连以保护裸家宽节点。": {
-      "zh-Hant": "已開啟「借道本機前置隧道」，但未檢測到外部 VPN 運行（無外部代理隧道或 TUN 網卡）。請先啟動外部前置 VPN，或切換回「單跳直出」；已阻斷本機網卡直連以保護裸家寬節點。",
-      "en": "\"Relay via Host VPN\" is enabled, but no external VPN is running (no local proxy tunnel or TUN interface). Start your external VPN first or switch back to \"Single-Hop Direct\"; direct physical NIC dialing is blocked to protect bare residential nodes.",
-      "ja": "「本機前置トンネル経由」が有効ですが、実行中の外部 VPN（ローカルプロキシまたは TUN）が検出されません。先に外部 VPN を起動するか「単一ホップ直出」に戻してください。生住宅ノード保護のため物理 NIC 直結を遮断しています。",
-      "ko": "\"호스트 전치 터널 경유\"가 켜져 있으나 실행 중인 외부 VPN(로컬 프록시 또는 TUN)이 감지되지 않았습니다. 먼저 외부 VPN을 시작하거나 \"단일 홉 직출\"로 전환하세요. 가정용 노드 보호를 위해 물리 랜카드 직결이 차단되었습니다."
-    },
-    "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（已阻断网卡直连）": {
-      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置 VPN 未啟動（已阻斷網卡直連）",
-      "en": "\"Relay via Host VPN\" enabled, but external VPN is not running (direct NIC blocked)",
-      "ja": "「本機前置トンネル経由」有効・外部 VPN 未起動（物理 NIC 直結遮断中）",
-      "ko": "\"호스트 전치 터널 경유\" 활성화됨, 외부 VPN 미실행 (물리 랜카드 직결 차단됨)"
-    },
-    "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（无本地代理隧道或 TUN 网卡）": {
-      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置 VPN 未啟動（無本地代理隧道或 TUN 網卡）",
-      "en": "\"Relay via Host VPN\" enabled, but external VPN is not running (no local proxy tunnel or TUN interface)",
-      "ja": "「本機前置トンネル経由」有効・外部 VPN 未起動（ローカルプロキシまたは TUN なし）",
-      "ko": "\"호스트 전치 터널 경유\" 활성화됨, 외부 VPN 미실행 (로컬 프록시 또는 TUN 없음)"
-    },
-    "正在核验外部前置 VPN 隧道与内置节点连通状态": {
-      "zh-Hant": "正在核驗外部前置 VPN 隧道與內建節點連通狀態",
-      "en": "Verifying external host VPN tunnel and built-in node connectivity",
-      "ja": "外部前置 VPN トンネルと内蔵ノードの疎通を確認中",
-      "ko": "외부 전치 VPN 터널 및 내장 노드 연결 상태 확인 중"
-    },
-    "已切换为「借道本机前置隧道」；当前尚未检测到外部 VPN 运行，请先启动外部前置 VPN（已阻断网卡直连）。": {
-      "zh-Hant": "已切換為「借道本機前置隧道」；當前尚未檢測到外部 VPN 運行，請先啟動外部前置 VPN（已阻斷網卡直連）。",
-      "en": "Switched to \"Relay via Host VPN\"; no external VPN detected yet—please start your external VPN first (direct NIC blocked).",
-      "ja": "「本機前置トンネル経由」に切り替えました。外部 VPN が未検出のため、先に外部 VPN を起動してください（物理 NIC 直結遮断中）。",
-      "ko": "\"호스트 전치 터널 경유\"로 전환되었습니다. 아직 외부 VPN이 감지되지 않았으니 먼저 외부 VPN을 시작하세요 (물리 랜카드 직결 차단됨)."
-    },
-    "同步中…": {
-      "zh-Hant": "同步中…",
-      "en": "Syncing…",
-      "ja": "同期中…",
-      "ko": "동기화 중…"
-    },
-    "当前出口 IP 与会话基准不一致，不能在同一会话内自动恢复通道": {
-      "zh-Hant": "當前出口 IP 與工作階段基準不一致，不能在同一工作階段內自動恢復通道",
-      "en": "Current egress IP differs from the session baseline; channel cannot be auto-recovered within the same session",
-      "ja": "現在の出口 IP がセッション基準と一致しないため、同一セッション内でチャネルを自動復旧できません",
-      "ko": "현재 출구 IP가 세션 기준과 일치하지 않아 동일 세션 내에서 채널을 자동 복구할 수 없습니다"
-    },
-    "Cloudflare 与 ipquery.io 备用出口资料不一致": {
-      "zh-Hant": "Cloudflare 與 ipquery.io 備用出口資料不一致",
-      "en": "Cloudflare trace and ipquery.io fallback egress metadata disagree",
-      "ja": "Cloudflare トレースと ipquery.io 予備出口情報が一致しません",
-      "ko": "Cloudflare 추적과 ipquery.io 예비 출구 정보가 일치하지 않습니다"
-    },
-    "已授权免密": {
-      "zh-Hant": "已授權免密",
-      "en": "Authorized (No Password)",
-      "ja": "認証済み（パスワード不要）",
-      "ko": "인증됨(비밀번호 불필요)"
-    },
-    "应用变更期间本地配置已被更新，请刷新预览后重试": {
-      "zh-Hant": "套用變更期間本機設定已被更新，請重新整理預覽後重試",
-      "en": "Local configuration changed while applying updates; refresh preview and try again",
-      "ja": "変更適用中にローカル設定が更新されました。プレビューを更新して再試行してください",
-      "ko": "변경 적용 중 로컬 구성이 업데이트되었습니다. 미리보기를 새로고침한 후 다시 시도하세요"
-    },
-    "读取 Codex 会话目录失败": {
-      "zh-Hant": "讀取 Codex 工作階段目錄失敗",
-      "en": "Failed to read Codex session directory",
-      "ja": "Codex セッションディレクトリの読み取りに失敗しました",
-      "ko": "Codex 세션 디렉터리를 읽지 못했습니다"
-    },
-    "创建 Codex 槽位隔离目录失败": {
-      "zh-Hant": "建立 Codex 槽位隔離目錄失敗",
-      "en": "Failed to create Codex slot isolation directory",
-      "ja": "Codex スロット隔離ディレクトリの作成に失敗しました",
-      "ko": "Codex 슬롯 격리 디렉터리를 생성하지 못했습니다"
-    },
-    "遍历 Codex 会话目录失败": {
-      "zh-Hant": "走訪 Codex 工作階段目錄失敗",
-      "en": "Failed to traverse Codex session directory",
-      "ja": "Codex セッションディレクトリの走査に失敗しました",
-      "ko": "Codex 세션 디렉터리를 탐색하지 못했습니다"
-    },
-    "提交 Codex 槽位会话存档失败": {
-      "zh-Hant": "提交 Codex 槽位工作階段存檔失敗",
-      "en": "Failed to commit Codex slot session archive",
-      "ja": "Codex スロットセッションアーカイブの確定に失敗しました",
-      "ko": "Codex 슬롯 세션 아카이브 커밋에 실패했습니다"
-    },
-    "检测到外部切号工具正在操作 ~/.codex 锁文件，为防止凭据撞车已拒绝切换": {
-      "zh-Hant": "檢測到外部切號工具正在操作 ~/.codex 鎖定檔案，為防止憑證衝突已拒絕切換",
-      "en": "Detected an external account switcher locking ~/.codex; switch refused to prevent credential collision",
-      "ja": "外部アカウント切替ツールが ~/.codex ロックファイルを操作中のため、認証情報の競合を防ぐため切替を拒否しました",
-      "ko": "외부 계정 전환 도구가 ~/.codex 잠금 파일을 조작 중이므로 자격 증명 충돌 방지를 위해 전환을 거부했습니다"
-    },
-    "检测到外部 CLAUDE_CONFIG_DIR 与当前激活槽位不一致，为防止账号串槽已拒绝启动": {
-      "zh-Hant": "檢測到外部 CLAUDE_CONFIG_DIR 與目前啟用槽位不一致，為防止帳號串槽已拒絕啟動",
-      "en": "Detected external CLAUDE_CONFIG_DIR inconsistent with the active slot; launch refused to prevent cross-slot leakage",
-      "ja": "外部 CLAUDE_CONFIG_DIR が現在のアクティブスロットと一致しないため、アカウント混在防止のため起動を拒否しました",
-      "ko": "외부 CLAUDE_CONFIG_DIR이 현재 활성 슬롯과 일치하지 않아 계정 혼용 방지를 위해 실행을 거부했습니다"
-    },
-    "进程归属不完整，未切换账号槽位": {
-      "zh-Hant": "程序歸屬不完整，未切換帳號槽位",
-      "en": "Process ownership inventory incomplete; account slot was not switched",
-      "ja": "プロセス帰属情報が不完全なため、アカウントスロットを切り替えませんでした",
-      "ko": "프로세스 귀속 정보가 불완전하여 계정 슬롯을 전환하지 않았습니다"
-    },
-    "解绑": {
-      "zh-Hant": "解綁",
-      "en": "Unbind",
-      "ja": "解除",
-      "ko": "해제"
-    },
-    "解绑中…": {
-      "zh-Hant": "解綁中…",
-      "en": "Unbinding…",
-      "ja": "解除中…",
-      "ko": "해제 중…"
-    },
-    "解绑槽位…": {
-      "zh-Hant": "解綁槽位…",
-      "en": "Unbind Slot…",
-      "ja": "スロット解除…",
-      "ko": "슬롯 해제…"
-    },
-    "解绑此槽位存档…": {
-      "zh-Hant": "解綁此槽位存檔…",
-      "en": "Unbind Slot Archive…",
-      "ja": "このスロットのアーカイブを解除…",
-      "ko": "이 슬롯 아카이브 해제…"
-    },
-    "更新保存当前登录至此槽": {
-      "zh-Hant": "更新保存當前登入至此槽",
-      "en": "Update Slot with Current Sign-In",
-      "ja": "現在のログインでこのスロットを更新保存",
-      "ko": "현재 로그인을 이 슬롯에 업데이트 저장"
-    },
-    "一键解除本槽位的专属 IP 与环境绑定（恢复沿用全局环境设置）": {
-      "zh-Hant": "一鍵解除本槽位的專屬 IP 與環境綁定（恢復沿用全局環境設置）",
-      "en": "Unbind this slot's dedicated IP and environment settings in one click (revert to global environment).",
-      "ja": "このスロットの専用 IP と環境バインドをワンクリックで解除します（グローバル環境設定に戻ります）。",
-      "ko": "이 슬롯의 전용 IP 및 환경 바인딩을 원클릭으로 해제합니다(전역 환경 설정으로 복원)."
-    },
-    "更新保存当前登录凭据，或解绑此槽位存档（不影响本机当前登录状态）": {
-      "zh-Hant": "更新保存當前登入憑據，或解綁此槽位存檔（不影響本機當前登入狀態）",
-      "en": "Update saved credentials from active sign-in, or unbind this slot archive (keeps current local sign-in intact).",
-      "ja": "現在のログイン資格情報を更新保存するか、このスロットのアーカイブを解除します（現在のローカルログイン状態は維持されます）。",
-      "ko": "현재 로그인 자격 증명을 업데이트 저장하거나 이 슬롯 아카이브를 해제합니다(현재 로컬 로그인 상태 유지)."
-    },
-    "官方图标已接管": {
-      "zh-Hant": "官方圖標已接管",
-      "en": "Official Icon Adopted",
-      "ja": "公式アイコン自動保護",
-      "ko": "공식 아이콘 자동 보호"
-    },
-    "检测到未受控实例": {
-      "zh-Hant": "檢測到未受控實例",
-      "en": "Unmanaged Instance Detected",
-      "ja": "未管理インスタンス検出",
-      "ko": "비제어 인스턴스 감지됨"
-    },
-    "核对并重新同步入口": {
-      "zh-Hant": "核對並重新同步入口",
-      "en": "Review & Resync Entry",
-      "ja": "エントリを確認・再同期",
-      "ko": "진입점 확인 및 재동기화"
-    },
-    "系统地理定位": {
-      "zh-Hant": "系統地理定位",
-      "en": "System Location Services",
-      "ja": "システム位置情報サービス",
-      "ko": "시스템 위치 서비스"
-    },
-    "浏览器定位服务": {
-      "zh-Hant": "瀏覽器定位服務",
-      "en": "Browser Geolocation",
-      "ja": "ブラウザ位置情報サービス",
-      "ko": "브라우저 위치 서비스"
-    },
-    "要求系统地理定位已关闭": {
-      "zh-Hant": "要求系統地理定位已關閉",
-      "en": "Require System Location Services Off",
-      "ja": "システム位置情報オフを必須にする",
-      "ko": "시스템 위치 서비스 끄기 필수"
-    },
-    "阻断 CoreLocation Wi-Fi 定位与自动时区回跳": {
-      "zh-Hant": "阻斷 CoreLocation Wi-Fi 定位與自動時區回跳",
-      "en": "Block CoreLocation Wi-Fi geolocation & automatic timezone revert",
-      "ja": "CoreLocation Wi-Fi 測位とタイムゾーン自動巻き戻りを防止",
-      "ko": "CoreLocation Wi-Fi 위치 측정 및 시간대 자동 복귀 차단"
-    },
-    "要求浏览器定位已关闭": {
-      "zh-Hant": "要求瀏覽器定位已關閉",
-      "en": "Require Browser Geolocation Off",
-      "ja": "ブラウザの位置情報オフを必須にする",
-      "ko": "브라우저 위치 권한 차단 필수"
-    },
-    "核验本机浏览器禁止网站获取位置（受控浏览器自动锁死）": {
-      "zh-Hant": "核驗本機瀏覽器禁止網站取得位置（受控瀏覽器自動鎖死）",
-      "en": "Verify host browsers block site geolocation (auto-locked in controlled browser)",
-      "ja": "ホストブラウザの位置情報ブロックを確認（制御ブラウザは自動ロック）",
-      "ko": "호스트 브라우저의 사이트 위치 차단 확인(제어 브라우저는 자동 잠금)"
-    },
-    "前往关闭系统定位…": {
-      "zh-Hant": "前往關閉系統定位…",
-      "en": "Open Location Settings…",
-      "ja": "システム位置情報をオフにする…",
-      "ko": "시스템 위치 서비스 끄러 가기…"
-    },
-    "前往关闭定位…": {
-      "zh-Hant": "前往關閉定位…",
-      "en": "Turn Off Location…",
-      "ja": "位置情報をオフにする…",
-      "ko": "위치 서비스 끄기…"
-    },
-    "关闭后点击重新检查": {
-      "zh-Hant": "關閉後點擊重新檢查",
-      "en": "Click Re-check after turning off",
-      "ja": "オフにした後に再チェックをクリック",
-      "ko": "끈 후 다시 확인을 클릭하세요"
-    },
-    "复制定位设置地址": {
-      "zh-Hant": "複製定位設定位址",
-      "en": "Copy Location Settings URL",
-      "ja": "位置情報設定 URL をコピー",
-      "ko": "위치 설정 주소 복사"
-    },
-    "已复制设置地址": {
-      "zh-Hant": "已複製設定位址",
-      "en": "Settings URL Copied",
-      "ja": "設定 URL をコピーしました",
-      "ko": "설정 주소 복사됨"
-    },
-    "复制浏览器定位设置": {
-      "zh-Hant": "複製瀏覽器定位設定",
-      "en": "Copy Browser Location URL",
-      "ja": "ブラウザ位置情報設定をコピー",
-      "ko": "브라우저 위치 설정 복사"
-    },
-    "出口地区非高危区 · 时区/地区格式/定位关闭/IPv6 与环境设置一致": {
-      "zh-Hant": "出口地區非高危區 · 時區/地區格式/定位關閉/IPv6 與環境設定一致",
-      "en": "Safe egress region · Timezone, locale, geolocation off & IPv6 aligned",
-      "ja": "安全な出口地域 · タイムゾーン/地域形式/位置情報オフ/IPv6 が整合",
-      "ko": "안전한 출구 지역 · 시간대/지역 형식/위치 끔/IPv6 일치"
-    },
-    "系统定位服务已关闭（已阻断 Wi-Fi BSSID 物理定位与自动时区回跳风险）": {
-      "zh-Hant": "系統定位服務已關閉（已阻斷 Wi-Fi BSSID 物理定位與自動時區回跳風險）",
-      "en": "System Location Services is off (Wi-Fi BSSID triangulation & auto-timezone revert blocked)",
-      "ja": "システム位置情報サービスはオフです（Wi-Fi BSSID 測位と自動タイムゾーン変更を防止済）",
-      "ko": "시스템 위치 서비스가 꺼져 있습니다(Wi-Fi BSSID 물리 위치 노출 및 시간대 자동 변경 차단됨)"
-    },
-    "系统定位服务未关闭，可能通过周边 Wi-Fi 暴露真实物理位置；请前往系统设置关闭": {
-      "zh-Hant": "系統定位服務未關閉，可能透過周邊 Wi-Fi 暴露真實物理位置；請前往系統設定關閉",
-      "en": "System Location Services is on and may expose physical location via nearby Wi-Fi; turn it off in System Settings",
-      "ja": "システム位置情報がオンのため周辺 Wi-Fi から実際の位置が漏洩する恐れがあります。システム設定でオフにしてください",
-      "ko": "시스템 위치 서비스가 켜져 있어 주변 Wi-Fi로 실제 위치가 노출될 수 있습니다. 시스템 설정에서 꺼주세요"
-    },
-    "系统定位服务未关闭（当前策略设为仅提醒，建议前往系统设置关闭以防物理位置暴露）": {
-      "zh-Hant": "系統定位服務未關閉（目前策略設為僅提醒，建議前往系統設定關閉以防物理位置暴露）",
-      "en": "System Location Services is on (warn-only policy; turning it off in System Settings is recommended)",
-      "ja": "システム位置情報がオンです（現在は警告のみ。位置漏洩防止のためシステム設定でオフを推奨）",
-      "ko": "시스템 위치 서비스가 켜져 있습니다(현재 경고 전용 정책; 물리 위치 노출 방지를 위해 끄기 권장)"
-    },
-    "未能确认 macOS 系统定位服务开关状态": {
-      "zh-Hant": "未能確認 macOS 系統定位服務開關狀態",
-      "en": "Unable to verify macOS System Location Services status",
-      "ja": "macOS システム位置情報サービスの状態を確認できませんでした",
-      "ko": "macOS 시스템 위치 서비스 상태를 확인할 수 없습니다"
-    },
-    "macOS CoreLocation 系统总开关": {
-      "zh-Hant": "macOS CoreLocation 系統總開關",
-      "en": "macOS CoreLocation master switch",
-      "ja": "macOS CoreLocation マスタースイッチ",
-      "ko": "macOS CoreLocation 마스터 스위치"
-    },
-    "关闭系统定位（阻断 Wi-Fi BSSID 定位与时区跳变）": {
-      "zh-Hant": "關閉系統定位（阻斷 Wi-Fi BSSID 定位與時區跳變）",
-      "en": "Turn off System Location Services (blocks Wi-Fi BSSID location & timezone drift)",
-      "ja": "システム位置情報オフ（Wi-Fi BSSID 測位とタイムゾーン変動を防止）",
-      "ko": "시스템 위치 끄기(Wi-Fi BSSID 위치 측정 및 시간대 변경 차단)"
-    },
-    "禁止网站查看位置（geolocation = 2）": {
-      "zh-Hant": "禁止網站查看位置（geolocation = 2）",
-      "en": "Do not allow sites to see your location (geolocation = 2)",
-      "ja": "サイトに位置情報の取得を許可しない（geolocation = 2）",
-      "ko": "사이트에서 내 위치를 보도록 허용 안 함(geolocation = 2)"
-    },
-    "已装浏览器 Preferences / Firefox prefs.js（受控浏览器自动锁死）": {
-      "zh-Hant": "已裝瀏覽器 Preferences / Firefox prefs.js（受控瀏覽器自動鎖死）",
-      "en": "Installed browser Preferences / Firefox prefs.js (auto-locked in controlled browser)",
-      "ja": "インストール済ブラウザ Preferences / Firefox prefs.js（制御ブラウザは自動ロック）",
-      "ko": "설치된 브라우저 Preferences / Firefox prefs.js(제어 브라우저는 자동 잠금)"
-    },
-    "本机已安装浏览器定位权限只读检查；受控隔离浏览器启动时自动强制锁死定位": {
-      "zh-Hant": "本機已安裝瀏覽器定位權限唯讀檢查；受控隔離瀏覽器啟動時自動強制鎖死定位",
-      "en": "Read-only geolocation audit of installed browsers; controlled isolated browser auto-locks geolocation on launch",
-      "ja": "インストール済ブラウザの位置情報設定の読み取り専用検査。制御分離ブラウザは起動時に自動ロック",
-      "ko": "설치된 브라우저 위치 권한 읽기 전용 점검; 제어 격리 브라우저는 실행 시 위치 권한 자동 잠금"
-    },
-    "已受控锁死": {
-      "zh-Hant": "已受控鎖死",
-      "en": "Auto-Locked",
-      "ja": "制御ロック済",
-      "ko": "제어 잠금됨"
-    },
-    "未检测到开启定位的第三方浏览器配置（Safari 随系统定位同步失效；受控隔离浏览器启动时自动强制锁死定位）": {
-      "zh-Hant": "未偵測到開啟定位的第三方瀏覽器設定（Safari 隨系統定位同步失效；受控隔離瀏覽器啟動時自動強制鎖死定位）",
-      "en": "No location-enabled third-party browser profiles found (Safari follows System Location Services; controlled browser auto-locks geolocation)",
-      "ja": "位置情報が有効なサードパーティブラウザプロファイルなし（Safari はシステム位置情報に連動、制御ブラウザは自動ロック）",
-      "ko": "위치가 켜진 타사 브라우저 프로필 없음(Safari는 시스템 위치 서비스와 연동되며 제어 브라우저는 자동 잠금됨)"
     }
   },
   "templates": [

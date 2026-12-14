@@ -46,16 +46,22 @@ pub fn collect<R: ReadRunner>(
     }
     let observer = Observer { runner };
     let mut unavailable = Vec::new();
-    let before = match observer.identities(
+    let (before, before_exited) = match observer.identities_with_exited(
         &requested.values().cloned().collect::<Vec<_>>(),
         "activity-before",
     ) {
         Ok(value) => value,
         Err(_) => {
             unavailable.push("identity_before_unavailable");
-            BTreeMap::new()
+            (BTreeMap::new(), BTreeSet::new())
         }
     };
+    if before.is_empty()
+        && unavailable.is_empty()
+        && requested.keys().all(|pid| before_exited.contains(pid))
+    {
+        return json!({"schema":1,"state":"no_targets","targets":[],"files":{"state":"no_targets","rows":[]},"bytes":{"state":"no_targets","rows":[]},"services":service_sample(runner, active),"unavailable":[]});
+    }
     let sampled: Vec<u32> = before.keys().copied().collect();
     let file_pids = sampled
         .iter()
@@ -76,14 +82,14 @@ pub fn collect<R: ReadRunner>(
     } else {
         byte_sample(runner, &sampled)
     };
-    let after = match observer.identities(
+    let (after, after_exited) = match observer.identities_with_exited(
         &requested.values().cloned().collect::<Vec<_>>(),
         "activity-after",
     ) {
         Ok(value) => value,
         Err(_) => {
             unavailable.push("identity_after_unavailable");
-            BTreeMap::new()
+            (BTreeMap::new(), BTreeSet::new())
         }
     };
     let stable: BTreeSet<u32> = before
@@ -95,6 +101,15 @@ pub fn collect<R: ReadRunner>(
                 .map(|_| *pid)
         })
         .collect();
+    if stable.is_empty()
+        && !unavailable.contains(&"identity_before_unavailable")
+        && !unavailable.contains(&"identity_after_unavailable")
+        && requested
+            .keys()
+            .all(|pid| before_exited.contains(pid) || after_exited.contains(pid))
+    {
+        return json!({"schema":1,"state":"no_targets","targets":[],"files":{"state":"no_targets","rows":[]},"bytes":{"state":"no_targets","rows":[]},"services":service_sample(runner, active),"unavailable":[]});
+    }
     // A target missing from `after` means one of two things that this layer
     // cannot tell apart: the process exited, or its identity changed.
     // `Observer::identities` only returns rows that still match the requested
@@ -535,5 +550,48 @@ mod tests {
         assert!(!value["unavailable"]
             .to_string()
             .contains("identity_unverified"));
+    }
+
+    struct CleanExitFake;
+    impl ReadRunner for CleanExitFake {
+        fn run(&self, command: ReadCommand, input: &[u8], _: Duration, _: usize) -> Result<Output> {
+            let now = crate::native::now();
+            match command {
+                ReadCommand::Observer(ObserverAction::Identities) => {
+                    let request: Value = serde_json::from_slice(input).unwrap();
+                    let rows = request["targets"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|value| {
+                            json!({"pid":value["pid"],"state":"unknown","code":"process_exited"})
+                        })
+                        .collect::<Vec<_>>();
+                    Ok(Output {
+                        status: 0,
+                        stderr: vec![],
+                        stdout: serde_json::to_vec(&json!({
+                            "schema": 1,
+                            "status": "ok",
+                            "uid": 501,
+                            "started_at": now,
+                            "finished_at": now,
+                            "round_id": request["round_id"],
+                            "identities": rows
+                        }))
+                        .unwrap(),
+                    })
+                }
+                ReadCommand::LaunchctlList => out("PID Status Label\n"),
+                _ => Err(CoreError::new("unexpected", "unexpected")),
+            }
+        }
+    }
+
+    #[test]
+    fn all_requested_targets_exiting_cleanly_returns_no_targets_instead_of_degraded() {
+        let value = collect(&CleanExitFake, Path::new("/Users/a"), &[id(7)], &[]);
+        assert_eq!(value["state"], "no_targets");
+        assert!(value["unavailable"].as_array().unwrap().is_empty());
     }
 }

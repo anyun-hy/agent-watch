@@ -1886,10 +1886,13 @@
 "前台诊断日志不完整" = "Frontend diagnostic log incomplete";
 "前往 VPN 与节点切换" = "Go to VPN & Node Switcher";
 "前往 VPN 与节点管理" = "Manage VPN & Nodes";
+"前往 VPN 与节点管理生效通道" = "Manage active tunnel in VPN & Nodes";
 "前往保护与设置" = "Go to Protection & Settings";
 "前往关闭定位…" = "Turn Off Location…";
 "前往关闭系统定位…" = "Open Location Settings…";
 "前往同步环境设置 →" = "Sync Environment Settings →";
+"前往启动与账号启动应用或切换槽位" = "Open Launch & Accounts to launch app or switch slots";
+"前往启动与账号管理槽位" = "Manage profile slots in Launch & Accounts";
 "前往环境状态对齐时区 ↗" = "Align Timezone in Environment ↗";
 "前往管理或启用独立内置 VPN →" = "Manage or Enable Built-in VPN →";
 "剩余流量" = "Remaining Data";
@@ -2586,6 +2589,7 @@
 "复制原生运行组件并注册后台采集任务（io.local.watchpanel.agent）" = "Copy native runtime components & register collector job (io.local.watchpanel.agent)";
 "复制定位设置地址" = "Copy Location Settings URL";
 "复制归属信息" = "Copy Attribution Info";
+"复制当前出口 IP" = "Copy current egress IP";
 "复制当前出口公网 IP" = "Copy Current Public Egress IP";
 "复制期间更新组件发生变化" = "Update component changed during copy";
 "复制本项完整检测依据" = "Copy full check evidence";
@@ -2651,6 +2655,7 @@
 "存在拦截隐患" = "Interception Risk Present";
 "存在明显匿名代理或滥用关联" = "Clear anonymous proxy or abuse correlation found";
 "存在未保存的策略草稿，请先保存或撤销后再启动。" = "Unsaved policy draft present; please save or discard changes before launching.";
+"存在未保存的设置草稿，请先在主窗口保存或撤销" = "Unsaved settings draft present; save or revert in the main window first";
 "存在未完成的 Claude 账号切换事务，请先恢复后再读取。" = "Incomplete Claude account switch transaction found; recover before reading.";
 "存在未完成的账号、安装或更新事务" = "Incomplete account, installation, or update transaction present";
 "存在未完成的账号切换事务" = "Incomplete Account Switch Transaction";
@@ -2976,6 +2981,7 @@
 "已删除节点" = "Node deleted";
 "已删除节点并清除凭据" = "Node deleted and credentials cleared";
 "已删除订阅源及关联节点" = "Subscription and associated nodes deleted";
+"已刷新" = "Refreshed";
 "已加载" = "Loaded";
 "已加载（执行待确认）" = "Loaded (execution pending confirmation)";
 "已加载，每 10 秒检查；最近退出码：0。" = "Loaded, checking every 10s; last exit code: 0.";
@@ -3768,6 +3774,7 @@
 "打开主事件日志" = "Open Main Event Log";
 "打开主窗口" = "Open Main Window";
 "打开初始化向导" = "Open Setup Wizard";
+"打开新版本升级说明与安装面板" = "Open release notes & update installer";
 "打开日志" = "Open Logs";
 "打开检测摘要日志" = "Open Check Summary Log";
 "打开流量采样日志" = "Open Traffic Sample Log";
@@ -4722,9 +4729,12 @@
 "查任意公网 IP（留空查当前出口）" = "Look up any public IP (leave blank for current egress)";
 "查当前出口" = "Check Current Egress";
 "查此 IP" = "Look Up IP";
+"查看事件记录与异常详情" = "View event log & anomaly details";
 "查看代理与连接" = "View Proxy & Connections";
+"查看出口 IP 深度画像与环境诊断" = "Inspect egress IP intelligence & environment diagnostics";
 "查看原版可导入资料" = "View Importable Original Profiles";
 "查看和筛选关键运行事件、网关记录与诊断导出包。" = "View and filter key runtime events, gateway logs, and diagnostic export bundles.";
+"查看实时连接与后台进程状态" = "View live connections & background processes";
 "查看实时链路拓扑、受控 AI 进程活动及网络连接详情。" = "Inspect live link topology, controlled AI process activity, and network connection details.";
 "查看工具操作记录…" = "View Operation Logs…";
 "查看已归档的上次路径" = "View Archived Previous Path";
@@ -4733,6 +4743,7 @@
 "查看更新内容" = "View Release Notes";
 "查看更新说明与升级…" = "Release Notes & Update…";
 "查看监听进程、入口地址与配置参考" = "View listener process, endpoint address, and configuration reference";
+"查看该应用实时连接与网关状态" = "View live connections & gateway status for this app";
 "查看该应用连接" = "View App Connections";
 "查看连接拓扑图" = "View Connection Topology";
 "查看连接路径" = "View Connection Path";
@@ -5052,6 +5063,7 @@
 "正在建立受控会话" = "Establishing controlled session";
 "正在打开应用并确认主进程…" = "Opening app and verifying main process…";
 "正在执行其他操作。" = "Another operation is in progress.";
+"正在执行后台检查，请稍候" = "Background check in progress, please wait";
 "正在执行安全升级准备流程…" = "Running security update preparation…";
 "正在按已接受策略核对启动条件…" = "Checking launch conditions against accepted policy…";
 "正在探测当前代理出口 IP 与本机系统环境对齐状态…" = "Probing current proxy egress IP and local system alignment…";
@@ -6408,6 +6420,7 @@
 "迪拜 (Dubai)" = "Dubai (Dubai)";
 "退出" = "Quit";
 "退出 Agent Watch" = "Quit Agent Watch";
+"退出 Agent Watch 界面（后台守护按设置独立运行）" = "Quit Agent Watch UI (background daemon continues per settings)";
 "退出后进程仍在运行" = "Process still running after quit attempt";
 "退出回执编码失败" = "Failed to encode quit receipt";
 "退出处置失败" = "Quit Action Failed";

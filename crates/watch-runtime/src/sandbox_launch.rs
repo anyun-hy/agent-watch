@@ -1788,6 +1788,49 @@ impl SandboxLaunchRegistry {
         }
     }
 
+    /// Verifies that `candidate` is a currently verified live sandbox child belonging
+    /// to an active instance of `family` whose root process is already authorized in
+    /// `allowed_processes`, allowing newborn helper children (e.g. WebKit Networking /
+    /// Chromium Network Service) to pass gateway attribution before the next Sampler tick.
+    pub fn verifies_live_child_of_allowed(
+        &self,
+        family: &str,
+        allowed_processes: &[BoundProcessToken],
+        candidate: &BoundProcessToken,
+    ) -> bool {
+        if allowed_processes.is_empty() || !candidate.has_verified_audit_token() {
+            return false;
+        }
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        let Some(inst_id) = guard.pid_to_instance.get(&candidate.pid) else {
+            return false;
+        };
+        let Some(inst) = guard.instances.get(inst_id) else {
+            return false;
+        };
+        if inst.family != family
+            || !inst.has_verified_subtree_protection(&guard.executor_boot_id, &guard.policy_version)
+            || !inst.controlled_subtree_pids.contains(&candidate.pid)
+        {
+            return false;
+        }
+        let Some((_, recorded_child)) = guard.child_identities.get(&candidate.pid) else {
+            return false;
+        };
+        if recorded_child != candidate {
+            return false;
+        }
+        allowed_processes.iter().any(|allowed| {
+            allowed.has_verified_audit_token()
+                && allowed.pid == inst.pid
+                && allowed.uid == inst.uid
+                && allowed.start_seconds == inst.start_seconds
+                && allowed.start_microseconds == inst.start_microseconds
+        })
+    }
+
     /// Starts a local Unix domain listener for `watch-sandbox-launcher` helper registration.
     pub fn start_registration_listener(
         self: &Arc<Self>,
