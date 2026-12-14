@@ -180,13 +180,13 @@ struct ChatGPTAccountPanel: View {
 
     private var selectionSummary: String {
         if let id = store.switchingChatGPTSlot {
-            return "本地 A / B 资料槽位 · 正在切换到槽位 \(id)…"
+            return "本地 A–D 资料槽位 · 正在切换到槽位 \(id)…"
         } else if let id = store.chatGPTAccounts?.current {
-            return "本地 A / B 资料槽位 · 桌面正在使用槽位 \(id)"
+            return "本地 A–D 资料槽位 · 桌面正在使用槽位 \(id)"
         } else if let id = store.chatGPTAccounts?.selected {
-            return "本地 A / B 资料槽位 · 上次选用槽位 \(id)（当前桌面未运行）"
+            return "本地 A–D 资料槽位 · 上次选用槽位 \(id)（当前桌面未运行）"
         } else {
-            return "本地 A / B 资料槽位 · 当前槽位尚未核实"
+            return "本地 A–D 资料槽位 · 当前槽位尚未核实"
         }
     }
 

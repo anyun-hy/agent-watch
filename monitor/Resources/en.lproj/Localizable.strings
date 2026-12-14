@@ -2003,6 +2003,7 @@
 "原版切换器目录另检测到旧版：%lld（只读提示，本工具不修改原版目录）" = "Legacy version also detected in original switcher directory: %lld (read-only notice; Agent Watch never modifies original directories)";
 "原版切换器目录另检测到旧版：%llu（只读提示，本工具不修改原版目录）" = "Legacy version also detected in original switcher directory: %llu (read-only notice; Agent Watch never modifies original directories)";
 "原版切换器资料迁移（只读导入历史 A/B 存档；原版目录与保镖保持并行）" = "Legacy Switcher Profile Migration (read-only import of A/B archives; legacy directory & guard stay untouched)";
+"原版切换器资料迁移（只读导入历史 A–D 存档；原版目录与保镖保持并行）" = "Original Switcher Migration (Read-only import of historical A–D archives; original directory and bodyguard stay parallel)";
 "原版状态尚未确认；由原版独立管理" = "Legacy status unconfirmed; managed independently by legacy tool";
 "原版独立管理，与 Agent Watch 保持并行" = "Independently managed by legacy tool alongside Agent Watch";
 "原版独立运行，已确认最近巡检回执" = "Legacy tool running independently; recent patrol receipt confirmed";
@@ -2892,6 +2893,7 @@
 "将启动 Watch 私有 VPN 内核校验节点「%lld」（%@），确认远端公网出口连通后再切入受控 AI 流量。仅影响 Watch 受控 AI，不改变本机其他应用网络。" = "Starts the private Watch VPN core to verify node \"%lld\" (%@), switching controlled AI traffic over only after remote public egress is confirmed. Affects Watch-controlled AI only; other Mac apps are untouched.";
 "将启动 Watch 私有 VPN 内核校验节点「%lld」（%lld），确认远端公网出口连通后再切入受控 AI 流量。仅影响 Watch 受控 AI，不改变本机其他应用网络。" = "Starts the private Watch VPN core to verify node \"%lld\" (%lld), switching controlled AI traffic over only after remote public egress is confirmed. Affects Watch-controlled AI only; other Mac apps are untouched.";
 "将导入原版 A/B 存档与工具设置，原版资料及原版保镖保留。请先核对预览。" = "Imports legacy A/B archives and settings while keeping legacy profiles and guard intact. Review the preview first.";
+"将导入原版 A–D 存档与工具设置，原版资料及原版保镖保留。请先核对预览。" = "Imports original A–D archives and tool settings while preserving original files and bodyguard. Review the preview first.";
 "将当前本机已登录账号静默保存至槽位 %@，不会重启或打开桌面应用" = "Silently saves the currently signed-in local account to Slot %@ without restarting or opening the desktop app";
 "将当前本机已登录账号静默保存至槽位 %lld，不会重启或打开桌面应用" = "Silently saves the currently signed-in local account to Slot %lld without restarting or opening the desktop app";
 "将当前本机已登录账号静默保存至槽位 %llu，不会重启或打开桌面应用" = "Silently saves the currently signed-in local account to Slot %llu without restarting or opening the desktop app";
@@ -4613,6 +4615,20 @@
 "本地 A / B 资料槽位 · 正在切换到槽位 %lld…" = "Local A / B Profile Slots · Switching to Slot %lld…";
 "本地 A / B 资料槽位 · 正在切换到槽位 %llu…" = "Local A / B Profile Slots · Switching to Slot %llu…";
 "本地 AEAD 密钥初始化失败" = "Local AEAD key initialization failed";
+"本地 A–D 资料槽位 · 上次选用槽位 %@（当前桌面未运行）" = "Local A–D Profile Slots · Last selected Slot %@ (Desktop not running)";
+"本地 A–D 资料槽位 · 上次选用槽位 %lld（当前桌面未运行）" = "Local A–D Profile Slots · Last selected Slot %lld (Desktop not running)";
+"本地 A–D 资料槽位 · 上次选用槽位 %llu（当前桌面未运行）" = "Local A–D Profile Slots · Last selected Slot %llu (Desktop not running)";
+"本地 A–D 资料槽位 · 已识别本机登录资料（点击右侧可读取保存至槽位）" = "Local A–D Profile Slots · Local sign-in detected (click right to read and save to a slot)";
+"本地 A–D 资料槽位 · 当前使用槽位 %@" = "Local A–D Profile Slots · Currently using Slot %@";
+"本地 A–D 资料槽位 · 当前使用槽位 %lld" = "Local A–D Profile Slots · Currently using Slot %lld";
+"本地 A–D 资料槽位 · 当前使用槽位 %llu" = "Local A–D Profile Slots · Currently using Slot %llu";
+"本地 A–D 资料槽位 · 当前槽位尚未核实" = "Local A–D Profile Slots · Current slot unverified";
+"本地 A–D 资料槽位 · 桌面正在使用槽位 %@" = "Local A–D Profile Slots · Desktop using Slot %@";
+"本地 A–D 资料槽位 · 桌面正在使用槽位 %lld" = "Local A–D Profile Slots · Desktop using Slot %lld";
+"本地 A–D 资料槽位 · 桌面正在使用槽位 %llu" = "Local A–D Profile Slots · Desktop using Slot %llu";
+"本地 A–D 资料槽位 · 正在切换到槽位 %@…" = "Local A–D Profile Slots · Switching to Slot %@…";
+"本地 A–D 资料槽位 · 正在切换到槽位 %lld…" = "Local A–D Profile Slots · Switching to Slot %lld…";
+"本地 A–D 资料槽位 · 正在切换到槽位 %llu…" = "Local A–D Profile Slots · Switching to Slot %llu…";
 "本地代理地址无效" = "Invalid local proxy address";
 "本地代理格式无效" = "Invalid local proxy format";
 "本地代理隧道握手失败" = "Local proxy tunnel handshake failed";
@@ -5648,6 +5664,7 @@
 "第 %lld/%@ 步" = "Step %lld/%@";
 "第 %lld/%lld 步" = "Step %lld/%lld";
 "第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A/B 槽位通行证与 VPN 订阅节点 100% 完整保留。" = "Step 1 downloads the update package and verifies full-file SHA-256 hashes in the background without interrupting monitoring. Step 2 waits at 100% until you click \"Restart Now\" for atomic replacement. Your Claude / ChatGPT sign-ins, A/B slot passes, and VPN subscription nodes are 100% preserved.";
+"第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A–D 槽位通行证与 VPN 订阅节点 100% 完整保留。" = "Step 1 downloads the update package and verifies full-bundle SHA-256 hashes in the background without interrupting protection; Step 2 waits at 100% until you click Restart Now for atomic replacement. Your Claude / ChatGPT sign-ins, Slots A–D passports, and VPN subscriptions remain 100% intact.";
 "第 2 步逐轮记录自动保存到本机日志；首次失败与重试分别保留。可复制下方记录，不包含 IP、节点、账号或凭据。" = "Step 2 round-by-round records are saved to local logs automatically, keeping initial failures and retries separately. You can copy the log below; it contains no IPs, nodes, accounts, or credentials.";
 "第 2 步逐轮诊断（含本次窗口的首次检查与重试）：" = "Step 2 round-by-round diagnostics (initial check & retries in this window): ";
 "第%@次" = "#%@";

@@ -764,25 +764,27 @@ fn save_chatgpt_bundle_inner(
         let _ = current_offline_tok;
     }
 
-    if !allow_overwrite {
-        if let Some(existing_meta) = read_bundle_metadata(store, destination) {
-            let distinct = agent_watch_core::account::is_distinct_account_identity(
-                None,
-                existing_meta.email.as_deref(),
-                None,
-                reading.email.as_deref(),
-            );
-            if distinct {
-                return Err(CoreError::new(
-                    "chatgpt_slot_occupied",
-                    &format!(
-                        "槽位 {} 已保存另一账号（{}），请选择空槽或在卡片横幅确认替换该槽位",
-                        destination.label(),
-                        existing_meta.email.unwrap_or_else(|| "已保存资料".into())
-                    ),
-                ));
-            }
-        }
+    let existing_meta = read_bundle_metadata(store, destination);
+    let replacing_distinct_account = existing_meta.as_ref().is_some_and(|m| {
+        agent_watch_core::account::is_distinct_account_identity(
+            None,
+            m.email.as_deref(),
+            None,
+            reading.email.as_deref(),
+        )
+    });
+    if !allow_overwrite && replacing_distinct_account {
+        let prev_email = existing_meta
+            .and_then(|m| m.email)
+            .unwrap_or_else(|| "已保存资料".into());
+        return Err(CoreError::new(
+            "chatgpt_slot_occupied",
+            &format!(
+                "槽位 {} 已保存另一账号（{}），请选择空槽或在卡片横幅确认替换该槽位",
+                destination.label(),
+                prev_email
+            ),
+        ));
     }
 
     let stage = temp_stage_dir(store, &format!("stage-{}", destination.label()))?;
@@ -797,6 +799,13 @@ fn save_chatgpt_bundle_inner(
         crate::encrypted_vault::scrub_and_remove_tree(&stage);
     }
     let meta = res?;
+    if replacing_distinct_account {
+        crate::controlled_browser::purge_slot_browser_profile(
+            store,
+            "chatgpt",
+            destination.label(),
+        );
+    }
     let label = meta
         .email
         .clone()
@@ -849,9 +858,7 @@ pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
         sibling_has_bundle,
     )?;
 
-    if !is_active {
-        crate::controlled_browser::purge_slot_browser_profile(store, "chatgpt", target.label());
-    }
+    crate::controlled_browser::purge_slot_browser_profile(store, "chatgpt", target.label());
     let passport_removed = crate::slot_passport_store::remove_slot_passport_unlocked(
         store,
         "chatgpt",
@@ -1161,6 +1168,18 @@ fn purge_openai_external_correlation_traces(store: &StateStore) {
             "com.openai.sky.CUAService.cli.binarycookies",
         ] {
             remove_entry_if_present(&http_root, rel);
+        }
+    }
+    // Purge macOS NSURLCache (`Cache.db` / `fsCachedData`) while leaving `*.ShipIt` untouched.
+    let caches_root = store.paths.home.join("Library/Caches");
+    if caches_root.is_dir() {
+        for rel in [
+            "com.openai.codex",
+            "com.openai.chat",
+            "com.openai.sky.CUAService",
+            "com.openai.sky.CUAService.cli",
+        ] {
+            remove_entry_if_present(&caches_root, rel);
         }
     }
 

@@ -2109,6 +2109,15 @@ impl ProductionChannelStack {
                                     } else {
                                         "chatgpt-desktop"
                                     };
+                                    let descendants: Vec<_> =
+                                        agent_watch_system::list_descendant_pids(
+                                            &[identity.pid],
+                                            identity.uid,
+                                        )
+                                        .into_iter()
+                                        .filter_map(agent_watch_system::inspect_process_identity)
+                                        .filter(|c| c.uid == identity.uid)
+                                        .collect();
                                     let signal = agent_watch_system::terminate_bound_process(&identity);
                                     if !matches!(
                                         signal,
@@ -2122,6 +2131,14 @@ impl ProductionChannelStack {
                                         if Instant::now() >= wait_until {
                                             return;
                                         }
+                                        thread::sleep(Duration::from_millis(50));
+                                    }
+                                    let helper_deadline = Instant::now() + Duration::from_secs(2);
+                                    while !descendants
+                                        .iter()
+                                        .all(agent_watch_system::bound_lifetime_exited)
+                                        && Instant::now() < helper_deadline
+                                    {
                                         thread::sleep(Duration::from_millis(50));
                                     }
                                     if store_for_handoff.lock("launch", None).is_err() {

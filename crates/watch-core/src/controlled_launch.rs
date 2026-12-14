@@ -107,7 +107,7 @@ impl ControlledLaunchRequest {
                 "仅桌面目标允许启用受控沙盒兼容模式",
             ));
         }
-        if self.extra_deny_read_write_paths.len() > 64 {
+        if self.extra_deny_read_write_paths.len() > 128 {
             return Err(CoreError::new(
                 "invalid_launch_request",
                 "高敏屏蔽路径数量超出上限",

@@ -275,7 +275,7 @@ struct AppUpdateCenterSheet: View {
                 Text(tr("两步安全升级 · 零数据丢失保障"))
                     .font(WatchTypography.captionStrong)
                     .foregroundStyle(p.text)
-                Text(tr("第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A/B 槽位通行证与 VPN 订阅节点 100% 完整保留。"))
+                Text(tr("第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A–D 槽位通行证与 VPN 订阅节点 100% 完整保留。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)

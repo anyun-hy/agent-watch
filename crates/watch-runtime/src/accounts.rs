@@ -131,6 +131,15 @@ pub trait AccountOs {
     fn claude_running(&mut self) -> Result<bool>;
     fn launch_claude(&mut self) -> Result<()>;
     fn preflight(&mut self) -> Result<()>;
+    /// Controlled launch bound to the switch target before `accounts.json` is committed.
+    fn launch_claude_for_slot(&mut self, _slot: &str) -> Result<()> {
+        self.launch_claude()
+    }
+    /// Pre-quit launch preflight that also checks the target slot's environment passport.
+    fn preflight_for_slot(&mut self, slot: &str) -> Result<()> {
+        self.preflight()?;
+        self.verify_quiet_switch_passport(slot)
+    }
     fn active_cli_pids(&mut self) -> Result<Vec<u32>> {
         Ok(Vec::new())
     }
@@ -1014,9 +1023,7 @@ impl<O: AccountOs> AccountStore<O> {
             let (_, legacy_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
             self.save_state(None, None, legacy_anchor.as_ref())?;
         }
-        if !is_current {
-            crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
-        }
+        crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
         let passport_removed =
             crate::slot_passport_store::remove_slot_passport_unlocked(&self.storage, "claude", target)?;
         let message = if is_current {
@@ -1039,7 +1046,7 @@ impl<O: AccountOs> AccountStore<O> {
         }))
     }
 
-    fn delete_slot_cli_keychain_if_live_host(&self, slot_cli_dir: &Path) {
+    pub(super) fn delete_slot_cli_keychain_if_live_host(&self, slot_cli_dir: &Path) {
         if std::env::var_os("HOME")
             .map(PathBuf::from)
             .as_deref()
@@ -1053,6 +1060,47 @@ impl<O: AccountOs> AccountStore<O> {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
+        }
+    }
+
+    /// Evicts stale CLI OAuth tokens, Keychain credentials, and scoped identity keys
+    /// from `slot`'s CLI bucket before overwriting `slot` with a distinct account
+    /// (or resetting `slot` to a signed-out empty state).
+    fn purge_slot_cli_credentials_for_overwrite(&self, slot: &str) {
+        let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, slot) else {
+            return;
+        };
+        self.delete_slot_cli_keychain_if_live_host(&slot_cli);
+        let creds = slot_cli.join(".credentials.json");
+        if self.storage.guarded(&creds).is_ok()
+            && fs::symlink_metadata(&creds)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+        {
+            crate::encrypted_vault::scrub_and_remove_file(&creds);
+        }
+        let cli_json = slot_cli.join(".claude.json");
+        if cli_json.is_file() && self.storage.guarded(&cli_json).is_ok() {
+            if let Ok(Some(bytes)) = self.storage.read_bytes(&cli_json, 2 * 1024 * 1024) {
+                if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.retain(|k, _| !manual_save::is_purged_claude_cli_cache_key(k));
+                        for &k in manual_save::CLAUDE_CLI_SCOPED_IDENTITY_KEYS {
+                            obj.remove(k);
+                        }
+                        let _ = self.storage.atomic_json(&cli_json, &doc);
+                    }
+                }
+            }
+        }
+        for transient in ["cache", "ide", "telemetry", "statsig"] {
+            let p = slot_cli.join(transient);
+            if p.exists()
+                && fs::symlink_metadata(&p)
+                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+                && self.storage.guarded(&p).is_ok()
+            {
+                let _ = fs::remove_dir_all(&p);
+            }
         }
     }
 
@@ -1091,15 +1139,11 @@ impl<O: AccountOs> AccountStore<O> {
                 if let Ok(Some(bytes)) = self.storage.read_bytes(&cli_json, 2 * 1024 * 1024) {
                     if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
                         if let Some(obj) = doc.as_object_mut() {
-                            for k in [
-                                "oauthAccount",
-                                "accountUuid",
-                                "organizationUuid",
-                                "claudeAiOauth",
-                                "penguinModeOrgEnabled",
-                                "customApiKeyResponses",
-                            ] {
-                                obj.remove(k);
+                            obj.retain(|k, _| !manual_save::is_purged_claude_cli_cache_key(k));
+                            for &k in manual_save::CLAUDE_CLI_SCOPED_IDENTITY_KEYS {
+                                if !matches!(k, "userID" | "machineID" | "remoteControlMachineId") {
+                                    obj.remove(k);
+                                }
                             }
                             let _ = self.storage.atomic_json(&cli_json, &doc);
                         }
@@ -1109,13 +1153,11 @@ impl<O: AccountOs> AccountStore<O> {
         }
         if let Ok(Some(mut meta)) = self.read_slot_meta(target) {
             if let Some(Value::Object(ref mut snap_map)) = meta.cli_snapshot {
-                for k in [
-                    "oauthAccount",
-                    "accountUuid",
-                    "organizationUuid",
-                    "claudeAiOauth",
-                ] {
-                    snap_map.remove(k);
+                snap_map.retain(|k, _| !manual_save::is_purged_claude_cli_cache_key(k));
+                for &k in manual_save::CLAUDE_CLI_SCOPED_IDENTITY_KEYS {
+                    if !matches!(k, "userID" | "machineID" | "remoteControlMachineId") {
+                        snap_map.remove(k);
+                    }
                 }
                 if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
                     let _ = crate::encrypted_vault::seal_file_at(
@@ -1192,6 +1234,13 @@ impl<O: AccountOs> AccountStore<O> {
             .is_dir()
             .then(|| inspect_claude_profile(&self.storage, &active_dir));
         let target_stored = self.has_stored_slot(target);
+        let replacing_distinct_account = target_stored
+            && match initial_reading.as_ref() {
+                Some(r) if r.login_state == "logged_in" => {
+                    self.active_differs_from_stored_slot(target, r)
+                }
+                _ => allow_overwrite,
+            };
         if target_stored && !allow_overwrite {
             let same_account = initial_reading
                 .as_ref()
@@ -1202,6 +1251,13 @@ impl<O: AccountOs> AccountStore<O> {
                     &format!("槽位 {target} 已有其他存档账号，请确认替换或选择空槽"),
                 ));
             }
+        }
+        if target != "A"
+            && !claude_slot_a_config_dir(&self.storage.paths.home)
+                .join(".migrated_v1")
+                .exists()
+        {
+            let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, "A");
         }
 
         let mut synced_legacy_slots: Vec<String> = Vec::new();
@@ -1282,6 +1338,11 @@ impl<O: AccountOs> AccountStore<O> {
         let signed_in = final_reading
             .as_ref()
             .is_some_and(|r| r.login_state == "logged_in");
+
+        if replacing_distinct_account || !signed_in {
+            self.purge_slot_cli_credentials_for_overwrite(target);
+            crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
+        }
 
         if signed_in {
             let work = self
@@ -1492,7 +1553,7 @@ impl<O: AccountOs> AccountStore<O> {
             ));
         }
         if launch_after {
-            self.os.preflight()?;
+            self.os.preflight_for_slot(target)?;
         } else {
             self.os.verify_quiet_switch_passport(target)?;
         }
@@ -1533,7 +1594,7 @@ impl<O: AccountOs> AccountStore<O> {
             }
         }
         if launch_after {
-            self.os.preflight()?;
+            self.os.preflight_for_slot(target)?;
         }
         self.os.quit_claude()?;
         if self.os.claude_running()? {
@@ -1631,6 +1692,16 @@ impl<O: AccountOs> AccountStore<O> {
                     return Err(err("external_change", "提交前账号存档发生变化，未覆盖"));
                 }
             }
+            if current.as_deref().unwrap_or("A") == "A"
+                && !claude_slot_a_config_dir(&self.storage.paths.home)
+                    .join(".migrated_v1")
+                    .exists()
+            {
+                // Migrate legacy `~/.claude` + `~/.claude.json` into `claude/a` while `active`
+                // still holds Slot A's profile so `restore_claude_cli_account_snapshot(target)`
+                // can safely scrub default unscoped `~/.claude.json` before `launch_claude_for_slot`.
+                let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, "A");
+            }
             if self.storage.paths.active().exists() {
                 fs::rename(self.storage.paths.active(), work.join("previous-active")).map_err(io)?;
                 // Preserve shared account-agnostic runtime binaries & MCP config (`claude-code`,
@@ -1651,15 +1722,19 @@ impl<O: AccountOs> AccountStore<O> {
             j["phase"] = json!("installed");
             self.storage
                 .atomic_json(&self.storage.paths.journal(), &j)?;
+            // Materialize `target`'s symmetric CLI bucket before launching Claude Desktop so
+            // `verify_claude_slot_desktop_cli_consistency`, `CLAUDE_CONFIG_DIR`, and Seatbelt
+            // rules all see `target`'s prepared bucket instead of the outgoing slot.
+            self.restore_claude_cli_account_snapshot(target, target_was_stored);
             if launch_after {
-                self.os.preflight()?;
+                self.os.preflight_for_slot(target)?;
                 if self.os.claude_running()? {
                     return Err(err("claude_restarted", "启动前 Claude 重新出现"));
                 }
                 j["phase"] = json!("launching");
                 self.storage
                     .atomic_json(&self.storage.paths.journal(), &j)?;
-                self.os.launch_claude()?;
+                self.os.launch_claude_for_slot(target)?;
                 self.os.checkpoint("launched")?;
             }
             // Archive old DATA only after controlled launch (or quiet swap).  The explicit
@@ -1831,6 +1906,9 @@ impl<O: AccountOs> AccountStore<O> {
             fs::rename(old, self.storage.paths.active()).map_err(io)?;
         }
         self.restore_state(previous, state_existed)?;
+        if let Some(prev_slot) = previous {
+            self.restore_claude_cli_account_snapshot(prev_slot, self.has_stored_slot(prev_slot));
+        }
         if work.exists() {
             fs::remove_dir_all(work).map_err(io)?;
         }
@@ -2248,11 +2326,14 @@ fn sanitize_staged_claude_desktop_identifiers(outgoing_active: &Path, incoming_n
 
 fn purge_claude_external_http_storages(store: &StateStore) {
     let http_root = store.paths.home.join("Library/HTTPStorages");
-    for rel in [
-        "com.anthropic.claudefordesktop",
-        "com.anthropic.claudefordesktop.binarycookies",
+    let caches_root = store.paths.home.join("Library/Caches");
+    for target in [
+        http_root.join("com.anthropic.claudefordesktop"),
+        http_root.join("com.anthropic.claudefordesktop.binarycookies"),
+        // Purge NSURLCache (`Cache.db` / `fsCachedData`) while strictly leaving
+        // sibling `com.anthropic.claudefordesktop.ShipIt` updater state untouched.
+        caches_root.join("com.anthropic.claudefordesktop"),
     ] {
-        let target = http_root.join(rel);
         let Ok(meta) = fs::symlink_metadata(&target) else {
             continue;
         };

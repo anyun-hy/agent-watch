@@ -115,7 +115,9 @@ pub fn is_distinct_account_identity(
     active_uuid: Option<&str>,
     active_email: Option<&str>,
 ) -> bool {
-    let norm = |opt: Option<&str>| opt.map(str::trim).filter(|s| !s.is_empty());
+    fn norm(opt: Option<&str>) -> Option<&str> {
+        opt.map(str::trim).filter(|s| !s.is_empty())
+    }
     if let (Some(s_u), Some(a_u)) = (norm(stored_uuid), norm(active_uuid)) {
         return !s_u.eq_ignore_ascii_case(a_u);
     }

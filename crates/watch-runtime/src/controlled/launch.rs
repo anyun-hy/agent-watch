@@ -33,6 +33,23 @@ impl Controller {
         let _launch = self.storage.lock("launch", None)?;
         self.launch_observation(system, None)
     }
+    /// Controlled Claude Desktop launch bound to `claude_slot` (passport gate,
+    /// Desktop ↔ CLI consistency gate, `CLAUDE_CONFIG_DIR` and Seatbelt rules),
+    /// used by an account switch before its slot marker is committed.
+    pub fn launch_for_claude_slot<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        claude_slot: Option<&str>,
+    ) -> Result<Value> {
+        if system.launch_target().cli() {
+            return Err(CoreError::new("invalid_target_entry", "CLI必须使用带生命周期的共享入口"));
+        }
+        let _launch = self.storage.lock("launch", None)?;
+        system.set_claude_slot_override(claude_slot);
+        let result = self.launch_observation_inner(system, None, claude_slot);
+        system.set_claude_slot_override(None);
+        result
+    }
     pub fn switch_chatgpt_account<S: DesktopSystem>(&self, system: &mut S, slot: Slot) -> Result<Value> {
         self.switch_chatgpt_account_with_options(system, slot, true)
     }
@@ -256,6 +273,14 @@ impl Controller {
         Ok((audit, current))
     }
     fn launch_observation<S: DesktopSystem>(&self, system: &mut S, requested: Option<Slot>) -> Result<Value> {
+        self.launch_observation_inner(system, requested, None)
+    }
+    fn launch_observation_inner<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        requested: Option<Slot>,
+        claude_slot: Option<&str>,
+    ) -> Result<Value> {
         // Collection is an independent launch requirement. A missing
         // heartbeat can rule out launch before scanning the full inventory.
         // Keep both target scans and the post-audit backend/owner recheck.
@@ -276,7 +301,10 @@ impl Controller {
             && (crate::accounts::chatgpt_bundle::read_bundle_state(&self.storage)
                 .active_slot
                 .is_some()
-                || self.storage.paths.home.join(".codex/auth.json").is_file());
+                || self.storage.paths.home.join(".codex/auth.json").is_file()
+                || Slot::ALL
+                    .into_iter()
+                    .any(|s| crate::accounts::chatgpt_bundle::has_saved_bundle(&self.storage, s)));
         let previous = match (roots.as_slice(), requested) {
             ([], _) => None,
             ([running], Some(wanted)) if running.kind == Kind::OpenaiMain => {
@@ -322,7 +350,10 @@ impl Controller {
         }
         system.check_desktop_compatibility()?;
         crate::setup_progress::emit(crate::setup_progress::Phase::CollectEvidence);
-        let explicit_slot_label = requested.map(|s| s.label());
+        let explicit_slot_label: Option<&str> = match requested {
+            Some(s) => Some(s.label()),
+            None => claude_slot,
+        };
         let (mut audit, mut current_egress) =
             self.observation_audit(system, &owner, explicit_slot_label)?;
         if slot.is_some() {

@@ -63,6 +63,12 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
         let controller = Controller::new(storage);
         controller.launch(&mut r).map(|_| ())
     }
+    fn launch_claude_for_slot(&mut self, slot: &str) -> Result<()> {
+        let storage = self.storage.clone();
+        let mut r = self.runtime();
+        let controller = Controller::new(storage);
+        controller.launch_for_claude_slot(&mut r, Some(slot)).map(|_| ())
+    }
     fn preflight(&mut self) -> Result<()> {
         let c = crate::config_store::ConfigStore {
             storage: self.storage.clone(),

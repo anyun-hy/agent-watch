@@ -106,6 +106,18 @@ impl DesktopManagedEntrySpec {
         compat_no_sandbox: bool,
         home: &Path,
     ) -> Vec<String> {
+        Self::target_deny_read_write_paths_for_slot(target, compat_no_sandbox, home, None)
+    }
+
+    /// Computes Seatbelt `(deny file-read* file-write*)` paths for `target` bound to an
+    /// explicit slot override (when an account switch or per-slot browser launch is in flight)
+    /// or the committed active slot on disk.
+    pub fn target_deny_read_write_paths_for_slot(
+        target: LaunchTarget,
+        compat_no_sandbox: bool,
+        home: &Path,
+        explicit_slot: Option<&str>,
+    ) -> Vec<String> {
         if !home.is_absolute() {
             return Vec::new();
         }
@@ -141,6 +153,7 @@ impl DesktopManagedEntrySpec {
             ".colima",
             ".local/share/containers/podman",
         ];
+        let mut dynamic_abs_denies: Vec<PathBuf> = Vec::with_capacity(4);
         match target {
             LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => {
                 rels.extend([
@@ -150,9 +163,13 @@ impl DesktopManagedEntrySpec {
                     ".cache/io.darwin.webcache/openai",
                 ]);
                 // Symmetric 4-slot isolation for BOTH ClaudeDesktop (including built-in Code/Cowork)
-                // and ClaudeCli: allow only the active slot's `~/.cache/io.darwin.webcache/claude/<a..d>`,
-                // while kernel-blocking default unscoped `~/.claude` credentials/sessions and the other 3 slot buckets.
-                let cur_slot = crate::accounts::active_claude_slot_for_home(home)
+                // and ClaudeCli: allow only the target slot's `~/.cache/io.darwin.webcache/claude/<a..d>`,
+                // while kernel-blocking default unscoped `~/.claude` credentials/sessions, the other 3 CLI
+                // slot buckets, and the other 3 sibling controlled-browser cookie containers.
+                let cur_slot = explicit_slot
+                    .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
+                    .map(str::to_owned)
+                    .or_else(|| crate::accounts::active_claude_slot_for_home(home))
                     .unwrap_or_else(|| "A".to_string());
                 rels.extend([
                     ".claude/projects",
@@ -175,6 +192,15 @@ impl DesktopManagedEntrySpec {
                 ] {
                     if slot_label != cur_slot {
                         rels.push(rel_dir);
+                        if let Some(browser_dir) =
+                            crate::controlled_browser::existing_slot_profile_dir_path(
+                                home,
+                                "claude",
+                                slot_label,
+                            )
+                        {
+                            dynamic_abs_denies.push(browser_dir);
+                        }
                     }
                 }
             }
@@ -185,6 +211,35 @@ impl DesktopManagedEntrySpec {
                     ".claude.json",
                     ".cache/io.darwin.webcache/claude",
                 ]);
+                let cur_openai_slot = explicit_slot
+                    .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let paths = crate::storage::Paths::new(home).ok()?;
+                        let st = crate::storage::StateStore::new(paths);
+                        crate::accounts::chatgpt_bundle::read_bundle_state(&st)
+                            .active_slot
+                            .or_else(|| {
+                                crate::accounts::chatgpt::selection(&st)
+                                    .ok()
+                                    .flatten()
+                                    .map(|sel| sel.slot.label().to_owned())
+                            })
+                    })
+                    .unwrap_or_else(|| "A".to_string());
+                for slot_label in agent_watch_core::account::ACCOUNT_SLOTS {
+                    if slot_label != cur_openai_slot {
+                        if let Some(browser_dir) =
+                            crate::controlled_browser::existing_slot_profile_dir_path(
+                                home,
+                                "openai",
+                                slot_label,
+                            )
+                        {
+                            dynamic_abs_denies.push(browser_dir);
+                        }
+                    }
+                }
             }
         }
         if compat_no_sandbox {
@@ -198,6 +253,17 @@ impl DesktopManagedEntrySpec {
                 (!s.chars().any(char::is_control) && !s.contains(['"', '\\'])).then(|| s.to_owned())
             })
             .collect();
+        for abs_path in dynamic_abs_denies {
+            if let Some(s) = abs_path.to_str() {
+                if s.starts_with('/')
+                    && !s.chars().any(char::is_control)
+                    && !s.contains(['"', '\\'])
+                    && !out.iter().any(|e| e == s)
+                {
+                    out.push(s.to_owned());
+                }
+            }
+        }
         for sys_path in [
             "/Applications/Agent Watch.app",
             "/Library/Application Support/AgentWatch",

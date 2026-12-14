@@ -1045,12 +1045,22 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
         &home.join("Library/HTTPStorages/com.anthropic.claudefordesktop.binarycookies"),
         "cf-cookie-slot-a",
     );
+    file(
+        &home.join("Library/Caches/com.anthropic.claudefordesktop/Cache.db"),
+        "nsurlcache-etag-a",
+    );
+    file(
+        &home.join("Library/Caches/com.anthropic.claudefordesktop.ShipIt/ShipIt_stderr.log"),
+        "preserve-shipit-updater",
+    );
 
-    // Seed both `~/.claude.json` and `~/.claude/.claude.json` + shared `skills` + `settings.json`
+    // Seed both `~/.claude.json` and `~/.claude/.claude.json` + shared `skills` + `settings.json` + `statsig`
     let outer_json = home.join(".claude.json");
     let inner_json = home.join(".claude/.claude.json");
     file(&home.join(".claude/skills/demo/SKILL.md"), "shared-skill");
     file(&home.join(".claude/cache/ephemeral.bin"), "stale-cache");
+    file(&home.join(".claude/statsig/stable_id"), "statsig-slot-a");
+    file(&home.join(".claude/ide/12345.lock"), "stale-ide-lock");
     file(
         &home.join(".claude/settings.json"),
         r#"{"model":"opus","env":{"ANTHROPIC_API_KEY":"leaked-key","SAFE_FLAG":"1"}}"#,
@@ -1061,8 +1071,19 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
             "oauthAccount": { "emailAddress": "slot-a@example.com", "accountUuid": "uuid-a" },
             "userID": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
             "machineID": "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111",
+            "remoteControlMachineId": "11111111-2222-4333-8444-555555555555",
+            "opusProMigrationTimestamp": 1730000000000u64,
+            "opusProMigrationComplete": true,
+            "pluginUsage": { "git": { "count": 9 } },
+            "sonnet1m45MigrationComplete": true,
+            "hasResetAutoModeOptInForDefaultOffer": true,
+            "seenNotifications": ["n1"],
+            "grantLinksNoted": ["g1"],
+            "projects": { "/Users/demo/repo": { "lastSessionId": "sess-a" } },
             "cachedExperimentData": { "exp": 1 },
             "cachedFeatureFlags": { "flag": true },
+            "cachedFutureNewBucket": { "future": true },
+            "futureEntitlementCache": { "tier": 1 },
             "clientDataCacheSlots": { "s": 1 },
             "orgModelDefaultCache": { "org": "opus" }
         }))
@@ -1111,26 +1132,44 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     );
     switcher.switch("B", &config(), false).unwrap();
 
-    // External HTTPStorages cookie and `.claude/cache` must be wiped on switch
+    // External HTTPStorages cookie, NSURLCache (`Library/Caches/com.anthropic.claudefordesktop`),
+    // and default `.claude/{cache,statsig,ide}` must be wiped on switch, while `.ShipIt` is preserved!
     assert!(!home
         .join("Library/HTTPStorages/com.anthropic.claudefordesktop.binarycookies")
         .exists());
+    assert!(!home
+        .join("Library/Caches/com.anthropic.claudefordesktop")
+        .exists());
+    assert!(home
+        .join("Library/Caches/com.anthropic.claudefordesktop.ShipIt/ShipIt_stderr.log")
+        .is_file());
     assert!(!home.join(".claude/cache").exists());
+    assert!(!home.join(".claude/statsig").exists());
+    assert!(!home.join(".claude/ide").exists());
+    assert!(slot_a_dir.join("statsig/stable_id").is_file());
     // Slot A Cowork sessions must NOT appear in fresh Slot B
     assert!(!active.join("local-agent-mode-sessions").exists());
 
-    // Both `~/.claude.json` and `~/.claude/.claude.json` must have fresh distinct `machineID` & `userID`
-    // and zero experiment caches
+    // Both `~/.claude.json` and `~/.claude/.claude.json` must have fresh distinct decoy IDs
+    // and zero experiment caches or Slot A migration timestamps / pluginUsage!
     let outer_b: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
     let inner_b: serde_json::Value = serde_json::from_slice(&fs::read(&inner_json).unwrap()).unwrap();
     assert_ne!(
         outer_b["machineID"].as_str().unwrap(),
         "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
     );
+    assert_ne!(
+        outer_b["remoteControlMachineId"].as_str().unwrap(),
+        "11111111-2222-4333-8444-555555555555"
+    );
     assert_eq!(outer_b["machineID"], inner_b["machineID"]);
     assert_eq!(outer_b["userID"], inner_b["userID"]);
+    assert!(outer_b.get("opusProMigrationTimestamp").is_none());
+    assert!(outer_b.get("pluginUsage").is_none());
     assert!(outer_b.get("cachedExperimentData").is_none());
     assert!(outer_b.get("cachedFeatureFlags").is_none());
+    assert!(outer_b.get("cachedFutureNewBucket").is_none());
+    assert!(outer_b.get("futureEntitlementCache").is_none());
     assert!(outer_b.get("clientDataCacheSlots").is_none());
     assert!(outer_b.get("orgModelDefaultCache").is_none());
 
@@ -1204,8 +1243,44 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
         slot_a_cli_doc["machineID"],
         "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
     );
+    assert_eq!(
+        slot_a_cli_doc["projects"]["/Users/demo/repo"]["lastSessionId"],
+        "sess-a"
+    );
     let outer_a: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
     assert!(outer_a.get("oauthAccount").is_none(), "default ~/.claude.json stays desensitized");
+    assert!(outer_a.get("projects").is_none(), "default ~/.claude.json strips unscoped projects history");
+
+    // Verify Seatbelt `target_deny_read_write_paths_for_slot` blocks all 3 sibling controlled-browser
+    // cookie containers while keeping the target slot's browser & CLI buckets accessible.
+    let browser_a =
+        agent_watch_runtime::controlled_browser::prepare_slot_profile_dir(&switcher.storage, "claude", "A")
+            .unwrap();
+    let browser_b =
+        agent_watch_runtime::controlled_browser::prepare_slot_profile_dir(&switcher.storage, "claude", "B")
+            .unwrap();
+    let denies_for_b = DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
+        LaunchTarget::ClaudeDesktop,
+        false,
+        &home,
+        Some("B"),
+    );
+    assert!(
+        denies_for_b.contains(&slot_a_dir.to_string_lossy().into_owned()),
+        "explicit slot B Seatbelt rules must block slot A CLI bucket even before accounts.json commits"
+    );
+    assert!(
+        !denies_for_b.contains(&slot_b_dir.to_string_lossy().into_owned()),
+        "explicit slot B Seatbelt rules must allow slot B CLI bucket"
+    );
+    assert!(
+        denies_for_b.contains(&browser_a.to_string_lossy().into_owned()),
+        "explicit slot B Seatbelt rules must block sibling slot A controlled-browser cookie dir"
+    );
+    assert!(
+        !denies_for_b.contains(&browser_b.to_string_lossy().into_owned()),
+        "explicit slot B Seatbelt rules must not block slot B's own controlled-browser cookie dir"
+    );
 
     // Verify Same-Slot Desktop ↔ CLI UUID Consistency Gate blocks conflicting CLI UUID (`slot_desktop_cli_mismatch`)
     // and `reset_slot_cli_login` clears only the mismatched CLI OAuth state!
@@ -1229,6 +1304,90 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     switcher.reset_slot_cli_login("A").unwrap();
     assert_eq!(switcher.status().unwrap().accounts[0].cli_sync_state, "cli_unauthenticated");
     verify_claude_slot_desktop_cli_consistency(&switcher.storage, Some("A")).unwrap();
+
+    // Verify P0 regression: `switch_with_options(..., launch_after = true)` between two signed-in slots
+    // passes `target` to `launch_claude_for_slot` AFTER preparing `target`'s CLI bucket (never false mismatch!).
+    fs::write(
+        slot_a_dir.join(".claude.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "oauthAccount": { "emailAddress": "slot-a@example.com", "accountUuid": "uuid-a-1111" },
+            "userID": "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+            "machineID": "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111",
+            "remoteControlMachineId": "11111111-1111-4111-8111-111111111111"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    struct VerifyingLaunchSlotOs {
+        storage: agent_watch_runtime::storage::StateStore,
+        running: bool,
+        launched_slots: Vec<String>,
+    }
+    impl AccountOs for VerifyingLaunchSlotOs {
+        fn claude_version(&mut self) -> agent_watch_core::error::Result<Option<String>> {
+            Ok(Some("1.0".into()))
+        }
+        fn quit_claude(&mut self) -> agent_watch_core::error::Result<()> {
+            self.running = false;
+            Ok(())
+        }
+        fn claude_running(&mut self) -> agent_watch_core::error::Result<bool> {
+            Ok(self.running)
+        }
+        fn launch_claude(&mut self) -> agent_watch_core::error::Result<()> {
+            panic!("switch_with_options must call launch_claude_for_slot(target), not unscoped launch_claude")
+        }
+        fn launch_claude_for_slot(&mut self, slot: &str) -> agent_watch_core::error::Result<()> {
+            verify_claude_slot_desktop_cli_consistency(&self.storage, Some(slot))?;
+            self.launched_slots.push(slot.to_owned());
+            self.running = true;
+            Ok(())
+        }
+        fn preflight(&mut self) -> agent_watch_core::error::Result<()> {
+            Ok(())
+        }
+    }
+    let mut launch_switcher = AccountStore::new(
+        f.storage(),
+        VerifyingLaunchSlotOs {
+            storage: f.storage(),
+            running: false,
+            launched_slots: Vec::new(),
+        },
+    );
+    launch_switcher
+        .switch_with_options("B", &config(), true, true)
+        .unwrap();
+    assert_eq!(launch_switcher.os.launched_slots, vec!["B".to_string()]);
+
+    // Verify P1 regression: in-place replacement (`reconcile_active_account(..., allow_overwrite = true)`)
+    // with a distinct new account purges old slot CLI credentials + controlled-browser cookies and never
+    // leaves a false `mismatch` state!
+    launch_switcher.os.running = false;
+    fs::write(
+        f.active().join("config.json"),
+        r#"{"windowSizeWasSignedIn":true,"lastKnownAccountUuid":"uuid-b-replaced-9999"}"#,
+    )
+    .unwrap();
+    assert!(browser_b.is_dir());
+    let rec = launch_switcher
+        .reconcile_active_account("B", true, false)
+        .unwrap();
+    assert_eq!(rec["status"], "ok");
+    assert!(
+        !browser_b.exists(),
+        "overwriting slot B with a distinct account must purge old controlled-browser cookies"
+    );
+    let st_after_overwrite = launch_switcher.status().unwrap();
+    let slot_b_status = st_after_overwrite
+        .accounts
+        .iter()
+        .find(|a| a.id == "B")
+        .unwrap();
+    assert_eq!(
+        slot_b_status.cli_sync_state, "cli_unauthenticated",
+        "overwriting slot B with a distinct account must clear old CLI oauthAccount instead of triggering false mismatch"
+    );
 
     // Verify active CLI process gate (`cli_still_running`) blocks switch before mutating state
     struct BusyCliOs;

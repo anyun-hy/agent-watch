@@ -32,6 +32,9 @@ pub trait DesktopSystem {
     fn launch_target(&self) -> LaunchTarget {
         LaunchTarget::ClaudeDesktop
     }
+    /// Binds the next Claude Desktop launch (CLI dir + Seatbelt rules) to an explicit
+    /// slot while an account switch has not yet committed its `accounts.json` marker.
+    fn set_claude_slot_override(&mut self, _slot: Option<&str>) {}
     fn check_desktop_compatibility(&mut self) -> Result<()> { Ok(()) }
     /// Native-verified, current-user main processes for the selected target.
     fn observation_roots(&mut self) -> Result<Vec<Target>> {

@@ -167,8 +167,80 @@ pub fn slot_profile_dir_path(
         .join(format!("slot-{hex16}")))
 }
 
+/// Read-only resolution of `slot`'s controlled-browser profile directory when
+/// `state/webcache-slot-key.bin` already exists on disk (never creates key files).
+pub fn existing_slot_profile_dir_path(
+    home: &Path,
+    webcache_ns: &str,
+    slot: &str,
+) -> Option<PathBuf> {
+    let norm_slot = normalize_browser_slot(slot).ok()?;
+    if !matches!(webcache_ns, "claude" | "openai") {
+        return None;
+    }
+    let paths = crate::storage::Paths::new(home).ok()?;
+    let storage = StateStore::new(paths);
+    let key_path = storage.paths.watch().join("state/webcache-slot-key.bin");
+    if !key_path.is_file() {
+        return None;
+    }
+    let bytes = storage.read_bytes(&key_path, 64).ok()??;
+    if bytes.len() != SLOT_KEY_LEN {
+        return None;
+    }
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &bytes);
+    let msg = format!("io.darwin.webcache.slot.v1:{webcache_ns}:{norm_slot}");
+    let tag = hmac::sign(&key, msg.as_bytes());
+    let hex16: String = tag.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    Some(
+        home.join(".cache/io.darwin.webcache")
+            .join(webcache_ns)
+            .join(format!("slot-{hex16}")),
+    )
+}
+
+fn slot_browser_is_currently_running(storage: &StateStore, webcache_ns: &str, norm_slot: &str) -> bool {
+    let entry_id = format!(
+        "io.local.watchpanel.entry.{webcache_ns}-browser-slot-{}",
+        norm_slot.to_ascii_lowercase()
+    );
+    let path = storage
+        .paths
+        .watch()
+        .join("state/managed-launch-instances.json");
+    let Ok(raw) = storage.read_json(&path, Value::Null) else {
+        return false;
+    };
+    let Some(rows) = raw.as_array() else {
+        return false;
+    };
+    for row in rows {
+        let Ok(inst) = serde_json::from_value::<ManagedLaunchInstance>(row.clone()) else {
+            continue;
+        };
+        if inst.entry_id != entry_id
+            || matches!(
+                inst.state,
+                ManagedInstanceState::Exited | ManagedInstanceState::Failed
+            )
+        {
+            continue;
+        }
+        if let Some(live) = inspect_process_identity(inst.pid) {
+            if live.uid == inst.uid
+                && live.start_seconds == inst.start_seconds
+                && live.start_microseconds == inst.start_microseconds
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Scrubs and removes the isolated controlled-browser profile directory for an
-/// unbound inactive slot without creating key files if never initialized.
+/// unbound or overwritten slot whenever no live controlled browser is actively using it,
+/// without creating key files if never initialized.
 pub fn purge_slot_browser_profile(storage: &StateStore, product: &str, slot: &str) {
     if !storage
         .paths
@@ -181,7 +253,13 @@ pub fn purge_slot_browser_profile(storage: &StateStore, product: &str, slot: &st
     let Ok(spec) = resolve_product_spec(product) else {
         return;
     };
-    let Ok(dir) = slot_profile_dir_path(storage, spec.webcache_ns, slot) else {
+    let Ok(norm_slot) = normalize_browser_slot(slot) else {
+        return;
+    };
+    if slot_browser_is_currently_running(storage, spec.webcache_ns, norm_slot) {
+        return;
+    }
+    let Ok(dir) = slot_profile_dir_path(storage, spec.webcache_ns, norm_slot) else {
         return;
     };
     if storage.guarded(&dir).is_ok()
@@ -720,7 +798,7 @@ where
     cleanup_stale_chromium_singleton_locks(&profile_dir);
     crate::browser_geolocation::enforce_chromium_profile_geolocation_disabled(&profile_dir)?;
 
-    let mut deny_candidates: Vec<PathBuf> = Vec::with_capacity(6);
+    let mut deny_candidates: Vec<PathBuf> = Vec::with_capacity(18);
     for sib_slot in agent_watch_core::account::ACCOUNT_SLOTS {
         if sib_slot != norm_slot {
             deny_candidates.push(slot_profile_dir_path(storage, spec.webcache_ns, sib_slot)?);
@@ -739,13 +817,34 @@ where
             .paths
             .home
             .join("Library/Application Support/BraveSoftware"),
+        storage
+            .paths
+            .home
+            .join("Library/Application Support/Claude"),
+        storage
+            .paths
+            .home
+            .join("Library/Application Support/Codex"),
+        storage
+            .paths
+            .home
+            .join("Library/Application Support/ChatGPT"),
+        storage.paths.home.join(".claude"),
+        storage.paths.home.join(".claude.json"),
+        storage.paths.home.join(".codex"),
+        storage.paths.home.join(".cache/io.darwin.webcache/claude/a"),
+        storage.paths.home.join(".cache/io.darwin.webcache/claude/b"),
+        storage.paths.home.join(".cache/io.darwin.webcache/claude/c"),
+        storage.paths.home.join(".cache/io.darwin.webcache/claude/d"),
     ]);
 
-    let mut extra_deny_read_write_paths = DesktopManagedEntrySpec::target_deny_read_write_paths(
-        spec.rep_target,
-        true,
-        &storage.paths.home,
-    );
+    let mut extra_deny_read_write_paths =
+        DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
+            spec.rep_target,
+            true,
+            &storage.paths.home,
+            Some(norm_slot),
+        );
     for extra_path in deny_candidates {
         if let Some(s) = extra_path.to_str() {
             if s != profile_dir_str
@@ -753,7 +852,7 @@ where
                 && !s.chars().any(char::is_control)
                 && !s.contains(['"', '\\'])
                 && !extra_deny_read_write_paths.iter().any(|e| e == s)
-                && extra_deny_read_write_paths.len() < 64
+                && extra_deny_read_write_paths.len() < 128
             {
                 extra_deny_read_write_paths.push(s.to_owned());
             }

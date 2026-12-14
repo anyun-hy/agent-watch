@@ -831,12 +831,12 @@ struct SwitcherPage: View {
     }
     private var claudeAccountCaption: String {
         if let id = store.accounts?.current {
-            return "本地 A / B 资料槽位 · 当前使用槽位 \(id)"
+            return "本地 A–D 资料槽位 · 当前使用槽位 \(id)"
         }
         if store.accounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
-            return "本地 A / B 资料槽位 · 已识别本机登录资料（点击右侧可读取保存至槽位）"
+            return "本地 A–D 资料槽位 · 已识别本机登录资料（点击右侧可读取保存至槽位）"
         }
-        return "本地 A / B 资料槽位 · 当前槽位尚未核实"
+        return "本地 A–D 资料槽位 · 当前槽位尚未核实"
     }
     private func accountCard(_ account: SwitcherAccountSlot) -> some View {
         let presentation = SwitcherStore.accountSlotPresentation(account, current: store.accounts?.current)
@@ -1229,7 +1229,7 @@ struct SwitcherPage: View {
                         settingsPanel
                         Divider()
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("原版切换器资料迁移（只读导入历史 A/B 存档；原版目录与保镖保持并行）")
+                            Text("原版切换器资料迁移（只读导入历史 A–D 存档；原版目录与保镖保持并行）")
                                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
                             HStack {
                                 Button("查看原版可导入资料") {
@@ -1239,7 +1239,7 @@ struct SwitcherPage: View {
                                     }
                                 }
                                 Button("导入原版资料…") {
-                                    confirm("导入原版资料", "将导入原版 A/B 存档与工具设置，原版资料及原版保镖保留。请先核对预览。", ["account", "import", "--apply"], action: "导入资料")
+                                    confirm("导入原版资料", "将导入原版 A–D 存档与工具设置，原版资料及原版保镖保留。请先核对预览。", ["account", "import", "--apply"], action: "导入资料")
                                 }
                             }.disabled(store.busy || store.hasUnsavedSettings)
                             if let importPreview { Text(tr(importPreview)).textSelection(.enabled).font(WatchTypography.caption) }

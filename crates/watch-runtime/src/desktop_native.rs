@@ -236,6 +236,9 @@ pub struct NativeDesktop<R: ReadRunner> {
     cli: Option<SelectedCli>,
     launch_events: Option<ProcessEvents>,
     discovery: std::sync::Mutex<Option<crate::target_discovery::DiscoveryHandle>>,
+    /// Explicit Claude slot for an in-flight account switch, whose `accounts.json`
+    /// marker is only committed after the controlled launch succeeds.
+    claude_slot_override: Option<String>,
 }
 #[derive(Clone, PartialEq, Eq)]
 struct SelectedApplication {
@@ -403,10 +406,24 @@ impl<R: ReadRunner> NativeDesktop<R> {
             cli: None,
             launch_events: None,
             discovery: std::sync::Mutex::new(None),
+            claude_slot_override: None,
         })
     }
     pub fn target(&self) -> LaunchTarget {
         self.target
+    }
+    /// Binds the next Claude Desktop launch to `slot` instead of the committed
+    /// `accounts.json` marker (used only while a slot switch transaction is open).
+    pub fn set_claude_slot_override(&mut self, slot: Option<&str>) {
+        self.claude_slot_override = slot
+            .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
+            .map(str::to_owned);
+    }
+    fn effective_claude_slot(&self, home: &Path) -> String {
+        self.claude_slot_override
+            .clone()
+            .or_else(|| crate::accounts::active_claude_slot_for_home(home))
+            .unwrap_or_else(|| "A".to_string())
     }
     pub fn set_applications_dir(&mut self, dir: PathBuf) {
         self.applications = dir.clone();
@@ -951,10 +968,12 @@ impl<R: ReadRunner> NativeDesktop<R> {
         let extra_deny_read_write_paths = home
             .as_deref()
             .map(|h| {
-                crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths(
+                let claude_slot = self.effective_claude_slot(h);
+                crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
                     spec.target,
                     compat_no_sandbox,
                     h,
+                    Some(claude_slot.as_str()),
                 )
             })
             .unwrap_or_default();
@@ -1015,8 +1034,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             if let Some(ref h) = home {
                 if let Ok(paths) = crate::storage::Paths::new(h) {
                     let store = StateStore::new(paths);
-                    let active_slot = crate::accounts::active_claude_slot_for_home(h)
-                        .unwrap_or_else(|| "A".to_string());
+                    let active_slot = self.effective_claude_slot(h);
                     if let Ok(slot_cfg_dir) =
                         crate::accounts::ensure_claude_slot_cli_bucket_prepared(&store, &active_slot)
                     {
@@ -1357,6 +1375,9 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     }
     fn launch_target(&self) -> LaunchTarget {
         self.desktop.target()
+    }
+    fn set_claude_slot_override(&mut self, slot: Option<&str>) {
+        self.desktop.set_claude_slot_override(slot);
     }
     fn check_desktop_compatibility(&mut self) -> Result<()> {
         if self.desktop.selected.as_ref().is_some_and(|app|

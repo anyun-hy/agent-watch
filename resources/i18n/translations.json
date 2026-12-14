@@ -28248,6 +28248,36 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
+    },
+    "第 1 步先在后台完成更新包下载与全量文件 SHA-256 核验（不中断当前监控）；第 2 步待进度达到 100% 后，由您手动点击「立即重启软件」完成原子替换。您的 Claude / ChatGPT 账号登录态、A–D 槽位通行证与 VPN 订阅节点 100% 完整保留。": {
+      "zh-Hant": "第 1 步先在背景完成更新包下載與全量檔案 SHA-256 核驗（不中斷目前監控）；第 2 步待進度達到 100% 後，由您手動點擊「立即重啟軟體」完成原子替換。您的 Claude / ChatGPT 帳號登入態、A–D 槽位通行證與 VPN 訂閱節點 100% 完整保留。",
+      "en": "Step 1 downloads the update package and verifies full-bundle SHA-256 hashes in the background without interrupting protection; Step 2 waits at 100% until you click Restart Now for atomic replacement. Your Claude / ChatGPT sign-ins, Slots A–D passports, and VPN subscriptions remain 100% intact.",
+      "ja": "ステップ 1 では監視を中断せずバックグラウンドで更新パッケージのダウンロードと全ファイルの SHA-256 検証を行います。100% 到達後、ステップ 2 で「今すぐ再起動」をクリックするとアトミック置換が完了します。Claude / ChatGPT のログイン状態、A–D スロットパスポート、VPN 購読ノードは 100% 保持されます。",
+      "ko": "1단계에서 모니터링을 중단하지 않고 백그라운드로 업데이트 다운로드 및 전체 파일 SHA-256 검증을 완료하며, 100% 도달 후 2단계에서 지금 재시작을 클릭하면 원자적 교체가 완료됩니다. Claude / ChatGPT 로그인 상태, A–D 슬롯 패스포트 및 VPN 구독 노드가 100% 그대로 유지됩니다."
+    },
+    "本地 A–D 资料槽位 · 当前槽位尚未核实": {
+      "zh-Hant": "本機 A–D 資料槽位 · 目前槽位尚未核實",
+      "en": "Local A–D Profile Slots · Current slot unverified",
+      "ja": "ローカル A–D プロファイルスロット · 現在のスロット未確認",
+      "ko": "로컬 A–D 프로필 슬롯 · 현재 슬롯 미확인"
+    },
+    "本地 A–D 资料槽位 · 已识别本机登录资料（点击右侧可读取保存至槽位）": {
+      "zh-Hant": "本機 A–D 資料槽位 · 已識別本機登入資料（點擊右側可讀取儲存至槽位）",
+      "en": "Local A–D Profile Slots · Local sign-in detected (click right to read and save to a slot)",
+      "ja": "ローカル A–D プロファイルスロット · 本機のログインを検出（右側をクリックしてスロットに保存可能）",
+      "ko": "로컬 A–D 프로필 슬롯 · 로컬 로그인 감지됨(오른쪽을 클릭해 슬롯에 저장)"
+    },
+    "原版切换器资料迁移（只读导入历史 A–D 存档；原版目录与保镖保持并行）": {
+      "zh-Hant": "原版切換器資料遷移（唯讀匯入歷史 A–D 存檔；原版目錄與保鑣保持並行）",
+      "en": "Original Switcher Migration (Read-only import of historical A–D archives; original directory and bodyguard stay parallel)",
+      "ja": "オリジナルスイッチャーデータ移行（過去の A–D アーカイブを読み取り専用でインポート；元ディレクトリとボディガードは並行維持）",
+      "ko": "원본 스위처 데이터 마이그레이션(기존 A–D 보관본 읽기 전용 가져오기; 원본 디렉터리 및 보디가드 병행 유지)"
+    },
+    "将导入原版 A–D 存档与工具设置，原版资料及原版保镖保留。请先核对预览。": {
+      "zh-Hant": "將匯入原版 A–D 存檔與工具設定，原版資料及原版保鑣保留。請先核對預覽。",
+      "en": "Imports original A–D archives and tool settings while preserving original files and bodyguard. Review the preview first.",
+      "ja": "オリジナルの A–D アーカイブと設定をインポートします（元データとボディガードは保持）。先にプレビューを確認してください。",
+      "ko": "원본 A–D 보관본과 도구 설정을 가져오며 원본 데이터와 보디가드는 유지됩니다. 먼저 미리보기를 확인하세요."
     }
   },
   "templates": [
@@ -33417,6 +33447,38 @@
       "ja": "PATH の先頭が非制御コマンド {0} に解決されています（デフォルト ~/.claude は非ログイン化済みのため A 漏洩は起きませんが、本画面からの制御 CLI 起動を推奨します）",
       "ko": "PATH 첫 번째가 비제어 명령 {0}(으)로 연결됩니다(기본 ~/.claude가 비식별화되어 A 계정 유출은 없으나 이 페이지에서 제어 CLI 실행을 권장합니다)",
       "swift_interp": false
+    },
+    {
+      "zh": "本地 A–D 资料槽位 · 正在切换到槽位 {0}…",
+      "zh-Hant": "本機 A–D 資料槽位 · 正在切換到槽位 {0}…",
+      "en": "Local A–D Profile Slots · Switching to Slot {0}…",
+      "ja": "ローカル A–D プロファイルスロット · スロット {0} に切替中…",
+      "ko": "로컬 A–D 프로필 슬롯 · 슬롯 {0}(으)로 전환 중…",
+      "swift_interp": true
+    },
+    {
+      "zh": "本地 A–D 资料槽位 · 桌面正在使用槽位 {0}",
+      "zh-Hant": "本機 A–D 資料槽位 · 桌面正在使用槽位 {0}",
+      "en": "Local A–D Profile Slots · Desktop using Slot {0}",
+      "ja": "ローカル A–D プロファイルスロット · デスクトップでスロット {0} を使用中",
+      "ko": "로컬 A–D 프로필 슬롯 · 데스크톱에서 슬롯 {0} 사용 중",
+      "swift_interp": true
+    },
+    {
+      "zh": "本地 A–D 资料槽位 · 上次选用槽位 {0}（当前桌面未运行）",
+      "zh-Hant": "本機 A–D 資料槽位 · 上次選用槽位 {0}（目前桌面未執行）",
+      "en": "Local A–D Profile Slots · Last selected Slot {0} (Desktop not running)",
+      "ja": "ローカル A–D プロファイルスロット · 前回選択スロット {0}（デスクトップ未起動）",
+      "ko": "로컬 A–D 프로필 슬롯 · 마지막 선택 슬롯 {0}(데스크톱 미실행)",
+      "swift_interp": true
+    },
+    {
+      "zh": "本地 A–D 资料槽位 · 当前使用槽位 {0}",
+      "zh-Hant": "本機 A–D 資料槽位 · 目前使用槽位 {0}",
+      "en": "Local A–D Profile Slots · Currently using Slot {0}",
+      "ja": "ローカル A–D プロファイルスロット · 現在スロット {0} を使用中",
+      "ko": "로컬 A–D 프로필 슬롯 · 현재 슬롯 {0} 사용 중",
+      "swift_interp": true
     }
   ]
 }

@@ -233,10 +233,26 @@ pub(crate) fn quit_desktop_instance(expected: &agent_watch_core::processes::Iden
         || live.start_microseconds != expected.start_microseconds || live.executable_path != expected.executable {
         return Err(changed());
     }
+    let descendants: Vec<ProcessKernelIdentity> =
+        agent_watch_system::list_descendant_pids(&[live.pid], live.uid)
+            .into_iter()
+            .filter_map(inspect_process_identity)
+            .filter(|child| child.uid == live.uid)
+            .collect();
     let results = execute_targets(&[ExitTarget { process: live, desktop_main: true }], Duration::from_secs(15),
         |target| Ok(if request_appkit(&target.process)? { BoundSignalResult::Sent } else { BoundSignalResult::Failed }),
         bound_lifetime_exited);
     if matches!(results[0].process_state.as_str(), "already_exited" | "confirmed_exit_after_request") {
+        let pending_pids: Vec<u32> = descendants
+            .iter()
+            .filter(|child| !bound_lifetime_exited(child))
+            .map(|child| child.pid)
+            .collect();
+        if !pending_pids.is_empty() {
+            wait_for_exits(pending_pids, Instant::now() + Duration::from_secs(3), || {
+                descendants.iter().all(bound_lifetime_exited)
+            });
+        }
         Ok(())
     } else {
         Err(CoreError::new("chatgpt_quit_unconfirmed", "ChatGPT 尚未退出。请处理桌面端的未保存提示后重试。"))
