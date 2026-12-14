@@ -1076,8 +1076,9 @@ impl<O: AccountOs> AccountStore<O> {
                     continue;
                 }
             }
+            let has_cli_uuid = cli_uuid.is_some();
             chosen_outer = Some(obj);
-            if cli_uuid.is_some() {
+            if has_cli_uuid {
                 break;
             }
         }

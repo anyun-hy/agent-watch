@@ -1,6 +1,6 @@
 # Agent Watch 项目协作
 
-- **严禁一切本地编译、类型检查与打包构建（本条红线优先于全局规则的默认“本地编译验证”条款）。** 除非主公当次明确点名要求本地编译，否则禁止所有 agent（含子 agent）在本机直接或间接执行任何 Rust / Swift / C 编译或打包命令，包括但不限于 `cargo build`、`cargo check`、`cargo test`、`cargo clippy`、`swiftc`、`swift build`、`xcodebuild`、`clang`/`cc`、`tools/build-rust-components.sh`、`tools/test-all.sh`、`monitor/build.sh`、`monitor/package-dmg.sh`、`monitor/reinstall.sh` 以及 `.app`、DMG、安装包构建。
+- **本机只做静态检查（`cargo check` / `swiftc -typecheck`），严禁一切本地完整编译与打包构建（本条红线优先于全局规则的默认“本地编译验证”条款）。** 允许在本机运行不产出可执行二进制的静态语法/借用/类型检查（如 `cargo check`、`swiftc -typecheck`、`python3 tools/generate-i18n.py --check`），确保推送云端前零语法与类型错误；但除非主公当次明确点名要求，否则严禁所有 agent（含子 agent）在本机直接或间接执行任何产出二进制、`.app`、DMG 或重装的编译打包命令，包括但不限于 `cargo build`、`cargo test`（会编译测试二进制）、`swift build`、`xcodebuild`、`tools/build-rust-components.sh`、`tools/test-all.sh`、`monitor/build.sh`、`monitor/package-dmg.sh`、`monitor/reinstall.sh`。
 - **统一走 GitHub Actions 云端构建与软件内原地升级。** 代码变更完成后，不得主动建议本机运行 `monitor/reinstall.sh` 编译重装；统一在获得主公明确授权后 `git commit`、打版本标签并 `git push`，由 `.github/workflows/release.yml` 在云端完成编译、签名与增量更新包/DMG 发布，本机通过软件内「检查更新」升级（仅主公主动要求本机完整重置时才参考 [重新安装流程](docs/REINSTALL_WORKFLOW.md)）。
 - 本机项目全景可参考 `docs/PROJECT_FLOW.md`；该文件是本地历史资料，可能不存在，具体版本和结论需要重新核对。通用的架构及迁移入口见 [Rust 迁移说明](docs/RUST_MIGRATION.md)和[迁移清单](docs/RUST_MIGRATION_MATRIX.md)。
 - 记录的流程本身不构成卸载、删除用户数据或安装的授权。按当次明确授权执行，保护 Claude 登录、TAG 配置和独立原版工具，并核验实际目标与运行状态。
@@ -23,4 +23,4 @@
 - 先核对命令的目标、范围和影响。提交、推送、部署、发布、删除用户数据、安装或卸载、系统或代理配置及真实账号操作分别遵守当次明确授权；不得擅自登录、关闭真实 Claude、改变 TAG 配置或独立原版保镖。
 - 同一持续目标在 `.agent/tasks/` 复用一份任务记录，保存当前摘要、授权范围、实质进展、证据和下一步；普通问答、只读检查和一次性小操作默认不建记录。仅活动任务、阶段或优先级改变时更新 `STATUS.md`。
 - 项目问题记录和本机审查材料仅保留在本机，不提交、不推送。不要记录凭据、完整账号资料或不必要的原始网络数据；使用源码、脱敏结论和可定位的证据引用。
-- 验证遵循本项目的**本地零编译红线**：日常改动仅执行源码静态核对与非编译型轻量脚本检查（如多语言 JSON 词表校验 `python3 tools/generate-i18n.py --check`），绝不在本机启动编译器，并在汇报时如实注明“按项目规则未执行本地编译，待云端 CI 构建验证”。云端构建、软件内升级安装和真实界面及保护验收是不同证据，不得互相冒充；确认出口 IP 风险的及时保护与其他较慢的诊断刷新分别考虑。
+- 验证遵循本项目的**本机仅静态检查、零编译打包红线**：日常改动在本机执行 `cargo check`、`swiftc -typecheck` 及非编译型轻量脚本检查（如 `python3 tools/generate-i18n.py --check`、`python3 tools/generate-ai-policy-swift.py --check`），绝不在本机编译生成可执行程序、`.app` 或 DMG，完整构建统一交由云端 CI 完成。云端构建、软件内升级安装和真实界面及保护验收是不同证据，不得互相冒充；确认出口 IP 风险的及时保护与其他较慢的诊断刷新分别考虑。

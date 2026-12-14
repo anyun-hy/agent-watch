@@ -1365,7 +1365,7 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     // leaves a false `mismatch` state!
     launch_switcher.os.running = false;
     fs::write(
-        f.active().join("config.json"),
+        active.join("config.json"),
         r#"{"windowSizeWasSignedIn":true,"lastKnownAccountUuid":"uuid-b-replaced-9999"}"#,
     )
     .unwrap();
