@@ -450,3 +450,80 @@ fn external_mode_binds_verified_proxy_falls_back_to_ipquery_and_catches_rule_spl
 
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn partial_ipapi_without_country_code_falls_through_to_ipquery_when_ipinfo_times_out() {
+    struct PartialPrimaryMock;
+    impl Transport for PartialPrimaryMock {
+        fn get(&self, req: &Request) -> std::result::Result<Response, TransportError> {
+            if req.url.contains("www.cloudflare.com/cdn-cgi/trace") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: b"ip=222.10.92.131\nloc=JP\n".to_vec(),
+                });
+            }
+            if req.url.starts_with("https://api.ipapi.is/") {
+                // HTTP 200 with matching IP (`lookup_bound == true`) but unmapped country string
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: br#"{"ip":"222.10.92.131","asn":"AS2516 KDDI CORPORATION","company":"DION (KDDI CORPORATION)","country":"Nippon","timezone":"Asia/Tokyo"}"#.to_vec(),
+                });
+            }
+            if req.url.starts_with("https://ipinfo.io/") {
+                return Err(TransportError::new("timeout", "ipinfo connect timeout"));
+            }
+            if req.url.starts_with("https://api.ipquery.io/222.10.92.131") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: br#"{"ip":"222.10.92.131","isp":{"asn":"AS2516","org":"KDDI CORPORATION"},"location":{"country":"Japan","country_code":"JP","state":"Tokyo","city":"Tokyo","timezone":"Asia/Tokyo"}}"#.to_vec(),
+                });
+            }
+            if req.url.contains("stat.ripe.net/data/rir-stats-country") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: br#"{"data":{"located_resources":[{"resource":"2516","location":"JP"}],"result_time":"2026-12-01T00:00:00"}}"#.to_vec(),
+                });
+            }
+            Ok(Response {
+                status: 200,
+                headers: HashMap::new(),
+                body: Vec::new(),
+            })
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("mac-partial-ipapi-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let local = json!({
+        "context_id": "ctx-partial",
+        "proxy": "ok",
+        "verified_proxy_url": "http://127.0.0.1:7890",
+        "tag": { "api": { "mode": "global" } }
+    });
+    let mut macos = Macos {
+        request_evidence: false,
+        runner: R,
+        network: NetworkClient::new(Arc::new(PartialPrimaryMock), None).unwrap(),
+        storage: StateStore::new(Paths::new(&root).unwrap()),
+        authority: Authority::ReadOnly,
+        mutator: M,
+        probes: Arc::new(|| json!({"complete":false,"observations":[]})),
+    };
+    let egress = agent_watch_runtime::onboarding::OnboardingSystem::egress_for_local(
+        &macos,
+        &Config::default(),
+        &local,
+    )
+    .unwrap();
+    assert_eq!(egress["trace"]["ip"], "222.10.92.131");
+    assert_eq!(egress["trace"]["loc"], "JP");
+    assert_eq!(egress["geo"]["country"], "JP");
+    assert_eq!(egress["geo"]["timezone"], "Asia/Tokyo");
+    let _ = AuditSystem::online(&mut macos, &Config::default(), &local).unwrap();
+
+    let _ = fs::remove_dir_all(root);
+}

@@ -378,6 +378,81 @@ fn valid_cidr_prefix(prefix: &str) -> Option<String> {
     Some(format!("{addr}/{mask}"))
 }
 
+fn iso_country_code_from_english_name(raw: &str) -> Option<&'static str> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "japan" => Some("JP"),
+        "united states" | "united states of america" | "usa" => Some("US"),
+        "singapore" => Some("SG"),
+        "hong kong" | "hong kong sar" => Some("HK"),
+        "taiwan" | "taiwan, province of china" => Some("TW"),
+        "macao" | "macau" | "macao sar" => Some("MO"),
+        "china" | "people's republic of china" => Some("CN"),
+        "south korea" | "republic of korea" | "korea, republic of" => Some("KR"),
+        "united kingdom" | "great britain" => Some("GB"),
+        "germany" => Some("DE"),
+        "france" => Some("FR"),
+        "australia" => Some("AU"),
+        "canada" => Some("CA"),
+        "netherlands" | "the netherlands" => Some("NL"),
+        "switzerland" => Some("CH"),
+        "sweden" => Some("SE"),
+        "norway" => Some("NO"),
+        "finland" => Some("FI"),
+        "denmark" => Some("DK"),
+        "iceland" => Some("IS"),
+        "ireland" => Some("IE"),
+        "italy" => Some("IT"),
+        "spain" => Some("ES"),
+        "portugal" => Some("PT"),
+        "austria" => Some("AT"),
+        "belgium" => Some("BE"),
+        "luxembourg" => Some("LU"),
+        "poland" => Some("PL"),
+        "czechia" | "czech republic" => Some("CZ"),
+        "slovakia" => Some("SK"),
+        "hungary" => Some("HU"),
+        "romania" => Some("RO"),
+        "bulgaria" => Some("BG"),
+        "greece" => Some("GR"),
+        "croatia" => Some("HR"),
+        "slovenia" => Some("SI"),
+        "estonia" => Some("EE"),
+        "latvia" => Some("LV"),
+        "lithuania" => Some("LT"),
+        "ukraine" => Some("UA"),
+        "russia" | "russian federation" => Some("RU"),
+        "turkey" | "turkiye" | "türkiye" => Some("TR"),
+        "israel" => Some("IL"),
+        "united arab emirates" => Some("AE"),
+        "saudi arabia" => Some("SA"),
+        "qatar" => Some("QA"),
+        "india" => Some("IN"),
+        "indonesia" => Some("ID"),
+        "malaysia" => Some("MY"),
+        "thailand" => Some("TH"),
+        "vietnam" | "viet nam" => Some("VN"),
+        "philippines" | "the philippines" => Some("PH"),
+        "cambodia" => Some("KH"),
+        "myanmar" => Some("MM"),
+        "bangladesh" => Some("BD"),
+        "pakistan" => Some("PK"),
+        "kazakhstan" => Some("KZ"),
+        "new zealand" => Some("NZ"),
+        "brazil" => Some("BR"),
+        "mexico" => Some("MX"),
+        "argentina" => Some("AR"),
+        "chile" => Some("CL"),
+        "colombia" => Some("CO"),
+        "peru" => Some("PE"),
+        "south africa" => Some("ZA"),
+        "egypt" => Some("EG"),
+        "nigeria" => Some("NG"),
+        "kenya" => Some("KE"),
+        _ => None,
+    }
+}
+
 fn enrich_lookup_top_level(data: &mut Value) {
     let Some(obj) = data.as_object_mut() else {
         return;
@@ -394,8 +469,10 @@ fn enrich_lookup_top_level(data: &mut Value) {
             }
         }
         if !obj.contains_key("region") {
-            if let Some(r) = loc.get("state").and_then(Value::as_str) {
-                obj.insert("region".into(), json!(r));
+            if !loc.get("state").is_none_or(Value::is_null) {
+                if let Some(r) = loc.get("state").and_then(Value::as_str) {
+                    obj.insert("region".into(), json!(r));
+                }
             }
         }
         if !obj.contains_key("city") {
@@ -407,6 +484,30 @@ fn enrich_lookup_top_level(data: &mut Value) {
             if let Some(tz) = loc.get("timezone").and_then(Value::as_str) {
                 obj.insert("timezone".into(), json!(tz));
             }
+        }
+    }
+    let has_valid_country_code = obj
+        .get("countryCode")
+        .or_else(|| obj.get("country_code"))
+        .and_then(Value::as_str)
+        .is_some_and(|cc| cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_uppercase()));
+    if !has_valid_country_code {
+        // Keyless `ipapi.is` free-tier omits `location` / `countryCode` and returns
+        // flat `"country": "Japan"` (or a 2-letter ISO code in `"country"`).
+        let inferred = obj
+            .get("country")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .and_then(|c| {
+                if c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    let upper = c.to_ascii_uppercase();
+                    (upper != "UK").then_some(upper)
+                } else {
+                    iso_country_code_from_english_name(c).map(str::to_owned)
+                }
+            });
+        if let Some(cc) = inferred {
+            obj.insert("countryCode".into(), json!(cc));
         }
     }
     if let Some(asn_meta) = obj.get("asn").and_then(Value::as_object).cloned() {
@@ -987,6 +1088,12 @@ impl<T: Transport> NetworkClient<T> {
         let mut next = self.clone();
         if let Some(p) = proxy.filter(|v| valid_loopback_proxy(v)) {
             next.proxy = Some(p);
+            // Multi-hop residential proxy chains (e.g. 3x relay PPPoE) include
+            // HTTP CONNECT + remote DNS + TLS inside ureq's `timeout_connect`
+            // (~4.5s-6s under 6-way concurrent probing); allow 8s instead of 5s.
+            if next.connect_timeout == Some(Duration::from_secs(5)) {
+                next.connect_timeout = Some(Duration::from_secs(8));
+            }
         } else {
             next.proxy = None;
         }
@@ -1025,7 +1132,16 @@ impl<T: Transport> NetworkClient<T> {
     fn disk_entry(&self, key: &str) -> Option<CacheEntry> {
         let store = self.storage.as_ref()?;
         let path = self.cache_path(key)?;
-        serde_json::from_value(store.read_json(&path, Value::Null).ok()?).ok()
+        let mut entry: CacheEntry =
+            serde_json::from_value(store.read_json(&path, Value::Null).ok()?).ok()?;
+        if let Some(ref mut good) = entry.good {
+            if matches!(good.kind.as_str(), "lookup" | "ipapi") {
+                if let Some(ref mut data) = good.data {
+                    enrich_lookup_top_level(data);
+                }
+            }
+        }
+        Some(entry)
     }
     fn save_disk_entry(&self, key: &str, entry: &CacheEntry) {
         let (Some(store), Some(path)) = (&self.storage, self.cache_path(key)) else {
@@ -1746,13 +1862,24 @@ impl<T: Transport> NetworkClient<T> {
         }
         self.request_limited("ai_probe", "", url.into(), 32 * 1024)
     }
+    fn request_service_probe(&self, kind: &str, url: &str, max_body: usize) -> Receipt {
+        let client = self
+            .clone()
+            .with_timeout(Duration::from_secs(12))
+            .with_connect_timeout(Duration::from_secs(9));
+        let first = client.request_limited(kind, "", url.into(), max_body);
+        if first.status == "timeout" && client.proxy.is_some() {
+            return client.request_limited(kind, "", url.into(), max_body);
+        }
+        first
+    }
+
     pub fn service_metadata(&self, service: &str) -> Receipt {
-        let client = self.clone().with_timeout(Duration::from_secs(8));
         match service {
-            "claude" => client.trace("https://claude.ai/cdn-cgi/trace"),
-            "api" => client.trace("https://api.anthropic.com/v1/models"),
-            "chatgpt" => client.trace("https://chatgpt.com/cdn-cgi/trace"),
-            "openai_api" => client.trace("https://api.openai.com/v1/models"),
+            "claude" => self.request_service_probe("trace", "https://claude.ai/cdn-cgi/trace", MAX_BODY),
+            "api" => self.request_service_probe("trace", "https://api.anthropic.com/v1/models", MAX_BODY),
+            "chatgpt" => self.request_service_probe("trace", "https://chatgpt.com/cdn-cgi/trace", MAX_BODY),
+            "openai_api" => self.request_service_probe("trace", "https://api.openai.com/v1/models", MAX_BODY),
             _ => Receipt::error(
                 "service",
                 service,
@@ -1767,17 +1894,13 @@ impl<T: Transport> NetworkClient<T> {
     /// Observe the actual homepage without credentials or downloading its body.
     /// Egress sampling continues to use `service_metadata` and its trace URL.
     pub fn claude_homepage(&self) -> Receipt {
-        self.clone()
-            .with_timeout(Duration::from_secs(8))
-            .request_limited("service", "", "https://claude.ai/".into(), 0)
+        self.request_service_probe("service", "https://claude.ai/", 0)
     }
     /// The ChatGPT / Codex counterpart of `claude_homepage`: the supervised
     /// service is asked about its own origin, never through the other family's
     /// endpoint.
     pub fn chatgpt_homepage(&self) -> Receipt {
-        self.clone()
-            .with_timeout(Duration::from_secs(8))
-            .request_limited("service", "", "https://chatgpt.com/".into(), 0)
+        self.request_service_probe("service", "https://chatgpt.com/", 0)
     }
 }
 

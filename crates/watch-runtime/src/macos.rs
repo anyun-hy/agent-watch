@@ -1514,13 +1514,13 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     fallback_geo_receipt = Some(fallback);
                 }
 
-                // Third-tier fallback (`ipquery.io` + `RIPEstat`) when both `ipapi.is` and `ipinfo.io` failed/cooled down
+                // Third-tier fallback (`ipquery.io` + `RIPEstat`) whenever primary geo (`ipapi.is` / `ipinfo.io`)
+                // failed, cooled down, or returned a partial payload lacking 2-letter `country` or `timezone`.
                 let mut ipquery_receipt: Option<crate::network_client::Receipt> = None;
                 let mut ipquery_bound = false;
-                let both_primary_geo_failed = !lookup_bound && !fallback_geo_succeeded;
                 if !ip.is_empty()
                     && !conflict
-                    && both_primary_geo_failed
+                    && !fallback_geo_succeeded
                     && (geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country))
                 {
@@ -1558,7 +1558,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                 ipquery_bound = true;
                                 let tz = data
                                     .pointer("/location/timezone")
+                                    .filter(|v| !v.is_null())
                                     .cloned()
+                                    .or_else(|| (!geo["timezone"].is_null()).then(|| geo["timezone"].clone()))
                                     .unwrap_or(Value::Null);
                                 geo = json!({
                                     "ip": ip,
@@ -1607,6 +1609,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                         .get(cc)
                                         .is_some_and(|zones| zones.len() == 1)
                                 });
+                                if let Some(obj) = query_errors.as_object_mut() {
+                                    obj.remove("geo");
+                                }
                             } else if country.is_some() {
                                 conflict = true;
                                 query_errors["egress_consistency"] = json!({
@@ -1619,11 +1624,10 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     ipquery_receipt = Some(ipq);
                 }
 
-                // Fourth-tier fallback (`GeoJS` + verified direct-race metadata) when all overseas
-                // primary intelligence APIs (`ipapi.is`, `ipinfo.io`, `ipquery.io`) fail on direct networks.
+                // Fourth-tier fallback (`GeoJS`, plus verified direct-race metadata ONLY on DirectHost)
+                // when `ipapi.is`, `ipinfo.io`, and `ipquery.io` still have not completed `country`/`timezone`.
                 if !ip.is_empty()
                     && !conflict
-                    && !lookup_bound
                     && !fallback_geo_succeeded
                     && !ipquery_bound
                     && (geo["country"].is_null()
@@ -1641,10 +1645,16 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             .map(|c| c.trim().to_ascii_uppercase())
                             .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()));
                         if country.as_deref() == trace["loc"].as_str() {
+                            let tz = data
+                                .get("timezone")
+                                .filter(|v| !v.is_null())
+                                .cloned()
+                                .or_else(|| (!geo["timezone"].is_null()).then(|| geo["timezone"].clone()))
+                                .unwrap_or(Value::Null);
                             geo = json!({
                                 "ip": ip,
                                 "country": country,
-                                "timezone": data.get("timezone").cloned().unwrap_or(Value::Null),
+                                "timezone": tz,
                                 "country_source": "geojs.io fallback",
                                 "timezone_source": "geojs.io fallback",
                             });
@@ -1655,13 +1665,21 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                                 geo["city"] = json!(ct);
                             }
                             geo_sampled_at = Some(geojs.finished_at);
+                            single_zone_country = geo["country"].as_str().is_some_and(|cc| {
+                                crate::region_catalog::system_catalog()
+                                    .get(cc)
+                                    .is_some_and(|zones| zones.len() == 1)
+                            });
                             if let Some(obj) = query_errors.as_object_mut() {
                                 obj.remove("geo");
                                 obj.remove("ip_intel");
                             }
                         }
                     }
-                    if geo["country"].is_null() {
+                    // Single-source direct-egress metadata fallback is permitted ONLY when no proxy
+                    // and no TUN tunnel are active (`DirectHost` domestic/overseas direct network);
+                    // proxy/TUN routes always require independent 2-source cross-verification.
+                    if geo["country"].is_null() && active_ep_ref.is_none() && !local_tun_ok {
                         if let Some(cc) = raw_trace
                             .get("country")
                             .and_then(Value::as_str)
@@ -1733,7 +1751,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             (None, String::new(), None, "ipapi.is lookup")
                         }
                     }
-                } else if !ip.is_empty() && !conflict && both_primary_geo_failed {
+                } else if !ip.is_empty() && !conflict {
                     let netinfo = network.ripe_network_info(ip);
                     let (ripe_asn, _) = crate::network_client::extract_ripe_network_info(&netinfo);
                     ripe_netinfo_receipt = Some(netinfo);

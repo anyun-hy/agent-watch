@@ -586,3 +586,51 @@ fn proxy_scoped_cache_isolates_direct_failures_and_force_refresh_bypasses_backof
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn free_tier_ipapi_country_name_enriches_country_code_and_proxied_service_retries_once_on_timeout() {
+    struct FreeTierAndTransientHomepage {
+        homepage_calls: AtomicUsize,
+    }
+    impl Transport for FreeTierAndTransientHomepage {
+        fn get(&self, r: &Request) -> Result<Response, TransportError> {
+            if r.url.starts_with("https://api.ipapi.is/") {
+                return Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: br#"{"ip":"222.10.92.131","hostname":"ZN092131.ppp.dion.ne.jp","is_bogon":false,"company":"DION (KDDI CORPORATION)","asn":"AS2516 KDDI CORPORATION","city":"Hatsudai","region":"Tokyo","country":"Japan","lat":35.6837,"lon":139.6805,"timezone":"Asia/Tokyo","docs":"https://ipapi.is/free-tier.html?ref=api"}"#.to_vec(),
+                });
+            }
+            if r.url == "https://claude.ai/" {
+                assert_eq!(r.connect_timeout, Some(Duration::from_secs(9)));
+                let attempt = self.homepage_calls.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    return Err(TransportError::new("timeout", "transient 3x relay burst timeout"));
+                }
+                return Ok(Response {
+                    status: 403,
+                    headers: HashMap::from([("cf-mitigated".into(), "challenge".into())]),
+                    body: Vec::new(),
+                });
+            }
+            panic!("unexpected url {}", r.url);
+        }
+    }
+
+    let transport = Arc::new(FreeTierAndTransientHomepage {
+        homepage_calls: AtomicUsize::new(0),
+    });
+    let client = NetworkClient::new(transport.clone(), Some(DEFAULT_PROXY.into())).unwrap();
+
+    let lookup = client.metadata("lookup", "222.10.92.131");
+    assert_eq!(lookup.status, "complete");
+    let data = lookup.data.as_ref().unwrap();
+    assert_eq!(data["countryCode"], "JP");
+    assert_eq!(data["asOrganization"], "KDDI CORPORATION");
+    assert_eq!(data["company_name"], "DION (KDDI CORPORATION)");
+    assert_eq!(agent_watch_runtime::network_client::lookup_asn(&lookup), Some(2516));
+
+    let homepage = client.claude_homepage();
+    assert_eq!(homepage.http_status, Some(403));
+    assert_eq!(transport.homepage_calls.load(Ordering::SeqCst), 2);
+}
