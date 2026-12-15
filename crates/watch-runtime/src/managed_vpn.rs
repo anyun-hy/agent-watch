@@ -517,8 +517,12 @@ pub fn detect_active_host_proxy_detour(
         let sock_str = creds.unix_socket().and_then(|p| p.to_str()).unwrap_or("");
         let label = if ext_mode.eq_ignore_ascii_case("tag") || sock_str.contains("tag") {
             "TAG"
+        } else if ext_mode.eq_ignore_ascii_case("flclash") || sock_str.contains("com.follow.clash") {
+            "FlClash"
         } else if ext_mode.eq_ignore_ascii_case("clash-verge") || sock_str.contains("clash-verge") {
             "Clash Verge"
+        } else if sock_str.contains("mihomo-party") {
+            "Mihomo Party"
         } else {
             "外部 VPN"
         };
@@ -1347,6 +1351,7 @@ fn verify_egress_via_proxy_bounded(
         ("https://1.1.1.1/cdn-cgi/trace", true),
         ("https://1.0.0.1/cdn-cgi/trace", true),
         ("https://www.cloudflare.com/cdn-cgi/trace", true),
+        ("https://get.geojs.io/v1/ip/country.json", false),
     ] {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -1385,6 +1390,16 @@ fn verify_egress_via_proxy_bounded(
                             }
                         }
                         (ip, loc)
+                    } else if let Some(parsed) =
+                        crate::network_client::parse_direct_egress_payload(url, &text, native::now())
+                    {
+                        (
+                            parsed.get("ip").and_then(Value::as_str).map(str::to_owned),
+                            parsed
+                                .get("country")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        )
                     } else {
                         let candidate = text.trim();
                         ((!candidate.is_empty()).then(|| candidate.to_string()), None)
@@ -1497,6 +1512,7 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
     for (attempt_idx, url) in [
         "https://1.1.1.1/cdn-cgi/trace",
         "https://1.0.0.1/cdn-cgi/trace",
+        "https://get.geojs.io/v1/ip/country.json",
     ]
     .into_iter()
     .enumerate()
@@ -1512,7 +1528,15 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
                     .read_to_string(&mut text)
                     .is_ok()
                 {
-                    if let Some((ip, loc)) = parse_cf_trace_text(&text) {
+                    let parsed_hit = parse_cf_trace_text(&text).or_else(|| {
+                        crate::network_client::parse_direct_egress_payload(url, &text, native::now())
+                            .and_then(|v| {
+                                let ip = v.get("ip")?.as_str()?.to_string();
+                                let cc = v.get("country").and_then(Value::as_str).map(str::to_owned);
+                                Some((ip, cc))
+                            })
+                    });
+                    if let Some((ip, loc)) = parsed_hit {
                         let cold_ms = cold_start.elapsed().as_millis().max(1) as u64;
                         let warm_start = Instant::now();
                         let warm_ms = match agent.get(url).call() {

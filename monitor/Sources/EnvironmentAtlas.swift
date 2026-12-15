@@ -97,6 +97,8 @@ struct EnvironmentAtlasPlate: View {
                 case "global": return "全局模式"
                 case "rule": return "规则模式"
                 case "managed": return "独立内置 VPN"
+                case "external": return "外部 VPN"
+                case "direct": return "本机物理直连（无 VPN）"
                 case "" : return nil
                 default: return modeRaw
                 }

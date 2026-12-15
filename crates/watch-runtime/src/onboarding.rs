@@ -345,7 +345,7 @@ pub fn detect<S: OnboardingSystem>(
 ) -> Result<Value> {
     if !matches!(
         mode,
-        "tag" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge" | "auto"
+        "tag" | "flclash" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge" | "auto"
     ) {
         return Err(err("invalid_mode", "请选择已识别的代理类型"));
     }

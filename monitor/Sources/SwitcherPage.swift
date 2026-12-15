@@ -294,7 +294,28 @@ struct SwitcherPage: View {
         return nil
     }
     private var homeHeroPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isManagedInactive = (monitor?.managedVpn.mode == .managed)
+            && (monitor?.managedVpn.runtime?.state != "running")
+        let isDirectNoVpn = (monitor?.managedVpn.mode != .managed)
+            && (monitor?.liveEgress?.vpn_mode == "direct")
+        return VStack(alignment: .leading, spacing: 12) {
+            if isManagedInactive {
+                InlineNotice(
+                    title: "独立内置 VPN 尚未启动",
+                    detail: "当前处于「独立内置 VPN」模式但私有隧道尚未运行；为保护真实 IP 隐私已拒绝本机直连探测，受控 AI 网关保持 0 字节阻断。",
+                    symbol: "lock.trianglebadge.exclamationmark.fill",
+                    tint: p.amber,
+                    p: p
+                )
+            } else if isDirectNoVpn {
+                InlineNotice(
+                    title: "当前处于本机物理网络直连（未开启有效 VPN）",
+                    detail: "下方展示您当前真实物理网络出口 IP；受控 AI 网关已自动 0 字节阻断 AI 连接以防账号直连暴露。请先开启外部 VPN 或切换至独立内置 VPN。",
+                    symbol: "exclamationmark.triangle.fill",
+                    tint: p.red,
+                    p: p
+                )
+            }
             if !store.detectionError.isEmpty && store.currentEnvironment == nil {
                 InlineNotice(title: "本轮检测未完成", detail: store.detectionError, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
             }
@@ -415,9 +436,38 @@ struct SwitcherPage: View {
     private var activeChannelStrip: some View {
         let managed = monitor?.managedVpn
         let isManaged = managed?.mode == .managed
+        let isManagedRunning = isManaged && managed?.runtime?.state == "running"
+        let live = monitor?.liveEgress
+        let isDirect = !isManaged && live?.vpn_mode == "direct"
+        let stripIcon: String = {
+            if isManaged { return isManagedRunning ? "lock.shield.fill" : "lock.trianglebadge.exclamationmark.fill" }
+            if isDirect { return "exclamationmark.triangle.fill" }
+            return "network.badge.shield.half.filled"
+        }()
+        let stripTint: Color = {
+            if isManaged { return isManagedRunning ? p.mint : p.amber }
+            if isDirect { return p.red }
+            return p.blue
+        }()
+        let stripHeadline: String = {
+            if isManaged {
+                return isManagedRunning ? "受检通道：独立内置 VPN 隧道" : "受检通道：独立内置 VPN 未就绪"
+            }
+            if isDirect {
+                return "受检通道：本机物理网络直连"
+            }
+            return "受检通道：复用本机外部 VPN"
+        }()
         let nodeLabel: String = {
             if isManaged {
+                if !isManagedRunning { return "已阻断本机直连回退" }
                 return managed?.selectedNode?.name ?? managed?.runtime?.node_name ?? "未选定节点"
+            }
+            if isDirect {
+                return "未开启有效外部 VPN"
+            }
+            if let liveNode = live?.selected_node?.trimmingCharacters(in: .whitespacesAndNewlines), !liveNode.isEmpty {
+                return liveNode
             }
             let proxy = monitor?.snapshot?.proxy
             let raw = proxy?.mode == "global" ? proxy?.globalNode : proxy?.selectedNode
@@ -426,13 +476,13 @@ struct SwitcherPage: View {
         }()
         return Surface(p, padding: 12) {
             HStack(spacing: 10) {
-                Image(systemName: isManaged ? "lock.shield.fill" : "network.badge.shield.half.filled")
-                    .foregroundStyle(isManaged ? p.mint : p.blue)
-                Text(isManaged ? "受检通道：独立内置 VPN 隧道" : "受检通道：复用本机外部 VPN")
+                Image(systemName: stripIcon)
+                    .foregroundStyle(stripTint)
+                Text(tr(stripHeadline))
                     .font(WatchTypography.captionStrong)
                 Text("· \(tr(nodeLabel))")
                     .font(WatchTypography.caption)
-                    .foregroundStyle(p.secondary)
+                    .foregroundStyle(isDirect ? p.red : p.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 PageLink(title: "切换 VPN 与节点", p: p) {

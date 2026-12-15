@@ -359,7 +359,15 @@ impl Config {
         if !matches!(result.schema, 1 | 2)
             || !matches!(
                 result.proxy_mode.as_str(),
-                "tag" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge" | "auto" | "managed-vpn"
+                "tag"
+                    | "flclash"
+                    | "clash-verge"
+                    | "shadowrocket"
+                    | "sing-box"
+                    | "clashx"
+                    | "surge"
+                    | "auto"
+                    | "managed-vpn"
             )
         {
             return Err(invalid("不支持的配置版本或代理类型"));

@@ -241,7 +241,7 @@ struct StatusBarPopoverView: View {
     }
 
     private var activeEgress: EgressReference? {
-        StatusBarController.resolveActiveEgress(switcher)
+        StatusBarController.resolveActiveEgress(store: store)
     }
 
     private var proxySummaryText: String {
@@ -254,7 +254,16 @@ struct StatusBarPopoverView: View {
             if managed.runtime?.state == "running" || store.proxy?.entryState == "verified" {
                 return tr("内置 VPN · \(nodeName)")
             }
-            return tr("内置 VPN · \(nodeName)（核验中）")
+            return tr("内置 VPN · 未就绪")
+        }
+        if store.liveEgress?.vpn_mode == "direct" {
+            return tr("本机物理直连 · 未开启 VPN")
+        }
+        if let live = store.liveEgress,
+           let liveNode = live.selected_node?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !liveNode.isEmpty,
+           store.proxy == nil {
+            return tr("外部 VPN · \(liveNode)")
         }
         guard let proxy = store.proxy else {
             return tr(store.proxyError ?? "等待后台代理采样")
@@ -280,7 +289,12 @@ struct StatusBarPopoverView: View {
                 ? p.mint
                 : p.amber
         }
-        guard let proxy = store.proxy else { return p.amber }
+        if store.liveEgress?.vpn_mode == "direct" {
+            return p.red
+        }
+        guard let proxy = store.proxy else {
+            return store.liveEgress != nil ? p.mint : p.amber
+        }
         if proxy.selectionDiffers || proxy.entryState == "mismatch" { return p.amber }
         return proxy.entryState == "verified" ? p.mint : p.secondary
     }
@@ -605,7 +619,7 @@ struct StatusBarPopoverView: View {
                 Spacer(minLength: 6)
                 Text(proxySummaryText)
                     .font(WatchTypography.small)
-                    .foregroundStyle(proxyStatusColor == p.amber ? p.amber : p.text)
+                    .foregroundStyle(proxyStatusColor == p.red ? p.red : (proxyStatusColor == p.amber ? p.amber : p.text))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.right")

@@ -65,10 +65,13 @@ const CODEX_DEFAULT_WHITELIST_DIRS: &[&str] = &[
     "SharedStorage",
 ];
 
-/// Ephemeral HTTP ETag / QUIC 0-RTT / Service Worker / crash caches purged on every slot switch
-/// to sever cross-account ETag and session-ticket correlation.
-const CODEX_CORRELATION_CACHES: &[&str] = &[
+/// Per-slot fetched browser/network/render caches (`Cache` / `Cache.noindex`, `Shared Dictionary`,
+/// `Code Cache`, `Service Worker`, QUIC/HSTS state, GPU caches) moved via O(1) `fs::rename`
+/// into `switcher/runtime-cache/chatgpt/<A..D>/` on slot switches so each ChatGPT/Codex slot
+/// retains its own natural fetched assets & ETags without cross-account leakage.
+const CODEX_PER_SLOT_RUNTIME_CACHE_BASES: &[&str] = &[
     "Cache",
+    "Cache.set-aside",
     "Code Cache",
     "GPUCache",
     "DawnGraphiteCache",
@@ -77,15 +80,28 @@ const CODEX_CORRELATION_CACHES: &[&str] = &[
     "GPUPersistentCache",
     "GrShaderCache",
     "ShaderCache",
+    "DawnCache",
     "Shared Dictionary",
     "Service Worker",
+    "WebStorage",
     "Network Persistent State",
     "Reporting and Nel",
     "TransportSecurity",
-    "Crashpad",
-    "sentry",
+    "VideoDecodeStats",
+    "Dictionaries",
+    "fcache",
     "blob_storage",
 ];
+
+fn is_codex_per_slot_runtime_cache_name(name: &str) -> bool {
+    let base = name.strip_suffix(".noindex").unwrap_or(name);
+    CODEX_PER_SLOT_RUNTIME_CACHE_BASES.contains(&base)
+}
+
+fn is_codex_discarded_crash_name(name: &str) -> bool {
+    matches!(name, "Crashpad" | "sentry")
+        || name.ends_with(".unused.noindex")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CodexLocalAuthReading {
@@ -764,6 +780,33 @@ fn save_chatgpt_bundle_inner(
         let _ = current_offline_tok;
     }
 
+    for sib in destination.others() {
+        if has_saved_bundle(store, sib) {
+            if let Some(sib_meta) = read_bundle_metadata(store, sib) {
+                if agent_watch_core::account::is_same_account_identity(
+                    None,
+                    sib_meta.email.as_deref(),
+                    None,
+                    reading.email.as_deref(),
+                ) {
+                    let sib_lbl = sib_meta
+                        .email
+                        .unwrap_or_else(|| format!("槽位 {}", sib.label()));
+                    return Err(CoreError::new(
+                        "duplicate_account_across_slots",
+                        &format!(
+                            "当前登录账号已存在于槽位 {}（{}），无需重复存入槽位 {}；请直接切换或对齐至槽位 {}",
+                            sib.label(),
+                            sib_lbl,
+                            destination.label(),
+                            sib.label()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
     let existing_meta = read_bundle_metadata(store, destination);
     let replacing_distinct_account = existing_meta.as_ref().is_some_and(|m| {
         agent_watch_core::account::is_distinct_account_identity(
@@ -805,7 +848,13 @@ fn save_chatgpt_bundle_inner(
             "chatgpt",
             destination.label(),
         );
+        crate::accounts::purge_product_slot_runtime_cache(
+            store,
+            "chatgpt",
+            destination.label(),
+        );
     }
+    let (self_check_ok, self_check_summary, slot_audits) = audit_chatgpt_slots(store);
     let label = meta
         .email
         .clone()
@@ -822,7 +871,16 @@ fn save_chatgpt_bundle_inner(
         "plan_type": meta.plan_type,
         "device_id_short": meta.device_id_short,
         "bundle_bytes": meta.total_bytes,
-        "message": format!("已将 ChatGPT 账号「{}」安全保存至槽位 {}（仅凭据包 {:.1} KB，未打断桌面端）。", label, destination.label(), meta.total_bytes as f64 / 1024.0),
+        "self_check_passed": self_check_ok,
+        "self_check_summary": self_check_summary,
+        "slot_audits": slot_audits,
+        "message": format!(
+            "已将 ChatGPT 账号「{}」安全保存至槽位 {}（仅凭据包 {:.1} KB，未打断桌面端）。自检：{}",
+            label,
+            destination.label(),
+            meta.total_bytes as f64 / 1024.0,
+            self_check_summary
+        ),
     }))
 }
 
@@ -858,6 +916,9 @@ pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
         sibling_has_bundle,
     )?;
 
+    if !is_active {
+        crate::accounts::purge_product_slot_runtime_cache(store, "chatgpt", target.label());
+    }
     crate::controlled_browser::purge_slot_browser_profile(store, "chatgpt", target.label());
     let passport_removed = crate::slot_passport_store::remove_slot_passport_unlocked(
         store,
@@ -1236,6 +1297,232 @@ fn purge_openai_external_correlation_traces(store: &StateStore) {
     }
 }
 
+fn remove_codex_caches_in_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if is_codex_per_slot_runtime_cache_name(&name) || is_codex_discarded_crash_name(&name) {
+            remove_entry_if_present(dir, &name);
+        }
+    }
+}
+
+fn chatgpt_runtime_cache_dir(store: &StateStore, slot: Slot) -> PathBuf {
+    store
+        .paths
+        .base()
+        .join("runtime-cache/chatgpt")
+        .join(slot.label())
+}
+
+fn chatgpt_external_macos_cache_targets(store: &StateStore) -> [(&'static str, PathBuf); 6] {
+    let http_root = store.paths.home.join("Library/HTTPStorages");
+    let caches_root = store.paths.home.join("Library/Caches");
+    [
+        ("http_codex", http_root.join("com.openai.codex")),
+        (
+            "http_codex_cookies",
+            http_root.join("com.openai.codex.binarycookies"),
+        ),
+        ("http_chat", http_root.join("com.openai.chat")),
+        (
+            "http_chat_cookies",
+            http_root.join("com.openai.chat.binarycookies"),
+        ),
+        ("nsurl_codex", caches_root.join("com.openai.codex")),
+        ("nsurl_chat", caches_root.join("com.openai.chat")),
+    ]
+}
+
+fn stash_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
+    let bucket = chatgpt_runtime_cache_dir(store, slot);
+    if store.guarded(&bucket).is_err() {
+        return;
+    }
+    let app_bucket = bucket.join("app-support");
+    if fs::symlink_metadata(&app_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        let _ = fs::remove_dir_all(&app_bucket);
+    }
+    let _ = store.private_dir(&app_bucket);
+
+    let app_src = active_codex_app_support_dir(store);
+    if app_src.is_dir() && store.guarded(&app_src).is_ok() {
+        if let Ok(entries) = fs::read_dir(&app_src) {
+            for entry in entries.flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let src = entry.path();
+                if is_codex_per_slot_runtime_cache_name(&name) {
+                    let _ = crate::accounts::move_entry_replacing_nosymlink(
+                        &src,
+                        &app_bucket.join(&name),
+                    );
+                } else if name == "Default"
+                    && fs::symlink_metadata(&src)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    if let Ok(children) = fs::read_dir(&src) {
+                        for child in children.flatten() {
+                            let Ok(cname) = child.file_name().into_string() else {
+                                continue;
+                            };
+                            if is_codex_per_slot_runtime_cache_name(&cname) {
+                                let dst = app_bucket.join("Default").join(&cname);
+                                let _ = crate::accounts::move_entry_replacing_nosymlink(
+                                    &child.path(),
+                                    &dst,
+                                );
+                            }
+                        }
+                    }
+                } else if name == "Partitions"
+                    && fs::symlink_metadata(&src)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    if let Ok(parts) = fs::read_dir(&src) {
+                        for part in parts.flatten() {
+                            let p = part.path();
+                            if !fs::symlink_metadata(&p)
+                                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                            {
+                                continue;
+                            }
+                            let Ok(pname) = part.file_name().into_string() else {
+                                continue;
+                            };
+                            if let Ok(children) = fs::read_dir(&p) {
+                                for child in children.flatten() {
+                                    let Ok(cname) = child.file_name().into_string() else {
+                                        continue;
+                                    };
+                                    if is_codex_per_slot_runtime_cache_name(&cname) {
+                                        let dst = app_bucket
+                                            .join("Partitions")
+                                            .join(&pname)
+                                            .join(&cname);
+                                        let _ = crate::accounts::move_entry_replacing_nosymlink(
+                                            &child.path(),
+                                            &dst,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let ext_bucket = bucket.join("_macos_ext");
+    if fs::symlink_metadata(&ext_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        let _ = fs::remove_dir_all(&ext_bucket);
+    }
+    let _ = store.private_dir(&ext_bucket);
+    for (tag, live_target) in chatgpt_external_macos_cache_targets(store) {
+        if store.guarded(&live_target).is_ok() && live_target.exists() {
+            let _ = crate::accounts::move_entry_replacing_nosymlink(
+                &live_target,
+                &ext_bucket.join(tag),
+            );
+        }
+    }
+}
+
+fn restore_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
+    let bucket = chatgpt_runtime_cache_dir(store, slot);
+    if store.guarded(&bucket).is_err() {
+        return;
+    }
+    let app_bucket = bucket.join("app-support");
+    let app_dst = active_codex_app_support_dir(store);
+    if fs::symlink_metadata(&app_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        && store.guarded(&app_dst).is_ok()
+    {
+        if let Ok(entries) = fs::read_dir(&app_bucket) {
+            for entry in entries.flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let src = entry.path();
+                if name == "Default"
+                    && fs::symlink_metadata(&src)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    if let Ok(children) = fs::read_dir(&src) {
+                        for child in children.flatten() {
+                            let Ok(cname) = child.file_name().into_string() else {
+                                continue;
+                            };
+                            if is_codex_per_slot_runtime_cache_name(&cname) {
+                                let dst = app_dst.join("Default").join(&cname);
+                                let _ = crate::accounts::move_entry_replacing_nosymlink(
+                                    &child.path(),
+                                    &dst,
+                                );
+                            }
+                        }
+                    }
+                } else if name == "Partitions"
+                    && fs::symlink_metadata(&src)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    if let Ok(parts) = fs::read_dir(&src) {
+                        for part in parts.flatten() {
+                            let p = part.path();
+                            if !fs::symlink_metadata(&p)
+                                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                            {
+                                continue;
+                            }
+                            let Ok(pname) = part.file_name().into_string() else {
+                                continue;
+                            };
+                            if let Ok(children) = fs::read_dir(&p) {
+                                for child in children.flatten() {
+                                    let Ok(cname) = child.file_name().into_string() else {
+                                        continue;
+                                    };
+                                    if is_codex_per_slot_runtime_cache_name(&cname) {
+                                        let dst = app_dst
+                                            .join("Partitions")
+                                            .join(&pname)
+                                            .join(&cname);
+                                        let _ = crate::accounts::move_entry_replacing_nosymlink(
+                                            &child.path(),
+                                            &dst,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if is_codex_per_slot_runtime_cache_name(&name) {
+                    let _ = crate::accounts::move_entry_replacing_nosymlink(
+                        &src,
+                        &app_dst.join(&name),
+                    );
+                }
+            }
+        }
+    }
+
+    let ext_bucket = bucket.join("_macos_ext");
+    if fs::symlink_metadata(&ext_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        for (tag, live_target) in chatgpt_external_macos_cache_targets(store) {
+            let stashed = ext_bucket.join(tag);
+            if store.guarded(&live_target).is_ok() && stashed.exists() {
+                let _ = crate::accounts::move_entry_replacing_nosymlink(&stashed, &live_target);
+            }
+        }
+    }
+}
+
 /// Wipes outgoing per-account storage (`Cookies`, `IndexedDB`, `DIPS`, `Local Storage`,
 /// `Session Storage`, `SharedStorage`), Codex sessions & SQLite state databases, AND
 /// external `HTTPStorages` / `Statsig` plists before installing another slot or fresh login.
@@ -1252,9 +1539,7 @@ fn purge_codex_active_cross_account_state(store: &StateStore) {
     for journal in ["Cookies-journal", "Cookies-wal", "Cookies-shm", "Trust Tokens-journal"] {
         remove_entry_if_present(&app_dst, journal);
     }
-    for cache_name in CODEX_CORRELATION_CACHES {
-        remove_entry_if_present(&app_dst, cache_name);
-    }
+    remove_codex_caches_in_dir(&app_dst);
 
     let mut profile_dirs = vec![app_dst.join("Default")];
     let parts_dir = app_dst.join("Partitions");
@@ -1292,9 +1577,7 @@ fn purge_codex_active_cross_account_state(store: &StateStore) {
         for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
             remove_entry_if_present(&dir, dir_name);
         }
-        for cache_name in CODEX_CORRELATION_CACHES {
-            remove_entry_if_present(&dir, cache_name);
-        }
+        remove_codex_caches_in_dir(&dir);
     }
 }
 
@@ -1421,6 +1704,7 @@ fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path
         }
     }
     restore_codex_workspace_from_slot(store, slot)?;
+    restore_chatgpt_runtime_caches_by_rename(store, slot);
     Ok(())
 }
 
@@ -1481,7 +1765,9 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
     };
 
     if let Some(prev_slot) = outgoing_slot {
-        if prev_slot != target && active_reading.login_state == "logged_in" {
+        if prev_slot == target {
+            stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
+        } else if active_reading.login_state == "logged_in" {
             let can_writeback = match read_bundle_metadata(store, prev_slot) {
                 None => true,
                 Some(prev_meta) => match (&prev_meta.email, &active_reading.email) {
@@ -1491,6 +1777,7 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                 },
             };
             if can_writeback {
+                stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
                 let _ = snapshot_codex_workspace_to_slot(store, prev_slot);
                 if let Ok(stage) = temp_stage_dir(store, &format!("wb-{}", prev_slot.label())) {
                     if let Ok(wb_meta) = stage_active_chatgpt_to_dir(
@@ -1612,8 +1899,933 @@ fn inspect_claude_cli_path_shadowing(home: &Path) -> Option<String> {
     ))
 }
 
-/// Comprehensive 6-dimension health inspection (`account check --product claude|chatgpt`)
-/// powering the Cockpit-grade one-click check drawer.
+fn worst_audit_status<'a>(a: &'a str, b: &'a str) -> &'a str {
+    let rank = |s: &str| match s {
+        "fail" => 3,
+        "warn" => 2,
+        "ok" => 1,
+        _ => 0,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+fn parse_claude_config_login_flag(cfg_bytes: &[u8]) -> Result<(bool, Option<String>)> {
+    let doc: Value = serde_json::from_slice(cfg_bytes)
+        .map_err(|_| CoreError::new("corrupt_config_json", "config.json 格式损坏"))?;
+    let Some(obj) = doc.as_object() else {
+        return Err(CoreError::new("corrupt_config_json", "config.json 非对象结构"));
+    };
+    let uuid = obj
+        .get("lastKnownAccountUuid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let has_token_cache = obj
+        .keys()
+        .any(|k| k.starts_with("oauth:tokenCache") && !obj[k].is_null());
+    let signed_flag = obj.get("windowSizeWasSignedIn").and_then(Value::as_bool);
+    let logged_in = signed_flag == Some(true) || (signed_flag != Some(false) && (has_token_cache || uuid.is_some()));
+    Ok((logged_in, uuid))
+}
+
+fn extract_ccd_salt(raw_bytes: &[u8]) -> Option<String> {
+    if let Ok(val) = serde_json::from_slice::<Value>(raw_bytes) {
+        if let Some(s) = val
+            .get("salt")
+            .or_else(|| val.get("deviceId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_owned());
+        }
+    }
+    let s = std::str::from_utf8(raw_bytes).ok()?.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+/// Deep per-slot profile completeness, AES-256-GCM capsule integrity, Desktop 3-piece auth check,
+/// cross-slot duplicate-account detection, 5-identifier anti-correlation uniqueness audit, and
+/// zero-popup CLI Keychain token pairing verification across Claude slots `A..D`.
+pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
+    #[derive(Default)]
+    struct ClaudeSlotFacts {
+        slot: &'static str,
+        occupied: bool,
+        is_current: bool,
+        active_unarchived: bool,
+        account_label: Option<String>,
+        plan_type: Option<String>,
+        uuid: Option<String>,
+        email: Option<String>,
+        vault_status: &'static str,
+        vault_detail: String,
+        desktop_status: &'static str,
+        desktop_detail: String,
+        cli_status: &'static str,
+        cli_detail: String,
+        ant_did: Option<String>,
+        ccd_salt: Option<String>,
+        registry_uuids: Vec<String>,
+        cli_uid: Option<String>,
+        cli_mid: Option<String>,
+        cli_rc_mid: Option<String>,
+    }
+
+    let acct_store = AccountStore::new(store.clone(), ReadOnlyCheckOs);
+    let st = acct_store.status().ok();
+    let active_dir = store.paths.active();
+
+    let mut facts_list: Vec<ClaudeSlotFacts> = Vec::with_capacity(4);
+
+    for sl in agent_watch_core::account::ACCOUNT_SLOTS {
+        let slot_row = st
+            .as_ref()
+            .and_then(|s| s.accounts.iter().find(|a| a.id == sl));
+        let stored = acct_store.has_stored_slot(sl);
+        let is_current = slot_row.is_some_and(|a| a.current);
+        let active_unarchived = slot_row.is_some_and(|a| a.profile_state == "active_unarchived");
+        let occupied = stored || is_current || active_unarchived;
+        if !occupied {
+            facts_list.push(ClaudeSlotFacts {
+                slot: sl,
+                occupied: false,
+                ..Default::default()
+            });
+            continue;
+        }
+
+        let mut f = ClaudeSlotFacts {
+            slot: sl,
+            occupied: true,
+            is_current,
+            active_unarchived,
+            account_label: slot_row.and_then(|a| a.account_label.clone()),
+            plan_type: slot_row.and_then(|a| a.plan_type.clone()),
+            ..Default::default()
+        };
+
+        // 1. Vault & Manifest Integrity
+        let mut cap_inspect = None;
+        let meta_res = acct_store.read_slot_meta(sl);
+        if stored {
+            if acct_store.has_encrypted_capsule(sl) {
+                match (
+                    meta_res,
+                    acct_store.inspect_slot_capsule(
+                        sl,
+                        &[
+                            "config.json",
+                            "ant-did",
+                            "ccd-ids.json",
+                            "ant-device-registry.json",
+                        ],
+                    ),
+                ) {
+                    (Ok(Some(meta)), Ok(Some(inv))) => {
+                        let expected_files = meta
+                            .manifest
+                            .pointer("/files")
+                            .and_then(Value::as_object);
+                        let missing_count = expected_files
+                            .map(|m| {
+                                m.keys()
+                                    .filter(|k| {
+                                        let clean = k.trim_start_matches('/');
+                                        !inv.file_sizes.contains_key(clean)
+                                    })
+                                    .count()
+                            })
+                            .unwrap_or(0);
+                        if missing_count > 0 {
+                            f.vault_status = "fail";
+                            f.vault_detail = format!("加密清单缺失 {missing_count} 个归档文件");
+                        } else {
+                            let rt_cache_note = if is_current {
+                                " · 活动缓存就绪"
+                            } else if fs::read_dir(
+                                acct_store.claude_runtime_cache_dir(sl).join("profile"),
+                            )
+                            .ok()
+                            .is_some_and(|mut it| it.next().is_some())
+                            {
+                                " · 专属缓存桶已保留"
+                            } else {
+                                ""
+                            };
+                            f.vault_status = "ok";
+                            f.vault_detail = format!(
+                                "AES-256-GCM 校验通过 · {} 项文件无损{}",
+                                inv.file_count, rt_cache_note
+                            );
+                        }
+                        if f.uuid.is_none() {
+                            f.uuid = meta.account_uuid;
+                        }
+                        if f.email.is_none() {
+                            f.email = meta.email;
+                        }
+                        cap_inspect = Some(inv);
+                    }
+                    (Err(_), _) | (_, Err(_)) => {
+                        f.vault_status = "fail";
+                        f.vault_detail = "AES-256-GCM 密文或元数据损坏，校验未通过".into();
+                    }
+                    _ => {
+                        f.vault_status = "warn";
+                        f.vault_detail = "存档元数据不完整".into();
+                    }
+                }
+            } else {
+                f.vault_status = "ok";
+                f.vault_detail = "兼容目录存档可读".into();
+            }
+        } else {
+            f.vault_status = "warn";
+            f.vault_detail = "当前登录尚未加密归档入槽（建议点保存入槽）".into();
+        }
+
+        // 2. Desktop 3-Piece Completeness & Device Identifiers
+        let use_live_dir = (is_current || active_unarchived) && active_dir.is_dir();
+        if use_live_dir {
+            let live_r = inspect_claude_profile(store, &active_dir);
+            if f.uuid.is_none() {
+                f.uuid = live_r.account_uuid.clone();
+            }
+            if f.email.is_none() {
+                f.email = live_r.email.clone();
+            }
+            let cfg_path = active_dir.join("config.json");
+            let has_cookies = fs::metadata(active_dir.join("Cookies"))
+                .is_ok_and(|m| m.is_file() && m.len() > 0);
+            let has_leveldb = fs::read_dir(active_dir.join("Local Storage/leveldb"))
+                .ok()
+                .is_some_and(|it| it.flatten().next().is_some());
+            if cfg_path.is_file() {
+                match fs::read(&cfg_path).ok().map(|b| parse_claude_config_login_flag(&b)) {
+                    Some(Ok((true, cfg_u))) => {
+                        if f.uuid.is_none() {
+                            f.uuid = cfg_u;
+                        }
+                        if has_cookies && has_leveldb {
+                            f.desktop_status = "ok";
+                            f.desktop_detail = "config + Cookies + LevelDB 三件套齐全".into();
+                        } else {
+                            f.desktop_status = "warn";
+                            f.desktop_detail = format!(
+                                "config 已登录（Cookies={} · LevelDB={}）",
+                                if has_cookies { "有" } else { "缺" },
+                                if has_leveldb { "有" } else { "缺" }
+                            );
+                        }
+                    }
+                    Some(Ok((false, _))) => {
+                        f.desktop_status = "fail";
+                        f.desktop_detail = "活动目录当前处于退出未登录态".into();
+                    }
+                    _ => {
+                        f.desktop_status = "fail";
+                        f.desktop_detail = "config.json 无法解析或已损坏".into();
+                    }
+                }
+            } else if live_r.login_state == "logged_in" {
+                f.desktop_status = "ok";
+                f.desktop_detail = "桌面登录态有效".into();
+            } else {
+                f.desktop_status = "warn";
+                f.desktop_detail = "未检出 config.json 登录凭据".into();
+            }
+            f.ant_did = fs::read_to_string(active_dir.join("ant-did"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            f.ccd_salt = fs::read(active_dir.join("ccd-ids.json"))
+                .ok()
+                .and_then(|b| extract_ccd_salt(&b));
+            if let Ok(raw_reg) = fs::read(active_dir.join("ant-device-registry.json")) {
+                if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&raw_reg) {
+                    f.registry_uuids = map.keys().cloned().collect();
+                }
+            }
+        } else if let Some(ref inv) = cap_inspect {
+            let (stored_u, stored_e) = acct_store.stored_slot_identity(sl);
+            if f.uuid.is_none() {
+                f.uuid = stored_u;
+            }
+            if f.email.is_none() {
+                f.email = stored_e;
+            }
+            let has_cookies = inv.has_nonempty_file("Cookies");
+            let has_leveldb = inv.count_files_with_prefix("Local Storage/leveldb/") > 0;
+            if let Some(cfg_bytes) = inv.sampled_bytes("config.json") {
+                match parse_claude_config_login_flag(cfg_bytes) {
+                    Ok((true, cfg_u)) => {
+                        if f.uuid.is_none() {
+                            f.uuid = cfg_u;
+                        }
+                        if has_cookies && has_leveldb {
+                            f.desktop_status = "ok";
+                            f.desktop_detail = "config + Cookies + LevelDB 三件套齐全".into();
+                        } else {
+                            f.desktop_status = "warn";
+                            f.desktop_detail = format!(
+                                "config 已归档（Cookies={} · LevelDB={}）",
+                                if has_cookies { "有" } else { "缺" },
+                                if has_leveldb { "有" } else { "缺" }
+                            );
+                        }
+                    }
+                    Ok((false, _)) => {
+                        f.desktop_status = "fail";
+                        f.desktop_detail = "存档快照处于退出未登录态（空壳风险）".into();
+                    }
+                    Err(_) => {
+                        f.desktop_status = "fail";
+                        f.desktop_detail = "归档内 config.json 损坏".into();
+                    }
+                }
+            } else if slot_row.is_some_and(|r| r.login_state == "logged_in") {
+                f.desktop_status = "ok";
+                f.desktop_detail = "已归档资料就绪".into();
+            } else {
+                f.desktop_status = "warn";
+                f.desktop_detail = "归档内未检出标准 config.json（待启动核实）".into();
+            }
+            f.ant_did = inv
+                .sampled_utf8("ant-did")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            f.ccd_salt = inv
+                .sampled_bytes("ccd-ids.json")
+                .and_then(extract_ccd_salt);
+            if let Some(raw_reg) = inv.sampled_bytes("ant-device-registry.json") {
+                if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(raw_reg) {
+                    f.registry_uuids = map.keys().cloned().collect();
+                }
+            }
+        } else {
+            let (stored_u, stored_e) = acct_store.stored_slot_identity(sl);
+            if f.uuid.is_none() {
+                f.uuid = stored_u;
+            }
+            if f.email.is_none() {
+                f.email = stored_e;
+            }
+            f.desktop_status = if f.vault_status == "fail" { "fail" } else { "ok" };
+            f.desktop_detail = if f.vault_status == "fail" {
+                "因加密胶囊损坏无法读取桌面资料".into()
+            } else {
+                "本地资料目录可读".into()
+            };
+        }
+
+        // 3. CLI Bucket Identifiers & Keychain Pairing
+        let cli_snap = acct_store.read_slot_cli_snapshot(sl);
+        if let Some(slot_cli_dir) = crate::accounts::claude_slot_config_dir(&store.paths.home, sl) {
+            let cli_json = slot_cli_dir.join(".claude.json");
+            if cli_json.is_file() && store.guarded(&cli_json).is_ok() {
+                if let Ok(Some(bytes)) = store.read_bytes(&cli_json, 2 * 1024 * 1024) {
+                    if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
+                        f.cli_uid = doc
+                            .get("userID")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        f.cli_mid = doc
+                            .get("machineID")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        f.cli_rc_mid = doc
+                            .get("remoteControlMachineId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                    }
+                }
+            }
+        }
+        if let Some(ref snap) = cli_snap {
+            if f.cli_uid.is_none() {
+                f.cli_uid = snap
+                    .get("userID")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if f.cli_mid.is_none() {
+                f.cli_mid = snap
+                    .get("machineID")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if f.cli_rc_mid.is_none() {
+                f.cli_rc_mid = snap
+                    .get("remoteControlMachineId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+
+        let sync_state = slot_row
+            .map(|r| r.cli_sync_state.as_str())
+            .unwrap_or("empty");
+        match sync_state {
+            "synced" => {
+                f.cli_status = "ok";
+                f.cli_detail = "桌面 + CLI 同号 · 钥匙串令牌已核实存在".into();
+            }
+            "cli_token_missing" => {
+                f.cli_status = "ok";
+                f.cli_detail = "CLI 身份已对齐 · 钥匙串尚无令牌（终端首登一次即可）".into();
+            }
+            "cli_unauthenticated" => {
+                f.cli_status = "ok";
+                f.cli_detail = "桌面端完整 · 本槽独立 CLI 按需登录".into();
+            }
+            "desktop_unauthenticated" => {
+                f.cli_status = "warn";
+                f.cli_detail = "仅 CLI 有令牌 · 桌面端尚未登录".into();
+            }
+            "mismatch" => {
+                f.cli_status = "fail";
+                f.cli_detail = "桌面端与 CLI 登录了不同账号（已启动阻断，请重置本槽 CLI）".into();
+            }
+            _ => {
+                f.cli_status = "ok";
+                f.cli_detail = "对称 CLI 分桶就绪".into();
+            }
+        }
+
+        facts_list.push(f);
+    }
+
+    // 4. Cross-Slot Pairwise Uniqueness Audit (Account Identity + 5 Fingerprints)
+    let mut overall_failed = false;
+    let mut occupied_count = 0usize;
+    let mut healthy_count = 0usize;
+    let mut slot_audits = Vec::with_capacity(4);
+
+    for idx in 0..facts_list.len() {
+        let f = &facts_list[idx];
+        if !f.occupied {
+            slot_audits.push(json!({
+                "slot": f.slot,
+                "occupied": false,
+                "is_current": false,
+                "status": "empty",
+                "account_label": Value::Null,
+                "plan_type": Value::Null,
+                "summary_badge": "空槽待命",
+                "items": [],
+            }));
+            continue;
+        }
+        occupied_count += 1;
+
+        let mut collisions: Vec<String> = Vec::new();
+        for (other_idx, other) in facts_list.iter().enumerate() {
+            if other_idx == idx || !other.occupied {
+                continue;
+            }
+            if agent_watch_core::account::is_same_account_identity(
+                f.uuid.as_deref(),
+                f.email.as_deref(),
+                other.uuid.as_deref(),
+                other.email.as_deref(),
+            ) {
+                collisions.push(format!("与槽位 {} 重复存了同一账号", other.slot));
+            }
+            if let (Some(a), Some(b)) = (f.ant_did.as_deref(), other.ant_did.as_deref()) {
+                if a == b {
+                    collisions.push(format!("ant-did 与槽位 {} 重复", other.slot));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.ccd_salt.as_deref(), other.ccd_salt.as_deref()) {
+                if a == b {
+                    collisions.push(format!("ccd-ids 与槽位 {} 重复", other.slot));
+                }
+            }
+            if let Some(other_u) = other.uuid.as_deref() {
+                if f.registry_uuids
+                    .iter()
+                    .any(|ru| ru.eq_ignore_ascii_case(other_u))
+                    && f.uuid
+                        .as_deref()
+                        .is_none_or(|my_u| !my_u.eq_ignore_ascii_case(other_u))
+                {
+                    collisions.push(format!(
+                        "ant-device-registry 残留槽位 {} 账号记录",
+                        other.slot
+                    ));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.cli_uid.as_deref(), other.cli_uid.as_deref()) {
+                if a == b {
+                    collisions.push(format!("CLI userID 与槽位 {} 重复", other.slot));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.cli_mid.as_deref(), other.cli_mid.as_deref()) {
+                if a == b {
+                    collisions.push(format!("CLI machineID 与槽位 {} 重复", other.slot));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.cli_rc_mid.as_deref(), other.cli_rc_mid.as_deref()) {
+                if a == b {
+                    collisions.push(format!(
+                        "remoteControlMachineId 与槽位 {} 重复",
+                        other.slot
+                    ));
+                }
+            }
+        }
+
+        let (fp_status, fp_detail) = if !collisions.is_empty() {
+            ("fail", collisions.join("；"))
+        } else {
+            let did_tag = f
+                .ant_did
+                .as_deref()
+                .and_then(short_device_id)
+                .unwrap_or_else(|| "已去重待首启生成".into());
+            (
+                "ok",
+                format!("账号唯一 · ant-did=#{did_tag} · 5 类设备与 CLI 标识零碰撞"),
+            )
+        };
+
+        let mut slot_status = "ok";
+        for st_part in [f.vault_status, f.desktop_status, fp_status, f.cli_status] {
+            slot_status = worst_audit_status(slot_status, st_part);
+        }
+        if slot_status == "fail" {
+            overall_failed = true;
+        } else {
+            healthy_count += 1;
+        }
+        let summary_badge = match slot_status {
+            "ok" => "资料完整 · 指纹独立",
+            "warn" => {
+                if f.active_unarchived {
+                    "待保存入槽"
+                } else {
+                    "基本可用 · 含提示项"
+                }
+            }
+            _ => "自检发现异常",
+        };
+
+        slot_audits.push(json!({
+            "slot": f.slot,
+            "occupied": true,
+            "is_current": f.is_current,
+            "status": slot_status,
+            "account_label": f.account_label,
+            "plan_type": f.plan_type,
+            "summary_badge": summary_badge,
+            "items": [
+                { "label": "加密胶囊与清单", "status": f.vault_status, "value": f.vault_detail },
+                { "label": "桌面核心三件套", "status": f.desktop_status, "value": f.desktop_detail },
+                { "label": "跨槽身份与 5 项指纹", "status": fp_status, "value": fp_detail },
+                { "label": "CLI 与钥匙串配对", "status": f.cli_status, "value": f.cli_detail },
+            ],
+        }));
+    }
+
+    // Check default unscoped `~/.claude.json` desensitization once `claude/a/.migrated_v1` exists
+    let migrated_a = crate::accounts::claude_slot_a_config_dir(&store.paths.home)
+        .join(".migrated_v1")
+        .exists();
+    let unscoped_leaked = migrated_a && {
+        let outer = store.paths.home.join(".claude.json");
+        outer.is_file()
+            && store.guarded(&outer).is_ok()
+            && store
+                .read_bytes(&outer, 2 * 1024 * 1024)
+                .ok()
+                .flatten()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .is_some_and(|doc| {
+                    doc.get("oauthAccount").is_some_and(|v| !v.is_null())
+                        || doc.get("claudeAiOauth").is_some_and(|v| !v.is_null())
+                })
+    };
+
+    let summary = if occupied_count == 0 {
+        "当前 A–D 四槽均为空槽待命。".into()
+    } else if overall_failed {
+        format!(
+            "已核验 {occupied_count} 个卡槽，发现 {} 个槽位存在资料残缺、重复账号或指纹冲突，请展开体检报告修复。",
+            occupied_count.saturating_sub(healthy_count)
+        )
+    } else if unscoped_leaked {
+        format!(
+            "已核验 {occupied_count} 个卡槽资料齐全，但默认 ~/.claude.json 存在未脱敏字段（切换一次槽位即可自动清洗）。"
+        )
+    } else {
+        format!(
+            "已核验 {occupied_count} 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 5 类指纹 100% 独立无碰撞。"
+        )
+    };
+
+    (!overall_failed, summary, slot_audits)
+}
+
+/// Deep per-slot profile completeness, AES-256-GCM capsule integrity, OAuth refresh-token presence,
+/// cross-slot duplicate-account detection, and 3-identifier (`installation_id`, `executor_id`,
+/// `remote_control_id`) uniqueness audit across ChatGPT / Codex slots `A..D`.
+pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
+    #[derive(Default)]
+    struct ChatgptSlotFacts {
+        slot: &'static str,
+        occupied: bool,
+        has_bundle: bool,
+        is_current: bool,
+        account_label: Option<String>,
+        email: Option<String>,
+        plan_type: Option<String>,
+        vault_status: &'static str,
+        vault_detail: String,
+        auth_status: &'static str,
+        auth_detail: String,
+        workspace_status: &'static str,
+        workspace_detail: String,
+        inst_id: Option<String>,
+        exec_id: Option<String>,
+        rc_id: Option<String>,
+    }
+
+    migrate_legacy_chatgpt_bundles_once(store);
+    let bundle_state = read_bundle_state(store);
+    let active_codex = active_codex_dir(store);
+    let active_app = active_codex_app_support_dir(store);
+    let active_r = inspect_codex_auth(store, &active_codex);
+
+    let mut facts_list: Vec<ChatgptSlotFacts> = Vec::with_capacity(4);
+    for sl in Slot::ALL {
+        let has_bundle = has_saved_bundle(store, sl);
+        let is_current = bundle_state.active_slot.as_deref() == Some(sl.label());
+        let unarchived_a = sl == Slot::A
+            && bundle_state.active_slot.is_none()
+            && !has_bundle
+            && active_r.login_state == "logged_in";
+        let occupied = has_bundle || is_current || unarchived_a;
+        if !occupied {
+            facts_list.push(ChatgptSlotFacts {
+                slot: sl.label(),
+                occupied: false,
+                ..Default::default()
+            });
+            continue;
+        }
+
+        let meta = read_bundle_metadata(store, sl);
+        let mut f = ChatgptSlotFacts {
+            slot: sl.label(),
+            occupied: true,
+            has_bundle,
+            is_current: is_current || unarchived_a,
+            email: meta.as_ref().and_then(|m| m.email.clone()),
+            plan_type: meta.as_ref().and_then(|m| m.plan_type.clone()),
+            account_label: meta
+                .as_ref()
+                .and_then(|m| m.email.clone().or_else(|| m.display_name.clone())),
+            ..Default::default()
+        };
+
+        let mut cap_inv = None;
+        if has_bundle {
+            match crate::encrypted_vault::inspect_blob_archive(
+                store,
+                &bundle_capsule_key(sl),
+                &[
+                    "codex/auth.json",
+                    "codex/installation_id",
+                    "app-support/.codex-tpp-local-executor-installation-id",
+                ],
+            ) {
+                Ok(Some(inv)) if meta.is_some() => {
+                    f.vault_status = "ok";
+                    f.vault_detail = format!(
+                        "AES-256-GCM 校验通过 · {} 项白名单凭据无损",
+                        inv.file_count
+                    );
+                    cap_inv = Some(inv);
+                }
+                Ok(Some(inv)) => {
+                    f.vault_status = "warn";
+                    f.vault_detail = format!("胶囊可读（{} 项），缺少元数据索引", inv.file_count);
+                    cap_inv = Some(inv);
+                }
+                _ => {
+                    f.vault_status = "fail";
+                    f.vault_detail = "加密凭据胶囊损坏或无法解密".into();
+                }
+            }
+        } else {
+            f.vault_status = "warn";
+            f.vault_detail = "当前登录尚未归档入槽（建议点保存至 A）".into();
+        }
+
+        if f.is_current && active_codex.is_dir() {
+            if f.email.is_none() {
+                f.email = active_r.email.clone();
+            }
+            if f.plan_type.is_none() {
+                f.plan_type = active_r.plan_type.clone();
+            }
+            if f.account_label.is_none() {
+                f.account_label = active_r.public_label();
+            }
+            let has_cookies = active_app.join("Cookies").is_file()
+                || active_app.join("Default/Cookies").is_file();
+            if active_r.login_state == "logged_in" && active_r.has_refresh_token {
+                f.auth_status = "ok";
+                f.auth_detail = format!(
+                    "auth.json + refresh_token 有效 · 桌面 Cookies={}",
+                    if has_cookies { "已同步" } else { "按需生成" }
+                );
+            } else if active_r.login_state == "logged_in" {
+                f.auth_status = "warn";
+                f.auth_detail = "已登录但缺少 refresh_token（可能无法自动续期）".into();
+            } else {
+                f.auth_status = "fail";
+                f.auth_detail = "当前活动 ~/.codex/auth.json 未登录或已失效".into();
+            }
+            f.inst_id = fs::read_to_string(active_codex.join("installation_id"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            f.exec_id = fs::read_to_string(
+                active_app.join(".codex-tpp-local-executor-installation-id"),
+            )
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+            f.rc_id = fs::read(active_codex.join(".codex-global-state.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| {
+                    v.get("electron-local-remote-control-installation-id")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                })
+                .filter(|s| !s.is_empty());
+        } else if let Some(ref inv) = cap_inv {
+            let has_cookies = inv.has_nonempty_file("app-support/Cookies")
+                || inv.has_nonempty_file("app-support/Default/Cookies");
+            if let Some(auth_bytes) = inv.sampled_bytes("codex/auth.json") {
+                if let Ok(doc) = serde_json::from_slice::<Value>(auth_bytes) {
+                    let has_rt = doc
+                        .pointer("/tokens/refresh_token")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    let has_at = doc
+                        .pointer("/tokens/access_token")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if has_rt && has_at {
+                        f.auth_status = "ok";
+                        f.auth_detail = format!(
+                            "refresh_token + access_token 齐全 · Cookies={}",
+                            if has_cookies { "已归档" } else { "仅 CLI" }
+                        );
+                    } else if has_rt || has_at {
+                        f.auth_status = "warn";
+                        f.auth_detail = "归档内仅含部分 OAuth 令牌（缺 refresh_token）".into();
+                    } else {
+                        f.auth_status = "fail";
+                        f.auth_detail = "归档内 auth.json 无有效登录令牌".into();
+                    }
+                } else {
+                    f.auth_status = "fail";
+                    f.auth_detail = "归档内 codex/auth.json JSON 损坏".into();
+                }
+            } else {
+                f.auth_status = "fail";
+                f.auth_detail = "归档内缺失 codex/auth.json".into();
+            }
+            f.inst_id = inv
+                .sampled_utf8("codex/installation_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            f.exec_id = inv
+                .sampled_utf8("app-support/.codex-tpp-local-executor-installation-id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        } else {
+            f.auth_status = "fail";
+            f.auth_detail = "无法读取归档凭据".into();
+        }
+
+        let ws_dir = codex_slot_workspace_dir(store, sl);
+        if f.rc_id.is_none() && ws_dir.join(".codex-global-state.json").is_file() {
+            f.rc_id = fs::read(ws_dir.join(".codex-global-state.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| {
+                    v.get("electron-local-remote-control-installation-id")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                })
+                .filter(|s| !s.is_empty());
+        }
+        f.workspace_status = "ok";
+        f.workspace_detail = if ws_dir.is_dir() {
+            "独立会话与线程状态隔离桶已就绪".into()
+        } else {
+            "切号时自动建立专属会话历史隔离桶".into()
+        };
+
+        facts_list.push(f);
+    }
+
+    let mut overall_failed = false;
+    let mut occupied_count = 0usize;
+    let mut healthy_count = 0usize;
+    let mut slot_audits = Vec::with_capacity(4);
+
+    for idx in 0..facts_list.len() {
+        let f = &facts_list[idx];
+        if !f.occupied {
+            slot_audits.push(json!({
+                "slot": f.slot,
+                "occupied": false,
+                "is_current": false,
+                "status": "empty",
+                "account_label": Value::Null,
+                "plan_type": Value::Null,
+                "summary_badge": "空槽待命",
+                "items": [],
+            }));
+            continue;
+        }
+        occupied_count += 1;
+
+        let mut collisions: Vec<String> = Vec::new();
+        for (other_idx, other) in facts_list.iter().enumerate() {
+            if other_idx == idx || !other.occupied {
+                continue;
+            }
+            if agent_watch_core::account::is_same_account_identity(
+                None,
+                f.email.as_deref(),
+                None,
+                other.email.as_deref(),
+            ) {
+                collisions.push(format!(
+                    "与槽位 {} 重复存了同一账号",
+                    other.slot
+                ));
+            }
+            if let (Some(a), Some(b)) = (f.inst_id.as_deref(), other.inst_id.as_deref()) {
+                if a == b {
+                    collisions.push(format!(
+                        "installation_id 与槽位 {} 重复",
+                        other.slot
+                    ));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.exec_id.as_deref(), other.exec_id.as_deref()) {
+                if a == b {
+                    collisions.push(format!(
+                        "executor_id 与槽位 {} 重复",
+                        other.slot
+                    ));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.rc_id.as_deref(), other.rc_id.as_deref()) {
+                if a == b {
+                    collisions.push(format!(
+                        "remote_control_id 与槽位 {} 重复",
+                        other.slot
+                    ));
+                }
+            }
+        }
+
+        let (fp_status, fp_detail) = if !collisions.is_empty() {
+            ("fail", collisions.join("；"))
+        } else {
+            let inst_short = f
+                .inst_id
+                .as_deref()
+                .and_then(short_device_id)
+                .unwrap_or_else(|| "待生成".into());
+            (
+                "ok",
+                format!("账号唯一 · installation_id=#{inst_short} · 3 项设备标识零碰撞"),
+            )
+        };
+
+        let mut slot_status = "ok";
+        for st_part in [f.vault_status, f.auth_status, fp_status, f.workspace_status] {
+            slot_status = worst_audit_status(slot_status, st_part);
+        }
+        if slot_status == "fail" {
+            overall_failed = true;
+        } else {
+            healthy_count += 1;
+        }
+        let summary_badge = match slot_status {
+            "ok" => "资料完整 · 指纹独立",
+            "warn" => {
+                if !f.has_bundle {
+                    "待保存入槽"
+                } else {
+                    "基本可用 · 含提示项"
+                }
+            }
+            _ => "自检发现异常",
+        };
+
+        slot_audits.push(json!({
+            "slot": f.slot,
+            "occupied": true,
+            "is_current": f.is_current,
+            "status": slot_status,
+            "account_label": f.account_label,
+            "plan_type": f.plan_type,
+            "summary_badge": summary_badge,
+            "items": [
+                { "label": "加密胶囊与清单", "status": f.vault_status, "value": f.vault_detail },
+                { "label": "双端登录凭据", "status": f.auth_status, "value": f.auth_detail },
+                { "label": "跨槽身份与 3 项指纹", "status": fp_status, "value": fp_detail },
+                { "label": "会话历史隔离桶", "status": f.workspace_status, "value": f.workspace_detail },
+            ],
+        }));
+    }
+
+    let summary = if occupied_count == 0 {
+        "当前 A–D 四槽均为空槽待命。".into()
+    } else if overall_failed {
+        format!(
+            "已核验 {occupied_count} 个卡槽，发现 {} 个槽位存在凭据残缺、重复账号或设备指纹碰撞。",
+            occupied_count.saturating_sub(healthy_count)
+        )
+    } else {
+        format!(
+            "已核验 {occupied_count} 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、3 类设备标识 100% 独立无碰撞。"
+        )
+    };
+
+    (!overall_failed, summary, slot_audits)
+}
+
+/// Comprehensive 6-dimension health inspection + A–D per-slot deep integrity self-check
+/// (`account check --product claude|chatgpt`) powering the Cockpit check drawer.
 pub fn check_product_health<R: ReadRunner>(
     store: &StateStore,
     _runner: &R,
@@ -1644,8 +2856,10 @@ pub fn check_product_health<R: ReadRunner>(
     let cn_action = config.close_action("egress_country_cn", provider);
 
     let mut checks = Vec::new();
+    let (slot_audit_passed, slot_audit_summary, slot_audits);
 
     if is_openai {
+        (slot_audit_passed, slot_audit_summary, slot_audits) = audit_chatgpt_slots(store);
         let codex_dir = active_codex_dir(store);
         let active = inspect_codex_auth(store, &codex_dir);
         let bundle_state = read_bundle_state(store);
@@ -1663,15 +2877,25 @@ pub fn check_product_health<R: ReadRunner>(
         let cred_ok = active.login_state == "logged_in"
             && active.auth_mode.as_deref() == Some("chatgpt")
             && active.has_refresh_token;
+        let cred_status = if !slot_audit_passed {
+            "fail"
+        } else if cred_ok {
+            "ok"
+        } else if active.login_state == "logged_in" {
+            "warn"
+        } else {
+            "idle"
+        };
         checks.push(json!({
             "id": "credential_health",
-            "title": "Token 轮换与自动回写",
-            "status": if cred_ok { "ok" } else if active.login_state == "logged_in" { "warn" } else { "idle" },
-            "summary": if cred_ok { "正常 · 已就绪" } else if active.login_state == "logged_in" { "缺少刷新令牌" } else { "未登录" },
+            "title": "Token 轮换与四槽资料完整性",
+            "status": cred_status,
+            "summary": if !slot_audit_passed { "槽位资料异常" } else if cred_ok { "正常 · 胶囊无损" } else if active.login_state == "logged_in" { "缺少刷新令牌" } else { "未登录" },
             "detail": format!(
-                "auth_mode={} · refresh_token={} · 切走自动回写已开启",
+                "auth_mode={} · refresh_token={} · {}",
                 active.auth_mode.as_deref().unwrap_or("未设置"),
-                if active.has_refresh_token { "有效" } else { "未检出" }
+                if active.has_refresh_token { "有效" } else { "未检出" },
+                slot_audit_summary
             )
         }));
 
@@ -1711,11 +2935,22 @@ pub fn check_product_health<R: ReadRunner>(
             .map(|(sl, id)| format!("{sl}=#{}", id.as_deref().unwrap_or("未存档")))
             .collect::<Vec<_>>()
             .join(" · ");
+        let any_fp_fail = slot_audits.iter().any(|sa| {
+            sa.get("items")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|it| {
+                        it.get("label") == Some(&json!("跨槽身份与 3 项指纹"))
+                            && it.get("status") == Some(&json!("fail"))
+                    })
+                })
+        });
+        let isolated_all = isolated && !any_fp_fail;
         checks.push(json!({
             "id": "device_id_isolation",
-            "title": "A–D 四槽设备指纹硬隔离",
-            "status": if isolated { "ok" } else { "fail" },
-            "summary": if isolated { "独立隔离" } else { "指纹重复" },
+            "title": "A–D 四槽设备指纹与防重硬隔离",
+            "status": if isolated_all { "ok" } else { "fail" },
+            "summary": if isolated_all { "独立隔离" } else { "发现碰撞或重号" },
             "detail": format!(
                 "当前 installation_id=#{} · {}",
                 active.device_id_short.as_deref().unwrap_or("待生成"),
@@ -1723,6 +2958,7 @@ pub fn check_product_health<R: ReadRunner>(
             )
         }));
     } else {
+        (slot_audit_passed, slot_audit_summary, slot_audits) = audit_claude_slots(store);
         let active_dir = store.paths.active();
         let active = inspect_claude_profile(store, &active_dir);
         let acct_store = AccountStore::new(store.clone(), ReadOnlyCheckOs);
@@ -1741,19 +2977,24 @@ pub fn check_product_health<R: ReadRunner>(
                 })
                 .collect();
 
-        // 1. Credential & OAuth Cache Health
+        // 1. Credential, Capsule Integrity & OAuth Cache Health
         let cred_ok = active.login_state == "logged_in";
+        let cred_status = if !slot_audit_passed {
+            "fail"
+        } else if cred_ok {
+            "ok"
+        } else {
+            "idle"
+        };
         checks.push(json!({
             "id": "credential_health",
-            "title": "会话凭证与缓存瘦身",
-            "status": if cred_ok { "ok" } else { "idle" },
-            "summary": if cred_ok { "正常 · 极速白名单" } else { "未登录" },
-            "detail": format!(
-                "已自动排除 700MB+ 网页缓存与运行时 · 切走自动回写已开启"
-            )
+            "title": "四槽胶囊完整性与会话凭证",
+            "status": cred_status,
+            "summary": if !slot_audit_passed { "槽位自检异常" } else if cred_ok { "正常 · 胶囊无损" } else { "未登录" },
+            "detail": slot_audit_summary.clone()
         }));
 
-        // 2. Same-Slot Desktop ↔ Claude Code CLI UUID Sync & PATH Priority
+        // 2. Same-Slot Desktop ↔ Claude Code CLI UUID Sync, Keychain Probe & PATH Priority
         let effective_slot = cur_slot.clone().unwrap_or_else(|| "A".into());
         let active_slot_cli = crate::accounts::inspect_claude_slot_cli(
             store,
@@ -1778,31 +3019,40 @@ pub fn check_product_health<R: ReadRunner>(
             )
         } else if path_warning.is_some() {
             ("warn", "PATH 存在裸二进制抢占".to_string())
+        } else if active.login_state == "logged_in" && active_slot_cli.has_token {
+            ("ok", "双端同号 · 令牌就绪".to_string())
         } else if active.login_state == "logged_in" && active_slot_cli.logged_in {
-            ("ok", "双端同号一致".to_string())
+            ("ok", "身份已对齐 · CLI 待登令牌".to_string())
         } else if active.login_state == "logged_in" {
             ("ok", "桌面已绑 · CLI 待登录".to_string())
         } else {
             ("ok", "四槽对称隔离就绪".to_string())
         };
         let path_note = path_warning.unwrap_or_else(|| {
-            "A–D 四槽全对称分桶（默认 ~/.claude 已脱敏防串号）".to_string()
+            "A–D 四槽全对称分桶（钥匙串零弹窗核验 · 默认 ~/.claude 已脱敏）".to_string()
         });
+        let cli_status_label = if active_slot_cli.has_token {
+            active_slot_cli.email.as_deref().unwrap_or("令牌已就绪")
+        } else if active_slot_cli.logged_in {
+            "身份已记录（缺钥匙串令牌）"
+        } else {
+            "待登录"
+        };
         checks.push(json!({
             "id": "desktop_cli_sync",
-            "title": "同槽 Desktop ↔ CLI 账号强一致与 PATH 体检",
+            "title": "同槽 Desktop ↔ CLI 强一致与钥匙串核验",
             "status": sync_status,
             "summary": sync_summary,
             "detail": format!(
                 "当前槽位：{} · Desktop={} · 本槽 CLI={} · {}",
                 cur_slot.as_deref().unwrap_or("A（默认对称桶）"),
                 active.email.as_deref().unwrap_or("未登录"),
-                active_slot_cli.email.as_deref().unwrap_or(if active_slot_cli.logged_in { "已登录" } else { "待登录" }),
+                cli_status_label,
                 path_note
             )
         }));
 
-        // 3. Per-Slot Device Fingerprint Isolation (A..D pairwise distinct)
+        // 3. Per-Slot 5-Identifier Fingerprint Isolation & Anti-Duplication (A..D)
         let present_devs: Vec<&str> = slot_devs
             .iter()
             .filter_map(|(_, d)| d.as_deref())
@@ -1815,6 +3065,17 @@ pub fn check_product_health<R: ReadRunner>(
                 }
             }
         }
+        let any_fp_fail = slot_audits.iter().any(|sa| {
+            sa.get("items")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|it| {
+                        it.get("label") == Some(&json!("跨槽身份与 5 项指纹"))
+                            && it.get("status") == Some(&json!("fail"))
+                    })
+                })
+        });
+        let isolated_all = isolated && !any_fp_fail;
         let slots_summary = slot_devs
             .iter()
             .map(|(sl, d)| format!("{sl}=#{}", d.as_deref().unwrap_or("未存档")))
@@ -1822,9 +3083,9 @@ pub fn check_product_health<R: ReadRunner>(
             .join(" · ");
         checks.push(json!({
             "id": "device_id_isolation",
-            "title": "A–D 四槽设备指纹硬隔离",
-            "status": if isolated { "ok" } else { "fail" },
-            "summary": if isolated { "独立隔离" } else { "指纹重复" },
+            "title": "A–D 四槽 5 类指纹与防重硬隔离",
+            "status": if isolated_all { "ok" } else { "fail" },
+            "summary": if isolated_all { "独立隔离" } else { "发现碰撞或重号" },
             "detail": format!(
                 "当前 ant-did=#{} · {}",
                 dev_cur.as_deref().unwrap_or("待生成"),
@@ -1902,6 +3163,9 @@ pub fn check_product_health<R: ReadRunner>(
         "product": if is_openai { "chatgpt" } else { "claude" },
         "checked_at": crate::native::now(),
         "checks": checks,
+        "slot_audit_passed": slot_audit_passed,
+        "slot_audit_summary": slot_audit_summary,
+        "slot_audits": slot_audits,
     }))
 }
 

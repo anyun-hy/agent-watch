@@ -3,8 +3,9 @@
 use crate::storage::StateStore;
 use agent_watch_core::{
     account::{
-        evaluate_account_ownership, is_distinct_account_identity, is_valid_account_slot,
-        AccountOwnershipObservation, AccountOwnershipState, LegacySwitcherAnchor, ACCOUNT_SLOTS,
+        evaluate_account_ownership, is_distinct_account_identity, is_same_account_identity,
+        is_valid_account_slot, AccountOwnershipObservation, AccountOwnershipState,
+        LegacySwitcherAnchor, ACCOUNT_SLOTS,
     },
     config::Config,
     error::{CoreError, Result},
@@ -33,13 +34,14 @@ pub use manual_save::{
     SaveCurrentAccount,
 };
 
-const TRANSIENT: &[&str] = &[
-    "SingletonLock",
-    "SingletonCookie",
-    "SingletonSocket",
-    "LOCK",
-    ".DS_Store",
+/// Per-slot fetched browser/network/render caches (`Cache.noindex`, `Shared Dictionary`,
+/// `Code Cache`, `Service Worker`, QUIC/HSTS state, GPU caches, plus per-slot `Claude Extensions`
+/// and `vm_bundles`). Excluded from slow ZIP encryption in `c0.dat`, and instead preserved
+/// losslessly per slot in `switcher/runtime-cache/claude/<A..D>/` via O(1) `fs::rename`
+/// (or APFS `clonefile` when importing read-only from `~/.claude-switcher`).
+const PER_SLOT_RUNTIME_CACHE_BASES: &[&str] = &[
     "Cache",
+    "Cache.set-aside",
     "Code Cache",
     "GPUCache",
     "DawnGraphiteCache",
@@ -48,26 +50,56 @@ const TRANSIENT: &[&str] = &[
     "GPUPersistentCache",
     "GrShaderCache",
     "ShaderCache",
+    "DawnCache",
     "Service Worker",
     "Shared Dictionary",
+    "WebStorage",
     "Network Persistent State",
     "Reporting and Nel",
     "TransportSecurity",
-    "Crashpad",
     "VideoDecodeStats",
-    "Extensions Update Cache",
+    "Dictionaries",
     "fcache",
+    "blob_storage",
+    "Extensions Update Cache",
+    "marketplace-plugin-assets",
+    "Claude Extensions",
+    "vm_bundles",
+];
+
+/// Pure Apple-signed / SHA256-verified official Anthropic/Astral engine binary bundles
+/// confirmed via `app.asar` audit to carry zero account identity. Preserved in-place across
+/// slots via O(1) `fs::rename` so binary `inode + ctime` stays intact (avoiding `303 MB`
+/// re-downloads and `codesign` re-checks while saving `2.4+ GB` across 4 slots).
+/// Note: `claude_desktop_config.json`, `Claude Extensions*`, and `vm_bundles` are intentionally
+/// NOT shared across slots so custom MCP tool schemas and Cowork VM session disks never correlate accounts.
+const SHARED_ENGINE_BINARIES: &[&str] = &[
     "claude-code",
     "claude-code-fixed",
+    "claude-code-vm",
+    "ssh-cli-cache",
+    "uv-runtime",
+];
+
+/// Purely ephemeral IPC locks, crash dumps, journals, and staging markers that are neither
+/// sealed into `c0.dat` nor carried in `runtime-cache`.
+const DISCARDED_TRANSIENT_ENTRIES: &[&str] = &[
+    "SingletonLock",
+    "SingletonCookie",
+    "SingletonSocket",
+    "LOCK",
+    ".DS_Store",
+    "Crashpad",
+    "sentry",
     "claude-code-spare",
+    "claude-ssh-remote",
+    "coder-shell",
+    "cowork-vm-service",
     "downloads-under-way",
     "dxt-staging",
-    "uv-runtime",
     "venv",
     ".venv",
     "__pycache__",
-    "blob_storage",
-    "sentry",
     "Cookies-journal",
     "Cookies-wal",
     "Cookies-shm",
@@ -78,32 +110,24 @@ const TRANSIENT: &[&str] = &[
     "declarative_performance_observer.db",
     "declarative_performance_observer.db-journal",
     "config.json.journal",
-    "claude_desktop_config.json",
-    "Claude Extensions",
-    "Claude Extensions Settings",
-    "vm_bundles",
-    "cowork-vm-service",
     "logs",
     "main.log",
-    "Dictionaries",
-    "WebStorage",
-    "DawnCache",
-];
-/// Strictly account-agnostic local tool binaries, VM runtime bundles, and user MCP server definitions.
-/// HTTP `Cache`, `Shared Dictionary`, `IndexedDB`, and session directories are NEVER
-/// shared across slots so ETag / Statsig / anonymous telemetry IDs cannot correlate A & B.
-const PRESERVED_SHARED_ENTRIES: &[&str] = &[
-    "claude_desktop_config.json",
-    "claude-code",
-    "Claude Extensions",
-    "vm_bundles",
 ];
 const MANIFEST_LIMIT: usize = 8_000_000;
 
+pub(crate) fn is_per_slot_runtime_cache_name(name: &str) -> bool {
+    let base = name.strip_suffix(".noindex").unwrap_or(name);
+    PER_SLOT_RUNTIME_CACHE_BASES.contains(&base)
+}
+
 fn should_skip_profile_entry(name: &str) -> bool {
-    TRANSIENT.contains(&name)
+    is_per_slot_runtime_cache_name(name)
+        || SHARED_ENGINE_BINARIES.contains(&name)
+        || DISCARDED_TRANSIENT_ENTRIES.contains(&name)
         || name.starts_with("config.json.tmp-")
+        || name.starts_with("mark-")
         || name.ends_with(".tmp")
+        || name.ends_with(".unused.noindex")
 }
 fn err(code: &str, message: &str) -> CoreError {
     CoreError::new(code, message)
@@ -174,6 +198,7 @@ pub struct Status {
     pub accounts: Vec<AccountStatus>,
     pub legacy_conflict: Option<Value>,
     pub active_unassigned: Option<Value>,
+    pub importable_legacy_slots: Vec<Value>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CopyMetrics {
@@ -208,6 +233,7 @@ impl Status {
             })).collect::<Vec<_>>(),
             "legacy_conflict": self.legacy_conflict,
             "active_unassigned": self.active_unassigned,
+            "importable_legacy_slots": self.importable_legacy_slots,
             "login_verified": false,
             "detail": "账号槽位表示本地资料目录，不证明远端账号身份或钥匙串隔离"
         })
@@ -292,6 +318,26 @@ impl<O: AccountOs> AccountStore<O> {
     }
     pub(crate) fn has_stored_slot(&self, id: &str) -> bool {
         self.capsule_file(id).is_file() || self.profile(id).is_dir()
+    }
+    pub(crate) fn has_encrypted_capsule(&self, id: &str) -> bool {
+        self.capsule_file(id).is_file()
+    }
+    pub(crate) fn inspect_slot_capsule(
+        &self,
+        id: &str,
+        sample_paths: &[&str],
+    ) -> Result<Option<crate::encrypted_vault::CapsuleArchiveInspection>> {
+        Self::valid(id)?;
+        let cap = self.capsule_file(id);
+        if !cap.is_file() {
+            return Ok(None);
+        }
+        crate::encrypted_vault::inspect_capsule_archive(
+            &self.storage,
+            &cap,
+            CLAUDE_CAPSULE_AAD,
+            sample_paths,
+        )
     }
     pub(crate) fn read_slot_meta(&self, id: &str) -> Result<Option<SlotMetaEnvelope>> {
         let mpath = self.meta_file(id);
@@ -533,6 +579,94 @@ impl<O: AccountOs> AccountStore<O> {
         };
         Ok((recorded_anchor, active_mutated))
     }
+    pub(crate) fn claude_runtime_cache_dir(&self, slot: &str) -> PathBuf {
+        self.storage.paths.base().join("runtime-cache/claude").join(slot)
+    }
+
+    /// Sweeps stale hidden staging directories (`.reconcile-*`, `.sync-*`, `.save-*`, `.transaction-*`)
+    /// left behind in `switcher/accounts/` if an earlier process was terminated mid-operation,
+    /// strictly only when `"operation"` lock is held and no active recovery `transaction.json` exists.
+    pub(crate) fn sweep_orphan_account_staging_dirs(&self) {
+        if self.storage.paths.journal().exists() {
+            return;
+        }
+        let accounts_dir = self.storage.paths.accounts();
+        if self.storage.guarded(&accounts_dir).is_err() || !accounts_dir.is_dir() {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&accounts_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let is_orphan = name.starts_with(".reconcile-")
+                || name.starts_with(".sync-active-")
+                || name.starts_with(".sync-leg-")
+                || name.starts_with(".save-")
+                || name.starts_with(".transaction-");
+            if !is_orphan {
+                continue;
+            }
+            let path = entry.path();
+            if self.storage.guarded(&path).is_ok()
+                && fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+
+    fn active_positively_matches_stored_slot(
+        &self,
+        slot: &str,
+        active_reading: Option<&ClaudeLocalProfileReading>,
+    ) -> bool {
+        if !self.has_stored_slot(slot) {
+            return false;
+        }
+        let Some(r) = active_reading else {
+            return false;
+        };
+        if r.login_state != "logged_in" {
+            return false;
+        }
+        let (stored_uuid, stored_email) = self.stored_slot_identity(slot);
+        is_same_account_identity(
+            stored_uuid.as_deref(),
+            stored_email.as_deref(),
+            r.account_uuid.as_deref(),
+            r.email.as_deref(),
+        )
+    }
+
+    fn resolve_ownership_with_identity(
+        &self,
+        raw_state: AccountOwnershipState,
+        watch_current: Option<&str>,
+        active_reading: Option<&ClaudeLocalProfileReading>,
+    ) -> AccountOwnershipState {
+        match raw_state {
+            AccountOwnershipState::SplitBrainConflict {
+                watch_current: Some(ref w),
+                legacy_current: Some(ref l),
+            } if w == l && self.active_positively_matches_stored_slot(w, active_reading) => {
+                AccountOwnershipState::AlignedCoexistence
+            }
+            AccountOwnershipState::UntrackedActiveMutation => {
+                if let Some(cur) = watch_current {
+                    if self.active_positively_matches_stored_slot(cur, active_reading) {
+                        return AccountOwnershipState::AlignedCoexistence;
+                    }
+                }
+                AccountOwnershipState::UntrackedActiveMutation
+            }
+            other => other,
+        }
+    }
+
     fn check_external_ownership(
         &self,
         watch_current: Option<&str>,
@@ -546,7 +680,20 @@ impl<O: AccountOs> AccountStore<O> {
             external_locked,
             active_mutated,
         };
-        let state = evaluate_account_ownership(&obs);
+        let raw_state = evaluate_account_ownership(&obs);
+        let state = if matches!(
+            raw_state,
+            AccountOwnershipState::SplitBrainConflict { .. }
+                | AccountOwnershipState::UntrackedActiveMutation
+        ) {
+            let active_dir = self.storage.paths.active();
+            let active_reading = active_dir
+                .is_dir()
+                .then(|| inspect_claude_profile(&self.storage, &active_dir));
+            self.resolve_ownership_with_identity(raw_state, watch_current, active_reading.as_ref())
+        } else {
+            raw_state
+        };
         match &state {
             AccountOwnershipState::ExternalLocked => Err(err(
                 "external_switcher_locked",
@@ -656,6 +803,111 @@ impl<O: AccountOs> AccountStore<O> {
         )
     }
 
+    /// Finds an existing stored slot (`A..D`, optionally excluding `exclude_slot`) whose
+    /// archived identity positively matches `reading` (`account_uuid` or `email`).
+    pub(crate) fn find_matching_stored_slot(
+        &self,
+        reading: &ClaudeLocalProfileReading,
+        exclude_slot: Option<&str>,
+    ) -> Option<&'static str> {
+        if reading.login_state != "logged_in" {
+            return None;
+        }
+        for sl in ACCOUNT_SLOTS {
+            if exclude_slot == Some(sl) || !self.has_stored_slot(sl) {
+                continue;
+            }
+            let (stored_uuid, stored_email) = self.stored_slot_identity(sl);
+            if is_same_account_identity(
+                stored_uuid.as_deref(),
+                stored_email.as_deref(),
+                reading.account_uuid.as_deref(),
+                reading.email.as_deref(),
+            ) {
+                return Some(sl);
+            }
+        }
+        None
+    }
+
+    /// Read-only scan of `~/.claude-switcher/accounts/{A..D}` discovering signed-in accounts
+    /// that are not yet archived in any Agent Watch slot and can be losslessly merged into empty slots.
+    fn discover_importable_legacy_slots(
+        &self,
+        current: Option<&str>,
+        detached_active: bool,
+        active_reading: Option<&ClaudeLocalProfileReading>,
+    ) -> Vec<Value> {
+        let mut known_identities: Vec<(Option<String>, Option<String>)> = Vec::with_capacity(5);
+        for sl in ACCOUNT_SLOTS {
+            if self.has_stored_slot(sl) {
+                known_identities.push(self.stored_slot_identity(sl));
+            }
+        }
+        let reserve_slot_a_for_unarchived_active = current.is_none()
+            && !detached_active
+            && !self.has_stored_slot("A")
+            && active_reading.is_some_and(|r| r.login_state == "logged_in");
+        if let Some(act) = active_reading.filter(|r| r.login_state == "logged_in" && !detached_active) {
+            known_identities.push((act.account_uuid.clone(), act.email.clone()));
+        }
+
+        let mut available_empty: Vec<&'static str> = ACCOUNT_SLOTS
+            .into_iter()
+            .filter(|&sl| {
+                !self.has_stored_slot(sl)
+                    && !(sl == "A" && reserve_slot_a_for_unarchived_active)
+            })
+            .collect();
+        if available_empty.is_empty() {
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
+        for leg_slot in ACCOUNT_SLOTS {
+            if available_empty.is_empty() {
+                break;
+            }
+            let leg_dir = self.legacy_switcher_dir().join("accounts").join(leg_slot);
+            if self.storage.guarded(&leg_dir).is_err()
+                || !fs::symlink_metadata(&leg_dir)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                continue;
+            }
+            let r = inspect_claude_profile(&self.storage, &leg_dir);
+            if r.login_state != "logged_in" || (r.account_uuid.is_none() && r.email.is_none()) {
+                continue;
+            }
+            let already_present = known_identities.iter().any(|(ku, ke)| {
+                is_same_account_identity(
+                    ku.as_deref(),
+                    ke.as_deref(),
+                    r.account_uuid.as_deref(),
+                    r.email.as_deref(),
+                )
+            });
+            if already_present {
+                continue;
+            }
+            let target_slot = if let Some(pos) = available_empty.iter().position(|&s| s == leg_slot) {
+                available_empty.remove(pos)
+            } else {
+                available_empty.remove(0)
+            };
+            known_identities.push((r.account_uuid.clone(), r.email.clone()));
+            out.push(json!({
+                "legacy_slot": leg_slot,
+                "target_slot": target_slot,
+                "account_label": r.public_label(),
+                "email": r.email,
+                "plan_type": r.plan_type,
+                "device_id_short": r.device_id_short,
+            }));
+        }
+        out
+    }
+
     fn stored_slot_presentation(
         &self,
         id: &str,
@@ -672,10 +924,17 @@ impl<O: AccountOs> AccountStore<O> {
                 .or(stored_email)
                 .or(fallback_uuid_label);
             let mut dev_short = meta.device_id_short;
-            if dev_short.is_none() {
+            let needs_redecode = dev_short
+                .as_deref()
+                .map_or(true, |s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if needs_redecode {
                 if let Ok(Some(did_bytes)) = self.read_slot_file_decrypted(id, "ant-did") {
                     if let Ok(raw_did) = std::str::from_utf8(&did_bytes) {
-                        dev_short = crate::accounts::chatgpt_bundle::short_device_id(raw_did);
+                        if let Some(fresh_hex) =
+                            crate::accounts::chatgpt_bundle::short_device_id(raw_did)
+                        {
+                            dev_short = Some(fresh_hex);
+                        }
                     }
                 }
             }
@@ -721,7 +980,17 @@ impl<O: AccountOs> AccountStore<O> {
             external_locked,
             active_mutated,
         };
-        let ownership_state = evaluate_account_ownership(&obs);
+        let active_dir = self.storage.paths.active();
+        let active_reading = active_dir
+            .is_dir()
+            .then(|| inspect_claude_profile(&self.storage, &active_dir));
+
+        let raw_ownership_state = evaluate_account_ownership(&obs);
+        let ownership_state = self.resolve_ownership_with_identity(
+            raw_ownership_state,
+            current.as_deref(),
+            active_reading.as_ref(),
+        );
         let legacy_conflict = match ownership_state {
             AccountOwnershipState::ExternalLocked => Some(json!({
                 "code": "external_switcher_locked",
@@ -740,10 +1009,6 @@ impl<O: AccountOs> AccountStore<O> {
             })),
             _ => None,
         };
-        let active_dir = self.storage.paths.active();
-        let active_reading = active_dir
-            .is_dir()
-            .then(|| inspect_claude_profile(&self.storage, &active_dir));
 
         let in_place_changed = legacy_conflict.is_none()
             && current.as_deref().is_some_and(|cur_id| {
@@ -754,17 +1019,19 @@ impl<O: AccountOs> AccountStore<O> {
         let detached_active = legacy_conflict.is_some() || in_place_changed;
 
         let active_unassigned = if detached_active {
+            let matching_existing_slot = active_reading
+                .as_ref()
+                .and_then(|r| self.find_matching_stored_slot(r, None));
             let empty_slot = ["B", "C", "D", "A"]
                 .into_iter()
                 .find(|s| !self.has_stored_slot(s))
                 .map(str::to_owned);
-            let recommended_slot = legacy_current_slot
-                .clone()
-                .filter(|s| {
-                    !self.has_stored_slot(s)
-                        || active_reading
-                            .as_ref()
-                            .is_some_and(|r| !self.active_differs_from_stored_slot(s, r))
+            let recommended_slot = matching_existing_slot
+                .map(str::to_owned)
+                .or_else(|| {
+                    legacy_current_slot
+                        .clone()
+                        .filter(|s| !self.has_stored_slot(s))
                 })
                 .or_else(|| empty_slot.clone())
                 .or_else(|| legacy_current_slot.clone())
@@ -789,6 +1056,8 @@ impl<O: AccountOs> AccountStore<O> {
                 self.storage.guarded(&legacy_other_dir).is_ok()
                     && fs::symlink_metadata(&legacy_other_dir)
                         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                    && inspect_claude_profile(&self.storage, &legacy_other_dir).login_state
+                        == "logged_in"
             });
             let r = active_reading.as_ref();
             let reason = if legacy_conflict.is_some() {
@@ -812,6 +1081,7 @@ impl<O: AccountOs> AccountStore<O> {
                 "previous_slot": current,
                 "previous_slot_label": prev_stored_label,
                 "recommended_slot": recommended_slot,
+                "matching_existing_slot": matching_existing_slot,
                 "empty_slot": empty_slot,
                 "legacy_current": legacy_current_slot,
                 "legacy_backup_slot": legacy_backup_slot,
@@ -819,6 +1089,11 @@ impl<O: AccountOs> AccountStore<O> {
         } else {
             None
         };
+        let importable_legacy_slots = self.discover_importable_legacy_slots(
+            current.as_deref(),
+            detached_active,
+            active_reading.as_ref(),
+        );
 
         Ok(Status {
             recovery_required: self.storage.paths.journal().exists(),
@@ -908,6 +1183,7 @@ impl<O: AccountOs> AccountStore<O> {
             current,
             legacy_conflict,
             active_unassigned,
+            importable_legacy_slots,
         })
     }
     pub fn import_legacy(&mut self, legacy: &Path, apply: bool) -> Result<Status> {
@@ -942,6 +1218,7 @@ impl<O: AccountOs> AccountStore<O> {
                     .collect(),
                 legacy_conflict: None,
                 active_unassigned: None,
+                importable_legacy_slots: Vec::new(),
             });
         }
         let _guard = self.storage.lock("operation", None)?;
@@ -972,9 +1249,17 @@ impl<O: AccountOs> AccountStore<O> {
                 fs::set_permissions(&slot, fs::Permissions::from_mode(0o700)).map_err(io)?;
                 done.push(slot.clone());
                 let stage_prof = slot.join("profile");
-                self.copy_tree(&legacy.join("accounts").join(id), &stage_prof)?;
+                let leg_slot_dir = legacy.join("accounts").join(id);
+                self.copy_tree(&leg_slot_dir, &stage_prof)?;
                 let m = tree_manifest(&stage_prof)?;
                 self.seal_staged_slot(id, &slot, &stage_prof, &m, "legacy", None)?;
+                if current.as_deref() != Some(id) {
+                    clone_claude_profile_runtime_caches_readonly(
+                        &self.storage,
+                        &leg_slot_dir,
+                        &self.claude_runtime_cache_dir(id),
+                    );
+                }
             }
             let (_, legacy_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
             self.save_state(current.as_deref(), None, legacy_anchor.as_ref())
@@ -1000,6 +1285,7 @@ impl<O: AccountOs> AccountStore<O> {
         if self.storage.paths.journal().exists() {
             return Err(err("recovery_required", "先恢复未完成的账号切换"));
         }
+        self.sweep_orphan_account_staging_dirs();
         let current = self.state()?;
         let is_current = current.as_deref() == Some(target);
         let slot_dir = self.slot(target);
@@ -1009,6 +1295,7 @@ impl<O: AccountOs> AccountStore<O> {
             crate::encrypted_vault::scrub_and_remove_tree(&slot_dir);
         }
         if !is_current {
+            purge_product_slot_runtime_cache(&self.storage, "claude", target);
             if let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, target) {
                 self.delete_slot_cli_keychain_if_live_host(&slot_cli);
                 if self.storage.guarded(&slot_cli).is_ok()
@@ -1201,6 +1488,7 @@ impl<O: AccountOs> AccountStore<O> {
         if self.storage.paths.journal().exists() {
             return Err(err("recovery_required", "先恢复未完成的账号切换"));
         }
+        self.sweep_orphan_account_staging_dirs();
         let (external_locked, _) = self.observe_legacy_switcher()?;
         if external_locked {
             return Err(err(
@@ -1233,6 +1521,22 @@ impl<O: AccountOs> AccountStore<O> {
         let initial_reading = active_dir
             .is_dir()
             .then(|| inspect_claude_profile(&self.storage, &active_dir));
+        if let Some(ref r) = initial_reading {
+            if r.login_state == "logged_in" {
+                if let Some(dup_slot) = self.find_matching_stored_slot(r, Some(target)) {
+                    let dup_label = self
+                        .stored_slot_presentation(dup_slot, self.saved_label(dup_slot))
+                        .2
+                        .unwrap_or_else(|| format!("槽位 {dup_slot}"));
+                    return Err(err(
+                        "duplicate_account_across_slots",
+                        &format!(
+                            "当前登录账号已存在于槽位 {dup_slot}（{dup_label}），为防止同一账号重复占用多个卡槽已拦截；请直接对齐至槽位 {dup_slot}"
+                        ),
+                    ));
+                }
+            }
+        }
         let target_stored = self.has_stored_slot(target);
         let replacing_distinct_account = target_stored
             && match initial_reading.as_ref() {
@@ -1262,64 +1566,103 @@ impl<O: AccountOs> AccountStore<O> {
 
         let mut synced_legacy_slots: Vec<String> = Vec::new();
 
-        // 1. Read-only sync of sibling backups from `~/.claude-switcher/accounts/<other>` if requested
-        //    and compatible (never modifies `~/.claude-switcher`). Done BEFORE scrubbing `~/.claude.json`
-        //    so sibling matching CLI `oauthAccount` + `userID` snapshots are safely sealed into their capsules.
+        // 1. Read-only sync of sibling backups from `~/.claude-switcher/accounts/{A..D}` if requested
+        //    and positively identity-matched or assignable to an empty slot (never modifies `~/.claude-switcher`).
         if sync_legacy_backup {
-            for other in ACCOUNT_SLOTS.into_iter().filter(|&s| s != target) {
-                let legacy_other_dir = self.legacy_switcher_dir().join("accounts").join(other);
-                if self.storage.guarded(&legacy_other_dir).is_ok()
-                    && fs::symlink_metadata(&legacy_other_dir)
+            for leg_slot in ACCOUNT_SLOTS {
+                let legacy_other_dir = self.legacy_switcher_dir().join("accounts").join(leg_slot);
+                if self.storage.guarded(&legacy_other_dir).is_err()
+                    || !fs::symlink_metadata(&legacy_other_dir)
                         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
                 {
-                    let leg_reading = inspect_claude_profile(&self.storage, &legacy_other_dir);
-                    let can_sync_other = !self.has_stored_slot(other)
-                        || !self.active_differs_from_stored_slot(other, &leg_reading);
-                    if can_sync_other {
-                        let sync_work = self
-                            .storage
-                            .paths
-                            .accounts()
-                            .join(format!(".reconcile-other-{}", Uuid::new_v4().simple()));
-                        let stage_slot = sync_work.join("slot");
-                        let stage_prof = stage_slot.join("profile");
-                        let sync_res = (|| -> Result<()> {
-                            self.storage.private_dir(&stage_slot)?;
-                            self.copy_tree(&legacy_other_dir, &stage_prof)?;
-                            crate::ai_versions::prune_claude_code_dir(&stage_prof);
-                            let manifest = tree_manifest(&stage_prof)?;
-                            let prev_label = self.saved_label(other);
-                            self.seal_staged_slot(
-                                other,
-                                &stage_slot,
-                                &stage_prof,
-                                &manifest,
-                                "legacy-sync",
-                                prev_label,
-                            )?;
-                            let dst_other = self.slot(other);
-                            let backup_other = sync_work.join("prev-other");
-                            if dst_other.exists() {
-                                fs::rename(&dst_other, &backup_other).map_err(io)?;
-                            }
-                            if let Err(e) = fs::rename(&stage_slot, &dst_other) {
-                                if backup_other.exists() {
-                                    let _ = fs::rename(&backup_other, &dst_other);
-                                }
-                                return Err(io(e));
-                            }
-                            if backup_other.exists() {
-                                crate::encrypted_vault::scrub_and_remove_tree(&backup_other);
-                            }
-                            Ok(())
-                        })();
-                        if sync_work.exists() {
-                            crate::encrypted_vault::scrub_and_remove_tree(&sync_work);
-                        }
-                        sync_res?;
-                        synced_legacy_slots.push(other.to_owned());
-                    }
+                    continue;
                 }
+                let leg_reading = inspect_claude_profile(&self.storage, &legacy_other_dir);
+                if leg_reading.login_state != "logged_in"
+                    || (leg_reading.account_uuid.is_none() && leg_reading.email.is_none())
+                {
+                    continue;
+                }
+                let same_as_active_target = initial_reading
+                    .as_ref()
+                    .filter(|r| r.login_state == "logged_in")
+                    .is_some_and(|r| {
+                        is_same_account_identity(
+                            r.account_uuid.as_deref(),
+                            r.email.as_deref(),
+                            leg_reading.account_uuid.as_deref(),
+                            leg_reading.email.as_deref(),
+                        )
+                    });
+                if same_as_active_target {
+                    continue;
+                }
+                let dst_slot_opt: Option<&'static str> =
+                    if let Some(existing_match) = self.find_matching_stored_slot(&leg_reading, Some(target)) {
+                        Some(existing_match)
+                    } else if self.find_matching_stored_slot(&leg_reading, None).is_some() {
+                        None
+                    } else if leg_slot != target && !self.has_stored_slot(leg_slot) {
+                        Some(leg_slot)
+                    } else {
+                        ACCOUNT_SLOTS
+                            .into_iter()
+                            .find(|&s| s != target && !self.has_stored_slot(s))
+                    };
+                let Some(other) = dst_slot_opt else {
+                    continue;
+                };
+
+                let sync_work = self
+                    .storage
+                    .paths
+                    .accounts()
+                    .join(format!(".reconcile-other-{}", Uuid::new_v4().simple()));
+                let stage_slot = sync_work.join("slot");
+                let stage_prof = stage_slot.join("profile");
+                let sync_res = (|| -> Result<()> {
+                    self.storage.private_dir(&stage_slot)?;
+                    self.copy_tree(&legacy_other_dir, &stage_prof)?;
+                    sanitize_staged_claude_desktop_identifiers(&active_dir, &stage_prof);
+                    self.deduplicate_active_identifiers_against_siblings(&stage_prof, other);
+                    let manifest = tree_manifest(&stage_prof)?;
+                    let prev_label = self.saved_label(other);
+                    self.seal_staged_slot(
+                        other,
+                        &stage_slot,
+                        &stage_prof,
+                        &manifest,
+                        "legacy-sync",
+                        prev_label,
+                    )?;
+                    let dst_other = self.slot(other);
+                    let backup_other = sync_work.join("prev-other");
+                    if dst_other.exists() {
+                        fs::rename(&dst_other, &backup_other).map_err(io)?;
+                    }
+                    if let Err(e) = fs::rename(&stage_slot, &dst_other) {
+                        if backup_other.exists() {
+                            let _ = fs::rename(&backup_other, &dst_other);
+                        }
+                        return Err(io(e));
+                    }
+                    if backup_other.exists() {
+                        crate::encrypted_vault::scrub_and_remove_tree(&backup_other);
+                    }
+                    Ok(())
+                })();
+                if sync_work.exists() {
+                    crate::encrypted_vault::scrub_and_remove_tree(&sync_work);
+                }
+                sync_res?;
+                clone_claude_profile_runtime_caches_readonly(
+                    &self.storage,
+                    &legacy_other_dir,
+                    &self.claude_runtime_cache_dir(other),
+                );
+                self.restore_claude_cli_account_snapshot(other, true);
+                let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, other);
+                synced_legacy_slots.push(other.to_owned());
             }
         }
         let synced_legacy_other = !synced_legacy_slots.is_empty();
@@ -1342,6 +1685,7 @@ impl<O: AccountOs> AccountStore<O> {
         if replacing_distinct_account || !signed_in {
             self.purge_slot_cli_credentials_for_overwrite(target);
             crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
+            purge_product_slot_runtime_cache(&self.storage, "claude", target);
         }
 
         if signed_in {
@@ -1405,16 +1749,18 @@ impl<O: AccountOs> AccountStore<O> {
         self.restore_claude_cli_account_snapshot(target, self.has_stored_slot(target));
         let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, target);
 
+        let (self_check_ok, self_check_summary, slot_audits) =
+            crate::accounts::chatgpt_bundle::audit_claude_slots(&self.storage);
         let updated_status = self.status()?;
         let label = final_reading
             .as_ref()
             .and_then(|r| r.public_label())
             .unwrap_or_else(|| format!("槽位 {target}"));
-        let message = if signed_in {
+        let base_message = if signed_in {
             if synced_legacy_other {
                 let synced_str = synced_legacy_slots.join("/");
                 format!(
-                    "已将当前新账号（{label}）安全归入槽位 {target}，同步刷新槽位 {synced_str} 备份，并完成 CLI 与外围缓存隔离。"
+                    "已将当前账号（{label}）安全归入槽位 {target}，同步刷新槽位 {synced_str} 备份，并完成 CLI 与外围缓存隔离。"
                 )
             } else {
                 format!(
@@ -1424,6 +1770,7 @@ impl<O: AccountOs> AccountStore<O> {
         } else {
             format!("已对齐当前生效状态至空槽 {target}（其余已存档槽位完好保留），可直接受控启动登录新账号。")
         };
+        let message = format!("{base_message} 自检：{self_check_summary}");
 
         Ok(json!({
             "status": "ok",
@@ -1433,6 +1780,291 @@ impl<O: AccountOs> AccountStore<O> {
             "signed_in": signed_in,
             "synced_legacy_other": synced_legacy_other,
             "synced_legacy_slots": synced_legacy_slots,
+            "self_check_passed": self_check_ok,
+            "self_check_summary": self_check_summary,
+            "slot_audits": slot_audits,
+            "message": message,
+            "accounts": updated_status.value(),
+        }))
+    }
+
+    /// Losslessly merges any unimported signed-in accounts from `~/.claude-switcher/accounts/{A..D}`
+    /// (plus an unarchived active Claude Desktop session if `current` is `None`) into available empty
+    /// Agent Watch slots (`A..D`), deduplicating all 5 device/CLI identifiers and immediately running
+    /// the 4-slot profile integrity self-check.
+    pub fn sync_legacy_slots(&mut self) -> Result<Value> {
+        let _guard = self.storage.lock("operation", None)?;
+        self.storage.initialize()?;
+        if self.storage.paths.journal().exists() {
+            return Err(err("recovery_required", "先恢复未完成的账号切换"));
+        }
+        self.sweep_orphan_account_staging_dirs();
+        let (external_locked, latest_anchor) = self.observe_legacy_switcher()?;
+        if external_locked {
+            return Err(err(
+                "external_switcher_locked",
+                "检测到原版切换器正在执行操作，请等待完成后再导入",
+            ));
+        }
+        if self.os.claude_running()? {
+            return Err(err(
+                "claude_still_running",
+                "请先退出 Claude 桌面端后再导入卡槽，以确保设备标识与外围缓存彻底隔离",
+            ));
+        }
+        let active_cli = self.os.active_cli_pids()?;
+        if !active_cli.is_empty() {
+            let pids_str = active_cli
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(err(
+                "cli_still_running",
+                &format!(
+                    "检测到仍有运行中的 Claude Code CLI 进程 (PID {pids_str})，请先退出后再导入卡槽"
+                ),
+            ));
+        }
+
+        if !claude_slot_a_config_dir(&self.storage.paths.home)
+            .join(".migrated_v1")
+            .exists()
+        {
+            let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, "A");
+        }
+
+        let mut current = self.state()?;
+        let active_dir = self.storage.paths.active();
+        let mut imported_slots: Vec<String> = Vec::new();
+
+        // 1. If `current` is uninitialized and `active/` holds a signed-in account not yet in any slot,
+        //    archive it into its matching empty slot (`legacy_current` or `"A"`) first.
+        if current.is_none() && active_dir.is_dir() && self.storage.guarded(&active_dir).is_ok() {
+            let act_reading = inspect_claude_profile(&self.storage, &active_dir);
+            if act_reading.login_state == "logged_in"
+                && self.find_matching_stored_slot(&act_reading, None).is_none()
+            {
+                let preferred = latest_anchor
+                    .as_ref()
+                    .and_then(|a| a.current.as_deref())
+                    .filter(|s| is_valid_account_slot(s) && !self.has_stored_slot(s))
+                    .or_else(|| ACCOUNT_SLOTS.into_iter().find(|s| !self.has_stored_slot(s)));
+                if let Some(act_slot) = preferred {
+                    self.deduplicate_active_identifiers_against_siblings(&active_dir, act_slot);
+                    let work = self
+                        .storage
+                        .paths
+                        .accounts()
+                        .join(format!(".sync-active-{}", Uuid::new_v4().simple()));
+                    let stage_slot = work.join("slot");
+                    let stage_prof = stage_slot.join("profile");
+                    let res = (|| -> Result<()> {
+                        self.storage.private_dir(&stage_slot)?;
+                        self.copy_tree(&active_dir, &stage_prof)?;
+                        crate::ai_versions::prune_claude_code_dir(&stage_prof);
+                        let manifest = tree_manifest(&stage_prof)?;
+                        self.seal_staged_slot(
+                            act_slot,
+                            &stage_slot,
+                            &stage_prof,
+                            &manifest,
+                            "sync-active",
+                            None,
+                        )?;
+                        fs::rename(&stage_slot, self.slot(act_slot)).map_err(io)
+                    })();
+                    if work.exists() {
+                        crate::encrypted_vault::scrub_and_remove_tree(&work);
+                    }
+                    res?;
+                    let tok = Uuid::new_v4().simple().to_string();
+                    self.save_state(Some(act_slot), Some(&tok), latest_anchor.as_ref())?;
+                    self.restore_claude_cli_account_snapshot(act_slot, true);
+                    let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, act_slot);
+                    current = Some(act_slot.to_owned());
+                    imported_slots.push(act_slot.to_owned());
+                }
+            }
+        }
+
+        // 1b. If `current` is already initialized and positively matches the active account (`State ①`),
+        //     refresh `current`'s core capsule and ownership anchor in-place (preserving `active`'s live
+        //     `Cache.noindex` / `Shared Dictionary` untouched) so latest plan/cookie updates are persisted.
+        if let Some(ref cur_id) = current {
+            if active_dir.is_dir() && self.storage.guarded(&active_dir).is_ok() {
+                let act_r = inspect_claude_profile(&self.storage, &active_dir);
+                if self.active_positively_matches_stored_slot(cur_id, Some(&act_r)) {
+                    let (rec_anchor, act_mut) = self
+                        .read_recorded_ownership_anchors()
+                        .unwrap_or((None, false));
+                    if rec_anchor != latest_anchor || act_mut {
+                        self.deduplicate_active_identifiers_against_siblings(&active_dir, cur_id);
+                        let work = self
+                            .storage
+                            .paths
+                            .accounts()
+                            .join(format!(".sync-active-{}", Uuid::new_v4().simple()));
+                        let stage_slot = work.join("slot");
+                        let stage_prof = stage_slot.join("profile");
+                        let prev_lbl = self.saved_label(cur_id);
+                        let refresh_res = (|| -> Result<()> {
+                            self.storage.private_dir(&stage_slot)?;
+                            self.copy_tree(&active_dir, &stage_prof)?;
+                            let manifest = tree_manifest(&stage_prof)?;
+                            self.seal_staged_slot(
+                                cur_id,
+                                &stage_slot,
+                                &stage_prof,
+                                &manifest,
+                                "sync-refresh",
+                                prev_lbl,
+                            )?;
+                            let dst_cur = self.slot(cur_id);
+                            let backup_cur = work.join("prev-cur");
+                            if dst_cur.exists() {
+                                fs::rename(&dst_cur, &backup_cur).map_err(io)?;
+                            }
+                            if let Err(e) = fs::rename(&stage_slot, &dst_cur) {
+                                if backup_cur.exists() {
+                                    let _ = fs::rename(&backup_cur, &dst_cur);
+                                }
+                                return Err(io(e));
+                            }
+                            if backup_cur.exists() {
+                                crate::encrypted_vault::scrub_and_remove_tree(&backup_cur);
+                            }
+                            Ok(())
+                        })();
+                        if work.exists() {
+                            crate::encrypted_vault::scrub_and_remove_tree(&work);
+                        }
+                        refresh_res?;
+                        let tok = Uuid::new_v4().simple().to_string();
+                        self.save_state(Some(cur_id), Some(&tok), latest_anchor.as_ref())?;
+                        self.restore_claude_cli_account_snapshot(cur_id, true);
+                        let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, cur_id);
+                    }
+                }
+            }
+        }
+
+        // 2. Import all remaining signed-in accounts from `~/.claude-switcher/accounts/{A..D}`
+        //    into non-colliding empty slots, cloning their per-slot `runtime-cache` (`Cache.noindex`,
+        //    `Shared Dictionary`, etc.) losslessly via APFS `clonefile`.
+        let active_reading = active_dir
+            .is_dir()
+            .then(|| inspect_claude_profile(&self.storage, &active_dir));
+        for leg_slot in ACCOUNT_SLOTS {
+            let leg_dir = self.legacy_switcher_dir().join("accounts").join(leg_slot);
+            if self.storage.guarded(&leg_dir).is_err()
+                || !fs::symlink_metadata(&leg_dir)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                continue;
+            }
+            let leg_reading = inspect_claude_profile(&self.storage, &leg_dir);
+            if leg_reading.login_state != "logged_in"
+                || (leg_reading.account_uuid.is_none() && leg_reading.email.is_none())
+            {
+                continue;
+            }
+            if self.find_matching_stored_slot(&leg_reading, None).is_some() {
+                continue;
+            }
+            let matches_unarchived_active = current.is_none()
+                && active_reading
+                    .as_ref()
+                    .filter(|r| r.login_state == "logged_in")
+                    .is_some_and(|r| {
+                        is_same_account_identity(
+                            r.account_uuid.as_deref(),
+                            r.email.as_deref(),
+                            leg_reading.account_uuid.as_deref(),
+                            leg_reading.email.as_deref(),
+                        )
+                    });
+            if matches_unarchived_active {
+                continue;
+            }
+            let target_slot = if !self.has_stored_slot(leg_slot) {
+                Some(leg_slot)
+            } else {
+                ACCOUNT_SLOTS.into_iter().find(|s| !self.has_stored_slot(s))
+            };
+            let Some(dst_id) = target_slot else {
+                break;
+            };
+
+            let work = self
+                .storage
+                .paths
+                .accounts()
+                .join(format!(".sync-leg-{}", Uuid::new_v4().simple()));
+            let stage_slot = work.join("slot");
+            let stage_prof = stage_slot.join("profile");
+            let res = (|| -> Result<()> {
+                self.storage.private_dir(&stage_slot)?;
+                self.copy_tree(&leg_dir, &stage_prof)?;
+                crate::ai_versions::prune_claude_code_dir(&stage_prof);
+                if active_dir.is_dir() {
+                    sanitize_staged_claude_desktop_identifiers(&active_dir, &stage_prof);
+                }
+                self.deduplicate_active_identifiers_against_siblings(&stage_prof, dst_id);
+                let manifest = tree_manifest(&stage_prof)?;
+                self.seal_staged_slot(
+                    dst_id,
+                    &stage_slot,
+                    &stage_prof,
+                    &manifest,
+                    "legacy-merge",
+                    self.saved_label(dst_id),
+                )?;
+                fs::rename(&stage_slot, self.slot(dst_id)).map_err(io)
+            })();
+            if work.exists() {
+                crate::encrypted_vault::scrub_and_remove_tree(&work);
+            }
+            res?;
+            clone_claude_profile_runtime_caches_readonly(
+                &self.storage,
+                &leg_dir,
+                &self.claude_runtime_cache_dir(dst_id),
+            );
+            self.restore_claude_cli_account_snapshot(dst_id, true);
+            let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, dst_id);
+            imported_slots.push(dst_id.to_owned());
+        }
+
+        if let Some(ref cur) = current {
+            if latest_anchor
+                .as_ref()
+                .and_then(|a| a.current.as_deref())
+                == Some(cur.as_str())
+            {
+                let _ = self.save_state(Some(cur), None, latest_anchor.as_ref());
+            }
+        }
+
+        let (self_check_ok, self_check_summary, slot_audits) =
+            crate::accounts::chatgpt_bundle::audit_claude_slots(&self.storage);
+        let updated_status = self.status()?;
+        let message = if imported_slots.is_empty() {
+            format!("未发现新的未导入外部卡槽账号。自检：{self_check_summary}")
+        } else {
+            format!(
+                "已无损导入外部账号至槽位 {}，并完成设备指纹去重与 CLI 对称桶初始化。自检：{}",
+                imported_slots.join(" / "),
+                self_check_summary
+            )
+        };
+        Ok(json!({
+            "status": "ok",
+            "product": "claude",
+            "imported_slots": imported_slots,
+            "self_check_passed": self_check_ok,
+            "self_check_summary": self_check_summary,
+            "slot_audits": slot_audits,
             "message": message,
             "accounts": updated_status.value(),
         }))
@@ -1525,6 +2157,7 @@ impl<O: AccountOs> AccountStore<O> {
         if self.storage.paths.journal().exists() {
             return Err(err("recovery_required", "先恢复未完成的账号切换"));
         }
+        self.sweep_orphan_account_staging_dirs();
         let current = self.state()?;
         self.check_external_ownership(current.as_deref())?;
         // An already selected, initialized slot is a read-only idempotent
@@ -1702,20 +2335,44 @@ impl<O: AccountOs> AccountStore<O> {
                 // can safely scrub default unscoped `~/.claude.json` before `launch_claude_for_slot`.
                 let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, "A");
             }
+            let outgoing_slot = current.as_deref().unwrap_or("A");
             if self.storage.paths.active().exists() {
                 fs::rename(self.storage.paths.active(), work.join("previous-active")).map_err(io)?;
-                // Preserve shared account-agnostic runtime binaries & MCP config (`claude-code`,
-                // `claude_desktop_config.json`, `Claude Extensions`, `vm_bundles`) in-place via O(1) rename.
                 let prev_active = work.join("previous-active");
-                for shared_name in PRESERVED_SHARED_ENTRIES {
+                // 1. Preserve pure account-agnostic official engine binaries (`claude-code`,
+                //    `claude-code-fixed`, `claude-code-vm`, `ssh-cli-cache`, `uv-runtime`) in-place
+                //    via O(1) rename so `inode + ctime` signatures stay valid without re-downloading.
+                for shared_name in SHARED_ENGINE_BINARIES {
                     let src_shared = prev_active.join(shared_name);
                     let dst_shared = next.join(shared_name);
                     if src_shared.exists() && !dst_shared.exists() {
                         let _ = fs::rename(&src_shared, &dst_shared);
                     }
                 }
+                crate::ai_versions::prune_claude_code_dir(&next);
+                // 2. Stash outgoing slot's fetched browser/network/dictionary caches (`Cache.noindex`,
+                //    `Shared Dictionary`, `Code Cache`, `Service Worker`, `Network Persistent State`,
+                //    `Partitions/*/Cache*`, `Claude Extensions`, `vm_bundles`, plus external macOS
+                //    `HTTPStorages`/`Caches`) into `switcher/runtime-cache/claude/<outgoing_slot>/` via O(1) rename.
+                stash_claude_runtime_caches_by_rename(
+                    &self.storage,
+                    &prev_active,
+                    &self.claude_runtime_cache_dir(outgoing_slot),
+                    true,
+                );
+            } else {
+                purge_claude_external_http_storages(&self.storage);
             }
-            purge_claude_external_http_storages(&self.storage);
+            // 3. Restore target slot's own runtime caches + external macOS `HTTPStorages`/`Caches`
+            //    into `next` via O(1) rename so target launches with 100% of its own assets & ETags!
+            if target_was_stored || outgoing_slot == target {
+                restore_claude_runtime_caches_by_rename(
+                    &self.storage,
+                    &self.claude_runtime_cache_dir(target),
+                    &next,
+                    true,
+                );
+            }
             self.os.checkpoint("old_moved")?;
             fs::rename(&next, self.storage.paths.active()).map_err(io)?;
             self.os.checkpoint("installed")?;
@@ -1885,13 +2542,26 @@ impl<O: AccountOs> AccountStore<O> {
         let old = work.join("previous-active");
         if old.exists() {
             let current_active = self.storage.paths.active();
+            let target_slot = j
+                .get("target")
+                .and_then(Value::as_str)
+                .filter(|s| is_valid_account_slot(s));
+            let restore_slot = previous.unwrap_or("A");
             if current_active.exists() {
-                for shared_name in PRESERVED_SHARED_ENTRIES {
+                for shared_name in SHARED_ENGINE_BINARIES {
                     let moved_shared = current_active.join(shared_name);
                     let orig_shared = old.join(shared_name);
                     if moved_shared.exists() && !orig_shared.exists() {
                         let _ = fs::rename(&moved_shared, &orig_shared);
                     }
+                }
+                if let Some(t_slot) = target_slot {
+                    stash_claude_runtime_caches_by_rename(
+                        &self.storage,
+                        &current_active,
+                        &self.claude_runtime_cache_dir(t_slot),
+                        true,
+                    );
                 }
                 let save = self
                     .storage
@@ -1903,6 +2573,12 @@ impl<O: AccountOs> AccountStore<O> {
                 }
                 fs::rename(&current_active, save).map_err(io)?;
             }
+            restore_claude_runtime_caches_by_rename(
+                &self.storage,
+                &self.claude_runtime_cache_dir(restore_slot),
+                &old,
+                true,
+            );
             fs::rename(old, self.storage.paths.active()).map_err(io)?;
         }
         self.restore_state(previous, state_existed)?;
@@ -1990,13 +2666,26 @@ impl<O: AccountOs> AccountStore<O> {
         let old = work.join("previous-active");
         if old.exists() {
             let current_active = self.storage.paths.active();
+            let target_slot = j
+                .get("target")
+                .and_then(Value::as_str)
+                .filter(|s| is_valid_account_slot(s));
+            let restore_slot = previous.unwrap_or("A");
             if current_active.exists() {
-                for shared_name in PRESERVED_SHARED_ENTRIES {
+                for shared_name in SHARED_ENGINE_BINARIES {
                     let moved_shared = current_active.join(shared_name);
                     let orig_shared = old.join(shared_name);
                     if moved_shared.exists() && !orig_shared.exists() {
                         let _ = fs::rename(&moved_shared, &orig_shared);
                     }
+                }
+                if let Some(t_slot) = target_slot {
+                    stash_claude_runtime_caches_by_rename(
+                        &self.storage,
+                        &current_active,
+                        &self.claude_runtime_cache_dir(t_slot),
+                        true,
+                    );
                 }
                 let save = self
                     .storage
@@ -2008,6 +2697,12 @@ impl<O: AccountOs> AccountStore<O> {
                 }
                 fs::rename(&current_active, save).map_err(io)?;
             }
+            restore_claude_runtime_caches_by_rename(
+                &self.storage,
+                &self.claude_runtime_cache_dir(restore_slot),
+                &old,
+                true,
+            );
             fs::rename(old, self.storage.paths.active()).map_err(io)?;
         }
         let (_, latest_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
@@ -2324,22 +3019,292 @@ fn sanitize_staged_claude_desktop_identifiers(outgoing_active: &Path, incoming_n
     }
 }
 
-fn purge_claude_external_http_storages(store: &StateStore) {
+pub(crate) fn purge_product_slot_runtime_cache(store: &StateStore, product: &str, slot: &str) {
+    let dir = store.paths.base().join("runtime-cache").join(product).join(slot);
+    if store.guarded(&dir).is_ok()
+        && fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+pub(crate) fn move_entry_replacing_nosymlink(src: &Path, dst: &Path) -> bool {
+    let Ok(src_meta) = fs::symlink_metadata(src) else {
+        return false;
+    };
+    if src_meta.file_type().is_symlink() {
+        return false;
+    }
+    if let Ok(dst_meta) = fs::symlink_metadata(dst) {
+        if dst_meta.file_type().is_symlink() {
+            let _ = fs::remove_file(dst);
+        } else if dst_meta.is_dir() {
+            let _ = fs::remove_dir_all(dst);
+        } else {
+            let _ = fs::remove_file(dst);
+        }
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    fs::rename(src, dst).is_ok()
+}
+
+fn clone_tree_best_effort_readonly(src: &Path, dst: &Path) {
+    let Ok(meta) = fs::symlink_metadata(src) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
+        if fs::create_dir_all(dst).is_err() {
+            return;
+        }
+        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o700));
+        let Ok(entries) = fs::read_dir(src) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            clone_tree_best_effort_readonly(&entry.path(), &dst.join(entry.file_name()));
+        }
+    } else if meta.is_file() {
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if !clone_regular_file(src, dst).unwrap_or(false) {
+            let _ = fs::copy(src, dst);
+        }
+        let mode = 0o600 | (meta.permissions().mode() & 0o100);
+        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+    }
+}
+
+fn claude_external_macos_cache_targets(store: &StateStore) -> [(&'static str, PathBuf); 3] {
     let http_root = store.paths.home.join("Library/HTTPStorages");
     let caches_root = store.paths.home.join("Library/Caches");
-    for target in [
-        http_root.join("com.anthropic.claudefordesktop"),
-        http_root.join("com.anthropic.claudefordesktop.binarycookies"),
-        // Purge NSURLCache (`Cache.db` / `fsCachedData`) while strictly leaving
+    [
+        ("http_dir", http_root.join("com.anthropic.claudefordesktop")),
+        (
+            "http_cookies",
+            http_root.join("com.anthropic.claudefordesktop.binarycookies"),
+        ),
+        // Isolate NSURLCache (`Cache.db` / `fsCachedData`) per slot while strictly leaving
         // sibling `com.anthropic.claudefordesktop.ShipIt` updater state untouched.
-        caches_root.join("com.anthropic.claudefordesktop"),
-    ] {
+        ("nsurl_cache", caches_root.join("com.anthropic.claudefordesktop")),
+    ]
+}
+
+fn stash_claude_runtime_caches_by_rename(
+    store: &StateStore,
+    profile_dir: &Path,
+    cache_bucket: &Path,
+    include_macos_ext: bool,
+) {
+    if store.guarded(cache_bucket).is_err() {
+        return;
+    }
+    let profile_bucket = cache_bucket.join("profile");
+    if fs::symlink_metadata(&profile_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        let _ = fs::remove_dir_all(&profile_bucket);
+    }
+    let _ = store.private_dir(&profile_bucket);
+
+    if let Ok(entries) = fs::read_dir(profile_dir) {
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let src = entry.path();
+            if is_per_slot_runtime_cache_name(&name) {
+                let _ = move_entry_replacing_nosymlink(&src, &profile_bucket.join(&name));
+            } else if name == "Partitions"
+                && fs::symlink_metadata(&src)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                if let Ok(parts) = fs::read_dir(&src) {
+                    for part in parts.flatten() {
+                        let part_path = part.path();
+                        if !fs::symlink_metadata(&part_path)
+                            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                        {
+                            continue;
+                        }
+                        let Ok(part_name) = part.file_name().into_string() else {
+                            continue;
+                        };
+                        if let Ok(children) = fs::read_dir(&part_path) {
+                            for child in children.flatten() {
+                                let Ok(cname) = child.file_name().into_string() else {
+                                    continue;
+                                };
+                                if is_per_slot_runtime_cache_name(&cname) {
+                                    let dst = profile_bucket
+                                        .join("Partitions")
+                                        .join(&part_name)
+                                        .join(&cname);
+                                    let _ = move_entry_replacing_nosymlink(&child.path(), &dst);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if include_macos_ext {
+        let ext_bucket = cache_bucket.join("_macos_ext");
+        if fs::symlink_metadata(&ext_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            let _ = fs::remove_dir_all(&ext_bucket);
+        }
+        let _ = store.private_dir(&ext_bucket);
+        for (tag, live_target) in claude_external_macos_cache_targets(store) {
+            if store.guarded(&live_target).is_ok() && live_target.exists() {
+                let _ = move_entry_replacing_nosymlink(&live_target, &ext_bucket.join(tag));
+            }
+        }
+    }
+}
+
+fn restore_claude_runtime_caches_by_rename(
+    store: &StateStore,
+    cache_bucket: &Path,
+    target_profile_dir: &Path,
+    restore_macos_ext: bool,
+) {
+    if restore_macos_ext {
+        purge_claude_external_http_storages(store);
+    }
+    if store.guarded(cache_bucket).is_err() {
+        return;
+    }
+    let profile_bucket = cache_bucket.join("profile");
+    if fs::symlink_metadata(&profile_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        if let Ok(entries) = fs::read_dir(&profile_bucket) {
+            for entry in entries.flatten() {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let src = entry.path();
+                if name == "Partitions"
+                    && fs::symlink_metadata(&src)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                {
+                    if let Ok(parts) = fs::read_dir(&src) {
+                        for part in parts.flatten() {
+                            let part_path = part.path();
+                            if !fs::symlink_metadata(&part_path)
+                                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                            {
+                                continue;
+                            }
+                            let Ok(part_name) = part.file_name().into_string() else {
+                                continue;
+                            };
+                            if let Ok(children) = fs::read_dir(&part_path) {
+                                for child in children.flatten() {
+                                    let Ok(cname) = child.file_name().into_string() else {
+                                        continue;
+                                    };
+                                    let dst = target_profile_dir
+                                        .join("Partitions")
+                                        .join(&part_name)
+                                        .join(&cname);
+                                    let _ = move_entry_replacing_nosymlink(&child.path(), &dst);
+                                }
+                            }
+                        }
+                    }
+                } else if is_per_slot_runtime_cache_name(&name) {
+                    let _ = move_entry_replacing_nosymlink(&src, &target_profile_dir.join(&name));
+                }
+            }
+        }
+    }
+
+    if restore_macos_ext {
+        let ext_bucket = cache_bucket.join("_macos_ext");
+        if fs::symlink_metadata(&ext_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            for (tag, live_target) in claude_external_macos_cache_targets(store) {
+                let stashed = ext_bucket.join(tag);
+                if store.guarded(&live_target).is_ok() && stashed.exists() {
+                    let _ = move_entry_replacing_nosymlink(&stashed, &live_target);
+                }
+            }
+        }
+    }
+}
+
+fn clone_claude_profile_runtime_caches_readonly(
+    store: &StateStore,
+    source_profile_dir: &Path,
+    cache_bucket: &Path,
+) {
+    if store.guarded(cache_bucket).is_err() || store.guarded(source_profile_dir).is_err() {
+        return;
+    }
+    let profile_bucket = cache_bucket.join("profile");
+    if fs::symlink_metadata(&profile_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        let _ = fs::remove_dir_all(&profile_bucket);
+    }
+    if store.private_dir(&profile_bucket).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(source_profile_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let src = entry.path();
+        if is_per_slot_runtime_cache_name(&name) {
+            clone_tree_best_effort_readonly(&src, &profile_bucket.join(&name));
+        } else if name == "Partitions"
+            && fs::symlink_metadata(&src)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+        {
+            if let Ok(parts) = fs::read_dir(&src) {
+                for part in parts.flatten() {
+                    let part_path = part.path();
+                    if !fs::symlink_metadata(&part_path)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                    {
+                        continue;
+                    }
+                    let Ok(part_name) = part.file_name().into_string() else {
+                        continue;
+                    };
+                    if let Ok(children) = fs::read_dir(&part_path) {
+                        for child in children.flatten() {
+                            let Ok(cname) = child.file_name().into_string() else {
+                                continue;
+                            };
+                            if is_per_slot_runtime_cache_name(&cname) {
+                                let dst = profile_bucket
+                                    .join("Partitions")
+                                    .join(&part_name)
+                                    .join(&cname);
+                                clone_tree_best_effort_readonly(&child.path(), &dst);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn purge_claude_external_http_storages(store: &StateStore) {
+    for (_, target) in claude_external_macos_cache_targets(store) {
         let Ok(meta) = fs::symlink_metadata(&target) else {
             continue;
         };
         if meta.file_type().is_symlink() || store.guarded(&target).is_err() {
             continue;
-        }
+        };
         if meta.is_dir() {
             let _ = fs::remove_dir_all(&target);
         } else {

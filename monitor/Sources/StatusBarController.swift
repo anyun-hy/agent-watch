@@ -193,6 +193,32 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         syncTrayStatus()
     }
 
+    static func resolveActiveEgress(store: MonitorStore) -> EgressReference? {
+        if store.managedVpn.mode == .managed && store.managedVpn.runtime?.state != "running" {
+            return nil
+        }
+        if let live = store.liveEgress {
+            let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ip.isEmpty {
+                return EgressReference(
+                    ip: ip,
+                    country: live.country,
+                    timezone: nil,
+                    checked_at: live.observed_at,
+                    observed_at: live.observed_at,
+                    context: live.context_id,
+                    context_id: live.context_id
+                )
+            }
+        }
+        if !store.switcher.currentEnvironmentIsHistorical,
+           let envRef = store.switcher.currentEnvironment?.egress_reference,
+           let ip = envRef.ip, !ip.isEmpty {
+            return envRef
+        }
+        return resolveActiveEgress(store.switcher)
+    }
+
     static func resolveActiveEgress(_ switcher: SwitcherStore) -> EgressReference? {
         let candidates: [EgressReference?] = [
             switcher.currentEnvironment?.egress_reference,
@@ -243,7 +269,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         }
 
         var parts = ["Agent Watch · \(tr(session.title))"]
-        if let ip = Self.resolveActiveEgress(store.switcher)?.ip {
+        if let ip = Self.resolveActiveEgress(store: store)?.ip {
             parts.append("\(tr("出口")) \(ip)")
         }
         if updateAvailable, let label = store.switcher.updateStatus?.versionLabel, !label.isEmpty {
@@ -530,7 +556,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         status.isEnabled = false
         menu.addItem(status)
 
-        if let store, let ip = Self.resolveActiveEgress(store.switcher)?.ip {
+        if let store, let ip = Self.resolveActiveEgress(store: store)?.ip {
             let egressItem = NSMenuItem(title: tr("当前出口：\(ip)"), action: nil, keyEquivalent: "")
             egressItem.isEnabled = false
             menu.addItem(egressItem)

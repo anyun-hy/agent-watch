@@ -32,11 +32,215 @@ pub fn default_proxy_url() -> &'static str {
     DEFAULT_PROXY
 }
 pub const FAST_EGRESS_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
+pub const GEOJS_COUNTRY_URL: &str = "https://get.geojs.io/v1/ip/country.json";
+pub const GEOJS_GEO_SELF_URL: &str = "https://get.geojs.io/v1/ip/geo.json";
+pub const GEOJS_GEO_IP_BASE: &str = "https://get.geojs.io/v1/ip/geo/";
+pub const BAIDU_GEO_SELF_URL: &str = "https://qifu-api.baidubce.com/ip/local/geo/v1/district";
+pub const IPIP_GEO_SELF_URL: &str = "https://myip.ipip.net/json";
 pub const CONTEXT_MAX_AGE: Duration = Duration::from_secs(30);
 const IPAPI_IS_BASE: &str = "https://api.ipapi.is/?q=";
 const IPINFO_BASE: &str = "https://ipinfo.io/";
 const IPQUERY_BASE: &str = "https://api.ipquery.io/";
 const DISK_SINGLEFLIGHT_WAIT: Duration = Duration::from_secs(5);
+
+fn infer_cn_region_iso_code(country_zh: &str, region_zh: &str) -> Option<&'static str> {
+    if region_zh.contains("香港") || country_zh.contains("香港") {
+        Some("HK")
+    } else if region_zh.contains("澳门") || country_zh.contains("澳门") {
+        Some("MO")
+    } else if region_zh.contains("台湾") || country_zh.contains("台湾") {
+        Some("TW")
+    } else if country_zh.contains("中国") || country_zh.eq_ignore_ascii_case("china") {
+        Some("CN")
+    } else if country_zh.contains("日本") || country_zh.eq_ignore_ascii_case("japan") {
+        Some("JP")
+    } else if country_zh.contains("美国") || country_zh.eq_ignore_ascii_case("united states") {
+        Some("US")
+    } else if country_zh.contains("新加坡") || country_zh.eq_ignore_ascii_case("singapore") {
+        Some("SG")
+    } else if country_zh.contains("韩国") || country_zh.eq_ignore_ascii_case("korea") {
+        Some("KR")
+    } else if country_zh.contains("英国") || country_zh.eq_ignore_ascii_case("united kingdom") {
+        Some("GB")
+    } else if country_zh.contains("德国") || country_zh.eq_ignore_ascii_case("germany") {
+        Some("DE")
+    } else {
+        None
+    }
+}
+
+/// Parses a keyless direct/fallback egress response from Cloudflare trace, GeoJS, Baidu Cloud Geo,
+/// or IPIP.net into a normalized JSON object (`ip`, `country`, optional `city`, `region`, `isp`,
+/// `asn`, `timezone`, `observed_at`, `source`).
+pub fn parse_direct_egress_payload(source_url: &str, raw: &str, observed_at: f64) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with('{') {
+        let mut ip = String::new();
+        let mut country = String::new();
+        for line in trimmed.lines() {
+            if let Some(v) = line.strip_prefix("ip=") {
+                ip = public_unicast(v.trim()).unwrap_or_default();
+            } else if let Some(v) = line.strip_prefix("loc=") {
+                let c = v.trim().to_ascii_uppercase();
+                if c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()) {
+                    country = c;
+                }
+            }
+        }
+        if !ip.is_empty() && !country.is_empty() {
+            return Some(json!({
+                "ip": ip,
+                "country": country,
+                "observed_at": observed_at,
+                "source": source_url,
+            }));
+        }
+        return None;
+    }
+
+    let doc: Value = serde_json::from_str(trimmed).ok()?;
+    // 1. GeoJS (`country.json` or `geo.json`)
+    if let Some(raw_ip) = doc.get("ip").and_then(Value::as_str).and_then(public_unicast) {
+        if let Some(cc) = doc
+            .get("country_code")
+            .or_else(|| doc.get("country"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            let city = doc
+                .get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let region = doc
+                .get("region")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let tz = doc
+                .get("timezone")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let isp = doc
+                .get("organization_name")
+                .or_else(|| doc.get("organization"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let asn = doc
+                .get("asn")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+                .map(|n| format!("AS{n}"));
+            return Some(json!({
+                "ip": raw_ip,
+                "country": cc,
+                "city": city,
+                "region": region,
+                "isp": isp,
+                "asn": asn,
+                "timezone": tz,
+                "observed_at": observed_at,
+                "source": source_url,
+            }));
+        }
+
+        // 2. Baidu Cloud Geo (`{"code":"Success","data":{"country":"中国","prov":"上海市","city":"上海市","isp":"中国电信"},"ip":"..."}`)
+        if let Some(data_obj) = doc.get("data").and_then(Value::as_object) {
+            let country_zh = data_obj
+                .get("country")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let prov = data_obj
+                .get("prov")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let city = data_obj
+                .get("city")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| (!prov.is_empty()).then_some(prov));
+            let isp = data_obj
+                .get("isp")
+                .or_else(|| data_obj.get("owner"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(cc) = infer_cn_region_iso_code(country_zh, prov) {
+                let tz = match cc {
+                    "CN" => Some("Asia/Shanghai"),
+                    "HK" => Some("Asia/Hong_Kong"),
+                    "MO" => Some("Asia/Macau"),
+                    "TW" => Some("Asia/Taipei"),
+                    _ => None,
+                };
+                return Some(json!({
+                    "ip": raw_ip,
+                    "country": cc,
+                    "city": city,
+                    "region": (!prov.is_empty()).then_some(prov),
+                    "isp": isp,
+                    "timezone": tz,
+                    "observed_at": observed_at,
+                    "source": source_url,
+                }));
+            }
+        }
+    }
+
+    // 3. IPIP.net (`{"ret":"ok","data":{"ip":"...","location":["中国","上海","上海","","电信"]}}`)
+    if let Some(data_obj) = doc.get("data").and_then(Value::as_object) {
+        if let Some(raw_ip) = data_obj
+            .get("ip")
+            .and_then(Value::as_str)
+            .and_then(public_unicast)
+        {
+            if let Some(loc_arr) = data_obj.get("location").and_then(Value::as_array) {
+                let country_zh = loc_arr.first().and_then(Value::as_str).map(str::trim).unwrap_or("");
+                let prov = loc_arr.get(1).and_then(Value::as_str).map(str::trim).unwrap_or("");
+                let city = loc_arr
+                    .get(2)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| (!prov.is_empty()).then_some(prov));
+                let isp = loc_arr
+                    .get(4)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(cc) = infer_cn_region_iso_code(country_zh, prov) {
+                    let tz = match cc {
+                        "CN" => Some("Asia/Shanghai"),
+                        "HK" => Some("Asia/Hong_Kong"),
+                        "MO" => Some("Asia/Macau"),
+                        "TW" => Some("Asia/Taipei"),
+                        _ => None,
+                    };
+                    return Some(json!({
+                        "ip": raw_ip,
+                        "country": cc,
+                        "city": city,
+                        "region": (!prov.is_empty()).then_some(prov),
+                        "isp": isp,
+                        "timezone": tz,
+                        "observed_at": observed_at,
+                        "source": source_url,
+                    }));
+                }
+            }
+        }
+    }
+    None
+}
 
 fn ipapi_key_path(store: &StateStore) -> std::path::PathBuf {
     store.paths.base().join("ipapi-key.json")
@@ -554,26 +758,15 @@ impl<T: Transport> NetworkClient<T> {
             "timeout",
             "出口诊断未完成",
         );
-        for _ in 0..2 {
+        let mut local_proxy_refused = false;
+        for attempt in 0..2 {
             let receipt = client.request("trace", "", FAST_EGRESS_URL.into());
             if receipt.status == "complete" {
-                let mut ip = String::new();
-                let mut country = String::new();
-                for line in receipt.raw.lines() {
-                    if let Some(v) = line.strip_prefix("ip=") {
-                        ip = public_unicast(v).unwrap_or_default()
-                    }
-                    if let Some(v) = line.strip_prefix("loc=") {
-                        if v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase()) {
-                            country = v.into()
-                        }
-                    }
-                }
-                if !ip.is_empty() && !country.is_empty() {
+                if let Some(parsed) =
+                    parse_direct_egress_payload(FAST_EGRESS_URL, &receipt.raw, receipt.finished_at)
+                {
                     let mut out = receipt;
-                    out.data = Some(
-                        json!({"ip":ip,"country":country,"observed_at":out.finished_at,"source":FAST_EGRESS_URL}),
-                    );
+                    out.data = Some(parsed);
                     return out;
                 }
                 last = Receipt::error(
@@ -585,10 +778,185 @@ impl<T: Transport> NetworkClient<T> {
                     "Cloudflare trace 未返回有效公网 IP/国家",
                 );
             } else {
-                last = receipt
+                let lower_err = receipt
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if proxy.is_some()
+                    && (lower_err.contains("connection refused") || lower_err.contains("invalid_proxy"))
+                {
+                    local_proxy_refused = true;
+                    last = receipt;
+                    break;
+                }
+                last = receipt;
+                if attempt == 0 && proxy.is_some() {
+                    break;
+                }
+            }
+        }
+        // Overseas keyless fallback when the tunnel is alive (`!local_proxy_refused`)
+        // but the exit ISP blocks `cloudflare.com` (zero domestic traffic sent over proxy).
+        if proxy.is_some() && !local_proxy_refused {
+            let mut geojs_client = client.clone();
+            geojs_client.timeout = Duration::from_millis(2200);
+            let geo_receipt = geojs_client.request("trace", "", GEOJS_COUNTRY_URL.into());
+            if geo_receipt.status == "complete" {
+                if let Some(parsed) = parse_direct_egress_payload(
+                    GEOJS_COUNTRY_URL,
+                    &geo_receipt.raw,
+                    geo_receipt.finished_at,
+                ) {
+                    let mut out = geo_receipt;
+                    out.data = Some(parsed);
+                    return out;
+                }
             }
         }
         last
+    }
+
+    /// Overseas-only uncached direct socket probe for pure-TUN (`utun*`) external VPNs without a
+    /// local HTTP proxy port. Tries Cloudflare trace first, then GeoJS, sending zero domestic requests.
+    pub fn fast_egress_overseas_direct(&self) -> Receipt {
+        let mut client = self.clone();
+        client.proxy = None;
+        client.timeout = Duration::from_millis(2500);
+        client.connect_timeout = Some(Duration::from_millis(1400));
+        let mut last = Receipt::error(
+            "trace",
+            "",
+            FAST_EGRESS_URL,
+            now(),
+            "timeout",
+            "纯 TUN 隧道出口探测未完成",
+        );
+        for url in [FAST_EGRESS_URL, GEOJS_COUNTRY_URL, GEOJS_GEO_SELF_URL] {
+            let receipt = client.request("trace", "", url.into());
+            if receipt.status == "complete" {
+                if let Some(parsed) =
+                    parse_direct_egress_payload(url, &receipt.raw, receipt.finished_at)
+                {
+                    let mut out = receipt;
+                    out.data = Some(parsed);
+                    return out;
+                }
+            }
+            last = receipt;
+        }
+        last
+    }
+
+    /// Parallel Happy-Eyeballs direct host egress probe (`30~80ms` on Mainland China direct networks
+    /// and `15~45ms` overseas) used ONLY when all external VPNs are confirmed off (`DirectHost`).
+    /// Returns immediately upon the first valid public IP + country response without waiting for
+    /// timed-out overseas connections.
+    pub fn fast_egress_direct_race(&self) -> Receipt {
+        let started = now();
+        let endpoints: [(&'static str, Duration); 4] = [
+            (BAIDU_GEO_SELF_URL, Duration::from_millis(2000)),
+            (IPIP_GEO_SELF_URL, Duration::from_millis(2000)),
+            (GEOJS_GEO_SELF_URL, Duration::from_millis(2200)),
+            (FAST_EGRESS_URL, Duration::from_millis(2200)),
+        ];
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Receipt, Receipt>>();
+        for (url, budget) in endpoints {
+            let tx_worker = tx.clone();
+            let transport = self.transport.clone();
+            thread::spawn(move || {
+                let req_started = now();
+                let resp = transport.get(&Request {
+                    url: url.to_string(),
+                    proxy: None,
+                    timeout: budget,
+                    connect_timeout: Some(Duration::from_millis(1200)),
+                    max_body: 32 * 1024,
+                    safe_headers: Vec::new(),
+                });
+                let outcome = match resp {
+                    Ok(r) if r.status == 200 => {
+                        let finished = now();
+                        let raw: String = String::from_utf8_lossy(&r.body).chars().take(32 * 1024).collect();
+                        if let Some(parsed) = parse_direct_egress_payload(url, &raw, finished) {
+                            Ok(Receipt {
+                                kind: "trace".into(),
+                                query: String::new(),
+                                source_url: url.into(),
+                                queried_at: req_started,
+                                finished_at: finished,
+                                status: "complete".into(),
+                                http_status: Some(200),
+                                raw,
+                                data: Some(parsed),
+                                error: None,
+                                context_id: None,
+                                measurement_at: None,
+                                response_headers: HashMap::new(),
+                                transport: "Direct HTTPS (no loopback proxy)".into(),
+                                cache_state: "miss".into(),
+                                cache_age: None,
+                                retry_after: None,
+                                last_good: None,
+                            })
+                        } else {
+                            Err(Receipt::error(
+                                "trace",
+                                "",
+                                url,
+                                req_started,
+                                "invalid_egress",
+                                "直连出口源未返回有效公网 IP/地区",
+                            ))
+                        }
+                    }
+                    Ok(r) => Err(Receipt::error(
+                        "trace",
+                        "",
+                        url,
+                        req_started,
+                        "http_error",
+                        &format!("HTTP {}", r.status),
+                    )),
+                    Err(e) => Err(Receipt::error(
+                        "trace",
+                        "",
+                        url,
+                        req_started,
+                        &e.code,
+                        &e.detail,
+                    )),
+                };
+                let _ = tx_worker.send(outcome);
+            });
+        }
+        drop(tx);
+
+        let deadline = Instant::now() + Duration::from_millis(2400);
+        let mut last_err: Option<Receipt> = None;
+        for _ in 0..endpoints.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(Ok(winner)) => return winner,
+                Ok(Err(err_receipt)) => {
+                    last_err = Some(err_receipt);
+                }
+                Err(_) => break,
+            }
+        }
+        last_err.unwrap_or_else(|| {
+            Receipt::error(
+                "trace",
+                "",
+                BAIDU_GEO_SELF_URL,
+                started,
+                "timeout",
+                "本机直连公网出口探测超时，请检查网络连接",
+            )
+        })
     }
     pub fn new(transport: Arc<T>, proxy: Option<String>) -> Result<Self, TransportError> {
         if proxy.as_deref().is_some_and(|p| !valid_loopback_proxy(p)) {
@@ -893,7 +1261,7 @@ impl<T: Transport> NetworkClient<T> {
             out.error = Some("响应 IP 与请求出口不一致".into());
             out.data = None;
         }
-        if matches!(kind, "geoip" | "ipquery")
+        if matches!(kind, "geoip" | "ipquery" | "geojs")
             && out.status == "complete"
             && out
                 .data
@@ -1079,6 +1447,16 @@ impl<T: Transport> NetworkClient<T> {
         };
         let url = format!("{IPQUERY_BASE}{ip}");
         self.cached(format!("ipquery:{ip}"), "ipquery", &ip, url)
+    }
+
+    /// Keyless global geolocation & ASN lookup via `get.geojs.io` (30-min cached fallback when
+    /// `ipapi.is` / `ipinfo.io` / `ipquery.io` are unreachable on direct domestic networks).
+    pub fn geojs_ip(&self, address: &str) -> Receipt {
+        let Some(ip) = public_unicast(address) else {
+            return Receipt::error("geojs", address, "", now(), "invalid_ip", "仅允许公网出口 IP");
+        };
+        let url = format!("{GEOJS_GEO_IP_BASE}{ip}.json");
+        self.cached(format!("geojs:{ip}"), "geojs", &ip, url)
     }
 
     /// Official RIPEstat multi-RIR WHOIS record lookup (`inetnum`/`NetRange`, `netname`, `status`, `descr`, `authorities`).

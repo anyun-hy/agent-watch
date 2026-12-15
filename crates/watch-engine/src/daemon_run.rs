@@ -1181,17 +1181,28 @@ fn spawn_vpn_observation_worker(
                                             agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
                                         })));
                                 }
-                                Err(error) => {
+                                Err(_error) => {
                                     live_reader = None;
-                                    consecutive_transient_failures = consecutive_transient_failures.saturating_add(1);
-                                    if consecutive_transient_failures < MAX_TRANSIENT_VPN_FAILURES
-                                        && observer.state.current_observation().is_some_and(|obs| obs.is_fresh(native::now()) && obs.source_error.is_none())
-                                    {
-                                        retry_after = Some(Instant::now() + TRANSIENT_VPN_RETRY_DELAY);
-                                        continue;
+                                    let sys_reader =
+                                        agent_watch_runtime::vpn_observer::SystemNetworkVpnReader::new(
+                                            storage.clone(),
+                                        )
+                                        .with_listener_snapshot_result(Box::new(|timeout| {
+                                            let runner = super::runtime::runner()?;
+                                            agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(
+                                                runner.as_ref(),
+                                                timeout,
+                                            )
+                                        }));
+                                    if let Ok(transition) = observer.observe_from_reader(
+                                        &sys_reader,
+                                        &expectation,
+                                        false,
+                                        native::now(),
+                                    ) {
+                                        send(transition.observation);
+                                        sync_watched_pid(&mut watcher, &observer);
                                     }
-                                    watcher.set_watched_pids(&[]);
-                                    if let Some(obs) = observer.invalidate_if_changed(&error.code, &expectation, native::now()) { send(obs); }
                                     retry_after = Some(Instant::now() + PROCESS_INTERVAL);
                                     continue;
                                 }
@@ -1311,10 +1322,28 @@ fn spawn_vpn_observation_worker(
                                         agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(runner.as_ref(), timeout)
                                     })));
                             }
-                            Err(error) => {
+                            Err(_error) => {
                                 live_reader = None;
-                                watcher.set_watched_pids(&[]);
-                                if let Some(obs) = observer.invalidate_if_changed(&error.code, &expectation, native::now()) { send(obs); }
+                                let sys_reader =
+                                    agent_watch_runtime::vpn_observer::SystemNetworkVpnReader::new(
+                                        storage.clone(),
+                                    )
+                                    .with_listener_snapshot_result(Box::new(|timeout| {
+                                        let runner = super::runtime::runner()?;
+                                        agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(
+                                            runner.as_ref(),
+                                            timeout,
+                                        )
+                                    }));
+                                if let Ok(transition) = observer.observe_from_reader(
+                                    &sys_reader,
+                                    &expectation,
+                                    false,
+                                    native::now(),
+                                ) {
+                                    send(transition.observation);
+                                    sync_watched_pid(&mut watcher, &observer);
+                                }
                                 retry_after = Some(Instant::now() + PROCESS_INTERVAL);
                                 continue;
                             }
@@ -1347,14 +1376,58 @@ fn spawn_vpn_observation_worker(
                         sync_watched_pid(&mut watcher, &observer);
                     }
                 } else {
-                    retry_after = None;
                     awaiting_revision = None;
                     last_steady_check = None;
                     consecutive_transient_failures = 0;
-                    watcher.set_watched_pids(&[]);
-                    if observer.state.current_observation().is_some() {
-                        if let Some(obs) = observer.invalidate_if_changed("vpn_expectation_unconfigured", &expectation, now) { send(obs); }
+                    // Even before `VpnExpectation` is pinned (`!expectation.configured`), observe
+                    // live external VPN / system-proxy / pure-TUN / direct transitions so `EgressWatch`
+                    // wakes in 0ms on Darwin `network_change` while `compare_vpn` preserves its
+                    // strict `vpn_expectation_unconfigured` gate.
+                    if let Ok(credentials) =
+                        resolve_vpn_controller_credentials(&storage, &expectation.proxy_mode)
+                    {
+                        let reader = HttpControllerVpnReader::new_live(
+                            if expectation.proxy_mode.is_empty() {
+                                "auto".into()
+                            } else {
+                                expectation.proxy_mode.clone()
+                            },
+                            credentials,
+                        )
+                        .with_live_kernel_tun_probe()
+                        .with_listener_snapshot_result(Box::new(|timeout| {
+                            let runner = super::runtime::runner()?;
+                            agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(
+                                runner.as_ref(),
+                                timeout,
+                            )
+                        }));
+                        if let Ok(transition) =
+                            observer.observe_from_reader(&reader, &expectation, false, now)
+                        {
+                            send(transition.observation);
+                            sync_watched_pid(&mut watcher, &observer);
+                        }
+                    } else {
+                        let sys_reader =
+                            agent_watch_runtime::vpn_observer::SystemNetworkVpnReader::new(
+                                storage.clone(),
+                            )
+                            .with_listener_snapshot_result(Box::new(|timeout| {
+                                let runner = super::runtime::runner()?;
+                                agent_watch_runtime::vpn_observer::read_vpn_kernel_snapshot_checked(
+                                    runner.as_ref(),
+                                    timeout,
+                                )
+                            }));
+                        if let Ok(transition) =
+                            observer.observe_from_reader(&sys_reader, &expectation, false, now)
+                        {
+                            send(transition.observation);
+                            sync_watched_pid(&mut watcher, &observer);
+                        }
                     }
+                    retry_after = Some(Instant::now() + Duration::from_secs(15));
                 }
             }
         })
@@ -1694,25 +1767,38 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     };
 
     let (egress_watch_handle, egress_watch_worker) = if live_production_watch {
-        use agent_watch_runtime::egress_watch::{spawn_egress_watch_worker, ActiveUpstreamTarget};
+        use agent_watch_runtime::egress_watch::{
+            spawn_egress_watch_worker_with_clear, ActiveUpstreamTarget, IpGeoMetadata,
+        };
         use agent_watch_runtime::network_client::{NetworkClient, UreqTransport};
         let probe_store = storage.clone();
         let meta_store = storage.clone();
         let watch_tx = event_tx.clone();
+        let clear_tx = event_tx.clone();
         let watch_gate = pre_dial_gate.clone();
         let drop_enforcer = enforcer.clone();
         let drop_gate = pre_dial_gate.clone();
         let drop_active = active_guard.clone();
-        let (ew_handle, ew_worker) = spawn_egress_watch_worker(
+        let direct_geo_hint: Arc<std::sync::Mutex<Option<(String, IpGeoMetadata)>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let direct_geo_writer = direct_geo_hint.clone();
+        let direct_geo_reader = direct_geo_hint;
+        let (ew_handle, ew_worker) = spawn_egress_watch_worker_with_clear(
             stop.clone(),
             None,
-            move |proxy_url: &str| {
+            move |target_endpoint: &str| {
                 let client = NetworkClient::new(Arc::new(UreqTransport), None)
                     .map_err(|e| CoreError::new(&e.code, &e.detail))?
                     .with_state_store(probe_store.clone())
                     .with_timeout(Duration::from_secs(3))
                     .with_connect_timeout(Duration::from_millis(1500));
-                let receipt = client.fast_egress_via(Some(proxy_url));
+                let receipt = if target_endpoint == "direct://host" {
+                    client.fast_egress_direct_race()
+                } else if target_endpoint.starts_with("tun://") {
+                    client.fast_egress_overseas_direct()
+                } else {
+                    client.fast_egress_via(Some(target_endpoint))
+                };
                 let data = receipt
                     .data
                     .ok_or_else(|| CoreError::new("egress_watch_trace_failed", "出口采样未完成"))?;
@@ -1725,37 +1811,87 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                     .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
                     .ok_or_else(|| CoreError::new("egress_watch_trace_invalid", "出口国家无效"))?
                     .to_string();
+                let hint_city = data
+                    .get("city")
+                    .or_else(|| data.get("region"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let hint_asn = agent_watch_core::slot_passport::normalize_asn(
+                    data.get("asn").and_then(Value::as_str),
+                );
+                if hint_city.is_some() || hint_asn.is_some() {
+                    if let Ok(mut guard) = direct_geo_writer.lock() {
+                        *guard = Some((
+                            ip.clone(),
+                            IpGeoMetadata {
+                                city: hint_city,
+                                asn: hint_asn,
+                                is_hosting: false,
+                            },
+                        ));
+                    }
+                }
                 let at = data["observed_at"].as_f64().unwrap_or_else(native::now);
                 Ok((ip, cc, at))
             },
             move |target: &ActiveUpstreamTarget, ip: &str, observed_at: f64| {
+                let hinted = direct_geo_reader
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().filter(|(hip, _)| hip == ip).map(|(_, m)| m.clone()));
+                if let Some(ref m) = hinted {
+                    if m.city.is_some() && (m.asn.is_some() || target.vpn_mode == "direct") {
+                        return m.clone();
+                    }
+                }
                 let Ok(net) = NetworkClient::new(Arc::new(UreqTransport), None) else {
-                    return Default::default();
+                    return hinted.unwrap_or_default();
                 };
                 let net = net.with_state_store(meta_store.clone());
-                agent_watch_runtime::egress_watch::resolve_ip_geo_metadata(
+                let proxy_opt = agent_watch_core::config::valid_loopback_proxy(&target.upstream_endpoint)
+                    .then_some(target.upstream_endpoint.as_str());
+                let mut resolved = agent_watch_runtime::egress_watch::resolve_ip_geo_metadata(
                     &meta_store,
                     &net,
-                    Some(&target.upstream_endpoint),
+                    proxy_opt,
                     target.context_id.as_deref().unwrap_or(""),
                     ip,
                     observed_at,
-                )
+                );
+                if let Some(h) = hinted {
+                    if resolved.city.is_none() {
+                        resolved.city = h.city;
+                    }
+                    if resolved.asn.is_none() {
+                        resolved.asn = h.asn;
+                    }
+                }
+                resolved
             },
             move |snap, target| {
-                if let Some(ref gate) = watch_gate {
-                    gate.record_verified_sample(
-                        &target.upstream_endpoint,
-                        target.vpn_epoch.as_ref(),
-                        &snap.ip,
-                        &snap.country,
-                        snap.observed_at,
-                    );
+                if agent_watch_core::config::valid_loopback_proxy(&target.upstream_endpoint) {
+                    if let Some(ref gate) = watch_gate {
+                        gate.record_verified_sample(
+                            &target.upstream_endpoint,
+                            target.vpn_epoch.as_ref(),
+                            &snap.ip,
+                            &snap.country,
+                            snap.observed_at,
+                        );
+                    }
                 }
                 let observed_at = snap.observed_at;
                 let _ = watch_tx.send(SupervisionEvent::LiveEgressUpdated {
                     snapshot: snap,
                     observed_at,
+                });
+            },
+            move |reason| {
+                let _ = clear_tx.send(SupervisionEvent::LiveEgressCleared {
+                    reason: reason.to_string(),
+                    observed_at: native::now(),
                 });
             },
             move |reason| {
@@ -2192,6 +2328,7 @@ impl ProductionChannelStack {
             SupervisionEvent::VpnObservationUpdated { .. }
                 | SupervisionEvent::VpnObservationUnavailable { .. }
                 | SupervisionEvent::LiveEgressUpdated { .. }
+                | SupervisionEvent::LiveEgressCleared { .. }
                 | SupervisionEvent::EnvironmentUpdated { .. }
         );
         let trigger_hint = matches!(
@@ -2213,49 +2350,72 @@ impl ProductionChannelStack {
                 gate.invalidate();
             }
         }
+        let mut clear_stale_managed_egress = false;
         if let Some(ref ew) = self.egress_watch_handle {
+            use agent_watch_runtime::egress_watch::ActiveUpstreamTarget;
+            use agent_watch_runtime::vpn_observer::{
+                resolve_effective_probe_route, EffectiveProbeRoute,
+            };
             let cfg = self.supervisor.config();
-            let is_managed = cfg.effective_vpn_source_mode()
-                == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
             let obs = self.supervisor.latest_vpn_observation();
-            let ep = obs
-                .and_then(|o| o.upstream_endpoint.clone())
-                .unwrap_or_else(|| self.supervisor.upstream_endpoint().to_string());
-            let target = if agent_watch_core::config::valid_loopback_proxy(&ep)
-                && (!is_managed || next_vpn_healthy)
-            {
-                let selected_node = obs
-                    .and_then(|o| o.selected_node.known().cloned())
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| {
-                        is_managed
-                            .then(|| {
-                                cfg.managed_vpn
-                                    .as_ref()
-                                    .map(|m| m.selected_node_name.clone())
-                                    .filter(|s| !s.trim().is_empty())
-                            })
-                            .flatten()
-                    });
-                let proxy_chain = obs
-                    .and_then(|o| o.proxy_chain.known().cloned())
-                    .unwrap_or_default();
-                Some(agent_watch_runtime::egress_watch::ActiveUpstreamTarget {
-                    upstream_endpoint: ep,
-                    vpn_mode: if is_managed {
-                        "managed".into()
-                    } else {
-                        "external".into()
-                    },
+            let epoch = obs.map(|o| o.epoch.clone());
+            let target = match resolve_effective_probe_route(&self.supervisor.storage, cfg, obs) {
+                EffectiveProbeRoute::ManagedProxy {
+                    endpoint,
+                    selected_node,
+                } => Some(ActiveUpstreamTarget {
+                    upstream_endpoint: endpoint,
+                    vpn_mode: "managed".into(),
+                    selected_node,
+                    proxy_chain: obs
+                        .and_then(|o| o.proxy_chain.known().cloned())
+                        .unwrap_or_default(),
+                    context_id: None,
+                    vpn_epoch: epoch,
+                }),
+                EffectiveProbeRoute::ManagedInactiveFailClosed { .. } => {
+                    clear_stale_managed_egress = self.supervisor.latest_live_egress().is_some();
+                    None
+                }
+                EffectiveProbeRoute::ExternalProxy {
+                    endpoint,
+                    selected_node,
+                    proxy_chain,
+                } => Some(ActiveUpstreamTarget {
+                    upstream_endpoint: endpoint,
+                    vpn_mode: "external".into(),
                     selected_node,
                     proxy_chain,
                     context_id: None,
-                    vpn_epoch: obs.map(|o| o.epoch.clone()),
-                })
-            } else {
-                None
+                    vpn_epoch: epoch,
+                }),
+                EffectiveProbeRoute::ExternalPureTun { interface } => Some(ActiveUpstreamTarget {
+                    upstream_endpoint: format!("tun://{interface}"),
+                    vpn_mode: "external".into(),
+                    selected_node: Some(format!("TUN ({interface})")),
+                    proxy_chain: Vec::new(),
+                    context_id: None,
+                    vpn_epoch: epoch,
+                }),
+                EffectiveProbeRoute::DirectHost => Some(ActiveUpstreamTarget {
+                    upstream_endpoint: "direct://host".into(),
+                    vpn_mode: "direct".into(),
+                    selected_node: None,
+                    proxy_chain: Vec::new(),
+                    context_id: None,
+                    vpn_epoch: epoch,
+                }),
             };
             ew.update_target(target, trigger_hint || vpn_changed);
+        }
+        if clear_stale_managed_egress {
+            self.supervisor.handle_queued_event(
+                SupervisionEvent::LiveEgressCleared {
+                    reason: "managed_vpn_inactive".into(),
+                    observed_at: delivered_at,
+                },
+                delivered_at,
+            )?;
         }
         let families_added = self.active_guard.update_families(self.supervisor.active_managed_families());
         if trigger_hint || vpn_changed || families_added {
@@ -2531,6 +2691,7 @@ impl ProtectionNoticeGate {
 /// `None` means "nothing to report". Two equal signatures describe the same
 /// standing fact, so the owner reports it once instead of once per sampling
 /// round.
+#[cfg(test)]
 fn evidence_signature(rows: &Value) -> Option<String> {
     let rows = rows.as_array()?;
     if rows.is_empty() {

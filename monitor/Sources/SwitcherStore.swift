@@ -632,11 +632,32 @@ struct ProductHealthCheckItem: Decodable, Identifiable, Equatable {
     let detail: String
 }
 
+struct SlotProfileAuditSubItem: Decodable, Equatable, Hashable {
+    let label: String
+    let status: String
+    let value: String
+}
+
+struct SlotProfileAuditEntry: Decodable, Identifiable, Equatable {
+    let slot: String
+    let occupied: Bool
+    let is_current: Bool
+    let status: String
+    var account_label: String? = nil
+    var plan_type: String? = nil
+    let summary_badge: String
+    let items: [SlotProfileAuditSubItem]
+    var id: String { slot }
+}
+
 struct ProductHealthReport: Decodable, Equatable {
     let status: String
     let product: String
     let checked_at: Double
     let checks: [ProductHealthCheckItem]
+    var slot_audit_passed: Bool? = nil
+    var slot_audit_summary: String? = nil
+    var slot_audits: [SlotProfileAuditEntry]? = nil
 }
 struct SwitcherAccountState: Decodable {
     struct LegacyConflict: Decodable, Equatable {
@@ -674,9 +695,20 @@ struct SwitcherAccountState: Decodable {
         var previous_slot: String? = nil
         var previous_slot_label: String? = nil
         let recommended_slot: String
+        var matching_existing_slot: String? = nil
         var empty_slot: String? = nil
         var legacy_current: String? = nil
         var legacy_backup_slot: String? = nil
+    }
+
+    struct ImportableLegacySlot: Decodable, Equatable, Identifiable {
+        let legacy_slot: String
+        let target_slot: String
+        var account_label: String? = nil
+        var email: String? = nil
+        var plan_type: String? = nil
+        var device_id_short: String? = nil
+        var id: String { "\(legacy_slot)->\(target_slot)" }
     }
 
     let current: String?
@@ -689,6 +721,7 @@ struct SwitcherAccountState: Decodable {
     var build_version: String? = nil
     var legacy_conflict: LegacyConflict? = nil
     var active_unassigned: ActiveUnassignedAccount? = nil
+    var importable_legacy_slots: [ImportableLegacySlot]? = nil
 
     var effectiveCurrentSlot: String? {
         if active_unassigned != nil || legacy_conflict != nil {
@@ -1197,7 +1230,7 @@ final class SwitcherStore: ObservableObject {
     @Published var setupUpdater = false { didSet { setupPlan = nil } }
     /// 代理客户端检测模式；换档即作废旧候选，避免跨模式误用。
     @Published var detectMode = "auto" { didSet { candidate = nil; setupPlan = nil } }
-    static let detectModes = ["auto", "tag", "clash-verge", "shadowrocket", "sing-box", "clashx", "surge"]
+    static let detectModes = ["auto", "tag", "flclash", "clash-verge", "shadowrocket", "sing-box", "clashx", "surge"]
     @Published var diagnosticProxy = "http://127.0.0.1:7890"
     @Published private(set) var diagnostic: ProxyDiagnosticReceipt?
     @Published private(set) var diagnosticError = ""
@@ -2421,6 +2454,37 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
+    /// Losslessly merges all unimported signed-in external `claude-switcher` accounts (`~/.claude-switcher/accounts/A..D`)
+    /// into available empty Agent Watch slots (`A..D`), deduplicating all 5 device/telemetry identifiers and running the
+    /// 4-slot deep profile integrity self-check immediately.
+    func syncLegacyClaudeSlots() async -> Result<String, Error> {
+        guard !busy, !hasUnsavedSettings else {
+            let errMsg = hasUnsavedSettings ? "请先保存或撤销未保存的设置草稿。" : "后台正在执行操作，请稍后再试。"
+            return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
+        }
+        if isFixture && accountCommandFixture == nil {
+            let msg = "隔离预览：已无损导入外部账号至空槽并完成四槽完整性自检。"
+            accountFeedback[.claude] = msg
+            return .success(msg)
+        }
+        busy = true
+        defer { busy = false }
+        forgetManualAccount(.claude)
+        do {
+            let data = try await accountCommand(["account", "sync-legacy", "--product", "claude", "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已完成外部卡槽无损导入与四槽完整性自检。"
+            accountFeedback[.claude] = msg
+            let st = try await accountCommand(["status"])
+            try consumeStatus(st)
+            return .success(msg)
+        } catch {
+            accountFeedback[.claude] = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
     /// Resets ONLY the CLI OAuth login state (`.claude.json` `oauthAccount` + slot-scoped Keychain entry)
     /// for a single Claude slot (`A..D`) while keeping its Desktop login and `projects/` history intact.
     func resetClaudeSlotCLI(slot: String) async -> Result<String, Error> {
@@ -2729,7 +2793,7 @@ final class SwitcherStore: ObservableObject {
 
     func perform(_ args: [String], input: Data? = nil, refresh: Bool = true, setupProgress: SetupProgressObserver? = nil) async {
         guard !busy else { return }
-        if args.starts(with: ["account", "switch"]) || args.starts(with: ["account", "reconcile"]) || args.starts(with: ["account", "recover"]) || (args.starts(with: ["account", "import"]) && args.contains("--apply")) {
+        if args.starts(with: ["account", "switch"]) || args.starts(with: ["account", "reconcile"]) || args.starts(with: ["account", "sync-legacy"]) || args.starts(with: ["account", "recover"]) || (args.starts(with: ["account", "import"]) && args.contains("--apply")) {
             forgetManualAccount(args.contains("chatgpt") ? .openAI : .claude)
         }
         busy = true

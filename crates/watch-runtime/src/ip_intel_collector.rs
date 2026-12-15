@@ -36,7 +36,46 @@ pub fn host_system_timezone() -> Option<String> {
     None
 }
 
-fn fetch_current_trace<T: Transport>(network: &NetworkClient<T>) -> Result<(CloudflareTraceInfo, String), String> {
+fn fetch_current_trace<T: Transport>(
+    network: &NetworkClient<T>,
+) -> Result<(CloudflareTraceInfo, Option<Value>, String), String> {
+    let has_proxy = network.proxy_url().is_some();
+    if !has_proxy {
+        // Direct host / pure-TUN mode: use Happy-Eyeballs concurrent race (`30~80ms` on Mainland
+        // China direct networks without VPN, `15~45ms` overseas) instead of blocking sequentially
+        // on `www.cloudflare.com` and `1.1.1.1`.
+        let direct = network.fast_egress_direct_race();
+        if direct.status == "complete" {
+            if let Some(parsed_cf) = parse_cloudflare_trace(&direct.raw) {
+                return Ok((parsed_cf, direct.data, direct.transport));
+            }
+            if let Some(data) = direct.data {
+                if let Some(ip) = data.get("ip").and_then(Value::as_str).and_then(public_unicast) {
+                    let country_code = data
+                        .get("country")
+                        .and_then(Value::as_str)
+                        .map(|c| c.trim().to_ascii_uppercase())
+                        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+                        .unwrap_or_default();
+                    let synth_trace = CloudflareTraceInfo {
+                        ip,
+                        country_code,
+                        colo: String::new(),
+                        colo_city: String::new(),
+                        tls: String::new(),
+                        http: String::new(),
+                        sni: String::new(),
+                        warp: String::new(),
+                        kex: String::new(),
+                        gateway: String::new(),
+                    };
+                    return Ok((synth_trace, Some(data), direct.transport));
+                }
+            }
+        }
+        return Err("未能读取当前本机网络的公网出口 IP，请检查网络连接".into());
+    }
+
     let fast = network
         .clone()
         .with_timeout(Duration::from_secs(5))
@@ -48,7 +87,33 @@ fn fetch_current_trace<T: Transport>(network: &NetworkClient<T>) -> Result<(Clou
         let receipt = fast.trace(url);
         if receipt.status == "complete" {
             if let Some(parsed) = parse_cloudflare_trace(&receipt.raw) {
-                return Ok((parsed, receipt.transport));
+                return Ok((parsed, None, receipt.transport));
+            }
+        }
+    }
+    let fallback = fast.fast_egress_via(network.proxy_url());
+    if fallback.status == "complete" {
+        if let Some(ref data) = fallback.data {
+            if let Some(ip) = data.get("ip").and_then(Value::as_str).and_then(public_unicast) {
+                let country_code = data
+                    .get("country")
+                    .and_then(Value::as_str)
+                    .map(|c| c.trim().to_ascii_uppercase())
+                    .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+                    .unwrap_or_default();
+                let synth_trace = CloudflareTraceInfo {
+                    ip,
+                    country_code,
+                    colo: String::new(),
+                    colo_city: String::new(),
+                    tls: String::new(),
+                    http: String::new(),
+                    sni: String::new(),
+                    warp: String::new(),
+                    kex: String::new(),
+                    gateway: String::new(),
+                };
+                return Ok((synth_trace, fallback.data, fallback.transport));
             }
         }
     }
@@ -56,7 +121,7 @@ fn fetch_current_trace<T: Transport>(network: &NetworkClient<T>) -> Result<(Clou
 }
 
 /// Collect comprehensive pure-Rust IP intelligence for either an explicit public IP
-/// or (when `requested_ip` is empty/None) the current controlled proxy exit IP.
+/// or (when `requested_ip` is empty/None) the current controlled proxy / direct exit IP.
 pub fn collect_ip_intel<T: Transport>(
     network: &NetworkClient<T>,
     requested_ip: Option<&str>,
@@ -65,11 +130,11 @@ pub fn collect_ip_intel<T: Transport>(
     let started = now();
     let trimmed = requested_ip.map(str::trim).unwrap_or("");
 
-    let (target_ip, live_trace) = if trimmed.is_empty() {
+    let (target_ip, live_trace, direct_geo_hint) = if trimmed.is_empty() {
         match fetch_current_trace(network) {
-            Ok((tr, _)) => {
+            Ok((tr, hint, _)) => {
                 let ip = tr.ip.clone();
-                (ip, Some(tr))
+                (ip, Some(tr), hint)
             }
             Err(err) => {
                 return json!({
@@ -95,13 +160,14 @@ pub fn collect_ip_intel<T: Transport>(
                 "error": "请输入有效的公网单播 IPv4 或 IPv6；本机、局域网与保留地址不提交查询"
             });
         };
-        (valid_ip, None)
+        (valid_ip, None, None)
     };
 
+    let has_proxy = network.proxy_url().is_some();
     let client = network
         .clone()
-        .with_timeout(Duration::from_secs(8))
-        .with_connect_timeout(Duration::from_secs(4));
+        .with_timeout(Duration::from_millis(if has_proxy { 8000 } else { 3500 }))
+        .with_connect_timeout(Duration::from_millis(if has_proxy { 4000 } else { 1800 }));
 
     let ip_ref = target_ip.as_str();
     let probe_live_trace = live_trace.is_none();
@@ -169,12 +235,105 @@ pub fn collect_ip_intel<T: Transport>(
 
     let (ripe_net_asn, ripe_net_prefix) = extract_ripe_network_info(&netinfo_receipt);
 
+    // Conditional Stage 1.5 fallback: ONLY when all three primary geo sources (`ipapi.is`,
+    // `ipinfo.io`, `ipquery.io`) failed (e.g. Mainland China direct network without VPN),
+    // query `GeoJS` (`get.geojs.io/v1/ip/geo/{ip}.json`) and synthesize an `ipinfo`-compatible
+    // fallback profile combining `GeoJS`, `direct_geo_hint` (Baidu/IPIP/GeoJS), and `RIPEstat`.
+    let geojs_fallback_receipt = if ipapi_data.is_none()
+        && ipinfo_data.is_none()
+        && ipquery_data.is_none()
+    {
+        Some(client.geojs_ip(ip_ref))
+    } else {
+        None
+    };
+    let geojs_data = geojs_fallback_receipt
+        .as_ref()
+        .filter(|r| r.status == "complete" && r.http_status == Some(200))
+        .and_then(|r| r.data.as_ref());
+
+    let geojs_asn_num = geojs_data
+        .and_then(|d| d.get("asn"))
+        .and_then(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .or_else(|| {
+                    v.as_str()
+                        .and_then(|s| s.trim().strip_prefix("AS").unwrap_or(s.trim()).parse::<u32>().ok())
+                })
+        })
+        .filter(|&n| n > 0);
+
     // Extract ASN and authoritative BGP route prefix for Stage 2 RIR / RPKI / PeeringDB verification.
     // Never fabricate a `/24` guess when ipapi.is fails; use RIPEstat's announced BGP prefix instead.
     let asn_num = crate::network_client::lookup_asn(&ipapi_receipt)
         .or_else(|| crate::network_client::lookup_asn(&ipinfo_receipt))
         .or_else(|| crate::network_client::lookup_asn(&ipquery_receipt))
+        .or(geojs_asn_num)
         .or(ripe_net_asn);
+
+    let synthesized_ipinfo_fallback: Option<Value> = if ipapi_data.is_none()
+        && ipinfo_data.is_none()
+        && ipquery_data.is_none()
+    {
+        let hint = direct_geo_hint.as_ref();
+        let cc = geojs_data
+            .and_then(|d| d.get("country_code").and_then(Value::as_str))
+            .or_else(|| hint.and_then(|d| d.get("country").and_then(Value::as_str)))
+            .or_else(|| effective_trace.as_ref().map(|t| t.country_code.as_str()))
+            .map(str::trim)
+            .filter(|s| s.len() == 2);
+        let region = geojs_data
+            .and_then(|d| d.get("region").and_then(Value::as_str))
+            .or_else(|| hint.and_then(|d| d.get("region").and_then(Value::as_str)))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let city = geojs_data
+            .and_then(|d| d.get("city").and_then(Value::as_str))
+            .or_else(|| hint.and_then(|d| d.get("city").and_then(Value::as_str)))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(region);
+        let tz = geojs_data
+            .and_then(|d| d.get("timezone").and_then(Value::as_str))
+            .or_else(|| hint.and_then(|d| d.get("timezone").and_then(Value::as_str)))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| match cc {
+                Some("CN") => Some("Asia/Shanghai"),
+                Some("HK") => Some("Asia/Hong_Kong"),
+                Some("MO") => Some("Asia/Macau"),
+                Some("TW") => Some("Asia/Taipei"),
+                Some("JP") => Some("Asia/Tokyo"),
+                _ => None,
+            })
+            .unwrap_or("");
+        let isp_name = geojs_data
+            .and_then(|d| d.get("organization_name").and_then(Value::as_str))
+            .or_else(|| hint.and_then(|d| d.get("isp").and_then(Value::as_str)))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let org_str = match (asn_num, isp_name.is_empty()) {
+            (Some(n), false) => format!("AS{n} {isp_name}"),
+            (Some(n), true) => format!("AS{n}"),
+            (None, false) => isp_name.to_string(),
+            (None, true) => String::new(),
+        };
+        cc.map(|country| {
+            json!({
+                "ip": target_ip,
+                "country": country,
+                "region": region,
+                "city": city,
+                "org": org_str,
+                "timezone": tz,
+            })
+        })
+    } else {
+        None
+    };
     let route_prefix = ipapi_data
         .and_then(|d| {
             d.pointer("/asn/route")
@@ -266,7 +425,16 @@ pub fn collect_ip_intel<T: Transport>(
         "doh_ptr": {
             "status": if ptr_domains.is_empty() { "empty" } else { "complete" },
             "count": ptr_domains.len(),
-        }
+        },
+        "geojs_fallback": geojs_fallback_receipt.as_ref().map(|r| json!({
+            "status": r.status,
+            "http_status": r.http_status,
+            "cache_state": r.cache_state,
+        })),
+        "direct_egress": direct_geo_hint.as_ref().map(|d| json!({
+            "status": "complete",
+            "source": d.get("source"),
+        })),
     });
 
     let sys_tz = system_timezone_override
@@ -274,11 +442,12 @@ pub fn collect_ip_intel<T: Transport>(
         .or_else(host_system_timezone);
     let finished = now();
     let transport_desc = network.proxy_description();
+    let effective_ipinfo = ipinfo_data.or(synthesized_ipinfo_fallback.as_ref());
 
     let mut report = evaluate_ip_intelligence(&IpIntelInput {
         query_ip: &target_ip,
         ipapi: ipapi_data,
-        ipinfo: ipinfo_data,
+        ipinfo: effective_ipinfo,
         ipquery: ipquery_data,
         ripe_rpki: ripe_rpki_data,
         ripe_country: ripe_country.as_deref(),
@@ -409,5 +578,79 @@ mod tests {
         assert_eq!(report["rpki"]["status"], "valid");
         assert_eq!(report["abuser"]["company"]["tier_zh"], "待重试");
         assert_eq!(report["score"]["value"], 100);
+    }
+
+    #[test]
+    fn collector_and_direct_race_resolve_mainland_cn_direct_exit_when_overseas_apis_timeout() {
+        use crate::network_client::{
+            parse_direct_egress_payload, BAIDU_GEO_SELF_URL, GEOJS_COUNTRY_URL, IPIP_GEO_SELF_URL,
+        };
+
+        // 1. Verify keyless payload parsers (Baidu Cloud Geo, IPIP.net, GeoJS)
+        let baidu = parse_direct_egress_payload(
+            BAIDU_GEO_SELF_URL,
+            r#"{"code":"Success","data":{"country":"中国","prov":"上海市","city":"上海市","isp":"中国电信"},"ip":"101.80.120.88"}"#,
+            1700000000.0,
+        )
+        .unwrap();
+        assert_eq!(baidu["ip"], "101.80.120.88");
+        assert_eq!(baidu["country"], "CN");
+        assert_eq!(baidu["city"], "上海市");
+        assert_eq!(baidu["timezone"], "Asia/Shanghai");
+
+        let ipip_hk = parse_direct_egress_payload(
+            IPIP_GEO_SELF_URL,
+            r#"{"ret":"ok","data":{"ip":"203.198.10.20","location":["中国","香港","香港","","PCCW"]}}"#,
+            1700000000.0,
+        )
+        .unwrap();
+        assert_eq!(ipip_hk["country"], "HK");
+        assert_eq!(ipip_hk["timezone"], "Asia/Hong_Kong");
+
+        let geojs_jp = parse_direct_egress_payload(
+            GEOJS_COUNTRY_URL,
+            r#"{"ip":"222.10.92.131","country":"JP","country_3":"JPN","name":"Japan"}"#,
+            1700000000.0,
+        )
+        .unwrap();
+        assert_eq!(geojs_jp["ip"], "222.10.92.131");
+        assert_eq!(geojs_jp["country"], "JP");
+
+        // 2. Simulate Mainland China direct Wi-Fi without VPN (`proxy = None`):
+        // Cloudflare, ipapi.is, ipinfo.io, and ipquery.io all fail/timeout, while Baidu Geo + RIPEstat succeed.
+        struct DomesticDirectNoVpnTransport;
+        impl Transport for DomesticDirectNoVpnTransport {
+            fn get(&self, req: &Request) -> Result<Response, TransportError> {
+                assert_eq!(req.proxy, None, "direct host mode must not route via stale 7890 proxy");
+                let body = if req.url == BAIDU_GEO_SELF_URL {
+                    r#"{"code":"Success","data":{"country":"中国","prov":"上海市","city":"上海市","isp":"中国电信"},"ip":"101.80.120.88"}"#
+                        .to_owned()
+                } else if req.url.contains("stat.ripe.net/data/network-info") {
+                    r#"{"data":{"prefix":"101.80.0.0/14","asns":["4812"]}}"#.to_owned()
+                } else if req.url.contains("stat.ripe.net/data/whois") {
+                    r#"{"data":{"authorities":["apnic"],"records":[[{"key":"inetnum","value":"101.80.0.0 - 101.95.255.255"},{"key":"netname","value":"CHINANET-SH"},{"key":"descr","value":"China Telecom Shanghai"}]]}}"#
+                        .to_owned()
+                } else if req.url.contains("stat.ripe.net/data/rir-stats-country") {
+                    r#"{"data":{"located_resources":[{"resource":"4812","location":"CN"}]}}"#.to_owned()
+                } else if req.url.contains("stat.ripe.net/data/rpki-validation") {
+                    r#"{"data":{"status":"unknown","validating_roas":[]}}"#.to_owned()
+                } else {
+                    return Err(TransportError::new("timeout", "overseas endpoint unreachable on CN direct"));
+                };
+                Ok(Response {
+                    status: 200,
+                    headers: HashMap::new(),
+                    body: body.into_bytes(),
+                })
+            }
+        }
+
+        let direct_client = NetworkClient::new(Arc::new(DomesticDirectNoVpnTransport), None).unwrap();
+        let report = collect_ip_intel(&direct_client, None, Some("Asia/Shanghai"));
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["ip"], "101.80.120.88");
+        assert_eq!(report["countryCode"], "CN");
+        assert_eq!(report["asn"], 4812);
+        assert_eq!(report["cidr"], "101.80.0.0/14");
     }
 }

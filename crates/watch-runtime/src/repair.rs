@@ -330,7 +330,7 @@ pub fn region_plan_with_options<S: RepairSystem>(
         let selected = text(&local, "mode");
         if !matches!(
             selected,
-            "tag" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge"
+            "tag" | "flclash" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge"
         ) {
             return Err(err(
                 "proxy_ambiguous",

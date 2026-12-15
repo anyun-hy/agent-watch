@@ -93,9 +93,11 @@ pub fn is_tag_process(record: &Value, uid: u32) -> bool {
         let Some(filename) = path.file_name().and_then(|f| f.to_str()) else {
             return false;
         };
-        let known_binary = filename.starts_with("mihomo")
-            || filename.starts_with("clash")
-            || filename.starts_with("sing-box");
+        let lower_name = filename.to_ascii_lowercase();
+        let known_binary = lower_name.starts_with("mihomo")
+            || lower_name.starts_with("clash")
+            || lower_name.starts_with("flclash")
+            || lower_name.starts_with("sing-box");
         let safe_location = !executable.starts_with("/tmp/") && !executable.starts_with("/var/tmp/");
         known_binary && safe_location
     };
@@ -128,7 +130,10 @@ fn owner_from_field(value: &str) -> Option<u32> {
 }
 fn is_known_proxy_kernel_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.starts_with("mihomo") || lower.starts_with("clash") || lower.starts_with("sing-box")
+    lower.starts_with("mihomo")
+        || lower.starts_with("clash")
+        || lower.starts_with("flclash")
+        || lower.starts_with("sing-box")
 }
 fn kernel_listener_owners(kernel: &CommandEvidence, port: u16) -> (BTreeSet<u32>, bool) {
     kernel_listener_owners_at(kernel, port, None)

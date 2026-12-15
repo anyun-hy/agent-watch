@@ -6,46 +6,35 @@
 
 use agent_watch_core::{
     cli::Request,
-    config::valid_loopback_proxy,
     error::{CoreError, Result},
-    vpn_profile::VpnSourceMode,
+    vpn::VpnObservation,
 };
 use agent_watch_runtime::{
     bgp_topology_collector::collect_bgp_topology,
     config_store::ConfigStore,
     ip_intel_collector::collect_ip_intel,
-    managed_vpn,
-    network_client::{default_proxy_url, NetworkClient, UreqTransport},
+    network_client::{NetworkClient, UreqTransport},
     storage::{Paths, StateStore},
+    vpn_observer::{resolve_effective_probe_route, EffectiveProbeRoute},
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub fn resolve_controlled_proxy(storage: &StateStore) -> std::result::Result<String, String> {
+pub fn resolve_controlled_probe_route(storage: &StateStore) -> std::result::Result<EffectiveProbeRoute, String> {
     let cfg = ConfigStore {
         storage: storage.clone(),
     }
     .load()
-    .ok();
-    let is_managed = cfg
-        .as_ref()
-        .is_some_and(|c| c.effective_vpn_source_mode() == VpnSourceMode::Managed);
-    if is_managed {
-        return managed_vpn::active_upstream_endpoint(storage).ok_or_else(|| {
-            "当前处于「独立内置 VPN」模式但独立隧道尚未启动；为保护隐私已拒绝回退本机网络探测".into()
-        });
+    .unwrap_or_default();
+    let stored_obs = storage
+        .read_json(&storage.paths.base().join("vpn-observation.json"), Value::Null)
+        .ok()
+        .and_then(|v| serde_json::from_value::<VpnObservation>(v).ok())
+        .filter(|o| o.is_fresh(agent_watch_runtime::native::now()));
+    match resolve_effective_probe_route(storage, &cfg, stored_obs.as_ref()) {
+        EffectiveProbeRoute::ManagedInactiveFailClosed { reason } => Err(reason),
+        other => Ok(other),
     }
-    if let Some(ep) = managed_vpn::active_upstream_endpoint(storage) {
-        return Ok(ep);
-    }
-    if let Some(configured) = cfg
-        .as_ref()
-        .map(|c| c.proxy_url.trim())
-        .filter(|s| !s.is_empty() && valid_loopback_proxy(s))
-    {
-        return Ok(configured.to_owned());
-    }
-    Ok(default_proxy_url().into())
 }
 
 pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
@@ -53,9 +42,13 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         return Ok(None);
     }
     let storage = StateStore::new(paths);
-    let active_proxy = match resolve_controlled_proxy(&storage) {
-        Ok(proxy) => proxy,
-        Err(reason) => {
+    let active_proxy = match resolve_controlled_probe_route(&storage) {
+        Ok(EffectiveProbeRoute::ManagedProxy { endpoint, .. })
+        | Ok(EffectiveProbeRoute::ExternalProxy { endpoint, .. }) => Some(endpoint),
+        Ok(EffectiveProbeRoute::ExternalPureTun { .. }) | Ok(EffectiveProbeRoute::DirectHost) => {
+            None
+        }
+        Ok(EffectiveProbeRoute::ManagedInactiveFailClosed { reason }) | Err(reason) => {
             return Ok(Some(json!({
                 "schema": 1,
                 "status": "error",
@@ -65,7 +58,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             })));
         }
     };
-    let client = NetworkClient::new(Arc::new(UreqTransport), Some(active_proxy))
+    let client = NetworkClient::new(Arc::new(UreqTransport), active_proxy)
         .map_err(|error| CoreError::new(&error.code, &error.detail))?
         .with_state_store(storage)
         .with_force_refresh(request.flag("refresh"));

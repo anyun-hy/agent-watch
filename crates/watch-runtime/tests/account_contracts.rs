@@ -944,8 +944,15 @@ fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_p
     let mut store = observed_store(&f);
     let active = store.storage.paths.active();
     file(&active.join("Cookies"), "secret-cookie-slot-A");
+    file(&active.join("claude_desktop_config.json"), r#"{"mcpServers":{"slotAOnly":{}}}"#);
     file(&active.join("Claude Extensions/ext1/node_modules/pkg/index.js"), "huge-extension-tree");
-    file(&active.join("vm_bundles/linux.img"), "huge-vm-bundle");
+    file(&active.join("vm_bundles/claudevm.bundle/sessiondata.1"), "cowork-vm-slot-a");
+    file(&active.join("Cache.noindex/Cache_Data/f_0001"), "slot-a-etag-cache");
+    file(&active.join("Shared Dictionary/dict_a.bin"), "slot-a-brotli-dict");
+    file(&active.join("Partitions/webview/Cache.noindex/p_0001"), "slot-a-part-cache");
+    file(&active.join("Partitions/webview/Cookies"), "slot-a-part-cookie");
+    file(&active.join("claude-code-fixed/a/claude.app/Contents/MacOS/claude"), "official-engine");
+    file(&active.join("claude-code-fixed/a/aside/claude.app/Contents/MacOS/claude"), "stale-aside-303m");
     file(&active.join("local-agent-mode-sessions/sess1/venv/bin/python"), "transient-venv");
 
     let claude_json = store.storage.paths.home.join(".claude.json");
@@ -966,19 +973,31 @@ fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_p
 
     let read = read_current(&mut store, "slot-a@example.com");
     store.save_current("A", &read).unwrap();
+    // Large runtime caches, extensions, and VM bundles are excluded from `c0.dat`, while custom MCP config is encrypted per-slot!
     assert!(store.read_slot_file_decrypted("A", "Claude Extensions/ext1/node_modules/pkg/index.js").unwrap().is_none());
-    assert!(store.read_slot_file_decrypted("A", "vm_bundles/linux.img").unwrap().is_none());
+    assert!(store.read_slot_file_decrypted("A", "vm_bundles/claudevm.bundle/sessiondata.1").unwrap().is_none());
+    assert!(store.read_slot_file_decrypted("A", "Cache.noindex/Cache_Data/f_0001").unwrap().is_none());
+    assert!(store.read_slot_file_decrypted("A", "Partitions/webview/Cache.noindex/p_0001").unwrap().is_none());
+    assert!(store.read_slot_file_decrypted("A", "Partitions/webview/Cookies").unwrap().is_some());
+    assert!(store.read_slot_file_decrypted("A", "claude_desktop_config.json").unwrap().is_some());
     assert!(!store.storage.paths.accounts().join("A/account-label.json").exists());
     assert!(!store.storage.paths.accounts().join("A/claude-cli-account.json").exists());
 
-    // Switch to empty Slot B: shared `Claude Extensions` & `vm_bundles` stay in active,
-    // while ALL Slot A org/Statsig/GrowthBook keys are purged from `~/.claude.json`!
+    // Switch to empty Slot B:
+    // - Pure official engine binary `claude-code-fixed` stays shared in-place (with `aside` 303MB leftover pruned),
+    // - Per-slot `Cache.noindex`, `Shared Dictionary`, `Claude Extensions`, `vm_bundles`, and `claude_desktop_config.json`
+    //   do NOT leak into empty Slot B!
     let mut switcher = AccountStore::new(f.storage(), Fake {
         running: false, launch_fails: false, clones: 0, fail_preflight: false, fail_stage: None, quits: 0,
     });
     switcher.switch("B", &config(), false).unwrap();
-    assert!(active.join("Claude Extensions/ext1/node_modules/pkg/index.js").is_file());
-    assert!(active.join("vm_bundles/linux.img").is_file());
+    assert!(active.join("claude-code-fixed/a/claude.app/Contents/MacOS/claude").is_file());
+    assert!(!active.join("claude-code-fixed/a/aside").exists(), "stale aside hot-update backup must be pruned");
+    assert!(!active.join("Claude Extensions").exists(), "extensions must be isolated per slot");
+    assert!(!active.join("vm_bundles").exists(), "Cowork vm_bundles must be isolated per slot");
+    assert!(!active.join("Cache.noindex").exists(), "HTTP Cache.noindex must be stashed per slot");
+    assert!(!active.join("Shared Dictionary").exists(), "Shared Dictionary must be stashed per slot");
+    assert!(!active.join("claude_desktop_config.json").exists(), "MCP server config must not leak across slots");
 
     let after_b: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
     assert!(after_b.get("oauthAccount").is_none());
@@ -986,18 +1005,28 @@ fn claude_7x_extensions_and_vm_bundles_are_excluded_and_cli_account_residue_is_p
     assert!(after_b.get("cachedStatsigGates").is_none());
     assert!(after_b.get("cachedGrowthBookFeatures").is_none());
     assert!(after_b.get("s1mAccessCache").is_none());
-    assert!(after_b.get("projects").is_some(), "local project workspace settings must stay intact");
+    assert!(after_b.get("projects").is_none(), "unscoped ~/.claude.json must strip projects history");
 
-    // Switch back to Slot A: Slot A's symmetric `claude/a/.claude.json` fields and `Cookies` restore cleanly,
-    // while default unscoped `~/.claude.json` remains desensitized against unwrapped plugin leaks!
+    // Switch back to Slot A: Slot A's `Cache.noindex`, `Shared Dictionary`, `Partitions/webview/Cache.noindex`,
+    // `Claude Extensions`, `vm_bundles`, `claude_desktop_config.json`, `Cookies`, and symmetric `claude/a/.claude.json`
+    // ALL restore 100% losslessly!
     switcher.switch("A", &config(), false).unwrap();
+    assert_eq!(fs::read_to_string(active.join("Cache.noindex/Cache_Data/f_0001")).unwrap(), "slot-a-etag-cache");
+    assert_eq!(fs::read_to_string(active.join("Shared Dictionary/dict_a.bin")).unwrap(), "slot-a-brotli-dict");
+    assert_eq!(fs::read_to_string(active.join("Partitions/webview/Cache.noindex/p_0001")).unwrap(), "slot-a-part-cache");
+    assert_eq!(fs::read_to_string(active.join("Partitions/webview/Cookies")).unwrap(), "slot-a-part-cookie");
+    assert_eq!(fs::read_to_string(active.join("Claude Extensions/ext1/node_modules/pkg/index.js")).unwrap(), "huge-extension-tree");
+    assert_eq!(fs::read_to_string(active.join("vm_bundles/claudevm.bundle/sessiondata.1")).unwrap(), "cowork-vm-slot-a");
+    assert!(active.join("claude_desktop_config.json").is_file());
+
     let slot_a_json = agent_watch_runtime::accounts::claude_slot_a_config_dir(&f.home).join(".claude.json");
     let after_slot_a: serde_json::Value = serde_json::from_slice(&fs::read(&slot_a_json).unwrap()).unwrap();
     assert_eq!(after_slot_a["organizationUuid"], "org-slot-a");
     assert_eq!(after_slot_a["oauthAccount"]["emailAddress"], "slot-a@example.com");
+    assert!(after_slot_a.get("projects").is_some());
     let after_default: serde_json::Value = serde_json::from_slice(&fs::read(&claude_json).unwrap()).unwrap();
     assert!(after_default.get("oauthAccount").is_none(), "default ~/.claude.json must remain desensitized");
-    assert!(after_default.get("projects").is_some());
+    assert!(after_default.get("projects").is_none());
     assert_eq!(fs::read_to_string(active.join("Cookies")).unwrap(), "secret-cookie-slot-A");
 }
 
@@ -1418,5 +1447,176 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
             .unwrap_err()
             .code,
         "cli_still_running"
+    );
+
+    // Verify cross-slot duplicate-account guard (`duplicate_account_across_slots`),
+    // `sync_legacy_slots` multi-slot lossless merge + 5-ID deduplication,
+    // `cli_token_missing` vs `synced` truthfulness, and 4-slot `audit_claude_slots` deep self-check!
+    launch_switcher.os.running = false;
+    // Active is currently Slot B (`uuid-b-replaced-9999`), Slot A holds `uuid-a`.
+    // 1. Attempting to reconcile Slot A's exact identity (`uuid-a`) into empty Slot C must be blocked!
+    fs::write(
+        active.join("config.json"),
+        r#"{"windowSizeWasSignedIn":true,"lastKnownAccountUuid":"uuid-a"}"#,
+    )
+    .unwrap();
+    let st_dup_preview = launch_switcher.status().unwrap();
+    assert_eq!(
+        st_dup_preview.active_unassigned.as_ref().unwrap()["matching_existing_slot"],
+        "A",
+        "when active account already matches stored Slot A, matching_existing_slot and recommended_slot must point to A instead of empty C"
+    );
+    assert_eq!(
+        st_dup_preview.active_unassigned.as_ref().unwrap()["recommended_slot"],
+        "A"
+    );
+    assert_eq!(
+        launch_switcher
+            .reconcile_active_account("C", false, false)
+            .unwrap_err()
+            .code,
+        "duplicate_account_across_slots"
+    );
+    // Aligning back to matching Slot A succeeds without duplicating!
+    fs::write(active.join("Cookies"), "cookies-slot-a-valid").unwrap();
+    file(&active.join("Local Storage/leveldb/000005.ldb"), "leveldb-slot-a");
+    launch_switcher
+        .reconcile_active_account("A", false, false)
+        .unwrap();
+
+    // 2. Seed an external `~/.claude-switcher/accounts/C` signed-in account (`uuid-ext-c`) with
+    //    colliding `ant-did` / `ccd-ids.json` + `~/.claude-switcher/identities/C.json` + `ws-3/projects`,
+    //    while both Agent Watch and `claude-switcher` are aligned on `"A"` (no conflict banner!).
+    let leg_c = home.join(".claude-switcher/accounts/C");
+    file(
+        &leg_c.join("config.json"),
+        r#"{"windowSizeWasSignedIn":true,"lastKnownAccountUuid":"uuid-ext-c"}"#,
+    );
+    file(&leg_c.join("Cookies"), "cookies-slot-c-valid");
+    file(&leg_c.join("Local Storage/leveldb/000001.ldb"), "leveldb-slot-c");
+    if let Ok(a_did) = fs::read_to_string(active.join("ant-did")) {
+        file(&leg_c.join("ant-did"), &a_did);
+    }
+    file(&leg_c.join("ccd-ids.json"), r#"{"salt":"colliding-salt-ext"}"#);
+    file(&active.join("ccd-ids.json"), r#"{"salt":"colliding-salt-ext"}"#);
+    file(
+        &home.join(".claude-switcher/identities/C.json"),
+        r#"{"oauthAccount":{"accountUuid":"uuid-ext-c","emailAddress":"ext-c@example.com"},"userID":"aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111","machineID":"mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"}"#,
+    );
+    file(
+        &home.join(".local/share/dev-spaces/ws-3/projects/demo/chat.jsonl"),
+        r#"{"msg":"from-ws3"}"#,
+    );
+
+    let st_before_merge = launch_switcher.status().unwrap();
+    assert_eq!(st_before_merge.importable_legacy_slots.len(), 1);
+    assert_eq!(st_before_merge.importable_legacy_slots[0]["target_slot"], "C");
+
+    let sync_receipt = launch_switcher.sync_legacy_slots().unwrap();
+    assert_eq!(sync_receipt["imported_slots"], serde_json::json!(["C"]));
+    assert_eq!(sync_receipt["self_check_passed"], true);
+
+    let slot_c_cli_dir = agent_watch_runtime::accounts::claude_slot_config_dir(&home, "C").unwrap();
+    assert!(
+        slot_c_cli_dir.join("projects/demo/chat.jsonl").is_file(),
+        "ws-3 projects history must migrate into symmetric claude/c bucket"
+    );
+    // Without `.credentials.json` (or host Keychain entry), imported CLI oauthAccount metadata
+    // must truthfully report `cli_token_missing` rather than falsely claiming `synced`!
+    let st_after_merge = launch_switcher.status().unwrap();
+    let slot_c_row = st_after_merge.accounts.iter().find(|a| a.id == "C").unwrap();
+    assert_eq!(slot_c_row.cli_sync_state, "cli_token_missing");
+    // Once `.credentials.json` token exists, it upgrades to `synced`!
+    file(&slot_c_cli_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"tok"}}"#);
+    let st_with_tok = launch_switcher.status().unwrap();
+    assert_eq!(
+        st_with_tok.accounts.iter().find(|a| a.id == "C").unwrap().cli_sync_state,
+        "synced"
+    );
+
+    // 3. Verify 4-slot deep audit (`audit_claude_slots`) passes with 0 collisions across A, B, C!
+    let (audit_ok, _audit_msg, audits) =
+        agent_watch_runtime::accounts::chatgpt_bundle::audit_claude_slots(&launch_switcher.storage);
+    assert!(audit_ok, "all imported and deduplicated slots A, B, C must pass deep audit");
+    assert_eq!(audits.len(), 4);
+    assert_eq!(audits[0]["status"], "ok");
+    assert_eq!(audits[2]["status"], "ok");
+    assert_eq!(audits[3]["status"], "empty");
+
+    // 4. Verify State ① (`A -> B -> A` external `current` rewrite with positively matching `uuid-a`!):
+    //    - Must NOT trigger a false `legacy_conflict` or `active_unassigned` lockup on Slot A!
+    //    - Must surface external `~/.claude-switcher/accounts/D` (`uuid-ext-d`) in `importable_legacy_slots`,
+    //    - `sync_legacy_slots()` must sweep orphan `.reconcile-*` dirs, clone `Cache.noindex` + `Shared Dictionary`
+    //      into `runtime-cache/claude/D/profile/` without touching `~/.claude-switcher`, AND never leak global `~/.claude.json`!
+    file(&home.join(".claude-switcher/current"), "A");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::remove_file(home.join(".claude-switcher/current")).unwrap();
+    file(&home.join(".claude-switcher/current"), "A");
+
+    let leg_d = home.join(".claude-switcher/accounts/D");
+    file(
+        &leg_d.join("config.json"),
+        r#"{"windowSizeWasSignedIn":true,"lastKnownAccountUuid":"uuid-ext-d"}"#,
+    );
+    file(&leg_d.join("Cookies"), "cookies-slot-d-valid");
+    file(&leg_d.join("Local Storage/leveldb/000001.ldb"), "leveldb-slot-d");
+    file(&leg_d.join("Cache.noindex/Cache_Data/d_0001"), "slot-d-natural-cache");
+    file(&leg_d.join("Shared Dictionary/dict_d.bin"), "slot-d-dict");
+    // Seed unscoped `~/.claude.json` with leftover `pluginUsage` and no matching UUID to verify D never steals it.
+    file(
+        &home.join(".claude.json"),
+        r#"{"userID":"ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999","pluginUsage":{"leakedPlugin":99}}"#,
+    );
+    let orphan_reconcile = launch_switcher
+        .storage
+        .paths
+        .accounts()
+        .join(".reconcile-deadbeef00112233445566778899aabb");
+    file(&orphan_reconcile.join("slot/c0.dat"), "huge-timed-out-orphan");
+
+    let st_aba_same_uuid = launch_switcher.status().unwrap();
+    assert!(
+        st_aba_same_uuid.legacy_conflict.is_none(),
+        "State ①: external A->B->A roundtrip with positively matching Slot A UUID must not lock cards with false conflict"
+    );
+    assert!(st_aba_same_uuid.active_unassigned.is_none());
+    assert!(st_aba_same_uuid.accounts[0].current);
+    assert_eq!(st_aba_same_uuid.importable_legacy_slots.len(), 1);
+    assert_eq!(st_aba_same_uuid.importable_legacy_slots[0]["target_slot"], "D");
+
+    let sync_d = launch_switcher.sync_legacy_slots().unwrap();
+    assert_eq!(sync_d["imported_slots"], serde_json::json!(["D"]));
+    assert_eq!(sync_d["self_check_passed"], true);
+    assert!(
+        !orphan_reconcile.exists(),
+        "orphan .reconcile-* temp dir must be swept automatically under operation lock"
+    );
+    assert!(
+        launch_switcher.read_slot_file_decrypted("D", "Cache.noindex/Cache_Data/d_0001").unwrap().is_none(),
+        "Cache.noindex must never bloat encrypted capsule c0.dat"
+    );
+    let slot_d_rt_cache = launch_switcher
+        .storage
+        .paths
+        .base()
+        .join("runtime-cache/claude/D/profile");
+    assert_eq!(
+        fs::read_to_string(slot_d_rt_cache.join("Cache.noindex/Cache_Data/d_0001")).unwrap(),
+        "slot-d-natural-cache"
+    );
+    assert_eq!(
+        fs::read_to_string(slot_d_rt_cache.join("Shared Dictionary/dict_d.bin")).unwrap(),
+        "slot-d-dict"
+    );
+    let slot_d_cli_dir = agent_watch_runtime::accounts::claude_slot_config_dir(&home, "D").unwrap();
+    let slot_d_cli_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(slot_d_cli_dir.join(".claude.json")).unwrap()).unwrap();
+    assert!(
+        slot_d_cli_doc.get("pluginUsage").is_none(),
+        "inactive imported slot D must never inherit unscoped global ~/.claude.json pluginUsage"
+    );
+    assert_ne!(
+        slot_d_cli_doc["userID"],
+        "ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999"
     );
 }

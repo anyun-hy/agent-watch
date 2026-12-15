@@ -541,10 +541,14 @@ fn run() -> Result<EngineOutput> {
     }
     if request.command == "dns-probe" {
         use agent_watch_runtime::network_client::{NetworkClient, UreqTransport};
+        use agent_watch_runtime::vpn_observer::EffectiveProbeRoute;
         let storage = agent_watch_runtime::storage::StateStore::new(paths.clone());
-        let active_proxy = match ip_intel_dispatch::resolve_controlled_proxy(&storage) {
-            Ok(p) => p,
-            Err(reason) => {
+        let active_proxy = match ip_intel_dispatch::resolve_controlled_probe_route(&storage) {
+            Ok(EffectiveProbeRoute::ManagedProxy { endpoint, .. })
+            | Ok(EffectiveProbeRoute::ExternalProxy { endpoint, .. }) => Some(endpoint),
+            Ok(EffectiveProbeRoute::ExternalPureTun { .. })
+            | Ok(EffectiveProbeRoute::DirectHost) => None,
+            Ok(EffectiveProbeRoute::ManagedInactiveFailClosed { reason }) | Err(reason) => {
                 let now = agent_watch_runtime::native::now();
                 return Ok(EngineOutput::json(
                     json!({"kind":"dns","status":"error","startedAt":now,"finishedAt":now,"scope":"managed_vpn_inactive","observations":[],"errors":[{"stage":"proxy","code":"managed_vpn_inactive","message":reason}],"contextChanged":false,"details":[]}),
@@ -555,7 +559,7 @@ fn run() -> Result<EngineOutput> {
         let runner = runtime::runner()?;
         let network = NetworkClient::new(
             std::sync::Arc::new(UreqTransport),
-            Some(active_proxy),
+            active_proxy,
         )
         .map_err(|e| CoreError::new(&e.code, &e.detail))?;
         return Ok(EngineOutput::json(

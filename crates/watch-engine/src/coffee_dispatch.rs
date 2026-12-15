@@ -143,9 +143,15 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         return Err(CoreError::new("invalid_arguments", "查询参数不能为空"));
     }
     let storage = StateStore::new(paths);
-    let active_proxy = match crate::ip_intel_dispatch::resolve_controlled_proxy(&storage) {
-        Ok(p) => p,
-        Err(reason) => {
+    let active_proxy = match crate::ip_intel_dispatch::resolve_controlled_probe_route(&storage) {
+        Ok(agent_watch_runtime::vpn_observer::EffectiveProbeRoute::ManagedProxy { endpoint, .. })
+        | Ok(agent_watch_runtime::vpn_observer::EffectiveProbeRoute::ExternalProxy { endpoint, .. }) => {
+            Some(endpoint)
+        }
+        Ok(agent_watch_runtime::vpn_observer::EffectiveProbeRoute::ExternalPureTun { .. })
+        | Ok(agent_watch_runtime::vpn_observer::EffectiveProbeRoute::DirectHost) => None,
+        Ok(agent_watch_runtime::vpn_observer::EffectiveProbeRoute::ManagedInactiveFailClosed { reason })
+        | Err(reason) => {
             return Ok(Some(json!({
                 "kind": kind,
                 "query": query,
@@ -163,12 +169,18 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             })));
         }
     };
-    let network = NetworkClient::new(Arc::new(UreqTransport), Some(active_proxy))
+    let network = NetworkClient::new(Arc::new(UreqTransport), active_proxy)
         .map_err(|error| CoreError::new(&error.code, &error.detail))?
         .with_state_store(storage);
     let receipt = match kind {
         "lookup" | "geoip" => network.metadata(kind, query),
-        "trace" => network.trace("https://1.1.1.1/cdn-cgi/trace"),
+        "trace" => {
+            if network.proxy_url().is_some() {
+                network.trace("https://1.1.1.1/cdn-cgi/trace")
+            } else {
+                network.fast_egress_direct_race()
+            }
+        }
         "risk" | "dns" => {
             let now = agent_watch_runtime::native::now();
             Receipt {

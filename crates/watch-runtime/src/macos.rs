@@ -21,13 +21,23 @@ use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::{MetadataExt, OpenO
 
 /// Match complete executable prefixes, never a display name or command argument.
 pub(crate) fn proxy_mode(executable: &str) -> Option<&'static str> {
+    let basename = executable.rsplit('/').next().unwrap_or("");
     for (mode, prefixes) in [
         ("tag", &["/Applications/TAG.app/Contents/", "/Applications/TAGv2.app/Contents/"][..]),
+        (
+            "flclash",
+            &[
+                "/Applications/FlClash.app/Contents/",
+                "/Library/PrivilegedHelperTools/com.follow.clash",
+            ][..],
+        ),
         (
             "clash-verge",
             &[
                 "/Applications/Clash Verge.app/Contents/",
+                "/Applications/Mihomo Party.app/Contents/",
                 "/Library/PrivilegedHelperTools/io.github.clash-verge",
+                "/Library/PrivilegedHelperTools/org.mihomo.party",
             ][..],
         ),
         ("shadowrocket", &["/Applications/Shadowrocket.app/"][..]),
@@ -43,6 +53,7 @@ pub(crate) fn proxy_mode(executable: &str) -> Option<&'static str> {
             "clashx",
             &[
                 "/Applications/ClashX.app/",
+                "/Applications/ClashX Meta.app/",
                 "/Library/PrivilegedHelperTools/com.west2online.ClashX",
             ][..],
         ),
@@ -54,18 +65,48 @@ pub(crate) fn proxy_mode(executable: &str) -> Option<&'static str> {
             ][..],
         ),
     ] {
-        if prefixes.iter().any(|prefix| executable.starts_with(prefix))
-            && (!matches!(mode, "tag" | "clash-verge")
-                || executable
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .contains("mihomo"))
-        {
+        if !prefixes.iter().any(|prefix| executable.starts_with(prefix)) {
+            continue;
+        }
+        let core_match = match mode {
+            "tag" | "clash-verge" => basename.contains("mihomo"),
+            "flclash" => {
+                basename.eq_ignore_ascii_case("FlClashCore")
+                    || basename.contains("mihomo")
+                    || executable.starts_with("/Library/PrivilegedHelperTools/com.follow.clash")
+            }
+            _ => true,
+        };
+        if core_match {
             return Some(mode);
         }
     }
     None
+}
+
+fn active_tunnel_interface(interfaces: &str, wanted: &str) -> bool {
+    let is_tun_name = (wanted.starts_with("utun")
+        || wanted.starts_with("ipsec")
+        || wanted.starts_with("ppp"))
+        && wanted
+            .chars()
+            .skip_while(|c| c.is_ascii_alphabetic())
+            .all(|c| c.is_ascii_digit());
+    if !is_tun_name {
+        return false;
+    }
+    let mut current = "";
+    for line in interfaces.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            current = line.split(':').next().unwrap_or("");
+            if current == wanted && line.contains("<UP") {
+                return true;
+            }
+        } else if current == wanted && line.trim_start().starts_with("inet ") {
+            return true;
+        }
+    }
+    false
 }
 
 fn route_interface(route: &str) -> Option<&str> {
@@ -622,7 +663,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         let interface = route.as_deref().and_then(route_interface).unwrap_or("");
         let mut tun = match (&route, &interfaces) {
             (Some(_), Some(interfaces))
-                if !selected.is_empty() && fake_ip_interface(interfaces, interface) =>
+                if (!selected.is_empty() && fake_ip_interface(interfaces, interface))
+                    || active_tunnel_interface(interfaces, interface) =>
             {
                 "ok"
             }
@@ -754,11 +796,15 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         let mut selectors_digest: Option<String> = None;
         let mut load_balance_active = false;
         let can_query_controller = (selected == "tag" && tag["api"]["state"] == "available")
-            || (matches!(selected, "clash-verge" | "sing-box" | "clashx")
+            || (matches!(selected, "flclash" | "clash-verge" | "sing-box" | "clashx")
                 && proxy == "ok"
-                && crate::vpn_observer::vpn_controller_config_paths(&self.storage.paths.home, selected)
+                && (selected == "flclash"
+                    || crate::vpn_observer::vpn_controller_config_paths(
+                        &self.storage.paths.home,
+                        selected,
+                    )
                     .iter()
-                    .any(|p| p.is_file()));
+                    .any(|p| p.is_file())));
         if can_query_controller {
             if let Ok(creds) =
                 crate::vpn_observer::resolve_vpn_controller_credentials(&self.storage, selected)
@@ -940,6 +986,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     .ok_or_else(|| CoreError::new("proxy_listener_changed", "代理监听者不属于本轮已核验候选"))?;
                 out["guard_listener"] = json!({"endpoint":endpoint,"owner":owner});
                 out["guard_listener_observed_at"] = json!(listener_at);
+                if out["verified_proxy_url"].is_null() {
+                    out["verified_proxy_url"] = json!(endpoint);
+                }
                 environment_at = environment_at.min(listener_at);
             }
             let current = self.guard_process_identities(round, table.as_ref().map_err(Clone::clone)?, &sampler)?;
@@ -1103,12 +1152,36 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 "query_errors": {"egress": {"source": "managed-vpn", "message": "独立内置 VPN 尚未启动，拒绝直连探测"}},
             }));
         }
-        let external_proxy = if !managed_mode {
+        let explicit_port_only = config.vpn_expectation.as_ref().is_some_and(|e| {
+            e.configured && e.require_tun == Some(false) && e.require_system_proxy == Some(false)
+        });
+        let local_tun_ok = local.get("tun").and_then(Value::as_str) == Some("ok");
+        let local_proxy_fail = local.get("proxy").and_then(Value::as_str) == Some("fail");
+        let scutil_raw = if !managed_mode && !local_tun_ok {
+            self.read(ReadCommand::ScutilProxy)
+        } else {
+            None
+        };
+        let scutil_loopback_proxy = scutil_raw
+            .as_deref()
+            .and_then(|raw| crate::vpn_observer::parse_scutil_enabled_http_loopback_port(raw, None))
+            .map(|port| format!("http://127.0.0.1:{port}"));
+        let scutil_confirmed_disabled = scutil_raw.as_deref().is_some_and(|raw| {
+            crate::vpn_observer::parse_scutil_proxy_output(raw, "127.0.0.1", None)
+                == agent_watch_core::vpn::ObservedField::Known(false)
+        });
+        let external_vpn_definitely_off = !managed_mode
+            && !local_tun_ok
+            && !explicit_port_only
+            && ((local_proxy_fail && scutil_loopback_proxy.is_none()) || scutil_confirmed_disabled);
+
+        let external_proxy = if !managed_mode && !external_vpn_definitely_off {
             local
                 .get("verified_proxy_url")
                 .and_then(Value::as_str)
                 .filter(|s| agent_watch_core::config::valid_loopback_proxy(s))
                 .map(str::to_owned)
+                .or(scutil_loopback_proxy)
                 .or_else(|| {
                     let configured = config.proxy_url.trim();
                     (!configured.is_empty()
@@ -1124,16 +1197,14 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             None
         };
         let active_proxy = managed_proxy.clone().or(external_proxy);
-        let bound_client = match active_proxy {
-            Some(ref ep) => self
-                .network
-                .with_proxy(Some(ep.clone()))
-                .with_force_refresh(force_refresh),
-            None => self.network.with_force_refresh(force_refresh),
-        };
+        let bound_client = self
+            .network
+            .with_proxy(active_proxy.clone())
+            .with_force_refresh(force_refresh);
         let network = &bound_client;
-        let managed_ep_ref = managed_proxy.as_deref();
+        let active_ep_ref = active_proxy.as_deref();
         let is_external_rule_mode = !managed_mode
+            && active_proxy.is_some()
             && (local.pointer("/tag/api/mode").and_then(Value::as_str) == Some("rule")
                 || local.pointer("/rules/actual_mode").and_then(Value::as_str) == Some("rule"));
         let storage = &self.storage;
@@ -1165,7 +1236,13 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         (probe, native::now())
                     })
                 });
-                let egress = network.fast_egress_via(managed_ep_ref);
+                let egress = if let Some(ep) = active_ep_ref {
+                    network.fast_egress_via(Some(ep))
+                } else if local_tun_ok {
+                    network.fast_egress_overseas_direct()
+                } else {
+                    network.fast_egress_direct_race()
+                };
                 let raw_trace = egress.data.clone().unwrap_or(Value::Null);
                 let trace = json!({"ip":raw_trace["ip"],"loc":raw_trace["country"],"observed_at":raw_trace["observed_at"]});
                 let ip = trace.get("ip").and_then(Value::as_str).unwrap_or("");
@@ -1540,6 +1617,88 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         }
                     }
                     ipquery_receipt = Some(ipq);
+                }
+
+                // Fourth-tier fallback (`GeoJS` + verified direct-race metadata) when all overseas
+                // primary intelligence APIs (`ipapi.is`, `ipinfo.io`, `ipquery.io`) fail on direct networks.
+                if !ip.is_empty()
+                    && !conflict
+                    && !lookup_bound
+                    && !fallback_geo_succeeded
+                    && !ipquery_bound
+                    && (geo["country"].is_null()
+                        || (geo["timezone"].is_null() && !single_zone_country))
+                {
+                    let geojs = network.geojs_ip(ip);
+                    if let Some(data) = geojs
+                        .data
+                        .as_ref()
+                        .filter(|d| geojs.status == "complete" && geojs.http_status == Some(200) && d.is_object())
+                    {
+                        let country = data
+                            .get("country_code")
+                            .and_then(Value::as_str)
+                            .map(|c| c.trim().to_ascii_uppercase())
+                            .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()));
+                        if country.as_deref() == trace["loc"].as_str() {
+                            geo = json!({
+                                "ip": ip,
+                                "country": country,
+                                "timezone": data.get("timezone").cloned().unwrap_or(Value::Null),
+                                "country_source": "geojs.io fallback",
+                                "timezone_source": "geojs.io fallback",
+                            });
+                            if let Some(reg) = data.get("region").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                                geo["region"] = json!(reg);
+                            }
+                            if let Some(ct) = data.get("city").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                                geo["city"] = json!(ct);
+                            }
+                            geo_sampled_at = Some(geojs.finished_at);
+                            if let Some(obj) = query_errors.as_object_mut() {
+                                obj.remove("geo");
+                                obj.remove("ip_intel");
+                            }
+                        }
+                    }
+                    if geo["country"].is_null() {
+                        if let Some(cc) = raw_trace
+                            .get("country")
+                            .and_then(Value::as_str)
+                            .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()))
+                        {
+                            let tz = raw_trace
+                                .get("timezone")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                                .or_else(|| match cc {
+                                    "CN" => Some("Asia/Shanghai".into()),
+                                    "HK" => Some("Asia/Hong_Kong".into()),
+                                    "MO" => Some("Asia/Macau".into()),
+                                    "TW" => Some("Asia/Taipei".into()),
+                                    "JP" => Some("Asia/Tokyo".into()),
+                                    _ => None,
+                                });
+                            geo = json!({
+                                "ip": ip,
+                                "country": cc,
+                                "timezone": tz,
+                                "country_source": "direct-egress fallback",
+                                "timezone_source": "direct-egress fallback",
+                            });
+                            if let Some(reg) = raw_trace.get("region").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                geo["region"] = json!(reg);
+                            }
+                            if let Some(ct) = raw_trace.get("city").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                geo["city"] = json!(ct);
+                            }
+                            geo_sampled_at = Some(egress.finished_at);
+                            if let Some(obj) = query_errors.as_object_mut() {
+                                obj.remove("geo");
+                                obj.remove("ip_intel");
+                            }
+                        }
+                    }
                 }
 
                 let ripe_netinfo_receipt: Option<crate::network_client::Receipt>;

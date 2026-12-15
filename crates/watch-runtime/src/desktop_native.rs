@@ -1450,6 +1450,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
 
         // Direct proxy fallback for CLI or direct config without active enforcer.
         // This is an unverified fallback path and MUST NOT be marked as via_controlled_path!
+        let mut is_managed_mode = false;
         let controlled_proxy = if self.desktop.target().cli() {
             self.cli.as_ref().and_then(|s| s.proxy.clone())
         } else {
@@ -1459,22 +1460,14 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
             .load()
             .ok()
             .and_then(|c| {
-                if !c.proxy_url.trim().is_empty() {
-                    return Some(c.proxy_url.trim().to_string());
-                }
                 if c.effective_vpn_source_mode()
                     == agent_watch_core::vpn_profile::VpnSourceMode::Managed
                 {
-                    if let Some(addr) = crate::managed_vpn::read_runtime_state(&self.storage)
-                        .upstream_endpoint
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        return Some(if addr.starts_with("http://") || addr.starts_with("https://") {
-                            addr
-                        } else {
-                            format!("http://{addr}")
-                        });
-                    }
+                    is_managed_mode = true;
+                    return crate::managed_vpn::active_upstream_endpoint(&self.storage);
+                }
+                if !c.proxy_url.trim().is_empty() {
+                    return Some(c.proxy_url.trim().to_string());
                 }
                 self.storage
                     .read_json(&self.storage.paths.base().join("last-audit.json"), Value::Null)
@@ -1495,6 +1488,15 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
                 data["upstream_endpoint"] = serde_json::json!(proxy);
                 return data;
             }
+        }
+        if is_managed_mode {
+            return serde_json::json!({
+                "state": "unknown",
+                "error": "managed_vpn_inactive",
+                "observed_at": now,
+                "via_controlled_path": false,
+                "source": "managed-vpn（未启动，已拒绝本机直连回退）"
+            });
         }
 
         // Standard exit fallback: explicitly marks via_controlled_path as false

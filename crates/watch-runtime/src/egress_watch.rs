@@ -247,10 +247,60 @@ pub fn resolve_ip_geo_metadata<T: Transport>(
         }
     }
 
+    let valid_proxy = proxy_url.filter(|p| valid_loopback_proxy(p));
     let client = network
-        .with_proxy(proxy_url.map(str::to_owned))
-        .with_timeout(Duration::from_secs(4))
-        .with_connect_timeout(Duration::from_secs(2));
+        .with_proxy(valid_proxy.map(str::to_owned))
+        .with_timeout(Duration::from_secs(if valid_proxy.is_some() { 4 } else { 2 }))
+        .with_connect_timeout(Duration::from_millis(if valid_proxy.is_some() { 2000 } else { 1100 }));
+    if valid_proxy.is_none() {
+        // Direct host / pure-TUN fast enrichment: prefer keyless global `GeoJS` + `RIPEstat`
+        // concurrently so Mainland China direct networks never stall 12s on blocked overseas APIs.
+        let (geojs, netinfo) = thread::scope(|scope| {
+            let c_ref = &client;
+            let g_task = scope.spawn(move || c_ref.geojs_ip(ip));
+            let r_task = scope.spawn(move || c_ref.ripe_network_info(ip));
+            (g_task.join().ok(), r_task.join().ok())
+        });
+        let mut meta = IpGeoMetadata::default();
+        if let Some(ref g) = geojs {
+            if g.status == "complete" {
+                if let Some(ref data) = g.data {
+                    meta.city = data
+                        .get("city")
+                        .or_else(|| data.get("region"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let raw_asn = data
+                        .get("asn")
+                        .and_then(|v| {
+                            v.as_u64()
+                                .filter(|&n| n > 0)
+                                .map(|n| format!("AS{n}"))
+                                .or_else(|| v.as_str().map(str::to_owned))
+                        })
+                        .or_else(|| {
+                            data.get("organization")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        });
+                    meta.asn = normalize_asn(raw_asn.as_deref());
+                }
+            }
+        }
+        if meta.asn.is_none() {
+            if let Some(ref ni) = netinfo {
+                let (ripe_asn, _) = crate::network_client::extract_ripe_network_info(ni);
+                if let Some(n) = ripe_asn {
+                    meta.asn = Some(format!("AS{n}"));
+                }
+            }
+        }
+        if meta.city.is_some() || meta.asn.is_some() {
+            return meta;
+        }
+    }
     let ctx = if context_id.trim().is_empty() {
         "live-egress"
     } else {
@@ -1030,12 +1080,42 @@ pub fn spawn_egress_watch_worker<P, M, O, D>(
     probe_trace: P,
     enrich_meta: M,
     on_live_egress: O,
+    on_unexpected_drop: D,
+) -> Result<(EgressWatchHandle, thread::JoinHandle<()>)>
+where
+    P: Fn(&str) -> Result<(String, String, f64)> + Send + Sync + 'static,
+    M: Fn(&ActiveUpstreamTarget, &str, f64) -> IpGeoMetadata + Send + Sync + 'static,
+    O: Fn(LiveEgressSnapshot, &ActiveUpstreamTarget) + Send + Sync + 'static,
+    D: FnMut(&str) + Send + 'static,
+{
+    spawn_egress_watch_worker_with_clear(
+        stop,
+        sentinel_origin,
+        probe_trace,
+        enrich_meta,
+        on_live_egress,
+        |_| {},
+        on_unexpected_drop,
+    )
+}
+
+/// Extended `EgressWatch` constructor supporting `on_live_egress_cleared` when probing fails
+/// (e.g. physical network offline) or when `target` is cleared to `None` (e.g. Managed VPN stopped).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_egress_watch_worker_with_clear<P, M, O, C, D>(
+    stop: Arc<AtomicBool>,
+    sentinel_origin: Option<String>,
+    probe_trace: P,
+    enrich_meta: M,
+    on_live_egress: O,
+    on_live_egress_cleared: C,
     mut on_unexpected_drop: D,
 ) -> Result<(EgressWatchHandle, thread::JoinHandle<()>)>
 where
     P: Fn(&str) -> Result<(String, String, f64)> + Send + Sync + 'static,
     M: Fn(&ActiveUpstreamTarget, &str, f64) -> IpGeoMetadata + Send + Sync + 'static,
     O: Fn(LiveEgressSnapshot, &ActiveUpstreamTarget) + Send + Sync + 'static,
+    C: Fn(&str) + Send + Sync + 'static,
     D: FnMut(&str) + Send + 'static,
 {
     let (wake_tx, wake_rx) = UnixStream::pair()
@@ -1131,8 +1211,11 @@ where
                 };
 
                 let Some(active_target) = target else {
-                    last_sampled_target = None;
-                    // Park until woken when no VPN upstream endpoint is configured yet.
+                    if last_sampled_ip.take().is_some() || last_sampled_target.take().is_some() {
+                        last_published_at = None;
+                        on_live_egress_cleared("egress_target_inactive");
+                    }
+                    // Park until woken when Managed VPN is inactive / fail-closed.
                     let mut buf = [0u8; 64];
                     let _ = wake_rx.set_nonblocking(false);
                     let _ = wake_rx.set_read_timeout(Some(Duration::from_secs(2)));
@@ -1143,7 +1226,10 @@ where
                 };
 
                 let target_changed = last_sampled_target.as_ref() != Some(&active_target);
-                if immediate || target_changed || last_sampled_ip.is_none() {
+                let non_proxy_refresh_due = parse_loopback_proxy_addr(&active_target.upstream_endpoint)
+                    .is_none()
+                    && last_published_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+                if immediate || target_changed || last_sampled_ip.is_none() || non_proxy_refresh_due {
                     if sample_and_publish(
                         &active_target,
                         &mut last_sampled_ip,
@@ -1153,6 +1239,11 @@ where
                         last_sampled_target = Some(active_target.clone());
                         backoff = Duration::from_millis(250);
                     } else {
+                        if target_changed || last_sampled_ip.take().is_some() {
+                            last_sampled_target = None;
+                            last_published_at = None;
+                            on_live_egress_cleared("egress_probe_unreachable");
+                        }
                         let mut buf = [0u8; 64];
                         let _ = wake_rx.set_nonblocking(false);
                         let _ = wake_rx.set_read_timeout(Some(backoff));
@@ -1165,9 +1256,11 @@ where
                 }
 
                 let Some(proxy_addr) = parse_loopback_proxy_addr(&active_target.upstream_endpoint) else {
+                    // Direct host (`direct://host`) or pure-TUN (`tun://utunX`): wait wakeably up to 30s
+                    // (0ms instant wakeup on Darwin `network_change`, VPN start/stop, or policy update).
                     let mut buf = [0u8; 64];
                     let _ = wake_rx.set_nonblocking(false);
-                    let _ = wake_rx.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = wake_rx.set_read_timeout(Some(Duration::from_secs(30)));
                     let _ = (&wake_rx).read(&mut buf);
                     let _ = wake_rx.set_nonblocking(true);
                     while (&wake_rx).read(&mut buf).is_ok_and(|n| n > 0) {}

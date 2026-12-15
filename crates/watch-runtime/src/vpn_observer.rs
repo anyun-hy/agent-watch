@@ -761,6 +761,12 @@ pub fn vpn_controller_config_paths(home: &std::path::Path, proxy_mode: &str) -> 
             home.join("Library/Application Support/com.tag.lab/mihomo/cache.db-shm"),
         ]
     };
+    let flclash_paths = || {
+        vec![
+            home.join("Library/Application Support/com.follow.clash/config.yaml"),
+            home.join("Library/Application Support/com.follow.clash/profiles.yaml"),
+        ]
+    };
     let clash_paths = || {
         vec![
             home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
@@ -769,6 +775,9 @@ pub fn vpn_controller_config_paths(home: &std::path::Path, proxy_mode: &str) -> 
             home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db"),
             home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db-wal"),
             home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/cache.db-shm"),
+            home.join("Library/Application Support/mihomo-party/config.yaml"),
+            home.join("Library/Application Support/mihomo-party/mihomo.yaml"),
+            home.join("Library/Application Support/mihomo-party/profile.yaml"),
             home.join(".config/clash-verge/clash-verge.yaml"),
             home.join(".config/clash-verge/profiles.yaml"),
             home.join(".config/clash-verge/cache.db"),
@@ -787,9 +796,11 @@ pub fn vpn_controller_config_paths(home: &std::path::Path, proxy_mode: &str) -> 
     };
     match proxy_mode {
         "tag" => tag_paths(),
-        "clash-verge" | "clash" => clash_paths(),
+        "flclash" => flclash_paths(),
+        "clash-verge" | "clash" | "clashx" => clash_paths(),
         _ => {
             let mut combined = tag_paths();
+            combined.extend(flclash_paths());
             combined.extend(clash_paths());
             combined
         }
@@ -805,13 +816,28 @@ pub fn resolve_vpn_controller_credentials(
     let home = &storage.paths.home;
     let candidates = vpn_controller_config_paths(home, proxy_mode);
     let uid = agent_watch_system::effective_uid();
-    let socket_candidates = vec![
-        std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
-        home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
-        home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash.sock"),
-        std::path::PathBuf::from("/var/run/clash.sock"),
-        std::path::PathBuf::from("/var/run/mihomo.sock"),
-    ];
+    let socket_candidates = match proxy_mode {
+        "tag" => vec![
+            std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
+            home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
+        ],
+        "flclash" => vec![home.join("Library/Application Support/com.follow.clash/clash.sock")],
+        "clash-verge" | "clash" | "clashx" => vec![
+            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash.sock"),
+            home.join("Library/Application Support/mihomo-party/clash.sock"),
+            std::path::PathBuf::from("/var/run/clash.sock"),
+            std::path::PathBuf::from("/var/run/mihomo.sock"),
+        ],
+        _ => vec![
+            std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
+            home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
+            home.join("Library/Application Support/com.follow.clash/clash.sock"),
+            home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash.sock"),
+            home.join("Library/Application Support/mihomo-party/clash.sock"),
+            std::path::PathBuf::from("/var/run/clash.sock"),
+            std::path::PathBuf::from("/var/run/mihomo.sock"),
+        ],
+    };
     let live_socket = socket_candidates
         .into_iter()
         .find(|p| p.exists() && std::os::unix::net::UnixStream::connect(p).is_ok());
@@ -836,6 +862,41 @@ pub fn resolve_vpn_controller_credentials(
     if let Some(sock) = live_socket {
         if let Ok(creds) = agent_watch_core::tag_config::Credentials::from_parts("127.0.0.1:9097", String::new()) {
             return Ok(creds.with_unix_socket(sock));
+        }
+    }
+    // Non-TAG external clients (e.g. FlClash / Sing-box / ClashX) may pass `-ext-ctl 127.0.0.1:9090`
+    // via runtime flags without writing `external-controller` into `config.yaml`. Probe open loopback
+    // controller ports strictly when the client directory exists or non-TAG mode is selected.
+    if matches!(proxy_mode, "flclash" | "sing-box" | "clashx" | "clash-verge" | "auto") {
+        let allow_port_probe = proxy_mode != "auto"
+            || home.join("Library/Application Support/com.follow.clash").exists()
+            || home.join("Library/Application Support/mihomo-party").exists()
+            || std::path::Path::new("/Applications/FlClash.app").exists();
+        if allow_port_probe {
+            for port in [9090u16, 9097] {
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(60)).is_ok() {
+                    let endpoint_str = format!("127.0.0.1:{port}");
+                    if let Ok(probe_creds) = agent_watch_core::tag_config::Credentials::from_parts(
+                        &endpoint_str,
+                        String::new(),
+                    ) {
+                        if let Ok(cfg_json) = Client::new(probe_creds)
+                            .with_timeout(Duration::from_millis(140))
+                            .get("/configs")
+                        {
+                            if cfg_json.get("mode").is_some() || cfg_json.get("mixed-port").is_some() {
+                                if let Ok(creds) = agent_watch_core::tag_config::Credentials::from_parts(
+                                    &endpoint_str,
+                                    String::new(),
+                                ) {
+                                    return Ok(creds);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     Err(agent_watch_core::error::CoreError::new(
@@ -1139,6 +1200,14 @@ impl HttpControllerVpnReader {
                     let pre = evaluate_scutil_proxy_sample(pre_raw.as_deref(), &sys_host, sys_port);
                     let post = sample_macos_system_proxy_readonly(&sys_host, sys_port, deadline);
                     reconcile_system_proxy_samples(pre, post, &mut consistency)
+                } else if self.kernel_tun_probe.is_some() {
+                    match sample_macos_system_proxy_readonly(&sys_host, sys_port, deadline) {
+                        ObservedField::Known(active) => ObservedField::Known(active),
+                        ObservedField::Unknown(ref r) if r == "system_proxy_endpoint_mismatch" => {
+                            ObservedField::Known(false)
+                        }
+                        other => other,
+                    }
                 } else {
                     ObservedField::Unknown("system_proxy_not_sampled".into())
                 };
@@ -1320,6 +1389,14 @@ impl HttpControllerVpnReader {
             let pre = evaluate_scutil_proxy_sample(pre_raw.as_deref(), &sys_host, sys_port);
             let post = sample_macos_system_proxy_readonly(&sys_host, sys_port, deadline);
             reconcile_system_proxy_samples(pre, post, &mut consistency)
+        } else if self.kernel_tun_probe.is_some() {
+            match sample_macos_system_proxy_readonly(&sys_host, sys_port, deadline) {
+                ObservedField::Known(active) => ObservedField::Known(active),
+                ObservedField::Unknown(ref r) if r == "system_proxy_endpoint_mismatch" => {
+                    ObservedField::Known(false)
+                }
+                other => other,
+            }
         } else {
             ObservedField::Unknown("system_proxy_not_sampled".into())
         };
@@ -2234,9 +2311,13 @@ pub fn inspect_external_controller_options(
         .unwrap_or("");
     let client_label = if proxy_mode.eq_ignore_ascii_case("tag") || sock_str.contains("tag") {
         "TAG (Mihomo)"
+    } else if proxy_mode.eq_ignore_ascii_case("flclash") || sock_str.contains("com.follow.clash") {
+        "FlClash (Mihomo)"
     } else if proxy_mode.eq_ignore_ascii_case("clash-verge") || sock_str.contains("clash-verge") {
         "Clash Verge (Mihomo)"
-    } else if proxy_mode.eq_ignore_ascii_case("clash") {
+    } else if sock_str.contains("mihomo-party") {
+        "Mihomo Party"
+    } else if proxy_mode.eq_ignore_ascii_case("clash") || proxy_mode.eq_ignore_ascii_case("clashx") {
         "Clash (Mihomo)"
     } else if storage
         .paths
@@ -2245,6 +2326,13 @@ pub fn inspect_external_controller_options(
         .exists()
     {
         "TAG (Mihomo)"
+    } else if storage
+        .paths
+        .home
+        .join("Library/Application Support/com.follow.clash")
+        .exists()
+    {
+        "FlClash (Mihomo)"
     } else if storage
         .paths
         .home
@@ -2293,6 +2381,510 @@ pub fn inspect_external_controller_options(
         &proxies_payload,
         kernel_tun,
     )
+}
+
+/// Parses read-only `scutil --proxy` output and returns an enabled loopback HTTP or HTTPS proxy
+/// port (`127.0.0.1` / `localhost`), excluding `exclude_port` (`watch-vpn-core`'s own private port).
+pub fn parse_scutil_enabled_http_loopback_port(text: &str, exclude_port: Option<u16>) -> Option<u16> {
+    if !text.contains("<dictionary>") {
+        return None;
+    }
+    let mut kv = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            kv.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    for (en_key, host_key, port_key) in [
+        ("HTTPEnable", "HTTPProxy", "HTTPPort"),
+        ("HTTPSEnable", "HTTPSProxy", "HTTPSPort"),
+    ] {
+        let enabled = kv.get(en_key).map(String::as_str) == Some("1");
+        if !enabled {
+            continue;
+        }
+        let host_ok = kv.get(host_key).is_some_and(|h| {
+            let clean = h.rsplit_once('@').map(|(_, rhs)| rhs).unwrap_or(h.as_str());
+            clean == "127.0.0.1" || clean.eq_ignore_ascii_case("localhost")
+        });
+        let port = kv
+            .get(port_key)
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|&p| p > 0 && Some(p) != exclude_port);
+        if host_ok {
+            if let Some(p) = port {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn managed_own_loopback_port(storage: &StateStore) -> Option<u16> {
+    crate::managed_vpn::read_runtime_state(storage)
+        .upstream_endpoint
+        .as_deref()
+        .and_then(normalize_loopback_http_endpoint)
+        .and_then(|u| Url::parse(&u).ok())
+        .and_then(|u| u.port())
+}
+
+fn tcp_loopback_port_reachable(port: u16, timeout: Duration) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, timeout).is_ok()
+}
+
+fn discover_live_external_proxy_port(
+    storage: &StateStore,
+    configured_proxy_url: &str,
+    proxy_mode: &str,
+    scutil_port: Option<u16>,
+    tun_active: bool,
+    exclude_port: Option<u16>,
+) -> Option<u16> {
+    if let Some(p) = scutil_port.filter(|&p| Some(p) != exclude_port) {
+        if tcp_loopback_port_reachable(p, Duration::from_millis(60)) {
+            return Some(p);
+        }
+    }
+    if !tun_active {
+        return None;
+    }
+    // When host TUN (`utun*`) is active without system proxy, check controller `/configs` first,
+    // then configured `proxy_url`, then well-known external VPN proxy ports (`7890`, `7897`,
+    // `47890` FlClash, `6152` Surge, `1087` V2rayU/Shadowrocket).
+    if let Ok(creds) = resolve_vpn_controller_credentials(storage, proxy_mode) {
+        let client = Client::new(creds).with_timeout(Duration::from_millis(160));
+        if let Ok(configs) = client.get("/configs") {
+            let mode = configs.get("mode").and_then(serde_json::Value::as_str).unwrap_or("");
+            if !mode.eq_ignore_ascii_case("direct") {
+                for key in ["mixed-port", "port"] {
+                    if let Some(p) = configs
+                        .get(key)
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|v| u16::try_from(v).ok())
+                        .filter(|&p| p > 0 && Some(p) != exclude_port)
+                    {
+                        if tcp_loopback_port_reachable(p, Duration::from_millis(60)) {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut candidates: Vec<u16> = Vec::with_capacity(8);
+    if let Some(cfg_port) = normalize_loopback_http_endpoint(configured_proxy_url)
+        .and_then(|u| Url::parse(&u).ok())
+        .and_then(|u| u.port())
+        .filter(|&p| p > 0 && Some(p) != exclude_port)
+    {
+        candidates.push(cfg_port);
+    }
+    for well_known in [7890u16, 7897, 47890, 6152, 1087, 10809] {
+        if Some(well_known) != exclude_port && !candidates.contains(&well_known) {
+            candidates.push(well_known);
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|&p| tcp_loopback_port_reachable(p, Duration::from_millis(50)))
+}
+
+/// Client-agnostic read-only external VPN reader for clients without an exposed Clash HTTP
+/// controller (e.g. default-mode FlClash without `:9090`, Surge `:6152`, Shadowrocket, V2rayU,
+/// Karing, and pure-TUN WireGuard / NetworkExtension VPNs).
+pub struct SystemNetworkVpnReader {
+    pub storage: StateStore,
+    pub listener_snapshot_probe: Option<ListenerSnapshotProbe>,
+}
+
+impl SystemNetworkVpnReader {
+    pub fn new(storage: StateStore) -> Self {
+        Self {
+            storage,
+            listener_snapshot_probe: None,
+        }
+    }
+
+    pub fn with_listener_snapshot_result(mut self, probe: ListenerSnapshotProbe) -> Self {
+        self.listener_snapshot_probe = Some(probe);
+        self
+    }
+}
+
+impl VpnSourceReader for SystemNetworkVpnReader {
+    fn read_observation(
+        &self,
+        expectation: &VpnExpectation,
+        _include_rules: bool,
+        sample_seq: u64,
+        epoch: VpnEpoch,
+        now: f64,
+    ) -> VpnObservation {
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(800);
+        let source_name = if expectation.proxy_mode.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            expectation.proxy_mode.clone()
+        };
+        let exclude_port = managed_own_loopback_port(&self.storage);
+        let raw_scutil = read_macos_scutil_proxy_raw(deadline);
+        let scutil_port = raw_scutil
+            .as_deref()
+            .and_then(|t| parse_scutil_enabled_http_loopback_port(t, exclude_port));
+        let active_tun_iface = crate::managed_vpn::detect_active_tunnel_interface();
+        let tun_active = active_tun_iface.is_some();
+
+        let explicit_port_only = expectation.configured
+            && expectation.require_tun == Some(false)
+            && expectation.require_system_proxy == Some(false);
+        let proxy_port = discover_live_external_proxy_port(
+            &self.storage,
+            &expectation.proxy_url,
+            &source_name,
+            scutil_port,
+            tun_active,
+            exclude_port,
+        )
+        .or_else(|| {
+            if !explicit_port_only {
+                return None;
+            }
+            normalize_loopback_http_endpoint(&expectation.proxy_url)
+                .and_then(|u| Url::parse(&u).ok())
+                .and_then(|u| u.port())
+                .filter(|&p| Some(p) != exclude_port && tcp_loopback_port_reachable(p, Duration::from_millis(60)))
+        });
+
+        let sys_proxy_field = match (&raw_scutil, proxy_port) {
+            (Some(text), Some(port)) => parse_scutil_proxy_output(text, "127.0.0.1", Some(port)),
+            (Some(text), None) => parse_scutil_proxy_output(text, "127.0.0.1", None),
+            (None, _) => ObservedField::Unknown("system_proxy_unavailable".into()),
+        };
+        let sys_proxy_active = sys_proxy_field == ObservedField::Known(true);
+
+        if let Some(port) = proxy_port {
+            if sys_proxy_active || tun_active || explicit_port_only {
+                let owner_identity = self
+                    .listener_snapshot_probe
+                    .as_ref()
+                    .and_then(|probe| probe(deadline.saturating_duration_since(Instant::now())).ok())
+                    .and_then(|snap| kernel_listener_owner(&snap.evidence, port))
+                    .and_then(|pid| {
+                        let (sec, usec) = agent_watch_system::process_start_time_any_user(pid)?;
+                        Some(format!("pid:{pid}:{sec}:{usec}"))
+                    })
+                    .unwrap_or_else(|| format!("system-proxy:127.0.0.1:{port}"));
+                let mode_val = expectation
+                    .running_mode
+                    .clone()
+                    .unwrap_or_else(|| "rule".into());
+                return VpnObservation {
+                    source: source_name,
+                    source_instance: Some(owner_identity),
+                    source_revision: Some(format!("port:{port}|tun:{tun_active}|sys:{sys_proxy_active}")),
+                    upstream_endpoint: Some(format!("http://127.0.0.1:{port}")),
+                    upstream_protocol: ObservedField::Known(
+                        agent_watch_core::vpn::UpstreamProtocol::MixedHttp,
+                    ),
+                    running_mode: ObservedField::Known(mode_val),
+                    tun_enabled: ObservedField::Known(tun_active),
+                    system_proxy_enabled: if sys_proxy_active {
+                        ObservedField::Known(true)
+                    } else {
+                        ObservedField::Known(false)
+                    },
+                    selected_group: ObservedField::Unknown("controller_unavailable".into()),
+                    selected_node: ObservedField::Unknown("controller_unavailable".into()),
+                    proxy_chain: ObservedField::Unknown("controller_unavailable".into()),
+                    rules_digest: ObservedField::Unknown("controller_unavailable".into()),
+                    sample_started_at: now,
+                    observed_at: now,
+                    valid_until: now + DEFAULT_VPN_OBSERVATION_TTL_SECONDS,
+                    consistency: ObservationConsistency::RevisionVerified,
+                    source_error: None,
+                    sample_seq,
+                    epoch,
+                };
+            }
+        }
+
+        if let Some(iface) = active_tun_iface {
+            return VpnObservation {
+                source: source_name,
+                source_instance: Some(format!("kernel-tun:{iface}")),
+                source_revision: Some(format!("tun:{iface}")),
+                upstream_endpoint: None,
+                upstream_protocol: ObservedField::Unknown("pure_tun_no_http_proxy".into()),
+                running_mode: ObservedField::Known("rule".into()),
+                tun_enabled: ObservedField::Known(true),
+                system_proxy_enabled: ObservedField::Known(false),
+                selected_group: ObservedField::Known("TUN".into()),
+                selected_node: ObservedField::Known(format!("TUN ({iface})")),
+                proxy_chain: ObservedField::Known(vec![format!("TUN ({iface})")]),
+                rules_digest: ObservedField::Unknown("pure_tun_no_controller".into()),
+                sample_started_at: now,
+                observed_at: now,
+                valid_until: now + DEFAULT_VPN_OBSERVATION_TTL_SECONDS,
+                consistency: ObservationConsistency::RevisionVerified,
+                source_error: None,
+                sample_seq,
+                epoch,
+            };
+        }
+
+        let reason = "external_vpn_inactive".to_string();
+        VpnObservation {
+            source: source_name,
+            source_instance: None,
+            source_revision: None,
+            upstream_endpoint: None,
+            upstream_protocol: ObservedField::Unknown(reason.clone()),
+            running_mode: ObservedField::Unknown(reason.clone()),
+            tun_enabled: ObservedField::Known(false),
+            system_proxy_enabled: ObservedField::Known(false),
+            selected_group: ObservedField::Unknown(reason.clone()),
+            selected_node: ObservedField::Unknown(reason.clone()),
+            proxy_chain: ObservedField::Unknown(reason.clone()),
+            rules_digest: ObservedField::Unknown(reason.clone()),
+            sample_started_at: now,
+            observed_at: now,
+            valid_until: now + DEFAULT_VPN_OBSERVATION_TTL_SECONDS,
+            consistency: ObservationConsistency::Unavailable(reason.clone()),
+            source_error: Some(reason),
+            sample_seq,
+            epoch,
+        }
+    }
+}
+
+/// Authoritative effective egress probe route shared across `EgressWatch`, `macos::online_facts`,
+/// and `ip-intel` so protection, diagnostics, and UI never diverge on whether VPN is active or off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectiveProbeRoute {
+    /// Built-in `watch-vpn-core` tunnel is healthy on its private loopback port.
+    ManagedProxy {
+        endpoint: String,
+        selected_node: Option<String>,
+    },
+    /// Built-in `watch-vpn-core` mode is selected, but the private tunnel is stopped or unhealthy.
+    /// Callers MUST fail closed (zero direct host requests, clear stale `live_egress`).
+    ManagedInactiveFailClosed {
+        reason: String,
+    },
+    /// External VPN (TAG, FlClash, Clash Verge, Surge, Shadowrocket, Sing-box, ClashX, V2rayU, etc.)
+    /// is actively routing host traffic and exposes a verified loopback HTTP/Mixed proxy endpoint.
+    ExternalProxy {
+        endpoint: String,
+        selected_node: Option<String>,
+        proxy_chain: Vec<String>,
+    },
+    /// External pure-TUN / NetworkExtension VPN (WireGuard, Shadowrocket Pure-TUN, Mullvad, System VPN)
+    /// has no local HTTP proxy port, but an active kernel `utun*`/`ipsec*`/`ppp*` default/public route.
+    ExternalPureTun {
+        interface: String,
+    },
+    /// External mode is selected and ALL external VPNs are turned off or idle in background
+    /// (neither active `utun*` route nor enabled macOS `scutil --proxy`). Host is on physical NIC (`en0`).
+    DirectHost,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HostNetworkFacts {
+    pub managed_endpoint: Option<String>,
+    pub managed_node_name: Option<String>,
+    pub scutil_loopback_port: Option<u16>,
+    pub active_tun_interface: Option<String>,
+    pub discovered_external_port: Option<u16>,
+}
+
+/// Pure, deterministic route resolver given `Config`, optional live `VpnObservation`, and sampled
+/// `HostNetworkFacts` (enabling thorough offline unit testing of all 5 route states).
+pub fn resolve_effective_probe_route_from_facts(
+    cfg: &agent_watch_core::config::Config,
+    obs: Option<&VpnObservation>,
+    facts: &HostNetworkFacts,
+) -> EffectiveProbeRoute {
+    let is_managed = cfg.effective_vpn_source_mode()
+        == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
+    if is_managed {
+        let obs_ep = obs
+            .filter(|o| o.source == crate::managed_vpn::MANAGED_VPN_SOURCE && o.source_error.is_none())
+            .and_then(|o| o.upstream_endpoint.as_deref())
+            .and_then(normalize_loopback_http_endpoint);
+        let ep = obs_ep.or_else(|| {
+            facts
+                .managed_endpoint
+                .as_deref()
+                .and_then(normalize_loopback_http_endpoint)
+        });
+        if let Some(endpoint) = ep {
+            let selected_node = obs
+                .filter(|o| o.source == crate::managed_vpn::MANAGED_VPN_SOURCE)
+                .and_then(|o| o.selected_node.known().cloned())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| facts.managed_node_name.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| {
+                    cfg.managed_vpn
+                        .as_ref()
+                        .map(|m| m.selected_node_name.clone())
+                        .filter(|s| !s.trim().is_empty())
+                });
+            return EffectiveProbeRoute::ManagedProxy {
+                endpoint,
+                selected_node,
+            };
+        }
+        return EffectiveProbeRoute::ManagedInactiveFailClosed {
+            reason: "当前处于「独立内置 VPN」模式但独立隧道尚未启动；为保护隐私已拒绝回退本机网络探测".into(),
+        };
+    }
+
+    let explicit_port_only = cfg.vpn_expectation.as_ref().is_some_and(|e| {
+        e.configured && e.require_tun == Some(false) && e.require_system_proxy == Some(false)
+    });
+
+    if let Some(o) = obs.filter(|o| {
+        o.source != crate::managed_vpn::MANAGED_VPN_SOURCE && o.source_error.is_none()
+    }) {
+        let is_direct_mode = o.running_mode == ObservedField::Known("direct".into());
+        if !is_direct_mode {
+            if let Some(endpoint) = o
+                .upstream_endpoint
+                .as_deref()
+                .and_then(normalize_loopback_http_endpoint)
+            {
+                let both_off = o.tun_enabled == ObservedField::Known(false)
+                    && o.system_proxy_enabled == ObservedField::Known(false);
+                if !both_off || explicit_port_only {
+                    let selected_node = o
+                        .selected_node
+                        .known()
+                        .cloned()
+                        .filter(|s| !s.trim().is_empty());
+                    let proxy_chain = o.proxy_chain.known().cloned().unwrap_or_default();
+                    return EffectiveProbeRoute::ExternalProxy {
+                        endpoint,
+                        selected_node,
+                        proxy_chain,
+                    };
+                }
+            } else if o.tun_enabled == ObservedField::Known(true) {
+                let iface = o
+                    .source_instance
+                    .as_deref()
+                    .and_then(|s| s.strip_prefix("kernel-tun:"))
+                    .map(str::to_owned)
+                    .or_else(|| facts.active_tun_interface.clone())
+                    .unwrap_or_else(|| "utun".into());
+                return EffectiveProbeRoute::ExternalPureTun { interface: iface };
+            }
+        }
+    }
+
+    if let Some(port) = facts.scutil_loopback_port {
+        return EffectiveProbeRoute::ExternalProxy {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            selected_node: None,
+            proxy_chain: Vec::new(),
+        };
+    }
+    if let Some(ref iface) = facts.active_tun_interface {
+        if let Some(port) = facts.discovered_external_port {
+            return EffectiveProbeRoute::ExternalProxy {
+                endpoint: format!("http://127.0.0.1:{port}"),
+                selected_node: None,
+                proxy_chain: Vec::new(),
+            };
+        }
+        return EffectiveProbeRoute::ExternalPureTun {
+            interface: iface.clone(),
+        };
+    }
+    if explicit_port_only {
+        if let Some(port) = facts.discovered_external_port {
+            return EffectiveProbeRoute::ExternalProxy {
+                endpoint: format!("http://127.0.0.1:{port}"),
+                selected_node: None,
+                proxy_chain: Vec::new(),
+            };
+        }
+    }
+    EffectiveProbeRoute::DirectHost
+}
+
+/// Live host wrapper around `resolve_effective_probe_route_from_facts`.
+pub fn resolve_effective_probe_route(
+    storage: &StateStore,
+    cfg: &agent_watch_core::config::Config,
+    obs: Option<&VpnObservation>,
+) -> EffectiveProbeRoute {
+    let is_managed = cfg.effective_vpn_source_mode()
+        == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
+    if is_managed {
+        let rt = crate::managed_vpn::read_runtime_state(storage);
+        let facts = HostNetworkFacts {
+            managed_endpoint: crate::managed_vpn::active_upstream_endpoint(storage),
+            managed_node_name: rt.node_name,
+            ..HostNetworkFacts::default()
+        };
+        return resolve_effective_probe_route_from_facts(cfg, obs, &facts);
+    }
+
+    // Fast path: if `obs` already settles `ExternalProxy` or `ExternalPureTun` without needing
+    // fresh subprocess probes, resolve immediately in 0ms!
+    let quick_facts = HostNetworkFacts::default();
+    let quick = resolve_effective_probe_route_from_facts(cfg, obs, &quick_facts);
+    if matches!(
+        quick,
+        EffectiveProbeRoute::ExternalProxy { .. } | EffectiveProbeRoute::ExternalPureTun { .. }
+    ) {
+        return quick;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let exclude_port = managed_own_loopback_port(storage);
+    let scutil_port = read_macos_scutil_proxy_raw(deadline)
+        .and_then(|t| parse_scutil_enabled_http_loopback_port(&t, exclude_port))
+        .filter(|&p| tcp_loopback_port_reachable(p, Duration::from_millis(60)));
+    let active_tun_interface = crate::managed_vpn::detect_active_tunnel_interface();
+    let ext_mode = cfg
+        .vpn_expectation
+        .as_ref()
+        .map(|e| e.proxy_mode.as_str())
+        .filter(|m| !m.trim().is_empty() && *m != crate::managed_vpn::MANAGED_VPN_SOURCE)
+        .unwrap_or(cfg.proxy_mode.as_str());
+    let explicit_port_only = cfg.vpn_expectation.as_ref().is_some_and(|e| {
+        e.configured && e.require_tun == Some(false) && e.require_system_proxy == Some(false)
+    });
+    let discovered_external_port = discover_live_external_proxy_port(
+        storage,
+        &cfg.proxy_url,
+        ext_mode,
+        scutil_port,
+        active_tun_interface.is_some(),
+        exclude_port,
+    )
+    .or_else(|| {
+        if !explicit_port_only {
+            return None;
+        }
+        normalize_loopback_http_endpoint(&cfg.proxy_url)
+            .and_then(|u| Url::parse(&u).ok())
+            .and_then(|u| u.port())
+            .filter(|&p| Some(p) != exclude_port && tcp_loopback_port_reachable(p, Duration::from_millis(60)))
+    });
+
+    let facts = HostNetworkFacts {
+        managed_endpoint: None,
+        managed_node_name: None,
+        scutil_loopback_port: scutil_port,
+        active_tun_interface,
+        discovered_external_port,
+    };
+    resolve_effective_probe_route_from_facts(cfg, obs, &facts)
 }
 
 #[cfg(test)]
@@ -2551,5 +3143,185 @@ mod tests {
         assert!(offline["active_group"].is_null());
         assert!(offline["active_node"].is_null());
         assert_eq!(offline["groups"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn multi_client_recognition_and_effective_probe_route_matrix_cover_managed_all_external_and_direct_cn() {
+        use super::{
+            resolve_effective_probe_route_from_facts, vpn_controller_config_paths,
+            EffectiveProbeRoute, HostNetworkFacts,
+        };
+        use agent_watch_core::{
+            config::Config,
+            vpn::{
+                ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnExpectation,
+                VpnObservation,
+            },
+            vpn_profile::ManagedVpnConfig,
+        };
+
+        // 1. FlClash / Mihomo Party / ClashX Meta executable & controller path recognition
+        assert_eq!(
+            crate::macos::proxy_mode("/Applications/FlClash.app/Contents/MacOS/FlClashCore"),
+            Some("flclash")
+        );
+        assert_eq!(
+            crate::macos::proxy_mode("/Applications/FlClash.app/Contents/MacOS/FlClash"),
+            None,
+            "FlClash Flutter UI binary must not create ambiguous duplicate proxy candidates alongside FlClashCore"
+        );
+        assert_eq!(
+            crate::macos::proxy_mode("/Applications/Mihomo Party.app/Contents/Resources/sidecar/mihomo"),
+            Some("clash-verge")
+        );
+        assert_eq!(
+            crate::macos::proxy_mode("/Applications/ClashX Meta.app/Contents/MacOS/ClashX Meta"),
+            Some("clashx")
+        );
+        let fl_paths = vpn_controller_config_paths(std::path::Path::new("/Users/test"), "flclash");
+        assert!(fl_paths
+            .iter()
+            .any(|p| p.ends_with("Library/Application Support/com.follow.clash/config.yaml")));
+
+        let sample_obs = |source: &str,
+                          ep: Option<&str>,
+                          mode: &str,
+                          tun: ObservedField<bool>,
+                          sys: ObservedField<bool>| VpnObservation {
+            source: source.into(),
+            source_instance: Some("pid:123:1000:1".into()),
+            source_revision: Some("rev1".into()),
+            upstream_endpoint: ep.map(str::to_owned),
+            upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+            running_mode: ObservedField::Known(mode.into()),
+            tun_enabled: tun,
+            system_proxy_enabled: sys,
+            selected_group: ObservedField::Known("GLOBAL".into()),
+            selected_node: ObservedField::Known("JP-Residential-11".into()),
+            proxy_chain: ObservedField::Known(vec!["JP-Residential-11".into()]),
+            rules_digest: ObservedField::Unknown("not_sampled".into()),
+            sample_started_at: 1000.0,
+            observed_at: 1000.0,
+            valid_until: 1060.0,
+            consistency: ObservationConsistency::RevisionVerified,
+            source_error: None,
+            sample_seq: 1,
+            epoch: VpnEpoch::new("boot-route", 1),
+        };
+
+        // 2. Managed Built-in VPN: running -> ManagedProxy; stopped -> ManagedInactiveFailClosed (never leaks to 7890 or direct!)
+        let mut managed_cfg = Config::default();
+        managed_cfg.proxy_mode = "managed-vpn".into();
+        managed_cfg.managed_vpn = Some(ManagedVpnConfig {
+            enabled: true,
+            selected_node_id: Some("n1".into()),
+            selected_node_name: "Tokyo-Vless".into(),
+            ..ManagedVpnConfig::default()
+        });
+        assert!(matches!(
+            resolve_effective_probe_route_from_facts(
+                &managed_cfg,
+                None,
+                &HostNetworkFacts {
+                    scutil_loopback_port: Some(7890),
+                    active_tun_interface: Some("utun4".into()),
+                    ..HostNetworkFacts::default()
+                }
+            ),
+            EffectiveProbeRoute::ManagedInactiveFailClosed { .. }
+        ));
+        assert_eq!(
+            resolve_effective_probe_route_from_facts(
+                &managed_cfg,
+                None,
+                &HostNetworkFacts {
+                    managed_endpoint: Some("http://127.0.0.1:51234".into()),
+                    managed_node_name: Some("Tokyo-Vless".into()),
+                    ..HostNetworkFacts::default()
+                }
+            ),
+            EffectiveProbeRoute::ManagedProxy {
+                endpoint: "http://127.0.0.1:51234".into(),
+                selected_node: Some("Tokyo-Vless".into()),
+            }
+        );
+
+        // 3. External controller client (TAG / FlClash / Verge 7897) active vs idle background daemon (TUN=off && SystemProxy=off -> DirectHost!)
+        let ext_cfg = Config::default();
+        let active_verge = sample_obs(
+            "clash-verge",
+            Some("http://127.0.0.1:7897"),
+            "rule",
+            ObservedField::Known(true),
+            ObservedField::Known(false),
+        );
+        assert_eq!(
+            resolve_effective_probe_route_from_facts(&ext_cfg, Some(&active_verge), &HostNetworkFacts::default()),
+            EffectiveProbeRoute::ExternalProxy {
+                endpoint: "http://127.0.0.1:7897".into(),
+                selected_node: Some("JP-Residential-11".into()),
+                proxy_chain: vec!["JP-Residential-11".into()],
+            }
+        );
+        let idle_tag_daemon = sample_obs(
+            "tag",
+            Some("http://127.0.0.1:7890"),
+            "global",
+            ObservedField::Known(false),
+            ObservedField::Known(false),
+        );
+        assert_eq!(
+            resolve_effective_probe_route_from_facts(&ext_cfg, Some(&idle_tag_daemon), &HostNetworkFacts::default()),
+            EffectiveProbeRoute::DirectHost,
+            "An idle background 7890 daemon with both TUN=off and SystemProxy=off must resolve to DirectHost"
+        );
+
+        // 4. Non-controller External VPNs: default-mode FlClash (47890) / Surge (6152) via scutil --proxy, and Pure-TUN WireGuard (utun6)
+        assert_eq!(
+            resolve_effective_probe_route_from_facts(
+                &ext_cfg,
+                None,
+                &HostNetworkFacts {
+                    scutil_loopback_port: Some(47890),
+                    ..HostNetworkFacts::default()
+                }
+            ),
+            EffectiveProbeRoute::ExternalProxy {
+                endpoint: "http://127.0.0.1:47890".into(),
+                selected_node: None,
+                proxy_chain: Vec::new(),
+            }
+        );
+        assert_eq!(
+            resolve_effective_probe_route_from_facts(
+                &ext_cfg,
+                None,
+                &HostNetworkFacts {
+                    active_tun_interface: Some("utun6".into()),
+                    discovered_external_port: None,
+                    ..HostNetworkFacts::default()
+                }
+            ),
+            EffectiveProbeRoute::ExternalPureTun {
+                interface: "utun6".into()
+            }
+        );
+
+        // 5. Explicit port-only VpnExpectation (`require_tun = Some(false), require_system_proxy = Some(false)`) stays honored
+        let mut port_only_cfg = Config::default();
+        port_only_cfg.proxy_mode = "tag".into();
+        port_only_cfg.proxy_url = "http://127.0.0.1:7890".into();
+        port_only_cfg.vpn_expectation = Some(VpnExpectation {
+            configured: true,
+            proxy_mode: "tag".into(),
+            proxy_url: "http://127.0.0.1:7890".into(),
+            require_tun: Some(false),
+            require_system_proxy: Some(false),
+            ..VpnExpectation::default()
+        });
+        assert!(matches!(
+            resolve_effective_probe_route_from_facts(&port_only_cfg, Some(&idle_tag_daemon), &HostNetworkFacts::default()),
+            EffectiveProbeRoute::ExternalProxy { ref endpoint, .. } if endpoint == "http://127.0.0.1:7890"
+        ));
     }
 }

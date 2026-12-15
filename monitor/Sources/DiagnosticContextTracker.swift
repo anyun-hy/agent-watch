@@ -55,21 +55,30 @@ func environmentEventContext(
     proxyContext: String?,
     liveEgress: LiveEgressModel?,
     vpnEpochKey: String?,
-    fallbackExitIP: String? = nil
+    fallbackExitIP: String? = nil,
+    vpnSourceMode: String? = nil
 ) -> String? {
     let base: String? = {
         if let proxyContext, !proxyContext.isEmpty { return proxyContext }
-        guard let live = liveEgress else { return nil }
-        if let ctx = live.context_id?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty {
-            return ctx
+        if let live = liveEgress {
+            if let ctx = live.context_id?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty {
+                return ctx
+            }
+            let mode = live.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let node = (live.selected_node ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mode.isEmpty || !node.isEmpty {
+                return "live|\(mode)|\(node)"
+            }
+            let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ip.isEmpty ? nil : "live-ip|\(ip)"
         }
-        let mode = live.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
-        let node = (live.selected_node ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !mode.isEmpty || !node.isEmpty {
-            return "live|\(mode)|\(node)"
+        // In External mode, when all VPN proxies/controllers are turned off, still provide a
+        // deterministic direct-host refresh context instead of stalling on `schedule_context_missing`
+        // (Managed mode intentionally returns `nil` when inactive to fail closed).
+        if vpnSourceMode == "external" {
+            return "direct|host-unproxied"
         }
-        let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ip.isEmpty ? nil : "live-ip|\(ip)"
+        return nil
     }()
     guard let base else { return nil }
     var parts = [base]

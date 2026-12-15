@@ -823,6 +823,10 @@ pub enum SupervisionEvent {
         snapshot: crate::egress_watch::LiveEgressSnapshot,
         observed_at: f64,
     },
+    LiveEgressCleared {
+        reason: String,
+        observed_at: f64,
+    },
     VpnObservationUpdated {
         observation: VpnObservation,
         observed_at: f64,
@@ -2147,6 +2151,7 @@ impl ChannelSupervisor {
         let source_at = match &event {
             SupervisionEvent::EnvironmentUpdated { observed_at, .. }
             | SupervisionEvent::LiveEgressUpdated { observed_at, .. }
+            | SupervisionEvent::LiveEgressCleared { observed_at, .. }
             | SupervisionEvent::VpnObservationUpdated { observed_at, .. }
             | SupervisionEvent::VpnObservationUnavailable { observed_at, .. }
             | SupervisionEvent::ProcessInventoryUpdated { observed_at, .. }
@@ -2333,6 +2338,17 @@ impl ChannelSupervisor {
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     self.evaluate_family(&family, now)?;
+                }
+            }
+            SupervisionEvent::LiveEgressCleared { .. } => {
+                if self.latest_live_egress.take().is_some() {
+                    self.latest_environment_at = Some(source_at);
+                    let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
+                    for family in family_ids {
+                        self.evaluate_family(&family, now)?;
+                    }
+                } else {
+                    publish = false;
                 }
             }
             SupervisionEvent::ProcessInventoryUpdated {

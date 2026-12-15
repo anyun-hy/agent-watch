@@ -70,6 +70,7 @@ struct UnifiedProductAccountCard: View {
     @State private var unbindingSlotID: String?
     @State private var unbindingPassportSlotID: String?
     @State private var reconcilingSlotID: String?
+    @State private var importingLegacySlots = false
     @State private var resettingCLISlotID: String?
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
@@ -145,8 +146,8 @@ struct UnifiedProductAccountCard: View {
 
     private var cardSubtitle: String {
         product == .claude
-            ? "零串号指纹级隔离 · 独立 IndexedDB / ant-did / CLI userID · 切号自动清 ETag 缓存"
-            : "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 切号清 ETag 缓存"
+            ? "零串号指纹级隔离 · 独立 IndexedDB / ant-did / CLI userID · 各槽专属缓存桶零丢失随切"
+            : "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 各槽专属缓存桶零丢失随切"
     }
 
     var body: some View {
@@ -155,6 +156,7 @@ struct UnifiedProductAccountCard: View {
                 headerRow
                 recognizedAccountBar
                 reconcileOrConflictBanner
+                importableLegacyBanner
 
                 if let state = accountState, !state.accounts.isEmpty {
                     LazyVGrid(
@@ -394,7 +396,7 @@ struct UnifiedProductAccountCard: View {
 
     private var isCardBusy: Bool {
         store.busy || store.hasUnsavedSettings || savingSlotID != nil || switchingSlotID != nil
-            || reconcilingSlotID != nil || unbindingSlotID != nil || unbindingPassportSlotID != nil
+            || reconcilingSlotID != nil || importingLegacySlots || unbindingSlotID != nil || unbindingPassportSlotID != nil
             || (product == .openAI && store.switchingChatGPTSlot != nil)
             || accountState?.active_unassigned != nil
             || (product == .claude && (store.accounts?.recovery_required == true || store.accounts?.legacy_conflict != nil))
@@ -409,17 +411,36 @@ struct UnifiedProductAccountCard: View {
             let signedIn = unassigned?.login_state == "logged_in"
             let emptySlot = unassigned?.empty_slot
                 ?? accountState?.accounts.first(where: { !$0.stored && $0.saved != true })?.id
+            let matchingExistingSlot = unassigned?.matching_existing_slot
             let recommendedSlot = unassigned?.recommended_slot ?? emptySlot ?? "B"
+            let recommendedIsEmpty: Bool = {
+                guard let found = accountState?.accounts.first(where: { $0.id == recommendedSlot }) else {
+                    return emptySlot == recommendedSlot
+                }
+                return !found.stored && found.saved != true
+            }()
+            let primaryTargetSlot: String? = {
+                if let match = matchingExistingSlot, !match.isEmpty {
+                    return match
+                }
+                if recommendedIsEmpty {
+                    return recommendedSlot
+                }
+                return emptySlot
+            }()
             let hasLegacyBackup = product == .claude && (unassigned?.legacy_backup_slot != nil)
             let claudeRunningBlocked = product == .claude && hasAnyRunningProcess
             let actionDisabled = store.busy || store.hasUnsavedSettings || reconcilingSlotID != nil || claudeRunningBlocked
 
             let bannerTitle: String = {
-                if isExternalLocked { return "原版切换器正在操作" }
-                if conflict != nil {
-                    return signedIn ? "检测到外部切换的新账号 · 待同步归槽" : "检测到跨工具槽位变更 · 待对齐"
+                if isExternalLocked { return tr("原版切换器正在操作") }
+                if signedIn, let matchSlot = matchingExistingSlot, !matchSlot.isEmpty {
+                    return tr("检测到当前登录账号属于已存槽位 \(matchSlot) · 待对齐")
                 }
-                return "检测到本机已更换登录新账号 · 待归槽"
+                if conflict != nil {
+                    return signedIn ? tr("检测到外部切换的新账号 · 待同步归槽") : tr("检测到跨工具槽位变更 · 待对齐")
+                }
+                return tr("检测到本机已更换登录新账号 · 待归槽")
             }()
 
             let bannerDetail: String = {
@@ -436,13 +457,15 @@ struct UnifiedProductAccountCard: View {
                 }
                 if signedIn {
                     let newAcc = unassigned?.account_label ?? store.manualAccounts[product]?.label ?? tr("当前已登录新账号")
-                    if let prevSlot = unassigned?.previous_slot {
+                    if let matchSlot = matchingExistingSlot, !matchSlot.isEmpty {
+                        lines.append(tr("本机当前登录「\(newAcc)」与已存槽位 \(matchSlot) 为同一账号，可一键对齐并刷新槽位 \(matchSlot)（不会重复占用其他空槽）。"))
+                    } else if let prevSlot = unassigned?.previous_slot {
                         lines.append(tr("本机当前登录「\(newAcc)」，原槽位 \(prevSlot) 已存档旧号完好保留（未被覆盖）。"))
                     } else {
                         lines.append(tr("本机当前已登录「\(newAcc)」，各已存档槽位均受保护未覆盖。"))
                     }
                     if hasLegacyBackup, let bSlot = unassigned?.legacy_backup_slot {
-                        lines.append(tr("同步归槽时将自动读取原版切换器刚备份的槽位 \(bSlot) 最新快照、清理外围 HTTP 缓存并隔离 CLI 遥测标识。"))
+                        lines.append(tr("导入归槽时将同步读取外部切换器的槽位 \(bSlot) 备份、去重 5 类设备标识并自动执行四槽资料完整性自检。"))
                     }
                 } else {
                     lines.append(tr("当前活动目录尚未登录账号，原已存档槽位完好保留；可一键对齐至槽位 \(recommendedSlot) 后受控启动登录。"))
@@ -460,7 +483,7 @@ struct UnifiedProductAccountCard: View {
                         .foregroundStyle(p.amber)
                         .padding(.top, 2)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(tr(bannerTitle))
+                        Text(bannerTitle)
                             .font(WatchTypography.bodyStrong)
                             .foregroundStyle(p.text)
                         Text(bannerDetail)
@@ -473,28 +496,35 @@ struct UnifiedProductAccountCard: View {
 
                 HStack(spacing: 8) {
                     if !isExternalLocked {
-                        if let emptySlot {
+                        if let targetSlot = primaryTargetSlot {
                             let refOtherSlot = unassigned?.legacy_backup_slot
                                 ?? unassigned?.previous_slot
+                            let isMatchingExisting = (matchingExistingSlot == targetSlot)
                             let primaryLabel: String = {
-                                if reconcilingSlotID == emptySlot { return tr("正在同步…") }
+                                if reconcilingSlotID == targetSlot { return tr("正在导入并自检…") }
                                 if signedIn {
+                                    if isMatchingExisting {
+                                        if hasLegacyBackup, let backupSlot = refOtherSlot, !backupSlot.isEmpty, backupSlot != targetSlot {
+                                            return tr("对齐至已存槽位 \(targetSlot)（并导入 \(backupSlot) 备份）")
+                                        }
+                                        return tr("对齐并刷新已存槽位 \(targetSlot)")
+                                    }
                                     if hasLegacyBackup, let backupSlot = refOtherSlot, !backupSlot.isEmpty {
-                                        return tr("同步新号至槽位 \(emptySlot)（并刷新 \(backupSlot) 备份）")
+                                        return tr("导入新号至槽位 \(targetSlot)（同步 \(backupSlot) 并自检）")
                                     }
-                                    if let prevSlot = unassigned?.previous_slot, !prevSlot.isEmpty, prevSlot != emptySlot {
-                                        return tr("存入空槽 \(emptySlot)（保留 \(prevSlot) 原存档）")
+                                    if let prevSlot = unassigned?.previous_slot, !prevSlot.isEmpty, prevSlot != targetSlot {
+                                        return tr("导入空槽 \(targetSlot)（保留 \(prevSlot) 原存档并自检）")
                                     }
-                                    return tr("存入空槽 \(emptySlot)（保留其余槽位原存档）")
+                                    return tr("导入空槽 \(targetSlot)（保留其余存档并自检）")
                                 }
-                                return tr("对齐至空槽 \(emptySlot)")
+                                return tr("对齐至空槽 \(targetSlot)")
                             }()
                             Button {
                                 Task {
-                                    reconcilingSlotID = emptySlot
+                                    reconcilingSlotID = targetSlot
                                     _ = await store.reconcileActiveAccount(
                                         product,
-                                        to: emptySlot,
+                                        to: targetSlot,
                                         allowOverwrite: false,
                                         syncLegacyBackup: hasLegacyBackup
                                     )
@@ -502,7 +532,7 @@ struct UnifiedProductAccountCard: View {
                                 }
                             } label: {
                                 HStack(spacing: 5) {
-                                    if reconcilingSlotID == emptySlot {
+                                    if reconcilingSlotID == targetSlot {
                                         ProgressView().controlSize(.mini)
                                     } else {
                                         Image(systemName: "checkmark.shield.fill")
@@ -517,9 +547,9 @@ struct UnifiedProductAccountCard: View {
                             .controlSize(.small)
                             .disabled(actionDisabled)
 
-                            if signedIn {
+                            if signedIn && !isMatchingExisting {
                                 let occupiedSlots = (accountState?.accounts ?? []).filter {
-                                    $0.id != emptySlot && ($0.stored || $0.saved == true)
+                                    $0.id != targetSlot && ($0.stored || $0.saved == true)
                                 }
                                 ForEach(occupiedSlots, id: \.id) { occupied in
                                     Button(tr("替换槽位 \(occupied.id) 存档…")) {
@@ -575,6 +605,65 @@ struct UnifiedProductAccountCard: View {
             .padding(12)
             .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private var importableLegacyBanner: some View {
+        if product == .claude,
+           store.accounts?.legacy_conflict == nil,
+           accountState?.active_unassigned == nil,
+           let items = accountState?.importable_legacy_slots,
+           !items.isEmpty {
+            let claudeRunningBlocked = hasAnyRunningProcess
+            let disabled = store.busy || store.hasUnsavedSettings || importingLegacySlots || claudeRunningBlocked
+            let slotsPreview = items.map { item -> String in
+                let lbl = item.account_label ?? item.email ?? tr("已登录账号")
+                return "\(item.target_slot)（\(lbl)）"
+            }.joined(separator: "、")
+
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "square.and.arrow.down.on.square.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.blue)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tr("检测到外部切换器还有 \(items.count) 个已登录账号可直接无损导入"))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                    Text(tr(claudeRunningBlocked
+                         ? "待导入至空槽：\(slotsPreview)。⚠️ 请先点击右上角关闭运行中的 Claude 进程后再一键导入。"
+                         : "待导入至空槽：\(slotsPreview) · 无损保留专属缓存桶、去重 5 类设备标识并执行四槽完整性自检。"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(claudeRunningBlocked ? p.amber : p.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                Button {
+                    Task {
+                        importingLegacySlots = true
+                        _ = await store.syncLegacyClaudeSlots()
+                        importingLegacySlots = false
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if importingLegacySlots {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 11))
+                        }
+                        Text(importingLegacySlots ? "正在导入并自检…" : "一键导入并自检")
+                            .font(WatchTypography.captionStrong)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.blue)
+                .controlSize(.small)
+                .disabled(disabled)
+            }
+            .padding(11)
+            .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.blue.opacity(0.28), lineWidth: 1))
         }
     }
 
@@ -796,6 +885,14 @@ struct UnifiedProductAccountCard: View {
                         .textSelection(.enabled)
                     Spacer()
                     Button {
+                        showHealthSheet = true
+                    } label: {
+                        Text("查看四槽自检报告")
+                            .font(WatchTypography.small.weight(.semibold))
+                            .foregroundStyle(p.blue)
+                    }
+                    .buttonStyle(.borderless)
+                    Button {
                         store.forgetManualAccount(product)
                     } label: {
                         Image(systemName: "xmark")
@@ -969,7 +1066,7 @@ private struct CockpitSlotCard: View {
     }
 
     private func matchesLoggedInCLI(_ state: String?) -> Bool {
-        state == "synced" || state == "mismatch" || state == "desktop_unauthenticated"
+        state == "synced" || state == "cli_token_missing" || state == "mismatch" || state == "desktop_unauthenticated"
     }
 
     @ViewBuilder
@@ -986,6 +1083,8 @@ private struct CockpitSlotCard: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+                case "cli_token_missing":
+                    Badge(text: "CLI 身份已迁 · 待登令牌", color: p.amber)
                 case "cli_unauthenticated":
                     Badge(text: "CLI 待首次登录", color: p.secondary)
                 case "desktop_unauthenticated":
@@ -1925,30 +2024,78 @@ struct ProductHealthCheckSheet: View {
             Divider()
 
             if let report {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                    ForEach(report.checks) { item in
-                        let color: Color = item.status == "ok" ? p.mint : item.status == "fail" ? p.red : item.status == "warn" ? p.amber : p.secondary
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: 6) {
-                                Circle().fill(color).frame(width: 7, height: 7)
-                                Text(tr(item.title))
-                                    .font(WatchTypography.captionStrong)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Badge(text: item.summary, color: color)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let slotAudits = report.slot_audits, !slotAudits.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "person.2.badge.key.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(report.slot_audit_passed == false ? p.red : p.mint)
+                                    Text("A–D 四卡槽资料完整性与防关联深度自检")
+                                        .font(WatchTypography.captionStrong)
+                                    Spacer()
+                                    if let passed = report.slot_audit_passed {
+                                        Badge(
+                                            text: passed ? "逐槽核验通过" : "发现待修复项",
+                                            color: passed ? p.mint : p.red
+                                        )
+                                    }
+                                }
+                                if let summary = report.slot_audit_summary, !summary.isEmpty {
+                                    Text(tr(summary))
+                                        .font(WatchTypography.small)
+                                        .foregroundStyle(p.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), spacing: 10, alignment: .top),
+                                        GridItem(.flexible(), spacing: 10, alignment: .top)
+                                    ],
+                                    spacing: 10
+                                ) {
+                                    ForEach(slotAudits) { audit in
+                                        slotAuditCard(audit)
+                                    }
+                                }
                             }
-                            Text(tr(item.detail))
-                                .font(WatchTypography.small)
-                                .foregroundStyle(p.secondary)
-                                .lineLimit(3)
-                                .fixedSize(horizontal: false, vertical: true)
+
+                            Divider()
                         }
-                        .padding(11)
-                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
-                        .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+
+                        Text("全局 6 维沙箱网关与拦截防线核验")
+                            .font(WatchTypography.captionStrong)
+
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            ForEach(report.checks) { item in
+                                let color: Color = item.status == "ok" ? p.mint : item.status == "fail" ? p.red : item.status == "warn" ? p.amber : p.secondary
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Circle().fill(color).frame(width: 7, height: 7)
+                                        Text(tr(item.title))
+                                            .font(WatchTypography.captionStrong)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Badge(text: item.summary, color: color)
+                                    }
+                                    Text(tr(item.detail))
+                                        .font(WatchTypography.small)
+                                        .foregroundStyle(p.secondary)
+                                        .lineLimit(3)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(11)
+                                .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                                .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+                            }
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
+                .frame(maxHeight: 540)
             } else if loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -1977,10 +2124,76 @@ struct ProductHealthCheckSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 640)
+        .frame(width: 680)
         .background(p.background)
         .foregroundStyle(p.text)
         .task { await reload() }
+    }
+
+    @ViewBuilder
+    private func slotAuditCard(_ audit: SlotProfileAuditEntry) -> some View {
+        let accent: Color = {
+            switch audit.status {
+            case "ok": return p.mint
+            case "warn": return p.amber
+            case "fail": return p.red
+            default: return p.secondary
+            }
+        }()
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(tr("槽位 \(audit.slot)"))
+                    .font(WatchTypography.captionStrong)
+                if audit.is_current {
+                    Badge(text: "当前生效", color: p.mint)
+                }
+                if let plan = audit.plan_type, !plan.isEmpty {
+                    Badge(text: plan, color: p.blue)
+                }
+                Spacer(minLength: 4)
+                Badge(text: audit.summary_badge, color: accent)
+            }
+
+            if audit.occupied {
+                if let lbl = audit.account_label, !lbl.isEmpty {
+                    Text(lbl)
+                        .font(WatchTypography.small.weight(.medium))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(audit.items, id: \.self) { row in
+                        let rowColor: Color = row.status == "ok" ? p.mint : row.status == "fail" ? p.red : p.amber
+                        HStack(alignment: .top, spacing: 5) {
+                            Circle()
+                                .fill(rowColor)
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 4)
+                            Text("\(tr(row.label))：")
+                                .font(WatchTypography.small.weight(.semibold))
+                                .foregroundStyle(p.text)
+                            Text(tr(row.value))
+                                .font(WatchTypography.small)
+                                .foregroundStyle(row.status == "fail" ? p.red : p.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } else {
+                Text("尚未绑定存档账号，可直接切入登录新号或从外部切换器导入。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(audit.status == "fail" ? p.red.opacity(0.55) : p.border.opacity(0.65), lineWidth: 1)
+        )
     }
 
     private func reload() async {

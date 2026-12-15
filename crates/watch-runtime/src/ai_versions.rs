@@ -841,9 +841,11 @@ fn scan_embedded_claude_cli(store: &StateStore) -> EmbeddedCliVersions {
 }
 
 /// Best-effort cleanup of older embedded Claude Code CLI directories inside a
-/// single profile directory (`<profile>/claude-code`). Never touches symlinks
-/// and never fails an account switch transaction.
+/// single profile directory (`<profile>/claude-code`) plus completed blue/green
+/// hot-update backup copies (`<profile>/claude-code-fixed/{a,b}/aside`).
+/// Never touches symlinks and never fails an account switch transaction.
 pub fn prune_claude_code_dir(profile_root: &Path) {
+    prune_claude_code_fixed_aside(profile_root);
     let dir = profile_root.join("claude-code");
     let Ok(meta) = fs::symlink_metadata(&dir) else {
         return;
@@ -881,6 +883,34 @@ pub fn prune_claude_code_dir(profile_root: &Path) {
     for (key, path) in versions {
         if key < latest_key {
             let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn prune_claude_code_fixed_aside(profile_root: &Path) {
+    let fixed_dir = profile_root.join("claude-code-fixed");
+    let Ok(meta) = fs::symlink_metadata(&fixed_dir) else {
+        return;
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    for arm in ["a", "b"] {
+        let arm_dir = fixed_dir.join(arm);
+        let Ok(arm_meta) = fs::symlink_metadata(&arm_dir) else {
+            continue;
+        };
+        if !arm_meta.is_dir() || arm_meta.file_type().is_symlink() {
+            continue;
+        }
+        let primary_app = arm_dir.join("claude.app");
+        let aside_dir = arm_dir.join("aside");
+        let has_valid_primary = fs::symlink_metadata(&primary_app)
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        let has_aside = fs::symlink_metadata(&aside_dir)
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        if has_valid_primary && has_aside {
+            let _ = fs::remove_dir_all(&aside_dir);
         }
     }
 }

@@ -22,8 +22,8 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 const ENVELOPE_MAGIC: &[u8; 5] = b"DCPF\x01";
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
-const MAX_CAPSULE_CIPHERTEXT_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_EXTRACTED_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CAPSULE_CIPHERTEXT_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_EXTRACTED_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 struct Key256;
 impl KeyType for Key256 {
@@ -262,6 +262,118 @@ pub fn extract_blob_directory(
     extract_directory_from_file(store, &src, target_dir, logical_key)
 }
 
+/// In-memory inventory and sampled metadata extracted from an `AES-256-GCM` capsule
+/// without ever writing decrypted plaintext to disk.
+#[derive(Debug, Clone, Default)]
+pub struct CapsuleArchiveInspection {
+    pub file_count: usize,
+    pub total_uncompressed_bytes: u64,
+    pub file_sizes: std::collections::BTreeMap<String, u64>,
+    pub sampled_files: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+impl CapsuleArchiveInspection {
+    pub fn file_size(&self, rel: &str) -> Option<u64> {
+        self.file_sizes.get(rel.trim_start_matches('/')).copied()
+    }
+
+    pub fn has_nonempty_file(&self, rel: &str) -> bool {
+        self.file_size(rel).is_some_and(|len| len > 0)
+    }
+
+    pub fn count_files_with_prefix(&self, prefix: &str) -> usize {
+        let p = prefix.trim_start_matches('/');
+        self.file_sizes
+            .iter()
+            .filter(|(k, &sz)| k.starts_with(p) && sz > 0)
+            .count()
+    }
+
+    pub fn sampled_bytes(&self, rel: &str) -> Option<&[u8]> {
+        self.sampled_files
+            .get(rel.trim_start_matches('/'))
+            .map(Vec::as_slice)
+    }
+
+    pub fn sampled_utf8(&self, rel: &str) -> Option<&str> {
+        self.sampled_bytes(rel)
+            .and_then(|b| std::str::from_utf8(b).ok())
+    }
+}
+
+/// Authenticates an `AES-256-GCM` capsule in memory, verifies every ZIP entry header,
+/// records the complete file size inventory, and reads requested small metadata files
+/// (`<= 512 KiB` each) without touching disk.
+pub fn inspect_capsule_archive(
+    store: &StateStore,
+    capsule_file: &Path,
+    aad_context: &str,
+    sample_paths: &[&str],
+) -> Result<Option<CapsuleArchiveInspection>> {
+    let Some(plain) = open_file_at(
+        store,
+        capsule_file,
+        aad_context,
+        MAX_CAPSULE_CIPHERTEXT_BYTES,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut archive = ZipArchive::new(Cursor::new(plain))
+        .map_err(|_| vault_err("vault_archive_corrupt", "加密归档结构损坏"))?;
+    let wanted: std::collections::BTreeSet<&str> = sample_paths
+        .iter()
+        .map(|s| s.trim_start_matches('/'))
+        .collect();
+    let mut out = CapsuleArchiveInspection::default();
+    for idx in 0..archive.len() {
+        let entry = archive
+            .by_index(idx)
+            .map_err(|_| vault_err("vault_archive_corrupt", "读取加密归档条目失败"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let raw_name = entry.name().trim_start_matches('/').trim_end_matches('/').to_string();
+        if raw_name.is_empty() {
+            continue;
+        }
+        for seg in raw_name.split('/') {
+            if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') {
+                return Err(vault_err("unsafe_path", "加密归档包含非法路径条目"));
+            }
+        }
+        let size = entry.size();
+        if size > MAX_EXTRACTED_FILE_BYTES {
+            return Err(vault_err("vault_archive_oversize", "加密归档单文件超出安全上限"));
+        }
+        out.file_count += 1;
+        out.total_uncompressed_bytes = out.total_uncompressed_bytes.saturating_add(size);
+        out.file_sizes.insert(raw_name.clone(), size);
+        if wanted.contains(raw_name.as_str()) && size <= 512 * 1024 {
+            let mut buf = Vec::with_capacity(size as usize);
+            entry
+                .take(512 * 1024 + 1)
+                .read_to_end(&mut buf)
+                .map_err(|_| vault_err("vault_archive_corrupt", "校验归档条目内容失败"))?;
+            out.sampled_files.insert(raw_name, buf);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Convenience wrapper inspecting an opaque named blob capsule (e.g. `"chatgpt:bundle:A"`).
+pub fn inspect_blob_archive(
+    store: &StateStore,
+    logical_key: &str,
+    sample_paths: &[&str],
+) -> Result<Option<CapsuleArchiveInspection>> {
+    let src = blob_path(store, logical_key)?;
+    if !src.is_file() {
+        return Ok(None);
+    }
+    inspect_capsule_archive(store, &src, logical_key, sample_paths)
+}
+
 /// Reads one relative file directly out of a capsule file in memory without extracting to disk.
 pub fn read_single_file_from_capsule(
     store: &StateStore,
@@ -349,6 +461,7 @@ fn pack_walk(
             };
             let opts = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
+                .compression_level(Some(1))
                 .unix_permissions(mode);
             zip.start_file(rel, opts)
                 .map_err(|_| vault_err("vault_pack_failed", "创建归档文件条目失败"))?;

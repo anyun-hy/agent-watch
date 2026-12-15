@@ -78,6 +78,21 @@ fn build_snapshot_options(now_secs: f64, requested_date: Option<&str>) -> Vec<Bg
 }
 
 fn discover_current_exit_ip<T: Transport>(network: &NetworkClient<T>) -> Result<String, String> {
+    if network.proxy_url().is_none() {
+        let direct = network.fast_egress_direct_race();
+        if direct.status == "complete" {
+            if let Some(ip) = direct
+                .data
+                .as_ref()
+                .and_then(|d| d.get("ip"))
+                .and_then(Value::as_str)
+                .and_then(public_unicast)
+            {
+                return Ok(ip);
+            }
+        }
+        return Err("未能读取当前本机直连网络的公网出口 IP，请检查网络连接".into());
+    }
     let fast = network
         .clone()
         .with_timeout(Duration::from_secs(5))
@@ -91,6 +106,18 @@ fn discover_current_exit_ip<T: Transport>(network: &NetworkClient<T>) -> Result<
             if let Some(parsed) = parse_cloudflare_trace(&receipt.raw) {
                 return Ok(parsed.ip);
             }
+        }
+    }
+    let fallback = fast.fast_egress_via(network.proxy_url());
+    if fallback.status == "complete" {
+        if let Some(ip) = fallback
+            .data
+            .as_ref()
+            .and_then(|d| d.get("ip"))
+            .and_then(Value::as_str)
+            .and_then(public_unicast)
+        {
+            return Ok(ip);
         }
     }
     Err("未能通过当前受控代理通道读取公网出口 IP，请检查代理或独立内置 VPN 是否运行".into())

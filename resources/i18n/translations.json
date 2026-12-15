@@ -27415,11 +27415,23 @@
       "ja": "クロス汚染ゼロのフィンガープリント分離 · 独立 IndexedDB / ant-did / CLI userID · 切替時に ETag キャッシュを自動消去",
       "ko": "교차 오염 제로 지문급 격리 · 독립 IndexedDB / ant-did / CLI userID · 계정 전환 시 ETag 캐시 자동 삭제"
     },
+    "零串号指纹级隔离 · 独立 IndexedDB / ant-did / CLI userID · 各槽专属缓存桶零丢失随切": {
+      "zh-Hant": "零串號指紋級隔離 · 獨立 IndexedDB / ant-did / CLI userID · 各槽專屬快取桶零遺失隨切",
+      "en": "Zero cross-contamination fingerprint isolation · Isolated IndexedDB / ant-did / CLI userID · Zero-loss per-slot cache buckets",
+      "ja": "クロス汚染ゼロのフィンガープリント分離 · 独立 IndexedDB / ant-did / CLI userID · スロット別専用キャッシュを無損失切替",
+      "ko": "교차 오염 제로 지문급 격리 · 독립 IndexedDB / ant-did / CLI userID · 슬롯별 전용 캐시 버킷 무손실 전환"
+    },
     "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 切号清 ETag 缓存": {
       "zh-Hant": "零串號指紋級隔離 · 自動回寫旋轉令牌 · 獨立 IndexedDB / installation_id · 切號清 ETag 快取",
       "en": "Zero cross-contamination fingerprint isolation · Auto-writes back rotated tokens · Isolated IndexedDB / installation_id · Clears ETag cache on switch",
       "ja": "クロス汚染ゼロのフィンガープリント分離 · ローテーション済みトークンを自動書き戻し · 独立 IndexedDB / installation_id · 切替時に ETag キャッシュを消去",
       "ko": "교차 오염 제로 지문급 격리 · 회전 토큰 자동 저장 · 독립 IndexedDB / installation_id · 계정 전환 시 ETag 캐시 삭제"
+    },
+    "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 各槽专属缓存桶零丢失随切": {
+      "zh-Hant": "零串號指紋級隔離 · 自動回寫旋轉令牌 · 獨立 IndexedDB / installation_id · 各槽專屬快取桶零遺失隨切",
+      "en": "Zero cross-contamination fingerprint isolation · Auto-writes back rotated tokens · Isolated IndexedDB / installation_id · Zero-loss per-slot cache buckets",
+      "ja": "クロス汚染ゼロのフィンガープリント分離 · ローテーション済みトークンを自動書き戻し · 独立 IndexedDB / installation_id · スロット別専用キャッシュを無損失切替",
+      "ko": "교차 오염 제로 지문급 격리 · 회전 토큰 자동 저장 · 독립 IndexedDB / installation_id · 슬롯별 전용 캐시 버킷 무손실 전환"
     },
     "需关注": {
       "zh-Hant": "需關注",
@@ -28278,6 +28290,228 @@
       "en": "Imports original A–D archives and tool settings while preserving original files and bodyguard. Review the preview first.",
       "ja": "オリジナルの A–D アーカイブと設定をインポートします（元データとボディガードは保持）。先にプレビューを確認してください。",
       "ko": "원본 A–D 보관본과 도구 설정을 가져오며 원본 데이터와 보디가드는 유지됩니다. 먼저 미리보기를 확인하세요."
+    },
+    "CLI 身份已迁 · 待登令牌": {
+      "zh-Hant": "CLI 身份已遷 · 待登權杖",
+      "en": "CLI Identity Migrated · Sign In Once",
+      "ja": "CLI ID 移行済 · トークン未取得",
+      "ko": "CLI ID 이전됨 · 토큰 로그인 필요"
+    },
+    "正在导入并自检…": {
+      "zh-Hant": "正在匯入並自檢…",
+      "en": "Importing & Self-Checking…",
+      "ja": "インポート＆自己診断中…",
+      "ko": "가져오기 및 자가 점검 중…"
+    },
+    "一键导入并自检": {
+      "zh-Hant": "一鍵匯入並自檢",
+      "en": "Import & Self-Check",
+      "ja": "一括インポート＆自己診断",
+      "ko": "원클릭 가져오기 및 자가 점검"
+    },
+    "查看四槽自检报告": {
+      "zh-Hant": "查看四槽自檢報告",
+      "en": "View 4-Slot Audit",
+      "ja": "4スロット診断レポート",
+      "ko": "4슬롯 자가 점검 보고서"
+    },
+    "A–D 四卡槽资料完整性与防关联深度自检": {
+      "zh-Hant": "A–D 四卡槽資料完整性與防關聯深度自檢",
+      "en": "A–D 4-Slot Profile Completeness & Anti-Correlation Deep Audit",
+      "ja": "A–D 4スロット資料完全性・関連防止ディープ診断",
+      "ko": "A–D 4슬롯 프로필 무결성 및 연관 방지 심층 점검"
+    },
+    "逐槽核验通过": {
+      "zh-Hant": "逐槽核驗通過",
+      "en": "All Slots Verified",
+      "ja": "全スロット検証合格",
+      "ko": "전체 슬롯 검증 통과"
+    },
+    "发现待修复项": {
+      "zh-Hant": "發現待修復項",
+      "en": "Issues Detected",
+      "ja": "要確認項目あり",
+      "ko": "조치 필요 항목 발견"
+    },
+    "全局 6 维沙箱网关与拦截防线核验": {
+      "zh-Hant": "全域 6 維沙盒閘道與攔截防線核驗",
+      "en": "Global 6-Dimension Sandbox Gateway & Defense Check",
+      "ja": "グローバル 6次元サンドボックス＆防衛ライン検証",
+      "ko": "전역 6차원 샌드박스 게이트웨이 및 차단 방어선 검증"
+    },
+    "资料完整 · 指纹独立": {
+      "zh-Hant": "資料完整 · 指紋獨立",
+      "en": "Complete · Isolated IDs",
+      "ja": "資料完全 · 指紋独立",
+      "ko": "프로필 완전 · 지문 독립"
+    },
+    "待保存入槽": {
+      "zh-Hant": "待儲存入槽",
+      "en": "Unsaved Active Login",
+      "ja": "スロット未保存",
+      "ko": "슬롯 저장 대기"
+    },
+    "基本可用 · 含提示项": {
+      "zh-Hant": "基本可用 · 含提示項",
+      "en": "Usable · With Notices",
+      "ja": "利用可能 · 注意あり",
+      "ko": "사용 가능 · 참고 항목 있음"
+    },
+    "自检发现异常": {
+      "zh-Hant": "自檢發現異常",
+      "en": "Audit Failed",
+      "ja": "異常検出",
+      "ko": "점검 이상 발견"
+    },
+    "空槽待命": {
+      "zh-Hant": "空槽待命",
+      "en": "Empty Slot",
+      "ja": "空きスロット",
+      "ko": "빈 슬롯 대기"
+    },
+    "加密胶囊与清单": {
+      "zh-Hant": "加密膠囊與清單",
+      "en": "Encrypted Vault & Manifest",
+      "ja": "暗号化カプセルと一覧",
+      "ko": "암호화 캡슐 및 매니페스트"
+    },
+    "桌面核心三件套": {
+      "zh-Hant": "桌面核心三件套",
+      "en": "Desktop Core Credentials",
+      "ja": "デスクトップ主要資格情報",
+      "ko": "데스크톱 핵심 자격 증명"
+    },
+    "跨槽身份与 5 项指纹": {
+      "zh-Hant": "跨槽身份與 5 項指紋",
+      "en": "Identity & 5 Fingerprints",
+      "ja": "アカウント一意性と5種の指紋",
+      "ko": "계정 고유성 및 5종 지문"
+    },
+    "CLI 与钥匙串配对": {
+      "zh-Hant": "CLI 與鑰匙圈配對",
+      "en": "CLI & Keychain Pairing",
+      "ja": "CLI とキーチェーン連携",
+      "ko": "CLI 및 키체인 페어링"
+    },
+    "双端登录凭据": {
+      "zh-Hant": "雙端登入憑據",
+      "en": "Dual-End Auth Tokens",
+      "ja": "両端ログイン資格情報",
+      "ko": "양단 로그인 자격 증명"
+    },
+    "跨槽身份与 3 项指纹": {
+      "zh-Hant": "跨槽身份與 3 項指紋",
+      "en": "Identity & 3 Fingerprints",
+      "ja": "アカウント一意性と3種の指紋",
+      "ko": "계정 고유성 및 3종 지문"
+    },
+    "会话历史隔离桶": {
+      "zh-Hant": "會話歷史隔離桶",
+      "en": "Isolated Session Bucket",
+      "ja": "会話履歴分離バケット",
+      "ko": "대화 기록 격리 버킷"
+    },
+    "尚未绑定存档账号，可直接切入登录新号或从外部切换器导入。": {
+      "zh-Hant": "尚未綁定存檔帳號，可直接切入登入新號或從外部切換器匯入。",
+      "en": "No archived account yet; switch to sign in a new account or import from external switcher.",
+      "ja": "保存済みアカウントはありません。切り替えて新規ログインするか外部スイッチャーからインポートできます。",
+      "ko": "보관된 계정이 없습니다. 전환하여 새 계정에 로그인하거나 외부 전환기에서 가져오세요."
+    },
+    "独立内置 VPN 尚未启动": {
+      "zh-Hant": "獨立內建 VPN 尚未啟動",
+      "en": "Built-in Isolated VPN Not Started",
+      "ja": "内蔵独立VPNが起動していません",
+      "ko": "내장 독립 VPN이 시작되지 않았습니다"
+    },
+    "当前处于「独立内置 VPN」模式但私有隧道尚未运行；为保护真实 IP 隐私已拒绝本机直连探测，受控 AI 网关保持 0 字节阻断。": {
+      "zh-Hant": "目前處於「獨立內建 VPN」模式但私有隧道尚未運行；為保護真實 IP 隱私已拒絕本機直連探測，受控 AI 閘道器保持 0 位元組阻斷。",
+      "en": "Built-in Isolated VPN mode is selected, but the private tunnel is not running; direct host probing is refused to protect your real IP, and the Controlled AI Gateway remains blocked at 0 bytes.",
+      "ja": "「内蔵独立VPN」モードですが専用トンネルが稼働していません。実IP保護のため直接通信プローブを拒否し、管理AIゲートウェイは0バイト遮断を維持しています。",
+      "ko": "\"내장 독립 VPN\" 모드이지만 전용 터널이 실행 중이지 않습니다. 실제 IP 보호를 위해 호스트 직결 프로브를 거부했으며 제어형 AI 게이트웨이는 0바이트 차단을 유지합니다."
+    },
+    "当前处于本机物理网络直连（未开启有效 VPN）": {
+      "zh-Hant": "目前處於本機實體網路直連（未開啟有效 VPN）",
+      "en": "Direct Physical Host Network Active (No Effective VPN Enabled)",
+      "ja": "物理ネットワーク直接接続中（有効なVPNが未起動）",
+      "ko": "호스트 물리 네트워크 직결 중 (유효한 VPN 미활성)"
+    },
+    "下方展示您当前真实物理网络出口 IP；受控 AI 网关已自动 0 字节阻断 AI 连接以防账号直连暴露。请先开启外部 VPN 或切换至独立内置 VPN。": {
+      "zh-Hant": "下方展示您目前真實實體網路出口 IP；受控 AI 閘道器已自動 0 位元組阻斷 AI 連線以防帳號直連暴露。請先開啟外部 VPN 或切換至獨立內建 VPN。",
+      "en": "Showing your current physical direct exit IP below; the Controlled AI Gateway has automatically blocked AI traffic at 0 bytes to prevent direct account exposure. Enable an external VPN or switch to Built-in VPN first.",
+      "ja": "現在ご使用の物理回線の実出口IPを表示しています。アカウントの直接露出を防ぐため管理AIゲートウェイは0バイトで通信を遮断中です。外部VPNを有効にするか内蔵独立VPNへ切り替えてください。",
+      "ko": "아래에 현재 실제 물리 네트워크 출구 IP가 표시됩니다. 계정 직결 노출을 방지하기 위해 제어형 AI 게이트웨이가 0바이트에서 AI 연결을 차단했습니다. 외부 VPN을 켜거나 내장 독립 VPN으로 전환하세요."
+    },
+    "受检通道：独立内置 VPN 未就绪": {
+      "zh-Hant": "受檢通道：獨立內建 VPN 未就緒",
+      "en": "Inspected Channel: Built-in VPN Not Ready",
+      "ja": "検査チャネル：内蔵独立VPN 未準備",
+      "ko": "점검 채널: 내장 독립 VPN 준비 안 됨"
+    },
+    "受检通道：本机物理网络直连": {
+      "zh-Hant": "受檢通道：本機實體網路直連",
+      "en": "Inspected Channel: Direct Host Network",
+      "ja": "検査チャネル：物理ネットワーク直結",
+      "ko": "점검 채널: 호스트 물리 네트워크 직결"
+    },
+    "已阻断本机直连回退": {
+      "zh-Hant": "已阻斷本機直連回退",
+      "en": "Direct Host Fallback Blocked",
+      "ja": "直接接続フォールバック遮断済み",
+      "ko": "호스트 직결 폴백 차단됨"
+    },
+    "未开启有效外部 VPN": {
+      "zh-Hant": "未開啟有效外部 VPN",
+      "en": "No Active External VPN",
+      "ja": "有効な外部VPNなし",
+      "ko": "활성 외부 VPN 없음"
+    },
+    "本机物理直连（无 VPN）": {
+      "zh-Hant": "本機實體直連（無 VPN）",
+      "en": "Direct Host (No VPN)",
+      "ja": "物理直結（VPNなし）",
+      "ko": "물리 직결 (VPN 없음)"
+    },
+    "独立隧道尚未运行 · 已拒绝直连探测": {
+      "zh-Hant": "獨立隧道尚未運行 · 已拒絕直連探測",
+      "en": "Private tunnel inactive · Direct probing refused",
+      "ja": "専用トンネル未稼働 · 直接プローブ拒否",
+      "ko": "전용 터널 미실행 · 직결 프로브 거부됨"
+    },
+    "内置 VPN 未启动": {
+      "zh-Hant": "內建 VPN 未啟動",
+      "en": "Built-in VPN Inactive",
+      "ja": "内蔵VPN 未起動",
+      "ko": "내장 VPN 미실행"
+    },
+    "出口已切换 · 待重测": {
+      "zh-Hant": "出口已切換 · 待重測",
+      "en": "Exit Changed · Re-probing",
+      "ja": "出口切替済み · 再検証待ち",
+      "ko": "출구 변경됨 · 재측정 대기"
+    },
+    "启动独立节点后自动核验 AI 连通性": {
+      "zh-Hant": "啟動獨立節點後自動核驗 AI 連通性",
+      "en": "AI reachability verifies automatically once a built-in node starts",
+      "ja": "独立ノード起動後にAI接続性を自動検証します",
+      "ko": "독립 노드 시작 후 AI 연결성을 자동으로 검증합니다"
+    },
+    "上一轮出口结果已失效，正在切换至新出口": {
+      "zh-Hant": "上一輪出口結果已失效，正在切換至新出口",
+      "en": "Previous exit result invalidated; switching to new exit",
+      "ja": "前回の出口結果を無効化し、新しい出口へ切り替えています",
+      "ko": "이전 출구 결과가 무효화되어 새 출구로 전환 중입니다"
+    },
+    "内置 VPN · 未就绪": {
+      "zh-Hant": "內建 VPN · 未就緒",
+      "en": "Built-in VPN · Not Ready",
+      "ja": "内蔵VPN · 未準備",
+      "ko": "내장 VPN · 준비 안 됨"
+    },
+    "本机物理直连 · 未开启 VPN": {
+      "zh-Hant": "本機實體直連 · 未開啟 VPN",
+      "en": "Direct Network · VPN Off",
+      "ja": "物理直結 · VPNオフ",
+      "ko": "물리 직결 · VPN 꺼짐"
     }
   },
   "templates": [
@@ -33478,6 +33712,94 @@
       "en": "Local A–D Profile Slots · Currently using Slot {0}",
       "ja": "ローカル A–D プロファイルスロット · 現在スロット {0} を使用中",
       "ko": "로컬 A–D 프로필 슬롯 · 현재 슬롯 {0} 사용 중",
+      "swift_interp": true
+    },
+    {
+      "zh": "检测到外部切换器还有 {0} 个已登录账号可直接无损导入",
+      "zh-Hant": "偵測到外部切換器還有 {0} 個已登入帳號可直接無損匯入",
+      "en": "Detected {0} signed-in external switcher account(s) ready for lossless import",
+      "ja": "外部スイッチャーに無損失インポート可能なログイン済みアカウントが {0} 件あります",
+      "ko": "외부 전환기에 무손실 가져오기가 가능한 로그인 계정 {0}개가 감지되었습니다",
+      "swift_interp": true
+    },
+    {
+      "zh": "对齐并刷新已存槽位 {0}",
+      "zh-Hant": "對齊並重新整理已存槽位 {0}",
+      "en": "Align & Refresh Slot {0}",
+      "ja": "保存済みスロット {0} に整合・更新",
+      "ko": "보관 슬롯 {0} 정렬 및 갱신",
+      "swift_interp": true
+    },
+    {
+      "zh": "对齐至已存槽位 {0}（并导入 {1} 备份）",
+      "zh-Hant": "對齊至已存槽位 {0}（並匯入 {1} 備份）",
+      "en": "Align to Slot {0} (& Import {1} Backup)",
+      "ja": "保存済みスロット {0} に整合（{1} もインポート）",
+      "ko": "보관 슬롯 {0} 정렬 ({1} 백업 가져오기)",
+      "swift_interp": true
+    },
+    {
+      "zh": "导入新号至槽位 {0}（同步 {1} 并自检）",
+      "zh-Hant": "匯入新號至槽位 {0}（同步 {1} 並自檢）",
+      "en": "Import to Slot {0} (Sync {1} & Self-Check)",
+      "ja": "新アカウントをスロット {0} へインポート（{1} 同期＆診断）",
+      "ko": "슬롯 {0}(으)로 가져오기 ({1} 동기화 및 점검)",
+      "swift_interp": true
+    },
+    {
+      "zh": "导入空槽 {0}（保留 {1} 原存档并自检）",
+      "zh-Hant": "匯入空槽 {0}（保留 {1} 原存檔並自檢）",
+      "en": "Import to Empty Slot {0} (Keep {1} & Self-Check)",
+      "ja": "空きスロット {0} へインポート（{1} 保持＆診断）",
+      "ko": "빈 슬롯 {0}(으)로 가져오기 ({1} 유지 및 점검)",
+      "swift_interp": true
+    },
+    {
+      "zh": "导入空槽 {0}（保留其余存档并自检）",
+      "zh-Hant": "匯入空槽 {0}（保留其餘存檔並自檢）",
+      "en": "Import to Empty Slot {0} (Keep Existing & Self-Check)",
+      "ja": "空きスロット {0} へインポート（既存保持＆診断）",
+      "ko": "빈 슬롯 {0}(으)로 가져오기 (기존 유지 및 점검)",
+      "swift_interp": true
+    },
+    {
+      "zh": "本机当前登录「{0}」与已存槽位 {1} 为同一账号，可一键对齐并刷新槽位 {2}（不会重复占用其他空槽）。",
+      "zh-Hant": "本機目前登入「{0}」與已存槽位 {1} 為同一帳號，可一鍵對齊並重新整理槽位 {2}（不會重複佔用其他空槽）。",
+      "en": "Currently signed-in account \"{0}\" matches archived Slot {1}; align and refresh Slot {2} directly without duplicating into another slot.",
+      "ja": "現在ログイン中の「{0}」は保存済みスロット {1} と同一アカウントです。別スロットに重複保存せずスロット {2} に整合・更新できます。",
+      "ko": "현재 로그인된 \"{0}\" 계정은 보관 슬롯 {1}과 동일합니다. 다른 빈 슬롯에 중복 저장하지 않고 슬롯 {2}에 정렬·갱신할 수 있습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "导入归槽时将同步读取外部切换器的槽位 {0} 备份、去重 5 类设备标识并自动执行四槽资料完整性自检。",
+      "zh-Hant": "匯入歸槽時將同步讀取外部切換器的槽位 {0} 備份、去重 5 類設備標識並自動執行四槽資料完整性自檢。",
+      "en": "Importing also syncs external switcher's Slot {0} backup, deduplicates 5 device/telemetry IDs, and runs the 4-slot completeness audit.",
+      "ja": "インポート時に外部スイッチャーのスロット {0} バックアップを同期し、5種のデバイス識別子の重複排除と4スロット完全性診断を自動実行します。",
+      "ko": "가져오기 시 외부 전환기의 슬롯 {0} 백업을 동기화하고 5종 기기 식별자 중복 제거 및 4슬롯 무결성 자가 점검을 자동 수행합니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "检测到当前登录账号属于已存槽位 {0} · 待对齐",
+      "zh-Hant": "偵測到目前登入帳號屬於已存槽位 {0} · 待對齊",
+      "en": "Currently signed-in account matches archived Slot {0} · Ready to Align",
+      "ja": "現在ログイン中のアカウントは保存済みスロット {0} と一致 · 整合待ち",
+      "ko": "현재 로그인된 계정이 보관 슬롯 {0}과 일치 · 정렬 대기",
+      "swift_interp": true
+    },
+    {
+      "zh": "待导入至空槽：{0} · 无损保留专属缓存桶、去重 5 类设备标识并执行四槽完整性自检。",
+      "zh-Hant": "待匯入至空槽：{0} · 無損保留專屬快取桶、去重 5 類設備標識並執行四槽完整性自檢。",
+      "en": "Target empty slot(s): {0} · Preserves per-slot caches losslessly, deduplicates 5 device IDs, and runs 4-slot integrity audit.",
+      "ja": "インポート先の空きスロット：{0} · スロット別キャッシュを無損失保持し、5種の端末識別子の重複排除と4スロット完全性診断を実行します。",
+      "ko": "빈 슬롯 가져오기 대상: {0} · 슬롯별 전용 캐시 버킷을 무손실 보존하고 5종 기기 식별자 중복 제거 및 4슬롯 무결성 점검을 수행합니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "外部 VPN · {0}",
+      "zh-Hant": "外部 VPN · {0}",
+      "en": "External VPN · {0}",
+      "ja": "外部VPN · {0}",
+      "ko": "외부 VPN · {0}",
       "swift_interp": true
     }
   ]

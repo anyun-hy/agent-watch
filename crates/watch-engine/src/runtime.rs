@@ -34,7 +34,7 @@ pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
         ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
-            | ("account", Some("switch" | "save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "recover"))
+            | ("account", Some("switch" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "bind-env" | "unbind-env" | "recover"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
     ) || matches!(
@@ -683,7 +683,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     let account_action = request.command == "account"
         && matches!(
             request.action.as_deref(),
-            Some("switch" | "reconcile" | "reset-cli" | "recover" | "import")
+            Some("switch" | "reconcile" | "sync-legacy" | "reset-cli" | "recover" | "import")
         );
     let confirm_baseline = request.command == "environment" && request.flag("confirm-baseline");
     if !account_action
@@ -861,7 +861,10 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     if account_action {
         if request.action.as_deref() == Some("switch") {
             desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
-        } else if matches!(request.action.as_deref(), Some("recover" | "reconcile" | "reset-cli")) {
+        } else if matches!(
+            request.action.as_deref(),
+            Some("recover" | "reconcile" | "sync-legacy" | "reset-cli")
+        ) {
             let _ = desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop);
         }
         let config = ConfigStore {
@@ -906,6 +909,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                         request.flag("sync-legacy"),
                     )?
                 }
+                Some("sync-legacy") => accounts.sync_legacy_slots()?,
                 Some("reset-cli") => {
                     let target = request
                         .target

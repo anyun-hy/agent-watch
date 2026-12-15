@@ -492,6 +492,7 @@
 "Anycast 任播" = "Anycast";
 "Asia/Tokyo（本轮出口）" = "Asia/Tokyo (Current egress)";
 "AuditStore.local；与环境页共用代理、TUN及规则判定" = "AuditStore.local; shares proxy, TUN, and rule checks with Environment & Network";
+"A–D 四卡槽资料完整性与防关联深度自检" = "A–D 4-Slot Profile Completeness & Anti-Correlation Deep Audit";
 "A–D 四槽全对称分桶（默认 ~/.claude 已脱敏防串号）" = "A–D symmetric isolated buckets (default ~/.claude desensitized against cross-account leaks)";
 "A–D 四槽设备指纹硬隔离" = "A–D 4-Slot Device Fingerprint Hard Isolation";
 "A（默认对称桶）" = "A (default symmetric bucket)";
@@ -508,6 +509,7 @@
 "Bogon / 保留地址" = "Bogon / Reserved Address";
 "Bogon / 保留非公网段" = "Bogon / Non-Public Reserved Subnet";
 "CF Turnstile 质询" = "CF Turnstile Challenge";
+"CLI 与钥匙串配对" = "CLI & Keychain Pairing";
 "CLI 使用独立受控入口" = "CLI uses a dedicated controlled entry";
 "CLI 入口不能选择应用包" = "CLI entry cannot select an app bundle";
 "CLI 别名变化中，待确认" = "CLI alias changing; awaiting confirmation";
@@ -516,6 +518,7 @@
 "CLI 执行文件内容无法核验" = "Cannot verify CLI executable contents";
 "CLI 来源未核验" = "CLI source unverified";
 "CLI 来源环境无效" = "Invalid CLI source environment";
+"CLI 身份已迁 · 待登令牌" = "CLI Identity Migrated · Sign In Once";
 "CLI不是可执行的普通文件" = "CLI is not an executable regular file";
 "CLI中断处理尚未就绪" = "CLI interrupt handler not ready";
 "CLI代理未通过受限回环校验" = "CLI proxy failed restricted loopback check";
@@ -1144,6 +1147,7 @@
 "一键对齐本机系统 (%@ 项)…" = "Align System in One Click (%@)…";
 "一键对齐本机系统 (%lld 项)…" = "Align System in One Click (%lld)…";
 "一键对齐本机系统 (%llu 项)…" = "Align System in One Click (%llu)…";
+"一键导入并自检" = "Import & Self-Check";
 "一键检查 %@ 凭据轮换、双端同步、设备指纹隔离与沙箱网关" = "One-click check for %@ credential rotation, desktop/CLI sync, device fingerprint isolation, and sandbox gateway";
 "一键检查 %lld 凭据轮换、双端同步、设备指纹隔离与沙箱网关" = "One-click check for %lld credential rotation, desktop/CLI sync, device fingerprint isolation, and sandbox gateway";
 "一键检查 %llu 凭据轮换、双端同步、设备指纹隔离与沙箱网关" = "One-click check for %llu credential rotation, desktop/CLI sync, device fingerprint isolation, and sandbox gateway";
@@ -1153,6 +1157,7 @@
 "一键解除本槽位的专属 IP 与环境绑定（恢复沿用全局环境设置）" = "Unbind this slot's dedicated IP and environment settings in one click (revert to global environment).";
 "上一次只读采样子进程尚未退出，未重复启动" = "Previous read-only collector subprocess has not exited yet; skipped duplicate launch";
 "上一轮 " = "Previous ";
+"上一轮出口结果已失效，正在切换至新出口" = "Previous exit result invalidated; switching to new exit";
 "上一轮：" = "Previous: ";
 "上下文已变化 · 上次样本仅供参考" = "Context changed · Previous sample for reference only";
 "上下文已失效" = "Context Expired";
@@ -1182,6 +1187,7 @@
 "上次路径证据，不代表当前连接：\n" = "Previous path evidence, does not represent current connections:\n";
 "上次采样" = "Last Sample";
 "上游句柄复制失败" = "Failed to duplicate upstream handle";
+"下方展示您当前真实物理网络出口 IP；受控 AI 网关已自动 0 字节阻断 AI 连接以防账号直连暴露。请先开启外部 VPN 或切换至独立内置 VPN。" = "Showing your current physical direct exit IP below; the Controlled AI Gateway has automatically blocked AI traffic at 0 bytes to prevent direct account exposure. Enable an external VPN or switch to Built-in VPN first.";
 "下次采样后会更新此列表。" = "This list will update after the next sample.";
 "下载与核验期间不会关闭当前软件；全部就绪后由您手动点击重启生效。" = "Downloading and verifying will not close the app; click Restart manually once everything is ready.";
 "下载内容过大" = "Downloaded content is too large";
@@ -1418,6 +1424,7 @@
 "会话出口 IP 与基准不一致。" = "Session egress IP does not match baseline.";
 "会话出口 IP 已变化，已请求退出 Claude。" = "Session egress IP changed; requested Claude to quit.";
 "会话切换必须递增许可代次" = "Session switch must increment clearance generation";
+"会话历史隔离桶" = "Isolated Session Bucket";
 "会话基准" = "Session Baseline";
 "会话基准不是有效公网出口" = "Session baseline is not a valid public egress";
 "会话基准与当前出口已核对。" = "Session baseline and current egress verified.";
@@ -1649,6 +1656,7 @@
 "入口路径不可安全访问：%lld (%lld)" = "Entry path cannot be accessed safely: %lld (%lld)";
 "入口路径必须为不含控制字符的绝对路径" = "Entry path must be an absolute path without control characters";
 "入口须使用当前 arm64 nono/Seatbelt 安装" = "Entry must use the current arm64 nono/Seatbelt installation";
+"全局 6 维沙箱网关与拦截防线核验" = "Global 6-Dimension Sandbox Gateway & Defense Check";
 "全局模式" = "Global Mode";
 "全局模式 (global)" = "Global Mode (global)";
 "全平台 AI 端点与协议栈探测" = "Cross-Platform AI Endpoint & Protocol Stack Probe";
@@ -1714,6 +1722,7 @@
 "内置 VPN · %lld（核验中）" = "Built-in VPN · %lld (verifying)";
 "内置 VPN · %llu" = "Built-in VPN · %llu";
 "内置 VPN · %llu（核验中）" = "Built-in VPN · %llu (verifying)";
+"内置 VPN · 未就绪" = "Built-in VPN · Not Ready";
 "内置 VPN 不适用" = "N/A for Built-in VPN";
 "内置 VPN 内核启动后即退出（退出码 %@）" = "Built-in VPN core exited immediately after launch (exit code %@)";
 "内置 VPN 内核启动后即退出（退出码 %lld）" = "Built-in VPN core exited immediately after launch (exit code %lld)";
@@ -1726,6 +1735,7 @@
 "内置 VPN 内核启动超时：%lld" = "Built-in VPN core startup timed out: %lld";
 "内置 VPN 内核启动超时：%llu" = "Built-in VPN core startup timed out: %llu";
 "内置 VPN 当前节点" = "Built-in VPN Active Node";
+"内置 VPN 未启动" = "Built-in VPN Inactive";
 "内置 VPN 私密凭据库格式无效" = "Invalid built-in VPN private credential store format";
 "内置 VPN 节点名称无效" = "Invalid built-in VPN node name";
 "内置 VPN 节点标识无效" = "Invalid built-in VPN node ID";
@@ -1818,6 +1828,7 @@
 "出口地区非高危区 · 时区/地区格式/定位关闭/IPv6 与环境设置一致" = "Safe egress region · Timezone, locale, geolocation off & IPv6 aligned";
 "出口复核未取得完整且一致的资料，未执行变更；请重新检测" = "Egress re-check did not obtain complete and consistent data; no changes applied. Please re-check";
 "出口差异" = "Egress Mismatch";
+"出口已切换 · 待重测" = "Exit Changed · Re-probing";
 "出口或服务响应信息不完整，已保留有效观测。" = "Egress or service response incomplete; valid observations retained.";
 "出口时区未确认" = "Egress timezone unconfirmed";
 "出口未取得" = "Egress unavailable";
@@ -1925,6 +1936,7 @@
 "加密归档内单文件超出安全上限" = "Single file in encrypted archive exceeds safety limit";
 "加密归档格式无效" = "Invalid encrypted archive format";
 "加密归档结构损坏" = "Encrypted archive structure corrupted";
+"加密胶囊与清单" = "Encrypted Vault & Manifest";
 "加拿大" = "Canada";
 "加载更早记录" = "Load Older Records";
 "包含步骤、状态、采样时间、PID 与核对结果；不含 IP、节点、账号或凭据。" = "Includes steps, state, sample times, PIDs, and verdicts; excludes IPs, nodes, accounts, and credentials.";
@@ -2076,6 +2088,7 @@
 "双槽位待命" = "Dual Slots Ready";
 "双端一致" = "Desktop & CLI Synced";
 "双端同号一致" = "Both Ends Synced";
+"双端登录凭据" = "Dual-End Auth Tokens";
 "反向 DNS (rDNS)" = "Reverse DNS (rDNS)";
 "反向DNS: %@" = "Reverse DNS: %@";
 "反向DNS: %lld" = "Reverse DNS: %lld";
@@ -2102,6 +2115,7 @@
 "发现其他打包或编译操作正在进行，请等它完成。" = "Another build or packaging task is running; please wait for it to finish.";
 "发现多版本 / 旧版" = "Multiple / Legacy Versions";
 "发现差异" = "Mismatch Detected";
+"发现待修复项" = "Issues Detected";
 "发现新版本" = "Update Available";
 "发现新版本 %@" = "New Version %@ Available";
 "发现新版本 %@ (Build %@)" = "New Version %@ (Build %@) Available";
@@ -2252,6 +2266,8 @@
 "受权系统操作失败" = "Privileged system operation failed";
 "受权系统操作无法启动" = "Failed to start privileged system operation";
 "受检通道：复用本机外部 VPN" = "Inspected Channel: Host External VPN";
+"受检通道：本机物理网络直连" = "Inspected Channel: Direct Host Network";
+"受检通道：独立内置 VPN 未就绪" = "Inspected Channel: Built-in VPN Not Ready";
 "受检通道：独立内置 VPN 隧道" = "Inspected Channel: Dedicated Built-in VPN Tunnel";
 "受管理文本不是 UTF-8" = "Managed text is not valid UTF-8";
 "受管理状态文件操作失败" = "Managed state file operation failed";
@@ -2511,6 +2527,7 @@
 "启动检查通过并已请求打开 %@。实际运行与联网状态以通道回执为准。" = "Launch preflight passed and requested %@ to open. Refer to the channel receipt for live runtime and network status.";
 "启动检查通过并已请求打开 %lld。实际运行与联网状态以通道回执为准。" = "Launch preflight passed and requested %lld to open. Refer to the channel receipt for live runtime and network status.";
 "启动检查通过并已请求打开 %llu。实际运行与联网状态以通道回执为准。" = "Launch preflight passed and requested %llu to open. Refer to the channel receipt for live runtime and network status.";
+"启动独立节点后自动核验 AI 连通性" = "AI reachability verifies automatically once a built-in node starts";
 "启动窗口内未确认唯一目标主进程；未授权，也未结束应用" = "Could not confirm a unique primary target process within launch window; neither permitted nor terminated";
 "启动策略尚未启用" = "Launch policy not yet enabled";
 "启动要求待检查" = "Launch requirements pending check";
@@ -2613,6 +2630,7 @@
 "基准：%@" = "Baseline: %@";
 "基准：%lld" = "Baseline: %lld";
 "基准：%llu" = "Baseline: %llu";
+"基本可用 · 含提示项" = "Usable · With Notices";
 "基本可用 · 建议对齐配置后再启动 Claude" = "Usable · Align settings recommended before launching Claude";
 "基线与最终本机时区未能核对" = "Could not reconcile baseline with final host timezone";
 "基线读取期间代理或网络变化" = "Proxy or network changed while reading baseline";
@@ -2645,12 +2663,15 @@
 "复用本机外部 VPN" = "Reuse Host External VPN";
 "复用采样" = "Reused sample";
 "复用采样：" = "Reused sample: ";
+"外部 VPN · %@" = "External VPN · %@";
 "外部 VPN · %@ · %@" = "External VPN · %@ · %@";
 "外部 VPN · %@ · %lld" = "External VPN · %@ · %lld";
 "外部 VPN · %@ · 节点偏离预期" = "External VPN · %@ · Node drifted from expectation";
+"外部 VPN · %lld" = "External VPN · %lld";
 "外部 VPN · %lld · %@" = "External VPN · %lld · %@";
 "外部 VPN · %lld · %lld" = "External VPN · %lld · %lld";
 "外部 VPN · %lld · 节点偏离预期" = "External VPN · %lld · Node drifted from expectation";
+"外部 VPN · %llu" = "External VPN · %llu";
 "外部 VPN · %llu · 节点偏离预期" = "External VPN · %llu · Node drifted from expectation";
 "外部 VPN 与内置 VPN 下点击 Dock 原版图标均自动转入 Seatbelt 受控网关" = "Clicking native Dock icon automatically routes into Seatbelt gateway under both external and built-in VPN";
 "外部 VPN 当前节点" = "External VPN Active Node";
@@ -2829,6 +2850,13 @@
 "宿主网络标记" = "Host Network Type";
 "对象包括 ChatGPT / Codex 桌面应用、独立 CLI 及已核实的关联子进程。" = "Covers ChatGPT / Codex Desktop, standalone CLI, and verified child processes.";
 "对象包括 Claude Desktop、Claude Code 及已核实的关联子进程。" = "Covers Claude Desktop, Claude Code, and verified child processes.";
+"对齐并刷新已存槽位 %@" = "Align & Refresh Slot %@";
+"对齐并刷新已存槽位 %lld" = "Align & Refresh Slot %lld";
+"对齐并刷新已存槽位 %llu" = "Align & Refresh Slot %llu";
+"对齐至已存槽位 %@（并导入 %@ 备份）" = "Align to Slot %@ (& Import %@ Backup)";
+"对齐至已存槽位 %@（并导入 %lld 备份）" = "Align to Slot %@ (& Import %lld Backup)";
+"对齐至已存槽位 %lld（并导入 %@ 备份）" = "Align to Slot %lld (& Import %@ Backup)";
+"对齐至已存槽位 %lld（并导入 %lld 备份）" = "Align to Slot %lld (& Import %lld Backup)";
 "对齐至槽位 %@" = "Align to Slot %@";
 "对齐至槽位 %lld" = "Align to Slot %lld";
 "对齐至槽位 %llu" = "Align to Slot %llu";
@@ -2841,7 +2869,21 @@
 "导入内容过大（上限 2 MB）" = "Import content too large (2 MB max)";
 "导入原版资料" = "Import Legacy Profiles";
 "导入原版资料…" = "Import Legacy Profiles…";
+"导入归槽时将同步读取外部切换器的槽位 %@ 备份、去重 5 类设备标识并自动执行四槽资料完整性自检。" = "Importing also syncs external switcher's Slot %@ backup, deduplicates 5 device/telemetry IDs, and runs the 4-slot completeness audit.";
+"导入归槽时将同步读取外部切换器的槽位 %lld 备份、去重 5 类设备标识并自动执行四槽资料完整性自检。" = "Importing also syncs external switcher's Slot %lld backup, deduplicates 5 device/telemetry IDs, and runs the 4-slot completeness audit.";
+"导入归槽时将同步读取外部切换器的槽位 %llu 备份、去重 5 类设备标识并自动执行四槽资料完整性自检。" = "Importing also syncs external switcher's Slot %llu backup, deduplicates 5 device/telemetry IDs, and runs the 4-slot completeness audit.";
+"导入新号至槽位 %@（同步 %@ 并自检）" = "Import to Slot %@ (Sync %@ & Self-Check)";
+"导入新号至槽位 %@（同步 %lld 并自检）" = "Import to Slot %@ (Sync %lld & Self-Check)";
+"导入新号至槽位 %lld（同步 %@ 并自检）" = "Import to Slot %lld (Sync %@ & Self-Check)";
+"导入新号至槽位 %lld（同步 %lld 并自检）" = "Import to Slot %lld (Sync %lld & Self-Check)";
 "导入独立 VPN 节点或订阅" = "Import Built-in VPN Nodes or Subscription";
+"导入空槽 %@（保留 %@ 原存档并自检）" = "Import to Empty Slot %@ (Keep %@ & Self-Check)";
+"导入空槽 %@（保留 %lld 原存档并自检）" = "Import to Empty Slot %@ (Keep %lld & Self-Check)";
+"导入空槽 %@（保留其余存档并自检）" = "Import to Empty Slot %@ (Keep Existing & Self-Check)";
+"导入空槽 %lld（保留 %@ 原存档并自检）" = "Import to Empty Slot %lld (Keep %@ & Self-Check)";
+"导入空槽 %lld（保留 %lld 原存档并自检）" = "Import to Empty Slot %lld (Keep %lld & Self-Check)";
+"导入空槽 %lld（保留其余存档并自检）" = "Import to Empty Slot %lld (Keep Existing & Self-Check)";
+"导入空槽 %llu（保留其余存档并自检）" = "Import to Empty Slot %llu (Keep Existing & Self-Check)";
 "导入资料" = "Import Profiles";
 "导出完整诊断包…" = "Export Full Diagnostic Bundle…";
 "导出排障诊断包" = "Export Diagnostic Bundle";
@@ -2946,6 +2988,7 @@
 "尚未确认当前出口国家是否为槽位 %@ 绑定的 %lld。" = "Not yet confirmed whether the current egress country matches %2$lld pinned to Slot %1$@.";
 "尚未确认当前出口国家是否为槽位 %lld 绑定的 %@。" = "Not yet confirmed whether the current egress country matches %2$@ pinned to Slot %1$lld.";
 "尚未确认当前出口国家是否为槽位 %lld 绑定的 %lld。" = "Not yet confirmed whether the current egress country matches %2$lld pinned to Slot %1$lld.";
+"尚未绑定存档账号，可直接切入登录新号或从外部切换器导入。" = "No archived account yet; switch to sign in a new account or import from external switcher.";
 "尚未绑定观察目标" = "Observation target not yet bound";
 "尚未获得该应用的实际路由规则记录；配置参考可在代理详情中查看。" = "No actual routing rule records found for this app yet; see Proxy Details for configuration reference.";
 "尚未设置" = "Not Set";
@@ -3339,6 +3382,7 @@
 "已锁死受控网关（保留进程窗口）" = "Controlled Gateway locked down (process window kept)";
 "已阻断" = "Blocked";
 "已阻断断流" = "Traffic Cut & Blocked";
+"已阻断本机直连回退" = "Direct Host Fallback Blocked";
 "已静默切换至 ChatGPT 槽位 %@（Desktop 与 Codex CLI 已同步）。" = "Silently switched to ChatGPT Slot %@ (Desktop and Codex CLI synced).";
 "已静默切换至 ChatGPT 槽位 %lld（Desktop 与 Codex CLI 已同步）。" = "Silently switched to ChatGPT Slot %lld (Desktop and Codex CLI synced).";
 "已静默切换至 ChatGPT 槽位 %llu（Desktop 与 Codex CLI 已同步）。" = "Silently switched to ChatGPT Slot %llu (Desktop and Codex CLI synced).";
@@ -3580,7 +3624,9 @@
 "当前处于「复用本机外部 VPN」模式。选择“核验并启用”将校验「%lld」端到端连通后把受控 AI 切换至独立内置隧道。" = "Currently using Host External VPN. Choosing Verify & Enable checks end-to-end reachability of \"%lld\" and switches controlled AI traffic to the dedicated built-in tunnel.";
 "当前处于「复用本机外部 VPN」模式。选择“核验并启用”将校验「%llu」端到端连通后把受控 AI 切换至独立内置隧道。" = "Currently using Host External VPN. Choosing Verify & Enable checks end-to-end reachability of \"%llu\" and switches controlled AI traffic to the dedicated built-in tunnel.";
 "当前处于「独立内置 VPN」模式但独立隧道尚未启动；为保护隐私已拒绝回退本机网络探测" = "In \"Built-in VPN\" mode, but the dedicated tunnel is not started yet; fallback to host network probing refused to protect privacy";
+"当前处于「独立内置 VPN」模式但私有隧道尚未运行；为保护真实 IP 隐私已拒绝本机直连探测，受控 AI 网关保持 0 字节阻断。" = "Built-in Isolated VPN mode is selected, but the private tunnel is not running; direct host probing is refused to protect your real IP, and the Controlled AI Gateway remains blocked at 0 bytes.";
 "当前处于「独立内置 VPN」模式，受控 AI 进程运行在仅允许本地环回代理的 Seatbelt 沙箱内，直连 UDP/STUN 已被强制阻断，绝不使用本机外部 VPN 网卡进行错位采样。" = "In \"Built-in VPN\" mode, managed AI processes run inside a loopback-only Seatbelt sandbox where direct UDP/STUN is blocked; external host VPN interfaces are never sampled by mistake.";
+"当前处于本机物理网络直连（未开启有效 VPN）" = "Direct Physical Host Network Active (No Effective VPN Enabled)";
 "当前实时" = "Live Now";
 "当前实测出口" = "Measured Egress";
 "当前实测出口 IP（%@）属于槽位 %@ 的专属 IP！您尚未切换 VPN 节点，已锁死启动以防串号关联。" = "Live egress IP (%@) is the dedicated IP bound to Slot %@! Launch is locked until you switch VPN nodes to prevent cross-account correlation.";
@@ -3723,10 +3769,14 @@
 "待优化项：%@。对齐本机时区或切至原生家宽节点可显著降低风控概率。" = "Suggested improvements: %@. Aligning host timezone or switching to a native residential node markedly lowers risk.";
 "待优化项：%lld。对齐本机时区或切至原生家宽节点可显著降低风控概率。" = "Suggested improvements: %lld. Aligning host timezone or switching to a native residential node markedly lowers risk.";
 "待优化项：%llu。对齐本机时区或切至原生家宽节点可显著降低风控概率。" = "Suggested improvements: %llu. Aligning host timezone or switching to a native residential node markedly lowers risk.";
+"待保存入槽" = "Unsaved Active Login";
 "待刷新" = "Pending Refresh";
 "待同步" = "Pending Sync";
 "待命" = "Standby";
 "待存槽" = "Unsaved to Slot";
+"待导入至空槽：%@ · 无损保留专属缓存桶、去重 5 类设备标识并执行四槽完整性自检。" = "Target empty slot(s): %@ · Preserves per-slot caches losslessly, deduplicates 5 device IDs, and runs 4-slot integrity audit.";
+"待导入至空槽：%lld · 无损保留专属缓存桶、去重 5 类设备标识并执行四槽完整性自检。" = "Target empty slot(s): %lld · Preserves per-slot caches losslessly, deduplicates 5 device IDs, and runs 4-slot integrity audit.";
+"待导入至空槽：%llu · 无损保留专属缓存桶、去重 5 类设备标识并执行四槽完整性自检。" = "Target empty slot(s): %llu · Preserves per-slot caches losslessly, deduplicates 5 device IDs, and runs 4-slot integrity audit.";
 "待就绪" = "Getting Ready";
 "待归档源目录不可读" = "Source directory to archive is unreadable";
 "待归槽" = "Unassigned";
@@ -4482,6 +4532,7 @@
 "未完成核验项：%lld" = "Incomplete checks: %lld";
 "未完成核验项：%llu" = "Incomplete checks: %llu";
 "未就绪" = "Not Ready";
+"未开启有效外部 VPN" = "No Active External VPN";
 "未开启（建议开启）" = "Off (Recommended On)";
 "未归入当前路径" = "Not grouped into current path";
 "未归档" = "Unarchived";
@@ -4683,8 +4734,16 @@
 "本机当前已登录「%@」，各已存档槽位均受保护未覆盖。" = "Currently signed in as \"%@\"; all archived slots remain protected and untouched.";
 "本机当前已登录「%lld」，各已存档槽位均受保护未覆盖。" = "Currently signed in as \"%lld\"; all archived slots remain protected and untouched.";
 "本机当前已登录「%llu」，各已存档槽位均受保护未覆盖。" = "Currently signed in as \"%llu\"; all archived slots remain protected and untouched.";
+"本机当前登录「%@」与已存槽位 %@ 为同一账号，可一键对齐并刷新槽位 %@（不会重复占用其他空槽）。" = "Currently signed-in account \"%@\" matches archived Slot %@; align and refresh Slot %@ directly without duplicating into another slot.";
+"本机当前登录「%@」与已存槽位 %@ 为同一账号，可一键对齐并刷新槽位 %lld（不会重复占用其他空槽）。" = "Currently signed-in account \"%@\" matches archived Slot %@; align and refresh Slot %lld directly without duplicating into another slot.";
+"本机当前登录「%@」与已存槽位 %lld 为同一账号，可一键对齐并刷新槽位 %@（不会重复占用其他空槽）。" = "Currently signed-in account \"%@\" matches archived Slot %lld; align and refresh Slot %@ directly without duplicating into another slot.";
+"本机当前登录「%@」与已存槽位 %lld 为同一账号，可一键对齐并刷新槽位 %lld（不会重复占用其他空槽）。" = "Currently signed-in account \"%@\" matches archived Slot %lld; align and refresh Slot %lld directly without duplicating into another slot.";
 "本机当前登录「%@」，原槽位 %@ 已存档旧号完好保留（未被覆盖）。" = "Currently signed in as \"%@\"; Slot %@'s archived account remains intact and untouched.";
 "本机当前登录「%@」，原槽位 %lld 已存档旧号完好保留（未被覆盖）。" = "Currently signed in as \"%@\"; Slot %lld's archived account remains intact and untouched.";
+"本机当前登录「%lld」与已存槽位 %@ 为同一账号，可一键对齐并刷新槽位 %@（不会重复占用其他空槽）。" = "Currently signed-in account \"%lld\" matches archived Slot %@; align and refresh Slot %@ directly without duplicating into another slot.";
+"本机当前登录「%lld」与已存槽位 %@ 为同一账号，可一键对齐并刷新槽位 %lld（不会重复占用其他空槽）。" = "Currently signed-in account \"%lld\" matches archived Slot %@; align and refresh Slot %lld directly without duplicating into another slot.";
+"本机当前登录「%lld」与已存槽位 %lld 为同一账号，可一键对齐并刷新槽位 %@（不会重复占用其他空槽）。" = "Currently signed-in account \"%lld\" matches archived Slot %lld; align and refresh Slot %@ directly without duplicating into another slot.";
+"本机当前登录「%lld」与已存槽位 %lld 为同一账号，可一键对齐并刷新槽位 %lld（不会重复占用其他空槽）。" = "Currently signed-in account \"%lld\" matches archived Slot %lld; align and refresh Slot %lld directly without duplicating into another slot.";
 "本机当前登录「%lld」，原槽位 %@ 已存档旧号完好保留（未被覆盖）。" = "Currently signed in as \"%lld\"; Slot %@'s archived account remains intact and untouched.";
 "本机当前登录「%lld」，原槽位 %lld 已存档旧号完好保留（未被覆盖）。" = "Currently signed in as \"%lld\"; Slot %lld's archived account remains intact and untouched.";
 "本机当前登录：" = "Current local login: ";
@@ -4698,6 +4757,8 @@
 "本机时区已读取；出口时区核对暂未完成" = "Local timezone read; egress timezone check pending";
 "本机时间读取失败，未生成基线。" = "Failed to read local time; baseline not generated.";
 "本机服务" = "Local Service";
+"本机物理直连 · 未开启 VPN" = "Direct Network · VPN Off";
+"本机物理直连（无 VPN）" = "Direct Host (No VPN)";
 "本机端点待确认" = "Local endpoint pending confirmation";
 "本机系统时区" = "Local System Timezone";
 "本机网卡 %@" = "Local interface %@";
@@ -4840,6 +4901,7 @@
 "查看出口 IP 深度画像与环境诊断" = "Inspect egress IP intelligence & environment diagnostics";
 "查看原版可导入资料" = "View Importable Original Profiles";
 "查看和筛选关键运行事件、网关记录与诊断导出包。" = "View and filter key runtime events, gateway logs, and diagnostic export bundles.";
+"查看四槽自检报告" = "View 4-Slot Audit";
 "查看实时连接与后台进程状态" = "View live connections & background processes";
 "查看实时链路拓扑、受控 AI 进程活动及网络连接详情。" = "Inspect live link topology, controlled AI process activity, and network connection details.";
 "查看工具操作记录…" = "View Operation Logs…";
@@ -4899,6 +4961,7 @@
 "桌面应用内置" = "Built into Desktop App";
 "桌面应用内置组件" = "Desktop App Built-in Component";
 "桌面应用来源；Chromium 组件与 MCP 工具独立分组。\n" = "Desktop app sources; Chromium helpers and MCP tools are grouped separately.\n";
+"桌面核心三件套" = "Desktop Core Credentials";
 "桌面端与 CLI 已绑定此槽位 · 可受控启动" = "Desktop & CLI bound to this slot · Ready for controlled launch";
 "桌面端与 CLI 当前正在使用此槽位" = "Desktop & CLI are currently using this slot";
 "桌面端与 CLI 版本" = "Desktop & CLI Versions";
@@ -4966,6 +5029,9 @@
 "检测到外部云端路由环境变量 %lld，为防止跨槽位账号串流已拒绝启动" = "Detected external cloud routing environment variable %lld; refused to launch to prevent cross-slot routing leakage";
 "检测到外部云端路由环境变量 %llu，为防止跨槽位账号串流已拒绝启动" = "Detected external cloud routing environment variable %llu; refused to launch to prevent cross-slot routing leakage";
 "检测到外部切号工具正在操作 ~/.codex 锁文件，为防止凭据撞车已拒绝切换" = "Detected an external account switcher locking ~/.codex; switch refused to prevent credential collision";
+"检测到外部切换器还有 %@ 个已登录账号可直接无损导入" = "Detected %@ signed-in external switcher account(s) ready for lossless import";
+"检测到外部切换器还有 %lld 个已登录账号可直接无损导入" = "Detected %lld signed-in external switcher account(s) ready for lossless import";
+"检测到外部切换器还有 %llu 个已登录账号可直接无损导入" = "Detected %llu signed-in external switcher account(s) ready for lossless import";
 "检测到外部切换的新账号 · 待同步归槽" = "External Account Switch Detected · Assign to Slot";
 "检测到外部认证环境变量 %@，为防止跨槽位凭证污染已拒绝启动受控 Claude CLI" = "Detected external auth environment variable %@; refused to launch controlled Claude CLI to prevent cross-slot credential contamination";
 "检测到外部认证环境变量 %lld，为防止跨槽位凭证污染已拒绝启动受控 Claude CLI" = "Detected external auth environment variable %lld; refused to launch controlled Claude CLI to prevent cross-slot credential contamination";
@@ -4973,6 +5039,9 @@
 "检测到多个 Claude 桌面主进程，请保留单个实例后再读取" = "Multiple main Claude desktop processes detected. Keep a single instance before reading";
 "检测到多个运行中的代理候选" = "Multiple running proxy candidates detected";
 "检测到异国/国内 DNS 泄漏" = "Cross-region or domestic DNS leak detected";
+"检测到当前登录账号属于已存槽位 %@ · 待对齐" = "Currently signed-in account matches archived Slot %@ · Ready to Align";
+"检测到当前登录账号属于已存槽位 %lld · 待对齐" = "Currently signed-in account matches archived Slot %lld · Ready to Align";
+"检测到当前登录账号属于已存槽位 %llu · 待对齐" = "Currently signed-in account matches archived Slot %llu · Ready to Align";
 "检测到新版本应用，需同步升级后台运行组件" = "New app version detected; background runtime components require an upgrade";
 "检测到未受控实例" = "Unmanaged Instance Detected";
 "检测到未受控的来源实例" = "Uncontrolled source instance detected";
@@ -5191,6 +5260,7 @@
 "正在实时读取当前出口公网 IP、所属城市与运营商 ASN 并逐项核验槽位 %lld…" = "Reading live public IP, city, and ISP ASN to verify Slot %lld…";
 "正在实时读取当前出口公网 IP、所属城市与运营商 ASN 并逐项核验槽位 %llu…" = "Reading live public IP, city, and ISP ASN to verify Slot %llu…";
 "正在实测出口、DNS、WebRTC 与服务响应…" = "Testing egress, DNS, WebRTC, and service responses…";
+"正在导入并自检…" = "Importing & Self-Checking…";
 "正在导出…" = "Exporting…";
 "正在并发取证…" = "Collecting evidence concurrently…";
 "正在并发向 Akamai 与 Google 权威 NS 发起回显查询…" = "Querying Akamai and Google authoritative name servers concurrently…";
@@ -5443,6 +5513,7 @@
 "独立内置 VPN 内核已核验（无 TUN · 不影响本机 VPN）" = "Standalone built-in VPN core verified (no TUN · does not affect system VPN)";
 "独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）" = "Managed built-in VPN sandbox forcibly blocks direct UDP/STUN (zero public exposure)";
 "独立内置 VPN 启动或连通性核验失败" = "Standalone built-in VPN startup or connectivity verification failed";
+"独立内置 VPN 尚未启动" = "Built-in Isolated VPN Not Started";
 "独立内置 VPN 尚未启动或尚未选定节点" = "Standalone built-in VPN has not started or no node is selected";
 "独立内置 VPN 模式下流量直通内置隧道，自动跳过外部 TAG 规则表核验" = "In standalone built-in VPN mode, traffic enters the built-in tunnel directly and skips external TAG ruleset checks";
 "独立内置 VPN 沙箱强制远端解析 AI 域名（不改动本机系统 DNS，零国内泄漏）" = "Standalone built-in VPN sandbox enforces remote DNS resolution for AI domains (system DNS untouched, zero domestic leaks)";
@@ -5462,6 +5533,7 @@
 "独立检测历史" = "Independent Check History";
 "独立运行" = "Standalone";
 "独立隔离" = "Isolated";
+"独立隧道尚未运行 · 已拒绝直连探测" = "Private tunnel inactive · Direct probing refused";
 "独立隧道运行中" = "Standalone Tunnel Active";
 "环境与保护状态联合复核" = "Joint Environment & Protection Verification";
 "环境与网络诊断" = "Environment & Network Diagnostics";
@@ -5644,6 +5716,7 @@
 "空槽 · 尚未保存资料" = "Empty Slot · No Profile Saved";
 "空槽 · 尚未建立资料" = "Empty Slot · No Profile Created";
 "空槽位" = "Empty Slot";
+"空槽待命" = "Empty Slot";
 "空槽待绑定" = "Empty Slot · Unbound";
 "空白登录环境（新账号）" = "Clean Sign-In Environment (New Account)";
 "空的归档条目路径" = "Empty archive entry path";
@@ -6046,6 +6119,7 @@
 "自带 VPN 服务已同步，共获取 %@ 个节点" = "Built-in VPN synced (%@ nodes fetched)";
 "自带 VPN 服务已同步，共获取 %lld 个节点" = "Built-in VPN synced (%lld nodes fetched)";
 "自带 VPN 服务已同步，共获取 %llu 个节点" = "Built-in VPN synced (%llu nodes fetched)";
+"自检发现异常" = "Audit Failed";
 "自治系统编号 (ASN)" = "Autonomous System Number (ASN)";
 "良好 · 注意环境一致" = "Good · Keep Environment Consistent";
 "节点 ID 格式无效" = "Invalid node ID format";
@@ -6354,6 +6428,7 @@
 "账号资料路径不是普通目录" = "Account profile path is not a regular directory";
 "账户" = "Account";
 "资料发布尚未完成，未清理备份" = "Profile publish incomplete; backup retained";
+"资料完整 · 指纹独立" = "Complete · Isolated IDs";
 "超时" = "Timed Out";
 "越南" = "Vietnam";
 "距离下次重置" = "Until Next Reset";
@@ -6368,6 +6443,8 @@
 "跨城瞬移阻断：槽位 %lld 固定城市为「%lld」，当前出口位于「%@」，禁止跨城跳变启动！" = "Cross-city teleport blocked: Slot %lld is pinned to \"%lld\", but current egress is in \"%@\"!";
 "跨城瞬移阻断：槽位 %lld 固定城市为「%lld」，当前出口位于「%lld」，禁止跨城跳变启动！" = "Cross-city teleport blocked: Slot %lld is pinned to \"%lld\", but current egress is in \"%lld\"!";
 "跨工具切换 · 待同步" = "External Switch · Pending Sync";
+"跨槽身份与 3 项指纹" = "Identity & 3 Fingerprints";
+"跨槽身份与 5 项指纹" = "Identity & 5 Fingerprints";
 "路径上下文已变化" = "Path context changed";
 "路径不在当前用户目录内：%@" = "Path is outside current user home directory: %@";
 "路径不在当前用户目录内：%lld" = "Path is outside current user home directory: %lld";
@@ -6607,6 +6684,7 @@
 "选中拓扑节点网络所属地址详情 · %llu" = "Selected Topology Node Jurisdiction Details · %llu";
 "选择家宽 IP 校验策略" = "Select residential IP verification policy";
 "选择此应用遇到该项风险时的处置" = "Select how this app responds when encountering this risk";
+"逐槽核验通过" = "All Slots Verified";
 "递归出口" = "Recursive Egress";
 "通知内容无效" = "Invalid notification content";
 "通知已定时静默，采样和保护继续运行" = "Notifications muted on timer; sampling and protection continue";
@@ -6837,7 +6915,9 @@
 "集合复核需要重新采集 DNS 和 WebRTC 证据" = "Set re-verification requires re-collecting DNS and WebRTC evidence";
 "集合连续基线标记缺少复核状态" = "Set continuity baseline marker missing re-verification status";
 "零串号指纹级隔离 · 独立 IndexedDB / ant-did / CLI userID · 切号自动清 ETag 缓存" = "Zero cross-contamination fingerprint isolation · Isolated IndexedDB / ant-did / CLI userID · Auto-clears ETag cache on switch";
+"零串号指纹级隔离 · 独立 IndexedDB / ant-did / CLI userID · 各槽专属缓存桶零丢失随切" = "Zero cross-contamination fingerprint isolation · Isolated IndexedDB / ant-did / CLI userID · Zero-loss per-slot cache buckets";
 "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 切号清 ETag 缓存" = "Zero cross-contamination fingerprint isolation · Auto-writes back rotated tokens · Isolated IndexedDB / installation_id · Clears ETag cache on switch";
+"零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 各槽专属缓存桶零丢失随切" = "Zero cross-contamination fingerprint isolation · Auto-writes back rotated tokens · Isolated IndexedDB / installation_id · Zero-loss per-slot cache buckets";
 "需关注" = "Attention Needed";
 "需处理" = "Action Required";
 "需处理 %@" = "Issues %@";

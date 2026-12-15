@@ -127,13 +127,40 @@ pub fn is_distinct_account_identity(
     false
 }
 
+/// Returns `true` when two account identities positively refer to the *same* account:
+/// either both supply non-empty matching `uuid`s, or neither disagrees on `uuid` and
+/// both supply non-empty matching `email`s (case-insensitive).
+pub fn is_same_account_identity(
+    a_uuid: Option<&str>,
+    a_email: Option<&str>,
+    b_uuid: Option<&str>,
+    b_email: Option<&str>,
+) -> bool {
+    fn norm(opt: Option<&str>) -> Option<&str> {
+        opt.map(str::trim).filter(|s| !s.is_empty())
+    }
+    if let (Some(au), Some(bu)) = (norm(a_uuid), norm(b_uuid)) {
+        return au.eq_ignore_ascii_case(bu);
+    }
+    if let (Some(ae), Some(be)) = (norm(a_email), norm(b_email)) {
+        return ae.eq_ignore_ascii_case(be);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn distinct_account_identity_compares_uuid_then_email() {
+    fn distinct_and_same_account_identity_compare_uuid_then_email() {
         assert!(is_distinct_account_identity(
+            Some("5fdc8356-1111-2222-3333-444444444444"),
+            Some("old@example.com"),
+            Some("96135c64-aaaa-bbbb-cccc-dddddddddddd"),
+            Some("old@example.com"),
+        ));
+        assert!(!is_same_account_identity(
             Some("5fdc8356-1111-2222-3333-444444444444"),
             Some("old@example.com"),
             Some("96135c64-aaaa-bbbb-cccc-dddddddddddd"),
@@ -145,6 +172,19 @@ mod tests {
             Some("5FDC8356-1111-2222-3333-444444444444"),
             Some("changed-alias@example.com"),
         ));
+        assert!(is_same_account_identity(
+            Some("5fdc8356-1111-2222-3333-444444444444"),
+            Some("old@example.com"),
+            Some("5FDC8356-1111-2222-3333-444444444444"),
+            Some("changed-alias@example.com"),
+        ));
+        assert!(is_same_account_identity(
+            None,
+            Some("Slot-A@Example.com"),
+            None,
+            Some("slot-a@example.com"),
+        ));
+        assert!(!is_same_account_identity(None, None, None, None));
         assert!(is_distinct_account_identity(
             None,
             Some("slot-a@example.com"),

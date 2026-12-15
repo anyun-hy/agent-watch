@@ -84,6 +84,7 @@ final class MonitorStore: ObservableObject {
     private var refreshGate = MonitorRefreshGate()
     private var notificationRequestGeneration = 0
     private var lastObservedLiveExitIP: String?
+    private var lastObservedLiveVpnMode: String?
     init(leakChecks: LeakCheckStore? = nil, aiChecks: AIProbeStore? = nil, switcher: SwitcherStore? = nil) {
         self.leakChecks = leakChecks ?? LeakCheckStore()
         self.aiChecks = aiChecks ?? AIProbeStore()
@@ -711,8 +712,16 @@ final class MonitorStore: ObservableObject {
         // receipt marked incomplete until an unrelated later clock tick.
         advanceClock(at: now)
         var liveExitChanged = false
+        var liveModeChanged = false
         if let currentLive = liveEgress {
             let liveIP = currentLive.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            let liveMode = currentLive.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !liveMode.isEmpty {
+                if let prevMode = lastObservedLiveVpnMode, prevMode != liveMode {
+                    liveModeChanged = true
+                }
+                lastObservedLiveVpnMode = liveMode
+            }
             if !liveIP.isEmpty {
                 let previousLiveIP = lastObservedLiveExitIP
                 lastObservedLiveExitIP = liveIP
@@ -721,16 +730,26 @@ final class MonitorStore: ObservableObject {
                 }
                 if !initializing {
                     ipIntel.noteLiveExit(liveIP)
+                    if (liveExitChanged || liveModeChanged), !switcher.isFixture, !aiChecks.all.running {
+                        aiChecks.start(.all)
+                    }
                 }
-                if automatic, liveExitChanged {
+                if automatic, (liveExitChanged || liveModeChanged) {
                     switcher.invalidateCurrentEnvironmentRequest()
                 }
                 if !hadLiveEgress,
                    transition != .changed,
+                   !liveModeChanged,
                    liveIP == currentEnvironmentExitIP(switcher.currentEnvironment),
                    let enriched = currentEnvironmentRefreshContext() {
                     environmentRefreshScheduler.adoptEquivalentContext(enriched)
                 }
+            }
+        } else if hadLiveEgress {
+            lastObservedLiveExitIP = nil
+            lastObservedLiveVpnMode = nil
+            if automatic {
+                switcher.invalidateCurrentEnvironmentRequest()
             }
         }
         if automatic && transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
@@ -790,9 +809,20 @@ final class MonitorStore: ObservableObject {
             return nil
         }
         let ip = candidate.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        let age = now.timeIntervalSince1970 - candidate.observed_at
         guard !ip.isEmpty,
               candidate.observed_at.isFinite,
-              now.timeIntervalSince1970 - candidate.observed_at >= -5 else {
+              age >= -5,
+              age <= 600 else {
+            return nil
+        }
+        let candMode = candidate.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if managedVpn.mode == .managed {
+            guard candMode == "managed",
+                  managedVpn.runtime?.state == "running" else {
+                return nil
+            }
+        } else if candMode == "managed" {
             return nil
         }
         return candidate
@@ -938,7 +968,8 @@ final class MonitorStore: ObservableObject {
             proxyContext: currentDiagnosticContext(),
             liveEgress: liveEgress,
             vpnEpochKey: currentVpnEpochKey(),
-            fallbackExitIP: currentEnvironmentExitIP(switcher.currentEnvironment)
+            fallbackExitIP: currentEnvironmentExitIP(switcher.currentEnvironment),
+            vpnSourceMode: managedVpn.mode == .managed ? "managed" : "external"
         )
     }
     private func context(from value: ProxySnapshot?) -> String? {

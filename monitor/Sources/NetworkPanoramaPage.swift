@@ -21,8 +21,35 @@ struct NetworkPanoramaPage: View {
     @State private var apiKeyDraft = ""
 
     private var style: InspectorStyle { InspectorStyle(p: p) }
-    private var anyRunning: Bool {
-        ipIntel.isRunning || aiChecks.all.running || leakChecks.dns.running || leakChecks.rtc.running
+    private var isManagedVpnInactive: Bool {
+        store.managedVpn.mode == .managed && store.managedVpn.runtime?.state != "running"
+    }
+
+    private var activeCurrentExitIP: String? {
+        if isManagedVpnInactive { return nil }
+        if let custom = ipIntel.customQueryIP, !custom.isEmpty { return custom }
+        if let liveIP = store.liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines), !liveIP.isEmpty {
+            return liveIP
+        }
+        if let envIP = store.switcher.currentEnvironment?.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines), !envIP.isEmpty {
+            return envIP
+        }
+        return ipIntel.currentExitIP.isEmpty ? nil : ipIntel.currentExitIP
+    }
+
+    private func matchedAIProbeResult(_ state: AIProbeState, targetIP: String?) -> AIProbeResult? {
+        guard !isManagedVpnInactive, let res = state.result else { return nil }
+        if let custom = ipIntel.customQueryIP, !custom.isEmpty {
+            return res
+        }
+        let probeIP = res.exitIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let target = targetIP?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !target.isEmpty,
+           !probeIP.isEmpty,
+           probeIP != target {
+            return nil
+        }
+        return res
     }
 
     private var effectiveAIState: AIProbeState {
@@ -328,14 +355,24 @@ struct NetworkPanoramaPage: View {
         let detail: String
     }
 
+    private var anyRunning: Bool {
+        ipIntel.isRunning || aiChecks.all.running || leakChecks.dns.running || leakChecks.rtc.running
+    }
+
     private var claudeSafetyVerdictBanner: some View {
-        let report = ipIntel.currentReport
-        let aiResult = effectiveAIState.result
+        let targetIP = activeCurrentExitIP
+        let report: IpIntelReport? = {
+            guard !isManagedVpnInactive, let candidate = ipIntel.currentReport, candidate.isComplete else { return nil }
+            guard let target = targetIP else { return candidate }
+            return (candidate.ip == target || candidate.query == target) ? candidate : nil
+        }()
+        let aiResult = matchedAIProbeResult(effectiveAIState, targetIP: targetIP)
         let dnsVerdict = leakChecks.dns.verdict
         let rtcVerdict = leakChecks.rtc.verdict
 
         let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "IR", "KP"]
-        let exitCountry = (report?.countryCode ?? aiResult?.countryCode ?? "").uppercased()
+        let liveCC = (store.liveEgress?.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let exitCountry = (report?.countryCode ?? aiResult?.countryCode ?? liveCC).uppercased()
         let regCountry = (report?.registered_country_code ?? "").uppercased()
 
         let regionPillar: SafetyPillar = {
@@ -474,24 +511,18 @@ struct NetworkPanoramaPage: View {
             GridItem(.flexible(minimum: 220), spacing: 12),
             GridItem(.flexible(minimum: 220), spacing: 12)
         ]
-        let activeExitIP: String? = {
-            if let custom = ipIntel.customQueryIP, !custom.isEmpty { return custom }
-            if let liveIP = store.liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines), !liveIP.isEmpty {
-                return liveIP
-            }
-            if let envIP = store.switcher.currentEnvironment?.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines), !envIP.isEmpty {
-                return envIP
-            }
-            return ipIntel.currentExitIP.isEmpty ? nil : ipIntel.currentExitIP
-        }()
+        let activeExitIP = activeCurrentExitIP
         let report: IpIntelReport? = {
-            guard let candidate = ipIntel.currentReport, candidate.isComplete else { return nil }
+            guard !isManagedVpnInactive, let candidate = ipIntel.currentReport, candidate.isComplete else { return nil }
             guard let target = activeExitIP else { return candidate }
             return (candidate.ip == target || candidate.query == target) ? candidate : nil
         }()
         let scoreVal = report?.score?.value
-        let scoreColor = scoreTint(scoreVal)
+        let scoreColor = isManagedVpnInactive ? p.amber : scoreTint(scoreVal)
         let fallbackPuritySubtitle: String = {
+            if isManagedVpnInactive {
+                return "独立隧道尚未运行 · 已拒绝直连探测"
+            }
             if let r = report {
                 return "\(r.usage?.native_label ?? "待核验") · \(r.usage?.label ?? r.ip ?? "")"
             }
@@ -504,8 +535,10 @@ struct NetworkPanoramaPage: View {
             return parts.isEmpty ? "多源风控与滥用率评估" : parts.joined(separator: " · ")
         }()
 
+        let matchedAI = matchedAIProbeResult(effectiveAIState, targetIP: activeExitIP)
+        let aiStaleForCurrentExit = !isManagedVpnInactive && effectiveAIState.result != nil && matchedAI == nil
         let aiVerdict = effectiveAIState.verdict
-        let aiColor = style.verdictColor(aiVerdict.state)
+        let aiColor = isManagedVpnInactive ? p.amber : (aiStaleForCurrentExit ? p.secondary : style.verdictColor(aiVerdict.state))
 
         let dnsVerdict = leakChecks.dns.verdict
         let dnsColor = style.verdictColor(dnsVerdict.state)
@@ -519,10 +552,15 @@ struct NetworkPanoramaPage: View {
                     store.panoramaFocus = store.panoramaFocus == .ipIntel ? .all : .ipIntel
                 }
             } label: {
-                let passed = (scoreVal ?? 0) >= 80 && !ipIntel.isRunning
+                let passed = !isManagedVpnInactive && (scoreVal ?? 0) >= 80 && !ipIntel.isRunning
+                let purityTitle: String = {
+                    if isManagedVpnInactive { return "内置 VPN 未启动" }
+                    if let s = scoreVal { return "\(s) / 100 · \(report?.score?.label ?? "")" }
+                    return ipIntel.isRunning ? "正在评估…" : "待扫描"
+                }()
                 kpiCard(
                     index: "01 · 出口纯净度",
-                    title: scoreVal.map { "\($0) / 100 · \(report?.score?.label ?? "")" } ?? (ipIntel.isRunning ? "正在评估…" : "待扫描"),
+                    title: purityTitle,
                     subtitle: fallbackPuritySubtitle,
                     symbol: "shield.lefthalf.filled.badge.checkmark",
                     tint: scoreColor,
@@ -538,14 +576,26 @@ struct NetworkPanoramaPage: View {
                     store.panoramaFocus = store.panoramaFocus == .aiEndpoints ? .all : .aiEndpoints
                 }
             } label: {
-                let endpoints = effectiveAIState.result?.endpoints ?? []
+                let endpoints = matchedAI?.endpoints ?? []
                 let okCount = endpoints.filter { $0.status == "responded" && ($0.httpStatus == 200 || $0.httpStatus == 401) }.count
                 let colo = endpoints.compactMap(\.colo).first(where: { !$0.isEmpty }) ?? report?.edge_trace?.colo ?? ""
-                let passed = !effectiveAIState.running && !endpoints.isEmpty && okCount == endpoints.count
+                let passed = !isManagedVpnInactive && !effectiveAIState.running && !endpoints.isEmpty && okCount == endpoints.count
+                let aiTitle: String = {
+                    if isManagedVpnInactive { return "内置 VPN 未启动" }
+                    if effectiveAIState.running { return "正在并发探测…" }
+                    if aiStaleForCurrentExit { return "出口已切换 · 待重测" }
+                    return endpoints.isEmpty ? aiVerdict.title : "\(okCount)/\(endpoints.count) 端点正常响应"
+                }()
+                let aiSubtitle: String = {
+                    if isManagedVpnInactive { return "启动独立节点后自动核验 AI 连通性" }
+                    if aiStaleForCurrentExit { return "上一轮出口结果已失效，正在切换至新出口" }
+                    if !colo.isEmpty { return "Cloudflare 落地 \(colo) · \(matchedAI?.exitIP ?? "已响应")" }
+                    return aiVerdict.detail
+                }()
                 kpiCard(
                     index: "02 · AI 全端点连通",
-                    title: effectiveAIState.running ? "正在并发探测…" : (endpoints.isEmpty ? aiVerdict.title : "\(okCount)/\(endpoints.count) 端点正常响应"),
-                    subtitle: !colo.isEmpty ? "Cloudflare 落地 \(colo) · \(effectiveAIState.result?.exitIP ?? "已响应")" : aiVerdict.detail,
+                    title: aiTitle,
+                    subtitle: aiSubtitle,
                     symbol: "sparkles.rectangle.stack",
                     tint: aiColor,
                     passed: passed,

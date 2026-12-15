@@ -474,27 +474,19 @@ fn sample_launch_egress<T: Transport>(
         }
     }
 
-    let resolved_proxy = audit
-        .pointer("/display_facts/local/verified_proxy_url")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            (config.effective_vpn_source_mode() == VpnSourceMode::Managed)
-                .then(|| managed_vpn::read_runtime_state(storage).upstream_endpoint)
-                .flatten()
-                .filter(|s| !s.trim().is_empty())
-                .map(|addr| {
-                    if addr.starts_with("http://") || addr.starts_with("https://") {
-                        addr
-                    } else {
-                        format!("http://{addr}")
-                    }
-                })
-        })
-        .or_else(|| {
-            (!config.proxy_url.trim().is_empty()).then(|| config.proxy_url.trim().to_string())
-        });
+    let is_managed_mode = config.effective_vpn_source_mode() == VpnSourceMode::Managed;
+    let resolved_proxy = if is_managed_mode {
+        managed_vpn::active_upstream_endpoint(storage)
+    } else {
+        audit
+            .pointer("/display_facts/local/verified_proxy_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                (!config.proxy_url.trim().is_empty()).then(|| config.proxy_url.trim().to_string())
+            })
+    };
 
     if let Some(ref proxy) = resolved_proxy {
         let receipt = network.fast_egress_via(Some(proxy.as_str()));
@@ -503,6 +495,15 @@ fn sample_launch_egress<T: Transport>(
             data["upstream_endpoint"] = json!(proxy);
             return data;
         }
+    }
+    if is_managed_mode {
+        return json!({
+            "state": "unknown",
+            "error": "managed_vpn_inactive",
+            "observed_at": now,
+            "via_controlled_path": false,
+            "source": "managed-vpn（未启动，已拒绝本机直连回退）"
+        });
     }
 
     let receipt = network.fast_egress();

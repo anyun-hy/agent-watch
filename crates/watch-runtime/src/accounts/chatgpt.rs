@@ -323,18 +323,35 @@ fn status_receipt<R: ReadRunner>(
     let current = if in_place_changed { None } else { raw_current };
 
     let active_unassigned = if in_place_changed {
+        let matching_existing_slot = (active_auth.login_state == "logged_in").then(|| {
+            Slot::ALL.into_iter().find(|&s| {
+                Some(s) != bundle_slot
+                    && crate::accounts::chatgpt_bundle::has_saved_bundle(store, s)
+                    && crate::accounts::chatgpt_bundle::read_bundle_metadata(store, s).is_some_and(|m| {
+                        agent_watch_core::account::is_same_account_identity(
+                            None,
+                            m.email.as_deref(),
+                            None,
+                            active_auth.email.as_deref(),
+                        )
+                    })
+            })
+        }).flatten();
         let empty_slot = [Slot::B, Slot::C, Slot::D, Slot::A]
             .into_iter()
             .find(|&s| !crate::accounts::chatgpt_bundle::has_saved_bundle(store, s))
             .map(|s| s.label().to_owned());
-        let recommended_slot = empty_slot.clone().unwrap_or_else(|| {
-            Slot::ALL
-                .into_iter()
-                .find(|&s| Some(s) != bundle_slot)
-                .unwrap_or(Slot::B)
-                .label()
-                .to_owned()
-        });
+        let recommended_slot = matching_existing_slot
+            .map(|s| s.label().to_owned())
+            .or_else(|| empty_slot.clone())
+            .unwrap_or_else(|| {
+                Slot::ALL
+                    .into_iter()
+                    .find(|&s| Some(s) != bundle_slot)
+                    .unwrap_or(Slot::B)
+                    .label()
+                    .to_owned()
+            });
         let prev_label = bundle_slot
             .and_then(|s| crate::accounts::chatgpt_bundle::read_bundle_metadata(store, s))
             .and_then(|m| m.email.or(m.display_name));
@@ -349,6 +366,7 @@ fn status_receipt<R: ReadRunner>(
             "previous_slot": bundle_slot.map(|s| s.label()),
             "previous_slot_label": prev_label,
             "recommended_slot": recommended_slot,
+            "matching_existing_slot": matching_existing_slot.map(|s| s.label()),
             "empty_slot": empty_slot,
             "legacy_current": Value::Null,
             "legacy_backup_slot": Value::Null,

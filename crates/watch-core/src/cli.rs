@@ -110,6 +110,7 @@ impl Request {
                     "save",
                     "unbind",
                     "reconcile",
+                    "sync-legacy",
                     "reset-cli",
                     "switch",
                     "check",
@@ -255,7 +256,7 @@ impl Request {
             let action = request.action.as_deref();
             let product = request.value("product").unwrap_or("claude");
             match (product, action) {
-                ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "reconcile" | "reset-cli" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
+                ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
                 ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "reconcile" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
                 _ => return Err(invalid()),
             }
@@ -267,7 +268,7 @@ impl Request {
                 positionals.remove(0);
             }
             if (matches!(action, Some("save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
-                || (matches!(action, Some("identity" | "current" | "check" | "prune-cli")) && request.target.is_some())
+                || (matches!(action, Some("identity" | "current" | "check" | "prune-cli" | "sync-legacy")) && request.target.is_some())
                 || (request.value("product") == Some("chatgpt")
                     && matches!(action, Some("status" | "switch"))
                     && (action == Some("switch")) != request.target.is_some()) {
@@ -531,6 +532,11 @@ mod cli_target_contracts {
             reconcile.require_apply().unwrap();
             assert!(parse(&["account", "reconcile", "--product", product, "--apply"]).is_err());
         }
+        let sync_leg = parse(&["account", "sync-legacy", "--product", "claude", "--apply"]).unwrap();
+        assert_eq!(sync_leg.action.as_deref(), Some("sync-legacy"));
+        sync_leg.require_apply().unwrap();
+        assert!(parse(&["account", "sync-legacy", "B", "--product", "claude", "--apply"]).is_err());
+        assert!(parse(&["account", "sync-legacy", "--product", "chatgpt", "--apply"]).is_err());
         for args in [&["account","recover","--product","chatgpt"][..],
                      &["account","identity","B","--product","chatgpt"],
                      &["account","identity","A","--product","claude"],
