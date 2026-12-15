@@ -84,6 +84,16 @@ fn definition_inner_with_limits(
     logs: Option<&Path>,
     with_limits: bool,
 ) -> Result<Vec<u8>> {
+    definition_inner_with_process_type(engine, supervised, logs, with_limits, "Standard")
+}
+
+fn definition_inner_with_process_type(
+    engine: &Path,
+    supervised: bool,
+    logs: Option<&Path>,
+    with_limits: bool,
+    process_type: &str,
+) -> Result<Vec<u8>> {
     let collector = engine
         .parent()
         .ok_or_else(|| err("invalid_runtime", "运行目录无效"))?
@@ -119,7 +129,7 @@ fn definition_inner_with_limits(
         })
         .transpose()?
         .unwrap_or_default();
-    Ok(format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{LABEL}</string><key>ProgramArguments</key><array>{prefix}<string>{escaped}</string><string>daemon</string><string>--apply</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer><key>ProcessType</key><string>Background</string>{limits}{logs}</dict></plist>\n").into_bytes())
+    Ok(format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{LABEL}</string><key>ProgramArguments</key><array>{prefix}<string>{escaped}</string><string>daemon</string><string>--apply</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer><key>ProcessType</key><string>{process_type}</string>{limits}{logs}</dict></plist>\n").into_bytes())
 }
 
 fn ensure_agent_logs(store: &StateStore, uid: u32) -> Result<()> {
@@ -663,23 +673,38 @@ pub fn recover<E: FixedCommandExecutor>(
     let engine_path = runtime.join("watch-engine");
     let supervised_expected = expected.contains_key(crate::native_listener::SCRIPT);
     let logs_dir = store.paths.watch().join("logs");
-    let mut allowed_definitions = vec![
-        definition_inner_with_limits(&engine_path, supervised_expected, None, true)?,
-        definition_inner_with_limits(&engine_path, supervised_expected, None, false)?,
-    ];
-    if supervised_expected {
-        allowed_definitions.push(definition_inner_with_limits(
+    let mut allowed_definitions = Vec::with_capacity(8);
+    for proc_type in ["Standard", "Background"] {
+        allowed_definitions.push(definition_inner_with_process_type(
             &engine_path,
+            supervised_expected,
+            None,
             true,
-            Some(&logs_dir),
-            true,
+            proc_type,
         )?);
-        allowed_definitions.push(definition_inner_with_limits(
+        allowed_definitions.push(definition_inner_with_process_type(
             &engine_path,
-            true,
-            Some(&logs_dir),
+            supervised_expected,
+            None,
             false,
+            proc_type,
         )?);
+        if supervised_expected {
+            allowed_definitions.push(definition_inner_with_process_type(
+                &engine_path,
+                true,
+                Some(&logs_dir),
+                true,
+                proc_type,
+            )?);
+            allowed_definitions.push(definition_inner_with_process_type(
+                &engine_path,
+                true,
+                Some(&logs_dir),
+                false,
+                proc_type,
+            )?);
+        }
     }
     if actual_plist != previous_plist
         && !allowed_definitions

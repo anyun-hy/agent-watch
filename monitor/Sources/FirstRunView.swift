@@ -7,8 +7,13 @@ struct MonitorEntryView: View {
     @ObservedObject var initialization: FirstRunInitialization
     var body: some View {
         Group {
-            if initialization.entered { MonitorView(store: store) }
-            else { FirstRunView(store: store, initialization: initialization) }
+            if initialization.entered {
+                MonitorView(store: store)
+                    .id("monitor-main-split-root")
+            } else {
+                FirstRunView(store: store, initialization: initialization)
+                    .id("first-run-onboarding-root")
+            }
         }
         .task { await initialization.start() }
     }

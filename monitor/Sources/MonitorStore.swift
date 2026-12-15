@@ -490,6 +490,9 @@ final class MonitorStore: ObservableObject {
             )
             return
         }
+        // Detach the modal update sheet immediately once the detached installer takes over,
+        // so external SIGTERM never catches the main NSWindow with an attached sheet hierarchy.
+        showUpdateSheet = false
         try? await Task.sleep(nanoseconds: 12_000_000_000)
         updateProgressTask?.cancel()
         updateProgressTask = nil

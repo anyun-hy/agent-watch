@@ -2815,8 +2815,11 @@ pub fn resolve_effective_probe_route_from_facts(
     EffectiveProbeRoute::DirectHost
 }
 
-/// Live host wrapper around `resolve_effective_probe_route_from_facts`.
-pub fn resolve_effective_probe_route(
+/// Zero-subprocess, non-blocking route resolver dedicated to the `claude-session-guard`
+/// authority event loop (`deliver_event_at`). Consumes the already-sampled `VpnObservation`
+/// from `vpn_observer_worker` (and `ManagedVpnRuntimeState` in Managed mode) without ever
+/// spawning `scutil`, `route`, or loopback TCP connect probes on the heartbeat authority thread.
+pub fn resolve_effective_probe_route_nonblocking(
     storage: &StateStore,
     cfg: &agent_watch_core::config::Config,
     obs: Option<&VpnObservation>,
@@ -2832,24 +2835,19 @@ pub fn resolve_effective_probe_route(
         };
         return resolve_effective_probe_route_from_facts(cfg, obs, &facts);
     }
+    resolve_effective_probe_route_from_facts(cfg, obs, &HostNetworkFacts::default())
+}
 
-    // Fast path: if `obs` already settles `ExternalProxy` or `ExternalPureTun` without needing
-    // fresh subprocess probes, resolve immediately in 0ms!
-    let quick_facts = HostNetworkFacts::default();
-    let quick = resolve_effective_probe_route_from_facts(cfg, obs, &quick_facts);
-    if matches!(
-        quick,
-        EffectiveProbeRoute::ExternalProxy { .. } | EffectiveProbeRoute::ExternalPureTun { .. }
-    ) {
-        return quick;
-    }
+fn sample_cached_host_network_facts(
+    storage: &StateStore,
+    cfg: &agent_watch_core::config::Config,
+) -> HostNetworkFacts {
+    static FACTS_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(Instant, Option<u16>, String, String, bool, HostNetworkFacts)>>,
+    > = std::sync::OnceLock::new();
+    let cache = FACTS_CACHE.get_or_init(|| std::sync::Mutex::new(None));
 
-    let deadline = Instant::now() + Duration::from_millis(250);
     let exclude_port = managed_own_loopback_port(storage);
-    let scutil_port = read_macos_scutil_proxy_raw(deadline)
-        .and_then(|t| parse_scutil_enabled_http_loopback_port(&t, exclude_port))
-        .filter(|&p| tcp_loopback_port_reachable(p, Duration::from_millis(60)));
-    let active_tun_interface = crate::managed_vpn::detect_active_tunnel_interface();
     let ext_mode = cfg
         .vpn_expectation
         .as_ref()
@@ -2859,6 +2857,27 @@ pub fn resolve_effective_probe_route(
     let explicit_port_only = cfg.vpn_expectation.as_ref().is_some_and(|e| {
         e.configured && e.require_tun == Some(false) && e.require_system_proxy == Some(false)
     });
+
+    if let Ok(guard) = cache.lock() {
+        if let Some((at, prev_excl, ref prev_url, ref prev_mode, prev_port_only, ref cached)) =
+            *guard
+        {
+            if at.elapsed() < Duration::from_millis(1500)
+                && prev_excl == exclude_port
+                && prev_url == &cfg.proxy_url
+                && prev_mode == ext_mode
+                && prev_port_only == explicit_port_only
+            {
+                return cached.clone();
+            }
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let scutil_port = read_macos_scutil_proxy_raw(deadline)
+        .and_then(|t| parse_scutil_enabled_http_loopback_port(&t, exclude_port))
+        .filter(|&p| tcp_loopback_port_reachable(p, Duration::from_millis(60)));
+    let active_tun_interface = crate::managed_vpn::detect_active_tunnel_interface();
     let discovered_external_port = discover_live_external_proxy_port(
         storage,
         &cfg.proxy_url,
@@ -2874,7 +2893,9 @@ pub fn resolve_effective_probe_route(
         normalize_loopback_http_endpoint(&cfg.proxy_url)
             .and_then(|u| Url::parse(&u).ok())
             .and_then(|u| u.port())
-            .filter(|&p| Some(p) != exclude_port && tcp_loopback_port_reachable(p, Duration::from_millis(60)))
+            .filter(|&p| {
+                Some(p) != exclude_port && tcp_loopback_port_reachable(p, Duration::from_millis(60))
+            })
     });
 
     let facts = HostNetworkFacts {
@@ -2884,6 +2905,64 @@ pub fn resolve_effective_probe_route(
         active_tun_interface,
         discovered_external_port,
     };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((
+            Instant::now(),
+            exclude_port,
+            cfg.proxy_url.clone(),
+            ext_mode.to_string(),
+            explicit_port_only,
+            facts.clone(),
+        ));
+    }
+    facts
+}
+
+/// Live host wrapper around `resolve_effective_probe_route_from_facts` for on-demand
+/// foreground/CLI commands (`ip-intel`, `ai-probe`, `online_facts`, `coffee`, `dns-probe`).
+pub fn resolve_effective_probe_route(
+    storage: &StateStore,
+    cfg: &agent_watch_core::config::Config,
+    obs: Option<&VpnObservation>,
+) -> EffectiveProbeRoute {
+    let is_managed = cfg.effective_vpn_source_mode()
+        == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
+    if is_managed {
+        return resolve_effective_probe_route_nonblocking(storage, cfg, obs);
+    }
+
+    // Fast path 1: if `obs` already settles `ExternalProxy` or `ExternalPureTun` without needing
+    // fresh subprocess probes, resolve immediately in 0ms!
+    let quick_facts = HostNetworkFacts::default();
+    let quick = resolve_effective_probe_route_from_facts(cfg, obs, &quick_facts);
+    if matches!(
+        quick,
+        EffectiveProbeRoute::ExternalProxy { .. } | EffectiveProbeRoute::ExternalPureTun { .. }
+    ) {
+        return quick;
+    }
+
+    // Fast path 2: if `obs` is fresh and already confirmed both TUN=off and SystemProxy=off
+    // (either an idle background daemon or `SystemNetworkVpnReader`'s `external_vpn_inactive`),
+    // return `DirectHost` in 0ms without re-spawning `scutil` / `route`.
+    let explicit_port_only = cfg.vpn_expectation.as_ref().is_some_and(|e| {
+        e.configured && e.require_tun == Some(false) && e.require_system_proxy == Some(false)
+    });
+    if !explicit_port_only {
+        if let Some(o) = obs.filter(|o| {
+            o.source != crate::managed_vpn::MANAGED_VPN_SOURCE && o.is_fresh(crate::native::now())
+        }) {
+            let confirmed_both_off = o.tun_enabled == ObservedField::Known(false)
+                && o.system_proxy_enabled == ObservedField::Known(false);
+            let confirmed_direct_mode =
+                o.source_error.is_none() && o.running_mode == ObservedField::Known("direct".into());
+            if confirmed_both_off || confirmed_direct_mode {
+                return EffectiveProbeRoute::DirectHost;
+            }
+        }
+    }
+
+    let facts = sample_cached_host_network_facts(storage, cfg);
     resolve_effective_probe_route_from_facts(cfg, obs, &facts)
 }
 

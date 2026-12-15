@@ -226,6 +226,7 @@ struct MonitorView: View {
             NSApp.appearance = NSAppearance(named: value ? .darkAqua : .aqua)
         }
         .frame(minWidth: 1000, minHeight: 680)
+        .background(MainWindowLayoutNormalizer())
         .onAppear {
             if restoresNavigation { store.page = Page.restored(savedPage) }
             if startMonitoring { store.start() }
@@ -639,6 +640,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         statusBarController?.prepareToQuit()
         return .terminateNow
     }
+    func application(_ app: NSApplication, shouldSaveApplicationState coder: NSCoder) -> Bool { false }
+    func application(_ app: NSApplication, shouldRestoreApplicationState coder: NSCoder) -> Bool { false }
+}
+
+private struct MainWindowLayoutNormalizer: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowLayoutProbeView {
+        WindowLayoutProbeView()
+    }
+    func updateNSView(_ nsView: WindowLayoutProbeView, context: Context) {}
+
+    final class WindowLayoutProbeView: NSView {
+        private var scheduledPassCount = 0
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            window.isRestorable = false
+            window.tabbingMode = .disallowed
+            scheduledPassCount = 0
+            scheduleNormalize(for: window, delay: 0.0)
+            scheduleNormalize(for: window, delay: 0.08)
+        }
+
+        private func scheduleNormalize(for window: NSWindow, delay: TimeInterval) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.scheduledPassCount += 1
+                self.normalize(window: window)
+            }
+        }
+
+        private static func findSplitView(in root: NSView) -> NSSplitView? {
+            if let split = root as? NSSplitView { return split }
+            for sub in root.subviews {
+                if let found = findSplitView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        private func normalize(window: NSWindow) {
+            window.isRestorable = false
+            window.tabbingMode = .disallowed
+            guard let contentView = window.contentView else { return }
+            contentView.needsLayout = true
+            contentView.layoutSubtreeIfNeeded()
+
+            let winHeight = window.frame.height
+            let contentSize = contentView.bounds.size
+            if let split = Self.findSplitView(in: contentView) {
+                let rectInWindow = split.convert(split.bounds, to: nil)
+                let clippedTop = rectInWindow.maxY > winHeight + 2.0
+                let clippedBottom = rectInWindow.minY < -2.0
+                let heightDesync = contentSize.height > 100 && abs(rectInWindow.height - contentSize.height) > 80.0
+                if (clippedTop || clippedBottom || heightDesync) && contentSize.width >= 900 && contentSize.height >= 640 {
+                    // Force AppKit NSSplitViewController + unifiedCompact NSToolbar to recompute
+                    // contentLayoutRect and hosting bounds after a root swap or external relaunch.
+                    window.setContentSize(NSSize(width: contentSize.width, height: contentSize.height - 1.0))
+                    window.setContentSize(contentSize)
+                    contentView.needsLayout = true
+                    contentView.layoutSubtreeIfNeeded()
+                }
+            }
+
+            if let visible = window.screen?.visibleFrame {
+                var f = window.frame
+                var adjusted = false
+                if f.width > visible.width { f.size.width = visible.width; adjusted = true }
+                if f.height > visible.height { f.size.height = visible.height; adjusted = true }
+                if f.maxY > visible.maxY { f.origin.y = visible.maxY - f.height; adjusted = true }
+                if f.minY < visible.minY { f.origin.y = visible.minY; adjusted = true }
+                if adjusted {
+                    window.setFrame(f, display: true)
+                }
+            }
+        }
+    }
 }
 
 #if !UI_REVIEW
@@ -737,11 +814,23 @@ enum AgentWatchMain {
         try? fm.moveItem(at: legacyDir, to: newDir)
     }
 
+    private static func disableWindowStateRestoration() {
+        UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": false])
+        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        let fm = FileManager.default
+        let savedState = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Saved Application State/io.local.watchpanel.savedState", isDirectory: true)
+        if fm.fileExists(atPath: savedState.path) {
+            try? fm.removeItem(at: savedState)
+        }
+    }
+
     @MainActor static func main() {
         if CommandLine.arguments.dropFirst().first == "--notification-deliver" {
             WatchNotificationWorker.run(arguments: CommandLine.arguments)
         }
         migrateLegacyWatchDirectoryIfNeeded()
+        disableWindowStateRestoration()
         WatchDisplayPreferences.syncLaunchLanguageDefaults()
         AgentWatchApp.main()
     }

@@ -2354,12 +2354,12 @@ impl ProductionChannelStack {
         if let Some(ref ew) = self.egress_watch_handle {
             use agent_watch_runtime::egress_watch::ActiveUpstreamTarget;
             use agent_watch_runtime::vpn_observer::{
-                resolve_effective_probe_route, EffectiveProbeRoute,
+                resolve_effective_probe_route_nonblocking, EffectiveProbeRoute,
             };
             let cfg = self.supervisor.config();
             let obs = self.supervisor.latest_vpn_observation();
             let epoch = obs.map(|o| o.epoch.clone());
-            let target = match resolve_effective_probe_route(&self.supervisor.storage, cfg, obs) {
+            let target = match resolve_effective_probe_route_nonblocking(&self.supervisor.storage, cfg, obs) {
                 EffectiveProbeRoute::ManagedProxy {
                     endpoint,
                     selected_node,

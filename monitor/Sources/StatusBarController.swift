@@ -333,6 +333,8 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private func adopt(_ window: NSWindow) {
         guard Self.isMainWindow(window) else { return }
         window.delegate = self
+        window.isRestorable = false
+        window.tabbingMode = .disallowed
         if window.isMiniaturized {
             window.deminiaturize(nil)
             window.orderOut(nil)

@@ -393,7 +393,7 @@ fn verify_context<R: ReadRunner>(
     }
     Ok(())
 }
-fn output<R: ReadRunner>(e: &Evidence, p: &Proof, runner: &R, job: bool) -> Result<Output> {
+fn validate_evidence_window(e: &Evidence, p: &Proof) -> Result<()> {
     let now = native::now();
     if !e.started.is_finite()
         || !e.finished.is_finite()
@@ -410,7 +410,14 @@ fn output<R: ReadRunner>(e: &Evidence, p: &Proof, runner: &R, job: bool) -> Resu
             "系统监听采样已过期或来源不匹配",
         ));
     }
+    Ok(())
+}
+fn output<R: ReadRunner>(e: &Evidence, p: &Proof, runner: &R, job: bool) -> Result<Output> {
+    validate_evidence_window(e, p)?;
     verify(p, runner, job)?;
+    output_after_verify(e, p, runner)
+}
+fn output_after_verify<R: ReadRunner>(e: &Evidence, p: &Proof, runner: &R) -> Result<Output> {
     for origin in [&p.supervisor, &p.collector] {
         let actual =
             json!({"uid":origin.uid,"executable":origin.executable,"stamp":origin.start_stamp});
@@ -767,8 +774,16 @@ impl ListenerStream {
         output(&e, &p, runner, false)
     }
     pub fn publish<R: ReadRunner>(&self, store: &StateStore, runner: &R) -> Result<()> {
+        self.publish_with_budget(store, runner, Duration::from_secs(4))
+    }
+    pub(crate) fn publish_with_budget<R: ReadRunner>(
+        &self,
+        store: &StateStore,
+        runner: &R,
+        budget: Duration,
+    ) -> Result<()> {
         let (revision, observed) = self.publication_snapshot(Duration::from_secs(5))?;
-        self.publish_observation(store, runner, observed)?;
+        self.publish_observation_with_budget(store, runner, observed, budget)?;
         *self.published_revision.lock().map_err(|_| invalid())? = Some(revision);
         Ok(())
     }
@@ -784,12 +799,47 @@ impl ListenerStream {
         // A failed write is retried on the next input revision. Repeating the
         // same operation here would spin while storage remains unavailable.
         *previous = Some(revision);
-        self.publish_observation(store, runner, observed)?;
+        self.publish_observation_with_budget(store, runner, observed, Duration::from_secs(4))?;
         Ok(true)
     }
-    fn publish_observation<R: ReadRunner>(&self, store: &StateStore, runner: &R,
-        observed: Result<Evidence>) -> Result<()> {
-        let bounded = crate::commands::DeadlineRunner::new(runner, Duration::from_secs(1));
+    fn actor_kernel_lifetime_intact<R: ReadRunner>(actor: &Actor, raw_runner: &R) -> bool {
+        let uid = actor.worker.uid;
+        uid != 0
+            && actor.worker.valid()
+            && actor.supervisor.valid()
+            && actor.supervisor.uid == uid
+            && actor.worker.parent == actor.supervisor.pid
+            && actor.supervisor.executable == "/bin/zsh"
+            && Path::new(&actor.worker.executable) == actor.root.join("watch-engine")
+            && resources(&actor.root, uid).is_ok()
+            && raw_runner
+                .process_identity(actor.supervisor.pid)
+                .is_some_and(|live| live.same_process(&actor.supervisor))
+            && raw_runner
+                .process_identity(actor.worker.pid)
+                .is_some_and(|live| live.same_process(&actor.worker))
+    }
+    fn verify_actor_preserving_on_timeout<B: ReadRunner, R: ReadRunner>(
+        actor: &Actor,
+        bounded_runner: &B,
+        raw_runner: &R,
+    ) -> Result<()> {
+        match verify_actor(actor, bounded_runner, false) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code == "command_timeout" && Self::actor_kernel_lifetime_intact(actor, raw_runner) => {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn publish_observation_with_budget<R: ReadRunner>(
+        &self,
+        store: &StateStore,
+        raw_runner: &R,
+        observed: Result<Evidence>,
+        budget: Duration,
+    ) -> Result<()> {
+        let bounded = crate::commands::DeadlineRunner::new(raw_runner, budget);
         let runner = &bounded;
         let actor = Actor {
             supervisor: self.supervisor.clone(),
@@ -797,16 +847,22 @@ impl ListenerStream {
             root: self.root.clone(),
         };
         let value = (|| {
-            verify_actor(&actor, runner, false)?;
+            let mut actor_verified = false;
             let observed = (|| {
                 let e = observed?;
                 let p = self.proof(&e, runner)?;
-                output(&e, &p, runner, false)?;
+                validate_evidence_window(&e, &p)?;
+                verify(&p, runner, false)?;
+                actor_verified = true;
+                output_after_verify(&e, &p, runner)?;
                 Ok(Captured {
                     proof: p,
                     evidence: e,
                 })
             })();
+            if !actor_verified {
+                Self::verify_actor_preserving_on_timeout(&actor, runner, raw_runner)?;
+            }
             let (listener, failure) = match observed {
                 Ok(v) => (Some(v), None),
                 Err(e) => (None, Some(e)),
@@ -826,12 +882,48 @@ impl ListenerStream {
                 .unwrap_or_else(|e| json!({"schema":2,"error":e.code,"observed_at":native::now()})),
         )
     }
+    fn refresh_actor_publication<R: ReadRunner>(&self, store: &StateStore, raw_runner: &R) -> Result<()> {
+        let path = cache_path(store);
+        let Some(bytes) = store.read_bytes(&path, MAX_TOTAL)? else {
+            return Ok(());
+        };
+        let Ok(raw) = crate::storage::strict_json(&bytes) else {
+            return Ok(());
+        };
+        let Ok(mut current) = serde_json::from_value::<Cached>(raw) else {
+            return Ok(());
+        };
+        if current.schema != 2
+            || current.actor.root != self.root
+            || !current.actor.supervisor.same_process(&self.supervisor)
+            || !current.actor.worker.same_process(&self.worker)
+            || current.listener.is_some() == current.error.is_some()
+        {
+            return Ok(());
+        }
+        let bounded = crate::commands::DeadlineRunner::new(raw_runner, Duration::from_secs(4));
+        match Self::verify_actor_preserving_on_timeout(&current.actor, &bounded, raw_runner) {
+            Ok(()) => {
+                // Renew actor liveness proof (`published_at`) while strictly keeping
+                // `listener.evidence.finished` at its original capture timestamp.
+                current.published_at = native::now();
+                let encoded = serde_json::to_value(current).map_err(|_| invalid())?;
+                store.atomic_json(&path, &encoded)
+            }
+            Err(e) => store.atomic_json(
+                &path,
+                &json!({"schema":2,"error":e.code,"observed_at":native::now()}),
+            ),
+        }
+    }
 
     /// Publish new native frames independently from UI/process collection.
-    /// Identity checks happen only for a changed frame/error; unchanged frames
-    /// retain both their original capture time and cache publication time.
+    /// Identity checks happen for changed frames/errors, with a 10-second quiet-period
+    /// actor heartbeat so worker identity proof never expires during idle intervals
+    /// while listener frames strictly retain their original capture timestamp.
     pub fn start_publisher<R: ReadRunner + Send + Sync + 'static>(self: &Arc<Self>,
         store: StateStore, runner: Arc<R>) -> Result<ListenerCachePublisher> {
+        const IDLE_ACTOR_HEARTBEAT: Duration = Duration::from_secs(10);
         let stream = self.clone();
         let failure = Arc::new(Mutex::new(None));
         let thread_failure = failure.clone();
@@ -840,18 +932,32 @@ impl ListenerStream {
         let mut previous = *self.published_revision.lock().map_err(|_| invalid())?;
         let worker = thread::Builder::new().name("watch-native-cache-publisher".into()).spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                let mut last_refresh = Instant::now();
                 loop {
+                    let wait_for = IDLE_ACTOR_HEARTBEAT.saturating_sub(last_refresh.elapsed());
                     let state = stream.state.0.lock().map_err(|_| invalid())?;
-                    let state = stream.state.1.wait_while(state, |_| {
+                    let (state, wait_res) = stream.state.1.wait_timeout_while(state, wait_for, |_| {
                         !thread_stop.load(Ordering::Acquire)
                             && previous.unwrap_or(0) == stream.revision.load(Ordering::Acquire)
                     }).map_err(|_| invalid())?;
+                    let has_new_revision = previous.unwrap_or(0) != stream.revision.load(Ordering::Acquire);
                     drop(state);
                     if thread_stop.load(Ordering::Acquire) { return Ok(()); }
-                    match stream.publish_changed(&store, runner.as_ref(), &mut previous) {
-                        Ok(true) => *thread_failure.lock().map_err(|_| invalid())? = None,
-                        Ok(false) => (),
-                        Err(e) => *thread_failure.lock().map_err(|_| invalid())? = Some(e),
+                    if has_new_revision {
+                        last_refresh = Instant::now();
+                        match stream.publish_changed(&store, runner.as_ref(), &mut previous) {
+                            Ok(true) => *thread_failure.lock().map_err(|_| invalid())? = None,
+                            Ok(false) => (),
+                            Err(e) => *thread_failure.lock().map_err(|_| invalid())? = Some(e),
+                        }
+                    } else if wait_res.timed_out() || last_refresh.elapsed() >= IDLE_ACTOR_HEARTBEAT {
+                        last_refresh = Instant::now();
+                        if cache_path(&store).exists() {
+                            match stream.refresh_actor_publication(&store, runner.as_ref()) {
+                                Ok(()) => *thread_failure.lock().map_err(|_| invalid())? = None,
+                                Err(e) => *thread_failure.lock().map_err(|_| invalid())? = Some(e),
+                            }
+                        }
                     }
                 }
             })).unwrap_or_else(|_| Err(error("native_listener_publisher_panicked", "系统采样发布线程异常退出")));
@@ -906,10 +1012,15 @@ fn cached(store: &StateStore) -> Result<Cached> {
     if c.schema != 2
         || c.actor.root != store.paths.watch().join("runtime")
         || !c.published_at.is_finite()
-        || !(0.0..=30.0).contains(&(native::now() - c.published_at))
         || c.listener.is_some() == c.error.is_some()
     {
         return Err(invalid());
+    }
+    if !(0.0..=30.0).contains(&(native::now() - c.published_at)) {
+        return Err(error(
+            "native_listener_stale",
+            "系统监听采样已过期或来源不匹配",
+        ));
     }
     Ok(c)
 }
@@ -1375,7 +1486,7 @@ mod tests {
         let fixture=PublisherFixture::new();
         let slow=Slow {source:fixture.source.clone(),calls:Mutex::new(vec![])};
         let started=std::time::Instant::now();
-        fixture.stream.publish(&fixture.store,&slow).unwrap();
+        fixture.stream.publish_with_budget(&fixture.store,&slow,Duration::from_secs(1)).unwrap();
         assert!(started.elapsed()<Duration::from_millis(1500));
         let calls=slow.calls.lock().unwrap();
         assert!(calls.len()>=2,"calls={calls:?}; cache={}",fs::read_to_string(cache_path(&fixture.store)).unwrap());
