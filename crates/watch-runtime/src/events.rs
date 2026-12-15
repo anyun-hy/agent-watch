@@ -59,7 +59,7 @@ impl SamplingDiagnostics {
         self.process_reasons.len() <= process.len() && self.process_reasons.keys().all(|k| process.contains(&k.as_str()))
             && self.activity_reasons.len() <= activity.len() && self.activity_reasons.keys().all(|k| activity.contains(&k.as_str()))
             && self.network_round_id.as_ref().is_none_or(|v| uuid::Uuid::parse_str(v).is_ok())
-            && self.publisher_error_code.as_ref().is_none_or(|v| ["invalid_native_observation","native_observation_unavailable","network_sample_missing","command_timeout","command_unavailable","command_output_oversize","command_wait_failed","native_observer_missing","invalid_command_encoding","lease_read_failed","invalid_lease","invalid_tracked","state_io_failed","unsafe_path","home_owner_mismatch","busy","sampling_failed","other"].contains(&v.as_str()))
+            && self.publisher_error_code.as_ref().is_none_or(|v| ["invalid_native_observation","native_observation_unavailable","network_sample_missing","command_timeout","command_io_failed","command_unavailable","command_output_oversize","command_wait_failed","native_observer_missing","invalid_command_encoding","lease_read_failed","invalid_lease","invalid_tracked","state_io_failed","unsafe_path","home_owner_mismatch","busy","sampling_failed","other"].contains(&v.as_str()))
             && [self.process_sampled_at, self.network_sampled_at, self.activity_sampled_at].into_iter().flatten().all(|v| v.is_finite() && v > 0.0 && v <= 1.0e12)
             && ["ok","partial","unavailable","no_targets","unknown"].contains(&self.activity_state.as_str())
             && ["ok","empty","unavailable","no_targets","unknown"].contains(&self.bytes_state.as_str())

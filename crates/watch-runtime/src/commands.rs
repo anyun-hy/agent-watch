@@ -96,7 +96,7 @@ pub enum ServiceLabel {
     LegacyTimezone,
     LegacyUpdate,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
     Observer(ObserverAction),
     ProcessTable,
@@ -734,7 +734,13 @@ impl SystemRunner {
             .stdout(Redirection::Pipe)
             .stderr(Redirection::Pipe)
             .start()
-            .map_err(|_| CoreError::new("command_unavailable", "系统只读采样组件无法启动"))?;
+            .map_err(|error| {
+                // The message stays a fixed string so the i18n catalog keeps
+                // matching it exactly; the command identity goes to the
+                // daemon log, where a failed read has to be attributable.
+                eprintln!("CW_SAMPLE_FAILED code=command_unavailable key={key:?} io={:?}", error.kind());
+                CoreError::new("command_unavailable", "系统只读采样组件无法启动")
+            })?;
         let communication = job.communicate();
         let result = match communication {
             Ok(comm) => comm
@@ -751,18 +757,25 @@ impl SystemRunner {
             Ok(value) => value,
             Err(error) => {
                 self.stop_owned_child(key, job);
-                return Err(CoreError::new(
-                    if error.kind() == std::io::ErrorKind::TimedOut {
-                        "command_timeout"
-                    } else {
-                        "command_io_failed"
-                    },
-                    "系统只读采样超时或通信失败",
-                ));
+                // `command_timeout` is produced here for a stalled read and
+                // elsewhere for an exhausted budget; without the command
+                // identity and the IO kind the two cannot be told apart from
+                // the log alone. `key` carries no arguments, paths or argv.
+                let code = if error.kind() == std::io::ErrorKind::TimedOut {
+                    "command_timeout"
+                } else {
+                    "command_io_failed"
+                };
+                eprintln!("CW_SAMPLE_FAILED code={code} key={key:?} io={:?}", error.kind());
+                return Err(CoreError::new(code, "系统只读采样超时或通信失败"));
             }
         };
         if stdout.len() + stderr.len() > limit {
             self.stop_owned_child(key, job);
+            eprintln!(
+                "CW_SAMPLE_FAILED code=command_output_oversize key={key:?} bytes={}",
+                stdout.len() + stderr.len()
+            );
             return Err(CoreError::new(
                 "command_output_oversize",
                 "系统采样输出超过资源上限",
@@ -776,6 +789,7 @@ impl SystemRunner {
                 Ok(value) => value,
                 Err(_) => {
                     self.stop_owned_child(key, job);
+                    eprintln!("CW_SAMPLE_FAILED code=command_wait_failed key={key:?}");
                     return Err(CoreError::new(
                         "command_wait_failed",
                         "系统采样退出状态不可读取",
@@ -785,6 +799,7 @@ impl SystemRunner {
         };
         let Some(status) = status else {
             self.stop_owned_child(key, job);
+            eprintln!("CW_SAMPLE_FAILED code=command_timeout key={key:?} stage=budget_exhausted");
             return Err(CoreError::new(
                 "command_timeout",
                 "系统采样子进程未在时限内退出",
