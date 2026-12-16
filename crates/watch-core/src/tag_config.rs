@@ -616,7 +616,8 @@ pub fn parse_yaml_proxy_ports(text: &str) -> Vec<u16> {
         if by_key[idx].is_some() {
             continue;
         }
-        if let Ok(scalar) = yaml_scalar(raw_val) {
+        let cleaned = raw_val.split(" #").next().unwrap_or("").trim();
+        if let Ok(scalar) = yaml_scalar(cleaned) {
             if let Ok(port) = scalar.parse::<u16>() {
                 if port > 0 {
                     by_key[idx] = Some(port);
@@ -647,7 +648,8 @@ pub fn parse_yaml_running_mode(text: &str) -> Option<&'static str> {
         if !matches!(key, "mode" | "verge_mode") {
             continue;
         }
-        if let Ok(scalar) = yaml_scalar(raw_val) {
+        let cleaned = raw_val.split(" #").next().unwrap_or("").trim();
+        if let Ok(scalar) = yaml_scalar(cleaned) {
             if scalar.eq_ignore_ascii_case("global") {
                 return Some("global");
             }
