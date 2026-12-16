@@ -557,16 +557,31 @@ impl<R: ReadRunner> Sampler<R> {
         }
         .load()
         .ok();
-        let candidate_paths = [
-            self.paths.home.join("Library/Application Support/com.tag.lab.v2/config.yaml"),
-            self.paths.home.join("Library/Application Support/com.tag.lab.v2/verge.yaml"),
-            self.paths.home.join("Library/Application Support/com.tag.lab/mihomo/runtime.yaml"),
-            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml"),
-            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml"),
-            self.paths.home.join(".config/clash-verge/clash-verge.yaml"),
-            self.paths.home.join(".config/clash/config.yaml"),
-            self.paths.home.join(".config/mihomo/config.yaml"),
-        ];
+        let running_modes: std::collections::BTreeSet<&'static str> = before
+            .as_ref()
+            .ok()
+            .into_iter()
+            .flat_map(|table| table.values())
+            .filter(|row| {
+                row["uid"]
+                    .as_u64()
+                    .is_some_and(|u| u == 0 || u == u64::from(processes.uid))
+            })
+            .filter_map(|row| row["executable"].as_str().and_then(crate::macos::proxy_mode))
+            .collect();
+        let pre_entry_mode = (running_modes.len() == 1)
+            .then(|| running_modes.iter().next().copied())
+            .flatten()
+            .unwrap_or("auto");
+        let candidate_paths: Vec<std::path::PathBuf> =
+            crate::vpn_observer::vpn_controller_config_paths(&self.paths.home, pre_entry_mode)
+                .into_iter()
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
+                })
+                .collect();
         let mut yaml_ports = Vec::new();
         for path in &candidate_paths {
             if let Ok(Some(bytes)) = store.read_bytes(path, tag_config::CONFIG_LIMIT) {
@@ -659,10 +674,37 @@ impl<R: ReadRunner> Sampler<R> {
             entry["collection"] = json!({"kernel":summary(&kernel),"listener":summary(&listener)});
         }
         report["entry"] = entry.clone();
+        // Bind configuration and controller discovery strictly to the verified listener owner's
+        // own proxy family so an exited client's leftover config on disk (e.g. dead TAG YAML
+        // when FlClash is running) can never hijack controller probing.
+        let owner_mode = (entry["state"] == "verified")
+            .then(|| {
+                entry["owners"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|o| o["executable"].as_str())
+                    .and_then(crate::macos::proxy_mode)
+            })
+            .flatten()
+            .or_else(|| (pre_entry_mode != "auto").then_some(pre_entry_mode));
+        let owner_paths: Vec<std::path::PathBuf> = match owner_mode {
+            Some(mode) => crate::vpn_observer::vpn_controller_config_paths(&self.paths.home, mode)
+                .into_iter()
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
+                })
+                .collect(),
+            None => candidate_paths.clone(),
+        };
         let mut config = None;
-        let mut config_path = candidate_paths[0].clone();
+        let mut config_path = owner_paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| self.paths.home.join("Library/Application Support/com.tag.lab.v2/config.yaml"));
         if entry["state"] == "verified" {
-            for path in &candidate_paths {
+            for path in &owner_paths {
                 if let Ok(Some(bytes)) = store.read_bytes(path, tag_config::CONFIG_LIMIT) {
                     if let Ok(mut text) = String::from_utf8(bytes) {
                         merge_sibling_dns_config(&store, path, &mut text);
@@ -674,13 +716,31 @@ impl<R: ReadRunner> Sampler<R> {
             }
         }
         let uid = agent_watch_system::effective_uid();
-        let socket_candidates = [
-            std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
-            self.paths.home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
-            self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash.sock"),
-            std::path::PathBuf::from("/var/run/clash.sock"),
-            std::path::PathBuf::from("/var/run/mihomo.sock"),
-        ];
+        let socket_candidates: Vec<std::path::PathBuf> = match owner_mode {
+            Some("tag") => vec![
+                std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
+                self.paths.home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
+            ],
+            Some("flclash") => vec![
+                self.paths.home.join("Library/Application Support/com.follow.clash/clash.sock"),
+            ],
+            Some("clash-verge" | "clashx") => vec![
+                self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash.sock"),
+                self.paths.home.join("Library/Application Support/mihomo-party/clash.sock"),
+                std::path::PathBuf::from("/var/run/clash.sock"),
+                std::path::PathBuf::from("/var/run/mihomo.sock"),
+            ],
+            Some(_) => Vec::new(),
+            None => vec![
+                std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock")),
+                self.paths.home.join("Library/Application Support/com.tag.lab.v2/clash.sock"),
+                self.paths.home.join("Library/Application Support/com.follow.clash/clash.sock"),
+                self.paths.home.join("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash.sock"),
+                self.paths.home.join("Library/Application Support/mihomo-party/clash.sock"),
+                std::path::PathBuf::from("/var/run/clash.sock"),
+                std::path::PathBuf::from("/var/run/mihomo.sock"),
+            ],
+        };
         let live_socket = socket_candidates
             .into_iter()
             .find(|p| p.exists() && std::os::unix::net::UnixStream::connect(p).is_ok());
@@ -705,18 +765,86 @@ impl<R: ReadRunner> Sampler<R> {
                         return Some(Client::new(creds.with_unix_socket(sock)));
                     }
                 }
+                if entry["state"] == "verified" {
+                    if let Some(mode) = owner_mode.filter(|m| *m != "tag") {
+                        if let Ok(creds) = crate::vpn_observer::resolve_vpn_controller_credentials(&store, mode) {
+                            return Some(Client::new(creds));
+                        }
+                    }
+                }
                 None
             });
         // /configs does not expose every DNS/profile setting. Bind the existing
         // runtime configuration too, without publishing its credential-bearing text.
         report["runtime_config_revision"] = config.as_ref().map(|s| crate::storage::sha256(s.as_bytes())).into();
-        let(mut api,records)=client.as_ref().map(|c|c.snapshot(group)).unwrap_or_else(||(json!({"state":"unavailable","reason":"入口或控制接口配置未验证，未取得控制器证据","rules":{"state":"unavailable","reason":"控制接口未验证","entries":[]}}),Vec::new()));
+        let entry_port = entry["endpoint"]
+            .as_str()
+            .and_then(|ep| url::Url::parse(ep).ok())
+            .and_then(|u| u.port())
+            .unwrap_or(7890);
+        let (mut api, records) = match client.as_ref() {
+            Some(c) => c.snapshot(group),
+            None if entry["state"] == "verified" && owner_mode.is_some_and(|m| m != "tag") => {
+                let yaml_mode = config
+                    .as_deref()
+                    .and_then(tag_config::parse_yaml_running_mode);
+                if yaml_mode == Some("direct") {
+                    (
+                        json!({
+                            "state": "unavailable",
+                            "reason": "外置代理当前处于 direct 直连模式，受控保护拒绝放行",
+                            "rules": {"state": "unavailable", "reason": "direct 模式", "entries": []}
+                        }),
+                        Vec::new(),
+                    )
+                } else {
+                    let effective_mode = yaml_mode.unwrap_or("rule");
+                    let parsed_rules = config
+                        .as_deref()
+                        .and_then(tag_config::parse_yaml_rules_snapshot)
+                        .unwrap_or_else(|| {
+                            json!({
+                                "state": if effective_mode == "global" { "available" } else { "unavailable" },
+                                "reason": if effective_mode == "global" { "" } else { "客户端未暴露本地控制器规则表" },
+                                "entries": []
+                            })
+                        });
+                    (
+                        json!({
+                            "state": "available",
+                            "controller": if config.is_some() { "kernel-listener+config" } else { "kernel-listener" },
+                            "mode": effective_mode,
+                            "covers_7890": entry_port == 7890,
+                            "covers_7897": entry_port == 7897,
+                            "covers_verified_entry": true,
+                            "active_ports": [entry_port],
+                            "selected_node": Value::Null,
+                            "global_node": Value::Null,
+                            "route_chains": {},
+                            "direct_groups": [],
+                            "reason": "",
+                            "rules": parsed_rules,
+                        }),
+                        Vec::new(),
+                    )
+                }
+            }
+            None => (
+                json!({
+                    "state": "unavailable",
+                    "reason": "入口或控制接口配置未验证，未取得控制器证据",
+                    "rules": {"state": "unavailable", "reason": "控制接口未验证", "entries": []}
+                }),
+                Vec::new(),
+            ),
+        };
         report["rules"] = api
             .as_object_mut()
             .and_then(|v| v.remove("rules"))
             .unwrap_or(json!({"state":"unavailable","entries":[]}));
         report["api"] = api.clone();
-        let effective_group = if group.is_empty() && api["mode"] == "global" {
+        let has_http_controller = client.is_some();
+        let effective_group = if group.is_empty() && api["mode"] == "global" && has_http_controller {
             "GLOBAL"
         } else {
             group

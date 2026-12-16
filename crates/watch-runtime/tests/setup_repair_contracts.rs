@@ -886,3 +886,115 @@ fn complete_setup_recovery_restores_all_three_files_but_preserves_external_chang
     }
     let _ = fs::remove_dir_all(home);
 }
+
+#[test]
+fn controllerless_flclash_detect_preview_apply_succeeds_and_clears_stale_tag_group() {
+    use agent_watch_core::vpn::*;
+    let (home, store) = store();
+    let zones: ZoneCatalog = serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap();
+    let options = settings_only_options();
+
+    // 1. First complete setup under TAG (`proxy_group = "AI"`, `selected_node = "JP-1"`).
+    let mut f = seatbelt_fake();
+    let tag_c = onboarding::detect(&store, &f, "auto", true, &zones).unwrap();
+    let tag_p = onboarding::preview(&store, &f, tag_c["id"].as_str().unwrap(), &options, None).unwrap();
+    onboarding::apply(
+        &store,
+        &mut f,
+        tag_c["id"].as_str().unwrap(),
+        &options,
+        tag_p["id"].as_str().unwrap(),
+        None,
+    )
+    .unwrap();
+
+    // 2. Switch active proxy client to controllerless FlClash (`external-controller: ""`, `mode: global`).
+    f.baseline_read.set(false);
+    f.local["mode"] = json!("flclash");
+    f.local["processes"] = json!([{
+        "pid": 42,
+        "executable": "/Applications/FlClash.app/Contents/MacOS/FlClashCore",
+        "uid": 501,
+        "start_stamp": "s2"
+    }]);
+    f.local["tag"] = json!({
+        "expected_group": "",
+        "entry": {
+            "state": "verified",
+            "endpoint": "http://127.0.0.1:7890",
+            "public_listener": false,
+            "owners": [{
+                "pid": 42,
+                "executable": "/Applications/FlClash.app/Contents/MacOS/FlClashCore",
+                "uid": 501,
+                "stamp": "s2"
+            }]
+        },
+        "api": {
+            "state": "available",
+            "controller": "kernel-listener+config",
+            "mode": "global",
+            "covers_7890": true,
+            "covers_verified_entry": true,
+            "selected_node": Value::Null,
+            "global_node": Value::Null
+        }
+    });
+    f.vpn = Some(VpnObservation {
+        source: "flclash".into(),
+        source_instance: Some("pid:42:200:0".into()),
+        source_revision: Some("flclash|http://127.0.0.1:7890|global|utun4".into()),
+        upstream_endpoint: Some("http://127.0.0.1:7890".into()),
+        upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+        running_mode: ObservedField::Known("global".into()),
+        tun_enabled: ObservedField::Known(true),
+        system_proxy_enabled: ObservedField::Known(false),
+        selected_group: ObservedField::Unsupported("controllerless_external_vpn".into()),
+        selected_node: ObservedField::Unsupported("controllerless_external_vpn".into()),
+        proxy_chain: ObservedField::Unsupported("controllerless_external_vpn".into()),
+        rules_digest: ObservedField::Unsupported("controllerless_external_vpn".into()),
+        sample_started_at: 99.3,
+        observed_at: 99.5,
+        valid_until: 103.5,
+        consistency: ObservationConsistency::BoundaryVerified,
+        source_error: None,
+        sample_seq: 2,
+        epoch: VpnEpoch {
+            observer_boot_id: "fixture-flclash".into(),
+            change_generation: 1,
+        },
+    });
+
+    let fl_c = onboarding::detect(&store, &f, "auto", true, &zones).unwrap();
+    assert_eq!(fl_c["values"]["proxy_mode"], "flclash");
+    assert_eq!(fl_c["values"]["runtime_mode"], "global");
+    assert_eq!(fl_c["values"]["proxy_group"], "");
+
+    let fl_p = onboarding::preview(&store, &f, fl_c["id"].as_str().unwrap(), &options, None).unwrap();
+    onboarding::apply(
+        &store,
+        &mut f,
+        fl_c["id"].as_str().unwrap(),
+        &options,
+        fl_p["id"].as_str().unwrap(),
+        None,
+    )
+    .unwrap();
+
+    let saved = (agent_watch_runtime::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .unwrap();
+    assert_eq!(saved.proxy_mode, "flclash");
+    assert_eq!(saved.proxy_group, "");
+    let exp = saved.vpn_expectation.expect("saved flclash expectation");
+    assert_eq!(exp.proxy_mode, "flclash");
+    assert_eq!(exp.proxy_group, "");
+    assert_eq!(exp.running_mode.as_deref(), Some("global"));
+
+    let baseline = fs::read_to_string(store.paths.watch().join("state/baseline.conf")).unwrap();
+    assert!(!baseline.contains("tag_group="));
+    assert!(!baseline.contains("tag_node="));
+    let _ = fs::remove_dir_all(home);
+}

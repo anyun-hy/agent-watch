@@ -97,7 +97,13 @@ pub fn is_tag_process(record: &Value, uid: u32) -> bool {
         let known_binary = lower_name.starts_with("mihomo")
             || lower_name.starts_with("clash")
             || lower_name.starts_with("flclash")
-            || lower_name.starts_with("sing-box");
+            || lower_name.starts_with("sing-box")
+            || ((executable.starts_with("/Applications/")
+                || executable.starts_with("/Library/PrivilegedHelperTools/"))
+                && (lower_name.starts_with("surge")
+                    || lower_name.starts_with("shadowrocket")
+                    || lower_name.starts_with("com.nssurge.")
+                    || lower_name.starts_with("com.follow.clash")));
         let safe_location = !executable.starts_with("/tmp/") && !executable.starts_with("/var/tmp/");
         known_binary && safe_location
     };
@@ -134,6 +140,10 @@ fn is_known_proxy_kernel_name(name: &str) -> bool {
         || lower.starts_with("clash")
         || lower.starts_with("flclash")
         || lower.starts_with("sing-box")
+        || lower.starts_with("surge")
+        || lower.starts_with("shadowrocket")
+        || lower.starts_with("com.nssurge")
+        || lower.starts_with("com.follow")
 }
 fn kernel_listener_owners(kernel: &CommandEvidence, port: u16) -> (BTreeSet<u32>, bool) {
     kernel_listener_owners_at(kernel, port, None)

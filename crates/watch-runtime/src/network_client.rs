@@ -1575,6 +1575,32 @@ impl<T: Transport> NetworkClient<T> {
         self.cached(format!("geojs:{ip}"), "geojs", &ip, url)
     }
 
+    /// Uncached same-round self-egress fallback via `get.geojs.io/v1/ip/country.json`,
+    /// preserving the caller's configured proxy, timeout, and connect_timeout.
+    pub fn geojs_country_self(&self) -> Receipt {
+        let mut receipt = self.request("trace", "", GEOJS_COUNTRY_URL.into());
+        if receipt.status == "complete" {
+            if let Some(parsed) = parse_direct_egress_payload(
+                GEOJS_COUNTRY_URL,
+                &receipt.raw,
+                receipt.finished_at,
+            ) {
+                receipt.data = Some(parsed);
+                return receipt;
+            }
+            return Receipt::error_with_transport(
+                "trace",
+                "",
+                GEOJS_COUNTRY_URL,
+                receipt.queried_at,
+                "invalid_egress",
+                "GeoJS 未返回有效公网 IP/国家",
+                self.proxy_description(),
+            );
+        }
+        receipt
+    }
+
     /// Official RIPEstat multi-RIR WHOIS record lookup (`inetnum`/`NetRange`, `netname`, `status`, `descr`, `authorities`).
     pub fn ripe_whois(&self, address: &str) -> Receipt {
         let Some(ip) = public_unicast(address) else {

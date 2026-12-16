@@ -147,6 +147,8 @@ impl ConfigStore {
         }
         if !expectation.proxy_group.is_empty() {
             current.proxy_group = expectation.proxy_group.clone();
+        } else if expectation.proxy_mode != "tag" {
+            current.proxy_group.clear();
         }
         expectation.bind_top_level_authority(
             &current.proxy_mode,

@@ -112,12 +112,12 @@ impl EvidenceSystem for NativeEvidence {
         )
     }
     fn collect(&mut self, kind: ProbeKind) -> Result<Value> {
-        let is_managed = agent_watch_runtime::config_store::ConfigStore {
+        let cfg = agent_watch_runtime::config_store::ConfigStore {
             storage: self.host.storage.clone(),
         }
         .load()
-        .ok()
-        .is_some_and(|c| {
+        .ok();
+        let is_managed = cfg.as_ref().is_some_and(|c| {
             c.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
         });
         let managed_ep = if is_managed {
@@ -141,7 +141,40 @@ impl EvidenceSystem for NativeEvidence {
                 "独立内置 VPN 隧道尚未就绪；为避免错测本机外部网络，已暂停本轮检测",
             ));
         }
+        let external_proxy = if !is_managed {
+            let from_local = cfg
+                .as_ref()
+                .and_then(|c| AuditSystem::local(&self.host, c).ok())
+                .and_then(|loc| {
+                    loc.get("verified_proxy_url")
+                        .and_then(Value::as_str)
+                        .filter(|u| agent_watch_core::config::valid_loopback_proxy(u))
+                        .map(str::to_owned)
+                });
+            from_local.or_else(|| {
+                cfg.as_ref()
+                    .map(|c| c.proxy_url.trim())
+                    .filter(|u| {
+                        agent_watch_core::config::valid_loopback_proxy(u)
+                            && u.trim_start_matches("http://")
+                                .trim_start_matches("https://")
+                                .parse::<std::net::SocketAddr>()
+                                .ok()
+                                .is_some_and(|addr| {
+                                    std::net::TcpStream::connect_timeout(
+                                        &addr,
+                                        Duration::from_millis(60),
+                                    )
+                                    .is_ok()
+                                })
+                    })
+                    .map(str::to_owned)
+            })
+        } else {
+            None
+        };
         let proxy_override = managed_ep
+            .or(external_proxy)
             .or_else(|| Some(agent_watch_runtime::network_client::default_proxy_url().into()));
         let probe_network = self.host.network.with_proxy(proxy_override);
         Ok(match kind {

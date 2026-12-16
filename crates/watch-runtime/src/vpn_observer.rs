@@ -2434,6 +2434,25 @@ fn tcp_loopback_port_reachable(port: u16, timeout: Duration) -> bool {
     std::net::TcpStream::connect_timeout(&addr, timeout).is_ok()
 }
 
+fn read_yaml_mode_for_source(storage: &StateStore, proxy_mode: &str) -> Option<&'static str> {
+    if !matches!(proxy_mode, "flclash" | "clash-verge" | "clash" | "clashx" | "tag") {
+        return None;
+    }
+    for path in vpn_controller_config_paths(&storage.paths.home, proxy_mode)
+        .into_iter()
+        .filter(|p| is_yaml_credential_candidate(p))
+    {
+        if let Ok(Some(bytes)) = storage.read_bytes(&path, agent_watch_core::tag_config::CONFIG_LIMIT) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                if let Some(mode) = agent_watch_core::tag_config::parse_yaml_running_mode(&text) {
+                    return Some(mode);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn discover_live_external_proxy_port(
     storage: &StateStore,
     configured_proxy_url: &str,
@@ -2451,8 +2470,7 @@ fn discover_live_external_proxy_port(
         return None;
     }
     // When host TUN (`utun*`) is active without system proxy, check controller `/configs` first,
-    // then configured `proxy_url`, then well-known external VPN proxy ports (`7890`, `7897`,
-    // `47890` FlClash, `6152` Surge, `1087` V2rayU/Shadowrocket).
+    // then local YAML proxy ports, configured `proxy_url`, and well-known external VPN proxy ports.
     if let Ok(creds) = resolve_vpn_controller_credentials(storage, proxy_mode) {
         let client = Client::new(creds).with_timeout(Duration::from_millis(160));
         if let Ok(configs) = client.get("/configs") {
@@ -2473,7 +2491,26 @@ fn discover_live_external_proxy_port(
             }
         }
     }
-    let mut candidates: Vec<u16> = Vec::with_capacity(8);
+    let mut candidates: Vec<u16> = Vec::with_capacity(10);
+    if matches!(proxy_mode, "flclash" | "clash-verge" | "clash" | "clashx" | "tag") {
+        for path in vpn_controller_config_paths(&storage.paths.home, proxy_mode)
+            .into_iter()
+            .filter(|p| is_yaml_credential_candidate(p))
+        {
+            if let Ok(Some(bytes)) = storage.read_bytes(&path, agent_watch_core::tag_config::CONFIG_LIMIT) {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    if agent_watch_core::tag_config::parse_yaml_running_mode(&text) == Some("direct") {
+                        continue;
+                    }
+                    for p in agent_watch_core::tag_config::parse_yaml_proxy_ports(&text) {
+                        if Some(p) != exclude_port && !candidates.contains(&p) {
+                            candidates.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Some(cfg_port) = normalize_loopback_http_endpoint(configured_proxy_url)
         .and_then(|u| Url::parse(&u).ok())
         .and_then(|u| u.port())
@@ -2511,16 +2548,35 @@ impl SystemNetworkVpnReader {
         self.listener_snapshot_probe = Some(probe);
         self
     }
-}
 
-impl VpnSourceReader for SystemNetworkVpnReader {
-    fn read_observation(
+    pub(crate) fn read_observation_with_snapshot_probe(
         &self,
         expectation: &VpnExpectation,
-        _include_rules: bool,
         sample_seq: u64,
         epoch: VpnEpoch,
         now: f64,
+        probe: &dyn Fn(Duration) -> Option<KernelListenerSnapshot>,
+    ) -> VpnObservation {
+        self.read_observation_inner(
+            expectation,
+            sample_seq,
+            epoch,
+            now,
+            Some(&|timeout| {
+                probe(timeout).ok_or_else(|| {
+                    CoreError::new("vpn_listener_unavailable", "系统监听采样不可用")
+                })
+            }),
+        )
+    }
+
+    fn read_observation_inner(
+        &self,
+        expectation: &VpnExpectation,
+        sample_seq: u64,
+        epoch: VpnEpoch,
+        now: f64,
+        snapshot_probe: Option<&dyn Fn(Duration) -> Result<KernelListenerSnapshot>>,
     ) -> VpnObservation {
         let started = Instant::now();
         let deadline = started + Duration::from_millis(800);
@@ -2567,9 +2623,7 @@ impl VpnSourceReader for SystemNetworkVpnReader {
 
         if let Some(port) = proxy_port {
             if sys_proxy_active || tun_active || explicit_port_only {
-                let owner_identity = self
-                    .listener_snapshot_probe
-                    .as_ref()
+                let owner_identity = snapshot_probe
                     .and_then(|probe| probe(deadline.saturating_duration_since(Instant::now())).ok())
                     .and_then(|snap| kernel_listener_owner(&snap.evidence, port))
                     .and_then(|pid| {
@@ -2577,14 +2631,14 @@ impl VpnSourceReader for SystemNetworkVpnReader {
                         Some(format!("pid:{pid}:{sec}:{usec}"))
                     })
                     .unwrap_or_else(|| format!("system-proxy:127.0.0.1:{port}"));
-                let mode_val = expectation
-                    .running_mode
-                    .clone()
+                let mode_val = read_yaml_mode_for_source(&self.storage, &source_name)
+                    .map(str::to_owned)
+                    .or_else(|| expectation.running_mode.clone())
                     .unwrap_or_else(|| "rule".into());
                 return VpnObservation {
                     source: source_name,
                     source_instance: Some(owner_identity),
-                    source_revision: Some(format!("port:{port}|tun:{tun_active}|sys:{sys_proxy_active}")),
+                    source_revision: Some(format!("port:{port}|mode:{mode_val}|tun:{tun_active}|sys:{sys_proxy_active}")),
                     upstream_endpoint: Some(format!("http://127.0.0.1:{port}")),
                     upstream_protocol: ObservedField::Known(
                         agent_watch_core::vpn::UpstreamProtocol::MixedHttp,
@@ -2657,6 +2711,27 @@ impl VpnSourceReader for SystemNetworkVpnReader {
             sample_seq,
             epoch,
         }
+    }
+}
+
+impl VpnSourceReader for SystemNetworkVpnReader {
+    fn read_observation(
+        &self,
+        expectation: &VpnExpectation,
+        _include_rules: bool,
+        sample_seq: u64,
+        epoch: VpnEpoch,
+        now: f64,
+    ) -> VpnObservation {
+        self.read_observation_inner(
+            expectation,
+            sample_seq,
+            epoch,
+            now,
+            self.listener_snapshot_probe
+                .as_deref()
+                .map(|probe| probe as &dyn Fn(Duration) -> Result<KernelListenerSnapshot>),
+        )
     }
 }
 

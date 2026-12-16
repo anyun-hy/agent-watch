@@ -633,6 +633,90 @@ pub fn parse_yaml_proxy_ports(text: &str) -> Vec<u16> {
     ports
 }
 
+/// Extracts the normalized top-level running mode (`"global"`, `"rule"`, or `"direct"`)
+/// from a local Clash / Mihomo / FlClash YAML configuration without performing I/O.
+pub fn parse_yaml_running_mode(text: &str) -> Option<&'static str> {
+    for line in text.lines() {
+        if line.starts_with([' ', '\t', '#']) {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if !matches!(key, "mode" | "verge_mode") {
+            continue;
+        }
+        if let Ok(scalar) = yaml_scalar(raw_val) {
+            if scalar.eq_ignore_ascii_case("global") {
+                return Some("global");
+            }
+            if scalar.eq_ignore_ascii_case("rule") {
+                return Some("rule");
+            }
+            if scalar.eq_ignore_ascii_case("direct") {
+                return Some("direct");
+            }
+        }
+    }
+    None
+}
+
+/// Extracts and normalizes a top-level `rules:` list from a local Clash / Mihomo / FlClash
+/// YAML configuration using the exact same `published_rules` schema as HTTP `/rules`.
+pub fn parse_yaml_rules_snapshot(text: &str) -> Option<Value> {
+    if text.len() > CONFIG_LIMIT {
+        return None;
+    }
+    let mut inside = false;
+    let mut found_block = false;
+    let mut items: Vec<Value> = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with([' ', '\t', '#']) {
+            if line
+                .strip_prefix("rules:")
+                .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with('#'))
+            {
+                inside = true;
+                found_block = true;
+                continue;
+            }
+            if inside && !line.trim().is_empty() {
+                break;
+            }
+        }
+        if !inside {
+            continue;
+        }
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('-') else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let raw_item = rest.trim();
+        let parsed = if raw_item.starts_with('"') {
+            serde_json::from_str::<String>(raw_item).ok()
+        } else if raw_item.starts_with('\'') && raw_item.ends_with('\'') && raw_item.len() >= 2 {
+            Some(raw_item[1..raw_item.len() - 1].replace("''", "'"))
+        } else {
+            let clean = raw_item.split(" #").next().unwrap_or("").trim();
+            (!clean.is_empty()).then(|| clean.to_owned())
+        };
+        if let Some(rule_str) = parsed {
+            items.push(Value::String(rule_str));
+            if items.len() >= 16_384 {
+                break;
+            }
+        }
+    }
+    if !found_block {
+        return None;
+    }
+    published_rules(&json!({ "rules": items })).ok()
+}
+
 pub fn is_load_balance_type(raw: &str) -> bool {
     let normalized: String = raw
         .chars()
@@ -1045,5 +1129,36 @@ mod residence_and_digest_tests {
             assert!(snap.load_balance_active, "{lb_type} must be flagged");
             assert_eq!(snap.to_value()["load_balance_active"], json!(true));
         }
+    }
+
+    #[test]
+    fn yaml_running_mode_and_rules_snapshot_parse_column_zero_flclash_config() {
+        let flclash_yaml = "\
+mixed-port: 7890
+allow-lan: false
+external-controller: \"\"
+proxies:
+  - name: JP-Home
+    type: vless
+    ws-opts:
+      mode: http
+mode: global
+rules:
+  - DOMAIN-SUFFIX,claude.ai,JP-Home
+  - DOMAIN-SUFFIX,anthropic.com,JP-Home
+  - DOMAIN-SUFFIX,chatgpt.com,JP-Home
+  - DOMAIN-SUFFIX,openai.com,JP-Home
+  - MATCH,JP-Home
+";
+        assert_eq!(parse_yaml_running_mode(flclash_yaml), Some("global"));
+        assert_eq!(parse_yaml_proxy_ports(flclash_yaml), vec![7890]);
+        let rules = parse_yaml_rules_snapshot(flclash_yaml).expect("parsed rules snapshot");
+        assert_eq!(rules["state"], "available");
+        assert_eq!(rules["total"], 5);
+        assert!(rules["relevant"].as_u64().unwrap_or(0) >= 4);
+
+        assert_eq!(parse_yaml_running_mode("mode: 'Rule' # inline comment\n"), Some("rule"));
+        assert_eq!(parse_yaml_running_mode("mode: DIRECT\n"), Some("direct"));
+        assert_eq!(parse_yaml_running_mode("  mode: global\n"), None);
     }
 }

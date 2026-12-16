@@ -27,8 +27,8 @@ const DNS_TCP_TIMEOUT: Duration = Duration::from_millis(1800);
 const STUN_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(1200);
 const STUN_TOTAL_BUDGET: Duration = Duration::from_millis(2600);
 const STUN_QUORUM_TAIL: Duration = Duration::from_millis(80);
-const HTTP_TRACE_TIMEOUT: Duration = Duration::from_millis(3500);
-const GEOIP_TIMEOUT: Duration = Duration::from_millis(2200);
+const HTTP_TRACE_TIMEOUT: Duration = Duration::from_millis(8500);
+const GEOIP_TIMEOUT: Duration = Duration::from_millis(6500);
 const GEO_CACHE_TTL_SECS: f64 = 1800.0;
 
 const STUN_SERVERS: [(&str, u16); 4] = [
@@ -589,13 +589,21 @@ fn fetch_http_trace<T: Transport>(network: &NetworkClient<T>) -> Result<TraceRef
     let client = network
         .clone()
         .with_timeout(HTTP_TRACE_TIMEOUT)
-        .with_connect_timeout(Duration::from_millis(2000));
+        .with_connect_timeout(Duration::from_millis(6500));
+    let mut proxy_refused = false;
     for (url, label) in [
         ("https://www.cloudflare.com/cdn-cgi/trace", "Cloudflare Trace · 本机代理 HTTP"),
         ("https://1.1.1.1/cdn-cgi/trace", "1.1.1.1 Trace · 本机代理 HTTP"),
     ] {
         let receipt = client.trace(url);
         if receipt.status != "complete" || receipt.raw.len() > 32 * 1024 {
+            let err_lower = receipt.error.as_deref().unwrap_or("").to_ascii_lowercase();
+            if client.proxy_url().is_some()
+                && (err_lower.contains("connection refused") || err_lower.contains("invalid_proxy"))
+            {
+                proxy_refused = true;
+                break;
+            }
             continue;
         }
         let mut ip_found = None;
@@ -614,6 +622,29 @@ fn fetch_http_trace<T: Transport>(network: &NetworkClient<T>) -> Result<TraceRef
                 country: loc_found,
                 source: label,
             });
+        }
+    }
+    if !proxy_refused {
+        let geojs = client.geojs_country_self();
+        if geojs.status == "complete" {
+            if let Some(data) = geojs.data.as_ref() {
+                if let Some((ip, family)) = data
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .and_then(canonical_public_ip)
+                {
+                    let country = data
+                        .get("country")
+                        .and_then(Value::as_str)
+                        .and_then(valid_country_code);
+                    return Ok(TraceRef {
+                        ip,
+                        family,
+                        country,
+                        source: "GeoJS · 本机代理 HTTP",
+                    });
+                }
+            }
         }
     }
     Err(("timeout".into(), "未能通过代理取得同轮 HTTP 出口参考".into()))
@@ -644,6 +675,66 @@ pub fn lookup_geo_cached(ip: &str, proxy_url: Option<&str>) -> Option<GeoLookup>
     })
 }
 
+fn extract_geo_meta_from_json(
+    data: &Value,
+    fallback_country: Option<&str>,
+    now: f64,
+) -> Option<GeoMeta> {
+    let country_code = ["countryCode", "country_code", "country"]
+        .iter()
+        .filter_map(|k| data.get(*k).and_then(Value::as_str))
+        .chain(
+            ["/location/country_code", "/location/countryCode"]
+                .iter()
+                .filter_map(|p| data.pointer(*p).and_then(Value::as_str)),
+        )
+        .find_map(valid_country_code)
+        .or_else(|| fallback_country.and_then(valid_country_code))?;
+
+    let pick = |keys: &[&str], pointers: &[&str]| -> String {
+        keys.iter()
+            .filter_map(|k| data.get(*k).and_then(Value::as_str))
+            .chain(pointers.iter().filter_map(|p| data.pointer(*p).and_then(Value::as_str)))
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect()
+    };
+
+    Some(GeoMeta {
+        country_code,
+        region: pick(
+            &["region", "regionName", "region_name", "state"],
+            &["/location/state", "/location/region"],
+        ),
+        city: pick(&["city", "city_name"], &["/location/city"]),
+        isp: pick(
+            &[
+                "isp",
+                "asOrganization",
+                "organization_name",
+                "company_name",
+                "org",
+                "organization",
+                "isp_name",
+            ],
+            &["/isp/isp", "/isp/org", "/asn/org", "/company/name"],
+        ),
+        cached_at: now,
+    })
+}
+
+fn cache_geo_meta(ip: &str, meta: &GeoMeta) {
+    if let Ok(mut cache) = geo_cache().lock() {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(ip.to_owned(), meta.clone());
+    }
+}
+
 fn lookup_geo_single<T: Transport>(
     network: &NetworkClient<T>,
     ip: &str,
@@ -660,83 +751,33 @@ fn lookup_geo_single<T: Transport>(
     let client = network
         .clone()
         .with_timeout(GEOIP_TIMEOUT)
-        .with_connect_timeout(Duration::from_millis(1500));
+        .with_connect_timeout(Duration::from_millis(5000));
 
-    // Primary: ipinfo.io geoip endpoint via controlled proxy
-    let receipt = client.metadata("geoip", ip);
-    if receipt.status == "complete" && receipt.http_status == Some(200) && receipt.query == ip {
-        if let Some(data) = receipt.data.as_ref().filter(|d| d.is_object()) {
-            let code = ["countryCode", "country_code", "country"]
-                .iter()
-                .filter_map(|k| data.get(*k).and_then(Value::as_str))
-                .find_map(valid_country_code)
-                .or_else(|| fallback_country.and_then(valid_country_code));
-            if let Some(country_code) = code {
-                let str_field = |keys: &[&str]| -> String {
-                    keys.iter()
-                        .filter_map(|k| data.get(*k).and_then(Value::as_str))
-                        .map(str::trim)
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("")
-                        .chars()
-                        .take(120)
-                        .collect()
-                };
-                let meta = GeoMeta {
-                    country_code,
-                    region: str_field(&["region", "regionName", "region_name"]),
-                    city: str_field(&["city", "city_name"]),
-                    isp: str_field(&["isp", "asOrganization", "org", "isp_name"]),
-                    cached_at: now,
-                };
-                if let Ok(mut cache) = geo_cache().lock() {
-                    if cache.len() >= 256 {
-                        cache.clear();
-                    }
-                    cache.insert(ip.to_owned(), meta.clone());
-                }
-                return Some(meta);
-            }
-        }
-    }
-
-    // Secondary fallback: IPLeak JSON attribution via proxy
-    let url = format!("https://ipleak.net/json/{ip}");
-    let fallback = client.trace(&url);
-    if fallback.status == "complete" && fallback.raw.len() <= 32 * 1024 {
-        if let Ok(data) = serde_json::from_str::<Value>(&fallback.raw) {
-            if data.get("ip").and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case(ip)) {
-                if let Some(country_code) = data
-                    .get("country_code")
-                    .and_then(Value::as_str)
-                    .and_then(valid_country_code)
-                    .or_else(|| fallback_country.and_then(valid_country_code))
-                {
-                    let str_field = |k: &str| -> String {
-                        data.get(k)
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .chars()
-                            .take(120)
-                            .collect()
-                    };
-                    let meta = GeoMeta {
-                        country_code,
-                        region: str_field("region_name"),
-                        city: str_field("city_name"),
-                        isp: str_field("isp_name"),
-                        cached_at: now,
-                    };
-                    if let Ok(mut cache) = geo_cache().lock() {
-                        if cache.len() >= 256 {
-                            cache.clear();
-                        }
-                        cache.insert(ip.to_owned(), meta.clone());
-                    }
+    // 4-tier keyless attribution chain via controlled proxy:
+    // 1. ipinfo.io (`metadata("geoip")`)
+    // 2. ipapi.is (`metadata("lookup")`, hits 30-min disk cache in 0ms for main exit IP)
+    // 3. api.ipquery.io (`ipquery`)
+    // 4. get.geojs.io (`geojs_ip`)
+    for step in 0..4 {
+        let receipt = match step {
+            0 => client.metadata("geoip", ip),
+            1 => client.metadata("lookup", ip),
+            2 => client.ipquery(ip),
+            _ => client.geojs_ip(ip),
+        };
+        if receipt.status == "complete" && receipt.http_status == Some(200) && receipt.query == ip {
+            if let Some(data) = receipt.data.as_ref().filter(|d| d.is_object()) {
+                if let Some(meta) = extract_geo_meta_from_json(data, fallback_country, now) {
+                    cache_geo_meta(ip, &meta);
                     return Some(meta);
                 }
             }
+        }
+        let err_lower = receipt.error.as_deref().unwrap_or("").to_ascii_lowercase();
+        if client.proxy_url().is_some()
+            && (err_lower.contains("connection refused") || err_lower.contains("invalid_proxy"))
+        {
+            break;
         }
     }
 
@@ -1570,5 +1611,51 @@ mod tests {
         assert_eq!(recorded_rtc["provider"], "native");
         assert_eq!(recorded_rtc["risk"]["state"], "ok");
         assert_eq!(recorded_rtc["local_observations"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn http_trace_and_geoip_attribution_fall_back_across_multi_source_chain() {
+        use crate::network_client::{Request, Response, TransportError};
+        use std::collections::HashMap;
+
+        struct MultiHopMockTransport;
+        impl Transport for MultiHopMockTransport {
+            fn get(&self, request: &Request) -> Result<Response, TransportError> {
+                assert_eq!(request.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+                match request.url.as_str() {
+                    "https://www.cloudflare.com/cdn-cgi/trace"
+                    | "https://1.1.1.1/cdn-cgi/trace"
+                    | "https://ipinfo.io/111.19.239.31/json" => {
+                        Err(TransportError::new("timeout", "simulated multi-hop timeout"))
+                    }
+                    "https://get.geojs.io/v1/ip/country.json" => Ok(Response {
+                        status: 200,
+                        headers: HashMap::new(),
+                        body: br#"{"ip":"222.10.92.131","country":"JP","country_3":"JPN","name":"Japan"}"#.to_vec(),
+                    }),
+                    "https://api.ipapi.is/?q=111.19.239.31" => Ok(Response {
+                        status: 200,
+                        headers: HashMap::new(),
+                        body: br#"{"ip":"111.19.239.31","country":"Japan","asn":{"org":"KDDI CORPORATION"}}"#.to_vec(),
+                    }),
+                    other => Err(TransportError::new("unexpected_url", other)),
+                }
+            }
+        }
+
+        let client = NetworkClient::new(
+            Arc::new(MultiHopMockTransport),
+            Some("http://127.0.0.1:7890".into()),
+        )
+        .unwrap();
+
+        let trace = fetch_http_trace(&client).expect("geojs self fallback should succeed");
+        assert_eq!(trace.ip, "222.10.92.131");
+        assert_eq!(trace.country.as_deref(), Some("JP"));
+
+        let meta = lookup_geo_single(&client, "111.19.239.31", None, 1_800_000_000.0)
+            .expect("ipapi.is keyless fallback should attribute resolver country");
+        assert_eq!(meta.country_code, "JP");
+        assert_eq!(meta.isp, "KDDI CORPORATION");
     }
 }

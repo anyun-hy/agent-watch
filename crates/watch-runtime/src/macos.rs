@@ -69,7 +69,13 @@ pub(crate) fn proxy_mode(executable: &str) -> Option<&'static str> {
             continue;
         }
         let core_match = match mode {
-            "tag" | "clash-verge" => basename.contains("mihomo"),
+            "tag" => basename.contains("mihomo"),
+            "clash-verge" => {
+                basename.contains("mihomo")
+                    || basename.contains("clash-meta")
+                    || executable.starts_with("/Library/PrivilegedHelperTools/io.github.clash-verge")
+                    || executable.starts_with("/Library/PrivilegedHelperTools/org.mihomo.party")
+            }
             "flclash" => {
                 basename.eq_ignore_ascii_case("FlClashCore")
                     || basename.contains("mihomo")
@@ -760,7 +766,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             };
             let pin = pinned_node(&sampler.paths, &c.proxy_group);
             tag = sampler.tag_report(&round, &sockets, &c.proxy_group, &pin);
-            let covers = tag["api"]["covers_7890"] == true || tag["api"]["covers_7897"] == true;
+            let covers = tag["api"]["covers_7890"] == true
+                || tag["api"]["covers_7897"] == true
+                || tag["api"]["covers_verified_entry"] == true;
             if tag["entry"]["state"] != "verified"
                 || tag["api"]["state"] != "available"
                 || !covers
@@ -779,6 +787,37 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     managed_endpoint.as_deref(),
                 );
                 tag = projected_tag;
+            }
+        } else if !selected.is_empty() && proxy == "ok" {
+            let round = ProcessRound {
+                id: uuid::Uuid::new_v4().to_string(),
+                uid,
+                targets: vec![],
+                identities: BTreeMap::new(),
+                roles: json!({}),
+                match_evidence: BTreeMap::new(),
+                unavailable: vec![],
+                diagnostic_reasons: BTreeMap::new(),
+                confirmed_exited_count: 0,
+                complete: true,
+                observed_at: native::now(),
+                discovery: None,
+                system_processes: Some(crate::sampler::ProcessTableObservation {
+                    observed_at: table_at,
+                    processes: table.clone(),
+                    root_starts: BTreeMap::new(),
+                }),
+            };
+            let sockets = SocketRound {
+                flows: vec![],
+                receipt: json!({}),
+            };
+            let ext_report = sampler.tag_report(&round, &sockets, &c.proxy_group, "");
+            if ext_report["rules"]["reason"] == "direct 模式" {
+                proxy = "fail";
+                detail = "外置代理当前处于 direct 直连模式".into();
+            } else if ext_report["entry"]["state"] == "verified" {
+                tag = ext_report;
             }
         }
         if proxy == "unknown" && unavailable.is_empty() {
@@ -906,12 +945,17 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         );
         out["verified_proxy_url"] = if let Some(ref ep) = managed_endpoint {
             json!(ep)
-        } else if selected == "tag"
+        } else if !selected.is_empty()
+            && selected != crate::managed_vpn::MANAGED_VPN_SOURCE
             && proxy == "ok"
             && tag["entry"]["state"] == "verified"
-            && (tag["api"]["covers_7890"] == true || tag["api"]["covers_7897"] == true)
+            && (tag["api"]["covers_7890"] == true
+                || tag["api"]["covers_7897"] == true
+                || tag["api"]["covers_verified_entry"] == true)
         {
-            let endpoint = tag["entry"]["endpoint"].as_str().unwrap_or_else(|| crate::network_client::default_proxy_url());
+            let endpoint = tag["entry"]["endpoint"]
+                .as_str()
+                .unwrap_or_else(|| crate::network_client::default_proxy_url());
             json!(endpoint)
         } else {
             Value::Null
@@ -931,7 +975,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             } else {
                 json!({"state":"unknown","detail":"独立内置 VPN 尚未运行，未能确认出站通道"})
             }
-        } else if selected == "tag" && tag["api"]["state"] == "available" {
+        } else if !selected.is_empty() && tag["api"]["state"] == "available" {
             crate::rules::inspect_tag_rules(entries.as_deref(), &[], &tag["api"])
         } else {
             json!({"state":"unknown","detail":"未取得当前代理的实际规则证据"})
@@ -957,7 +1001,18 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     environment_at = environment_at.min(listener_at);
                 }
             } else if selected != "tag" && proxy == "ok" {
-                let endpoint = if c.proxy_url.trim().is_empty() { crate::network_client::default_proxy_url() } else { &c.proxy_url };
+                let endpoint_owned = out["verified_proxy_url"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if c.proxy_url.trim().is_empty() {
+                            crate::network_client::default_proxy_url()
+                        } else {
+                            &c.proxy_url
+                        }
+                    })
+                    .to_owned();
+                let endpoint = endpoint_owned.as_str();
                 let url = url::Url::parse(endpoint).ok()
                     .filter(|_| agent_watch_core::config::valid_loopback_proxy(endpoint))
                     .ok_or_else(|| CoreError::new("proxy_listener_unavailable", "未取得受控代理监听端点"))?;
@@ -1080,7 +1135,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
     ) -> Result<Value> {
         let mut local = self.local_facts_from_round(c, round, max_round_age)?;
         if Config::is_openai_target(target)
-            && local["mode"] == "tag"
+            && !local["mode"].as_str().unwrap_or("").is_empty()
+            && local["mode"] != crate::managed_vpn::MANAGED_VPN_SOURCE
             && local["tag"]["api"]["state"] == "available"
         {
             let entries = local
@@ -2153,21 +2209,51 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
             .and_then(|path| crate::sandbox_launch::lookup_packaged_network_backend(&path))
     }
     fn vpn_observation(&self, expectation: &agent_watch_core::vpn::VpnExpectation) -> Result<agent_watch_core::vpn::VpnObservation> {
-        use crate::vpn_observer::{resolve_vpn_controller_credentials, HttpControllerVpnReader};
-        if expectation.proxy_mode != "tag" {
-            return Err(CoreError::new("vpn_observation_unavailable", "首次 VPN 预期确认目前仅支持已核验的 TAG 入口"));
+        use crate::vpn_observer::{
+            resolve_vpn_controller_credentials, HttpControllerVpnReader, SystemNetworkVpnReader,
+        };
+        let mode = expectation.proxy_mode.as_str();
+        if !matches!(
+            mode,
+            "tag" | "flclash" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge" | "auto"
+        ) {
+            return Err(CoreError::new("vpn_observation_unavailable", "当前代理类型不支持自动生成 VPN 监督预期"));
         }
-        let credentials = resolve_vpn_controller_credentials(&self.storage, &expectation.proxy_mode)?;
-        // TAG may run Mihomo as root; supply the kernel listener table so the
-        // reader can anchor the controller owner's lifetime across users.
-        let reader = HttpControllerVpnReader::new_live(&expectation.proxy_mode, credentials)
-            .with_live_kernel_tun_probe();
-        let snapshot_probe = |timeout| crate::vpn_observer::read_vpn_kernel_snapshot(&self.runner, timeout);
-        // The reader records the real start time; slow or stale samples must
-        // expire instead of being renewed at the time setup receives them.
-        Ok(reader.read_observation_with_snapshot_probe(expectation, true, 1, agent_watch_core::vpn::VpnEpoch {
-            observer_boot_id: uuid::Uuid::new_v4().to_string(), change_generation: 1,
-        }, native::now(), &snapshot_probe))
+        let epoch = agent_watch_core::vpn::VpnEpoch {
+            observer_boot_id: uuid::Uuid::new_v4().to_string(),
+            change_generation: 1,
+        };
+        match resolve_vpn_controller_credentials(&self.storage, mode) {
+            Ok(credentials) => {
+                // TAG / Clash may run Mihomo as root; supply the kernel listener table so the
+                // reader can anchor the controller owner's lifetime across users.
+                let reader = HttpControllerVpnReader::new_live(mode, credentials)
+                    .with_live_kernel_tun_probe();
+                let snapshot_probe =
+                    |timeout| crate::vpn_observer::read_vpn_kernel_snapshot(&self.runner, timeout);
+                Ok(reader.read_observation_with_snapshot_probe(
+                    expectation,
+                    true,
+                    1,
+                    epoch,
+                    native::now(),
+                    &snapshot_probe,
+                ))
+            }
+            Err(_) if mode != "tag" => {
+                let sys_reader = SystemNetworkVpnReader::new(self.storage.clone());
+                let snapshot_probe =
+                    |timeout| crate::vpn_observer::read_vpn_kernel_snapshot(&self.runner, timeout);
+                Ok(sys_reader.read_observation_with_snapshot_probe(
+                    expectation,
+                    1,
+                    epoch,
+                    native::now(),
+                    &snapshot_probe,
+                ))
+            }
+            Err(err) => Err(err),
+        }
     }
     fn network(&self) -> Result<Value> {
         AuditSystem::network(self)

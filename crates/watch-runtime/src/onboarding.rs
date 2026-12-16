@@ -98,9 +98,15 @@ fn verified_vpn_sample<S: OnboardingSystem>(system: &S, expectation: &VpnExpecta
 
 fn vpn_candidate<S: OnboardingSystem>(system: &S, config: &Config, values: &Value) -> Result<Option<(VpnExpectation, VpnObservation)>> {
     if !needs_vpn_setup(system, config) { return Ok(None); }
-    // Keep a matching saved expectation. A changed VPN may produce a proposal
-    // for the existing preview/confirmation flow; detection never saves it.
-    if let Some(expected) = config.vpn_expectation.as_ref().filter(|v| v.configured) {
+    let detected_mode = text(values, "proxy_mode");
+    // Keep a matching saved expectation when the active proxy family has not changed.
+    // A changed VPN client (e.g. TAG -> FlClash) or changed node produces a fresh
+    // proposal for preview/confirmation; detection itself never writes config.
+    if let Some(expected) = config
+        .vpn_expectation
+        .as_ref()
+        .filter(|v| v.configured && (v.proxy_mode.is_empty() || v.proxy_mode == detected_mode))
+    {
         match verified_vpn_sample(system, expected) {
             Ok(observed) => return Ok(Some((expected.clone(), observed))),
             Err(error) if error.code == "vpn_expectation_mismatched" => {}
@@ -109,34 +115,55 @@ fn vpn_candidate<S: OnboardingSystem>(system: &S, config: &Config, values: &Valu
     }
     let seed = VpnExpectation {
         configured: true,
-        proxy_mode: text(values, "proxy_mode").into(),
+        proxy_mode: detected_mode.into(),
         proxy_url: text(values, "proxy_url").into(),
-        proxy_group: text(values, "proxy_group").into(),
+        proxy_group: if detected_mode == "tag" {
+            text(values, "proxy_group").into()
+        } else {
+            String::new()
+        },
+        running_mode: values["runtime_mode"].as_str().map(str::to_owned),
         // Requests an actual system-proxy observation; this is not a saved
         // expectation. The observed true/false value is shown for approval.
         require_system_proxy: Some(false),
         ..Default::default()
     };
-    if seed.proxy_mode != "tag" {
-        return Err(err("vpn_observation_unavailable", "首次 VPN 预期确认目前仅支持已核验的 TAG 入口"));
+    if !matches!(
+        seed.proxy_mode.as_str(),
+        "tag" | "flclash" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge"
+    ) {
+        return Err(err("vpn_observation_unavailable", "尚未识别受支持的外置 VPN 代理入口"));
     }
-    if seed.proxy_group.is_empty() || text(values, "node").is_empty() {
+    if seed.proxy_mode == "tag" && (seed.proxy_group.is_empty() || text(values, "node").is_empty()) {
         return Err(err("vpn_observation_unknown", "本轮代理组或节点尚未确认，不能用默认选择生成 VPN 预期"));
     }
     let observed = system.vpn_observation(&seed)?;
-    if !observed.running_mode.is_known() || !observed.tun_enabled.is_known()
-        || !observed.system_proxy_enabled.is_known() || !observed.selected_group.is_known()
-        || !observed.selected_node.is_known() || !observed.proxy_chain.is_known()
-        || !observed.rules_digest.is_known() {
+    let controller_backed = seed.proxy_mode == "tag" || observed.selected_group.is_known();
+    if !observed.running_mode.is_known()
+        || !observed.tun_enabled.is_known()
+        || !observed.system_proxy_enabled.is_known()
+        || (controller_backed
+            && (!observed.selected_group.is_known()
+                || !observed.selected_node.is_known()
+                || !observed.proxy_chain.is_known()
+                || !observed.rules_digest.is_known()))
+    {
         return Err(err("vpn_observation_unknown", "VPN 模式、TUN、系统代理、节点链或规则未完整确认；未生成预期"));
     }
     let expected = observed.to_candidate_expectation()?;
-    // Bind the read-only controller observation to the already verified
-    // application transport, rather than silently accepting a different port.
-    if expected.proxy_mode != seed.proxy_mode || expected.proxy_url != seed.proxy_url
+    // Bind the read-only observation to the already verified application transport,
+    // rather than silently accepting a different port or runtime mode.
+    if expected.proxy_mode != seed.proxy_mode
+        || expected.proxy_url != seed.proxy_url
         || (!seed.proxy_group.is_empty() && expected.proxy_group != seed.proxy_group)
-        || expected.running_mode.as_deref() != values["runtime_mode"].as_str()
-        || values["node"].as_str().is_some_and(|node| expected.expected_node.as_deref() != Some(node)) {
+        || values["runtime_mode"]
+            .as_str()
+            .is_some_and(|m| expected.running_mode.as_deref() != Some(m))
+        || (controller_backed
+            && values["node"]
+                .as_str()
+                .is_some_and(|node| expected.expected_node.as_deref() != Some(node)))
+    {
         return Err(err("vpn_expectation_mismatched", "VPN 观测与本轮已核验代理入口或节点不一致"));
     }
     let verdict = compare_vpn(&expected, &observed, system.now());
@@ -163,11 +190,21 @@ fn vpn_switch_label(value: Option<bool>) -> &'static str {
 }
 
 fn vpn_confirmation_lines(expected: &VpnExpectation) -> Vec<String> {
+    let group_label = if expected.proxy_group.is_empty() {
+        "未限定"
+    } else {
+        expected.proxy_group.as_str()
+    };
+    let chain_label = if expected.expected_chain.is_empty() {
+        "未限定".into()
+    } else {
+        expected.expected_chain.join(" → ")
+    };
     vec![
         "更新 Watch 本机保护配置；仅保存 Watch 的 VPN 监督预期，不修改 VPN 配置。".into(),
-        format!("代理入口：{}；运行模式：{}；代理组：{}", expected.proxy_url, expected.running_mode.as_deref().unwrap_or("未限定"), expected.proxy_group),
+        format!("代理入口：{}；运行模式：{}；代理组：{}", expected.proxy_url, expected.running_mode.as_deref().unwrap_or("未限定"), group_label),
         format!("TUN：{}；系统代理：{}；节点：{}", vpn_switch_label(expected.require_tun), vpn_switch_label(expected.require_system_proxy), expected.expected_node.as_deref().unwrap_or("未限定")),
-        format!("节点链：{}；规则摘要：{}", expected.expected_chain.join(" → "), expected.expected_rules_digest.as_deref().unwrap_or("未限定")),
+        format!("节点链：{}；规则摘要：{}", chain_label, expected.expected_rules_digest.as_deref().unwrap_or("未限定")),
         "启用保护后，VPN 与以上预期不一致或无法核实时，Watch 将断开受控 AI 流量并保留进程。".into(),
     ]
 }
@@ -266,7 +303,11 @@ fn options_ok(v: &Value) -> bool {
 pub fn current_values(network: &Value, local: &Value) -> Value {
     let verified = require_transport(local).is_ok();
     let proxy_url = if verified {
-        local.pointer("/tag/entry/endpoint").and_then(Value::as_str).or(Some("http://127.0.0.1:7890"))
+        local
+            .get("verified_proxy_url")
+            .and_then(Value::as_str)
+            .or_else(|| local.pointer("/tag/entry/endpoint").and_then(Value::as_str))
+            .or(Some("http://127.0.0.1:7890"))
     } else {
         None
     };
@@ -285,7 +326,9 @@ pub fn require_transport(local: &Value) -> Result<()> {
     if text(local, "mode") == "tag" {
         let entry = &local["tag"]["entry"];
         let api = &local["tag"]["api"];
-        let covers = api["covers_7890"] == true || api["covers_7897"] == true;
+        let covers = api["covers_7890"] == true
+            || api["covers_7897"] == true
+            || api["covers_verified_entry"] == true;
         if text(entry, "state") != "verified"
             || entry["public_listener"] == true
             || text(api, "state") != "available"
@@ -393,6 +436,15 @@ pub fn detect<S: OnboardingSystem>(
     let mut out = body;
     out["packaged_backend"] = json!(system.packaged_backend());
     if let Some((expected, observed)) = vpn_candidate(system, &cfg, &out["values"])? {
+        if expected.proxy_mode != "tag" {
+            out["values"]["proxy_group"] = json!(expected.proxy_group);
+            if out["values"]["runtime_mode"].is_null() {
+                out["values"]["runtime_mode"] = json!(expected.running_mode);
+            }
+            if expected.expected_node.is_none() {
+                out["values"]["node"] = Value::Null;
+            }
+        }
         out["vpn_expectation"] = json!(expected);
         out["vpn_observation"] = json!(observed);
     }
