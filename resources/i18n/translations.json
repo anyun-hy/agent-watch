@@ -9661,6 +9661,12 @@
       "ja": "システム設定 › プライバシーとセキュリティ › アクセシビリティ で Agent Watch をオンにします",
       "ko": "시스템 설정 › 개인정보 보호 및 보안 › 손쉬운 사용에서 Agent Watch 스위치를 켜세요"
     },
+    "若列表中暂未显示 Agent Watch，请点「+」从应用程序添加，或点「在访达中显示」将其直接拖入辅助功能列表": {
+      "zh-Hant": "若列表中暫未顯示 Agent Watch，請點「+」從應用程式新增，或點「在訪達中顯示」將其直接拖入輔助功能列表",
+      "en": "If Agent Watch is not listed yet, click \"+\" to add it from Applications, or click \"Show in Finder\" and drag it into the Accessibility list",
+      "ja": "一覧に Agent Watch がまだ表示されない場合は、「+」を押してアプリケーションから追加するか、「Finder に表示」を押して一覧へ直接ドラッグしてください",
+      "ko": "목록에 Agent Watch가 아직 표시되지 않으면 \"+\"를 눌러 응용 프로그램에서 추가하거나 \"Finder에서 보기\"를 눌러 목록으로 직접 드래그하세요"
+    },
     "在访达中显示": {
       "zh-Hant": "在訪達中顯示",
       "en": "Show in Finder",

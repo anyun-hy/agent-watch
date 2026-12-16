@@ -6147,6 +6147,7 @@
 "芝加哥 (Chicago)" = "Chicago (Chicago)";
 "芬兰" = "Finland";
 "苏黎世 (Zurich)" = "Zurich (Zurich)";
+"若列表中暂未显示 Agent Watch，请点「+」从应用程序添加，或点「在访达中显示」将其直接拖入辅助功能列表" = "If Agent Watch is not listed yet, click \"+\" to add it from Applications, or click \"Show in Finder\" and drag it into the Accessibility list";
 "若外部代理未开启 IPv6 接管，非沙箱浏览器可能经公网 IPv6 旁路直连；Watch 受控沙箱已默认阻断直连。" = "If your external proxy does not intercept IPv6, non-sandboxed browsers may bypass via public IPv6; the Watch controlled sandbox blocks direct connections by default.";
 "英国" = "United Kingdom";
 "英国区域传输/上游自治域 · Canary Wharf, London · GB" = "UK Regional Transit / Upstream AS · Canary Wharf, London · GB";

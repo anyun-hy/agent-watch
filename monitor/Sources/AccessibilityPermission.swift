@@ -37,12 +37,10 @@ enum AccessibilityPermission {
         #endif
     }
 
-    /// Only triggers the system consent prompt. It never opens System
-    /// Settings: that would cover the prompt the user is meant to answer, so
-    /// the "Device Control and Data Access" sheet would be skipped and the
-    /// Settings window would appear to jump in front of it. The prompt itself
-    /// carries an "Open System Settings" button, so opening the pane is the
-    /// user's action, not ours.
+    /// Triggers the macOS TCC Accessibility registration/prompt. On macOS 26,
+    /// `universalAccessAuthWarn` may silently drop the floating prompt when a
+    /// bundle-level `recentlyDenied` cooldown is active, so interactive setup
+    /// actions pair this with `openSettings()` via `requestAndOpenSettings()`.
     @MainActor static func request() {
         #if !UI_REVIEW
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -50,10 +48,8 @@ enum AccessibilityPermission {
         #endif
     }
 
-    /// Explicitly opens the Accessibility pane, for the cases where the user
-    /// has already dismissed the prompt and needs to reach the switch again.
-    /// This is the "重新请求授权" path only; it must not run on the same turn
-    /// as `request()` or it would hide the consent prompt.
+    /// Deterministically opens System Settings › Privacy & Security › Accessibility,
+    /// falling back to launching System Settings.app directly if deep links fail.
     @MainActor @discardableResult static func openSettings() -> Bool {
         #if UI_REVIEW
         return true
@@ -61,7 +57,32 @@ enum AccessibilityPermission {
         for pane in settingsPanes {
             if let url = URL(string: pane), NSWorkspace.shared.open(url) { return true }
         }
+        let settingsApp = URL(fileURLWithPath: "/System/Applications/System Settings.app")
+        if FileManager.default.fileExists(atPath: settingsApp.path) {
+            return NSWorkspace.shared.open(settingsApp)
+        }
         return false
+        #endif
+    }
+
+    /// Registers the running app bundle with TCC (when permitted by macOS) and
+    /// deterministically opens the Accessibility settings pane so the user is
+    /// never left with a silent no-op during macOS `recentlyDenied` cooldowns.
+    @MainActor @discardableResult static func requestAndOpenSettings() -> Bool {
+        request()
+        return openSettings()
+    }
+
+    /// Reveals the installed `/Applications/Agent Watch.app` (or current bundle)
+    /// selected in Finder so the user can drag it directly into System Settings ›
+    /// Accessibility if macOS TCC cooldown suppressed automatic list insertion.
+    @MainActor static func revealAppInFinder() {
+        #if !UI_REVIEW
+        let installedURL = URL(fileURLWithPath: installedPath)
+        let target = FileManager.default.fileExists(atPath: installedURL.path)
+            ? installedURL
+            : Bundle.main.bundleURL.standardizedFileURL
+        NSWorkspace.shared.activateFileViewerSelecting([target])
         #endif
     }
 }

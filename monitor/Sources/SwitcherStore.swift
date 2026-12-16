@@ -1513,17 +1513,21 @@ final class SwitcherStore: ObservableObject {
     var sessionDisplay: SessionProtectionPresentation {
         sessionPresentation(for: .claude)
     }
-    /// First-run path: only raises the system consent prompt. It must NOT open
-    /// System Settings, otherwise the Settings window covers the prompt and the
-    /// user sees the "Device Control and Data Access" sheet get skipped in
-    /// favour of the pane jumping in front of it.
+    /// First-run & interactive consent path: registers the bundle with TCC via
+    /// `AXIsProcessTrustedWithOptions` and deterministically opens System Settings
+    /// › Privacy & Security › Accessibility so macOS 26 `recentlyDenied` prompt
+    /// suppression never results in a silent no-op.
     func requestAccessibilityConsent() {
         guard !isFixture else { return }
-        AccessibilityPermission.request()
+        guard AccessibilityPermission.requestAndOpenSettings() else {
+            failure = true
+            message = "系统设置未能自动打开，请手动前往 系统设置 › 隐私与安全性 › 辅助功能，并允许 Agent Watch。"
+            return
+        }
     }
     func openAgentWatchAccessibilitySettings() {
         guard !isFixture else { return }
-        guard AccessibilityPermission.openSettings() else {
+        guard AccessibilityPermission.requestAndOpenSettings() else {
             failure = true
             message = "系统设置未能自动打开，请手动前往 系统设置 › 隐私与安全性 › 辅助功能，并允许 Agent Watch。"
             return

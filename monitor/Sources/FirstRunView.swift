@@ -141,7 +141,27 @@ struct FirstRunView: View {
         .onChange(of: store.snapshot?.capturedAt) { initialization.refreshReadiness() }
         .onChange(of: switcher.background?.observed_at) { initialization.refreshReadiness() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await initialization.returnedFromAccessibilitySettings() }
+            Task {
+                await initialization.returnedFromAccessibilitySettings()
+                if initialization.approval?.action == .accessibility,
+                   AccessibilityPermission.trusted,
+                   !initialization.running {
+                    showingApproval = nil
+                    await initialization.recheckAuthorization()
+                }
+            }
+        }
+        .task(id: initialization.approval?.id) {
+            guard initialization.approval?.action == .accessibility else { return }
+            while !Task.isCancelled, initialization.approval?.action == .accessibility {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, initialization.approval?.action == .accessibility else { break }
+                if AccessibilityPermission.trusted, !initialization.running {
+                    showingApproval = nil
+                    await initialization.recheckAuthorization()
+                    break
+                }
+            }
         }
         .sheet(item: $showingApproval) { request in authorization(request).watchDisplayEnvironment() }
         .sheet(isPresented: $showingReport) { report.watchDisplayEnvironment() }
@@ -207,10 +227,15 @@ struct FirstRunView: View {
                 }
                 if row.status == .authorization, let request = initialization.approval {
                     HStack(spacing: 12) {
-                        Button(request.action == .accessibility ? "查看并授权…" : "查看并确认…") { showingApproval = request }.frame(minHeight: 36)
                         if request.action == .accessibility {
+                            Button("打开辅助功能设置") { Task { await initialization.authorize(request) } }
+                                .buttonStyle(.borderedProminent).tint(p.mint).frame(minHeight: 36)
+                            Button("在访达中显示") { AccessibilityPermission.revealAppInFinder() }
+                                .frame(minHeight: 36)
                             Button("我已授权，重新核对") { Task { await initialization.recheckAuthorization() } }
                                 .frame(minHeight: 36)
+                        } else {
+                            Button("查看并确认…") { showingApproval = request }.frame(minHeight: 36)
                         }
                     }.disabled(initialization.running)
                 }
@@ -244,11 +269,15 @@ struct FirstRunView: View {
             }.frame(maxHeight: 260)
             Text("TAG 配置与独立原版保镖保持不变。")
                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
-            HStack {
+            HStack(spacing: 12) {
                 Button(request.action == .accessibility ? "暂不授权" : "暂不应用") {
                     if request.action == .accessibility { initialization.cancelAccessibilityWait() }
                     showingApproval = nil
                 }.frame(minHeight: 44)
+                if request.action == .accessibility {
+                    Button("在访达中显示") { AccessibilityPermission.revealAppInFinder() }
+                        .frame(minHeight: 44)
+                }
                 Spacer()
                 Button(request.action == .accessibility ? "打开系统设置…" : request.action == .runtimeInstall ? "确认并安装" : "确认并应用") {
                     showingApproval = nil
