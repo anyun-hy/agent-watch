@@ -97,6 +97,7 @@ jobs:
           set -euo pipefail
           python3 tools/generate-ai-policy-swift.py --check
           python3 tools/generate-i18n.py --check
+          cargo check --workspace --all-targets
           cargo test -p agent-watch-core
           cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions
 

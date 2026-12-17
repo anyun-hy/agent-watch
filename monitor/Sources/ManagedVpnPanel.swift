@@ -9,6 +9,7 @@ struct VpnNodesPage: View {
     @ObservedObject var switcher: SwitcherStore
     let p: Palette
     var channelState: (MonitoredProduct) -> FamilyChannelMonitorState?
+    var vpnSupervision: VpnSupervisionSnapshotModel? = nil
     var openEnvironmentSettings: (() -> Void)? = nil
 
     @State private var workspaceTab: ManagedVpnMode = .external
@@ -546,6 +547,35 @@ struct VpnNodesPage: View {
         return (api?.mode?.isEmpty == false)
     }
 
+    private var isExternalVpnSupervisionBlocking: Bool {
+        guard store.mode == .external else { return false }
+        if let sup = vpnSupervision {
+            let state = sup.vpn_match?.state ?? ""
+            if state == "mismatched" || state == "mismatch" || !sup.differences.isEmpty || sup.requires_migration == true {
+                return true
+            }
+        }
+        let verdict = channelState(.claude)?.vpn_match?.verdict ?? channelState(.openAI)?.vpn_match?.verdict
+        return verdict == "mismatched" || verdict == "mismatch"
+    }
+
+    private var externalSupervisionBlockSummary: String {
+        if let sup = vpnSupervision {
+            if !sup.differences.isEmpty {
+                let items = sup.differences.map { "\($0.field)（预期 \($0.expected) ≠ 实测 \($0.observed)）" }
+                return "当前外部 VPN 状态与守护基线不一致：" + items.joined(separator: "；")
+            }
+            if sup.requires_migration == true {
+                return "当前 VPN 监督配置需迁移确认后方可放行受控网关。"
+            }
+        }
+        let saved = switcher.savedVpnExpectationModel
+        if !saved.expected_chain.isEmpty || saved.expected_rules_digest != nil {
+            return "已保存基线包含旧版代理链或规则摘要约束，与当前 TAG 运行态不一致；点击右侧按钮即可一键采纳当前实测状态并解除阻断。"
+        }
+        return "外部 VPN 实时状态偏离已保存基线，受控网关已断流保护；点击右侧按钮可一键采纳当前状态。"
+    }
+
     private func syncDraftFromLiveExternal() {
         if let ext = store.externalController, ext.available {
             let mode = (ext.current_mode?.lowercased() == "global") ? "global" : "rule"
@@ -665,6 +695,30 @@ struct VpnNodesPage: View {
                     .disabled(switcher.busy || !canSyncFromLiveExternal)
                 }
 
+                if isExternalVpnSupervisionBlocking {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                            .foregroundStyle(p.red)
+                        Text(tr(externalSupervisionBlockSummary))
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("⟳ 一键采纳当前状态并解除阻断") {
+                            Task {
+                                _ = await switcher.adoptCurrentLiveVpnExpectation(from: store.externalController)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.mint)
+                        .controlSize(.small)
+                        .disabled(switcher.busy)
+                    }
+                    .padding(10)
+                    .background(p.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.red.opacity(0.32), lineWidth: 1))
+                }
+
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(minimum: 180), spacing: 12), count: 3),
                     spacing: 12
@@ -748,6 +802,15 @@ struct VpnNodesPage: View {
                     )
                     .font(WatchTypography.caption)
                     .foregroundStyle(switcher.hasUnsavedVpnExpectationChanges ? p.amber : p.secondary)
+
+                    if switcher.hasUnsavedVpnExpectationChanges {
+                        Button("撤销修改") {
+                            switcher.discardVpnExpectationChanges()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(switcher.busy)
+                    }
 
                     Button("保存监督基线") {
                         Task { await switcher.confirmAndSaveVpnExpectation() }
@@ -959,10 +1022,24 @@ struct VpnNodesPage: View {
                             .controlSize(.small)
                             .disabled(store.busy || store.nodes.isEmpty)
                         } else {
-                            Badge(
-                                text: running ? "独立隧道运行中" : (store.runtime?.state == "error" ? "隧道异常（已阻断）" : "核验连接中"),
-                                color: running ? p.mint : p.amber
-                            )
+                            let rtState = store.runtime?.state ?? "inactive"
+                            let isTransitioning = ["starting", "verifying"].contains(rtState)
+                            let badgeText: String = {
+                                if running { return "独立隧道运行中" }
+                                if rtState == "error" { return "隧道异常（已阻断）" }
+                                if isTransitioning { return "核验连接中" }
+                                return "隧道未运行（已阻断）"
+                            }()
+                            let badgeColor: Color = running ? p.mint : (rtState == "error" ? p.red : p.amber)
+                            Badge(text: badgeText, color: badgeColor)
+                            if !running && !isTransitioning {
+                                Button("⟳ 重连当前节点") {
+                                    Task { await store.reconnectSelectedNode() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(store.busy || store.nodes.isEmpty)
+                            }
                             Button("切回外部 VPN") {
                                 Task {
                                     await store.setMode(.external)
@@ -1232,8 +1309,9 @@ struct VpnNodesPage: View {
     private func handleNodeCardTap(_ node: ManagedVpnNode) {
         guard !store.busy else { return }
         if store.mode == .managed {
-            guard store.selectedNodeID != node.id else { return }
-            Task { await store.selectNode(id: node.id) }
+            let isAlreadyLive = store.selectedNodeID == node.id && store.runtime?.state == "running"
+            guard !isAlreadyLive else { return }
+            Task { await store.selectAndActivateNode(id: node.id) }
         } else {
             pendingActivateNode = node
         }
@@ -1241,7 +1319,7 @@ struct VpnNodesPage: View {
 
     private func nodeCard(_ node: ManagedVpnNode) -> some View {
         let isSelected = store.selectedNodeID == node.id
-        let isLive = store.mode == .managed && isSelected
+        let isLive = store.mode == .managed && isSelected && store.runtime?.state == "running"
         let probing = store.probingNodeIDs.contains(node.id)
         let cardBg: Color = isLive
             ? p.mint.opacity(0.09)
@@ -1342,8 +1420,8 @@ struct VpnNodesPage: View {
                     .disabled(probing)
 
                     if store.mode == .managed {
-                        Button(isLive ? "当前生效中" : "切换至此节点") {
-                            Task { await store.selectNode(id: node.id) }
+                        Button(isLive ? "当前生效中" : (isSelected ? "重连此节点" : "切换至此节点")) {
+                            Task { await store.selectAndActivateNode(id: node.id) }
                         }
                         .disabled(isLive || store.busy)
                     } else {

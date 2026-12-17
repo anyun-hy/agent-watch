@@ -696,7 +696,19 @@ fn auto_detection_still_pins_node_when_observed_proxy_is_tag() {
     )
     .unwrap();
     let baseline = fs::read_to_string(store.paths.watch().join("state/baseline.conf")).unwrap();
-    assert!(baseline.contains("tag_group=AI\ntag_node=JP-1\n"));
+    assert!(!baseline.contains("tag_node="));
+    let saved_cfg = (agent_watch_runtime::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .unwrap();
+    assert_eq!(
+        saved_cfg
+            .vpn_expectation
+            .as_ref()
+            .and_then(|e| e.expected_node.as_deref()),
+        Some("JP-1")
+    );
     let _ = fs::remove_dir_all(home);
 }
 
@@ -739,7 +751,7 @@ fn tag_apply_commits_all_three_files_and_only_tag_baseline_fields() {
     )
     .unwrap();
     let baseline = fs::read_to_string(store.paths.watch().join("state/baseline.conf")).unwrap();
-    assert!(baseline.contains("tag_group=AI\ntag_node=JP-1\n"));
+    assert!(!baseline.contains("tag_node="));
     assert!(store.paths.config().is_file());
     assert!(store
         .paths

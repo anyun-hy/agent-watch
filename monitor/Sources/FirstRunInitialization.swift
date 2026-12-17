@@ -287,6 +287,11 @@ final class FirstRunInitialization: ObservableObject {
                     dependent.formUnion([.dns, .webrtc])
                 }
             }
+            if invalidSteps.contains(.environment) {
+                if failures[.environment].map({ if case .failed(let code, _) = $0 { return code == "egress_changed" }; return false }) == true {
+                    dependent.formUnion([.dns, .webrtc])
+                }
+            }
             for index in rows.indices where dependent.contains(rows[index].step) &&
                     (rows[index].status == .passed || rows[index].status == .authorization) {
                 rows[index].status = .pending; rows[index].code = "dependency_invalidated"

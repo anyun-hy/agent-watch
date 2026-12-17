@@ -11,6 +11,8 @@ final class FirstRunChecks: InitializationChecking {
     private var acceptedSettings: Data?
     private var setupWasApproved = false
     private var approvedContext: String?
+    private var approvedExitIP: String?
+    private var environmentNeedsReconfirmForEgressDrift = false
     private var requireBackendContextMatch = false
     private let componentCheck: () async throws -> Void
     private let accessibilityTrusted: () -> Bool
@@ -68,6 +70,10 @@ final class FirstRunChecks: InitializationChecking {
             }
             traceConnection(event: "start", phase: phase, code: "started")
             boundContext = nil; acceptedSettings = nil; requireBackendContextMatch = false
+            approvedExitIP = nil; environmentNeedsReconfirmForEgressDrift = false
+            if !store.switcher.isFixture {
+                await store.managedVpn.refresh()
+            }
             guard await store.switcher.refreshInitializationStatus() else {
                 return finish(.failed(code: "status_unavailable", detail: "后台状态读取未完成，请重试。"))
             }
@@ -160,6 +166,9 @@ final class FirstRunChecks: InitializationChecking {
                         candidate = nil
                         candidateSample = nil
                     }
+                } else if isManagedVpnRunning, let context = store.initializationContext {
+                    boundContext = context
+                    return finish(.passed("原生采集后台身份、心跳及独立内置 VPN 隧道已确认。"))
                 } else if let context = store.initializationContext, let sampled = store.snapshot?.proxy?.observedAt {
                     if candidate == context, let previous = candidateSample, sampled > previous {
                         boundContext = context
@@ -332,6 +341,7 @@ final class FirstRunChecks: InitializationChecking {
                   store.switcher.setupCanConfirm, Self.allowed(plan.actions) else {
                 return .failed(code: "setup_preview_expired", detail: "授权预览已过期或环境改变，请重新检查并确认。")
             }
+            let proposedIP = Self.extractProposedExitIP(from: plan.rows)
             if request.action == .protection {
                 // Consent may have taken minutes. Recheck the original source
                 // times immediately before enabling protection, not just the
@@ -343,12 +353,22 @@ final class FirstRunChecks: InitializationChecking {
             guard !store.switcher.failure, !recoveryRequired,
                   store.switcher.environment?.initialized == true,
                   request.action != .protection || protectionSettingsEnabled else {
-                return .failed(code: "setup_not_applied", detail: store.switcher.message.isEmpty ? "环境或守护未能应用并确认，请查看检查记录。" : store.switcher.message)
+                let msg = store.switcher.message.isEmpty ? "环境或守护未能应用并确认，请查看检查记录。" : store.switcher.message
+                if request.action == .protection,
+                   (msg.contains("当前出口与已确认的环境不一致") || msg.contains("egress_changed")) {
+                    environmentNeedsReconfirmForEgressDrift = true
+                    return .failed(code: "egress_changed", detail: msg)
+                }
+                return .failed(code: "setup_not_applied", detail: msg)
             }
             guard contextMatches else { return changedFailure }
             setupWasApproved = true
             approvedContext = boundContext
             acceptedSettings = settingsData
+            if request.action == .environment {
+                if let proposedIP { approvedExitIP = proposedIP }
+                environmentNeedsReconfirmForEgressDrift = false
+            }
             if request.action == .protection {
                 guard await waitForGuardHeartbeat(seconds: 15) else { return backgroundFailure }
                 return .passed("Watch 守护已开启并确认运行心跳，继续联合复核。")
@@ -368,6 +388,8 @@ final class FirstRunChecks: InitializationChecking {
     private func prepareEnvironment() async -> InitializationResult {
         guard contextMatches else { return changedFailure }
         guard !recoveryRequired else { return recoveryFailure }
+        environmentNeedsReconfirmForEgressDrift = false
+        approvedExitIP = nil
         await store.switcher.detectEnvironment()
         guard let candidate = store.switcher.candidate, !store.switcher.failure else {
             return .failed(code: "environment_unavailable", detail: store.switcher.message.isEmpty ? "未能取得实测环境" : store.switcher.message)
@@ -385,7 +407,12 @@ final class FirstRunChecks: InitializationChecking {
             || store.switcher.isOn(Setting.autoUpdate)
         await store.switcher.previewEnvironment(candidateID: candidateID)
         guard let plan = store.switcher.setupPlan else {
-            return .failed(code: "setup_preview_unavailable", detail: store.switcher.message.isEmpty ? "环境预览不可用" : store.switcher.message)
+            let msg = store.switcher.message.isEmpty ? "环境预览不可用" : store.switcher.message
+            if enableProtection && (msg.contains("当前出口与已确认的环境不一致") || msg.contains("egress_changed")) {
+                environmentNeedsReconfirmForEgressDrift = true
+                return .failed(code: "egress_changed", detail: msg)
+            }
+            return .failed(code: "setup_preview_unavailable", detail: msg)
         }
         guard plan.candidate_id == candidateID,
               plan.expires_at > Date().timeIntervalSince1970, Self.allowed(plan.actions), contextMatches,
@@ -395,6 +422,10 @@ final class FirstRunChecks: InitializationChecking {
         if setupWasApproved && approvedContext == boundContext && plan.actions.isEmpty
             && (plan.confirmation_lines ?? []).isEmpty && (!enableProtection || protectionSettingsEnabled) {
             acceptedSettings = settingsData
+            if !enableProtection, let ip = Self.extractProposedExitIP(from: plan.rows) {
+                approvedExitIP = ip
+                environmentNeedsReconfirmForEgressDrift = false
+            }
             if enableProtection {
                 guard backgroundIsCurrent else { return backgroundFailure }
                 return .passed("Watch 守护已开启并确认运行心跳，继续联合复核。")
@@ -496,6 +527,44 @@ final class FirstRunChecks: InitializationChecking {
         }
         return nil
     }
+    private static func isUsableIP(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != "未配置",
+              trimmed != "未知",
+              trimmed != "unknown" else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func extractProposedExitIP(from rows: [EnvironmentValueRow]?) -> String? {
+        guard let row = rows?.first(where: { $0.id == "ip" }) else { return nil }
+        return isUsableIP(row.proposed) ?? isUsableIP(row.current)
+    }
+
+    private var step4BaselineExitIP: String? {
+        if let ip = Self.isUsableIP(approvedExitIP) { return ip }
+        if let target = store.switcher.environment?.rows.first(where: { $0.id == "ip" })?.target,
+           let ip = Self.isUsableIP(target) {
+            return ip
+        }
+        return nil
+    }
+
+    private var currentMeasuredExitIP: String? {
+        if let live = Self.isUsableIP(store.liveEgress?.ip) { return live }
+        if !store.switcher.currentEnvironmentIsHistorical,
+           let envIP = Self.isUsableIP(store.switcher.currentEnvironment?.egress_reference?.ip) {
+            return envIP
+        }
+        return nil
+    }
+
+    private var isManagedVpnRunning: Bool {
+        store.managedVpn.mode == .managed && store.managedVpn.runtime?.state == "running"
+    }
+
     func currentEvidenceFailures() -> [InitializationStep: InitializationResult] {
         var failures: [InitializationStep: InitializationResult] = [:]
         if boundContext != nil && !contextMatches {
@@ -505,6 +574,13 @@ final class FirstRunChecks: InitializationChecking {
         }
         if let acceptedSettings, acceptedSettings != settingsData {
             failures[.environment] = .failed(code: "settings_changed", detail: "已确认的 Watch 设置发生变化，请重新检查。")
+        } else if environmentNeedsReconfirmForEgressDrift {
+            failures[.environment] = .failed(code: "egress_changed", detail: "当前实测出口 IP 与第 4 步已确认的基准出口不一致，需重新检测并确认环境。")
+        } else if setupWasApproved,
+                  let baseIP = step4BaselineExitIP,
+                  let liveIP = currentMeasuredExitIP,
+                  liveIP != baseIP {
+            failures[.environment] = .failed(code: "egress_changed", detail: "当前实测出口 IP（\(liveIP)）与第 4 步已确认的基准出口（\(baseIP)）不一致，需重新检测并确认环境。")
         }
         if !accessibilityTrusted() {
             failures[.accessibility] = .failed(code: "permission_missing", detail: "辅助功能权限当前未确认，请重新检查。")
@@ -637,6 +713,12 @@ final class FirstRunChecks: InitializationChecking {
         guard MonitorSnapshotTiming.isCurrent(capturedAt: snapshot.capturedAt, now: now) else {
             return .failed(code: "snapshot_stale", detail: "采集后台快照已过期或时间异常。")
         }
+        if isManagedVpnRunning {
+            guard store.initializationContext != nil else {
+                return .failed(code: "proxy_context_unavailable", detail: "独立内置 VPN 上下文尚不完整，请等待隧道就绪后重试。")
+            }
+            return nil
+        }
         guard snapshot.proxyError == nil, let proxy = snapshot.proxy else {
             return .failed(code: "proxy_snapshot_unavailable", detail: "后台尚未发布可用的代理采样。")
         }
@@ -742,7 +824,8 @@ enum InitializationEnvironmentGate {
         // `required=false` otherwise; hardcoding them here would reject a valid
         // receipt for "缺少必检项目".
         for (key, id) in [("require_ipv6_off", "ipv6"), ("require_english", "language"),
-                          ("require_pinned_rules", "routing"), ("require_dns", "dns"), ("require_stun", "stun")] {
+                          ("require_pinned_rules", "routing"), ("require_dns", "dns"),
+                          ("require_stun", "stun"), ("require_residential_asn", "asn")] {
             if settings[key] as? Bool == true { mandatory.insert(id) }
         }
         let ids = policy.rows.map(\.id)

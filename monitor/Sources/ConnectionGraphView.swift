@@ -397,12 +397,40 @@ struct ConnectionGraphView: View {
                 Spacer(minLength: 0)
             }
             if let vpnSummary = vpnSupervisionSummaryText {
-                Text(tr(vpnSummary))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(vpnSupervisionSummaryTint)
-                    .lineLimit(2)
+                HStack(alignment: .center, spacing: 8) {
+                    Text(tr(vpnSummary))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(vpnSupervisionSummaryTint)
+                        .lineLimit(2)
+                    Spacer(minLength: 6)
+                    if isVpnSupervisionDriftedOrMigrationNeeded {
+                        if store.managedVpn.mode == .external {
+                            Button("采纳当前节点为基线") {
+                                Task {
+                                    _ = await store.switcher.adoptCurrentLiveVpnExpectation(
+                                        from: store.managedVpn.externalController
+                                    )
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(store.switcher.busy)
+                        }
+                        Button("前往 VPN 与节点") {
+                            store.page = .vpn
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
             }
         }.padding(.horizontal, 23).padding(.vertical, 6).background(p.elevated.opacity(0.35))
+    }
+
+    private var isVpnSupervisionDriftedOrMigrationNeeded: Bool {
+        guard let sup = store.vpnSupervision else { return false }
+        let state = sup.vpn_match?.state ?? "unknown"
+        return state == "mismatched" || state == "mismatch" || !sup.differences.isEmpty || sup.requires_migration == true
     }
 
     private var vpnSupervisionSummaryText: String? {
@@ -444,7 +472,7 @@ struct ConnectionGraphView: View {
     private var vpnSupervisionSummaryTint: Color {
         if let sup = store.vpnSupervision {
             let state = sup.vpn_match?.state ?? "unknown"
-            if state == "mismatch" || !sup.differences.isEmpty { return p.red }
+            if state == "mismatched" || state == "mismatch" || !sup.differences.isEmpty { return p.red }
             if state == "unknown" || state == "stale" || sup.requires_migration == true { return p.amber }
         }
         if store.channelState(for: selectedProduct)?.sandbox_ready == false ||

@@ -355,10 +355,10 @@ impl VpnObservation {
             proxy_group: self.selected_group.known().cloned().unwrap_or_default(),
             running_mode: self.running_mode.known().cloned(),
             require_tun: self.tun_enabled.known().copied(),
-            require_system_proxy: self.system_proxy_enabled.known().copied(),
+            require_system_proxy: None,
             expected_node: self.selected_node.known().cloned(),
-            expected_chain: self.proxy_chain.known().cloned().unwrap_or_default(),
-            expected_rules_digest: self.rules_digest.known().cloned(),
+            expected_chain: Vec::new(),
+            expected_rules_digest: None,
         };
         candidate.validate()?;
         Ok(candidate)

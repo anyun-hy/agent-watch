@@ -1249,6 +1249,8 @@ final class SwitcherStore: ObservableObject {
     private var reviewScenario: SwitcherReviewScenario?
     private var reviewBackground: BackgroundServiceReceipt?
     private var activityGeneration = 0
+    var allowAutomaticEvidenceEnvironmentRefresh = true
+    private var evidenceRefreshTask: Task<Void, Never>?
     var fixtureEnvironmentReadDelayNanoseconds: UInt64 = 0
     var environmentReadWaitTimeout: TimeInterval = 4
     #if UI_REVIEW
@@ -1563,33 +1565,98 @@ final class SwitcherStore: ObservableObject {
             }
         }
     }
+    private static let defaultTrueFlagKeys: Set<String> = [
+        Setting.blockExternalBypasses.key,
+        Setting.requireLocationOff.key,
+        Setting.gptRequireLocationOff.key,
+        Setting.requireBrowserLocationOff.key,
+        Setting.gptRequireBrowserLocationOff.key
+    ]
+
+    private static let flagFallbackKeyMap: [String: String] = [
+        Setting.gptRequireIPv6Off.key: Setting.requireIPv6Off.key,
+        Setting.gptRequireDNS.key: Setting.requireDNS.key,
+        Setting.gptRequireStun.key: Setting.requireStun.key,
+        Setting.gptRequirePinnedRules.key: Setting.requirePinnedRules.key,
+        Setting.gptRequireLocationOff.key: Setting.requireLocationOff.key,
+        Setting.gptRequireBrowserLocationOff.key: Setting.requireBrowserLocationOff.key
+    ]
+
+    private static let externalOwnedConfigKeys: Set<String> = [
+        "vpn_source_mode",
+        "managed_vpn",
+        "auto_adopt_claude_desktop",
+        "auto_adopt_chatgpt_desktop",
+        "auto_adopt_codex_desktop"
+    ]
+
+    private static func effectiveBoolValue(in dict: [String: Any], key: String, fallbackKey: String? = nil) -> Bool {
+        if let v = dict[key] as? Bool { return v }
+        let fb = fallbackKey ?? flagFallbackKeyMap[key]
+        if let fb, let fv = dict[fb] as? Bool { return fv }
+        if defaultTrueFlagKeys.contains(key) || (fb.map { defaultTrueFlagKeys.contains($0) } ?? false) {
+            return true
+        }
+        return false
+    }
+
+    private static func isBoolNSNumber(_ num: NSNumber) -> Bool {
+        CFGetTypeID(num) == CFBooleanGetTypeID()
+    }
+
+    private static func areConfigValuesEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil), (is NSNull, nil), (nil, is NSNull), (is NSNull, is NSNull):
+            return true
+        case let (lNum as NSNumber, rNum as NSNumber):
+            let lIsBool = isBoolNSNumber(lNum)
+            let rIsBool = isBoolNSNumber(rNum)
+            guard lIsBool == rIsBool else { return false }
+            return lIsBool ? (lNum.boolValue == rNum.boolValue) : lNum.isEqual(to: rNum)
+        case let (lStr as String, rStr as String):
+            return lStr == rStr
+        case let (lArr as [Any], rArr as [Any]):
+            guard lArr.count == rArr.count else { return false }
+            return zip(lArr, rArr).allSatisfy { areConfigValuesEqual($0, $1) }
+        case let (lDict as [String: Any], rDict as [String: Any]):
+            let keys = Set(lDict.keys).union(rDict.keys)
+            return keys.allSatisfy { areConfigValuesEqual(lDict[$0], rDict[$0]) }
+        case let (lObj as NSObject, rObj as NSObject):
+            return lObj.isEqual(rObj)
+        default:
+            return false
+        }
+    }
+
     /// Read-only accessors. Every read goes through a declared handle so no
     /// call site carries a key literal.
     func isOn(_ key: FlagSetting, fallback: FlagSetting? = nil) -> Bool {
-        if let value = settings[key.key] as? Bool { return value }
-        if let fallback, let fallbackValue = settings[fallback.key] as? Bool { return fallbackValue }
-        let defaultTrueKeys: Set<FlagSetting> = [
-            Setting.blockExternalBypasses,
-            Setting.requireLocationOff,
-            Setting.gptRequireLocationOff,
-            Setting.requireBrowserLocationOff,
-            Setting.gptRequireBrowserLocationOff
-        ]
-        if defaultTrueKeys.contains(key) || (fallback.map(defaultTrueKeys.contains) ?? false) { return true }
-        return false
+        Self.effectiveBoolValue(in: settings, key: key.key, fallbackKey: fallback?.key)
     }
     func value(_ key: TextSetting) -> String {
         settings[key.key] as? String ?? ""
     }
     func text(_ key: TextSetting) -> Binding<String> {
-        Binding(get: { self.value(key) }, set: {
-            self.settings[key.key] = $0
-            self.updateSharedVpnField(key.key, value: $0)
+        Binding(get: { self.value(key) }, set: { newValue in
+            if self.savedSettings[key.key] == nil && newValue.isEmpty {
+                self.settings.removeValue(forKey: key.key)
+            } else {
+                self.settings[key.key] = newValue
+            }
+            self.updateSharedVpnField(key.key, value: newValue)
             self.markDraft()
         })
     }
     func flag(_ key: FlagSetting, fallback: FlagSetting? = nil) -> Binding<Bool> {
-        Binding(get: { self.isOn(key, fallback: fallback) }, set: { self.settings[key.key] = $0; self.markDraft() })
+        Binding(get: { self.isOn(key, fallback: fallback) }, set: { newValue in
+            if self.savedSettings[key.key] == nil,
+               newValue == Self.effectiveBoolValue(in: self.savedSettings, key: key.key, fallbackKey: fallback?.key) {
+                self.settings.removeValue(forKey: key.key)
+            } else {
+                self.settings[key.key] = newValue
+            }
+            self.markDraft()
+        })
     }
     /// Three-state action selector. The fallback travels with the key, so a
     /// service is never read with another service's default.
@@ -1604,26 +1671,189 @@ final class SwitcherStore: ObservableObject {
                             self.pendingOpenAIForceKeys.remove(setting.key)
                         }
                     }
-                    self.settings[setting.key] = selected
+                    if self.savedSettings[setting.key] == nil && selected == setting.fallback {
+                        self.settings.removeValue(forKey: setting.key)
+                    } else {
+                        self.settings[setting.key] = selected
+                    }
                     self.markDraft()
                 })
     }
     func addresses(_ key: String) -> Binding<String> {
         Binding(get: { (self.settings[key] as? [String] ?? []).joined(separator: ", ") }, set: {
-            self.settings[key] = $0.components(separatedBy: CharacterSet(charactersIn: ",，;； \n"))
+            let parsed = $0.components(separatedBy: CharacterSet(charactersIn: ",，;； \n"))
                 .filter { !$0.isEmpty }
+            if self.savedSettings[key] == nil && parsed.isEmpty {
+                self.settings.removeValue(forKey: key)
+            } else {
+                self.settings[key] = parsed
+            }
             self.markDraft()
         })
     }
-    private func markDraft() {
-        hasUnsavedSettings = true; plan = nil; setupPlan = nil; audit = nil
-        currentPolicyEvaluation = nil
+
+    private func settingsDiffersFromSaved() -> Bool {
+        let allKeys = Set(settings.keys).union(savedSettings.keys)
+        for key in allKeys {
+            if key == "vpn_expectation" { continue }
+            if Self.vpnSharedKeys.contains(key) {
+                let fallback = (key == "proxy_mode") ? "auto" : ""
+                let lhs = (settings[key] as? String) ?? fallback
+                let rhs = (savedSettings[key] as? String) ?? fallback
+                if lhs != rhs { return true }
+                continue
+            }
+            let lhs = settings[key]
+            let rhs = savedSettings[key]
+            if (lhs is Bool || rhs is Bool) && (lhs == nil || rhs == nil || (lhs is Bool && rhs is Bool)) {
+                if let lNum = lhs as? NSNumber, !Self.isBoolNSNumber(lNum) { return true }
+                if let rNum = rhs as? NSNumber, !Self.isBoolNSNumber(rNum) { return true }
+                if Self.effectiveBoolValue(in: settings, key: key) != Self.effectiveBoolValue(in: savedSettings, key: key) {
+                    return true
+                }
+                continue
+            }
+            if rhs == nil {
+                if let s = lhs as? String {
+                    let expectedDefault = (key == Setting.networkBackend.key) ? Setting.networkBackend.fallback : ""
+                    if s != expectedDefault { return true }
+                    continue
+                }
+                if let arr = lhs as? [String], arr.isEmpty { continue }
+            }
+            if !Self.areConfigValuesEqual(lhs, rhs) {
+                return true
+            }
+        }
+        return false
     }
+
+    func recomputeUnsavedSettings() {
+        let dirty = settingsDiffersFromSaved() || hasUnsavedVpnExpectationChanges
+        if hasUnsavedSettings != dirty {
+            hasUnsavedSettings = dirty
+        }
+        if !dirty {
+            pendingOpenAIForceKeys.removeAll()
+        }
+    }
+
+    private func markDraft() {
+        recomputeUnsavedSettings()
+        plan = nil
+        setupPlan = nil
+        audit = nil
+        if hasUnsavedSettings {
+            currentPolicyEvaluation = nil
+        } else if let env = currentEnvironment,
+                  !currentEnvironmentIsHistorical,
+                  let preview = env.policy_evaluation,
+                  Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: false) {
+            currentPolicyEvaluation = preview
+        }
+    }
+
     func discardChanges() {
         settings = savedSettings
         pendingOpenAIForceKeys.removeAll()
         syncVpnExpectationDraftFromSaved()
-        hasUnsavedSettings = false; setupPlan = nil; plan = nil
+        hasUnsavedSettings = false
+        setupPlan = nil
+        plan = nil
+        if let env = currentEnvironment,
+           !currentEnvironmentIsHistorical,
+           let preview = env.policy_evaluation,
+           Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: false) {
+            currentPolicyEvaluation = preview
+        }
+    }
+
+    func discardVpnExpectationChanges() {
+        for key in Self.vpnSharedKeys {
+            if let savedVal = savedSettings[key] {
+                settings[key] = savedVal
+            } else {
+                settings.removeValue(forKey: key)
+            }
+        }
+        syncVpnExpectationDraftFromSaved()
+        recomputeUnsavedSettings()
+        if !hasUnsavedSettings,
+           let env = currentEnvironment,
+           !currentEnvironmentIsHistorical,
+           let preview = env.policy_evaluation,
+           Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: false) {
+            currentPolicyEvaluation = preview
+        }
+    }
+
+    /// Lightweight config sync triggered after `ManagedVpnStore` or `ManagedEntryControl`
+    /// persists fields (`vpn_source_mode`, `managed_vpn`, `auto_adopt_*`) to `config.json`,
+    /// preventing `SwitcherStore.save()` from overwriting them back to stale values.
+    func reloadSavedConfig(fixturePatch: [String: Any]? = nil) async {
+        if isFixture {
+            if let fixturePatch {
+                for (k, v) in fixturePatch {
+                    savedSettings[k] = v
+                    settings[k] = v
+                }
+                recomputeUnsavedSettings()
+            }
+            return
+        }
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["status"])
+            }.value
+            guard let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  raw["status"] as? String != "error",
+                  let incoming = raw["config"] as? [String: Any] else {
+                return
+            }
+            let oldSaved = savedSettings
+            let hadUnsavedVpn = hasUnsavedVpnExpectationChanges
+            var mergedDraft = incoming
+            for key in Set(settings.keys).union(oldSaved.keys) {
+                if Self.externalOwnedConfigKeys.contains(key) { continue }
+                if key == "vpn_expectation" { continue }
+                if Self.vpnSharedKeys.contains(key) && !hadUnsavedVpn { continue }
+                if !Self.areConfigValuesEqual(settings[key], oldSaved[key]) {
+                    if let userDraftVal = settings[key] {
+                        mergedDraft[key] = userDraftVal
+                    } else {
+                        mergedDraft.removeValue(forKey: key)
+                    }
+                }
+            }
+            savedSettings = incoming
+            settings = mergedDraft
+            if let syncState = raw["policy_sync_state"] as? String {
+                policySyncState = PolicySyncState(rawValue: syncState) ?? .pendingApply
+            }
+            if !hadUnsavedVpn {
+                syncVpnExpectationDraftFromSaved()
+            }
+            recomputeUnsavedSettings()
+        } catch {
+            // Keep existing draft intact on transient read error
+        }
+    }
+
+    func syncPolicyStateFromChannel(_ channel: ChannelMonitorSnapshot?) {
+        guard let channel, !channel.families.isEmpty else { return }
+        let states = Array(channel.families.values)
+        if states.contains(where: { $0.policy_sync_state == .applyFailed }) {
+            policySyncState = .applyFailed
+        } else if states.allSatisfy({
+            $0.policy_sync_state == .applied
+                && ($0.applied_policy_version == nil || $0.applied_policy_version == $0.saved_policy_version)
+        }) {
+            if policySyncState != .applied {
+                policySyncState = .applied
+            }
+        } else if states.contains(where: { $0.policy_sync_state == .pendingApply }) {
+            policySyncState = .pendingApply
+        }
     }
     func dismissMessage() { message = "" }
     var policyWarnings: [String] {
@@ -1650,16 +1880,28 @@ final class SwitcherStore: ObservableObject {
     var policySyncPendingApply: Bool { policySyncState == .pendingApply }
 
     var savedVpnExpectationModel: VpnExpectationModel {
+        let topMode = (savedSettings["proxy_mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let topUrl = (savedSettings["proxy_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let topGroup = savedSettings["proxy_group"] as? String ?? ""
         if let raw = savedSettings["vpn_expectation"] as? [String: Any],
            let data = try? JSONSerialization.data(withJSONObject: raw),
-           let decoded = try? JSONDecoder().decode(VpnExpectationModel.self, from: data) {
+           var decoded = try? JSONDecoder().decode(VpnExpectationModel.self, from: data) {
+            if decoded.proxy_mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                decoded.proxy_mode = topMode.isEmpty ? "auto" : topMode
+            }
+            if decoded.proxy_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                decoded.proxy_url = topUrl
+            }
+            if decoded.proxy_group.isEmpty && !topGroup.isEmpty {
+                decoded.proxy_group = topGroup
+            }
             return decoded
         }
         return VpnExpectationModel(
             configured: false,
-            proxy_mode: savedSettings["proxy_mode"] as? String ?? "auto",
-            proxy_url: savedSettings["proxy_url"] as? String ?? "",
-            proxy_group: savedSettings["proxy_group"] as? String ?? ""
+            proxy_mode: topMode.isEmpty ? "auto" : topMode,
+            proxy_url: topUrl,
+            proxy_group: topGroup
         )
     }
 
@@ -1695,9 +1937,126 @@ final class SwitcherStore: ObservableObject {
         if let runningMode { vpnExpectationDraft.running_mode = runningMode.isEmpty ? nil : runningMode }
         if let expectedNode { vpnExpectationDraft.expected_node = expectedNode.isEmpty ? nil : expectedNode }
         if let requireTun { vpnExpectationDraft.require_tun = requireTun }
-        if let requireSystemProxy { vpnExpectationDraft.require_system_proxy = requireSystemProxy }
+        if let requireSystemProxy {
+            vpnExpectationDraft.require_system_proxy = requireSystemProxy
+        } else {
+            vpnExpectationDraft.require_system_proxy = nil
+        }
+        vpnExpectationDraft.expected_chain = []
+        vpnExpectationDraft.expected_rules_digest = nil
         vpnExpectationDraft.configured = true
         markDraft()
+    }
+
+    private func resolvedFallbackProxyURL() -> String {
+        for candidate in [
+            vpnExpectationDraft.proxy_url,
+            settings["proxy_url"] as? String ?? "",
+            savedSettings["proxy_url"] as? String ?? ""
+        ] {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let proxyCurrent = currentEnvironment?.rows.first(where: { $0.id == "proxy" })?.current {
+            for part in proxyCurrent.components(separatedBy: CharacterSet(charactersIn: " ·")) {
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("http://127.0.0.1:") || trimmed.hasPrefix("http://[::1]:") {
+                    return trimmed
+                }
+            }
+        }
+        return "http://127.0.0.1:7890"
+    }
+
+    private func resolvedFallbackProxyMode() -> String {
+        for candidate in [
+            vpnExpectationDraft.proxy_mode,
+            settings["proxy_mode"] as? String ?? "",
+            savedSettings["proxy_mode"] as? String ?? ""
+        ] {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return "auto"
+    }
+
+    func adoptCurrentLiveVpnExpectation(from external: ExternalControllerSummary? = nil) async -> Bool {
+        guard !busy else { return false }
+        if let ext = external, ext.available {
+            let mode = (ext.current_mode?.lowercased() == "global") ? "global" : "rule"
+            let group: String = {
+                if mode == "global" { return "GLOBAL" }
+                if let active = ext.active_group, !active.isEmpty { return active }
+                return ext.groups.first(where: { $0.name != "GLOBAL" })?.name ?? "GLOBAL"
+            }()
+            let matchedGroup = ext.groups.first(where: { $0.name == group })
+            let node = (matchedGroup?.resolved_leaf ?? ext.active_node ?? matchedGroup?.nodes.first ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let tun = ext.tun_enabled ?? true
+            vpnExpectationDraft.proxy_group = group
+            settings["proxy_group"] = group
+            vpnExpectationDraft.running_mode = mode
+            vpnExpectationDraft.expected_node = node.isEmpty ? nil : node
+            vpnExpectationDraft.require_tun = tun
+        } else if let api = currentEnvironment?.display_facts?.local?.tag?.api,
+                  let rawMode = api.mode, !rawMode.isEmpty {
+            let mode = (rawMode.lowercased() == "global") ? "global" : "rule"
+            let curGroup = vpnExpectationDraft.proxy_group.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackGroup = (currentEnvironment?.display_facts?.local?.tag?.expected_group ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let group = mode == "global"
+                ? "GLOBAL"
+                : (!curGroup.isEmpty ? curGroup : (!fallbackGroup.isEmpty ? fallbackGroup : "GLOBAL"))
+            let node = ((mode == "global" ? api.global_node : api.selected_node) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let tunOk = currentEnvironment?.rows.first(where: { $0.id == "tun" }).map { $0.state == "ok" }
+            vpnExpectationDraft.proxy_group = group
+            settings["proxy_group"] = group
+            vpnExpectationDraft.running_mode = mode
+            vpnExpectationDraft.expected_node = node.isEmpty ? nil : node
+            if let tunOk {
+                vpnExpectationDraft.require_tun = tunOk
+            }
+        } else if !isFixture,
+                  let data = try? await Task.detached(priority: .userInitiated, operation: {
+                      try SwitcherCommandRunner.run(["config", "vpn-expectation"])
+                  }).value,
+                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let candObj = raw["candidate_expectation"] as? [String: Any],
+                  let candData = try? JSONSerialization.data(withJSONObject: candObj),
+                  let candidate = try? JSONDecoder().decode(VpnExpectationModel.self, from: candData) {
+            if !candidate.proxy_mode.isEmpty {
+                vpnExpectationDraft.proxy_mode = candidate.proxy_mode
+                settings["proxy_mode"] = candidate.proxy_mode
+            }
+            if !candidate.proxy_url.isEmpty {
+                vpnExpectationDraft.proxy_url = candidate.proxy_url
+                settings["proxy_url"] = candidate.proxy_url
+            }
+            vpnExpectationDraft.proxy_group = candidate.proxy_group
+            settings["proxy_group"] = candidate.proxy_group
+            vpnExpectationDraft.running_mode = candidate.running_mode
+            vpnExpectationDraft.expected_node = candidate.expected_node
+            vpnExpectationDraft.require_tun = candidate.require_tun
+        }
+
+        if vpnExpectationDraft.proxy_mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let fallbackMode = resolvedFallbackProxyMode()
+            vpnExpectationDraft.proxy_mode = fallbackMode
+            settings["proxy_mode"] = fallbackMode
+        }
+        if vpnExpectationDraft.proxy_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let fallbackURL = resolvedFallbackProxyURL()
+            vpnExpectationDraft.proxy_url = fallbackURL
+            settings["proxy_url"] = fallbackURL
+        }
+        vpnExpectationDraft.expected_chain = []
+        vpnExpectationDraft.expected_rules_digest = nil
+        vpnExpectationDraft.require_system_proxy = nil
+        vpnExpectationDraft.configured = true
+        recomputeUnsavedSettings()
+        await confirmAndSaveVpnExpectation()
+        return !failure
     }
 
     private static let vpnSharedKeys: Set<String> = ["proxy_mode", "proxy_url", "proxy_group"]
@@ -1748,17 +2107,21 @@ final class SwitcherStore: ObservableObject {
         if vpnOnly {
             for key in Set(settings.keys).union(savedSettings.keys)
                 where key != "vpn_expectation" && !Self.vpnSharedKeys.contains(key) {
-                let oldValue = savedSettings[key] as? NSObject
-                let draftValue = settings[key] as? NSObject
-                if oldValue != draftValue { nextDraft[key] = settings[key] }
+                if !Self.areConfigValuesEqual(savedSettings[key], settings[key]) {
+                    if let val = settings[key] {
+                        nextDraft[key] = val
+                    } else {
+                        nextDraft.removeValue(forKey: key)
+                    }
+                }
             }
         }
         savedSettings = result
         settings = nextDraft
-        hasUnsavedSettings = !NSDictionary(dictionary: nextDraft).isEqual(to: result)
+        syncVpnExpectationDraftFromSaved()
+        recomputeUnsavedSettings()
         audit = nil
         policySyncState = PolicySyncState(rawValue: raw["policy_sync_state"] as? String ?? "pending_apply") ?? .pendingApply
-        syncVpnExpectationDraftFromSaved()
         onConfigUpdated?()
     }
 
@@ -1768,6 +2131,12 @@ final class SwitcherStore: ObservableObject {
         guard !busy else { return }
         do {
             var draft = vpnExpectationDraft
+            if draft.proxy_mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft.proxy_mode = resolvedFallbackProxyMode()
+            }
+            if draft.proxy_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft.proxy_url = resolvedFallbackProxyURL()
+            }
             draft.configured = true
             let payload = try JSONEncoder().encode(draft)
             await perform(["config", "vpn-expectation-save", "--apply"], input: payload)
@@ -1807,6 +2176,8 @@ final class SwitcherStore: ObservableObject {
     }
     func detectCurrentEnvironment(refreshStun: Bool = false) async -> Bool {
         guard !busy && !readingEnvironment else { return false }
+        evidenceRefreshTask?.cancel()
+        evidenceRefreshTask = nil
         readingEnvironment = true; detectionError = ""
         let activityToken = beginActivity("读取系统、检测出口并核对环境…")
         environmentGeneration += 1
@@ -1857,14 +2228,34 @@ final class SwitcherStore: ObservableObject {
         invalidateCurrentEnvironmentRequest()
         detectionError = reason
     }
+    private var resolvedCurrentMeasuredExitIP: String? {
+        if let ip = currentEnvironment?.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !ip.isEmpty, ip != "unknown" {
+            return ip
+        }
+        if let geoIP = currentEnvironment?.display_facts?.online?.geo?.ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !geoIP.isEmpty, geoIP != "unknown" {
+            return geoIP
+        }
+        if let raw = currentEnvironment?.rows.first(where: { $0.id == "egress" })?.current,
+           let first = raw.components(separatedBy: " / ").first?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !first.isEmpty, first != "unknown" {
+            return first
+        }
+        return nil
+    }
+
     func confirmBaseline(newIP: String? = nil) async -> Bool {
         guard !busy else { return false }
         var args = ["environment", "--confirm-baseline", "--apply"]
-        if let ip = newIP, !ip.isEmpty {
+        let explicitIP = newIP?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveIP = (explicitIP?.isEmpty == false) ? explicitIP : resolvedCurrentMeasuredExitIP
+        if let ip = effectiveIP, !ip.isEmpty {
             args += ["--ip", ip]
         }
         await perform(args, refresh: false)
         if !failure {
+            await refreshBackground()
             _ = await detectCurrentEnvironment()
             return true
         }
@@ -1951,12 +2342,206 @@ final class SwitcherStore: ObservableObject {
         }
         return nil
     }
+    func policyEvaluation(for product: MonitoredProduct) -> EnvironmentPolicyEvaluation? {
+        switch product {
+        case .claude:
+            return currentPolicyEvaluation
+        case .openAI:
+            if let env = currentEnvironment,
+               let gptEval = env.chatgpt_policy_evaluation,
+               Self.acceptsDisplayPolicy(gptEval, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return gptEval
+            }
+            return currentPolicyEvaluation
+        }
+    }
+
+    /// Fast-path `<1s` modal-less controlled launch check.
+    /// Returns `true` only when all live guard, freshness, session, channel, and slot passport checks are green.
+    func canFastPathControlledLaunch(
+        product: MonitoredProduct,
+        targetSlot: String? = nil,
+        monitor: MonitorStore? = nil
+    ) -> Bool {
+        guard !busy,
+              !hasUnsavedSettings,
+              !setupRecoveryRequired,
+              !updateRecoveryRequired,
+              accounts?.recovery_required != true,
+              chatGPTAccounts?.recovery_required != true else {
+            return false
+        }
+        if let session = sessionEvidence(for: product)?.session {
+            if session.phase == "locked" || session.state == "locked" || session.state == "risk" {
+                return false
+            }
+        }
+        let now = Date().timeIntervalSince1970
+        guard let env = currentEnvironment,
+              !currentEnvironmentIsHistorical,
+              env.observed_at.isFinite,
+              now >= env.observed_at - 2.0,
+              (now - env.observed_at) < 60.0,
+              env.context_transition?.state == "stable" else {
+            return false
+        }
+        guard let eval = policyEvaluation(for: product),
+              eval.ready,
+              eval.blocked.isEmpty else {
+            return false
+        }
+        if let monitor {
+            if !monitor.unmanagedPids(for: product).isEmpty {
+                return false
+            }
+            if monitor.managedVpn.mode == .managed && monitor.managedVpn.runtime?.state != "running" {
+                return false
+            }
+            if let sup = monitor.vpnSupervision {
+                if sup.requires_migration == true { return false }
+                let supState = sup.vpn_match?.state ?? ""
+                if ["mismatched", "mismatch", "unknown", "stale"].contains(supState) {
+                    return false
+                }
+            }
+            if let ch = monitor.channelState(for: product) {
+                if ch.sandbox_ready == false { return false }
+                if ch.display_state == .blocked || ch.display_state == .failed || ch.display_state == .disconnecting {
+                    return false
+                }
+                if let verdict = ch.vpn_match?.verdict,
+                   ["mismatched", "mismatch", "unknown", "stale"].contains(verdict) {
+                    return false
+                }
+                if !ch.local_proxy_ready && ch.session_id?.isEmpty == false {
+                    return false
+                }
+            }
+        }
+        let accountState = (product == .claude) ? accounts : chatGPTAccounts
+        let effectiveSlot = targetSlot
+            ?? accountState?.effectiveCurrentSlot
+            ?? accountState?.current
+            ?? accountState?.selected
+        if let slotID = effectiveSlot,
+           let slot = accountState?.accounts.first(where: { $0.id == slotID }),
+           let passport = slot.slot_passport,
+           passport.enabled {
+            let boundCC = passport.bound_country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let liveCC = (monitor?.liveEgress?.country
+                ?? env.egress_reference?.country
+                ?? env.display_facts?.online?.geo?.country
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if !boundCC.isEmpty {
+                guard !liveCC.isEmpty, liveCC == boundCC else { return false }
+            }
+            if passport.ip_policy != "same_isp_city",
+               let boundIP = passport.bound_ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !boundIP.isEmpty {
+                let liveIP = (monitor?.liveEgress?.ip
+                    ?? env.egress_reference?.ip
+                    ?? env.display_facts?.online?.geo?.ip
+                    ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !liveIP.isEmpty, liveIP == boundIP else { return false }
+            }
+            let boundTZ = passport.bound_timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !boundTZ.isEmpty, TimeZone.current.identifier != boundTZ {
+                return false
+            }
+        }
+        return true
+    }
+
     func invalidateCurrentEnvironmentRequest() {
         environmentGeneration += 1
         detectionCancellation?.cancel()
         currentPolicyEvaluation = nil
         if currentEnvironment != nil { currentEnvironmentIsHistorical = true }
     }
+    private static func applyingLeakRowUpdate(
+        to eval: EnvironmentPolicyEvaluation,
+        rowID: String,
+        state: String,
+        detail: String,
+        sampledAt: Double?,
+        reused: Bool
+    ) -> EnvironmentPolicyEvaluation {
+        guard let idx = eval.rows.firstIndex(where: { $0.id == rowID }) else { return eval }
+        var nextRows = eval.rows
+        let existing = nextRows[idx]
+        var updated = EnvironmentCheckRow(
+            id: existing.id,
+            name: existing.name,
+            state: state,
+            detail: detail.isEmpty ? existing.detail : detail,
+            scope: existing.scope,
+            required: existing.required
+        )
+        updated.current = existing.current
+        updated.reference = existing.reference
+        updated.source = existing.source
+        updated.sampled_at = sampledAt ?? existing.sampled_at
+        updated.sample_reused = reused
+        nextRows[idx] = updated
+
+        var nextBlocked = eval.blocked.filter { $0 != rowID }
+        if existing.required && state != "ok" {
+            nextBlocked.append(rowID)
+        }
+        let nextReady = nextBlocked.isEmpty && (eval.facts?.state != "fail")
+        return EnvironmentPolicyEvaluation(
+            purpose: eval.purpose,
+            grants_launch_permission: eval.grants_launch_permission,
+            observed_at: eval.observed_at,
+            expires_at: eval.expires_at,
+            observation_id: eval.observation_id,
+            context_id: eval.context_id,
+            policy: eval.policy,
+            rows: nextRows,
+            blocked: nextBlocked,
+            ready: nextReady,
+            message: eval.message,
+            egress_reference: eval.egress_reference,
+            facts: eval.facts,
+            session_guard: eval.session_guard,
+            launch_target: eval.launch_target
+        )
+    }
+
+    private func scheduleEvidencePolicyRefreshIfNeeded() {
+        guard allowAutomaticEvidenceEnvironmentRefresh, !isFixture, !currentEnvironmentIsHistorical else {
+            return
+        }
+        let leakGateIDs: Set<String> = ["dns", "stun", "webrtc"]
+        let leakRiskIDs: Set<String> = [
+            "dns", "webrtc", "dns_risk", "webrtc_risk",
+            "dns_egress_changed", "webrtc_egress_changed", "dns_and_webrtc_egress_changed",
+            "network_leak_risk"
+        ]
+        let claudeBlockedOnLeak = currentPolicyEvaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
+        let gptBlockedOnLeak = currentEnvironment?.chatgpt_policy_evaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
+        let envRowPendingLeak = currentEnvironment?.rows.contains(where: {
+            leakGateIDs.contains($0.id) && $0.state != "ok"
+        }) == true
+        let envFactsLeakRisk = currentEnvironment?.facts?.risks?.contains(where: { leakRiskIDs.contains($0.id) }) == true
+        let policyMissing = (currentEnvironment != nil && currentPolicyEvaluation == nil && !hasUnsavedSettings)
+        guard claudeBlockedOnLeak || gptBlockedOnLeak || envRowPendingLeak || envFactsLeakRisk || policyMissing else {
+            return
+        }
+        evidenceRefreshTask?.cancel()
+        evidenceRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.allowAutomaticEvidenceEnvironmentRefresh,
+                  !self.isFixture,
+                  !self.busy,
+                  !self.readingEnvironment else {
+                return
+            }
+            _ = await self.detectCurrentEnvironment()
+        }
+    }
+
     func acceptEvidence(_ kind: LeakKind, reply: LeakEvidenceReply, item: LeakEvidenceItem) {
         let metadata = item.stored ? item.probe.map { (context: reply.context_id, state: item.state, sampled: $0.finishedAt) } : nil
         if kind == .dns {
@@ -1968,6 +2553,8 @@ final class SwitcherStore: ObservableObject {
                (env.context_id == nil || env.context_id == reply.context_id),
                let existing = env.rows.first(where: { $0.id == "dns" }),
                ["ok", "fail", "unknown"].contains(item.state) {
+                let sampledAt = item.probe?.finishedAt ?? existing.sampled_at
+                let reused = (item.validity == "network")
                 var updated = EnvironmentCheckRow(
                     id: existing.id,
                     name: existing.name,
@@ -1976,15 +2563,44 @@ final class SwitcherStore: ObservableObject {
                     scope: existing.scope,
                     required: existing.required
                 )
-                updated.sampled_at = item.probe?.finishedAt ?? existing.sampled_at
-                updated.sample_reused = (item.validity == "network")
+                updated.current = existing.current
+                updated.reference = existing.reference
+                updated.source = existing.source
+                updated.sampled_at = sampledAt
+                updated.sample_reused = reused
                 currentEnvironment?.replaceDNSRow(updated)
+                if let eval = currentPolicyEvaluation {
+                    currentPolicyEvaluation = Self.applyingLeakRowUpdate(
+                        to: eval,
+                        rowID: "dns",
+                        state: item.state,
+                        detail: updated.detail,
+                        sampledAt: sampledAt,
+                        reused: reused
+                    )
+                }
+                if let gptEval = currentEnvironment?.chatgpt_policy_evaluation {
+                    currentEnvironment?.chatgpt_policy_evaluation = Self.applyingLeakRowUpdate(
+                        to: gptEval,
+                        rowID: "dns",
+                        state: item.state,
+                        detail: updated.detail,
+                        sampledAt: sampledAt,
+                        reused: reused
+                    )
+                }
             }
-            if item.stored { onDNSReceiptRecorded?() }
+            if item.stored {
+                onDNSReceiptRecorded?()
+                scheduleEvidencePolicyRefreshIfNeeded()
+            }
         } else {
             initializationWebRTCReceipt = metadata
             webRTCReceiptError = item.stored ? "" : item.detail
-            if item.stored { onWebRTCRiskRecorded?() }
+            if item.stored {
+                onWebRTCRiskRecorded?()
+                scheduleEvidencePolicyRefreshIfNeeded()
+            }
         }
     }
     func acceptEvidenceFailure(_ kind: LeakKind, detail: String) {
@@ -3048,7 +3664,19 @@ final class SwitcherStore: ObservableObject {
             settings = incoming
             pendingOpenAIForceKeys.removeAll()
             syncVpnExpectationDraftFromSaved()
+        } else {
+            for key in Self.externalOwnedConfigKeys {
+                if let val = incoming[key] {
+                    settings[key] = val
+                } else {
+                    settings.removeValue(forKey: key)
+                }
+            }
+            if !hasUnsavedVpnExpectationChanges {
+                syncVpnExpectationDraftFromSaved()
+            }
         }
+        recomputeUnsavedSettings()
         claudeVersion = raw["claude_version"] as? String ?? ""
         claudeBuild = raw["claude_build"] as? String ?? ""
         chatgptVersion = raw["chatgpt_version"] as? String ?? ""

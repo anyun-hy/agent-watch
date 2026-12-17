@@ -386,6 +386,9 @@ fn status_receipt<R: ReadRunner>(
         );
         row["id"] = json!(slot);
         row["saved"] = json!(label.is_some());
+        if label.is_some() {
+            row["stored"] = json!(true);
+        }
         row["account_label"] = json!(label);
 
         let has_bundle = crate::accounts::chatgpt_bundle::has_saved_bundle(store, slot);
@@ -438,9 +441,15 @@ fn status_receipt<R: ReadRunner>(
             row["profile_state"] = json!("active_unarchived");
             row["login_state"] = json!("logged_in");
             row["saved"] = json!(false);
+            row["stored"] = json!(false);
             row["account_label"] = json!(active_auth.public_label());
             row["plan_type"] = json!(active_auth.plan_type.clone());
             row["device_id_short"] = json!(active_auth.device_id_short.clone());
+        } else if label.is_none()
+            && row["stored"] == false
+            && row["login_state"] != "logged_in"
+        {
+            row["profile_state"] = json!("absent");
         }
         row["slot_passport"] = json!(crate::slot_passport_store::read_slot_passport_value(
             store,

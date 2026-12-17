@@ -72,16 +72,37 @@ enum AIProbePolicy {
         guard now - result.finishedAt <= maximumAge else {
             return .init(state: .incomplete, title: "结果已过期", detail: "这次诊断已超过 5 分钟，请重新检测。")
         }
-        let limited = result.endpoints.filter { $0.status == "responded" && ($0.httpStatus == 403 || $0.httpStatus == 429 || ($0.httpStatus ?? 0) >= 500) }
+        let isReachableHTTP: (Int?) -> Bool = { code in
+            guard let code else { return false }
+            return (200...399).contains(code) || code == 401 || code == 403
+        }
+        let limited = result.endpoints.filter { $0.status == "responded" && ($0.httpStatus == 429 || ($0.httpStatus ?? 0) >= 500) }
         if !limited.isEmpty {
-            return .init(state: .difference, title: "存在入口限制或质询", detail: "部分端点返回 403/429/5xx 响应，请核对下方端点列表与 CF 质询标记。")
+            return .init(state: .difference, title: "存在入口限流或服务异常", detail: "部分端点返回 429/5xx 响应，请核对下方端点列表。")
         }
-        guard result.status == "complete", result.errors.isEmpty,
-              !result.endpoints.isEmpty, result.endpoints.allSatisfy({ $0.status == "responded" && (100...599).contains($0.httpStatus ?? 0) }),
-              LeakIPAddress(result.exitIP)?.isPublic == true, LeakIPAddress(result.referenceIP)?.isPublic == true else {
-            return incomplete(result.errors.first?.message ?? "出口或服务响应信息不完整，已保留有效观测。")
+        let nonBenignErrors = result.errors.filter { err in
+            !(err.code == "http_status" && (err.message.contains("HTTP 403") || err.message.contains("HTTP 401") || err.message.contains("HTTP 3")))
         }
-        return .init(state: .matched, title: "全端点响应正常", detail: "Claude 与 ChatGPT / API 公开诊断入口均已通过受控代理正常响应。")
+        let resolvedExitIP = [result.exitIP, result.claudeExitIP ?? "", result.gptExitIP ?? ""]
+            .first(where: { LeakIPAddress($0)?.isPublic == true })
+            ?? result.endpoints.compactMap(\.exitIP).first(where: { LeakIPAddress($0)?.isPublic == true })
+            ?? ""
+        guard (result.status == "complete" || result.status == "partial"),
+              nonBenignErrors.isEmpty,
+              !result.endpoints.isEmpty,
+              result.endpoints.allSatisfy({ $0.status == "responded" && isReachableHTTP($0.httpStatus) }),
+              LeakIPAddress(resolvedExitIP)?.isPublic == true,
+              LeakIPAddress(result.referenceIP)?.isPublic == true else {
+            return incomplete(nonBenignErrors.first?.message ?? result.errors.first?.message ?? "出口或服务响应信息不完整，已保留有效观测。")
+        }
+        let hasChallengeOr403 = result.endpoints.contains { $0.httpStatus == 403 }
+        return .init(
+            state: .matched,
+            title: "全端点响应正常",
+            detail: hasChallengeOr403
+                ? "各公开诊断端点均已通过受控代理正常连通（无凭据请求返回 401/403 属正常可达响应）。"
+                : "Claude 与 ChatGPT / API 公开诊断入口均已通过受控代理正常响应。"
+        )
     }
 }
 

@@ -33,8 +33,6 @@ struct SwitcherPage: View {
     @State private var showSettings = false
     @State private var policyProduct: MonitoredProduct = .claude
     @State private var showSource = false
-    @State private var importPreview: String?
-    @State private var updateResult: String?
     @State private var showReview = false
     @State private var confirmation = false
     @State private var pendingTitle = ""
@@ -61,7 +59,25 @@ struct SwitcherPage: View {
                 }
             }
             if store.hasUnsavedSettings {
-                InlineNotice(title: "有未保存的工具设置", detail: "先保存或撤销草稿，再进行启动、切换或应用变更。实际后台状态仍按已保存设置展示。", symbol: "pencil.circle", tint: p.amber, p: p)
+                HStack(alignment: .center, spacing: 10) {
+                    InlineNotice(title: "有未保存的工具设置", detail: "请点击右侧立即保存或撤销草稿，再进行启动、切换或应用变更。实际后台状态仍按已保存设置展示。", symbol: "pencil.circle", tint: p.amber, p: p)
+                    Button("立即保存") {
+                        Task {
+                            await store.save()
+                            await store.refreshBackground()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(store.busy)
+
+                    Button("撤销修改") {
+                        store.discardChanges()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(store.busy)
+                }
             }
             switch section {
             case .environment: environmentContent
@@ -131,9 +147,23 @@ struct SwitcherPage: View {
                     .buttonStyle(.plain)
                     .popover(isPresented: $showSourceNoticePopover, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(tr("数据源状态"))
-                                .font(WatchTypography.captionStrong)
-                                .foregroundStyle(p.text)
+                            HStack {
+                                Text(tr("数据源状态"))
+                                    .font(WatchTypography.captionStrong)
+                                    .foregroundStyle(p.text)
+                                Spacer()
+                                Button(tr("重新探测")) {
+                                    showSourceNoticePopover = false
+                                    if let monitor {
+                                        monitor.triggerFullEnvironmentScan()
+                                    } else {
+                                        Task { _ = await store.detectCurrentEnvironment(refreshStun: true) }
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(store.readingEnvironment || store.busy)
+                            }
                             ForEach(store.sourceNotices) { item in
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(tr(item.title))
@@ -494,7 +524,12 @@ struct SwitcherPage: View {
     private func environmentTile(_ row: EnvironmentCheckRow, historical: Bool, previous: EnvironmentCheckRow?) -> some View {
         EnvironmentCheckTile(row: row, p: p, stale: historical, previous: previous,
                              flags: row.id == "dns" ? dnsRecursiveFlags(leakChecks) : nil,
-                             onConfirmBaseline: row.id == "ip_history" ? { Task { _ = await store.confirmBaseline() } } : nil)
+                             onConfirmBaseline: row.id == "ip_history" ? {
+                                 Task {
+                                     _ = await store.confirmBaseline()
+                                     await store.refreshBackground()
+                                 }
+                             } : nil)
     }
     private func ledger(_ result: CurrentEnvironmentReceipt, checks: AtlasCheckGroups, historical: Bool, previous: [String: EnvironmentCheckRow]) -> some View {
         let subjects = AtlasSubject.allCases.filter { subject in
@@ -630,6 +665,29 @@ struct SwitcherPage: View {
                     .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
                 }
+                if hasLockedSession {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.trianglebadge.exclamationmark.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.amber)
+                        Text("会话因异常已锁定")
+                            .font(WatchTypography.small.weight(.semibold))
+                            .foregroundStyle(p.text)
+                        Spacer(minLength: 4)
+                        Button {
+                            Task {
+                                _ = await store.confirmBaseline()
+                                await store.refreshBackground()
+                            }
+                        } label: {
+                            Label("核准当前出口并解锁会话", systemImage: "lock.open.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(store.busy || store.hasUnsavedSettings)
+                    }
+                    .padding(.top, 2)
+                }
             }.foregroundStyle(p.text).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -659,6 +717,20 @@ struct SwitcherPage: View {
         let unavailable = value.unavailable?.joined(separator: "、") ?? "代理上下文"
         return "\(unavailable) 暂未稳定；自动刷新会等待有效上下文后重试。"
     }
+    private var hasLockedSession: Bool {
+        for prod in MonitoredProduct.allCases {
+            if let s = store.sessionEvidence(for: prod)?.session,
+               (s.state == "locked" || s.phase == "locked") {
+                return true
+            }
+        }
+        if let s = store.currentEnvironment?.session_guard,
+           (s.state == "locked" || s.phase == "locked") {
+            return true
+        }
+        return false
+    }
+
     private var environmentSettingsCard: some View {
         let savedCC = store.savedTargetCountry.uppercased()
         let savedTZ = store.savedTargetTimezone
@@ -672,17 +744,22 @@ struct SwitcherPage: View {
         let liveIP = (env?.egress_reference?.ip ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         let ipRow = env?.rows.first(where: { $0.id == "ip_history" })
-        let ipChangedOnly = !liveCC.isEmpty && liveCC == savedCC && (ipRow?.state == "warn" || ipRow?.state == "fail") && !liveIP.isEmpty && liveIP != (savedIP ?? "")
+        let ipNeedsConfirm = (ipRow?.state == "warn" || ipRow?.state == "fail")
+            && (!liveIP.isEmpty && (liveIP != (savedIP ?? "") || ipRow?.state == "fail"))
+        let lockedSession = hasLockedSession
 
         let localDriftIDs: Set<String> = ["timezone", "locale", "language", "ipv6"]
-        let localDriftRows = (env?.rows ?? []).filter { localDriftIDs.contains($0.id) && ($0.state == "fail" || $0.state == "warn") }
+        let localDriftRows = (env?.rows ?? []).filter {
+            localDriftIDs.contains($0.id) && ["fail", "warn", "unknown"].contains($0.state)
+        }
         let regionSwitched = !savedCC.isEmpty && liveCC.count == 2 && liveCC != savedCC
 
         let statusBadge: (text: String, color: Color) = {
+            if lockedSession { return ("会话已锁定 · 待解锁", p.red) }
             if savedCC.isEmpty { return ("尚未设置", p.amber) }
             if regionSwitched { return ("出口地区已切换", p.blue) }
-            if !localDriftRows.isEmpty { return ("\(localDriftRows.count) 项本机未对齐", p.amber) }
-            if ipChangedOnly { return ("出口 IP 已更新", p.amber) }
+            if !localDriftRows.isEmpty { return ("\(localDriftRows.count) 项本机待对齐", p.amber) }
+            if ipNeedsConfirm { return ("出口 IP 待核准", p.amber) }
             return ("已对齐", p.mint)
         }()
 
@@ -699,6 +776,33 @@ struct SwitcherPage: View {
                     Badge(text: statusBadge.text, color: statusBadge.color)
                     Spacer(minLength: 8)
                     HStack(spacing: 8) {
+                        if lockedSession {
+                            Button {
+                                Task {
+                                    _ = await store.confirmBaseline()
+                                    await store.refreshBackground()
+                                }
+                            } label: {
+                                Label("核准当前出口并解锁会话", systemImage: "lock.open.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.amber)
+                            .controlSize(.small)
+                            .disabled(store.busy || store.hasUnsavedSettings)
+                        } else if ipNeedsConfirm {
+                            Button {
+                                Task {
+                                    _ = await store.confirmBaseline()
+                                    await store.refreshBackground()
+                                }
+                            } label: {
+                                Label("记住当前出口 IP", systemImage: "checkmark.circle")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(store.busy || store.hasUnsavedSettings)
+                        }
+
                         if regionSwitched {
                             Button {
                                 Task {
@@ -713,7 +817,9 @@ struct SwitcherPage: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             .disabled(store.busy || store.hasUnsavedSettings)
-                        } else if !localDriftRows.isEmpty {
+                        }
+
+                        if !localDriftRows.isEmpty {
                             Button {
                                 Task {
                                     await store.preview("repair")
@@ -725,15 +831,6 @@ struct SwitcherPage: View {
                                 }
                             } label: {
                                 Label("一键对齐本机系统 (\(localDriftRows.count) 项)…", systemImage: "wrench.and.screwdriver")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(store.busy || store.hasUnsavedSettings)
-                        } else if ipChangedOnly {
-                            Button {
-                                Task { _ = await store.confirmBaseline() }
-                            } label: {
-                                Label("记住当前出口 IP", systemImage: "checkmark.circle")
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
@@ -762,7 +859,18 @@ struct SwitcherPage: View {
                     Spacer(minLength: 0)
                 }
 
-                // Contextual delta hint ONLY when something differs (zero clutter when aligned)
+                if lockedSession {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.shield.fill").foregroundStyle(p.red)
+                        Text(tr("检测到上次 AI 会话因网络波动进入安全锁存（即使出口已恢复为原 IP 也须人工确认）；确认当前出口安全后点击右上角「核准当前出口并解锁会话」即可恢复启动。"))
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.text)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                }
+
                 if regionSwitched {
                     let liveName = WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: liveCC) ?? liveCC
                     let targetLocale = EnvironmentRegionCatalog.defaultLocale(for: liveCC)
@@ -777,39 +885,44 @@ struct SwitcherPage: View {
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-                } else if !localDriftRows.isEmpty {
+                }
+
+                if !localDriftRows.isEmpty {
                     let summary = localDriftRows.map { "\(tr($0.name))：\(tr($0.current ?? $0.statusLabel))" }.joined(separator: "　·　")
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.amber)
-                        Text(tr("检测到本机设置与目标环境不一致：\(summary)"))
+                        Text(tr("检测到本机设置与目标环境不一致或待确认：\(summary)"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
-                    if store.failure, !store.message.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "info.circle.fill").foregroundStyle(p.red)
-                            Text(tr(store.message))
-                                .font(WatchTypography.caption)
-                                .foregroundStyle(p.text)
-                                .textSelection(.enabled)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                } else if ipChangedOnly {
+                }
+
+                if !lockedSession && ipNeedsConfirm {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill").foregroundStyle(p.amber)
-                        Text(tr("出口地区仍为 \(savedCC)，但出口 IP 已变更为 \(liveIP)" + (savedIP.map { "（原记录 \($0)）" } ?? "") + "。"))
+                        Text(tr("当前实测出口 IP 为 \(liveIP)" + (savedIP.map { "（原基准 \($0)）" } ?? "") + "，核准后将更新基准并清理近期抖动轨迹。"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.text)
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                }
+
+                if store.failure, !store.message.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle.fill").foregroundStyle(p.red)
+                        Text(tr(store.message))
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.text)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
                 }
             }
         }
@@ -845,6 +958,11 @@ struct SwitcherPage: View {
                             action: "清理旧版本",
                             destructive: true)
                 },
+                onOpenProtectionSettings: {
+                    policyProduct = .claude
+                    navigate(.protection)
+                    monitor?.page = .protection
+                },
                 onFinishedSwitch: {
                     if returnToOverviewAfterSwitch { finished() }
                 }
@@ -863,12 +981,17 @@ struct SwitcherPage: View {
                             action: "清理旧版本",
                             destructive: true)
                 },
+                onOpenProtectionSettings: {
+                    policyProduct = .openAI
+                    navigate(.protection)
+                    monitor?.page = .protection
+                },
                 onFinishedSwitch: {
                     if returnToOverviewAfterSwitch { finished() }
                 }
             )
             HStack {
-                Label("所有启动与登录新号操作均须先通过 5 项实时安全预检门禁。", systemImage: "checkmark.shield")
+                Label("环境与守护新鲜就绪时支持 <1s 免弹窗直通受控启动；存在阻断或未核验项时自动开启 5 项安全预检就地修复。", systemImage: "checkmark.shield")
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 Spacer()
@@ -878,40 +1001,6 @@ struct SwitcherPage: View {
             }
             .padding(.horizontal, 4)
         }
-    }
-    private var claudeAccountCaption: String {
-        if let id = store.accounts?.current {
-            return "本地 A–D 资料槽位 · 当前使用槽位 \(id)"
-        }
-        if store.accounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
-            return "本地 A–D 资料槽位 · 已识别本机登录资料（点击右侧可读取保存至槽位）"
-        }
-        return "本地 A–D 资料槽位 · 当前槽位尚未核实"
-    }
-    private func accountCard(_ account: SwitcherAccountSlot) -> some View {
-        let presentation = SwitcherStore.accountSlotPresentation(account, current: store.accounts?.current)
-        let action: String
-        if account.stored {
-            action = "切换到 " + account.id
-        } else if account.profile_state == "active_unarchived" {
-            action = "存为 " + account.id + " 并打开"
-        } else {
-            action = "打开 " + account.id + " 登录"
-        }
-        return AccountSlotCard(
-            account: account,
-            summary: presentation.summary,
-            p: p,
-            actionTitle: action,
-            isLaunchingBrowser: store.isLaunchingBrowser(.claude, slot: account.id),
-            browserDisabled: store.busy || store.hasUnsavedSettings,
-            onLaunchBrowser: {
-                Task {
-                    await store.launchControlledBrowser(product: .claude, slot: account.id)
-                    monitor?.refresh(manual: true)
-                }
-            }
-        )
     }
 
     /// Per-criterion actions for a running Claude session. The backend
@@ -1274,25 +1363,18 @@ struct SwitcherPage: View {
             globalInfrastructurePanel
             protectionPolicyPanel
             Surface(p) {
-                DisclosureGroup("底层发布源、系统辅助维护与原版资料迁移", isExpanded: $showSettings) {
-                    VStack(alignment: .leading, spacing: 16) {
+                DisclosureGroup("底层发布源与公钥维护", isExpanded: $showSettings) {
+                    VStack(alignment: .leading, spacing: 14) {
                         settingsPanel
                         Divider()
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("原版切换器资料迁移（只读导入历史 A–D 存档；原版目录与保镖保持并行）")
-                                .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                            HStack {
-                                Button("查看原版可导入资料") {
-                                    Task {
-                                        await store.perform(["account", "import"], refresh: false)
-                                        importPreview = store.failure ? nil : store.message
-                                    }
-                                }
-                                Button("导入原版资料…") {
-                                    confirm("导入原版资料", "将导入原版 A–D 存档与工具设置，原版资料及原版保镖保留。请先核对预览。", ["account", "import", "--apply"], action: "导入资料")
-                                }
-                            }.disabled(store.busy || store.hasUnsavedSettings)
-                            if let importPreview { Text(tr(importPreview)).textSelection(.enabled).font(WatchTypography.caption) }
+                        HStack(spacing: 8) {
+                            Text("原版切换器 A–D 存档已升级为无损增量导入与四槽设备指纹去重自检。")
+                                .font(WatchTypography.caption)
+                                .foregroundStyle(p.secondary)
+                            Spacer()
+                            PageLink(title: "前往「启动与账号」管理导入", p: p) {
+                                navigate(.accounts)
+                            }
                         }
                     }
                     .padding(.top, 12)
@@ -1329,9 +1411,26 @@ struct SwitcherPage: View {
     }
     private func sessionGuardCard(_ evidence: SessionProtectionEvidence, product: MonitoredProduct = .claude) -> some View {
         let session = evidence.session
+        let isLocked = session.state == "locked" || session.phase == "locked"
         let value = evidence.presentation(at: store.loginClock.timeIntervalSince1970)
         return VStack(alignment: .leading, spacing: 10) {
-            SessionProtectionStatusView(value: value, p: p)
+            HStack(alignment: .center, spacing: 10) {
+                SessionProtectionStatusView(value: value, p: p)
+                if isLocked {
+                    Button {
+                        Task {
+                            _ = await store.confirmBaseline()
+                            await store.refreshBackground()
+                        }
+                    } label: {
+                        Label("核准当前出口并解锁会话", systemImage: "lock.open.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.amber)
+                    .controlSize(.small)
+                    .disabled(store.busy || store.hasUnsavedSettings)
+                }
+            }
             if session.baseline != nil || session.current != nil || (session.reason != nil && session.state != "idle") || session.locked_at != nil {
                 Surface(p) {
                     VStack(alignment: .leading, spacing: 9) {
@@ -1365,23 +1464,19 @@ struct SwitcherPage: View {
     private var settingsPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(store.updateSourceIsBuiltin
-                 ? "已内置官方 GitHub 发布源（anyun-hy/agent-watch），日常检查更新请直接使用左下角「检查更新」；下方仅在需要自定义测试源或维护系统辅助组件时使用。"
+                 ? "已内置官方 GitHub 发布源（anyun-hy/agent-watch），日常检查更新请直接使用左下角「检查更新」；下方仅在需要自定义测试源时使用。"
                  : "此处供本项目发布维护使用。未内置公钥且未手动填写发布源与固定公钥时，自动更新显示尚不可用。")
                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
             TextField("本项目 HTTPS 发布清单（留空则使用内置源）", text: store.text(Setting.updateURL)).textFieldStyle(.roundedBorder)
             Text("固定 RSA 公钥（PEM，留空则使用内置公钥）").font(WatchTypography.caption)
             TextEditor(text: store.text(Setting.updatePublicKey)).font(WatchTypography.mono).frame(height: 84)
-            HStack(spacing: 10) {
-                if store.hasUnsavedSettings {
+            if store.hasUnsavedSettings {
+                HStack(spacing: 10) {
                     Button("保存发布源设置") { Task { await store.save(); await store.refreshBackground() } }
                         .buttonStyle(.borderedProminent).disabled(store.busy)
                     Button("撤销修改") { store.discardChanges() }.disabled(store.busy)
                 }
-                Button("更新系统辅助组件…") {
-                    confirm("更新系统辅助组件", "需要管理员认证，更新本工具固定辅助程序；不会切换时区、语言或原版保镖。", ["services", "refresh-admin", "--apply"], action: "更新辅助组件")
-                }.disabled(store.hasUnsavedSettings)
             }
-            if let updateResult { Text(updateResult).textSelection(.enabled) }
         }
         .font(WatchTypography.caption)
         .disabled(store.busy || !store.loaded)
@@ -1628,7 +1723,7 @@ struct EnvironmentCheckTile: View {
                             Text(tr(row.state == "cached" ? "上次有效采样：" : (row.sample_reused == true ? "复用采样：" : "采样时间：")) + environmentSummaryTime(sampled))
                                 .font(WatchTypography.small).foregroundStyle(p.secondary)
                         }
-                        if !stale, row.id == "ip_history", row.state == "warn", let onConfirmBaseline {
+                        if !stale, row.id == "ip_history", (row.state == "warn" || row.state == "fail"), let onConfirmBaseline {
                             HStack(spacing: 8) {
                                 Button {
                                     onConfirmBaseline()
@@ -2001,7 +2096,7 @@ struct EnvironmentCheckDetails: View {
 
             if row.id == "ip_history" || row.confirmed_ip != nil {
                 ipHistorySection
-                if let onConfirm = onConfirmBaseline, row.id == "ip_history", row.state == "warn" {
+                if let onConfirm = onConfirmBaseline, row.id == "ip_history", (row.state == "warn" || row.state == "fail") {
                     HStack(spacing: 8) {
                         Button {
                             onConfirm()
@@ -2209,9 +2304,26 @@ private struct HomeUnifiedEnvironmentWorkbench: View {
                 p: p,
                 embedded: true
             )
-            if monitor.panoramaFocus == .all {
-                systemBaselinePanel()
+            if monitor.panoramaFocus != .all {
+                HStack(spacing: 10) {
+                    Text(tr("当前已展开：\(monitor.panoramaFocus.rawValue) · 下方环境设置与 17 项系统检测明细保持常驻"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                    Spacer()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.14)) {
+                            monitor.panoramaFocus = .all
+                        }
+                    } label: {
+                        Label("收起详情 · 返回系统检测概览", systemImage: "xmark.circle.fill")
+                            .font(WatchTypography.captionStrong)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 4)
             }
+            systemBaselinePanel()
         }
     }
 }

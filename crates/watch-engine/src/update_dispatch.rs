@@ -202,28 +202,40 @@ fn install_verified_app(
         }
     }
     let _operation = storage.lock("operation", None)?;
+    let installed_app = PathBuf::from("/Applications").join(APP_NAME);
     let mut lifecycle = AppLifecycle {
         paths: LifecyclePaths {
-            installed: PathBuf::from("/Applications").join(APP_NAME),
+            installed: installed_app.clone(),
             trash: paths.home.join(".Trash"),
             protected_data: paths.watch(),
         },
         os: NativeRelease::production(&paths.home, uid),
     };
     let install_result = lifecycle.apply(&staged_app);
-    let _ = fs::remove_dir_all(stage_dir);
     let identity = match install_result {
-        Ok(identity) => identity,
+        Ok(identity) => {
+            let _ = fs::remove_dir_all(stage_dir);
+            identity
+        }
         Err(error) => {
+            // Preserve the cryptographically verified `stage_dir` so the user can
+            // retry installation immediately without re-downloading, and relaunch
+            // the restored previous app bundle so the software does not vanish.
+            let stage_str = stage_dir.display().to_string();
+            let prev_status = read_update_status(storage);
+            let has_prev_version = prev_status.get("version").is_some_and(|v| !v.is_null());
             record_update_progress(
                 storage,
                 &json!({
                     "schema": 1,
                     "phase": "failed",
                     "percent": 92,
+                    "stage_dir": stage_str,
+                    "version": prev_status.get("version").cloned().unwrap_or(Value::Null),
+                    "build": prev_status.get("build").cloned().unwrap_or(Value::Null),
                     "error_code": error.code,
                     "updated_at": native::now(),
-                    "message": format!("应用更新替换未完成：{}", error.message),
+                    "message": format!("应用更新替换未完成（已保留安装包与原版本）：{}", error.message),
                 }),
             );
             record_update_status(
@@ -231,11 +243,26 @@ fn install_verified_app(
                 &json!({
                     "schema": 1,
                     "checked_at": native::now(),
-                    "status": "failed",
+                    "status": if has_prev_version { "available" } else { "failed" },
+                    "version": prev_status.get("version").cloned().unwrap_or(Value::Null),
+                    "build": prev_status.get("build").cloned().unwrap_or(Value::Null),
+                    "current_version": prev_status.get("current_version").cloned().unwrap_or(Value::Null),
+                    "current_build": prev_status.get("current_build").cloned().unwrap_or(Value::Null),
+                    "release_notes": prev_status.get("release_notes").cloned().unwrap_or(Value::Null),
+                    "archive_size": prev_status.get("archive_size").cloned().unwrap_or(Value::Null),
+                    "staged_dir": stage_str,
+                    "source_builtin": prev_status.get("source_builtin").cloned().unwrap_or(Value::Bool(true)),
                     "error_code": error.code,
-                    "message": format!("应用更新替换未完成：{}", error.message),
+                    "message": format!("应用更新替换未完成（已回退至原版本并保留更新包，可直接重试安装）：{}", error.message),
                 }),
             );
+            if relaunch && installed_app.is_dir() {
+                let _ = SystemExecutor.run(FixedCommand {
+                    program: "/usr/bin/open".into(),
+                    args: vec!["-a".into(), installed_app.display().to_string()],
+                    timeout: Duration::from_secs(10),
+                });
+            }
             return Err(error);
         }
     };
@@ -654,13 +681,13 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 if let Err(error) =
                     spawn_detached_staged_install(&paths, &stage_dir, request.flag("relaunch"))
                 {
-                    let _ = fs::remove_dir_all(&stage_dir);
                     record_update_progress(
                         &storage,
                         &json!({
                             "schema": 1,
                             "phase": "failed",
                             "percent": 88,
+                            "stage_dir": stage_dir.display().to_string(),
                             "error_code": error.code,
                             "updated_at": native::now(),
                             "message": error.message,

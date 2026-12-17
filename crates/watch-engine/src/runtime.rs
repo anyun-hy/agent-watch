@@ -185,6 +185,19 @@ pub fn session_view(host: &Host) -> Value {
     session_view_from_frame(host, &frame, &evidence, now)
 }
 
+pub fn openai_session_view(host: &Host) -> Value {
+    let now = native::now();
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&host.storage);
+    let evidence = (ConfigStore {
+        storage: host.storage.clone(),
+    })
+    .load()
+    .ok()
+    .map(|config| agent_watch_runtime::channel_policy_status::guard_summary(&frame, &config, now))
+    .unwrap_or(Value::Null);
+    session_view_for_family_from_frame(host, "openai", &frame, &evidence, now)
+}
+
 fn session_view_from_frame(host: &Host, frame: &Value, evidence: &Value, now: f64) -> Value {
     session_view_for_family_from_frame(host, "claude", frame, evidence, now)
 }
@@ -524,6 +537,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     session_view(&host),
                     persist,
                 )?;
+                receipt["openai_session_guard"] = openai_session_view(&host);
                 if let Some(trace) = guard_diagnostics {
                     if let Ok(value) = serde_json::to_value(trace) {
                         receipt["guard_diagnostics"] = value;
@@ -544,6 +558,10 @@ pub fn recover_maintenance(request: &Request, paths: Paths) -> Result<Value> {
     request.require_apply()?;
     let mut host = host(paths, Authority::ExplicitPermit)?;
     let storage = host.storage.clone();
+    // Hold the maintenance recovery permit across all three coordinated journals
+    // (`agent-install-transaction.json`, `service-transaction.json`, `setup-transaction.json`)
+    // so simultaneous unfinished journals never deadlock each other with `recovery_required`.
+    let _operation = storage.lock("operation", Some("maintenance"))?;
     let mut restored = Vec::new();
     if storage
         .paths
@@ -551,9 +569,6 @@ pub fn recover_maintenance(request: &Request, paths: Paths) -> Result<Value> {
         .join("agent-install-transaction.json")
         .exists()
     {
-        // Only the coordinated recovery entry holds this internal capability.
-        // Account/update recovery may not cross an unfinished agent install.
-        let _operation = storage.lock("operation", Some("maintenance"))?;
         let uid = host.environment()?["uid"]
             .as_u64()
             .and_then(|u| u32::try_from(u).ok())
@@ -575,18 +590,46 @@ pub fn recover_maintenance(request: &Request, paths: Paths) -> Result<Value> {
         .join("service-transaction.json")
         .exists()
     {
-        let value = services::recover(&storage, &mut host)?;
+        let value = services::recover_maintenance(&storage, &mut host)?;
         if value["status"] == "partial" {
             return Ok(value);
         }
         restored.push(json!({"component":"services","result":value}));
     }
     if storage.paths.base().join("setup-transaction.json").exists() {
-        let value = agent_watch_runtime::onboarding::recover(&storage, &mut host)?;
+        let value = agent_watch_runtime::onboarding::recover_maintenance(&storage, &mut host)?;
         if value["status"] == "partial" {
             return Ok(value);
         }
         restored.push(json!({"component":"setup","result":value}));
+    }
+    let orphan_previous = storage.paths.watch().join(".runtime.previous");
+    if orphan_previous.exists()
+        && !storage
+            .paths
+            .watch()
+            .join("agent-install-transaction.json")
+            .exists()
+        && !storage
+            .paths
+            .base()
+            .join("update-transaction.json")
+            .exists()
+    {
+        if storage.guarded(&orphan_previous).is_ok() {
+            if let Ok(meta) = std::fs::symlink_metadata(&orphan_previous) {
+                let cleaned = if meta.is_dir() && !meta.file_type().is_symlink() {
+                    std::fs::remove_dir_all(&orphan_previous).is_ok()
+                } else {
+                    std::fs::remove_file(&orphan_previous).is_ok()
+                };
+                if cleaned {
+                    restored.push(
+                        json!({"component":"runtime_previous","result":{"status":"ok","cleaned":true}}),
+                    );
+                }
+            }
+        }
     }
     Ok(
         json!({"status":"ok","recovered":restored,"message":"已检查并恢复环境、服务和原生后台安装事务"}),
@@ -707,73 +750,213 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     let mut host = host(paths, Authority::ExplicitPermit)?;
     let storage = host.storage.clone();
     if confirm_baseline {
-        let confirmed_path = storage.paths.base().join("confirmed-environment.json");
-        let mut confirmed = storage.read_json(&confirmed_path, Value::Null)?;
-        if confirmed.is_null() || !confirmed.is_object() {
-            return Err(CoreError::new("baseline_missing", "未找到已确认环境基准文件"));
+        let now = native::now();
+        let current_cfg = ConfigStore {
+            storage: storage.clone(),
         }
-        let target_ip = if let Some(ip) = request.value("ip") {
-            ip.to_owned()
+        .load()
+        .unwrap_or_default();
+        let last_detect = storage
+            .read_json(
+                &storage.paths.base().join("last-environment-detection.json"),
+                Value::Null,
+            )
+            .unwrap_or(Value::Null);
+        let confirmed_path = storage.paths.base().join("confirmed-environment.json");
+        let mut confirmed = storage
+            .read_json(&confirmed_path, Value::Null)
+            .unwrap_or(Value::Null);
+        if !confirmed.is_object() {
+            confirmed = json!({
+                "schema": 1,
+                "observed_at": now,
+                "values": {
+                    "country": current_cfg.country,
+                    "timezone": current_cfg.timezone,
+                    "locale": current_cfg.locale,
+                    "proxy_mode": current_cfg.proxy_mode,
+                    "proxy_url": current_cfg.proxy_url,
+                    "proxy_group": current_cfg.proxy_group,
+                    "network_service": current_cfg.network_service,
+                },
+                "sources": {},
+                "vpn_expectation": current_cfg.vpn_expectation,
+            });
+        }
+        if confirmed.get("schema").is_none() {
+            confirmed["schema"] = json!(1);
+        }
+        if !confirmed["values"].is_object() {
+            confirmed["values"] = json!({});
+        }
+        if !confirmed["sources"].is_object() {
+            confirmed["sources"] = json!({});
+        }
+
+        let target_ip = if let Some(ip) = request.value("ip").filter(|s| !s.trim().is_empty()) {
+            ip.trim().to_owned()
         } else {
-            let last_detect = storage
-                .read_json(&storage.paths.base().join("last-environment-detection.json"), Value::Null)
-                .unwrap_or(Value::Null);
             let observed_ip = last_detect
-                .pointer("/display_facts/online/trace/ip")
+                .pointer("/egress_reference/ip")
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    last_detect
+                        .pointer("/display_facts/online/trace/ip")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or("");
-            if observed_ip.is_empty() {
-                let egress = host.network.fast_egress();
-                egress
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("ip"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned()
-            } else {
+            if !observed_ip.is_empty() {
                 observed_ip.to_owned()
+            } else {
+                use agent_watch_runtime::vpn_observer::{
+                    resolve_effective_probe_route, EffectiveProbeRoute,
+                };
+                let frame = agent_watch_runtime::channel_policy_status::read_frame(&storage);
+                let frame_ip = frame
+                    .pointer("/live_egress/ip")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !frame_ip.is_empty() {
+                    frame_ip.to_owned()
+                } else {
+                    let route_ep = match resolve_effective_probe_route(&storage, &current_cfg, None)
+                    {
+                        EffectiveProbeRoute::ManagedProxy { endpoint, .. }
+                        | EffectiveProbeRoute::ExternalProxy { endpoint, .. } => Some(endpoint),
+                        EffectiveProbeRoute::ExternalPureTun { .. } => None,
+                        EffectiveProbeRoute::ManagedInactiveFailClosed { reason } => {
+                            return Err(CoreError::new("proxy_unverified", &reason));
+                        }
+                        EffectiveProbeRoute::DirectHost => None,
+                    };
+                    let egress = host.network.fast_egress_via(route_ep.as_deref());
+                    egress
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("ip"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                }
             }
         };
         let valid_target_ip = agent_watch_core::network::public_unicast(&target_ip)
             .ok_or_else(|| CoreError::new("invalid_ip", "实测出口 IP 无效或非公网单播 IP"))?;
 
-        let node_name = request.value("node").map(str::to_owned).or_else(|| {
-            let last_detect = storage
-                .read_json(&storage.paths.base().join("last-environment-detection.json"), Value::Null)
-                .unwrap_or(Value::Null);
-            last_detect
-                .pointer("/display_facts/local/tag/api/selected_node")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+        let detected_country = last_detect
+            .pointer("/egress_reference/country")
+            .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
+            .or_else(|| last_detect.pointer("/display_facts/online/trace/loc"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()))
+            .or_else(|| {
+                (!current_cfg.country.is_empty()).then(|| current_cfg.country.clone())
+            });
 
+        let node_name = request
+            .value("node")
+            .map(str::to_owned)
+            .or_else(|| {
+                last_detect
+                    .pointer("/display_facts/local/tag/api/selected_node")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                storage
+                    .read_json(&storage.paths.base().join("vpn-observation.json"), Value::Null)
+                    .ok()
+                    .and_then(|v| {
+                        v.pointer("/selected_node/value")
+                            .or_else(|| v.get("selected_node"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+            })
+            .or_else(|| {
+                current_cfg
+                    .vpn_expectation
+                    .as_ref()
+                    .and_then(|e| e.expected_node.clone())
+                    .filter(|s| !s.is_empty())
+            });
+
+        if let Ok(cfg_val) = current_cfg.value() {
+            if let Ok(digest) = policy_digest(&cfg_val) {
+                confirmed["policy"] = json!(digest);
+            }
+        }
         confirmed["values"]["ip"] = json!(valid_target_ip);
+        if let Some(ref cc) = detected_country {
+            confirmed["values"]["country"] = json!(cc);
+        }
         if let Some(node) = node_name {
             if !node.is_empty() {
                 confirmed["values"]["node"] = json!(node);
             }
         }
-        confirmed["confirmed_at"] = json!(native::now());
-        if confirmed.get("sources").and_then(Value::as_object).is_some() {
-            confirmed["sources"]["ip"] = json!("主公手动核准新出口基准");
-        }
+        confirmed["confirmed_at"] = json!(now);
+        confirmed["sources"]["ip"] = json!("主公手动核准新出口基准");
         storage.atomic_json(&confirmed_path, &confirmed)?;
 
-        // 同步清理/解除已停止旧会话上的 IP 阻断锁，避免旧会话阻碍新启动
+        // 清理 switcher/ip-history.json 中的历史跳变与裸连抖动残留，仅保留当前刚核准的基准 IP，
+        // 使 2h >= 3 IP 熔断立刻恢复 ok。
+        {
+            let _obs_lock = storage.lock("observations", None).ok();
+            let history_path = storage.paths.base().join("ip-history.json");
+            let _ = storage.atomic_json(
+                &history_path,
+                &json!([{"time": now, "ip": valid_target_ip}]),
+            );
+        }
+
+        // 无条件将处于 locked（或 ended）的 Claude 与 OpenAI 会话解锁重置为 ended（哪怕同 IP 也 100% 解锁）
         for family in ["claude", "openai"] {
+            let lock_name = if family == "claude" {
+                "session-guard"
+            } else {
+                "session-guard-openai"
+            };
+            let _session_lock = storage.lock(lock_name, None).ok();
             let session_path = storage.paths.session_for(family);
             if session_path.is_file() {
                 if let Ok(mut session) = storage.read_json(&session_path, Value::Null) {
-                    let state = session.get("state").and_then(Value::as_str).unwrap_or("");
-                    if state == "locked" || state == "ended" {
-                        session["state"] = json!("ended");
-                        session["baseline"]["ip"] = json!(valid_target_ip);
-                        let _ = storage.atomic_json(&session_path, &session);
+                    if session.is_object() {
+                        let state = session.get("state").and_then(Value::as_str).unwrap_or("");
+                        if state == "locked" || state == "ended" {
+                            session["state"] = json!("ended");
+                            session["ended_at"] = json!(now);
+                            if !session["baseline"].is_object() {
+                                session["baseline"] = json!({});
+                            }
+                            session["baseline"]["ip"] = json!(valid_target_ip);
+                            if let Some(cc) = confirmed["values"]["country"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                            {
+                                session["baseline"]["country"] = json!(cc);
+                            }
+                            if session["baseline"].get("observed_at").is_none() {
+                                session["baseline"]["observed_at"] = json!(now);
+                            }
+                            if let Some(obj) = session.as_object_mut() {
+                                obj.remove("reason");
+                                obj.remove("locked_at");
+                                obj.remove("group_rechecking");
+                                obj.remove("group_continuity_v1");
+                            }
+                            let _ = storage.atomic_json(&session_path, &session);
+                        }
                     }
                 }
             }
         }
+        agent_watch_runtime::native::notify_channel_update();
 
         return Ok(Some(OperationOutcome::Receipt(json!({
             "status": "ok",

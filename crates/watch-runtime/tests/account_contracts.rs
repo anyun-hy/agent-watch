@@ -1133,8 +1133,9 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     let read = read_current(&mut store, "slot-a@example.com");
     store.save_current("A", &read).unwrap();
 
-    // Symmetric Slot A CLI config dir maps to `~/.cache/io.darwin.webcache/claude/a`,
-    // and Seatbelt blocks Slot B..D roots + unscoped `~/.claude.json` for BOTH Desktop and CLI!
+    // Symmetric Slot A CLI config dir maps to `~/.cache/io.darwin.webcache/claude/a`.
+    // Seatbelt blocks Slot B..D roots for BOTH Desktop and CLI, while unscoped `~/.claude.json`
+    // is blocked only for `ClaudeCli` (not `ClaudeDesktop`, which reads `~/.claude.json` directly).
     let slot_a_dir = prepare_claude_cli_slot_environment(&store.storage, |_| None)
         .unwrap()
         .expect("Slot A must also use symmetric dedicated CLAUDE_CONFIG_DIR");
@@ -1142,7 +1143,12 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     for target in [LaunchTarget::ClaudeCli, LaunchTarget::ClaudeDesktop] {
         let denies_a = DesktopManagedEntrySpec::target_deny_read_write_paths(target, false, &home);
         assert!(denies_a.contains(&claude_slot_b_config_dir(&home).to_string_lossy().into_owned()));
-        assert!(denies_a.contains(&home.join(".claude.json").to_string_lossy().into_owned()));
+        if target == LaunchTarget::ClaudeCli {
+            assert!(denies_a.contains(&home.join(".claude.json").to_string_lossy().into_owned()));
+        } else {
+            assert!(!denies_a.contains(&home.join(".claude.json").to_string_lossy().into_owned()));
+            assert!(!denies_a.contains(&home.join(".claude/projects").to_string_lossy().into_owned()));
+        }
         assert!(denies_a.contains(&home.join(".local/share/dev-spaces").to_string_lossy().into_owned()));
         assert!(!denies_a.contains(&slot_a_dir.to_string_lossy().into_owned()));
     }

@@ -184,35 +184,37 @@ pub struct Sampler<R: ReadRunner> {
     #[cfg(test)]
     fixture_tag: bool,
 }
-/// The session pin comes from the confirmed environment baseline — the same
-/// source the legacy flow reads (`tag_node` in `state/baseline.conf`).
-/// A missing file, missing keys, unreadable text, or a baseline whose
-/// `tag_group` does not match the requested policy group all mean "no pin":
-/// the caller then reports an unpinned observation, and never treats an
-/// unresolvable selection as a confirmed drift.
+/// The expected session node pin comes exclusively from `config.json`'s
+/// `vpn_expectation.expected_node` (when `configured == true` and non-empty).
+/// The retired day-one `watch/state/baseline.conf` file is never consulted, so
+/// choosing "不锁定具体节点" (`expected_node: None`) never triggers false drift.
 pub fn pinned_node(paths: &Paths, group: &str) -> String {
-    let path = paths.watch().join("state/baseline.conf");
-    let bytes = match StateStore::new(paths.clone()).read_bytes(&path, 2_000_000) {
-        Ok(Some(bytes)) => bytes,
-        _ => return String::new(),
-    };
-    let text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(_) => return String::new(),
-    };
-    let mut node = String::new();
-    let mut group_ok = false;
-    for line in text.lines() {
-        if let Some(value) = line.strip_prefix("tag_group=") {
-            // An empty requested group resolves to GLOBAL inside tag_report;
-            // the baseline pin applies to that same effective group.
-            group_ok = group == value || (group.is_empty() && value == "GLOBAL");
-        } else if let Some(value) = line.strip_prefix("tag_node=") {
-            node = value.to_string();
-        }
+    let Ok(cfg) = crate::config_store::ConfigStore {
+        storage: StateStore::new(paths.clone()),
     }
-    if group_ok && !node.is_empty() {
-        node
+    .load() else {
+        return String::new();
+    };
+    let Some(exp) = cfg.vpn_expectation.as_ref().filter(|e| e.configured) else {
+        return String::new();
+    };
+    let Some(node) = exp
+        .expected_node
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return String::new();
+    };
+    let exp_group = if !exp.proxy_group.is_empty() {
+        exp.proxy_group.as_str()
+    } else {
+        cfg.proxy_group.as_str()
+    };
+    let group_ok =
+        exp_group.is_empty() || group == exp_group || (group.is_empty() && exp_group == "GLOBAL");
+    if group_ok {
+        node.to_string()
     } else {
         String::new()
     }
@@ -852,19 +854,20 @@ impl<R: ReadRunner> Sampler<R> {
         report["expected_group"] = json!(effective_group);
         let observed = api["selected_node"].as_str().unwrap_or("");
         let saved_vpn_exp = saved_config.and_then(|c| c.vpn_expectation);
-        let configured_node = saved_vpn_exp
-            .as_ref()
-            .filter(|e| e.configured)
+        let configured_exp = saved_vpn_exp.as_ref().filter(|e| e.configured);
+        let configured_node = configured_exp
             .and_then(|e| e.expected_node.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("");
-        let effective_pin = if !pin.is_empty() {
-            pin
-        } else {
+        let effective_pin = if configured_exp.is_some() {
             configured_node
+        } else {
+            pin
         };
         let node = if !effective_pin.is_empty() {
             effective_pin
-        } else if saved_vpn_exp.as_ref().is_some_and(|e| e.configured) {
+        } else if configured_exp.is_some() {
             ""
         } else {
             observed

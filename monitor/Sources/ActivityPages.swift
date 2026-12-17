@@ -318,9 +318,6 @@ struct EventTimelinePage: View {
                 .disabled(store.switcher.busy)
                 Divider()
                 if hasHistoryBackend {
-                    Button(exportingDiagnostics ? "正在导出…" : "导出诊断包…") { exportDiagnostics() }
-                        .disabled(exportingDiagnostics)
-                    Divider()
                     Group {
                         Button("打开主事件日志") { openLog(named: "events.jsonl") }
                         Button("打开检测摘要日志") { openLog(named: "diagnostic-events.jsonl") }

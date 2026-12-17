@@ -31,6 +31,10 @@ struct FirstRunView: View {
     @State private var lastPresentedApproval: String?
     @State private var exportingDiagnostics = false
     @State private var diagnosticExportResult: DiagnosticExportResult?
+    @State private var showingManagedVpnSheet = false
+    @State private var recoveringTransaction = false
+    @State private var applyingGateBypass = false
+    @State private var copiedBrowserGeoURL = false
 
     init(store: MonitorStore, initialization: FirstRunInitialization) {
         self.store = store; self.initialization = initialization; self.switcher = store.switcher
@@ -42,6 +46,7 @@ struct FirstRunView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
+                    firstRunRecoveryBanner
                     Surface(p, padding: 0) {
                         VStack(spacing: 0) {
                             VStack(alignment: .leading, spacing: 9) {
@@ -79,6 +84,14 @@ struct FirstRunView: View {
                                                 Text(tr(row.id == "guard" ? row.name + "（该次采样）" : row.name)).font(WatchTypography.bodyStrong)
                                                 Text(tr(row.id == "guard" ? "采样时：" + row.detail : row.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                                if row.state != "ok", ["location", "browser_location", "asn"].contains(row.id) {
+                                                    inlinePolicyGateRemediationButtons(
+                                                        forLocation: row.id == "location",
+                                                        forBrowserLocation: row.id == "browser_location",
+                                                        forAsn: row.id == "asn"
+                                                    )
+                                                    .padding(.top, 2)
+                                                }
                                             }
                                             Spacer(minLength: 8)
                                             Text(tr(row.statusLabel)).font(WatchTypography.caption)
@@ -165,20 +178,283 @@ struct FirstRunView: View {
         }
         .sheet(item: $showingApproval) { request in authorization(request).watchDisplayEnvironment() }
         .sheet(isPresented: $showingReport) { report.watchDisplayEnvironment() }
+        .sheet(isPresented: $showingManagedVpnSheet, onDismiss: {
+            Task {
+                await store.managedVpn.refresh()
+                store.refresh(manual: true)
+                if !initialization.running,
+                   !initialization.allPassed,
+                   store.managedVpn.mode == .managed,
+                   store.managedVpn.runtime?.state == "running" {
+                    await initialization.retry()
+                }
+            }
+        }) {
+            managedVpnOnboardingSheet.watchDisplayEnvironment()
+        }
     }
     private var header: some View {
-        HStack(alignment: .top, spacing: 16) {
+        let managedRunning = store.managedVpn.mode == .managed && store.managedVpn.runtime?.state == "running"
+        return HStack(alignment: .top, spacing: 16) {
             AnyunApexMark(size: 34, color: initialization.allPassed ? p.mint : p.blue, ribbonColor: p.mint)
                 .frame(width: 56, height: 56)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
             VStack(alignment: .leading, spacing: 8) {
-                Text("首次初始化检查").font(WatchTypography.pageTitle)
-                Text("全部项目通过后，才能进入 Agent Watch。需要权限时会说明操作并弹出授权窗口。")
+                HStack(alignment: .center, spacing: 12) {
+                    Text("首次初始化检查").font(WatchTypography.pageTitle)
+                    Spacer(minLength: 8)
+                    Button {
+                        showingManagedVpnSheet = true
+                    } label: {
+                        Label(
+                            managedRunning ? "独立内置 VPN 运行中（管理节点…）" : "配置独立内置 VPN…",
+                            systemImage: managedRunning ? "checkmark.shield.fill" : "network.badge.shield.half.filled"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(managedRunning ? p.mint : p.blue)
+                    .disabled(recoveringTransaction)
+                }
+                Text("全部项目通过后，才能进入 Agent Watch。需要权限时会说明操作并弹出授权窗口；若本机未安装外部 Clash / TAG，可直接点击右上角「配置独立内置 VPN…」导入订阅或节点完成初始化。")
                     .font(WatchTypography.body).foregroundStyle(p.secondary)
                 Text("全部通过后，等待期间会自动刷新 DNS、WebRTC 和环境状态。")
                     .font(WatchTypography.caption).foregroundStyle(p.secondary)
             }
+        }
+    }
+
+    private var hasAccountRecoveryRequired: Bool {
+        switcher.accounts?.recovery_required == true || switcher.chatGPTAccounts?.recovery_required == true
+    }
+
+    private var hasRowRecoveryFailure: Bool {
+        initialization.rows.contains { $0.status == .failed && $0.code == "recovery_required" }
+    }
+
+    @ViewBuilder
+    private var firstRunRecoveryBanner: some View {
+        let showBanner = switcher.setupRecoveryRequired
+            || switcher.updateRecoveryRequired
+            || hasAccountRecoveryRequired
+            || hasRowRecoveryFailure
+        if showBanner {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(p.amber)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("检测到未完成的历史事务，需先恢复以解除写锁")
+                            .font(WatchTypography.bodyStrong)
+                            .foregroundStyle(p.text)
+                        Text("点击下方对应按钮即可安全回滚或收敛未完成事务（保留已有账号与节点配置），恢复完成后将自动重新运行初始化检查。")
+                            .font(WatchTypography.caption)
+                            .foregroundStyle(p.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if switcher.failure, !switcher.message.isEmpty {
+                            Text(tr(switcher.message))
+                                .font(WatchTypography.caption)
+                                .foregroundStyle(p.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                }
+                HStack(spacing: 10) {
+                    if switcher.setupRecoveryRequired || (!switcher.updateRecoveryRequired && !hasAccountRecoveryRequired && hasRowRecoveryFailure) {
+                        Button(recoveringTransaction ? "正在恢复…" : "恢复环境与服务事务") {
+                            Task { await performFirstRunRecovery(["setup", "recover", "--apply"]) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.amber)
+                        .disabled(recoveringTransaction || switcher.busy)
+                    }
+                    if switcher.updateRecoveryRequired {
+                        Button(recoveringTransaction ? "正在恢复…" : "恢复未完成升级") {
+                            Task { await performFirstRunRecovery(["update", "--recover", "--apply"]) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.amber)
+                        .disabled(recoveringTransaction || switcher.busy)
+                    }
+                    if hasAccountRecoveryRequired {
+                        Button(recoveringTransaction ? "正在恢复…" : "恢复未完成账号切换") {
+                            Task { await performFirstRunRecovery(["account", "recover", "--apply"]) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.amber)
+                        .disabled(recoveringTransaction || switcher.busy)
+                    }
+                }
+            }
+            .padding(14)
+            .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+        }
+    }
+
+    private func performFirstRunRecovery(_ args: [String]) async {
+        guard !recoveringTransaction else { return }
+        recoveringTransaction = true
+        defer { recoveringTransaction = false }
+        await switcher.perform(args)
+        if args.first == "account" {
+            await switcher.refreshChatGPTAccounts()
+        }
+        await switcher.inspectEnvironment()
+        await switcher.refreshBackground()
+        if !switcher.failure && !initialization.running {
+            await initialization.retry()
+        }
+    }
+
+    private var managedVpnOnboardingSheet: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("配置独立内置 VPN 隧道").font(WatchTypography.title)
+                    Text("导入订阅或单节点并点击节点启用独立内置隧道后，无需安装外部 Clash / TAG 即可直接完成首次初始化。")
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.secondary)
+                }
+                Spacer(minLength: 12)
+                Button("完成并返回向导") {
+                    showingManagedVpnSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.mint)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 14)
+            .background(p.surface)
+            .overlay(alignment: .bottom) { Divider() }
+
+            ScrollView {
+                VpnNodesPage(
+                    store: store.managedVpn,
+                    switcher: switcher,
+                    p: p,
+                    channelState: store.channelState(for:),
+                    vpnSupervision: store.vpnSupervision
+                )
+                .padding(.horizontal, 24)
+                .padding(.bottom, 24)
+            }
+            .background(p.background)
+        }
+        .frame(minWidth: 960, minHeight: 640)
+        .foregroundStyle(p.text)
+    }
+
+    private var isLocationBlocking: Bool {
+        if switcher.currentPolicyEvaluation?.blocked.contains("location") == true { return true }
+        return switcher.currentEnvironment?.rows.contains(where: {
+            $0.id == "location" && $0.required && $0.state != "ok"
+        }) == true
+    }
+
+    private var isBrowserLocationBlocking: Bool {
+        if switcher.currentPolicyEvaluation?.blocked.contains("browser_location") == true { return true }
+        return switcher.currentEnvironment?.rows.contains(where: {
+            $0.id == "browser_location" && $0.required && $0.state != "ok"
+        }) == true
+    }
+
+    private var isAsnBlocking: Bool {
+        if switcher.currentPolicyEvaluation?.blocked.contains("asn") == true { return true }
+        return switcher.currentEnvironment?.rows.contains(where: {
+            $0.id == "asn" && $0.required && $0.state != "ok"
+        }) == true
+    }
+
+    private var browserLocationSettingsURL: String {
+        switcher.currentPolicyEvaluation?.rows.first(where: { $0.id == "browser_location" })?.settings_url
+            ?? switcher.currentEnvironment?.rows.first(where: { $0.id == "browser_location" })?.settings_url
+            ?? "chrome://settings/content/location"
+    }
+
+    @ViewBuilder
+    private func inlinePolicyGateRemediationButtons(
+        forLocation: Bool,
+        forBrowserLocation: Bool,
+        forAsn: Bool
+    ) -> some View {
+        HStack(spacing: 10) {
+            if forLocation {
+                Button {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label("前往关闭系统定位…", systemImage: "location.slash.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            if forBrowserLocation {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(browserLocationSettingsURL, forType: .string)
+                    copiedBrowserGeoURL = true
+                } label: {
+                    Label(
+                        copiedBrowserGeoURL ? "已复制浏览器定位设置地址" : "复制浏览器定位设置地址",
+                        systemImage: copiedBrowserGeoURL ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if forLocation || forBrowserLocation {
+                Button(applyingGateBypass ? "正在保存并重检…" : "暂不强制定位门禁并继续") {
+                    Task { await relaxLocationGatesAndRetry(relaxSystem: forLocation, relaxBrowser: forBrowserLocation) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(applyingGateBypass || switcher.busy || initialization.running)
+            }
+            if forAsn {
+                Button(applyingGateBypass ? "正在保存并重检…" : "暂不拦截机房 ASN 并继续") {
+                    Task { await relaxAsnGateAndRetry() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(applyingGateBypass || switcher.busy || initialization.running)
+            }
+        }
+    }
+
+    private func relaxLocationGatesAndRetry(relaxSystem: Bool, relaxBrowser: Bool) async {
+        guard !applyingGateBypass else { return }
+        applyingGateBypass = true
+        defer { applyingGateBypass = false }
+        if relaxSystem {
+            switcher.settings[Setting.requireLocationOff.key] = false
+            switcher.settings[Setting.gptRequireLocationOff.key] = false
+        }
+        if relaxBrowser {
+            switcher.settings[Setting.requireBrowserLocationOff.key] = false
+            switcher.settings[Setting.gptRequireBrowserLocationOff.key] = false
+        }
+        switcher.recomputeUnsavedSettings()
+        await switcher.save()
+        if !switcher.failure && !initialization.running {
+            _ = await switcher.detectCurrentEnvironment()
+            await initialization.retry()
+        }
+    }
+
+    private func relaxAsnGateAndRetry() async {
+        guard !applyingGateBypass else { return }
+        applyingGateBypass = true
+        defer { applyingGateBypass = false }
+        switcher.settings[Setting.requireResidentialASN.key] = false
+        switcher.recomputeUnsavedSettings()
+        await switcher.save()
+        if !switcher.failure && !initialization.running {
+            _ = await switcher.detectCurrentEnvironment()
+            await initialization.retry()
         }
     }
     @ViewBuilder
@@ -225,19 +501,63 @@ struct FirstRunView: View {
                     Text("DNS 需要多轮查询，请等待本轮完成。")
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
-                if row.status == .authorization, let request = initialization.approval {
+                if row.step == .accessibility && !AccessibilityPermission.trusted && (row.status == .authorization || row.status == .failed) {
                     HStack(spacing: 12) {
-                        if request.action == .accessibility {
-                            Button("打开辅助功能设置") { Task { await initialization.authorize(request) } }
-                                .buttonStyle(.borderedProminent).tint(p.mint).frame(minHeight: 36)
-                            Button("在访达中显示") { AccessibilityPermission.revealAppInFinder() }
-                                .frame(minHeight: 36)
-                            Button("我已授权，重新核对") { Task { await initialization.recheckAuthorization() } }
-                                .frame(minHeight: 36)
-                        } else {
-                            Button("查看并确认…") { showingApproval = request }.frame(minHeight: 36)
+                        Button("打开辅助功能设置") {
+                            if let request = initialization.approval, request.action == .accessibility {
+                                Task { await initialization.authorize(request) }
+                            } else {
+                                switcher.openAgentWatchAccessibilitySettings()
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.mint)
+                        .frame(minHeight: 36)
+                        Button("在访达中显示") { AccessibilityPermission.revealAppInFinder() }
+                            .frame(minHeight: 36)
+                        Button("我已授权，重新核对") {
+                            Task {
+                                if initialization.approval?.action == .accessibility {
+                                    await initialization.recheckAuthorization()
+                                } else {
+                                    await initialization.retry()
+                                }
+                            }
+                        }
+                        .frame(minHeight: 36)
                     }.disabled(initialization.running)
+                } else if row.status == .authorization, let request = initialization.approval {
+                    HStack(spacing: 12) {
+                        Button("查看并确认…") { showingApproval = request }.frame(minHeight: 36)
+                    }.disabled(initialization.running)
+                }
+                if row.step == .connection && row.status == .failed {
+                    HStack(spacing: 12) {
+                        Button {
+                            showingManagedVpnSheet = true
+                        } label: {
+                            Label("配置独立内置 VPN…", systemImage: "network.badge.shield.half.filled")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.blue)
+                        .frame(minHeight: 34)
+                        Button("重新检查连接") {
+                            Task { await initialization.retry() }
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 34)
+                    }
+                    .disabled(initialization.running || recoveringTransaction)
+                }
+                if [.dns, .webrtc, .protection, .verification].contains(row.step)
+                    && row.status == .failed
+                    && (isLocationBlocking || isBrowserLocationBlocking || isAsnBlocking) {
+                    inlinePolicyGateRemediationButtons(
+                        forLocation: isLocationBlocking,
+                        forBrowserLocation: isBrowserLocationBlocking,
+                        forAsn: isAsnBlocking
+                    )
+                    .padding(.top, 2)
                 }
             }
         }.padding(.horizontal, 18).padding(.vertical, row.status == .pending ? 7 : 14).accessibilityElement(children: .contain)

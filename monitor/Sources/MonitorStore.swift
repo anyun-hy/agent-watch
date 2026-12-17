@@ -93,6 +93,26 @@ final class MonitorStore: ObservableObject {
         self.managedEntryControl = ManagedEntryControl(isFixture: fixtureMode)
         self.managedVpn = ManagedVpnStore(isFixture: fixtureMode)
         self.ipIntel = IpIntelStore(isFixture: fixtureMode)
+        self.managedVpn.onConfigurationPersisted = { [weak self] in
+            guard let self else { return }
+            if self.switcher.isFixture {
+                await self.switcher.reloadSavedConfig(fixturePatch: [
+                    "vpn_source_mode": self.managedVpn.mode.rawValue,
+                    "managed_vpn": ["relay_via_host_vpn": self.managedVpn.relayViaHostVpn]
+                ])
+            } else {
+                await self.switcher.reloadSavedConfig()
+                self.channelSubscription.markReconnected()
+                self.refresh(manual: true)
+            }
+        }
+        self.managedEntryControl.onConfigurationPersisted = { [weak self] in
+            guard let self else { return }
+            if !self.switcher.isFixture {
+                await self.switcher.reloadSavedConfig()
+                self.refresh(manual: true)
+            }
+        }
         switcherReady = self.switcher.$busy.combineLatest(self.switcher.$readingEnvironment)
             .filter { busy, _ in !busy }.receive(on: DispatchQueue.main)
             .sink { [weak self] _, readingEnvironment in
@@ -645,7 +665,14 @@ final class MonitorStore: ObservableObject {
     }
 
     func handleChannelUpdate() {
-        if automatic || initializing { requestAutomaticSnapshotRefresh() }
+        if automatic || initializing {
+            requestAutomaticSnapshotRefresh()
+            if switcher.policySyncPendingApply && !switcher.isFixture && !switcher.busy {
+                Task { @MainActor [weak self] in
+                    await self?.switcher.reloadSavedConfig()
+                }
+            }
+        }
     }
     func triggerFullEnvironmentScan() {
         refresh(manual: true)
@@ -707,8 +734,12 @@ final class MonitorStore: ObservableObject {
         }
         let transition = observeDiagnosticContext(from: value, at: receivedAt)
         snapshot = value
-        if let channel = value.channelSupervision { channelSubscription.applySnapshot(channel) }
-        else { channelSubscription.markReconnected() }
+        if let channel = value.channelSupervision {
+            channelSubscription.applySnapshot(channel)
+            switcher.syncPolicyStateFromChannel(channel)
+        } else {
+            channelSubscription.markReconnected()
+        }
         // The UI observes authoritative receipts; it never reissues permits.
         // Re-evaluate only after both the tracker and snapshot describe this
         // observation. Otherwise a recovered sampler can leave a fresh
@@ -989,14 +1020,24 @@ final class MonitorStore: ObservableObject {
         let sourceTime = proxy.map { Date(timeIntervalSince1970: $0.observedAt) } ?? date
         return diagnosticContext.observe(context(from: proxy), observedAt: sourceTime)
     }
+    private func managedRuntimeFallbackContext() -> String? {
+        guard managedVpn.mode == .managed,
+              managedVpn.runtime?.state == "running",
+              let endpoint = managedVpn.runtime?.upstream_endpoint?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !endpoint.isEmpty else {
+            return nil
+        }
+        let node = managedVpn.selectedNode?.name ?? managedVpn.runtime?.node_name ?? "未选定节点"
+        return tagReceiptContext(endpoint: endpoint, mode: "global", selectedNode: node, globalNode: node)
+    }
     /// Only a directly verified identity can start a new environment round.
     /// A short sampler gap can retain its predecessor for an in-flight probe,
     /// but cannot create a new green environment receipt.
     private func currentDiagnosticContext() -> String? {
-        context(from: freshProxy(in: snapshot, at: now))
+        context(from: freshProxy(in: snapshot, at: now)) ?? managedRuntimeFallbackContext()
     }
     var initializationContext: String? {
-        context(from: freshInitializationProxy(in: snapshot, at: now))
+        context(from: freshInitializationProxy(in: snapshot, at: now)) ?? managedRuntimeFallbackContext()
     }
     private func freshInitializationProxy(in snapshot: MonitorSnapshot?, at date: Date) -> ProxySnapshot? {
         guard error == nil, let snapshot, snapshot.proxyError == nil,
@@ -1009,6 +1050,7 @@ final class MonitorStore: ObservableObject {
     }
     func beginInitialization(startSnapshotPolling: Bool = true) {
         initializing = true
+        switcher.allowAutomaticEvidenceEnvironmentRefresh = false
         if startSnapshotPolling { start() }
     }
     func finishInitialization() {
@@ -1016,6 +1058,7 @@ final class MonitorStore: ObservableObject {
         // them instead of clearing or immediately recollecting all page data.
         environmentRefreshScheduler.complete(context: currentEnvironmentRefreshContext(), accepted: true, now: Date())
         initializing = false
+        switcher.allowAutomaticEvidenceEnvironmentRefresh = true
         referenceQueriesEnabled = true
         if !switcher.isFixture,
            let ip = liveEgress?.ip ?? currentEnvironmentExitIP(switcher.currentEnvironment) {

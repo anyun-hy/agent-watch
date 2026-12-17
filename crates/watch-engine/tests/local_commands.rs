@@ -170,17 +170,28 @@ fn actual_engine_local_commands_preserve_readonly_and_apply_contracts() {
     assert_eq!(enabled["enabled"], false);
 }
 #[test]
-fn actual_engine_rejects_unknown_controls_and_does_not_overwrite_exports() {
+fn actual_engine_rejects_unknown_controls_and_atomically_replaces_regular_exports_while_rejecting_symlinks() {
     let home = Home::new();
     let (code, error) = call(&home, &["launch", "--skip-check"], None);
     assert_eq!(code, 2);
     assert_eq!(error["code"], "invalid_arguments");
     let target = home.0.join("existing.json");
-    fs::write(&target, b"keep").unwrap();
-    let (code, error) = call(&home, &["logs", "--export", target.to_str().unwrap()], None);
+    fs::write(&target, b"old-placeholder").unwrap();
+    let (code, ok) = call(&home, &["logs", "--export", target.to_str().unwrap()], None);
+    assert_eq!(code, 0, "{ok}");
+    assert_eq!(ok["status"], "ok");
+    let replaced: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+    assert!(replaced.is_array());
+
+    let symlink_target = home.0.join("symlink.json");
+    std::os::unix::fs::symlink(&target, &symlink_target).unwrap();
+    let (code, err) = call(
+        &home,
+        &["logs", "--export", symlink_target.to_str().unwrap()],
+        None,
+    );
     assert_eq!(code, 4);
-    assert_eq!(error["code"], "export_failed");
-    assert_eq!(fs::read(target).unwrap(), b"keep");
+    assert_eq!(err["code"], "unsafe_export_path");
 }
 
 #[test]
@@ -441,36 +452,68 @@ fn receipt_diagnostic_command_preserves_run_and_rejects_private_fields() {
 }
 
 #[test]
-fn environment_confirm_baseline_updates_baseline_and_cleans_session() {
+fn environment_confirm_baseline_initializes_missing_file_clears_ip_history_and_unlocks_same_ip_sessions() {
     let home = Home::new();
     let base = home.0.join("Library/Application Support/AgentWatch");
     fs::create_dir_all(base.join("switcher")).unwrap();
     let confirmed_path = base.join("switcher/confirmed-environment.json");
-    fs::write(
-        &confirmed_path,
-        br#"{"schema":1,"values":{"ip":"1.1.1.1","country":"JP","node":"Node A"},"sources":{"ip":"test"}}"#,
-    ).unwrap();
+    let history_path = base.join("switcher/ip-history.json");
     let session_path = base.join("switcher/session-guard.json");
+    let openai_session_path = base.join("switcher/session-guard-openai.json");
+
+    // 1. Auto-initializes `confirmed-environment.json` when missing instead of failing with `baseline_missing`!
+    let (code, _) = call(&home, &["environment", "--confirm-baseline", "--ip", "1.1.1.1"], None);
+    assert_ne!(code, 0);
+    let (code, init_val) = call(
+        &home,
+        &["environment", "--confirm-baseline", "--apply", "--ip", "1.1.1.1"],
+        None,
+    );
+    assert_eq!(code, 0, "{init_val}");
+    assert!(confirmed_path.is_file());
+    let created: Value = serde_json::from_str(&fs::read_to_string(&confirmed_path).unwrap()).unwrap();
+    assert_eq!(created["values"]["ip"], "1.1.1.1");
+    assert!(created["policy"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // 2. Seed polluted 2h IP churn history + locked Claude & OpenAI sessions on the SAME IP (`1.1.1.1`),
+    // then confirm `1.1.1.1` and verify history is scrubbed and both sessions unlock!
+    fs::write(
+        &history_path,
+        br#"[{"time":1000.0,"ip":"114.114.114.114"},{"time":1010.0,"ip":"8.8.4.4"},{"time":1020.0,"ip":"1.1.1.1"}]"#,
+    )
+    .unwrap();
     fs::write(
         &session_path,
-        br#"{"state":"locked","session_id":"test-session","baseline":{"ip":"1.1.1.1"},"reason":{"code":"egress_ip_changed"}}"#,
-    ).unwrap();
+        br#"{"state":"locked","session_id":"claude-locked","baseline":{"ip":"1.1.1.1","country":"JP","observed_at":1000.0},"reason":{"code":"egress_ip_changed"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &openai_session_path,
+        br#"{"state":"locked","session_id":"openai-locked","baseline":{"ip":"1.1.1.1","country":"JP","observed_at":1000.0},"reason":{"code":"egress_ip_changed"}}"#,
+    )
+    .unwrap();
 
-    let (code, _) = call(&home, &["environment", "--confirm-baseline", "--ip", "106.178.129.173"], None);
-    assert_ne!(code, 0);
+    let (code, same_ip_val) = call(
+        &home,
+        &["environment", "--confirm-baseline", "--apply", "--ip", "1.1.1.1"],
+        None,
+    );
+    assert_eq!(code, 0, "{same_ip_val}");
+    assert_eq!(same_ip_val["status"], "ok");
+    assert_eq!(same_ip_val["confirmed_ip"], "1.1.1.1");
 
-    let (code, val) = call(&home, &["environment", "--confirm-baseline", "--apply", "--ip", "106.178.129.173"], None);
-    assert_eq!(code, 0, "{val}");
-    assert_eq!(val["status"], "ok");
-    assert_eq!(val["confirmed_ip"], "106.178.129.173");
+    let cleaned_history: Value =
+        serde_json::from_str(&fs::read_to_string(&history_path).unwrap()).unwrap();
+    let arr = cleaned_history.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["ip"], "1.1.1.1");
 
-    let updated: Value = serde_json::from_str(&fs::read_to_string(&confirmed_path).unwrap()).unwrap();
-    assert_eq!(updated["values"]["ip"], "106.178.129.173");
-    assert_eq!(updated["sources"]["ip"], "主公手动核准新出口基准");
-
-    let updated_session: Value = serde_json::from_str(&fs::read_to_string(&session_path).unwrap()).unwrap();
-    assert_eq!(updated_session["state"], "ended");
-    assert_eq!(updated_session["baseline"]["ip"], "106.178.129.173");
+    for path in [&session_path, &openai_session_path] {
+        let s: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(s["state"], "ended");
+        assert_eq!(s["baseline"]["ip"], "1.1.1.1");
+        assert!(s.get("reason").is_none());
+    }
 }
 
 #[test]

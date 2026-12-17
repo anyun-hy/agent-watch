@@ -1792,9 +1792,13 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                     .with_state_store(probe_store.clone())
                     .with_timeout(Duration::from_secs(3))
                     .with_connect_timeout(Duration::from_millis(1500));
-                let receipt = if target_endpoint == "direct://host" {
-                    client.fast_egress_direct_race()
-                } else if target_endpoint.starts_with("tun://") {
+                if target_endpoint == "direct://host" {
+                    return Err(CoreError::new(
+                        "direct_host_probe_disabled",
+                        "外部代理未确认就绪，已拒绝绕过代理裸测宿主机直连公网 IP",
+                    ));
+                }
+                let receipt = if target_endpoint.starts_with("tun://") {
                     client.fast_egress_overseas_direct()
                 } else {
                     client.fast_egress_via(Some(target_endpoint))
@@ -1871,6 +1875,12 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 resolved
             },
             move |snap, target| {
+                if target.vpn_mode == "direct"
+                    || snap.vpn_mode == "direct"
+                    || target.upstream_endpoint == "direct://host"
+                {
+                    return;
+                }
                 if agent_watch_core::config::valid_loopback_proxy(&target.upstream_endpoint) {
                     if let Some(ref gate) = watch_gate {
                         gate.record_verified_sample(
@@ -2373,7 +2383,8 @@ impl ProductionChannelStack {
                     context_id: None,
                     vpn_epoch: epoch,
                 }),
-                EffectiveProbeRoute::ManagedInactiveFailClosed { .. } => {
+                EffectiveProbeRoute::ManagedInactiveFailClosed { .. }
+                | EffectiveProbeRoute::DirectHost => {
                     clear_stale_managed_egress = self.supervisor.latest_live_egress().is_some();
                     None
                 }
@@ -2393,14 +2404,6 @@ impl ProductionChannelStack {
                     upstream_endpoint: format!("tun://{interface}"),
                     vpn_mode: "external".into(),
                     selected_node: Some(format!("TUN ({interface})")),
-                    proxy_chain: Vec::new(),
-                    context_id: None,
-                    vpn_epoch: epoch,
-                }),
-                EffectiveProbeRoute::DirectHost => Some(ActiveUpstreamTarget {
-                    upstream_endpoint: "direct://host".into(),
-                    vpn_mode: "direct".into(),
-                    selected_node: None,
                     proxy_chain: Vec::new(),
                     context_id: None,
                     vpn_epoch: epoch,

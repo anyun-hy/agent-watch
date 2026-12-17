@@ -56,7 +56,7 @@ fn process_inventory_observation_has_no_network_or_write_authority() {
 }
 
 #[test]
-fn diagnostic_export_reads_offline_without_overwrite_or_runtime_mutation() {
+fn diagnostic_export_reads_offline_and_atomically_replaces_regular_destination_without_runtime_mutation() {
     let home = Home::new();
     let destination = fs::canonicalize(&home.0).unwrap().join("diagnostics.json");
     let out = home.run(&["diagnostic-export", "--export", destination.to_str().unwrap()]);
@@ -67,11 +67,13 @@ fn diagnostic_export_reads_offline_without_overwrite_or_runtime_mutation() {
     assert_eq!(value["kind"], "agent_watch_diagnostics");
     assert!(value["sources"].as_array().unwrap().iter().any(|source| source["status"] == "missing"));
     assert!(!home.0.join("Library/Application Support/AgentWatch").exists());
+    fs::write(&destination, b"stale-placeholder").unwrap();
     let repeated = Command::new(env!("CARGO_BIN_EXE_agent-watch-engine"))
         .args(["diagnostic-export", "--export", destination.to_str().unwrap(), "--home", home.0.to_str().unwrap()])
         .output().unwrap();
-    assert!(!repeated.status.success());
-    assert_eq!(fs::read(&destination).unwrap(), original);
+    assert!(repeated.status.success());
+    let replaced: Value = serde_json::from_slice(&fs::read(&destination).unwrap()).unwrap();
+    assert_eq!(replaced["kind"], "agent_watch_diagnostics");
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(fs::metadata(&destination).unwrap().permissions().mode() & 0o777, 0o600);
 }

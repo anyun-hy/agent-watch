@@ -30,6 +30,21 @@ fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+fn active_ipv6_service<'a>(local: &'a Value, config: &'a Config) -> &'a str {
+    [
+        local.get("ipv6_service").and_then(Value::as_str),
+        local.get("primary_service").and_then(Value::as_str),
+        local.get("service").and_then(Value::as_str),
+        local.pointer("/network/service").and_then(Value::as_str),
+        local.get("network_service").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|s| !s.is_empty() && !s.chars().any(|c| matches!(c, '\n' | '\r' | '\0')))
+    .unwrap_or(config.network_service.as_str())
+}
+
 fn app_language(value: &Value) -> Result<Option<&str>> {
     if value.is_null() {
         return Ok(None);
@@ -65,10 +80,11 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
         normalized.locale = locale.into();
     }
     let config = &normalized;
-    if local["date_format"]["has_custom_formats"] == true
-        && region::date_check(local, Some(&config.locale)) == "fail"
-    {
-        return Err(err(
+    let custom_date_conflict = local["date_format"]["has_custom_formats"] == true
+        && region::date_check(local, Some(&config.locale)) == "fail";
+    let mut deferred_unsupported: Option<CoreError> = None;
+    if custom_date_conflict {
+        deferred_unsupported = Some(err(
             "custom_date_format",
             "自定义日期模板与出口地区不一致；未擅自清空自定义格式",
         ));
@@ -90,24 +106,29 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
     if config.require_ipv6_off && text(local, "ipv6") == "fail" {
         let method = text(local, "ipv6_method");
         if method != "automatic" {
-            return Err(err(
-                "ipv6_restore_unsupported",
-                "当前 IPv6 模式无法由固定辅助组件精确恢复；未生成不可恢复的关闭操作",
-            ));
+            if deferred_unsupported.is_none() {
+                deferred_unsupported = Some(err(
+                    "ipv6_restore_unsupported",
+                    "当前 IPv6 模式无法由固定辅助组件精确恢复；未生成不可恢复的关闭操作",
+                ));
+            }
+        } else {
+            let target_service = active_ipv6_service(local, config);
+            add(
+                &mut actions,
+                "ipv6",
+                "关闭选定网络服务的 IPv6",
+                "administrator",
+                json!(method),
+                json!(target_service),
+            );
         }
-        add(
-            &mut actions,
-            "ipv6",
-            "关闭选定网络服务的 IPv6",
-            "administrator",
-            json!(method),
-            json!(config.network_service),
-        );
     }
     let actual_locale = text(local, "locale");
     let locale_needs_repair = !config.locale.is_empty()
         && (!region::locale_region_matches(actual_locale, &config.locale)
-            || (actual_locale != config.locale
+            || (!custom_date_conflict
+                && actual_locale != config.locale
                 && region::date_check(local, Some(&config.locale)) == "fail"));
     if locale_needs_repair {
         add(
@@ -185,6 +206,11 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
             json!(updater_registered),
             json!(config.auto_update),
         );
+    }
+    if actions.is_empty() {
+        if let Some(unsupported_err) = deferred_unsupported {
+            return Err(unsupported_err);
+        }
     }
     if actions
         .iter()
@@ -765,5 +791,67 @@ mod region_update_tests {
             "partial receipt must carry an explicit user-facing message"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn make_plan_prefers_live_ethernet_service_for_ipv6_and_does_not_abort_batch_on_single_unsupported_item() {
+        let mut cfg = Config::default();
+        cfg.country = "US".into();
+        cfg.timezone = "America/Los_Angeles".into();
+        cfg.locale = "en_US".into();
+        cfg.network_service = "Wi-Fi".into();
+        cfg.require_ipv6_off = true;
+        cfg.require_english = true;
+
+        // 1. Live primary NIC is Ethernet (`network.service`), NOT `config.network_service` ("Wi-Fi").
+        let ethernet_local = json!({
+            "timezone": "America/Los_Angeles",
+            "locale": "en_US",
+            "accepted_locale": "en_US",
+            "ipv6": "fail",
+            "ipv6_method": "automatic",
+            "network": {"service": "USB 10/100/1000 LAN", "interface": "en7"},
+            "service": "USB 10/100/1000 LAN",
+            "app_language": ["en-US"],
+            "watchdog": {"registered": false, "target": Value::Null},
+            "updater": {"registered": false},
+        });
+        let plan = make_plan(&cfg, &ethernet_local, None).unwrap();
+        let ipv6_action = plan["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == "ipv6")
+            .expect("ipv6 action generated");
+        assert_eq!(ipv6_action["after"], "USB 10/100/1000 LAN");
+
+        // 2. LinkLocal IPv6 + custom date format must NOT blow up `timezone` and `language` repair!
+        let mixed_local = json!({
+            "timezone": "Asia/Shanghai",
+            "locale": "en_US",
+            "accepted_locale": "en_US",
+            "ipv6": "fail",
+            "ipv6_method": "linklocal",
+            "app_language": ["zh-CN"],
+            "date_format": {
+                "state": "available",
+                "has_custom_formats": true,
+                "configured_locale": "en_US",
+                "patterns": {"short": "yyyy-MM-dd"},
+                "reference_patterns": {"en_US": {"short": "M/d/yy"}}
+            },
+            "watchdog": {"registered": false, "target": Value::Null},
+            "updater": {"registered": false},
+        });
+        let mixed_plan = make_plan(&cfg, &mixed_local, None).unwrap();
+        let ids: Vec<&str> = mixed_plan["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"timezone"));
+        assert!(ids.contains(&"language"));
+        assert!(!ids.contains(&"ipv6"));
     }
 }

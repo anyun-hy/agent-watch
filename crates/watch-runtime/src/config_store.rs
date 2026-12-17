@@ -313,6 +313,20 @@ impl ConfigStore {
         let incoming = value.as_object_mut().ok_or_else(|| {
             CoreError::new("invalid_config", "配置必须是对象")
         })?;
+        let stored_before_valid = config_existed
+            && raw_before.as_object().is_some_and(|m| !m.is_empty())
+            && Config::from_value(raw_before.clone()).is_ok();
+        let is_partial_patch =
+            !incoming.contains_key("schema") && !incoming.contains_key("proxy_mode");
+        if stored_before_valid && is_partial_patch {
+            if let Some(existing_obj) = raw_before.as_object() {
+                for (k, v) in existing_obj {
+                    if k != "gpt_force_approved_v1" && !incoming.contains_key(k) {
+                        incoming.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
         let new_install_defaults = Config::default_for_new_install();
         if !config_existed
             && incoming.get("schema").and_then(Value::as_u64).is_some_and(|s| s >= 2)
@@ -374,9 +388,19 @@ impl ConfigStore {
             "gpt_force_approved_v1".into(),
             serde_json::json!(approved.into_iter().collect::<Vec<_>>()),
         );
-        let validated = Config::from_value(value)?;
+        let mut validated = Config::from_value(value)?;
         if validated.network_backend == Some(NetworkBackendKind::NetworkExtension) {
-            return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展配置只可读取并迁移，不能重新启用"));
+            if config_existed
+                && previous.network_backend == Some(NetworkBackendKind::NetworkExtension)
+            {
+                validated.schema = validated.schema.max(2);
+                validated.network_backend = Some(NetworkBackendKind::Seatbelt);
+            } else {
+                return Err(CoreError::new(
+                    "legacy_network_backend_removed",
+                    "旧网络扩展配置只可读取并迁移，不能重新启用",
+                ));
+            }
         }
         self.storage
             .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
@@ -589,12 +613,51 @@ mod cli_settings_contracts {
         let config = Config::default();
         assert_eq!(
             policy_digest(&config.value().unwrap()).unwrap(),
-            "186d49ebc31a26029fb9fb3efc539d512a359a9e9423d54d83419c230cbe9e9a"
+            "50388bf1e0b6796c7f2450bb85bede4ca88f2889f320f9ed537a887025d8634d"
         );
         assert_eq!(
             guard_policy_digest(&config).unwrap(),
-            "0ab65802e8369b16cc6ec0b069511dc7bb694c2667bf958a463861f79b93d0fd"
+            "1f73e0795a642e08e9de2c9be18fc42f8c472c94605ae9ab2fa41d416c8d9282"
         );
+    }
+    #[test]
+    fn require_residential_asn_persists_and_smoothly_migrates_legacy_backend_on_save() {
+        let root = std::env::temp_dir().join(format!("cfg-res-asn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = StateStore::new(crate::storage::Paths::new(&root).unwrap());
+        let store = ConfigStore {
+            storage: storage.clone(),
+        };
+        storage
+            .atomic_json(
+                &storage.paths.config(),
+                &serde_json::json!({
+                    "schema": 1,
+                    "network_backend": "ne",
+                    "country": "JP",
+                    "proxy_mode": "tag",
+                    "proxy_url": "http://127.0.0.1:7890"
+                }),
+            )
+            .unwrap();
+        // Echoing a legacy document while toggling `require_residential_asn` migrates cleanly
+        // to Seatbelt instead of locking out `config set`.
+        let mut echoed = store.load().unwrap().value().unwrap();
+        echoed["require_residential_asn"] = serde_json::json!(true);
+        let saved = store.save(echoed).unwrap();
+        assert!(saved.require_residential_asn);
+        assert_eq!(saved.schema, 2);
+        assert_eq!(saved.network_backend, Some(NetworkBackendKind::Seatbelt));
+        assert_eq!(saved.country, "JP");
+
+        // Partial `config set` patch preserves existing settings while toggling `require_residential_asn`.
+        let patched = store
+            .save(serde_json::json!({"require_residential_asn": false}))
+            .unwrap();
+        assert!(!patched.require_residential_asn);
+        assert_eq!(patched.country, "JP");
+        assert_eq!(patched.proxy_url, "http://127.0.0.1:7890");
+        let _ = std::fs::remove_dir_all(root);
     }
     #[test]
     fn cli_proxy_read_filters_auth_values_and_never_updates_settings() {

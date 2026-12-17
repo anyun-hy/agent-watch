@@ -38,6 +38,39 @@ pub(super) fn directory(store: &StateStore, slot: Slot) -> (&'static str, Option
     }
 }
 
+fn has_substantive_archived_credentials(
+    store: &StateStore,
+    slot: Slot,
+    dir_present: bool,
+) -> bool {
+    if crate::accounts::chatgpt_bundle::has_saved_bundle(store, slot)
+        || super::slot_has_legacy_binding(store, slot)
+    {
+        return true;
+    }
+    if !dir_present {
+        return false;
+    }
+    // Unscoped `~/.codex` on Slot A may exist merely because Codex CLI is installed
+    // or during an unarchived initial login; never mark it `stored: true` without an
+    // explicit bundle archive or legacy slot binding. Secondary slots require real
+    // credential artifacts rather than an empty prepared directory.
+    let Some(sec) = secondary_root_for_slot(store, slot) else {
+        return false;
+    };
+    [
+        sec.join("codex/auth.json"),
+        sec.join("user-data/Cookies"),
+        sec.join("user-data/Default/Cookies"),
+    ]
+    .iter()
+    .any(|candidate| {
+        store.guarded(candidate).is_ok_and(|path| {
+            fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        })
+    })
+}
+
 pub(super) fn slot_info(
     store: &StateStore,
     slot: Slot,
@@ -45,6 +78,7 @@ pub(super) fn slot_info(
     readings: &[Reading],
 ) -> Value {
     let (profile, id) = directory(store, slot);
+    let stored = has_substantive_archived_credentials(store, slot, id.is_some());
     let login = if slot != Slot::A && profile == "absent" {
         "uninitialized"
     } else {
@@ -53,7 +87,7 @@ pub(super) fn slot_info(
             .find(|r| r.slot == slot && Some(r.directory) == id)
             .map_or("unknown", |r| r.state)
     };
-    json!({"id":slot,"current":current,"stored":id.is_some(),"profile_state":profile,"login_state":login})
+    json!({"id":slot,"current":current,"stored":stored,"profile_state":profile,"login_state":login})
 }
 
 pub(super) fn check_slots<R: ReadRunner>(store: &StateStore, runner: &R) -> Vec<Reading> {
@@ -174,6 +208,7 @@ mod tests {
         );
         super::super::Profile::prepare(&store, Slot::B).unwrap();
         let row = slot_info(&store, Slot::B, true, &[]);
+        assert_eq!(row["stored"], false);
         assert_eq!(row["profile_state"], "present");
         assert_eq!(row["login_state"], "unknown");
         let prior = [Reading {

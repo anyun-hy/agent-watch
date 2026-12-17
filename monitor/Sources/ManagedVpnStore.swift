@@ -240,6 +240,8 @@ struct ExternalVpnControllerInfo: Codable, Equatable {
     let groups: [ExternalVpnGroupOption]
 }
 
+typealias ExternalControllerSummary = ExternalVpnControllerInfo
+
 struct ManagedVpnStatusPayload: Codable, Equatable {
     let status: String
     let mode: String
@@ -316,6 +318,7 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var messageIsWarning = false
     @Published private(set) var errorMessage: String?
     private var messageClearTask: Task<Void, Never>?
+    var onConfigurationPersisted: (() async -> Void)?
 
     init(isFixture: Bool = false) {
         self.isFixture = isFixture
@@ -402,6 +405,7 @@ final class ManagedVpnStore: ObservableObject {
                 target == .managed ? "已切换为独立内置 VPN 模式（示例）" : "已切换为复用本机 VPN 模式（示例）",
                 warning: false
             )
+            await onConfigurationPersisted?()
             return
         }
         busy = true
@@ -417,6 +421,7 @@ final class ManagedVpnStore: ObservableObject {
                 warning: !ready
             )
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
         }
@@ -473,6 +478,7 @@ final class ManagedVpnStore: ObservableObject {
             let data = try await runCommand(["vpn", "import", "--apply", "--provider", provider], input: body)
             setStatusMessage(extractMessage(from: data) ?? "节点导入完成", warning: false)
             await refresh()
+            await onConfigurationPersisted?()
             return true
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -503,6 +509,7 @@ final class ManagedVpnStore: ObservableObject {
                 )
             }
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
         }
@@ -521,8 +528,17 @@ final class ManagedVpnStore: ObservableObject {
                 warning: !ready
             )
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
+        }
+    }
+
+    func reconnectSelectedNode() async {
+        if let id = selectedNodeID ?? nodes.first?.id {
+            await selectAndActivateNode(id: id)
+        } else {
+            await setMode(.managed)
         }
     }
 
@@ -535,6 +551,7 @@ final class ManagedVpnStore: ObservableObject {
             let data = try await runCommand(["vpn", "delete", "--id", id, "--apply"])
             setStatusMessage(extractMessage(from: data) ?? "已删除节点", warning: false)
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
         }
@@ -549,6 +566,7 @@ final class ManagedVpnStore: ObservableObject {
             let data = try await runCommand(["vpn", "sub-sync", "--id", id, "--apply"])
             setStatusMessage(extractMessage(from: data) ?? "订阅已同步", warning: false)
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
             await refresh()
@@ -564,6 +582,7 @@ final class ManagedVpnStore: ObservableObject {
             let data = try await runCommand(["vpn", "sub-delete", "--id", id, "--apply"])
             setStatusMessage(extractMessage(from: data) ?? "订阅已删除", warning: false)
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
         }
@@ -669,6 +688,7 @@ final class ManagedVpnStore: ObservableObject {
                 message = "自带 VPN 服务已保存并同步"
             }
             await refresh()
+            await onConfigurationPersisted?()
             return true
         } catch {
             errorMessage = extractErrorMessage(error)
@@ -691,6 +711,7 @@ final class ManagedVpnStore: ObservableObject {
                 message = "自带 VPN 服务同步完成"
             }
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
             await refresh()
@@ -706,6 +727,7 @@ final class ManagedVpnStore: ObservableObject {
             let data = try await runCommand(["vpn", "service-clear", "--apply"])
             message = extractMessage(from: data) ?? "已清除自带 VPN 服务配置"
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
         }
@@ -714,6 +736,7 @@ final class ManagedVpnStore: ObservableObject {
     func setRelayViaHostVpn(_ enabled: Bool) async {
         guard !isFixture else {
             relayViaHostVpn = enabled
+            await onConfigurationPersisted?()
             return
         }
         busy = true
@@ -731,6 +754,7 @@ final class ManagedVpnStore: ObservableObject {
                 warning: msg.contains("尚未检测到外部 VPN")
             )
             await refresh()
+            await onConfigurationPersisted?()
         } catch {
             errorMessage = extractErrorMessage(error)
         }

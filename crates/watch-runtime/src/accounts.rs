@@ -523,11 +523,33 @@ impl<O: AccountOs> AccountStore<O> {
     }
     fn observe_legacy_switcher(&self) -> Result<(bool, Option<LegacySwitcherAnchor>)> {
         let lock_path = self.legacy_lock_file();
-        let external_locked = if lock_path.exists() {
-            self.storage.guarded(&lock_path)?;
-            true
-        } else {
-            false
+        let external_locked = match fs::symlink_metadata(&lock_path) {
+            Ok(meta) => {
+                self.storage.guarded(&lock_path)?;
+                if meta.file_type().is_symlink() {
+                    return Err(err("symlink_rejected", "原版切换器锁文件禁止符号链接"));
+                }
+                let stale_threshold = if meta.len() == 0 {
+                    std::time::Duration::from_secs(30)
+                } else {
+                    std::time::Duration::from_secs(120)
+                };
+                let is_stale = meta
+                    .modified()
+                    .ok()
+                    .and_then(|mtime| std::time::SystemTime::now().duration_since(mtime).ok())
+                    .is_some_and(|age| age > stale_threshold);
+                if is_stale {
+                    if meta.is_file() {
+                        let _ = fs::remove_file(&lock_path);
+                    }
+                    false
+                } else {
+                    true
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(io(e)),
         };
 
         let current_path = self.legacy_current_file();

@@ -47,6 +47,7 @@ final class ManagedEntryControl: ObservableObject {
     private var fixtureEnabled: Set<MonitoredProduct> = []
     let isFixture: Bool
     private let command: Command
+    var onConfigurationPersisted: (() async -> Void)?
 
     init(isFixture: Bool = false, command: @escaping Command = { args, timeout in
         try await Task.detached(priority: .utility) {
@@ -144,6 +145,7 @@ final class ManagedEntryControl: ObservableObject {
                 throw InvalidReply("当前应用的入口状态与请求不符，请重新读取。")
             }
             states[product] = state
+            await onConfigurationPersisted?()
             return true
         } catch {
             guard latest[product] == id else { return false }

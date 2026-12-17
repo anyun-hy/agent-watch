@@ -1,13 +1,15 @@
 //! Pure per-slot IP, ISP/ASN, city, VPN node, and system environment binding rules
 //! (`SlotEnvironmentPassport`), enforcing:
-//! 1. Cross-slot IP & VPN-node non-collision (Slot A and Slot B cannot share an egress IP or node).
+//! 1. Per-slot dedicated environment binding while allowing multiple sibling slots (`A~D`) of the
+//!    same product to share a trusted egress IP or VPN node (per-slot anti-correlation relies on
+//!    isolated device fingerprints, IndexedDB, `ant-did`, and CLI `userID`).
 //! 2. Two residential anti-ban IP verification policies:
 //!    - `ExactIp`: Static residential / dedicated IP — requires bit-for-bit IP match.
 //!    - `SameIspCity`: True dynamic home broadband reconnect — permits router redial IP changes
 //!      (annotating `/24` or `/16` subnet continuity) ONLY when Country + City + ISP ASN all match,
 //!      strictly blocking impossible travel (e.g. Tokyo -> Osaka) and ASN jumps (e.g. KDDI -> datacenter).
 
-use crate::error::{CoreError, Result};
+use crate::error::Result;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
@@ -400,68 +402,17 @@ pub fn cities_or_regions_compatible(
     )
 }
 
-/// Rejects binding a slot to the same public IP or same VPN node already bound to the
-/// sibling slot (`A` vs `B`) of the same AI product.
+/// Sibling slots (`A`..`D`) of the same AI product are permitted to share the same egress IP
+/// or VPN node; per-slot isolation is enforced by independent device/container fingerprints.
 pub fn validate_no_sibling_collision(
-    candidate: &SlotEnvironmentPassport,
-    sibling: Option<&SlotEnvironmentPassport>,
+    _candidate: &SlotEnvironmentPassport,
+    _sibling: Option<&SlotEnvironmentPassport>,
 ) -> Result<()> {
-    if !candidate.enabled {
-        return Ok(());
-    }
-    let Some(other) = sibling.filter(|s| s.enabled && s.slot != candidate.slot) else {
-        return Ok(());
-    };
-    if let (Some(a), Some(b)) = (
-        candidate.bound_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        other.bound_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        if a == b {
-            return Err(CoreError::new(
-                "slot_ip_collision",
-                &format!(
-                    "防串号拦截：当前出口 IP（{a}）已绑定给槽位 {}！禁止两个账号槽位共用同一出口 IP，请先切换另一条 VPN 节点再绑定槽位 {}。",
-                    other.slot, candidate.slot
-                ),
-            ));
-        }
-    }
-    if candidate.vpn_mode == "managed" && other.vpn_mode == "managed" {
-        if let (Some(na), Some(nb)) = (
-            candidate.bound_managed_node_id.as_deref().filter(|s| !s.is_empty()),
-            other.bound_managed_node_id.as_deref().filter(|s| !s.is_empty()),
-        ) {
-            if na == nb {
-                return Err(CoreError::new(
-                    "slot_node_collision",
-                    &format!(
-                        "防串号拦截：该内置 VPN 节点已绑定给槽位 {}！请为槽位 {} 选择另一条独立节点。",
-                        other.slot, candidate.slot
-                    ),
-                ));
-            }
-        }
-    } else if candidate.vpn_mode == "external" && other.vpn_mode == "external" {
-        if let (Some(na), Some(nb)) = (
-            candidate.bound_node_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            other.bound_node_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        ) {
-            if na.eq_ignore_ascii_case(nb) {
-                return Err(CoreError::new(
-                    "slot_node_collision",
-                    &format!(
-                        "防串号拦截：外部 VPN 节点「{na}」已绑定给槽位 {}！请先切换至另一条节点再绑定槽位 {}。",
-                        other.slot, candidate.slot
-                    ),
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
-/// Rejects binding a slot to the same public IP or same VPN node already bound to any
-/// sibling slot (`A / B / C / D`) of the same AI product.
+/// Sibling slots (`A / B / C / D`) of the same AI product are permitted to share the same
+/// egress IP or VPN node.
 pub fn validate_no_siblings_collision(
     candidate: &SlotEnvironmentPassport,
     siblings: &[SlotEnvironmentPassport],
@@ -486,7 +437,7 @@ pub fn evaluate_slot_passport(
 pub fn evaluate_slot_passport_with_siblings(
     passport: &SlotEnvironmentPassport,
     obs: &LiveSlotObservation,
-    siblings: &[SlotEnvironmentPassport],
+    _siblings: &[SlotEnvironmentPassport],
 ) -> SlotPassportVerdict {
     if !passport.enabled {
         return SlotPassportVerdict {
@@ -509,29 +460,7 @@ pub fn evaluate_slot_passport_with_siblings(
         .map(|s| s.trim().to_ascii_uppercase())
         .filter(|s| !s.is_empty());
 
-    // 1. Multi-sibling IP anti-collision hard gate across all other bound slots (A/B/C/D)
-    if let Some(cur_ip) = live_ip {
-        for other in siblings.iter().filter(|s| s.enabled && s.slot != passport.slot) {
-            if other.bound_ip.as_deref().map(str::trim) == Some(cur_ip) {
-                blockers.push(SlotPassportBlocker {
-                    code: "sibling_slot_ip_active".into(),
-                    field: "egress_ip".into(),
-                    expected: passport
-                        .bound_ip
-                        .clone()
-                        .unwrap_or_else(|| format!("非槽位 {} 的独立 IP", other.slot)),
-                    observed: cur_ip.to_owned(),
-                    detail: format!(
-                        "当前实测出口 IP（{cur_ip}）属于槽位 {} 的专属 IP！您尚未切换 VPN 节点，已锁死启动以防串号关联。",
-                        other.slot
-                    ),
-                });
-                break;
-            }
-        }
-    }
-
-    // 2. Country hard gate
+    // 1. Country hard gate
     let expected_cc = passport.bound_country.trim().to_ascii_uppercase();
     if !expected_cc.is_empty() {
         match live_cc.as_deref() {
@@ -793,26 +722,57 @@ mod tests {
     }
 
     #[test]
-    fn rejects_sibling_slot_sharing_same_ip_or_same_node() {
+    fn allows_sibling_slots_sharing_same_ip_and_same_node() {
         let slot_a = sample_jp_passport("A", SlotIpPolicy::ExactIp);
         let mut slot_b = sample_jp_passport("B", SlotIpPolicy::ExactIp);
-        assert_eq!(
-            validate_no_sibling_collision(&slot_b, Some(&slot_a))
-                .unwrap_err()
-                .code,
-            "slot_ip_collision"
-        );
-        slot_b.bound_ip = Some("64.120.8.9".into());
-        assert_eq!(
-            validate_no_sibling_collision(&slot_b, Some(&slot_a))
-                .unwrap_err()
-                .code,
-            "slot_node_collision"
-        );
-        slot_b.bound_node_name = Some("🇺🇸 美国原生 02".into());
-        slot_b.bound_country = "US".into();
-        slot_b.bound_timezone = "America/Los_Angeles".into();
         assert!(validate_no_sibling_collision(&slot_b, Some(&slot_a)).is_ok());
+        assert!(validate_no_siblings_collision(&slot_b, std::slice::from_ref(&slot_a)).is_ok());
+
+        let mut managed_a = slot_a.clone();
+        managed_a.vpn_mode = "managed".into();
+        managed_a.bound_managed_node_id = Some("node-jp-01".into());
+        let mut managed_b = slot_b.clone();
+        managed_b.vpn_mode = "managed".into();
+        managed_b.bound_managed_node_id = Some("node-jp-01".into());
+        assert!(validate_no_sibling_collision(&managed_b, Some(&managed_a)).is_ok());
+        assert!(
+            validate_no_siblings_collision(&managed_b, std::slice::from_ref(&managed_a)).is_ok()
+        );
+
+        let shared_obs = LiveSlotObservation {
+            egress_ip: Some("106.154.12.34".into()),
+            egress_country: Some("JP".into()),
+            egress_city: Some("Tokyo".into()),
+            egress_region: Some("Tokyo".into()),
+            egress_asn: Some("AS2516".into()),
+            is_hosting: false,
+            system_timezone: Some("Asia/Tokyo".into()),
+            system_locale: Some("en_JP".into()),
+            vpn_mode: "external".into(),
+            active_node_name: Some("🇯🇵 日本家宽 01".into()),
+            active_managed_node_id: None,
+        };
+        let verdict_b = evaluate_slot_passport(&slot_b, &shared_obs, Some(&slot_a));
+        assert!(
+            verdict_b.passed && verdict_b.blockers.is_empty(),
+            "sibling slot B must pass on the same trusted node and egress IP as slot A: {verdict_b:?}"
+        );
+        let verdict_multi = evaluate_slot_passport_with_siblings(
+            &slot_b,
+            &shared_obs,
+            std::slice::from_ref(&slot_a),
+        );
+        assert!(verdict_multi.passed && verdict_multi.blockers.is_empty());
+
+        // Self-slot bound IP mismatch still enforces slot B's own ExactIp rule
+        slot_b.bound_ip = Some("64.120.8.9".into());
+        let mismatch = evaluate_slot_passport_with_siblings(
+            &slot_b,
+            &shared_obs,
+            std::slice::from_ref(&slot_a),
+        );
+        assert!(!mismatch.passed);
+        assert_eq!(mismatch.blockers[0].code, "slot_exact_ip_mismatch");
     }
 
     #[test]

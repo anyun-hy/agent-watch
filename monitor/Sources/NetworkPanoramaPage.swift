@@ -372,6 +372,11 @@ struct NetworkPanoramaPage: View {
         ipIntel.isRunning || aiChecks.all.running || leakChecks.dns.running || leakChecks.rtc.running
     }
 
+    private func isReachableAnonymousEndpoint(_ ep: AIEndpointResult) -> Bool {
+        guard ep.status == "responded", let code = ep.httpStatus else { return false }
+        return (200...399).contains(code) || code == 401 || code == 403
+    }
+
     private var claudeSafetyVerdictBanner: some View {
         let targetIP = activeCurrentExitIP
         let report = matchedIpIntelReport(targetIP: targetIP)
@@ -379,7 +384,7 @@ struct NetworkPanoramaPage: View {
         let dnsVerdict = leakChecks.dns.verdict
         let rtcVerdict = leakChecks.rtc.verdict
 
-        let blockedRegions: Set<String> = ["CN", "HK", "MO", "RU", "BY", "IR", "KP"]
+        let blockedRegions: Set<String> = ["CN", "MO", "RU", "BY", "IR", "KP"]
         let liveCC = (store.liveEgress?.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let exitCountry = (report?.countryCode ?? aiResult?.countryCode ?? liveCC).uppercased()
         let regCountry = (report?.registered_country_code ?? "").uppercased()
@@ -412,12 +417,14 @@ struct NetworkPanoramaPage: View {
             if eps.isEmpty {
                 return SafetyPillar(id: "endpoints", title: "AI 连通性", state: "pending", detail: "等待端点探测")
             }
-            let claudeBlocked = eps.contains { $0.family == "claude" && $0.httpStatus == 403 && $0.cfChallenge != true }
-            if claudeBlocked {
-                return SafetyPillar(id: "endpoints", title: "AI 连通性", state: "fail", detail: "Claude 端点返回 403 拒绝访问")
+            let ok = eps.filter(isReachableAnonymousEndpoint).count
+            if ok == eps.count {
+                return SafetyPillar(id: "endpoints", title: "AI 连通性", state: "pass", detail: "\(ok)/\(eps.count) 端点可达")
             }
-            let ok = eps.filter { $0.status == "responded" && ($0.httpStatus == 200 || $0.httpStatus == 401) }.count
-            return SafetyPillar(id: "endpoints", title: "AI 连通性", state: ok == eps.count ? "pass" : "warn", detail: "\(ok)/\(eps.count) 端点正常")
+            if ok == 0 {
+                return SafetyPillar(id: "endpoints", title: "AI 连通性", state: "fail", detail: "0/\(eps.count) 端点无响应或异常")
+            }
+            return SafetyPillar(id: "endpoints", title: "AI 连通性", state: "warn", detail: "\(ok)/\(eps.count) 端点正常")
         }()
 
         let dnsPillar: SafetyPillar = {
@@ -583,7 +590,7 @@ struct NetworkPanoramaPage: View {
                 }
             } label: {
                 let endpoints = matchedAI?.endpoints ?? []
-                let okCount = endpoints.filter { $0.status == "responded" && ($0.httpStatus == 200 || $0.httpStatus == 401) }.count
+                let okCount = endpoints.filter(isReachableAnonymousEndpoint).count
                 let colo = endpoints.compactMap(\.colo).first(where: { !$0.isEmpty }) ?? report?.edge_trace?.colo ?? ""
                 let passed = !isManagedVpnInactive && !effectiveAIState.running && !endpoints.isEmpty && okCount == endpoints.count
                 let aiTitle: String = {
@@ -1452,8 +1459,8 @@ struct NetworkPanoramaPage: View {
 
     private func aiEndpointRow(_ ep: AIEndpointResult, isReference: Bool = false) -> some View {
         let code = ep.httpStatus ?? 0
-        let healthy = ep.status == "responded" && (code == 200 || code == 401)
-        let tint: Color = healthy ? p.mint : (code == 403 || code == 429) ? p.amber : p.red
+        let healthy = isReachableAnonymousEndpoint(ep)
+        let tint: Color = healthy ? p.mint : code == 429 ? p.amber : p.red
         let brand: ServiceBrand = isReference ? .cloudflare : (ep.family == "gpt" ? .chatgpt : .claude)
 
         return HStack(alignment: .center, spacing: 12) {

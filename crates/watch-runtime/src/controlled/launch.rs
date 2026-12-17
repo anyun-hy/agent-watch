@@ -228,16 +228,310 @@ impl Controller {
         crate::native::notify_channel_update();
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn re_evaluate_launch_audit_for_target(
+        &self,
+        source_audit: &Value,
+        target: LaunchTarget,
+        base_config: &agent_watch_core::config::Config,
+        effective_config: &agent_watch_core::config::Config,
+        base_policy: &str,
+        passport: Option<&agent_watch_core::slot_passport::SlotEnvironmentPassport>,
+        now: f64,
+    ) -> Result<Option<Value>> {
+        let Some(local_raw) = source_audit
+            .pointer("/display_facts/local")
+            .filter(|v| v.is_object())
+        else {
+            return Ok(None);
+        };
+        let Some(online_raw) = source_audit
+            .pointer("/display_facts/online")
+            .filter(|v| v.is_object())
+        else {
+            return Ok(None);
+        };
+        if online_raw.pointer("/query_errors/online").is_some() {
+            return Ok(None);
+        }
+        let context = source_audit["context_id"]
+            .as_str()
+            .or_else(|| local_raw["context_id"].as_str())
+            .or_else(|| local_raw["context"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        if context.is_empty() {
+            return Ok(None);
+        }
+        let mut local = local_raw.clone();
+        local["context"] = json!(context);
+        local["context_id"] = json!(context);
+        if agent_watch_core::config::Config::is_openai_target(target)
+            && !local["mode"].as_str().unwrap_or("").is_empty()
+            && local["mode"] != crate::managed_vpn::MANAGED_VPN_SOURCE
+            && local["tag"]["api"]["state"] == "available"
+        {
+            let entries = local
+                .pointer("/tag/rules/entries")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                });
+            local["rules"] = crate::rules::inspect_tag_rules_for_target(
+                entries.as_deref(),
+                &[],
+                &local["tag"]["api"],
+                target,
+            );
+        }
+        if target.cli() && !local["cli_proxy"].is_object() {
+            if target == LaunchTarget::CodexCli {
+                local["cli_proxy"] = agent_watch_core::audit::cli_proxy_state(
+                    local["verified_proxy_url"].as_str(),
+                    &[],
+                );
+            } else {
+                return Ok(None);
+            }
+        }
+        let mut online = online_raw.clone();
+        let observed_ip = online["trace"]["ip"]
+            .as_str()
+            .or_else(|| {
+                source_audit
+                    .pointer("/egress_reference/ip")
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_owned);
+        let receipts = ReceiptStore {
+            storage: self.storage.clone(),
+        };
+        online["dns"] = receipts.dns_status_for_network(
+            &context,
+            observed_ip.as_deref(),
+            true,
+            now,
+            |v| format!("{v:.0}"),
+        );
+        online["webrtc"] =
+            receipts.webrtc_status_for_network(&context, observed_ip.as_deref(), now);
+
+        let history = self
+            .storage
+            .read_json(&self.storage.paths.base().join("ip-history.json"), json!([]))
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let confirmed_env = self
+            .storage
+            .read_json(
+                &self.storage.paths.base().join("confirmed-environment.json"),
+                Value::Null,
+            )
+            .ok();
+        let global_confirmed_ip = confirmed_env
+            .as_ref()
+            .and_then(|v| v.pointer("/values/ip"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let effective_confirmed_ip: Option<&str> = match passport {
+            Some(p) => {
+                let cross_country = !base_config.country.trim().is_empty()
+                    && !p.bound_country.trim().is_empty()
+                    && !p
+                        .bound_country
+                        .trim()
+                        .eq_ignore_ascii_case(base_config.country.trim());
+                if p.ip_policy == agent_watch_core::slot_passport::SlotIpPolicy::ExactIp {
+                    p.bound_ip
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or(if cross_country {
+                            None
+                        } else {
+                            global_confirmed_ip
+                        })
+                } else if cross_country {
+                    None
+                } else {
+                    p.bound_ip
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|ip| !ip.is_empty() && Some(*ip) == observed_ip.as_deref())
+                        .or(global_confirmed_ip)
+                }
+            }
+            None => global_confirmed_ip,
+        };
+
+        let mut output = agent_watch_core::audit::evaluate_target(
+            agent_watch_core::audit::AuditInput {
+                config: effective_config,
+                local: &local,
+                online: &online,
+                history: &history,
+                zones: &crate::region_catalog::load_system_catalog(),
+                policy: base_policy,
+                now,
+                confirmed_ip: effective_confirmed_ip,
+            },
+            target,
+            |v| format!("{v:.0}"),
+        )?;
+        output["context_id"] = json!(context);
+        output["observation_id"] = json!(uuid::Uuid::new_v4().to_string());
+        if let Some(net_id) = source_audit.get("network_identity") {
+            output["network_identity"] = net_id.clone();
+        }
+        output["context_transition"] = source_audit
+            .get("context_transition")
+            .cloned()
+            .unwrap_or_else(|| json!({"state": "stable"}));
+        output["display_facts"] = json!({
+            "local": local,
+            "online": online,
+            "network": source_audit.pointer("/display_facts/network").cloned().unwrap_or(Value::Null),
+        });
+        Ok(Some(output))
+    }
+
     fn observation_audit<S: DesktopSystem>(
         &self,
         system: &mut S,
         owner: &ProcessIdentity,
         explicit_slot: Option<&str>,
     ) -> Result<(Value, Value)> {
+        const FRESH_DETECTION_REUSE_TTL_SECS: f64 = 45.0;
         let target = system.launch_target();
-        let audit = system.full_audit()?;
-        let current = system.egress();
-        let now = system.now();
+        let passport = crate::slot_passport_store::resolve_effective_slot_passport(
+            &self.storage,
+            target,
+            explicit_slot,
+        );
+        let loaded_cfg = (ConfigStore {
+            storage: self.storage.clone(),
+        })
+        .load()
+        .ok()
+        .and_then(|base| {
+            let digest = crate::config_store::policy_digest(&base.value().ok()?).ok()?;
+            let mut eff = base.clone();
+            if let Some(ref p) = passport {
+                if !p.bound_country.trim().is_empty() {
+                    eff.country = p.bound_country.trim().to_ascii_uppercase();
+                }
+                if !p.bound_timezone.trim().is_empty() {
+                    eff.timezone = p.bound_timezone.trim().to_owned();
+                }
+                if !p.bound_locale.trim().is_empty() {
+                    eff.locale = p.bound_locale.trim().to_owned();
+                }
+            }
+            Some((base, eff, digest))
+        });
+
+        let pre_now = system.now();
+        let mut reused_fast_path: Option<(Value, Value, f64)> = None;
+        if let Some((ref base_cfg, ref eff_cfg, ref base_policy)) = loaded_cfg {
+            let cached = self
+                .storage
+                .read_json(
+                    &self.storage.paths.base().join("last-environment-detection.json"),
+                    Value::Null,
+                )
+                .unwrap_or(Value::Null);
+            let cached_fresh = cached.is_object()
+                && cached["observed_at"].as_f64().is_some_and(|at| {
+                    at.is_finite()
+                        && at > 0.0
+                        && (-2.0..=FRESH_DETECTION_REUSE_TTL_SECS).contains(&(pre_now - at))
+                })
+                && cached["policy"].as_str() == Some(base_policy.as_str())
+                && cached.pointer("/context_transition/state").and_then(Value::as_str)
+                    == Some("stable")
+                && !cached["context_id"].as_str().unwrap_or("").is_empty()
+                && cached
+                    .pointer("/egress_reference/ip")
+                    .and_then(Value::as_str)
+                    .is_some_and(|ip| !ip.is_empty());
+            if cached_fresh {
+                let probe_egress = system.egress();
+                let probe_now = system.now();
+                let obs_at = cached["observed_at"].as_f64().unwrap_or(0.0);
+                let same_egress_and_context = (-2.0..=FRESH_DETECTION_REUSE_TTL_SECS)
+                    .contains(&(probe_now - obs_at))
+                    && probe_egress["ip"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        == cached
+                            .pointer("/egress_reference/ip")
+                            .and_then(Value::as_str)
+                    && probe_egress["country"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        == cached
+                            .pointer("/egress_reference/country")
+                            .and_then(Value::as_str)
+                    && probe_egress
+                        .get("context_id")
+                        .and_then(Value::as_str)
+                        .is_none_or(|live_ctx| Some(live_ctx) == cached["context_id"].as_str())
+                    && probe_egress
+                        .get("upstream_endpoint")
+                        .and_then(Value::as_str)
+                        .is_none_or(|live_up| {
+                            cached
+                                .pointer("/display_facts/local/verified_proxy_url")
+                                .and_then(Value::as_str)
+                                .is_none_or(|cached_up| live_up == cached_up)
+                        });
+                if same_egress_and_context {
+                    if let Ok(Some(re_evaluated)) = self.re_evaluate_launch_audit_for_target(
+                        &cached,
+                        target,
+                        base_cfg,
+                        eff_cfg,
+                        base_policy,
+                        passport.as_ref(),
+                        probe_now,
+                    ) {
+                        if re_evaluated["ready"] == Value::Bool(true) {
+                            reused_fast_path = Some((re_evaluated, probe_egress, probe_now));
+                        }
+                    }
+                }
+            }
+        }
+
+        let (audit, current, now) = if let Some(reused) = reused_fast_path {
+            reused
+        } else {
+            let mut full = system.full_audit()?;
+            let live_egress = system.egress();
+            let eval_now = system.now();
+            if passport.is_some() {
+                if let Some((ref base_cfg, ref eff_cfg, ref base_policy)) = loaded_cfg {
+                    if let Ok(Some(re_evaluated)) = self.re_evaluate_launch_audit_for_target(
+                        &full,
+                        target,
+                        base_cfg,
+                        eff_cfg,
+                        base_policy,
+                        passport.as_ref(),
+                        eval_now,
+                    ) {
+                        full = re_evaluated;
+                    }
+                }
+            }
+            (full, live_egress, eval_now)
+        };
         let risk = ReceiptStore {
             storage: self.storage.clone(),
         }

@@ -162,28 +162,31 @@ impl DesktopManagedEntrySpec {
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
                 ]);
-                // Symmetric 4-slot isolation for BOTH ClaudeDesktop (including built-in Code/Cowork)
-                // and ClaudeCli: allow only the target slot's `~/.cache/io.darwin.webcache/claude/<a..d>`,
-                // while kernel-blocking default unscoped `~/.claude` credentials/sessions, the other 3 CLI
-                // slot buckets, and the other 3 sibling controlled-browser cookie containers.
+                // Symmetric 4-slot isolation: allow only the target slot's `~/.cache/io.darwin.webcache/claude/<a..d>`
+                // and block the other 3 sibling CLI buckets + 3 sibling controlled-browser cookie containers.
+                // Only `ClaudeCli` (which runs under per-slot `CLAUDE_CONFIG_DIR`) blocks unscoped `~/.claude/*`
+                // and `~/.claude.json`; `ClaudeDesktop` reads `~/.claude.json` and `~/.claude/*` directly (already
+                // physically swapped per slot during account switch) and must not hit Seatbelt EPERM after launch.
                 let cur_slot = explicit_slot
                     .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
                     .map(str::to_owned)
                     .or_else(|| crate::accounts::active_claude_slot_for_home(home))
                     .unwrap_or_else(|| "A".to_string());
-                rels.extend([
-                    ".claude/projects",
-                    ".claude/sessions",
-                    ".claude/session-env",
-                    ".claude/file-history",
-                    ".claude/shell-snapshots",
-                    ".claude/telemetry",
-                    ".claude/cache",
-                    ".claude/state",
-                    ".claude/.claude.json",
-                    ".claude/.credentials.json",
-                    ".claude.json",
-                ]);
+                if target == LaunchTarget::ClaudeCli {
+                    rels.extend([
+                        ".claude/projects",
+                        ".claude/sessions",
+                        ".claude/session-env",
+                        ".claude/file-history",
+                        ".claude/shell-snapshots",
+                        ".claude/telemetry",
+                        ".claude/cache",
+                        ".claude/state",
+                        ".claude/.claude.json",
+                        ".claude/.credentials.json",
+                        ".claude.json",
+                    ]);
+                }
                 for (slot_label, rel_dir) in [
                     ("A", ".cache/io.darwin.webcache/claude/a"),
                     ("B", ".cache/io.darwin.webcache/claude/b"),
@@ -990,6 +993,13 @@ mod vault_deny_tests {
                 assert!(paths.contains(&"/Users/tester/.codex".to_string()));
                 assert!(paths.contains(&"/Users/tester/Library/Application Support/Codex".to_string()));
                 assert!(!paths.contains(&"/Users/tester/Library/Application Support/Claude".to_string()));
+                if target == LaunchTarget::ClaudeDesktop {
+                    assert!(!paths.contains(&"/Users/tester/.claude.json".to_string()));
+                    assert!(!paths.contains(&"/Users/tester/.claude/projects".to_string()));
+                } else {
+                    assert!(paths.contains(&"/Users/tester/.claude.json".to_string()));
+                    assert!(paths.contains(&"/Users/tester/.claude/projects".to_string()));
+                }
             } else {
                 assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude".to_string()));
                 assert!(paths.contains(&"/Users/tester/.claude.json".to_string()));

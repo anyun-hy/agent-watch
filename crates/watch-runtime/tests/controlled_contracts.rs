@@ -978,3 +978,183 @@ fn delegated_channel_reported_execution_failure_keeps_failure_projection() {
     assert_eq!(receipt["channel_permit"]["state"], "revoked");
     assert_eq!((system.closes, system.ip_force_calls), (0,0));
 }
+
+#[test]
+fn launch_reuses_fresh_online_detection_within_45s_and_applies_cross_country_slot_passport() {
+    let fixture = Fixture::new();
+    let mut global_cfg = agent_watch_core::config::Config {
+        guard_enabled: true,
+        country: "JP".into(),
+        timezone: "Asia/Tokyo".into(),
+        locale: "en_JP".into(),
+        require_ipv6_off: false,
+        require_english: false,
+        require_stun: false,
+        require_dns: false,
+        require_pinned_rules: false,
+        ..Default::default()
+    };
+    global_cfg.require_location_off = Some(false);
+    global_cfg.require_browser_location_off = Some(false);
+    let policy =
+        agent_watch_runtime::config_store::policy_digest(&global_cfg.value().unwrap()).unwrap();
+    fixture
+        .storage
+        .atomic_json(
+            &fixture.storage.paths.config(),
+            &global_cfg.value().unwrap(),
+        )
+        .unwrap();
+    fixture
+        .storage
+        .atomic_json(
+            &fixture.storage.paths.base().join("confirmed-environment.json"),
+            &json!({ "values": { "ip": "106.154.12.34", "country": "JP" } }),
+        )
+        .unwrap();
+
+    // Seed a US Seattle Comcast environment detection sample taken 12s ago (`988.0`, now = `1000.0`).
+    // Global config is `JP` (`Asia/Tokyo`), while Slot B's passport is bound to `US` (`America/Los_Angeles`).
+    let us_detection = json!({
+        "schema": 1,
+        "observed_at": 988.0,
+        "expires_at": 1018.0,
+        "policy": policy,
+        "context": "ctx",
+        "context_id": "ctx",
+        "context_transition": { "state": "stable" },
+        "egress_reference": {
+            "ip": "98.45.10.22",
+            "country": "US",
+            "timezone": "America/Los_Angeles",
+            "checked_at": 988.0,
+            "context": "ctx"
+        },
+        "display_facts": {
+            "local": {
+                "proxy": "ok",
+                "tun": "ok",
+                "mode": "tag",
+                "context": "ctx",
+                "context_id": "ctx",
+                "timezone": "America/Los_Angeles",
+                "locale": "en_US",
+                "ipv6": "ok",
+                "language": "en-US",
+                "backend_healthy": true,
+                "backend_native": true,
+                "guard": true,
+                "guard_state": "ok",
+                "rules": { "state": "ok", "detail": "ok" },
+                "date_format": {
+                    "state": "available",
+                    "configured_locale": "en_US",
+                    "patterns": { "short": "M/d/yy", "medium": "MMM d, y", "long": "MMMM d, y" },
+                    "reference_patterns": {
+                        "en_US": { "short": "M/d/yy", "medium": "MMM d, y", "long": "MMMM d, y" }
+                    },
+                    "short_sample": "11/14/23",
+                    "reference_samples": { "en_US": "11/14/23" }
+                }
+            },
+            "online": {
+                "trace": { "ip": "98.45.10.22", "loc": "US", "country": "US" },
+                "geo": {
+                    "ip": "98.45.10.22",
+                    "country": "US",
+                    "city": "Seattle",
+                    "timezone": "America/Los_Angeles"
+                },
+                "stun": {
+                    "complete": true,
+                    "observations": [{ "status": "ok", "address": "98.45.10.22" }]
+                },
+                "asn": { "number": 7922, "asn": "AS7922", "organization": "Comcast" },
+                "claude": 403,
+                "api": 401,
+                "service_responses": {
+                    "claude": {
+                        "status": "ok",
+                        "transport_reached": true,
+                        "http_status": 403,
+                        "access": "challenge",
+                        "source": "https://claude.ai/",
+                        "challenge": { "provider": "cloudflare", "mitigated": "challenge" }
+                    },
+                    "api": {
+                        "status": "ok",
+                        "transport_reached": true,
+                        "http_status": 401,
+                        "access": "authentication_required",
+                        "source": "https://api.anthropic.com/v1/models"
+                    }
+                },
+                "dns": {},
+                "webrtc": {}
+            }
+        }
+    });
+    fixture
+        .storage
+        .atomic_json(
+            &fixture
+                .storage
+                .paths
+                .base()
+                .join("last-environment-detection.json"),
+            &us_detection,
+        )
+        .unwrap();
+
+    agent_watch_runtime::slot_passport_store::bind_slot_passport(
+        &fixture.storage,
+        "claude",
+        "B",
+        &json!({
+            "ip_policy": "exact_ip",
+            "bound_ip": "98.45.10.22",
+            "bound_country": "US",
+            "bound_city": "Seattle",
+            "bound_asn": "AS7922",
+            "bound_timezone": "America/Los_Angeles",
+            "bound_locale": "en_US"
+        }),
+    )
+    .unwrap();
+
+    // 1. Fresh (< 45s) `last-environment-detection.json` with matching live egress IP & country
+    //    must reuse the online sample (`system.audits == 0`) AND pass Slot B's US passport override!
+    let mut fast_sys = Fake {
+        now: 1000.0,
+        ip: "98.45.10.22",
+        country: "US",
+        ..Fake::default()
+    };
+    let launched = Controller::new(fixture.storage.clone())
+        .launch_for_claude_slot(&mut fast_sys, Some("B"))
+        .unwrap();
+    assert_eq!(launched["status"], "ok");
+    assert_eq!(
+        fast_sys.audits, 0,
+        "fresh (<45s) same-context online detection must bypass duplicate full_audit"
+    );
+    assert_eq!(fast_sys.opens, 1);
+
+    // 2. Once `last-environment-detection.json` is older than 45s (`now = 1050.0`), launch MUST
+    //    fall back to `system.full_audit()` (`system.audits == 1`)!
+    let _ = fs::remove_dir_all(fixture.storage.paths.watch().join("state/sessions"));
+    let mut stale_sys = Fake {
+        now: 1050.0,
+        ip: "1.1.1.1",
+        country: "JP",
+        ..Fake::default()
+    };
+    let stale_launched = Controller::new(fixture.storage.clone())
+        .launch(&mut stale_sys)
+        .unwrap();
+    assert_eq!(stale_launched["status"], "ok");
+    assert_eq!(
+        stale_sys.audits, 1,
+        "stale (>45s) detection must fall back to full_audit"
+    );
+}

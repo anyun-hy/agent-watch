@@ -162,8 +162,16 @@ fn setup_inspect(paths: Paths, mode: &str) -> Result<Value> {
         &host.storage.paths.base().join("confirmed-environment.json"),
         Value::Null,
     )?;
+    let recovery_required = host.storage.paths.base().join("setup-transaction.json").exists()
+        || host.storage.paths.base().join("service-transaction.json").exists()
+        || host
+            .storage
+            .paths
+            .watch()
+            .join("agent-install-transaction.json")
+            .exists();
     Ok(
-        json!({"status":"ok","observed_at":OnboardingSystem::now(&host),"initialized":host.storage.paths.config().is_file()&&!config.country.is_empty()&&!config.timezone.is_empty(),"rows":value_rows(&host,&config,Some((&net,&facts)),None)?,"candidates":facts["candidates"].as_array().cloned().unwrap_or_default(),"message":text(&facts,"proxy_detail").if_empty("本机读取完成；尚未联网检测"),"confirmed_at":if confirmed["policy"]==policy_digest(&config.value()?)? {confirmed["confirmed_at"].clone()} else {Value::Null},"recovery_required":host.storage.paths.base().join("setup-transaction.json").is_file()}),
+        json!({"status":"ok","observed_at":OnboardingSystem::now(&host),"initialized":host.storage.paths.config().is_file()&&!config.country.is_empty()&&!config.timezone.is_empty(),"rows":value_rows(&host,&config,Some((&net,&facts)),None)?,"candidates":facts["candidates"].as_array().cloned().unwrap_or_default(),"message":text(&facts,"proxy_detail").if_empty("本机读取完成；尚未联网检测"),"confirmed_at":if confirmed["policy"]==policy_digest(&config.value()?)? {confirmed["confirmed_at"].clone()} else {Value::Null},"recovery_required":recovery_required}),
     )
 }
 

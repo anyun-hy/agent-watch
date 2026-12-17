@@ -39,6 +39,9 @@ enum Setting {
     static let gptRequirePinnedRules = FlagSetting(key: "gpt_require_pinned_rules")
     static let gptRequireLocationOff = FlagSetting(key: "gpt_require_location_off")
     static let gptRequireBrowserLocationOff = FlagSetting(key: "gpt_require_browser_location_off")
+    static let requireResidentialASN = FlagSetting(key: "require_residential_asn")
+    static let requireResidentialAsn = requireResidentialASN
+    static let require_residential_asn = requireResidentialASN
     static let updateURL = TextSetting(key: "update_url")
     static let updatePublicKey = TextSetting(key: "update_public_key")
     static let country = TextSetting(key: "country")
@@ -128,7 +131,10 @@ struct PrelaunchGateDescriptor: Identifiable {
                       setting: Setting.requireDNS, fallback: nil, badge: nil),
                 .init(id: "claude_stun", title: "要求 UDP / STUN 出口一致",
                       detail: "启动前要求 STUN 探针无真实 IP 暴露", symbol: "waveform.path.ecg",
-                      setting: Setting.requireStun, fallback: nil, badge: nil)
+                      setting: Setting.requireStun, fallback: nil, badge: nil),
+                .init(id: "claude_asn", title: "要求原生家宽 / 拦截机房 ASN",
+                      detail: "开启后检测到机房、托管商或商业代理 ASN 时阻止启动；关闭时仅作风险提示", symbol: "building.2",
+                      setting: Setting.requireResidentialASN, fallback: nil, badge: nil)
             ]
         case .openAI:
             return [
@@ -149,7 +155,10 @@ struct PrelaunchGateDescriptor: Identifiable {
                       setting: Setting.gptRequireDNS, fallback: Setting.requireDNS, badge: nil),
                 .init(id: "gpt_stun", title: "要求 UDP / STUN 出口一致",
                       detail: "启动前要求 STUN 探针无真实 IP 暴露", symbol: "waveform.path.ecg",
-                      setting: Setting.gptRequireStun, fallback: Setting.requireStun, badge: nil)
+                      setting: Setting.gptRequireStun, fallback: Setting.requireStun, badge: nil),
+                .init(id: "gpt_asn", title: "要求原生家宽 / 拦截机房 ASN",
+                      detail: "开启后检测到机房、托管商或商业代理 ASN 时阻止启动；关闭时仅作风险提示", symbol: "building.2",
+                      setting: Setting.requireResidentialASN, fallback: nil, badge: nil)
             ]
         }
     }

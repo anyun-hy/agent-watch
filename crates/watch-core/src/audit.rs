@@ -195,23 +195,123 @@ pub fn project(scope: Scope, audit: Value, evidence: Value) -> Result<Value> {
     Ok(result)
 }
 pub fn apply_risks(rows: &mut [Value], facts: &Value) {
+    let require_stun = rows
+        .iter()
+        .find(|v| v["id"] == "stun")
+        .is_some_and(|v| v["required"] == true);
+    let require_residential_asn = rows
+        .iter()
+        .find(|v| v["id"] == "asn")
+        .is_some_and(|v| v["required"] == true);
+    apply_risks_with_policy(rows, facts, require_stun, require_residential_asn);
+}
+
+fn apply_risks_with_policy(
+    rows: &mut [Value],
+    facts: &Value,
+    require_stun: bool,
+    require_residential_asn: bool,
+) {
+    let is_cn_egress = text(&facts["measured"], "country").eq_ignore_ascii_case("CN")
+        || facts["risks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| text(r, "id") == "cn_egress");
     for risk in facts["risks"].as_array().into_iter().flatten() {
         let id = match text(risk, "source") {
             "dns" => "dns",
             "asn" => "asn",
-            "webrtc" => "guard",
+            "webrtc" => "stun",
             _ => "egress",
         };
         if let Some(row) = rows.iter_mut().find(|v| v["id"] == id) {
-            row["state"] = json!("fail");
             row["detail"] = risk["reason"].clone();
-            // The dns row's required flag is owned by the require_dns config:
-            // an absolute probe verdict stays visible as fail without gating.
-            if id != "dns" {
-                row["required"] = json!(true);
+            match id {
+                "dns" => {
+                    // The dns row's required flag is owned by the require_dns config:
+                    // an absolute probe verdict stays visible as fail without gating.
+                    row["state"] = json!("fail");
+                }
+                "stun" => {
+                    // Route WebRTC leak findings to `stun` instead of hijacking `guard` (Gate ②);
+                    // gate launch only when `require_stun` is enabled.
+                    if require_stun {
+                        row["state"] = json!("fail");
+                        row["required"] = json!(true);
+                    } else {
+                        if row["state"] != "fail" {
+                            row["state"] = json!("warn");
+                        }
+                        row["required"] = json!(false);
+                    }
+                }
+                "asn" => {
+                    // CN egress stays hard-blocked via `egress`; overseas ASN registration hints
+                    // warn by default and hard-block only when `require_residential_asn` is enabled.
+                    if is_cn_egress || require_residential_asn {
+                        row["state"] = json!("fail");
+                        row["required"] = json!(true);
+                    } else {
+                        row["state"] = json!("warn");
+                        row["required"] = json!(false);
+                    }
+                }
+                _ => {
+                    row["state"] = json!("fail");
+                    row["required"] = json!(true);
+                }
             }
         }
     }
+}
+
+fn config_locale_check(local: &Value, cfg_locale: &str, country: &str) -> &'static str {
+    let cfg_locale = cfg_locale.trim();
+    if cfg_locale.is_empty() {
+        return "unknown";
+    }
+    let expected_region_stub = format!("en_{}", country.trim().to_ascii_uppercase());
+    if !region::locale_region_matches(cfg_locale, &expected_region_stub) {
+        return "fail";
+    }
+    let direct = region::locale_check(local, Some(cfg_locale));
+    if direct == "ok" || direct == "fail" {
+        return direct;
+    }
+    let Some(actual) = local
+        .get("locale")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    else {
+        return "unknown";
+    };
+    if !region::locale_region_matches(actual, cfg_locale) {
+        return "fail";
+    }
+    let Some(date) = local.get("date_format").filter(|v| v.is_object()) else {
+        return "unknown";
+    };
+    if date.get("state").and_then(Value::as_str) != Some("available")
+        || date.get("configured_locale") != local.get("locale")
+    {
+        return "unknown";
+    }
+    if date.get("has_custom_formats") == Some(&json!(true)) {
+        return "fail";
+    }
+    let Some(actual_patterns) = date.get("patterns").and_then(Value::as_object) else {
+        return "unknown";
+    };
+    if ["short", "medium", "long"].iter().any(|style| {
+        actual_patterns
+            .get(*style)
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    }) {
+        return "unknown";
+    }
+    "ok"
 }
 pub fn evaluate(input: AuditInput<'_>, stamp: impl Fn(f64) -> String) -> Result<Value> {
     evaluate_target(input, crate::processes::LaunchTarget::ClaudeDesktop, stamp)
@@ -425,18 +525,45 @@ pub fn evaluate_target(
         ip_history_required,
         "检测历史；运行中 IP 变化由不可滚动的会话基准阻断",
     ));
+    let cfg_country = config.country.trim();
+    let same_configured_country = !cfg_country.is_empty()
+        && !country.is_empty()
+        && country.eq_ignore_ascii_case(cfg_country);
     let expected_tz = text(&measured, "timezone");
+    let cfg_tz = if same_configured_country {
+        config.timezone.trim()
+    } else {
+        ""
+    };
     let actual_tz = local.get("timezone");
-    let state = if expected_tz.is_empty() || actual_tz.is_none_or(Value::is_null) {
+    let actual_tz_str = actual_tz.and_then(Value::as_str);
+    let matched_measured_tz = !expected_tz.is_empty() && actual_tz_str == Some(expected_tz);
+    let matched_config_tz = !cfg_tz.is_empty() && actual_tz_str == Some(cfg_tz);
+    let state = if (expected_tz.is_empty() && cfg_tz.is_empty())
+        || actual_tz.is_none_or(Value::is_null)
+    {
         "unknown"
-    } else if actual_tz.and_then(Value::as_str) == Some(expected_tz) {
+    } else if matched_measured_tz || matched_config_tz {
         "ok"
     } else {
         "fail"
     };
-    rows.push(row(
-        "timezone",
-        state,
+    let tz_detail = if matched_config_tz && !matched_measured_tz {
+        format!(
+            "当前 {}；已对齐常驻国配置时区 {}（本轮实测出口所属时区 {}）",
+            if text(local, "timezone").is_empty() {
+                "未知"
+            } else {
+                text(local, "timezone")
+            },
+            cfg_tz,
+            if expected_tz.is_empty() {
+                "未确认"
+            } else {
+                expected_tz
+            }
+        )
+    } else {
         format!(
             "当前 {}；本轮实测出口所属时区 {}",
             if text(local, "timezone").is_empty() {
@@ -449,19 +576,39 @@ pub fn evaluate_target(
             } else {
                 expected_tz
             }
-        ),
-        true,
-        "本机环境",
-    ));
+        )
+    };
+    rows.push(row("timezone", state, tz_detail, true, "本机环境"));
     let expected_locale = measured["locale"].as_str();
-    let locale_state = region::locale_check(local, expected_locale);
+    let cfg_locale = if same_configured_country {
+        config.locale.trim()
+    } else {
+        ""
+    };
+    let measured_locale_state = region::locale_check(local, expected_locale);
+    let locale_state = if measured_locale_state == "ok" || cfg_locale.is_empty() {
+        measured_locale_state
+    } else if measured_locale_state == "fail"
+        && expected_locale.is_some_and(|exp| exp == cfg_locale)
+    {
+        "fail"
+    } else {
+        let cfg_state = config_locale_check(local, cfg_locale, country);
+        if cfg_state == "ok" || measured_locale_state == "unknown" {
+            cfg_state
+        } else {
+            measured_locale_state
+        }
+    };
+    let display_expected_locale =
+        expected_locale.or((!cfg_locale.is_empty()).then_some(cfg_locale));
     rows.push(row(
         "locale",
         locale_state,
         format!(
             "当前 {}；本轮出口要求 {}；短、中、长日期模板{}，界面语言独立",
             region::date_summary(local),
-            region::expected_date_summary(local, expected_locale),
+            region::expected_date_summary(local, display_expected_locale),
             if locale_state == "ok" {
                 "已核对"
             } else {
@@ -700,22 +847,32 @@ pub fn evaluate_target(
         rows.last_mut().unwrap()["name"] = json!("采集后台");
     }
     let load_balance_active = local["load_balance_active"] == true;
-    rows.push(row(
-        "routing",
-        if load_balance_active {
-            "fail"
+    let (routing_state, routing_detail) = if load_balance_active {
+        if require_pinned_rules {
+            (
+                "fail",
+                "检测到负载均衡 (load-balance) 策略组，会导致每次连接随机跳变出口 IP，违背正常人固定宽带轨迹，已禁止启动",
+            )
         } else {
-            text(&local["rules"], "state")
-        },
-        if load_balance_active {
-            "检测到负载均衡 (load-balance) 策略组，会导致每次连接随机跳变出口 IP，违背正常人固定宽带轨迹，已禁止启动"
-        } else {
+            (
+                "warn",
+                "检测到负载均衡 (load-balance) 策略组，可能导致连接跳变出口 IP（当前未开启强制规则覆盖门禁，仅作风险提醒）",
+            )
+        }
+    } else {
+        (
+            text(&local["rules"], "state"),
             local["rules"]
                 .get("detail")
                 .and_then(Value::as_str)
-                .unwrap_or("规则未确认；请配置或查看代理实际连接")
-        },
-        load_balance_active || require_pinned_rules,
+                .unwrap_or("规则未确认；请配置或查看代理实际连接"),
+        )
+    };
+    rows.push(row(
+        "routing",
+        routing_state,
+        routing_detail,
+        require_pinned_rules,
         "规则配置；实际流量另见连接页",
     ));
     if target.cli() {
@@ -762,10 +919,22 @@ pub fn evaluate_target(
     } else {
         country
     };
+    let is_cn_exit = country.eq_ignore_ascii_case("CN")
+        || automatic["risks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|v| text(v, "id") == "cn_egress");
     let geo_hosting = online["geo"]["hosting"] == true
         || online["geo"]["is_datacenter"] == true
         || online["geo"]["proxy"] == true
-        || online["geo"]["tor"] == true;
+        || online["geo"]["is_proxy"] == true
+        || online["geo"]["is_vpn"] == true
+        || online["geo"]["tor"] == true
+        || online["ip_intel"]["data"]["is_datacenter"] == true
+        || online["ip_intel"]["data"]["is_hosting"] == true
+        || online["ip_intel"]["data"]["is_proxy"] == true
+        || online["ip_intel"]["data"]["is_vpn"] == true;
     let (state, detail, asn_required) = if geo_hosting {
         let asn_label = asn["number"]
             .as_i64()
@@ -778,13 +947,23 @@ pub fn evaluate_target(
                 }
             })
             .unwrap_or_default();
-        (
-            "fail",
-            format!(
-                "宿主网络异常：当前出口{asn_label}命中云机房/数据中心/代理标记，不符合真实家庭宽带常驻轨迹，已禁止启动"
-            ),
-            true,
-        )
+        if is_cn_exit || config.require_residential_asn {
+            (
+                "fail",
+                format!(
+                    "宿主网络异常：当前出口{asn_label}命中云机房/数据中心/代理标记，不符合真实家庭宽带常驻轨迹，已禁止启动"
+                ),
+                true,
+            )
+        } else {
+            (
+                "warn",
+                format!(
+                    "宿主网络提示：当前出口{asn_label}命中云机房/数据中心/代理标记（当前未开启原生家宽 ASN 门禁，仅作风险提醒）"
+                ),
+                false,
+            )
+        }
     } else if let Some(n) = asn["number"].as_i64().filter(|v| *v > 0) {
         let registration = if asn_country.is_empty() {
             "ASN 注册国家暂未取得（RIPEstat 查询失败不会否定已读取的 ASN）".into()
@@ -899,7 +1078,12 @@ pub fn evaluate_target(
             }
         }
     } else {
-        apply_risks(&mut rows, &automatic)
+        apply_risks_with_policy(
+            &mut rows,
+            &automatic,
+            require_stun,
+            config.require_residential_asn,
+        )
     }
     if let Some(message) = local["desktop_compatibility_error"]["message"].as_str() {
         let state = if local["desktop_compatibility_error"]["code"] == "desktop_sandbox_incompatible" { "fail" } else { "unknown" };
@@ -1185,10 +1369,11 @@ mod managed_vpn_audit_tests {
         assert_eq!(egress_row["state"], "fail");
         assert!(egress_row["detail"].as_str().unwrap().contains("跨国偏移阻断"));
 
-        // 2. Hosting / Datacenter IP (`geo.hosting = true`) MUST hard-block `asn`!
+        // 2. Hosting / Datacenter IP (`geo.hosting = true`) warns without blocking by default
+        //    (`require_residential_asn == false`), and hard-blocks when `require_residential_asn == true`!
         let mut online_dc = online_base.clone();
         online_dc["geo"]["hosting"] = json!(true);
-        let eval_dc = evaluate_target(
+        let eval_dc_warn = evaluate_target(
             AuditInput {
                 config: &cfg,
                 local: &local_base,
@@ -1203,20 +1388,98 @@ mod managed_vpn_audit_tests {
             |_| "2026-12-01 16:00:00".into(),
         )
         .unwrap();
-        assert_eq!(eval_dc["ready"], json!(false));
-        let asn_row = eval_dc["rows"]
+        assert_eq!(eval_dc_warn["ready"], json!(true));
+        let asn_warn_row = eval_dc_warn["rows"]
             .as_array()
             .unwrap()
             .iter()
             .find(|r| r["id"] == "asn")
             .unwrap();
-        assert_eq!(asn_row["state"], "fail");
-        assert_eq!(asn_row["required"], true);
+        assert_eq!(asn_warn_row["state"], "warn");
+        assert_eq!(asn_warn_row["required"], false);
 
-        // 3. `load_balance_active = true` MUST hard-block `routing` even when `require_pinned_rules == false`!
+        let mut strict_asn_cfg = cfg.clone();
+        strict_asn_cfg.require_residential_asn = true;
+        let eval_dc_strict = evaluate_target(
+            AuditInput {
+                config: &strict_asn_cfg,
+                local: &local_base,
+                online: &online_dc,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_dc_strict["ready"], json!(false));
+        let asn_fail_row = eval_dc_strict["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "asn")
+            .unwrap();
+        assert_eq!(asn_fail_row["state"], "fail");
+        assert_eq!(asn_fail_row["required"], true);
+
+        // Overseas node with CN-registered ASN also respects `require_residential_asn`,
+        // whereas real CN egress (`trace.loc == "CN"`) ALWAYS hard-blocks `egress`!
+        let mut online_cn_asn = online_base.clone();
+        online_cn_asn["asn"]["registered_country"] = json!("CN");
+        online_cn_asn["netcoffee_lookup"] = json!({"data": {"ip": "106.154.12.34"}});
+        let eval_cn_asn_warn = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_base,
+                online: &online_cn_asn,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_cn_asn_warn["ready"], json!(true));
+        let cn_asn_row = eval_cn_asn_warn["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "asn")
+            .unwrap();
+        assert_eq!(cn_asn_row["state"], "warn");
+        assert_eq!(cn_asn_row["required"], false);
+
+        let mut online_cn_exit = online_base.clone();
+        online_cn_exit["trace"]["loc"] = json!("CN");
+        online_cn_exit["geo"]["country"] = json!("CN");
+        let eval_cn_exit = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_base,
+                online: &online_cn_exit,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_cn_exit["ready"], json!(false));
+
+        // 3. `load_balance_active = true` follows `require_pinned_rules`:
+        //    warns without blocking when `require_pinned_rules == false`, and blocks when `true`!
         let mut local_lb = local_base.clone();
         local_lb["load_balance_active"] = json!(true);
-        let eval_lb = evaluate_target(
+        let eval_lb_warn = evaluate_target(
             AuditInput {
                 config: &cfg,
                 local: &local_lb,
@@ -1231,16 +1494,43 @@ mod managed_vpn_audit_tests {
             |_| "2026-12-01 16:00:00".into(),
         )
         .unwrap();
-        assert_eq!(eval_lb["ready"], json!(false));
-        let routing_row = eval_lb["rows"]
+        assert_eq!(eval_lb_warn["ready"], json!(true));
+        let routing_warn_row = eval_lb_warn["rows"]
             .as_array()
             .unwrap()
             .iter()
             .find(|r| r["id"] == "routing")
             .unwrap();
-        assert_eq!(routing_row["state"], "fail");
-        assert_eq!(routing_row["required"], true);
-        assert!(routing_row["detail"].as_str().unwrap().contains("load-balance"));
+        assert_eq!(routing_warn_row["state"], "warn");
+        assert_eq!(routing_warn_row["required"], false);
+        assert!(routing_warn_row["detail"].as_str().unwrap().contains("load-balance"));
+
+        let mut pinned_cfg = cfg.clone();
+        pinned_cfg.require_pinned_rules = true;
+        let eval_lb_strict = evaluate_target(
+            AuditInput {
+                config: &pinned_cfg,
+                local: &local_lb,
+                online: &online_base,
+                history: &[],
+                zones: &zones,
+                policy: "pol-1",
+                now: 10_000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-01 16:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_lb_strict["ready"], json!(false));
+        let routing_fail_row = eval_lb_strict["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "routing")
+            .unwrap();
+        assert_eq!(routing_fail_row["state"], "fail");
+        assert_eq!(routing_fail_row["required"], true);
 
         // 4. Rapid IP Churn (`>= 3` distinct IPs in 2 hours) MUST hard-block `ip_history` until explicitly confirmed!
         let churn_history = vec![
@@ -1424,5 +1714,176 @@ mod managed_vpn_audit_tests {
             assert_eq!(r["state"], json!("warn"));
             assert_eq!(r["required"], json!(false));
         }
+    }
+
+    #[test]
+    fn multi_timezone_country_and_webrtc_stun_routing_do_not_deadlock_or_hijack_guard() {
+        let mut cfg = Config::default_for_new_install();
+        cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
+        cfg.country = "US".into();
+        cfg.timezone = "America/Los_Angeles".into();
+        cfg.locale = "en_US".into();
+        cfg.require_ipv6_off = false;
+        cfg.require_english = false;
+        cfg.require_location_off = Some(false);
+        cfg.require_browser_location_off = Some(false);
+
+        let zones: ZoneCatalog = serde_json::from_value(json!({
+            "US": ["America/Los_Angeles", "America/Chicago", "America/New_York"]
+        }))
+        .unwrap();
+        let local_us = json!({
+            "mode": "managed-vpn",
+            "proxy": "ok",
+            "tun": "not_required",
+            "rules": {"state": "ok", "detail": "单节点强制出站"},
+            "timezone": "America/Los_Angeles",
+            "locale": "en_US",
+            "date_format": {
+                "state": "available",
+                "configured_locale": "en_US",
+                "has_custom_formats": false,
+                "patterns": {"short": "M/d/yy", "medium": "MMM d, y", "long": "MMMM d, y"},
+                "reference_patterns": {
+                    "en_US": {"short": "M/d/yy", "medium": "MMM d, y", "long": "MMMM d, y"}
+                }
+            },
+            "ipv6": "ok",
+            "language": "en-US",
+            "guard": true,
+            "guard_state": "ok",
+            "context": "ctx-us"
+        });
+        // Measured IP geolocates to Chicago while host is aligned to user's configured Los Angeles,
+        // AND WebRTC reports a mismatch while `require_stun == false`.
+        let online_us = json!({
+            "trace": {"ip": "64.120.8.9", "loc": "US"},
+            "geo": {"ip": "64.120.8.9", "country": "US", "timezone": "America/Chicago"},
+            "webrtc": {"state": "fail", "detail": "WebRTC 公网候选与同轮出口不一致"},
+            "service_responses": {
+                "claude": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": 500.0},
+                "api": {"status": "ok", "transport_reached": true, "http_status": 401, "queried_at": 500.0}
+            }
+        });
+
+        let eval_default = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_us,
+                online: &online_us,
+                history: &[],
+                zones: &zones,
+                policy: "pol-us",
+                now: 500.0,
+                confirmed_ip: Some("64.120.8.9"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-16 12:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            eval_default["ready"],
+            json!(true),
+            "multi-timezone US + unrequired WebRTC must not deadlock: {}",
+            eval_default["blocked"]
+        );
+        let rows = eval_default["rows"].as_array().unwrap();
+        let tz_row = rows.iter().find(|r| r["id"] == "timezone").unwrap();
+        assert_eq!(tz_row["state"], "ok");
+        let guard_row = rows.iter().find(|r| r["id"] == "guard").unwrap();
+        assert_eq!(guard_row["state"], "ok", "WebRTC risk must never overwrite guard row");
+        let stun_row = rows.iter().find(|r| r["id"] == "stun").unwrap();
+        assert_eq!(stun_row["state"], "warn");
+        assert_eq!(stun_row["required"], false);
+
+        // Turning on `require_stun = true` blocks via `stun` (still never hijacking `guard`)!
+        cfg.require_stun = true;
+        let eval_stun_required = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_us,
+                online: &online_us,
+                history: &[],
+                zones: &zones,
+                policy: "pol-us",
+                now: 500.0,
+                confirmed_ip: Some("64.120.8.9"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-16 12:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_stun_required["ready"], json!(false));
+        assert_eq!(eval_stun_required["blocked"], json!(["stun"]));
+        let rows_req = eval_stun_required["rows"].as_array().unwrap();
+        assert_eq!(
+            rows_req.iter().find(|r| r["id"] == "guard").unwrap()["state"],
+            "ok"
+        );
+        assert_eq!(
+            rows_req.iter().find(|r| r["id"] == "stun").unwrap()["state"],
+            "fail"
+        );
+
+        // Non-12-preset country (`NL`, `Europe/Amsterdam`, `en_NL`) passes when aligned to config
+        // and rejects corrupted custom date formats (`has_custom_formats: true`).
+        let mut nl_cfg = Config::default_for_new_install();
+        nl_cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
+        nl_cfg.country = "NL".into();
+        nl_cfg.timezone = "Europe/Amsterdam".into();
+        nl_cfg.locale = "en_NL".into();
+        nl_cfg.require_ipv6_off = false;
+        nl_cfg.require_english = false;
+        let nl_zones: ZoneCatalog = serde_json::from_value(json!({
+            "NL": ["Europe/Amsterdam"]
+        }))
+        .unwrap();
+        let mut local_nl = local_us.clone();
+        local_nl["timezone"] = json!("Europe/Amsterdam");
+        local_nl["locale"] = json!("en_NL");
+        local_nl["date_format"]["configured_locale"] = json!("en_NL");
+        let online_nl = json!({
+            "trace": {"ip": "145.100.1.2", "loc": "NL"},
+            "geo": {"ip": "145.100.1.2", "country": "NL"},
+            "service_responses": {
+                "claude": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": 500.0},
+                "api": {"status": "ok", "transport_reached": true, "http_status": 401, "queried_at": 500.0}
+            }
+        });
+        let eval_nl = evaluate_target(
+            AuditInput {
+                config: &nl_cfg,
+                local: &local_nl,
+                online: &online_nl,
+                history: &[],
+                zones: &nl_zones,
+                policy: "pol-nl",
+                now: 500.0,
+                confirmed_ip: Some("145.100.1.2"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-16 12:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_nl["ready"], json!(true), "blocked: {}", eval_nl["blocked"]);
+
+        local_nl["date_format"]["has_custom_formats"] = json!(true);
+        let eval_nl_corrupted = evaluate_target(
+            AuditInput {
+                config: &nl_cfg,
+                local: &local_nl,
+                online: &online_nl,
+                history: &[],
+                zones: &nl_zones,
+                policy: "pol-nl",
+                now: 500.0,
+                confirmed_ip: Some("145.100.1.2"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-16 12:00:00".into(),
+        )
+        .unwrap();
+        assert_eq!(eval_nl_corrupted["ready"], json!(false));
+        assert_eq!(eval_nl_corrupted["blocked"], json!(["locale"]));
     }
 }

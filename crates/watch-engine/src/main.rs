@@ -92,6 +92,8 @@ fn optional_bounded_input(limit: usize) -> Option<Value> {
     agent_watch_runtime::storage::strict_json(&data).ok()
 }
 fn export_new(path: &Path, data: &[u8]) -> Result<()> {
+    static EXPORT_TEMPORARY_ID: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1);
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -99,20 +101,50 @@ fn export_new(path: &Path, data: &[u8]) -> Result<()> {
             .map_err(|_| CoreError::new("export_failed", "导出目录不可读取"))?
             .join(path)
     };
+    let parent = path
+        .parent()
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| CoreError::new("export_failed", "导出目录不可用"))?;
     for ancestor in path.ancestors() {
         if std::fs::symlink_metadata(ancestor).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(CoreError::new("unsafe_export_path", "拒绝通过符号链接导出"));
         }
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|_| CoreError::new("export_failed", "导出目标已存在或不可写"))?;
-    file.write_all(data)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| CoreError::new("export_failed", "导出未完成"))
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err(CoreError::new("unsafe_export_path", "拒绝通过符号链接导出"));
+        }
+        if !meta.is_file() {
+            return Err(CoreError::new("export_failed", "导出目标不是普通文件"));
+        }
+    }
+    let temp = parent.join(format!(
+        ".watch-export-{}-{}",
+        std::process::id(),
+        EXPORT_TEMPORARY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|_| CoreError::new("export_failed", "导出临时文件不可写"))?;
+        file.write_all(data)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| CoreError::new("export_failed", "导出未完成"))?;
+        if std::fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink())
+            || std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(CoreError::new("unsafe_export_path", "拒绝通过符号链接导出"));
+        }
+        std::fs::rename(&temp, &path)
+            .map_err(|_| CoreError::new("export_failed", "导出未完成"))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Result<Option<Value>> {
     use agent_watch_runtime::{
@@ -663,8 +695,14 @@ fn run() -> Result<EngineOutput> {
     let mut sampler = Sampler::new(runner, paths);
     let processes = sampler.processes()?;
     let sockets = sampler.sockets(&processes)?;
-    let pin = pinned_node(&sampler.paths, "");
-    let tag = sampler.tag_report(&processes, &sockets, "", &pin);
+    let configured_group = agent_watch_runtime::config_store::ConfigStore {
+        storage: agent_watch_runtime::storage::StateStore::new(sampler.paths.clone()),
+    }
+    .load()
+    .map(|c| c.proxy_group)
+    .unwrap_or_default();
+    let pin = pinned_node(&sampler.paths, &configured_group);
+    let tag = sampler.tag_report(&processes, &sockets, &configured_group, &pin);
     Ok(EngineOutput::json(
         json!({"schema":1,"status":"ok","mode":"read_only","grants_launch_permission":false,"engine":"rust","processes":processes.public_value(),"tag":tag}),
         0,

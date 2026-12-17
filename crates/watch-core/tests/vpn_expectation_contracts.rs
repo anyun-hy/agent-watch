@@ -86,6 +86,26 @@ fn unconfigured_vpn_expectation_never_defaults_to_matched() {
     assert!(candidate.configured);
     assert_eq!(candidate.proxy_url, "http://127.0.0.1:7890");
     assert_eq!(candidate.expected_node.as_deref(), Some("JP-Tokyo-01"));
+    assert_eq!(candidate.require_system_proxy, None);
+    assert!(candidate.expected_chain.is_empty());
+    assert_eq!(candidate.expected_rules_digest, None);
+
+    // Default candidate expectation must not lock hidden chain, rules digest, or system proxy toggle
+    let mut non_locking_obs = obs.clone();
+    non_locking_obs.system_proxy_enabled = ObservedField::Known(true);
+    non_locking_obs.proxy_chain =
+        ObservedField::Known(vec!["TAG".into(), "Relay-Subgroup".into(), "JP-Tokyo-01".into()]);
+    non_locking_obs.rules_digest = ObservedField::Known(
+        rules_digest_from_published(&json!({
+            "state": "available",
+            "entries": ["MATCH,TAG"]
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        compare_vpn(&candidate, &non_locking_obs, 1006.0),
+        VpnMatch::Matched
+    );
 }
 
 #[test]

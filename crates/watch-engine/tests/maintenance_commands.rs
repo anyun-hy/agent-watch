@@ -138,3 +138,57 @@ fn unfinished_native_install_is_visible_and_blocks_regular_writes() {
     assert_eq!(value["code"], "invalid_install_journal");
     assert!(base.join("agent-install-transaction.json").exists());
 }
+
+#[test]
+fn simultaneous_service_and_setup_transactions_recover_without_deadlock_and_clean_orphan_runtime_previous() {
+    let home = Home::new();
+    let watch = home.0.join("Library/Application Support/AgentWatch");
+    let switcher = watch.join("switcher");
+    fs::create_dir_all(&switcher).unwrap();
+    fs::create_dir_all(watch.join(".runtime.previous")).unwrap();
+    fs::write(watch.join(".runtime.previous/orphan.txt"), b"stale").unwrap();
+
+    let (_, before) = home.call(&["config", "show"]);
+    let before_text = serde_json::to_string(&before).unwrap() + "\n";
+    fs::write(switcher.join("config.json"), before_text.as_bytes()).unwrap();
+    let mut after = before.clone();
+    after["guard_enabled"] = json!(false);
+    fs::write(
+        switcher.join("service-transaction.json"),
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "origin": "protection",
+            "config_before": before,
+            "config_after": after,
+            "actions": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        switcher.join("setup-transaction.json"),
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "desired_config": before,
+            "actions": [],
+            "files": {
+                "config": { "before": before_text, "after": before_text },
+                "baseline": { "before": Value::Null, "after": Value::Null },
+                "confirmation": { "before": Value::Null, "after": Value::Null }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (c, inspect) = home.call(&["setup", "inspect"]);
+    assert_eq!(c, 0, "{inspect}");
+    assert_eq!(inspect["recovery_required"], true);
+
+    let (c, recovered) = home.call(&["setup", "recover", "--apply"]);
+    assert_eq!(c, 0, "{recovered}");
+    assert_eq!(recovered["status"], "ok");
+    assert!(!switcher.join("service-transaction.json").exists());
+    assert!(!switcher.join("setup-transaction.json").exists());
+    assert!(!watch.join(".runtime.previous").exists());
+}

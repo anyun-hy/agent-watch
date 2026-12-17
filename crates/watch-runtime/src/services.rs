@@ -13,7 +13,168 @@ use serde_json::{json, Value};
 
 pub const UPDATE_LABEL: &str = "io.local.watchpanel.update";
 pub const TIMEZONE_LABEL: &str = "io.local.watchpanel.timezone";
+const GUARD_AGENT_LABEL: &str = "io.local.watchpanel.agent";
 const UPDATE_INTERVAL: u64 = 43_200;
+
+fn guard_agent_plist_bytes(engine: &std::path::Path, logs_dir: &std::path::Path) -> Result<Vec<u8>> {
+    let collector = engine
+        .parent()
+        .ok_or_else(|| err("invalid_runtime", "运行目录无效"))?
+        .join(crate::native_listener::SCRIPT);
+    let supervised = collector.is_file();
+    let target_path = if supervised { collector.as_path() } else { engine };
+    let raw = target_path
+        .to_str()
+        .ok_or_else(|| err("invalid_runtime", "运行组件路径编码无效"))?;
+    let escaped = raw
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let prefix = if supervised {
+        "<string>/bin/zsh</string><string>-f</string>"
+    } else {
+        ""
+    };
+    let out = logs_dir
+        .join("native-agent.out.log")
+        .to_str()
+        .ok_or_else(|| err("invalid_runtime", "日志路径编码无效"))?
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let err_log = logs_dir
+        .join("native-agent.err.log")
+        .to_str()
+        .ok_or_else(|| err("invalid_runtime", "日志路径编码无效"))?
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    Ok(format!(
+        "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Label</key><string>{GUARD_AGENT_LABEL}</string><key>ProgramArguments</key><array>{prefix}<string>{escaped}</string><string>daemon</string><string>--apply</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer><key>ProcessType</key><string>Standard</string><key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict><key>StandardOutPath</key><string>{out}</string><key>StandardErrorPath</key><string>{err_log}</string></dict></plist>\n"
+    )
+    .into_bytes())
+}
+
+fn ensure_guard_launch_agent(store: &StateStore) -> Result<()> {
+    use crate::release_native::{FixedCommand, FixedCommandExecutor, SystemExecutor};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::time::{Duration, Instant};
+
+    let uid = std::fs::metadata(&store.paths.home)
+        .map_err(|_| err("invalid_home", "用户目录不可读取"))?
+        .uid();
+    if uid == 0 {
+        return Err(err("invalid_install_uid", "守护任务仅在普通用户会话下运行"));
+    }
+    let engine = store.paths.watch().join("runtime/watch-engine");
+    if !engine.is_file() {
+        return Err(err("runtime_missing", "先安装完整后台，再启用保护"));
+    }
+    let logs = store.paths.watch().join("logs");
+    store.guarded(&logs)?;
+    store.private_dir(&logs)?;
+    #[cfg(target_os = "macos")]
+    const NOFOLLOW: i32 = 0x0100;
+    #[cfg(not(target_os = "macos"))]
+    const NOFOLLOW: i32 = 0x20000;
+    for name in ["native-agent.out.log", "native-agent.err.log"] {
+        let log_path = logs.join(name);
+        store.guarded(&log_path)?;
+        if std::fs::symlink_metadata(&log_path).is_err() {
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(NOFOLLOW)
+                .open(&log_path);
+        }
+    }
+    let plist = store
+        .paths
+        .home
+        .join(format!("Library/LaunchAgents/{GUARD_AGENT_LABEL}.plist"));
+    store.guarded(&plist)?;
+    if let Some(parent) = plist.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|_| err("agent_install_failed", "无法创建 LaunchAgents 目录"))?;
+    }
+    let plist_bytes = guard_agent_plist_bytes(&engine, &logs)?;
+    if !plist.is_file() {
+        store.atomic_bytes(&plist, &plist_bytes, 0o600)?;
+    }
+
+    let domain = format!("gui/{uid}");
+    let label = format!("{domain}/{GUARD_AGENT_LABEL}");
+    let mut exec = SystemExecutor;
+    let printed = exec.run(FixedCommand {
+        program: "/bin/launchctl".into(),
+        args: vec!["print".into(), label.clone()],
+        timeout: Duration::from_secs(5),
+    })?;
+    if printed.status == 0 {
+        let kick = exec.run(FixedCommand {
+            program: "/bin/launchctl".into(),
+            args: vec!["kickstart".into(), "-k".into(), label.clone()],
+            timeout: Duration::from_secs(10),
+        })?;
+        if kick.status != 0 {
+            let _ = exec.run(FixedCommand {
+                program: "/bin/launchctl".into(),
+                args: vec!["bootout".into(), label.clone()],
+                timeout: Duration::from_secs(10),
+            });
+            store.atomic_bytes(&plist, &plist_bytes, 0o600)?;
+            let boot = exec.run(FixedCommand {
+                program: "/bin/launchctl".into(),
+                args: vec![
+                    "bootstrap".into(),
+                    domain,
+                    plist.display().to_string(),
+                ],
+                timeout: Duration::from_secs(15),
+            })?;
+            if boot.status != 0 {
+                return Err(err("agent_install_failed", "重新拉起守护后台 LaunchAgent 失败"));
+            }
+        }
+    } else {
+        store.atomic_bytes(&plist, &plist_bytes, 0o600)?;
+        let boot = exec.run(FixedCommand {
+            program: "/bin/launchctl".into(),
+            args: vec![
+                "bootstrap".into(),
+                domain,
+                plist.display().to_string(),
+            ],
+            timeout: Duration::from_secs(15),
+        })?;
+        if boot.status != 0 {
+            return Err(err("agent_install_failed", "加载守护后台 LaunchAgent 失败"));
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let check = exec.run(FixedCommand {
+            program: "/bin/launchctl".into(),
+            args: vec!["print".into(), label.clone()],
+            timeout: Duration::from_secs(3),
+        })?;
+        if check.status == 0
+            && crate::commands::loaded_agent_identity(&check.stdout)
+                .is_some_and(|(st, _)| st == "running")
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(err(
+                "agent_install_failed",
+                "守护后台 LaunchAgent 未在时限内进入 running 状态",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
 pub fn record_guard_heartbeat(store: &StateStore, producer: &agent_watch_core::processes::Identity, now: f64) -> Result<()> {
     let _lock = store.lock("guard-service-heartbeat", None)?;
     store.atomic_json(&store.paths.watch().join("state/guard-service-heartbeat.json"),
@@ -102,6 +263,15 @@ pub trait ServiceSystem {
     fn admin_helper_status(&self) -> Result<Value>;
     fn runtime_present(&self) -> bool;
     fn apply_service(&mut self, action: &Value) -> Result<()>;
+    /// Ensure the per-user guard LaunchAgent (`io.local.watchpanel.agent`) is loaded
+    /// and running when `guard_enabled` is enabled or synced while the daemon is down.
+    fn ensure_guard_agent(&mut self, store: &StateStore) -> Result<()> {
+        if store.paths.watch().join("runtime/watch-engine").is_file() {
+            ensure_guard_launch_agent(store)
+        } else {
+            self.apply_service(&json!({"id": "guard", "after": true}))
+        }
+    }
     /// Return true only after a compare-and-restore of the exact action.
     fn restore_service(&mut self, _action: &Value) -> Result<bool> {
         Ok(false)
@@ -389,19 +559,18 @@ pub fn protection_preview<S: ServiceSystem>(
                 "无法确认时区任务注册状态，未生成变更",
             ));
         }
-        if !previous["target"].is_null() && previous["registered"] != true {
-            return Err(err(
-                "service_inconsistent",
-                "时区目标文件与注册状态不一致，请先核对后台",
-            ));
-        }
         if value == true {
             let (country, zone) = watchdog_reference(store, system.now())?;
             desired["country"] = json!(country);
             desired["timezone"] = json!(zone);
         }
+        let before_target = previous["target"]
+            .as_str()
+            .filter(|z| z.contains('/') && !z.contains(['\n', '\r', '\0']))
+            .map(|z| json!(z))
+            .unwrap_or(Value::Null);
         context = json!({"job":{"registered":j["registered"],"definition":j["definition"]},"target":previous["target"]});
-        actions.push(json!({"id":"watchdog","title":if value==true {"启用时区守护"}else{"停用时区守护"},"scope":"administrator","before":previous["target"],"after":if value==true {desired["timezone"].clone()}else{Value::Null},
+        actions.push(json!({"id":"watchdog","title":if value==true {"启用时区守护"}else{"停用时区守护"},"scope":"administrator","before":before_target,"before_registered":previous["registered"],"after":if value==true {desired["timezone"].clone()}else{Value::Null},
             "admin_helper_required":!helper_ready,
             "detail":if helper_ready {"原版保镖保持独立运行。"}else{"应用时先安装或升级固定系统组件（需管理员授权）。"}}));
     } else {
@@ -441,6 +610,15 @@ pub fn protection_apply<S: ServiceSystem>(
     let outcome = (|| -> Result<Value> {
         for action in plan["actions"].as_array().unwrap() {
             if text(action, "id") == "guard" {
+                if action["after"] == Value::Bool(true) {
+                    let guard_alive = system
+                        .backend_health_snapshot(&before)
+                        .map(|h| h.guard_backend_healthy)
+                        .unwrap_or_else(|_| system.guard_backend_healthy());
+                    if !guard_alive {
+                        system.ensure_guard_agent(store)?;
+                    }
+                }
                 continue;
             }
             journal["actions"]
@@ -484,6 +662,7 @@ pub fn protection_apply<S: ServiceSystem>(
         store.atomic_json(&store.paths.config(), &desired.value()?)?;
         std::fs::remove_file(service_path(store))
             .map_err(|_| err("state_io_failed", "无法完成服务事务"))?;
+        crate::native::notify_channel_update();
         Ok(
             json!({"status":"ok","config":desired.value()?,"message":"后台变更已完成；原版保镖保持并行。"}),
         )
@@ -503,6 +682,14 @@ pub fn protection_apply<S: ServiceSystem>(
 }
 pub fn recover<S: ServiceSystem>(store: &StateStore, system: &mut S) -> Result<Value> {
     let _lock = store.lock("operation", Some("service"))?;
+    recover_inner(store, system)
+}
+
+pub fn recover_maintenance<S: ServiceSystem>(store: &StateStore, system: &mut S) -> Result<Value> {
+    recover_inner(store, system)
+}
+
+fn recover_inner<S: ServiceSystem>(store: &StateStore, system: &mut S) -> Result<Value> {
     let path = service_path(store);
     let mut j = store.read_json(&path, Value::Null)?;
     if j.is_null() {
@@ -532,7 +719,12 @@ pub fn recover<S: ServiceSystem>(store: &StateStore, system: &mut S) -> Result<V
         let already_restored = match text(&a, "id") {
             "watchdog" => {
                 let state = system.watchdog_state()?;
-                state["target"] == a["before"] && state["registered"] == (!a["before"].is_null())
+                let expected_registered = a
+                    .get("before_registered")
+                    .filter(|v| v.is_boolean())
+                    .cloned()
+                    .unwrap_or_else(|| json!(!a["before"].is_null()));
+                state["target"] == a["before"] && state["registered"] == expected_registered
             }
             "updater" => {
                 let current = system.service_job("updater")?;

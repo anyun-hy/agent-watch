@@ -126,29 +126,52 @@ impl SessionStore {
         let _lock = self.storage.lock(&self.lock_name(), None)?;
         let Some(mut value) = self.load(now)? else { return Ok(()); };
         if value.state == Phase::Ended { return Ok(()); }
-        let bound = match Self::channel_processes(&value)? {
-            Some(bound) => bound,
+        if processes.iter().any(|p| !p.has_verified_audit_token()) { return Ok(()); }
+        let any_bound_alive = match Self::channel_processes(&value)? {
+            Some(bound) => {
+                let alive = bound.iter().any(|p| processes.contains(p));
+                if alive
+                    && value.extra.contains_key(CHANNEL_PROCESSES_KEY)
+                    && bound == processes
+                    && value.desktop.is_none()
+                    && value.launcher.is_none()
+                    && !value.extra.contains_key(session::GROUP_KEY)
+                {
+                    return Ok(());
+                }
+                alive
+            }
             None if matches!(value.state, Phase::Active | Phase::Locked) => {
                 let desktops = value.desktop_members()?;
-                let bound: Vec<_> = processes.iter().filter(|p| desktops.iter().any(|d|
-                    d.pid == p.pid && d.start_seconds == p.start_seconds && d.start_microseconds == p.start_microseconds))
-                    .cloned().collect();
-                if bound.is_empty() { return Ok(()); }
-                bound
+                if desktops.is_empty() {
+                    let Some(ref launcher) = value.launcher else {
+                        // Never clear a newly initialized session before any PID is bound.
+                        return Ok(());
+                    };
+                    if value.state != Phase::Locked {
+                        return Ok(());
+                    }
+                    processes.iter().any(|p| p.pid == launcher.pid)
+                } else {
+                    processes.iter().any(|p| {
+                        desktops.iter().any(|d| {
+                            d.pid == p.pid
+                                && d.start_seconds == p.start_seconds
+                                && d.start_microseconds == p.start_microseconds
+                        })
+                    })
+                }
             }
             None => return Ok(()),
         };
-        if processes.iter().any(|p| !p.has_verified_audit_token()) { return Ok(()); }
-        if !bound.iter().any(|p| processes.contains(p)) {
-            // This ends only the stale permission record, never a process.
+        if !any_bound_alive {
+            // This ends only the stale permission record once all bound PIDs have
+            // confirmed exited, never a process.
             value.state = Phase::Ended;
             value.extra.insert("ended_at".into(), json!(now));
+            value.extra.remove(session::GROUP_RECHECK_KEY);
+            value.extra.remove(session::GROUP_CONTINUITY_KEY);
         } else {
-            if value.extra.contains_key(CHANNEL_PROCESSES_KEY) && bound == processes
-                && value.desktop.is_none() && value.launcher.is_none()
-                && !value.extra.contains_key(session::GROUP_KEY) {
-                return Ok(());
-            }
             value.extra.insert(CHANNEL_PROCESSES_KEY.into(), json!(processes));
             // These fields describe the old desktop lifecycle. Channel
             // continuity and UI membership now use the observed process set.

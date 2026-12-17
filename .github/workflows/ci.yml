@@ -1,0 +1,84 @@
+name: macOS CI Checks
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-macos:
+    name: Static Typecheck & Core Contract Tests (macOS 26)
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify generated Swift policy and i18n catalogs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/generate-ai-policy-swift.py --check
+          python3 tools/generate-i18n.py --check
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Workspace static type and borrow check (all targets & tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo check --workspace --all-targets
+
+      - name: Run watch-core unit and contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p agent-watch-core
+
+      - name: Run watch-runtime safety and update contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p agent-watch-runtime \
+            --test update_contracts \
+            --test update_permissions_regressions \
+            --test backend_retirement_contracts \
+            --test force_migration_regressions \
+            --test rules_contracts \
+            --test stun_contracts
+
+      - name: Swift UI & ControlledEntry static typecheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+          MIN_MACOS="$(/bin/cat monitor/macos-minimum.txt)"
+          xcrun swiftc -typecheck -swift-version 5 -parse-as-library \
+            -target "arm64-apple-macosx${MIN_MACOS}" \
+            -sdk "$SDK_PATH" \
+            -module-cache-path "${RUNNER_TEMP}/watch-swift-module-cache" \
+            -framework SwiftUI -framework AppKit -framework WebKit -framework MapKit \
+            monitor/Sources/*.swift
+          xcrun swiftc -typecheck -swift-version 5 -parse-as-library \
+            -target "arm64-apple-macosx${MIN_MACOS}" \
+            -sdk "$SDK_PATH" \
+            -module-cache-path "${RUNNER_TEMP}/watch-swift-module-cache" \
+            -framework AppKit -framework Foundation \
+            monitor/Sources/BoundedDiagnosticLog.swift \
+            monitor/Sources/MonitorPublicationObserver.swift \
+            monitor/ControlledEntry/ControlledEntryApp.swift

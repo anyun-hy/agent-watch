@@ -17,8 +17,14 @@ struct MonitorView: View {
     @State private var confirmRecoveryAction: GlobalRecoveryKind?
 
     private enum GlobalRecoveryKind: Identifiable {
-        case setup, update
-        var id: String { self == .setup ? "setup" : "update" }
+        case setup, update, account
+        var id: String {
+            switch self {
+            case .setup: return "setup"
+            case .update: return "update"
+            case .account: return "account"
+            }
+        }
     }
 
     init(store: MonitorStore, startMonitoring: Bool = true, restoresNavigation: Bool = true, refreshAction: (() -> Void)? = nil) {
@@ -133,14 +139,22 @@ struct MonitorView: View {
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(bannerTint.opacity(0.28), lineWidth: 1))
                     .padding(.horizontal, 20).padding(.bottom, 12)
                 }
-                if switcher.setupRecoveryRequired || switcher.updateRecoveryRequired {
+                let accountRecoveryRequired = switcher.accounts?.recovery_required == true
+                    || switcher.chatGPTAccounts?.recovery_required == true
+                if switcher.setupRecoveryRequired || switcher.updateRecoveryRequired || accountRecoveryRequired {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(p.amber)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(switcher.updateRecoveryRequired ? "检测到未完成的应用升级事务" : "检测到未完成的环境或后台变更事务")
-                                .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                            Text(
+                                switcher.updateRecoveryRequired
+                                    ? "检测到未完成的应用升级事务"
+                                    : (switcher.setupRecoveryRequired
+                                        ? "检测到未完成的环境或后台变更事务"
+                                        : "检测到未完成的账号切换事务")
+                            )
+                            .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                             Text("新的写操作已暂停；点击右侧恢复按钮将按现有事务记录安全回滚或完成收敛，保留账号与外部修改。")
                                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -154,6 +168,12 @@ struct MonitorView: View {
                         }
                         if switcher.updateRecoveryRequired {
                             Button("恢复未完成升级…") { confirmRecoveryAction = .update }
+                                .buttonStyle(.borderedProminent)
+                                .tint(p.amber)
+                                .disabled(switcher.busy)
+                        }
+                        if accountRecoveryRequired {
+                            Button("恢复未完成账号切换…") { confirmRecoveryAction = .account }
                                 .buttonStyle(.borderedProminent)
                                 .tint(p.amber)
                                 .disabled(switcher.busy)
@@ -182,6 +202,7 @@ struct MonitorView: View {
                                 switcher: store.switcher,
                                 p: p,
                                 channelState: store.channelState(for:),
+                                vpnSupervision: store.vpnSupervision,
                                 openEnvironmentSettings: {
                                     store.panoramaFocus = .all
                                     store.page = .environment
@@ -245,22 +266,41 @@ struct MonitorView: View {
                 .watchDisplayEnvironment()
         }
         .alert(
-            confirmRecoveryAction == .update ? "恢复整包更新" : "恢复未完成变更",
+            confirmRecoveryAction == .update
+                ? "恢复整包更新"
+                : (confirmRecoveryAction == .account ? "恢复未完成账号切换" : "恢复未完成变更"),
             isPresented: Binding(get: { confirmRecoveryAction != nil }, set: { if !$0 { confirmRecoveryAction = nil } }),
             presenting: confirmRecoveryAction
         ) { kind in
             Button("取消", role: .cancel) { confirmRecoveryAction = nil }
-            Button(kind == .update ? "恢复整包更新" : "恢复记录中的变更") {
+            Button(
+                kind == .update
+                    ? "恢复整包更新"
+                    : (kind == .account ? "恢复账号切换" : "恢复记录中的变更")
+            ) {
                 confirmRecoveryAction = nil
                 Task {
-                    await switcher.perform(kind == .update ? ["update", "--recover", "--apply"] : ["setup", "recover", "--apply"])
+                    switch kind {
+                    case .update:
+                        await switcher.perform(["update", "--recover", "--apply"])
+                    case .account:
+                        await switcher.perform(["account", "recover", "--apply"])
+                        await switcher.refreshChatGPTAccounts()
+                    case .setup:
+                        await switcher.perform(["setup", "recover", "--apply"])
+                    }
                     await switcher.refreshBackground()
                 }
             }
         } message: { kind in
-            Text(kind == .update
-                 ? "将依据升级事务记录恢复应用与后台组件。"
-                 : "将按现有事务记录恢复仍匹配的设置、原配置与基线。")
+            switch kind {
+            case .update:
+                Text("将依据升级事务记录恢复应用与后台组件。")
+            case .account:
+                Text("将依据账号事务记录安全回滚或完成未结束的槽位切换，保留本地已登录凭据。")
+            case .setup:
+                Text("将按现有事务记录恢复仍匹配的设置、原配置与基线。")
+            }
         }
     }
 

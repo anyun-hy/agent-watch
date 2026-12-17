@@ -465,3 +465,67 @@ fn unmanaged_session_state_surfaces_explicit_unprotected_warning_instead_of_veri
         .contains(&json!("guard")));
     let _ = fs::remove_dir_all(home);
 }
+
+#[test]
+fn idle_session_never_masks_ip_history_churn_fail_and_same_ip_locked_session_exposes_lock_and_blocks_ip_history() {
+    let (home, store) = store();
+    fs::create_dir_all(store.paths.base()).unwrap();
+    store
+        .atomic_json(
+            &store.paths.base().join("confirmed-environment.json"),
+            &json!({
+                "confirmed_at": NOW - 3600.0,
+                "values": { "ip": "1.1.1.1", "node": "JP-1" }
+            }),
+        )
+        .unwrap();
+
+    // 1. In `idle` state, an `audit` `ip_history == "fail"` (2h >= 3 IP churn) must stay `"fail"` (`required == true`)
+    // even when current IP matches `confirmed_ip`!
+    let mut churn_audit = audit();
+    for r in churn_audit["rows"].as_array_mut().unwrap() {
+        if r["id"] == "ip_history" {
+            r["state"] = json!("fail");
+            r["detail"] = json!("2 小时内观测到 3 个不同出口 IP，已熔断锁死启动");
+            r["required"] = json!(true);
+        }
+    }
+    let churn_out = receipt(&store, churn_audit, session(), false).unwrap();
+    let churn_row = churn_out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "ip_history")
+        .unwrap();
+    assert_eq!(churn_row["state"], json!("fail"));
+    assert_eq!(churn_row["required"], json!(true));
+    assert_eq!(churn_out["policy_evaluation"]["ready"], json!(false));
+    assert!(churn_out["policy_evaluation"]["blocked"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("ip_history")));
+
+    // 2. When `session` is `"locked"` on the SAME IP (`1.1.1.1`), `session_guard` exposes both
+    // `state == "locked"` and `phase == "locked"`, and both `guard` and `ip_history` stay `"fail"` (`required == true`).
+    let locked_same_ip = json!({
+        "state": "locked",
+        "baseline": { "ip": "1.1.1.1" },
+        "reason": { "code": "egress_ip_changed", "detail": "运行中出口曾发生瞬时跳变" }
+    });
+    let locked_out = receipt(&store, audit(), locked_same_ip, false).unwrap();
+    assert_eq!(locked_out["session_guard"]["state"], json!("locked"));
+    assert_eq!(locked_out["session_guard"]["phase"], json!("locked"));
+    assert_eq!(
+        locked_out["policy_evaluation"]["session_guard"]["state"],
+        json!("locked")
+    );
+    let locked_ip_row = locked_out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "ip_history")
+        .unwrap();
+    assert_eq!(locked_ip_row["state"], json!("fail"));
+    assert_eq!(locked_ip_row["required"], json!(true));
+    let _ = fs::remove_dir_all(home);
+}

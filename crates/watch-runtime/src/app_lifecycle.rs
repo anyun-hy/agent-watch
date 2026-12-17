@@ -126,7 +126,6 @@ impl<O: LifecycleOs> AppLifecycle<O> {
         let mut had_agent = false;
         let mut new_installed = false;
         let mut old_moved = false;
-        let mut accessibility_reset_attempted = false;
         let result: Result<AppIdentity> = (|| {
             had_agent = self.os.stop_agent()?;
             self.os.stop_app(&plan.installed)?;
@@ -134,35 +133,31 @@ impl<O: LifecycleOs> AppLifecycle<O> {
                 fs::create_dir_all(old.parent().unwrap()).map_err(io)?;
                 fs::rename(&plan.installed, &old).map_err(io)?;
                 old_moved = true;
-                if plan.reset_accessibility {
-                    accessibility_reset_attempted = true;
-                    self.os.reset_product_accessibility()?;
-                }
             }
             fs::rename(&stage, &plan.installed).map_err(io)?;
             new_installed = true;
             self.os.install_agent(&plan.installed)?;
             let identity = self.verify(&plan.installed)?;
             self.os.commit_agent_install()?;
+            // Only reset TCC Accessibility AFTER the new bundle and gateway install
+            // have succeeded and committed, so cancelling the administrator prompt or
+            // rolling back to the previous app NEVER wipes existing TCC permissions.
+            if old_moved && plan.reset_accessibility {
+                let _ = self.os.reset_product_accessibility();
+            }
             Ok(identity)
         })();
         if let Err(e) = result {
-            let explain_permission = |mut error: CoreError| {
-                if accessibility_reset_attempted {
-                    error.message.push_str("；本次已尝试清理辅助功能授权，应用回退也不能恢复该系统授权，后续仍需重新授权");
-                }
-                error
-            };
             let _ = self.os.stop_agent();
             // A failed rollback must not replace the reason the install
             // stopped: the operator needs the original failure to retry, with
             // the rollback problem attached. The staged copy is removed by
             // its guard on the way out.
             if let Err(rollback) = self.os.rollback_agent_install() {
-                return Err(explain_permission(CoreError::new(
+                return Err(CoreError::new(
                     &e.code,
                     &format!("{}；后台回滚未完成：{}", e.message, rollback.message),
-                )));
+                ));
             }
             if new_installed && plan.installed.exists() {
                 let failed = self
@@ -176,11 +171,9 @@ impl<O: LifecycleOs> AppLifecycle<O> {
                 let _ = fs::rename(&old, &plan.installed);
             }
             if had_agent && plan.installed.exists() {
-                self.os
-                    .resume_agent(&plan.installed)
-                    .map_err(explain_permission)?;
+                self.os.resume_agent(&plan.installed)?;
             }
-            return Err(explain_permission(e));
+            return Err(e);
         }
         Ok(incoming)
     }
@@ -204,10 +197,10 @@ impl<O: LifecycleOs> AppLifecycle<O> {
             fs::create_dir_all(&destination).map_err(io)?;
             fs::rename(&plan.installed, &old).map_err(io)?;
             moved = true;
-            if plan.reset_accessibility {
-                self.os.reset_product_accessibility()?;
-            }
             self.os.retire_agent(&destination)?;
+            if plan.reset_accessibility {
+                let _ = self.os.reset_product_accessibility();
+            }
             Ok(())
         })();
         if let Err(error) = result {

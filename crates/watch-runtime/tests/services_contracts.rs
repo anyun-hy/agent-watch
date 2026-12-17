@@ -58,6 +58,11 @@ impl ServiceSystem for Fake {
                 self.jobs["watchdog"]["registered"] = self.watchdog["registered"].clone()
             }
             Some("updater") => self.jobs["updater"]["registered"] = a["after"].clone(),
+            Some("guard") => {
+                if a["after"] == true {
+                    self.native_healthy = true;
+                }
+            }
             _ => {}
         }
         self.applied.push(a.clone());
@@ -634,5 +639,77 @@ fn receipt_timestamp_reader_rejects_missing_wrong_owner_writable_and_symlink() {
     symlink(&receipt, &link).unwrap();
     assert_eq!(read_receipt_timestamp(&link, uid), None);
 
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn watchdog_mismatch_with_unregistered_target_file_can_be_synced_or_disabled() {
+    let (home, st) = store();
+    st.atomic_json(
+        &st.paths.base().join("last-audit.json"),
+        &json!({
+            "ready": true,
+            "context_transition": {"state": "stable"},
+            "egress_reference": {"checked_at": 100.0, "country": "JP", "timezone": "Asia/Tokyo"}
+        }),
+    )
+    .unwrap();
+    let mut system = fake();
+    // Simulate mismatch: target file exists on disk ("Asia/Tokyo") while launchd job is unregistered (false).
+    system.watchdog = json!({"target": "Asia/Tokyo", "registered": false});
+    system.jobs["watchdog"]["registered"] = json!(false);
+
+    // 1. Disabling (`timezone_watchdog: false`) must NOT self-lock with `service_inconsistent`.
+    let disable_plan =
+        services::protection_preview(&st, &system, &json!({"timezone_watchdog": false})).unwrap();
+    let disable_out = services::protection_apply(
+        &st,
+        &mut system,
+        &json!({"timezone_watchdog": false}),
+        disable_plan["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disable_out["status"], "ok");
+    assert!(system.watchdog["target"].is_null());
+    assert_eq!(system.watchdog["registered"], false);
+
+    // 2. Re-syncing (`timezone_watchdog: true`) from mismatch also succeeds cleanly.
+    system.watchdog = json!({"target": "Asia/Tokyo", "registered": false});
+    system.jobs["watchdog"]["registered"] = json!(false);
+    let enable_plan =
+        services::protection_preview(&st, &system, &json!({"timezone_watchdog": true})).unwrap();
+    let enable_out = services::protection_apply(
+        &st,
+        &mut system,
+        &json!({"timezone_watchdog": true}),
+        enable_plan["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(enable_out["status"], "ok");
+    assert_eq!(system.watchdog["target"], "Asia/Tokyo");
+    assert_eq!(system.watchdog["registered"], true);
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn enabling_guard_when_daemon_is_down_relaunches_guard_service() {
+    let (home, st) = store();
+    let mut system = fake();
+    system.native_healthy = false;
+    let plan =
+        services::protection_preview(&st, &system, &json!({"guard_enabled": true})).unwrap();
+    let out = services::protection_apply(
+        &st,
+        &mut system,
+        &json!({"guard_enabled": true}),
+        plan["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["status"], "ok");
+    assert!(system.native_healthy, "guard daemon must be relaunched when down");
+    assert!(
+        system.applied.iter().any(|a| a["id"] == "guard" && a["after"] == true),
+        "apply_service / ensure_guard_agent must be invoked when guard backend is down"
+    );
     let _ = fs::remove_dir_all(home);
 }

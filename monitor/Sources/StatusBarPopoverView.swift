@@ -244,6 +244,30 @@ struct StatusBarPopoverView: View {
         StatusBarController.resolveActiveEgress(store: store)
     }
 
+    private var isExternalVpnSupervisionMismatched: Bool {
+        guard store.managedVpn.mode == .external else { return false }
+        if let sup = store.vpnSupervision {
+            let state = sup.vpn_match?.state ?? ""
+            if state == "mismatched" || state == "mismatch" || !sup.differences.isEmpty {
+                return true
+            }
+        }
+        for prod in MonitoredProduct.allCases {
+            let verdict = store.channelState(for: prod)?.vpn_match?.verdict
+            if verdict == "mismatched" || verdict == "mismatch" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private var isExternalVpnSupervisionPendingOrMigration: Bool {
+        guard store.managedVpn.mode == .external, let sup = store.vpnSupervision else { return false }
+        if sup.requires_migration == true { return true }
+        let state = sup.vpn_match?.state ?? ""
+        return state == "unknown" || state == "stale"
+    }
+
     private var proxySummaryText: String {
         let managed = store.managedVpn
         if managed.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
@@ -251,13 +275,25 @@ struct StatusBarPopoverView: View {
                 ?? store.proxy?.selectedNode
                 ?? managed.runtime?.node_name
                 ?? tr("待选定节点")
-            if managed.runtime?.state == "running" || store.proxy?.entryState == "verified" {
+            if managed.runtime?.state == "running" {
                 return tr("内置 VPN · \(nodeName)")
+            }
+            if managed.runtime?.state == "error" {
+                return tr("内置 VPN · 隧道异常（已阻断）")
             }
             return tr("内置 VPN · 未就绪")
         }
         if store.liveEgress?.vpn_mode == "direct" {
             return tr("本机物理直连 · 未开启 VPN")
+        }
+        if isExternalVpnSupervisionMismatched {
+            if let proxy = store.proxy {
+                return tr("外部 VPN · \(modeName(proxy.mode)) · 偏离预期")
+            }
+            return tr("外部 VPN · 监督偏离预期（已断流）")
+        }
+        if store.vpnSupervision?.requires_migration == true {
+            return tr("外部 VPN · 基线待确认")
         }
         if let live = store.liveEgress,
            let liveNode = live.selected_node?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -271,7 +307,10 @@ struct StatusBarPopoverView: View {
         let mode = modeName(proxy.mode)
         let rawNode = proxy.mode == "global" ? proxy.globalNode : proxy.selectedNode
         let activeNode = rawNode.isEmpty ? nil : rawNode
-        if proxy.selectionDiffers {
+        if store.vpnSupervision == nil,
+           switcher.savedVpnExpectationModel.configured,
+           !(switcher.savedVpnExpectationModel.expected_node ?? "").isEmpty,
+           proxy.selectionDiffers {
             return tr("外部 VPN · \(mode) · 节点偏离预期")
         }
         if let activeNode {
@@ -285,17 +324,23 @@ struct StatusBarPopoverView: View {
 
     private var proxyStatusColor: Color {
         if store.managedVpn.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
-            return (store.managedVpn.runtime?.state == "running" || store.proxy?.entryState == "verified")
-                ? p.mint
-                : p.amber
+            if store.managedVpn.runtime?.state == "running" { return p.mint }
+            if store.managedVpn.runtime?.state == "error" { return p.red }
+            return p.amber
         }
         if store.liveEgress?.vpn_mode == "direct" {
             return p.red
         }
+        if isExternalVpnSupervisionMismatched {
+            return p.red
+        }
+        if isExternalVpnSupervisionPendingOrMigration {
+            return p.amber
+        }
         guard let proxy = store.proxy else {
             return store.liveEgress != nil ? p.mint : p.amber
         }
-        if proxy.selectionDiffers || proxy.entryState == "mismatch" { return p.amber }
+        if proxy.entryState == "mismatch" { return p.amber }
         return proxy.entryState == "verified" ? p.mint : p.secondary
     }
 
@@ -605,38 +650,69 @@ struct StatusBarPopoverView: View {
     }
 
     private var channelRow: some View {
-        Button {
-            onOpenPage(.vpn)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "cable.connector")
-                    .font(.system(size: 11))
-                    .foregroundStyle(proxyStatusColor)
-                    .frame(width: 15)
-                Text(tr("生效通道"))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                Spacer(minLength: 6)
-                Text(proxySummaryText)
-                    .font(WatchTypography.small)
-                    .foregroundStyle(proxyStatusColor == p.red ? p.red : (proxyStatusColor == p.amber ? p.amber : p.text))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(p.secondary.opacity(0.65))
+        let canQuickAdopt = store.managedVpn.mode == .external
+            && (isExternalVpnSupervisionMismatched || store.vpnSupervision?.requires_migration == true)
+        return HStack(spacing: 4) {
+            Button {
+                onOpenPage(.vpn)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "cable.connector")
+                        .font(.system(size: 11))
+                        .foregroundStyle(proxyStatusColor)
+                        .frame(width: 15)
+                    Text(tr("生效通道"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                    Spacer(minLength: 6)
+                    Text(proxySummaryText)
+                        .font(WatchTypography.small)
+                        .foregroundStyle(proxyStatusColor == p.red ? p.red : (proxyStatusColor == p.amber ? p.amber : p.text))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(p.secondary.opacity(0.65))
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-        }
-        .buttonStyle(
-            PopoverPillButtonStyle(
-                cornerRadius: 6,
-                baseFill: .clear,
-                hoverFill: p.elevated.opacity(0.95)
+            .buttonStyle(
+                PopoverPillButtonStyle(
+                    cornerRadius: 6,
+                    baseFill: .clear,
+                    hoverFill: p.elevated.opacity(0.95)
+                )
             )
-        )
-        .help(tr("前往 VPN 与节点管理生效通道"))
+            .help(tr("前往 VPN 与节点管理生效通道"))
+
+            if canQuickAdopt {
+                Button {
+                    Task {
+                        _ = await switcher.adoptCurrentLiveVpnExpectation(
+                            from: store.managedVpn.externalController
+                        )
+                    }
+                } label: {
+                    Text(tr("采纳"))
+                        .font(WatchTypography.custom(10.5, weight: .semibold))
+                        .foregroundStyle(p.mint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                }
+                .buttonStyle(
+                    PopoverPillButtonStyle(
+                        cornerRadius: 5,
+                        baseFill: p.mint.opacity(0.14),
+                        hoverFill: p.mint.opacity(0.24),
+                        activeStroke: p.mint.opacity(0.45)
+                    )
+                )
+                .fixedSize()
+                .disabled(switcher.busy)
+                .help(tr("一键采纳当前外部 VPN 状态为监督基线并解除阻断"))
+            }
+        }
     }
 
     private var heartbeatRow: some View {

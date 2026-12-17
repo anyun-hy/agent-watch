@@ -637,6 +637,18 @@ fn summarize_ip_history(store: &StateStore, address: &str, baseline: &str) -> Ip
     }
 }
 
+fn normalize_session_for_display(mut session: Value) -> Value {
+    if let Some(obj) = session.as_object_mut() {
+        let state = obj.get("state").and_then(Value::as_str).unwrap_or("");
+        let phase = obj.get("phase").and_then(Value::as_str).unwrap_or("");
+        if state == "locked" || phase == "locked" {
+            obj.insert("state".into(), json!("locked"));
+            obj.insert("phase".into(), json!("locked"));
+        }
+    }
+    session
+}
+
 fn apply_session_rows(
     store: &StateStore,
     rows: &mut [Value],
@@ -644,6 +656,8 @@ fn apply_session_rows(
     address: &str,
 ) -> Option<String> {
     let state = text(session, "state");
+    let phase = text(session, "phase");
+    let is_locked = state == "locked" || phase == "locked";
     let mut policy_message = None;
     if state == "unmanaged" {
         let explanation = text(&session["reason"], "detail");
@@ -662,11 +676,15 @@ fn apply_session_rows(
             row["source"] = json!("Seatbelt 通道监管状态");
         }
         policy_message = Some(explanation);
-    } else if matches!(state.as_str(), "locked" | "unknown" | "pending") {
-        let row_state = if state == "locked" { "fail" } else { "unknown" };
+    } else if is_locked || matches!(state.as_str(), "unknown" | "pending") {
+        let row_state = if is_locked { "fail" } else { "unknown" };
         let explanation = text(&session["reason"], "detail");
         let explanation = if explanation.is_empty() {
-            "受控会话尚在核验".to_owned()
+            if is_locked {
+                "受控会话已因风险锁定停止，请核准当前出口基准以解锁".to_owned()
+            } else {
+                "受控会话尚在核验".to_owned()
+            }
         } else {
             explanation
         };
@@ -685,7 +703,10 @@ fn apply_session_rows(
         }
         policy_message = Some(explanation);
     }
-    let session_baseline = if matches!(state.as_str(), "idle" | "missing") {
+    let audit_ip_fail = row(rows, "ip_history")
+        .filter(|r| r.get("state").and_then(Value::as_str) == Some("fail"))
+        .map(|r| text(r, "detail"));
+    let session_baseline = if !is_locked && matches!(state.as_str(), "idle" | "missing") {
         String::new()
     } else {
         text(&session["baseline"], "ip")
@@ -717,28 +738,46 @@ fn apply_session_rows(
         session_baseline
     };
     if baseline.is_empty() {
-        return policy_message;
+        return audit_ip_fail
+            .filter(|s| !s.is_empty())
+            .or(policy_message);
     }
-    let locked_change =
-        state == "locked" && text(&session["reason"], "code") == "egress_ip_changed";
+    let locked_change = is_locked && text(&session["reason"], "code") == "egress_ip_changed";
     let different = !address.is_empty() && address != baseline;
     let timeline = summarize_ip_history(store, address, &baseline);
-    let (row_state, detail) = if is_confirmed_baseline && different {
+    let (row_state, detail, required) = if let Some(ref fail_detail) = audit_ip_fail {
+        (
+            "fail",
+            if fail_detail.is_empty() {
+                "近期出口 IP 频繁跳变触发熔断；请核准当前稳定出口基准后解锁启动。".to_owned()
+            } else {
+                fail_detail.clone()
+            },
+            true,
+        )
+    } else if is_confirmed_baseline && different && !is_locked {
         (
             "warn",
             format!("实测出口 {} 与已确认基准 {} 不一致；已拦截启动，等待主公确认。", address, baseline),
+            true,
         )
-    } else if locked_change {
+    } else if is_locked {
+        let reason_detail = text(&session["reason"], "detail");
         (
             "fail",
-            "会话已因 IP 变化停止；再次启动必须完整核验并建立新基准。".to_owned(),
+            if locked_change || reason_detail.is_empty() {
+                "会话已因 IP 变化停止；再次启动必须完整核验并建立新基准。".to_owned()
+            } else {
+                format!("会话已因风险锁定（{reason_detail}）；请核准当前出口基准以解锁启动。")
+            },
+            true,
         )
     } else if different {
-        ("fail", "当前出口 IP 与本次会话基准不同，保护正在处理。".to_owned())
+        ("fail", "当前出口 IP 与本次会话基准不同，保护正在处理。".to_owned(), true)
     } else if !address.is_empty() {
-        ("ok", format!("当前出口 IP 与基准 {} 一致。", baseline))
+        ("ok", format!("当前出口 IP 与基准 {} 一致。", baseline), false)
     } else {
-        ("unknown", "本轮公网 IP 尚未取得，保留会话基准。".to_owned())
+        ("unknown", "本轮公网 IP 尚未取得，保留会话基准。".to_owned(), false)
     };
     if let Some(row) = row(rows, "ip_history") {
         row["state"] = json!(row_state);
@@ -757,7 +796,7 @@ fn apply_session_rows(
         ));
         row["detail"] = json!(detail);
         row["source"] = json!("本轮实测出口 / 系统已确认基准 (confirmed-environment.json)");
-        row["required"] = json!(different);
+        row["required"] = json!(required);
         row["confirmed_ip"] = json!(baseline);
         row["baseline_changed"] = json!(different);
         if let Some(at) = confirmed_at {
@@ -828,6 +867,7 @@ fn apply_session_rows(
 /// `audit` is retained untouched inside `policy_evaluation`; cache states and
 /// source notices are display metadata and cannot make it ready.
 pub fn receipt(store: &StateStore, audit: Value, session: Value, persist: bool) -> Result<Value> {
+    let session = normalize_session_for_display(session);
     // Both display pages use the mature five-minute presentation window.
     // The original launch audit and its 30-second evidence window are not modified.
     let display_expires = number(&audit["observed_at"]).unwrap_or(0.0) + 300.0;

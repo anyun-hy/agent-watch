@@ -2887,6 +2887,17 @@ pub fn resolve_effective_probe_route_from_facts(
             };
         }
     }
+    if let Some(err) = obs
+        .filter(|o| o.source != crate::managed_vpn::MANAGED_VPN_SOURCE)
+        .and_then(|o| o.source_error.as_deref())
+        .filter(|e| *e != "external_vpn_inactive")
+    {
+        return EffectiveProbeRoute::ManagedInactiveFailClosed {
+            reason: format!(
+                "外部 VPN 配置或控制器读取异常（{err}）；为防止绕过代理裸连已保持阻断，等待下一轮恢复"
+            ),
+        };
+    }
     EffectiveProbeRoute::DirectHost
 }
 
@@ -2910,7 +2921,30 @@ pub fn resolve_effective_probe_route_nonblocking(
         };
         return resolve_effective_probe_route_from_facts(cfg, obs, &facts);
     }
-    resolve_effective_probe_route_from_facts(cfg, obs, &HostNetworkFacts::default())
+    let resolved = resolve_effective_probe_route_from_facts(cfg, obs, &HostNetworkFacts::default());
+    if matches!(resolved, EffectiveProbeRoute::DirectHost) {
+        let explicit_port_only = cfg.vpn_expectation.as_ref().is_some_and(|e| {
+            e.configured && e.require_tun == Some(false) && e.require_system_proxy == Some(false)
+        });
+        let confirmed_direct_or_off = obs
+            .filter(|o| o.source != crate::managed_vpn::MANAGED_VPN_SOURCE)
+            .is_some_and(|o| {
+                let direct_mode = o.source_error.is_none()
+                    && o.running_mode == ObservedField::Known("direct".into());
+                let both_off = !explicit_port_only
+                    && (o.source_error.is_none()
+                        || o.source_error.as_deref() == Some("external_vpn_inactive"))
+                    && o.tun_enabled == ObservedField::Known(false)
+                    && o.system_proxy_enabled == ObservedField::Known(false);
+                direct_mode || both_off
+            });
+        if !confirmed_direct_or_off {
+            return EffectiveProbeRoute::ManagedInactiveFailClosed {
+                reason: "外部 VPN 观测尚未就绪或处于瞬时切换中；已拒绝回退本机直连探测".into(),
+            };
+        }
+    }
+    resolved
 }
 
 fn sample_cached_host_network_facts(
@@ -3027,7 +3061,9 @@ pub fn resolve_effective_probe_route(
         if let Some(o) = obs.filter(|o| {
             o.source != crate::managed_vpn::MANAGED_VPN_SOURCE && o.is_fresh(crate::native::now())
         }) {
-            let confirmed_both_off = o.tun_enabled == ObservedField::Known(false)
+            let confirmed_both_off = (o.source_error.is_none()
+                || o.source_error.as_deref() == Some("external_vpn_inactive"))
+                && o.tun_enabled == ObservedField::Known(false)
                 && o.system_proxy_enabled == ObservedField::Known(false);
             let confirmed_direct_mode =
                 o.source_error.is_none() && o.running_mode == ObservedField::Known("direct".into());
@@ -3477,5 +3513,21 @@ mod tests {
             resolve_effective_probe_route_from_facts(&port_only_cfg, Some(&idle_tag_daemon), &HostNetworkFacts::default()),
             EffectiveProbeRoute::ExternalProxy { ref endpoint, .. } if endpoint == "http://127.0.0.1:7890"
         ));
+
+        // 6. Transient external VPN source_error (half-written YAML / controller timeout) MUST fail closed
+        // and NEVER fall back to `DirectHost` bare-host probing!
+        let mut jittered_obs = active_verge.clone();
+        jittered_obs.source_error = Some("config_half_written_or_controller_timeout".into());
+        assert!(
+            matches!(
+                resolve_effective_probe_route_from_facts(
+                    &ext_cfg,
+                    Some(&jittered_obs),
+                    &HostNetworkFacts::default()
+                ),
+                EffectiveProbeRoute::ManagedInactiveFailClosed { .. }
+            ),
+            "Transient external VPN source_error must fail closed instead of falling back to DirectHost"
+        );
     }
 }

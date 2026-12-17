@@ -31,6 +31,8 @@ pub struct Config {
     pub require_stun: bool,
     pub require_dns: bool,
     pub require_pinned_rules: bool,
+    #[serde(default)]
+    pub require_residential_asn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpt_require_ipv6_off: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +108,7 @@ impl Default for Config {
             require_stun: false,
             require_dns: false,
             require_pinned_rules: false,
+            require_residential_asn: false,
             gpt_require_ipv6_off: None,
             gpt_require_stun: None,
             gpt_require_dns: None,
@@ -955,5 +958,31 @@ mod protection_tests {
                 .code,
             "invalid_config"
         );
+    }
+
+    #[test]
+    fn require_residential_asn_defaults_false_and_supports_explicit_toggle() {
+        assert!(!Config::default().require_residential_asn);
+        assert!(!Config::default_for_new_install().require_residential_asn);
+        let default_parsed = Config::from_value(json!({})).unwrap();
+        assert!(!default_parsed.require_residential_asn);
+        assert_eq!(
+            default_parsed.value().unwrap()["require_residential_asn"],
+            json!(false)
+        );
+
+        let enabled = Config::from_value(json!({"require_residential_asn": true})).unwrap();
+        assert!(enabled.require_residential_asn);
+        let serialized = enabled.value().unwrap();
+        assert_eq!(serialized["require_residential_asn"], json!(true));
+        assert_eq!(Config::from_value(serialized).unwrap(), enabled);
+
+        for bad in [
+            json!({"require_residential_asn": "yes"}),
+            json!({"require_residential_asn": 1}),
+            json!({"require_residential_asn": null}),
+        ] {
+            assert_eq!(Config::from_value(bad).unwrap_err().code, "invalid_config");
+        }
     }
 }

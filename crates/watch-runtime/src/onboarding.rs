@@ -759,6 +759,7 @@ fn apply_inner<S: OnboardingSystem>(
         }
     }
     if options["apply_environment"] == true
+        && final_local["date_format"]["has_custom_formats"] != true
         && agent_watch_core::region::date_check(&final_local, Some(&desired.locale)) != "ok"
     {
         return Err(err("setting_unconfirmed", "应用后的日期格式未能核对"));
@@ -793,9 +794,9 @@ fn apply_inner<S: OnboardingSystem>(
         {
             return Err(err("baseline_incomplete", "基线与最终本机时区未能核对"));
         }
-        // Pin the observed TAG node, not the requested CLI mode: auto detection
-        // must still record the baseline photo when the machine really runs a
-        // TAG-transport client (values.proxy_mode is the observed transport).
+        // Node expectation is persisted exclusively in `config.json` (`vpn_expectation.expected_node`).
+        // Never write `tag_group=`/`tag_node=` into `state/baseline.conf` so later node changes or
+        // "不锁定具体节点" selections are never shadowed by day-one baseline text.
         if text(&c["values"], "proxy_mode") == "tag" {
             let group = c["values"]["proxy_group"].as_str().unwrap_or("");
             let node = c["values"]["node"].as_str().unwrap_or("");
@@ -808,7 +809,6 @@ fn apply_inner<S: OnboardingSystem>(
             if !baseline.ends_with('\n') {
                 baseline.push('\n');
             }
-            baseline.push_str(&format!("tag_group={group}\ntag_node={node}\n"));
         }
         recheck_vpn(system, &c)?;
         outputs.push(("baseline", baseline));
@@ -983,5 +983,12 @@ fn recover_inner<S: OnboardingSystem>(
 
 pub fn recover<S: OnboardingSystem>(store: &StateStore, system: &mut S) -> Result<Value> {
     let _lock = store.lock("operation", Some("setup"))?;
+    recover_inner(store, system, None)
+}
+
+pub fn recover_maintenance<S: OnboardingSystem>(
+    store: &StateStore,
+    system: &mut S,
+) -> Result<Value> {
     recover_inner(store, system, None)
 }

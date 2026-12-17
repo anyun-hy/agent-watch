@@ -1028,28 +1028,56 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 "ANTHROPIC_AUTH_TOKEN",
                 "CLAUDE_CODE_OAUTH_TOKEN",
                 "ANTHROPIC_PROFILE",
+                "CLAUDE_CONFIG_DIR",
             ] {
                 command.env_remove(auth_var);
             }
-            if let Some(ref h) = home {
-                if let Ok(paths) = crate::storage::Paths::new(h) {
-                    let store = StateStore::new(paths);
-                    let active_slot = self.effective_claude_slot(h);
-                    if let Ok(slot_cfg_dir) =
-                        crate::accounts::ensure_claude_slot_cli_bucket_prepared(&store, &active_slot)
-                    {
-                        command.env("CLAUDE_CONFIG_DIR", slot_cfg_dir);
+        }
+        // Redirect stderr to an append file FD (or Stdio::null() fallback) rather than a
+        // short-lived pipe whose read end is dropped after 120ms, preventing EPIPE/SIGPIPE
+        // crashes when long-running Electron/Chromium desktop targets write to stderr later.
+        let mut stderr_log_cursor: Option<(PathBuf, u64)> = None;
+        let stderr_stdio = home
+            .as_deref()
+            .and_then(|h| crate::storage::Paths::new(h).ok())
+            .and_then(|paths| {
+                use std::os::unix::fs::OpenOptionsExt;
+                let store = StateStore::new(paths);
+                let logs_dir = store.paths.watch().join("logs");
+                store.private_dir(&logs_dir).ok()?;
+                let log_path = logs_dir.join(format!("sandbox-{}.err.log", spec.target.as_str()));
+                store.guarded(&log_path).ok()?;
+                if let Ok(meta) = fs::symlink_metadata(&log_path) {
+                    if meta.file_type().is_symlink() {
+                        return None;
+                    }
+                    if meta.len() > 2 * 1024 * 1024 {
+                        let prev = logs_dir
+                            .join(format!("sandbox-{}.previous.err.log", spec.target.as_str()));
+                        if store.guarded(&prev).is_ok() {
+                            let _ = fs::rename(&log_path, &prev);
+                        }
                     }
                 }
-            }
-        }
+                let file = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&log_path)
+                    .ok()?;
+                let offset = file.metadata().map(|m| m.len()).unwrap_or(0);
+                stderr_log_cursor = Some((log_path, offset));
+                Some(std::process::Stdio::from(file))
+            })
+            .unwrap_or_else(std::process::Stdio::null);
         let mut child = command.arg("--launch-json")
             .arg(&req_json)
             .arg("--registration-socket")
             .arg(registration_socket)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
+            .stderr(stderr_stdio)
             .spawn()
             .map_err(|_| {
                 CoreError::new(
@@ -1065,9 +1093,13 @@ impl<R: ReadRunner> NativeDesktop<R> {
         if let Some(status) = early_exit {
             if !status.success() {
                 let mut err_msg = String::new();
-                if let Some(mut err_pipe) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = err_pipe.read_to_string(&mut err_msg);
+                if let Some((log_path, offset)) = stderr_log_cursor {
+                    use std::io::{Read, Seek, SeekFrom};
+                    if let Ok(mut f) = fs::File::open(&log_path) {
+                        if f.seek(SeekFrom::Start(offset)).is_ok() {
+                            let _ = f.take(4096).read_to_string(&mut err_msg);
+                        }
+                    }
                 }
                 let err_detail = err_msg.trim();
                 let detail_suffix = if err_detail.is_empty() {
@@ -1345,6 +1377,40 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     for DesktopRuntime<'_, R, T, S>
 {
     fn prepare_cli(&mut self) -> Result<()> {
+        if self.cli.is_none() && self.desktop.target().cli() {
+            let proxy = self
+                .storage
+                .read_json(
+                    &self.storage.paths.base().join("last-environment-detection.json"),
+                    Value::Null,
+                )
+                .ok()
+                .and_then(|v| {
+                    v.pointer("/display_facts/local/verified_proxy_url")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    ConfigStore {
+                        storage: self.storage.clone(),
+                    }
+                    .load()
+                    .ok()
+                    .and_then(|c| {
+                        if c.effective_vpn_source_mode()
+                            == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+                        {
+                            crate::managed_vpn::active_upstream_endpoint(&self.storage)
+                        } else if !c.proxy_url.trim().is_empty() {
+                            Some(c.proxy_url.trim().to_owned())
+                        } else {
+                            None
+                        }
+                    })
+                });
+            self.cli = Some(NativeCliState::new(proxy));
+        }
         self.cli
             .as_mut()
             .ok_or_else(|| CoreError::new("cli_route_unconfirmed", "CLI路由尚未准备"))?
