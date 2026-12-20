@@ -8,7 +8,7 @@
 | --- | --- |
 | `Sources/MonitorApp.swift` | 导航、工具栏、概览 |
 | `Sources/MonitorStore.swift` | 观察协调、后台轮询、界面共享状态，不再负责快照子进程执行 |
-| `Sources/MonitorSnapshotReader.swift` | 独立快照命令执行与 JSON 解码，不包含用户会话授权 |
+| `Sources/MonitorSnapshotReader.swift` | 进程内已验签快照直读与 CLI 回退解码，不包含用户会话授权 |
 | `Sources/DiagnosticContextTracker.swift`、`MonitorPage.swift` | 诊断上下文时效与页面定义 |
 | `../crates/watch-runtime/src/controlled/launch.rs` | 受控启动、观察租约与 CLI 生命周期 |
 | `../crates/watch-runtime/src/controlled/sampling_failure.rs` | Guard 采样失败后的独立恢复分支 |
@@ -17,7 +17,7 @@
 | `Sources/SwitcherStore.swift`、`SwitcherPage.swift` | 环境、启动与账号、后台保护页面 |
 | `Sources/ConnectionGraphModel.swift`、`GraphDisplayState.swift` | 连接投影、当前／历史路径状态 |
 | `Sources/ConnectionInventory.swift` | 按应用、平台、MCP、本地和组件用途归类 |
-| `Sources/ClaudeLoginProbe.swift`、`AccessibilityPermission.swift` | 只读账号界面识别与系统授权请求 |
+| `Sources/AccessibilityPermission.swift` | 辅助功能系统授权检查与系统设置深链引导 |
 | `Sources/BundledBackendVariant.swift` | 运行时仅使用 Rust 引擎，不依赖已退役 Python 后台 |
 | `../crates/watch-runtime/`、`../crates/watch-engine/` | 账号、会话保护、更新与恢复的 Rust 运行时和命令入口 |
 | `Packaging/` | 应用替换、后台安装、卸载与权限生命周期 |

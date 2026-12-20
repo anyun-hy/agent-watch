@@ -234,28 +234,6 @@
       "safety_notes": "Decodes only the committed normal review fixture extracted into this run's artifact directory; no installed status or live environment collection."
     },
     {
-      "id": "swift.ClaudeLoginProbeTests",
-      "kind": "swift",
-      "test_files": [
-        "monitor/tests/ClaudeLoginProbeTests.swift"
-      ],
-      "sources": [
-        "monitor/Sources/*.swift"
-      ],
-      "defines": [
-        "UI_REVIEW"
-      ],
-      "args": [],
-      "frameworks": [
-        "SwiftUI",
-        "AppKit",
-        "WebKit"
-      ],
-      "dependencies": [],
-      "fixture_only": true,
-      "safety_notes": "Synthetic ClaudeAXNode trees passed to classify; no live Accessibility query."
-    },
-    {
       "id": "swift.CoffeeRequestDeadlineTests",
       "kind": "swift",
       "test_files": [

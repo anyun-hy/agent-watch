@@ -190,10 +190,13 @@ final class MonitorStore: ObservableObject {
         let observer = Unmanaged.passUnretained(self).toOpaque()
         CFNotificationCenterRemoveEveryObserver(center, observer)
         expiryTask?.cancel()
+        snapshotThrottleRetry?.cancel()
         backgroundRetry?.cancel()
         if let wakeToken { NSWorkspace.shared.notificationCenter.removeObserver(wakeToken) }
         if let timeZoneToken { NotificationCenter.default.removeObserver(timeZoneToken) }
         if let localeToken { NotificationCenter.default.removeObserver(localeToken) }
+        if let appActiveToken { NotificationCenter.default.removeObserver(appActiveToken) }
+        if let occlusionToken { NotificationCenter.default.removeObserver(occlusionToken) }
     }
     func start() {
         guard !started else { return }
@@ -531,11 +534,13 @@ final class MonitorStore: ObservableObject {
         await readNotificationAccess(reader)
     }
     #endif
-    func advanceClock(at date: Date) {
-        now = date
-        leakChecks.now = date
-        aiChecks.now = date
-        switcher.advanceLoginClock(date)
+    func advanceClock(at date: Date, force: Bool = false) {
+        if force || abs(date.timeIntervalSince(now)) >= 1.0 {
+            now = date
+            leakChecks.now = date
+            aiChecks.now = date
+            switcher.advanceLoginClock(date)
+        }
         connectionEvidenceUpdated.send()
         scheduleEvidenceExpiry()
     }
@@ -600,13 +605,13 @@ final class MonitorStore: ObservableObject {
 
     private var isForegroundUIVisible: Bool {
         if switcher.isFixture { return true }
-        if NSApplication.shared.isActive { return true }
+        guard NSApplication.shared.isActive else { return false }
         let windows = NSApplication.shared.windows
         return windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
     }
 
     private func resumeForegroundRefreshIfNeeded() {
-        guard started, (automatic || initializing) else { return }
+        guard started, (automatic || initializing), isForegroundUIVisible else { return }
         let hadThrottledSnapshot = (snapshotThrottleRetry != nil)
             || Date().timeIntervalSince(lastSnapshotRead) >= 2.5
         snapshotThrottleRetry?.cancel()
@@ -624,13 +629,13 @@ final class MonitorStore: ObservableObject {
     }
 
     private func requestAutomaticSnapshotRefresh(at date: Date = Date()) {
-        if initializing || isForegroundUIVisible {
+        if initializing {
             snapshotThrottleRetry?.cancel()
             snapshotThrottleRetry = nil
             refresh()
             return
         }
-        let minInterval: TimeInterval = 15.0
+        let minInterval: TimeInterval = isForegroundUIVisible ? 1.5 : 15.0
         let remaining = lastSnapshotRead.addingTimeInterval(minInterval).timeIntervalSince(date)
         if remaining <= 0 {
             snapshotThrottleRetry?.cancel()
@@ -725,9 +730,14 @@ final class MonitorStore: ObservableObject {
         // First-run and normal observation share this publication path.
         // Backend capture time remains authoritative; rereads cannot renew it.
         let hadLiveEgress = (liveEgress != nil)
-        now = max(receivedAt, Date(timeIntervalSince1970: value.capturedAt))
+        let snapshotClock = max(receivedAt, Date(timeIntervalSince1970: value.capturedAt))
+        let clockChanged = snapshot == nil || abs(snapshotClock.timeIntervalSince(now)) >= 1.0
+        if clockChanged {
+            now = snapshotClock
+        }
+        let evaluationNow = clockChanged ? now : snapshotClock
         error = nil
-        if MonitorSnapshotTiming.isCurrent(capturedAt: value.capturedAt, now: now.timeIntervalSince1970) {
+        if MonitorSnapshotTiming.isCurrent(capturedAt: value.capturedAt, now: evaluationNow.timeIntervalSince1970) {
             lastAcceptedFreshSnapshotAt = value.capturedAt
         } else {
             lastAcceptedFreshSnapshotAt = nil
@@ -744,7 +754,7 @@ final class MonitorStore: ObservableObject {
         // Re-evaluate only after both the tracker and snapshot describe this
         // observation. Otherwise a recovered sampler can leave a fresh
         // receipt marked incomplete until an unrelated later clock tick.
-        advanceClock(at: now)
+        advanceClock(at: snapshotClock, force: clockChanged || transition != .stable)
         var liveExitChanged = false
         var liveModeChanged = false
         if let currentLive = liveEgress {
@@ -890,7 +900,7 @@ final class MonitorStore: ObservableObject {
         pendingBackgroundRead = true
         guard !backgroundReadRunning, !switcher.busy else { return }
         backgroundRetry?.cancel()
-        let minInterval: TimeInterval = (isForegroundUIVisible || initializing) ? 5 : 15
+        let minInterval: TimeInterval = (isForegroundUIVisible || initializing) ? 5 : 30
         let remaining = lastBackgroundRead.addingTimeInterval(minInterval).timeIntervalSince(date)
         if !force && remaining > 0 {
             let retry = DispatchWorkItem { [weak self] in self?.drainPendingBackgroundRead() }

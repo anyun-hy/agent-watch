@@ -199,6 +199,7 @@ struct StatusBarPopoverView: View {
     @ObservedObject var popoverState: StatusBarPopoverState
     @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
     @AppStorage("darkAppearance") private var dark = false
+    @Environment(\.openWindow) private var openWindow
 
     let onOpenPage: (Page) -> Void
     let onOpenEgress: (String?) -> Void
@@ -210,10 +211,45 @@ struct StatusBarPopoverView: View {
     let onToggleWindow: () -> Void
     let onRefresh: () -> Void
     let onQuit: () -> Void
+    let onRegisterOpenWindow: ((@escaping () -> Void) -> Void)?
 
     @State private var hoveredEgressRow = false
     @State private var hoveredProduct: MonitoredProduct?
     @State private var showInlineUpdateNote = false
+
+    init(
+        store: MonitorStore,
+        switcher: SwitcherStore,
+        initialization: FirstRunInitialization,
+        popoverState: StatusBarPopoverState,
+        onOpenPage: @escaping (Page) -> Void,
+        onOpenEgress: @escaping (String?) -> Void,
+        onCopyEgressIP: @escaping (String) -> Void,
+        onOpenHeartbeat: @escaping () -> Void,
+        onOpenProduct: @escaping (MonitoredProduct) -> Void,
+        onOpenProductAccounts: @escaping (MonitoredProduct) -> Void,
+        onOpenUpdateCenter: @escaping () -> Void,
+        onToggleWindow: @escaping () -> Void,
+        onRefresh: @escaping () -> Void,
+        onQuit: @escaping () -> Void,
+        onRegisterOpenWindow: ((@escaping () -> Void) -> Void)? = nil
+    ) {
+        self.store = store
+        self.switcher = switcher
+        self.initialization = initialization
+        self.popoverState = popoverState
+        self.onOpenPage = onOpenPage
+        self.onOpenEgress = onOpenEgress
+        self.onCopyEgressIP = onCopyEgressIP
+        self.onOpenHeartbeat = onOpenHeartbeat
+        self.onOpenProduct = onOpenProduct
+        self.onOpenProductAccounts = onOpenProductAccounts
+        self.onOpenUpdateCenter = onOpenUpdateCenter
+        self.onToggleWindow = onToggleWindow
+        self.onRefresh = onRefresh
+        self.onQuit = onQuit
+        self.onRegisterOpenWindow = onRegisterOpenWindow
+    }
 
     private var p: Palette { Palette(dark: dark) }
 
@@ -397,6 +433,12 @@ struct StatusBarPopoverView: View {
         .environment(\.locale, displayPrefs.activeLocale)
         .id(displayPrefs.effectiveLanguage.rawValue)
         .preferredColorScheme(dark ? .dark : .light)
+        .onAppear {
+            let openMain = openWindow
+            onRegisterOpenWindow? {
+                openMain(id: "main")
+            }
+        }
     }
 
     private var headerSection: some View {

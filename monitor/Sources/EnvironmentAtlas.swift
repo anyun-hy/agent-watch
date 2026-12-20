@@ -491,25 +491,9 @@ private struct AtlasRegionPlate: View {
 
     var body: some View {
         let region = resolvedRegion
-        let camera = MapCameraPosition.region(region)
         ZStack {
-            Map(position: .constant(camera), interactionModes: []) {
-                Annotation("", coordinate: region.center) {
-                    ZStack {
-                        Circle()
-                            .fill((historical ? p.amber : p.mint).opacity(0.24))
-                            .frame(width: 28, height: 28)
-                        Circle()
-                            .fill(historical ? p.amber : p.mint)
-                            .frame(width: 11, height: 11)
-                            .overlay(Circle().stroke(.white, lineWidth: 2))
-                            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-                    }
-                }
-            }
-            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            EquatableAtlasMapCanvas(region: region, historical: historical, dark: p.dark)
+                .equatable()
 
             VStack {
                 HStack {
@@ -572,6 +556,51 @@ private struct AtlasRegionPlate: View {
         "SE": (59.3293, 18.0686, 8.0),
         "CN": (31.2304, 121.4737, 16.0)
     ]
+}
+
+/// Equatable MapKit wrapper so SwiftUI skips Metal canvas re-evaluation on every
+/// heartbeat snapshot tick when quantized coordinates, span, historical state,
+/// and color scheme have not changed.
+private struct EquatableAtlasMapCanvas: View, Equatable {
+    let region: MKCoordinateRegion
+    let historical: Bool
+    let dark: Bool
+
+    private static func quantize(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int((value * 1000.0).rounded())
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.historical == rhs.historical
+            && lhs.dark == rhs.dark
+            && quantize(lhs.region.center.latitude) == quantize(rhs.region.center.latitude)
+            && quantize(lhs.region.center.longitude) == quantize(rhs.region.center.longitude)
+            && quantize(lhs.region.span.latitudeDelta) == quantize(rhs.region.span.latitudeDelta)
+            && quantize(lhs.region.span.longitudeDelta) == quantize(rhs.region.span.longitudeDelta)
+    }
+
+    var body: some View {
+        let p = Palette(dark: dark)
+        let camera = MapCameraPosition.region(region)
+        Map(position: .constant(camera), interactionModes: []) {
+            Annotation("", coordinate: region.center) {
+                ZStack {
+                    Circle()
+                        .fill((historical ? p.amber : p.mint).opacity(0.24))
+                        .frame(width: 28, height: 28)
+                    Circle()
+                        .fill(historical ? p.amber : p.mint)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                }
+            }
+        }
+        .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 /// Editorial grouping only. No cross-row verdict or newly inferred location.

@@ -980,7 +980,7 @@ fn delegated_channel_reported_execution_failure_keeps_failure_projection() {
 }
 
 #[test]
-fn launch_reuses_fresh_online_detection_within_45s_and_applies_cross_country_slot_passport() {
+fn launch_reuses_fresh_online_detection_within_30m_with_zero_network_probes_and_applies_cross_country_slot_passport() {
     let fixture = Fixture::new();
     let mut global_cfg = agent_watch_core::config::Config {
         guard_enabled: true,
@@ -1122,7 +1122,7 @@ fn launch_reuses_fresh_online_detection_within_45s_and_applies_cross_country_slo
     )
     .unwrap();
 
-    // 1. Fresh (< 45s) `last-environment-detection.json` with matching live egress IP & country
+    // 1. Fresh (< 30m) `last-environment-detection.json` with matching live egress IP & country
     //    must reuse the online sample (`system.audits == 0`) AND pass Slot B's US passport override!
     let mut fast_sys = Fake {
         now: 1000.0,
@@ -1136,15 +1136,69 @@ fn launch_reuses_fresh_online_detection_within_45s_and_applies_cross_country_slo
     assert_eq!(launched["status"], "ok");
     assert_eq!(
         fast_sys.audits, 0,
-        "fresh (<45s) same-context online detection must bypass duplicate full_audit"
+        "fresh (<30m) same-context online detection must bypass duplicate full_audit"
     );
+    assert_eq!(fast_sys.egress_calls, 1);
     assert_eq!(fast_sys.opens, 1);
 
-    // 2. Once `last-environment-detection.json` is older than 45s (`now = 1050.0`), launch MUST
+    // 1b. When daemon supervision (`state/channel-supervision.json`) is fresh (<= 30s), matched,
+    //     and carries matching `live_egress`, launch completes with ZERO network probes (`egress_calls == 0`)!
+    let _ = fs::remove_dir_all(fixture.storage.paths.watch().join("state/sessions"));
+    fixture
+        .storage
+        .atomic_json(
+            &fixture
+                .storage
+                .paths
+                .watch()
+                .join(agent_watch_runtime::channel_policy_status::FRAME_PATH),
+            &json!({
+                "schema": 1,
+                "captured_at": 1595.0,
+                "vpn_supervision": {
+                    "captured_at": 1595.0,
+                    "unavailable_reason": Value::Null,
+                    "vpn_match": { "verdict": "matched" }
+                },
+                "live_egress": {
+                    "ip": "98.45.10.22",
+                    "country": "US",
+                    "city": "Seattle",
+                    "asn": "AS7922",
+                    "is_hosting": false,
+                    "observed_at": 1595.0,
+                    "vpn_mode": "rule",
+                    "selected_node": "US-Seattle",
+                    "proxy_chain": ["US-Seattle"],
+                    "context_id": "ctx",
+                    "vpn_epoch_id": "epoch-1"
+                }
+            }),
+        )
+        .unwrap();
+    let mut zero_probe_sys = Fake {
+        now: 1600.0,
+        ip: "98.45.10.22",
+        country: "US",
+        ..Fake::default()
+    };
+    let zero_launched = Controller::new(fixture.storage.clone())
+        .launch_for_claude_slot(&mut zero_probe_sys, Some("B"))
+        .unwrap();
+    assert_eq!(zero_launched["status"], "ok");
+    assert_eq!(zero_probe_sys.audits, 0);
+    assert_eq!(
+        zero_probe_sys.egress_calls, 0,
+        "fresh matched daemon live_egress must skip system.egress() for 0 network requests"
+    );
+    assert_eq!(zero_probe_sys.opens, 1);
+
+    // 2. Once `last-environment-detection.json` is older than 30m (`now = 2850.0`), launch MUST
     //    fall back to `system.full_audit()` (`system.audits == 1`)!
     let _ = fs::remove_dir_all(fixture.storage.paths.watch().join("state/sessions"));
+    fixture.receipts(2850.0);
     let mut stale_sys = Fake {
-        now: 1050.0,
+        now: 2850.0,
         ip: "1.1.1.1",
         country: "JP",
         ..Fake::default()
@@ -1155,6 +1209,47 @@ fn launch_reuses_fresh_online_detection_within_45s_and_applies_cross_country_slo
     assert_eq!(stale_launched["status"], "ok");
     assert_eq!(
         stale_sys.audits, 1,
-        "stale (>45s) detection must fall back to full_audit"
+        "stale (>30m) detection must fall back to full_audit"
     );
+}
+
+#[test]
+fn chatgpt_bundle_mode_normal_launch_on_slot_b_never_creates_legacy_secondary_profile_dirs() {
+    use agent_watch_core::processes::{Kind, LaunchTarget};
+    use agent_watch_runtime::accounts::chatgpt::Slot;
+    let fixture = Fixture::new();
+    let storage = &fixture.storage;
+    let codex_dir = storage.paths.home.join(".codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::write(
+        codex_dir.join("auth.json"),
+        br#"{"tokens":{"account_id":"acc-b","refresh_token":"rt-test-b"}}"#,
+    )
+    .unwrap();
+    let _ = agent_watch_runtime::accounts::chatgpt_bundle::save_chatgpt_bundle(
+        storage,
+        Slot::B,
+        None,
+    )
+    .unwrap();
+
+    let controller = Controller::new(storage.clone());
+    let mut system = Fake {
+        target: LaunchTarget::ChatgptDesktop,
+        root_kind: Some(Kind::OpenaiMain),
+        running: false,
+        ..Fake::default()
+    };
+    let receipt = controller.launch(&mut system).unwrap();
+    assert_eq!(receipt["status"], "ok");
+    assert_eq!(system.opens, 1);
+
+    // Secondary legacy profile directories (`p1..p3`) must NOT be created in bundle mode!
+    let container = agent_watch_runtime::encrypted_vault::container_root(storage);
+    for legacy_dir in ["p1", "p2", "p3"] {
+        assert!(
+            !container.join(legacy_dir).exists(),
+            "bundle mode launch on Slot B/C/D must never prepare legacy secondary profile {legacy_dir}"
+        );
+    }
 }

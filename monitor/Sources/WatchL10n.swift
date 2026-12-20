@@ -54,7 +54,26 @@ enum WatchLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var lprojName: String { localeIdentifier }
 
+    private static let systemLangLock = NSLock()
+    private static var cachedSystemLanguage: WatchLanguage = computeSystemLanguage()
+
     static func resolveSystemLanguage() -> WatchLanguage {
+        systemLangLock.lock()
+        let lang = cachedSystemLanguage
+        systemLangLock.unlock()
+        return lang
+    }
+
+    @discardableResult
+    static func refreshSystemLanguageCache() -> WatchLanguage {
+        let computed = computeSystemLanguage()
+        systemLangLock.lock()
+        cachedSystemLanguage = computed
+        systemLangLock.unlock()
+        return computed
+    }
+
+    private static func computeSystemLanguage() -> WatchLanguage {
         for pref in Locale.preferredLanguages {
             let lower = pref.lowercased()
             if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
@@ -84,13 +103,38 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var cachedLanguage: WatchLanguage
+    private var cachedSystemEffective: WatchLanguage
+    private var effectiveLanguageRawByte: UInt8
     private var bundleCache: [String: Bundle] = [:]
+    private var localeChangeToken: NSObjectProtocol?
+
+    private static func rawByte(for lang: WatchLanguage) -> UInt8 {
+        switch lang {
+        case .zhHans, .system: return 0
+        case .zhHant: return 1
+        case .en: return 2
+        case .ja: return 3
+        case .ko: return 4
+        }
+    }
+
+    private static func langFromByte(_ byte: UInt8) -> WatchLanguage {
+        switch byte {
+        case 1: return .zhHant
+        case 2: return .en
+        case 3: return .ja
+        case 4: return .ko
+        default: return .zhHans
+        }
+    }
 
     @Published var language: WatchLanguage {
         didSet {
             guard oldValue != language else { return }
             stateLock.lock()
             cachedLanguage = language
+            let eff = (language == .system) ? cachedSystemEffective : language
+            effectiveLanguageRawByte = Self.rawByte(for: eff)
             stateLock.unlock()
             UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
             Self.applyAppleLanguagesOverride(for: language)
@@ -103,9 +147,38 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
     private init() {
         let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
             .flatMap(WatchLanguage.init(rawValue:)) ?? .system
+        let sysLang = WatchLanguage.refreshSystemLanguageCache()
         self.cachedLanguage = savedLang
+        self.cachedSystemEffective = sysLang
+        let eff = (savedLang == .system) ? sysLang : savedLang
+        self.effectiveLanguageRawByte = Self.rawByte(for: eff)
         self.language = savedLang
         Self.applyAppleLanguagesOverride(for: savedLang)
+        self.localeChangeToken = NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            let updatedSys = WatchLanguage.refreshSystemLanguageCache()
+            self.stateLock.lock()
+            let changed = (self.cachedSystemEffective != updatedSys)
+            self.cachedSystemEffective = updatedSys
+            let isSystem = (self.cachedLanguage == .system)
+            if isSystem {
+                self.effectiveLanguageRawByte = Self.rawByte(for: updatedSys)
+            }
+            self.stateLock.unlock()
+            if changed && isSystem {
+                self.revision &+= 1
+            }
+        }
+    }
+
+    deinit {
+        if let localeChangeToken {
+            NotificationCenter.default.removeObserver(localeChangeToken)
+        }
     }
 
     static func syncLaunchLanguageDefaults() {
@@ -128,9 +201,9 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
         return cachedLanguage
     }
 
+    @inline(__always)
     var effectiveLanguage: WatchLanguage {
-        let setting = currentLanguageSetting
-        return setting == .system ? WatchLanguage.resolveSystemLanguage() : setting
+        Self.langFromByte(effectiveLanguageRawByte)
     }
 
     var activeLocale: Locale {
@@ -158,7 +231,9 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
 
 enum WatchL10n {
     private static let cacheLock = NSLock()
-    private static var dynamicCache: [String: String] = [:]
+    private static let maxDynamicCacheEntries = 4096
+    private static var dynamicCacheCurrent: [String: String] = [:]
+    private static var dynamicCachePrevious: [String: String] = [:]
     private static var dynamicCacheLang: WatchLanguage = .zhHans
 
     private static let zhHantTermPairs: [(String, String)] = [
@@ -231,21 +306,29 @@ enum WatchL10n {
 
         cacheLock.lock()
         if dynamicCacheLang != lang {
-            dynamicCache.removeAll(keepingCapacity: true)
+            dynamicCacheCurrent.removeAll(keepingCapacity: true)
+            dynamicCachePrevious.removeAll(keepingCapacity: true)
             dynamicCacheLang = lang
-        } else if let cached = dynamicCache[raw] {
+        } else if let cached = dynamicCacheCurrent[raw] {
             cacheLock.unlock()
             return cached
+        } else if let older = dynamicCachePrevious[raw] {
+            dynamicCacheCurrent[raw] = older
+            cacheLock.unlock()
+            return older
         }
         cacheLock.unlock()
 
         let resolved = translateUncached(raw, lang: lang)
 
         cacheLock.lock()
-        if dynamicCache.count >= 2048 {
-            dynamicCache.removeAll(keepingCapacity: true)
+        if dynamicCacheLang == lang {
+            if dynamicCacheCurrent.count >= maxDynamicCacheEntries {
+                dynamicCachePrevious = dynamicCacheCurrent
+                dynamicCacheCurrent.removeAll(keepingCapacity: true)
+            }
+            dynamicCacheCurrent[raw] = resolved
         }
-        dynamicCache[raw] = resolved
         cacheLock.unlock()
         return resolved
     }

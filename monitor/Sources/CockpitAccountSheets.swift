@@ -607,6 +607,12 @@ struct UnifiedProductAccountCard: View {
             }
 
         case .cli(let prod):
+            let targetArg = prod == .claude ? "claude-cli" : "codex-cli"
+            await store.perform(["checkdetail", "--online", "--require-ready", "--target", targetArg], refresh: false)
+            if store.failure {
+                launchRequest = req
+                return
+            }
             switch store.launchControlledCLIInTerminal(prod, preferredTerminal: preferredTerminal) {
             case .success:
                 monitor?.refresh(manual: true)
@@ -1044,7 +1050,7 @@ struct UnifiedProductAccountCard: View {
                   ? "检测到未纳入 Seatbelt 沙箱的裸启 \(moduleTitle) 实例；点击先优雅退出保存数据，再受控启动。"
                   : (controlledDesktop
                      ? "\(moduleTitle) 桌面端已在受控沙箱内运行；如需终端启动 CLI 或查看安全预检请点右侧菜单。"
-                     : "环境与守护新鲜就绪时 <1s 免弹窗直通受控启动；若存在风险则自动开启安全预检自愈。"))
+                     : "网络上下文与守护未变时免二次审查秒起；若出口切换或存在风险则自动开启安全预检自愈。"))
 
             Menu {
                 if unprotectedDesktop {

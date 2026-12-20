@@ -58,24 +58,33 @@ struct GraphLaunchButton: View {
     @ObservedObject var processControl: AIProcessControl
     let p: Palette
     @State private var preflightRequest: CockpitLaunchRequest?
+    @State private var fastLaunching = false
 
     var body: some View {
         Group {
             let target = GraphLaunchTarget(product: product)
             let reason = buttonBlockReason(for: target, at: monitor.now)
-            let isEnabled = reason == nil && !switcher.busy && !processControl.busy
+            let isBusy = switcher.busy || fastLaunching
+            let isEnabled = reason == nil && !isBusy && !processControl.busy
             Button {
-                preflightRequest = .desktop(product)
+                triggerLaunch(target: target)
             } label: {
-                Label(switcher.busy ? "正在检查" : "受控启动 \(target.title)", systemImage: "play.fill")
-                    .font(WatchTypography.caption.weight(.medium)).padding(.horizontal, 12).frame(height: 32)
-                    .foregroundStyle(isEnabled ? (p.dark ? Color.black : Color.white) : p.secondary)
-                    .background(isEnabled ? p.mint : p.elevated, in: RoundedRectangle(cornerRadius: 8))
+                HStack(spacing: 6) {
+                    if isBusy {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "play.fill")
+                    }
+                    Text(tr(isBusy ? "正在启动…" : "受控启动 \(target.title)"))
+                }
+                .font(WatchTypography.caption.weight(.medium)).padding(.horizontal, 12).frame(height: 32)
+                .foregroundStyle(isEnabled ? (p.dark ? Color.black : Color.white) : p.secondary)
+                .background(isEnabled ? p.mint : p.elevated, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
             .disabled(!isEnabled)
-            .help(reason ?? "点击打开 5 项实时安全预检单，全部通过后才可受控启动。")
-            .accessibilityHint(reason ?? "启动前必须通过 5 项实时环境与网关安全预检。")
+            .help(reason ?? "环境与守护未变时免弹窗直通受控启动；若上下文变更或存在风险则自动开启安全预检。")
+            .accessibilityHint(reason ?? "网络上下文未变时直通受控启动，必要时自动打开安全预检单。")
         }
         .sheet(item: $preflightRequest) { req in
             MandatoryLaunchPreflightSheet(
@@ -87,6 +96,28 @@ struct GraphLaunchButton: View {
                 onCancel: { preflightRequest = nil }
             )
             .watchDisplayEnvironment()
+        }
+    }
+
+    @MainActor
+    private func triggerLaunch(target: GraphLaunchTarget) {
+        guard !fastLaunching, !switcher.busy, !processControl.busy else { return }
+        if monitor.unmanagedPids(for: product).isEmpty,
+           switcher.canFastPathControlledLaunch(product: product, targetSlot: nil, monitor: monitor) {
+            Task { @MainActor in
+                guard !fastLaunching, !switcher.busy else { return }
+                fastLaunching = true
+                defer { fastLaunching = false }
+                switcher.dismissMessage()
+                await switcher.perform(target.arguments)
+                if switcher.failure {
+                    preflightRequest = .desktop(product)
+                } else {
+                    monitor.refresh(manual: true)
+                }
+            }
+        } else {
+            preflightRequest = .desktop(product)
         }
     }
 

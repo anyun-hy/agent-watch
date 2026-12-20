@@ -151,3 +151,23 @@ fn percent_encode(bytes: &[u8], slash: bool) -> String {
     }
     encoded
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_allows_modern_lts_node_versions_with_register_hooks() {
+        let boot = include_str!("node_entry_bootstrap.mjs");
+        assert!(
+            !boot.contains("!== \"26\""),
+            "bootstrap must not hard-lock Node major version to 26"
+        );
+        assert!(
+            boot.contains("nodeMajor < 22") && boot.contains("typeof registerHooks !== \"function\""),
+            "bootstrap must accept Node >= 22 LTS whenever registerHooks is available"
+        );
+        let encoded = percent_encode(boot.as_bytes(), false);
+        assert!(!encoded.is_empty());
+    }
+}

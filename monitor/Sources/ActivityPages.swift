@@ -119,6 +119,7 @@ struct EventTimelinePage: View {
     @State private var showOperationLog = false
     @State private var dismissedBackendLogNotice = false
     @ObservedObject private var diagnosticLog = DiagnosticLogStatus.shared
+    @ObservedObject private var leakTrace = LeakDiagnosticTrace.shared
 
     private let filters = ["关键", "需关注", "网络", "进程", "采样", "全部"]
 
@@ -173,10 +174,20 @@ struct EventTimelinePage: View {
                     }.padding(.top, 12)
                 }
                 if let error = diagnosticLog.error {
-                    InlineNotice(title: "前台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p).padding(.top, 12)
+                    HStack(alignment: .top, spacing: 8) {
+                        InlineNotice(title: "前台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+                        Button { diagnosticLog.clearError() } label: {
+                            Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
+                        }.buttonStyle(.borderless).accessibilityLabel("关闭警告").padding(.top, 10)
+                    }.padding(.top, 12)
                 }
-                if LeakDiagnosticTrace.shared.error != nil {
-                    InlineNotice(title: "检测过程日志不完整", detail: "本次运行曾发生检测过程日志写入失败，部分历史可能缺失。", symbol: "exclamationmark.triangle", tint: p.amber, p: p).padding(.top, 12)
+                if leakTrace.error != nil {
+                    HStack(alignment: .top, spacing: 8) {
+                        InlineNotice(title: "检测过程日志不完整", detail: "本次运行曾发生检测过程日志写入失败，部分历史可能缺失。", symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+                        Button { leakTrace.clearError() } label: {
+                            Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
+                        }.buttonStyle(.borderless).accessibilityLabel("关闭警告").padding(.top, 10)
+                    }.padding(.top, 12)
                 }
                 if let notice = store.notificationAccess.notice {
                     HStack {

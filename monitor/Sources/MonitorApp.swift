@@ -600,6 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var statusBarController: StatusBarController?
     private weak var boundStore: MonitorStore?
     private weak var boundInitialization: FirstRunInitialization?
+    private var boundOpenMainWindow: (() -> Void)?
     static func notificationPage(_ target: String?) -> Page? {
         let pages: [String: Page] = [
             "events": .events,
@@ -615,6 +616,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         boundStore = store
         boundInitialization = initialization
         statusBarController?.bind(store: store, initialization: initialization)
+    }
+    @MainActor func registerOpenMainWindow(_ action: @escaping () -> Void) {
+        boundOpenMainWindow = action
+        statusBarController?.openMainWindowScene = action
+    }
+    @MainActor func openMainWindow() {
+        statusBarController?.showMainWindow()
     }
     func applicationWillFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
@@ -634,6 +642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.activate(ignoringOtherApps: true)
         applyAppearance()
         let controller = StatusBarController()
+        controller.openMainWindowScene = boundOpenMainWindow
         if let boundStore, let boundInitialization {
             controller.bind(store: boundStore, initialization: boundInitialization)
         }
@@ -662,8 +671,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         DispatchQueue.main.async {
             self.notificationTarget = target
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
+            if let controller = self.statusBarController {
+                controller.showMainWindow()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first(where: { $0.canBecomeKey })?.makeKeyAndOrderFront(nil)
+            }
             completionHandler()
         }
     }
@@ -671,9 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // collapses it into the status item instead of terminating the app.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !StatusBarController.mainWindowVisible() {
-            statusBarController?.showMainWindow()
-        }
+        statusBarController?.showMainWindow()
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -759,6 +770,30 @@ private struct MainWindowLayoutNormalizer: NSViewRepresentable {
 }
 
 #if !UI_REVIEW
+private struct MainWindowSceneRootView: View {
+    @ObservedObject var store: MonitorStore
+    @ObservedObject var initialization: FirstRunInitialization
+    @ObservedObject var delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        MonitorEntryView(store: store, initialization: initialization)
+            .watchDisplayEnvironment()
+            .onAppear {
+                let openMain = openWindow
+                delegate.registerOpenMainWindow {
+                    openMain(id: "main")
+                }
+                delegate.attachStatusBar(store: store, initialization: initialization)
+            }
+            .onReceive(delegate.$notificationTarget) { target in
+                guard let page = AppDelegate.notificationPage(target) else { return }
+                UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
+                store.page = page
+            }
+    }
+}
+
 struct AgentWatchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store: MonitorStore
@@ -773,17 +808,8 @@ struct AgentWatchApp: App {
             saveCompletion: { try storage.complete() }))
     }
     var body: some Scene {
-        WindowGroup("Agent Watch") {
-            MonitorEntryView(store: store, initialization: initialization)
-                .watchDisplayEnvironment()
-                .onAppear {
-                    delegate.attachStatusBar(store: store, initialization: initialization)
-                }
-                .onReceive(delegate.$notificationTarget) { target in
-                    guard let page = AppDelegate.notificationPage(target) else { return }
-                    UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
-                    store.page = page
-                }
+        Window("Agent Watch", id: "main") {
+            MainWindowSceneRootView(store: store, initialization: initialization, delegate: delegate)
         }
             .defaultSize(width: 1280, height: 840)
             .windowStyle(.titleBar)
@@ -816,7 +842,9 @@ struct AgentWatchApp: App {
                 }
                 CommandGroup(replacing: .appSettings) {
                     Button(tr("保护与设置…")) {
+                        UserDefaults.standard.set(Page.protection.rawValue, forKey: "selectedPage")
                         store.page = .protection
+                        delegate.openMainWindow()
                     }
                     .keyboardShortcut(",", modifiers: .command)
                     .disabled(!initialization.entered)
@@ -825,9 +853,19 @@ struct AgentWatchApp: App {
                 CommandMenu(tr("页面")) {
                     ForEach(Array(Page.orderedPages.enumerated()), id: \.element) { index, page in
                         if index < 9 {
-                            Button(tr(page.rawValue)) { store.page = page }
-                                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                        } else { Button(tr(page.rawValue)) { store.page = page } }
+                            Button(tr(page.rawValue)) {
+                                UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
+                                store.page = page
+                                delegate.openMainWindow()
+                            }
+                            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                        } else {
+                            Button(tr(page.rawValue)) {
+                                UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
+                                store.page = page
+                                delegate.openMainWindow()
+                            }
+                        }
                     }.disabled(!initialization.entered)
                 }
                 CommandMenu(tr("显示与语言")) {

@@ -860,11 +860,6 @@ struct VpnNodesPage: View {
         .task(id: store.selectedNodeID) {
             guard !store.isFixture, store.selectedNodeID != nil else { return }
             await store.refreshSelectedNodeLatency(silent: true)
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard !Task.isCancelled else { break }
-                await store.refreshSelectedNodeLatency(silent: true)
-            }
         }
     }
 

@@ -5,7 +5,7 @@ import Darwin
 /// A bounded per-process trace, separate from the deduplicated event history.
 /// The event vocabulary is fixed and no network or account values are accepted.
 @MainActor
-final class LeakDiagnosticTrace {
+final class LeakDiagnosticTrace: ObservableObject {
     static let shared = LeakDiagnosticTrace()
     private static let allowed: Set<String> = [
         "schedule_ready", "schedule_running", "schedule_context_missing", "schedule_source_manual",
@@ -25,7 +25,7 @@ final class LeakDiagnosticTrace {
     private var directoryFD: Int32 = -1
     private var count = 0
     private let limit: Int
-    private(set) var error: String?
+    @Published private(set) var error: String?
     private var lastSchedule: [String: (String, Date)] = [:]
 
     init(directory: URL? = FileManager.default.homeDirectoryForCurrentUser
@@ -94,6 +94,10 @@ final class LeakDiagnosticTrace {
             try? file?.close(); file = nil
         }
     }
+
+    func clearError() {
+        error = nil
+    }
 }
 
 /// This deliberately cannot carry an address, URL, account, token, or error message.
@@ -142,6 +146,10 @@ struct ReceiptDiagnosticInput: Encodable, Sendable {
 @MainActor final class DiagnosticLogStatus: ObservableObject {
     static let shared = DiagnosticLogStatus()
     @Published var error: String?
+
+    func clearError() {
+        error = nil
+    }
 }
 
 private final class DiagnosticSubmissionLimit: @unchecked Sendable {

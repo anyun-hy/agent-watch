@@ -16,9 +16,8 @@ struct MonitorPublications: OptionSet {
         "state/guard-service-heartbeat.json": .service,
         "switcher/guard-heartbeat.json": .service,
         "switcher/config.json": .service,
-        "switcher/events.jsonl": .history, "switcher/events.previous.jsonl": .history,
-        "switcher/traffic-events.jsonl": .history, "switcher/traffic-events.previous.jsonl": .history,
-        "switcher/diagnostic-events.jsonl": .history, "switcher/diagnostic-events.previous.jsonl": .history
+        "switcher/events.jsonl": .history,
+        "switcher/events.previous.jsonl": .history
     ]
 }
 

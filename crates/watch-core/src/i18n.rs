@@ -46,8 +46,16 @@ impl UiLanguage {
     }
 }
 
+#[inline]
 fn contains_cjk(s: &str) -> bool {
-    s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c))
+    if s.is_ascii() {
+        return false;
+    }
+    s.chars().any(|c| {
+        ('\u{4E00}'..='\u{9FFF}').contains(&c)
+            || ('\u{3400}'..='\u{4DBF}').contains(&c)
+            || ('\u{F900}'..='\u{FAFF}').contains(&c)
+    })
 }
 
 fn lookup_exact(raw: &str, lang: UiLanguage) -> Option<&'static str> {
@@ -167,7 +175,11 @@ fn localize_inner(raw: &str, lang: UiLanguage, depth: u8) -> String {
     raw.to_string()
 }
 
+#[inline]
 pub fn localize_str(raw: &str, lang: UiLanguage) -> String {
+    if lang == UiLanguage::ZhHans || raw.is_empty() || raw.is_ascii() || !contains_cjk(raw) {
+        return raw.to_string();
+    }
     localize_inner(raw, lang, 0)
 }
 
@@ -212,16 +224,24 @@ fn localize_value_recursive(value: &mut Value, parent_key: Option<&str>, lang: U
                 // `probe.error` and `last_error` are human-readable error strings when String,
                 // whereas `code` / `error_code` / `verdict` / `state` / `mode` / `status` are machine tokens.
                 if let Value::String(s) = v {
-                    if is_display_field_key(k)
-                        || ((k == "error" || k == "last_error" || k == "current" || k == "expected")
-                            && contains_cjk(s)
-                            && parent_key != Some("vpn_expectation")
-                            && parent_key != Some("saved_expectation")
-                            && parent_key != Some("candidate_expectation"))
+                    if !s.is_empty()
+                        && !s.is_ascii()
+                        && ((is_display_field_key(k) && contains_cjk(s))
+                            || ((k == "error"
+                                || k == "last_error"
+                                || k == "current"
+                                || k == "expected")
+                                && contains_cjk(s)
+                                && parent_key != Some("vpn_expectation")
+                                && parent_key != Some("saved_expectation")
+                                && parent_key != Some("candidate_expectation")))
                     {
-                        *s = localize_str(s, lang);
+                        let localized = localize_inner(s, lang, 0);
+                        if localized != *s {
+                            *s = localized;
+                        }
                     }
-                } else {
+                } else if matches!(v, Value::Object(_) | Value::Array(_)) {
                     localize_value_recursive(v, Some(k.as_str()), lang);
                 }
             }
@@ -233,10 +253,13 @@ fn localize_value_recursive(value: &mut Value, parent_key: Option<&str>, lang: U
             );
             for item in items.iter_mut() {
                 if let Value::String(s) = item {
-                    if is_string_list_display && contains_cjk(s) {
-                        *s = localize_str(s, lang);
+                    if is_string_list_display && !s.is_empty() && !s.is_ascii() && contains_cjk(s) {
+                        let localized = localize_inner(s, lang, 0);
+                        if localized != *s {
+                            *s = localized;
+                        }
                     }
-                } else {
+                } else if matches!(item, Value::Object(_) | Value::Array(_)) {
                     localize_value_recursive(item, parent_key, lang);
                 }
             }
@@ -323,6 +346,19 @@ mod tests {
         for lang in [UiLanguage::ZhHant, UiLanguage::Ja, UiLanguage::Ko] {
             let out = localize_str("受控启动", lang);
             assert!(!out.is_empty());
+        }
+
+        // Pure English / non-CJK strings must immediately return unmodified on all locales.
+        for ascii in ["", "Ready · 127.0.0.1:1023", "Node v22.14.0 LTS"] {
+            for lang in [
+                UiLanguage::ZhHans,
+                UiLanguage::ZhHant,
+                UiLanguage::En,
+                UiLanguage::Ja,
+                UiLanguage::Ko,
+            ] {
+                assert_eq!(localize_str(ascii, lang), ascii);
+            }
         }
     }
 }

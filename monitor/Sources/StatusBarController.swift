@@ -113,6 +113,8 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private var localEventMonitor: Any?
     private var refreshFeedbackResetTask: Task<Void, Never>?
     private var copyFeedbackResetTask: Task<Void, Never>?
+    var openMainWindowScene: (() -> Void)?
+    private var popoverOpenMainWindowFallback: (() -> Void)?
 
     override init() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -131,6 +133,9 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             self, selector: #selector(handleWindowKey(_:)),
             name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWindowKey(_:)),
+            name: NSWindow.didBecomeMainNotification, object: nil)
+        NotificationCenter.default.addObserver(
             self, selector: #selector(handleWindowVisibilityChanged(_:)),
             name: NSWindow.didMiniaturizeNotification, object: nil)
         NotificationCenter.default.addObserver(
@@ -139,6 +144,9 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleWindowVisibilityChanged(_:)),
             name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleAppResignActive(_:)),
             name: NSApplication.didResignActiveNotification, object: nil)
@@ -173,7 +181,10 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             onOpenUpdateCenter: { [weak self] in self?.openUpdateCenter() },
             onToggleWindow: { [weak self] in self?.toggleMainWindowFromPopover() },
             onRefresh: { [weak self] in self?.refreshNow() },
-            onQuit: { [weak self] in self?.quitFromMenu() }
+            onQuit: { [weak self] in self?.quitFromMenu() },
+            onRegisterOpenWindow: { [weak self] action in
+                self?.popoverOpenMainWindowFallback = action
+            }
         )
         .watchDisplayEnvironment()
         let hosting = PopoverFirstMouseHostingController(rootView: content)
@@ -295,12 +306,19 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     // MARK: window adoption
 
-    /// The main SwiftUI window is titled and far larger than the 1x1 offscreen
-    /// sampling hosts and transient menu bar popover windows.
+    /// Identifies the single-instance SwiftUI `Window("Agent Watch", id: "main")`
+    /// while remaining compatible with legacy titled main windows and filtering out
+    /// panels, sheets, offscreen sampling hosts, and menu bar popover windows.
     static func isMainWindow(_ window: NSWindow) -> Bool {
-        guard !(window is NSPanel) else { return false }
+        guard !(window is NSPanel), window.sheetParent == nil else { return false }
+        if let rawID = window.identifier?.rawValue,
+           (rawID == "main" || rawID.hasPrefix("main-AppWindow")) {
+            return true
+        }
         let typeName = NSStringFromClass(type(of: window))
-        if typeName.contains("Popover") || typeName.contains("StatusBar") { return false }
+        if typeName.contains("Popover") || typeName.contains("StatusBar") || typeName.contains("MenuBar") {
+            return false
+        }
         return window.canBecomeMain && window.frame.width > 100
     }
 
@@ -319,6 +337,12 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         syncMainWindowVisibility()
     }
 
+    @objc private func handleWindowWillClose(_ note: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.syncMainWindowVisibility()
+        }
+    }
+
     private func syncMainWindowVisibility() {
         let visible = Self.mainWindowVisible()
         if popoverState.isMainWindowVisible != visible {
@@ -332,13 +356,33 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func adopt(_ window: NSWindow) {
         guard Self.isMainWindow(window) else { return }
-        window.delegate = self
+        if window.delegate == nil {
+            window.delegate = self
+        }
         window.isRestorable = false
         window.tabbingMode = .disallowed
+        if let closeButton = window.standardWindowButton(.closeButton),
+           closeButton.target !== self {
+            closeButton.target = self
+            closeButton.action = #selector(handleMainWindowCloseButton(_:))
+        }
         if window.isMiniaturized {
             window.deminiaturize(nil)
             window.orderOut(nil)
         }
+    }
+
+    @objc private func handleMainWindowCloseButton(_ sender: NSButton) {
+        guard let window = sender.window else { return }
+        if quitting || !Self.isMainWindow(window) {
+            window.close()
+            return
+        }
+        if window.attachedSheet != nil {
+            return
+        }
+        window.orderOut(nil)
+        syncMainWindowVisibility()
     }
 
     // MARK: status item interactions
@@ -510,10 +554,17 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func openUpdateCenter() {
         closePopover()
+        let wasVisible = Self.mainWindowVisible()
         showMainWindow()
         if let store, initialization?.entered == true {
             if store.switcher.updateStatus?.isAvailable == true {
-                store.showUpdateSheet = true
+                if wasVisible || Self.mainWindowVisible() {
+                    store.showUpdateSheet = true
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        store.showUpdateSheet = true
+                    }
+                }
             } else {
                 UserDefaults.standard.set(Page.protection.rawValue, forKey: "selectedPage")
                 store.page = .protection
@@ -589,14 +640,54 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     @objc func showMainWindow() {
         closePopover()
-        adoptWindows()
-        guard let window = NSApp.windows.first(where: { Self.isMainWindow($0) }) else { return }
+        NSApp.setActivationPolicy(.regular)
         NSRunningApplication.current.activate(options: [.activateAllWindows])
         NSApp.activate(ignoringOtherApps: true)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
-        syncMainWindowVisibility()
+        adoptWindows()
+
+        if let window = NSApp.windows.first(where: { Self.isMainWindow($0) }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+            adopt(window)
+            syncMainWindowVisibility()
+            if Self.mainWindowVisible() {
+                return
+            }
+        }
+
+        if let openScene = openMainWindowScene {
+            openScene()
+        } else {
+            popoverOpenMainWindowFallback?()
+        }
+        activateReopenedMainWindow(remainingAttempts: 4)
+    }
+
+    private func activateReopenedMainWindow(remainingAttempts: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.adoptWindows()
+            if let window = NSApp.windows.first(where: { Self.isMainWindow($0) }) {
+                NSApp.setActivationPolicy(.regular)
+                NSRunningApplication.current.activate(options: [.activateAllWindows])
+                NSApp.activate(ignoringOtherApps: true)
+                if window.isMiniaturized { window.deminiaturize(nil) }
+                window.makeKeyAndOrderFront(nil)
+                window.orderFrontRegardless()
+                self.adopt(window)
+                self.syncMainWindowVisibility()
+            } else if remainingAttempts > 1 {
+                if remainingAttempts == 3, self.openMainWindowScene != nil {
+                    self.popoverOpenMainWindowFallback?()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                    self?.activateReopenedMainWindow(remainingAttempts: remainingAttempts - 1)
+                }
+            } else {
+                self.syncMainWindowVisibility()
+            }
+        }
     }
 
     @objc func hideMainWindow() {

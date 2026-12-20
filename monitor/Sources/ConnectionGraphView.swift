@@ -937,7 +937,7 @@ private struct FlowRibbon: View {
     private var shouldAnimate: Bool { animate && observed && appActive && windowVisible }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !shouldAnimate)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 4.0, paused: !shouldAnimate)) { context in
             let progress = shouldAnimate
                 ? CGFloat((context.date.timeIntervalSinceReferenceDate * 0.22).truncatingRemainder(dividingBy: 1))
                 : 0

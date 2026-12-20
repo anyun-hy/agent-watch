@@ -407,7 +407,8 @@ impl Controller {
         owner: &ProcessIdentity,
         explicit_slot: Option<&str>,
     ) -> Result<(Value, Value)> {
-        const FRESH_DETECTION_REUSE_TTL_SECS: f64 = 45.0;
+        const FRESH_DETECTION_REUSE_TTL_SECS: f64 = 1800.0;
+        const DAEMON_SUPERVISION_FRESH_TTL_SECS: f64 = 30.0;
         let target = system.launch_target();
         let passport = crate::slot_passport_store::resolve_effective_slot_passport(
             &self.storage,
@@ -461,8 +462,80 @@ impl Controller {
                     .and_then(Value::as_str)
                     .is_some_and(|ip| !ip.is_empty());
             if cached_fresh {
-                let probe_egress = system.egress();
-                let probe_now = system.now();
+                let daemon_live_egress = {
+                    let frame = crate::channel_policy_status::read_frame(&self.storage);
+                    let frame_fresh = frame["captured_at"].as_f64().is_some_and(|at| {
+                        at.is_finite()
+                            && at > 0.0
+                            && (-2.0..=DAEMON_SUPERVISION_FRESH_TTL_SECS).contains(&(pre_now - at))
+                    });
+                    let vpn_sup = &frame["vpn_supervision"];
+                    let vpn_matched = vpn_sup.is_object()
+                        && vpn_sup["unavailable_reason"].is_null()
+                        && vpn_sup
+                            .pointer("/vpn_match/verdict")
+                            .and_then(Value::as_str)
+                            == Some("matched");
+                    if frame_fresh && vpn_matched {
+                        frame.get("live_egress").and_then(|live| {
+                            let live_obs = live.get("observed_at").and_then(Value::as_f64)?;
+                            if !live_obs.is_finite()
+                                || live_obs <= 0.0
+                                || !(-2.0..=agent_watch_core::session::GUARD_EGRESS_TTL)
+                                    .contains(&(pre_now - live_obs))
+                            {
+                                return None;
+                            }
+                            let ip = live.get("ip").and_then(Value::as_str)?.trim();
+                            let country = live.get("country").and_then(Value::as_str)?.trim();
+                            let live_ctx = live
+                                .get("context_id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())?;
+                            if ip.is_empty()
+                                || country.is_empty()
+                                || Some(ip)
+                                    != cached.pointer("/egress_reference/ip").and_then(Value::as_str)
+                                || Some(country)
+                                    != cached
+                                        .pointer("/egress_reference/country")
+                                        .and_then(Value::as_str)
+                                || Some(live_ctx) != cached["context_id"].as_str()
+                            {
+                                return None;
+                            }
+                            let mut evidence = live.clone();
+                            if let Some(obj) = evidence.as_object_mut() {
+                                if !obj.contains_key("source") {
+                                    obj.insert(
+                                        "source".into(),
+                                        Value::String("EgressWatch live_egress".into()),
+                                    );
+                                }
+                                if let Some(obs_up) = vpn_sup
+                                    .pointer("/observation/upstream_endpoint")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    obj.entry("upstream_endpoint")
+                                        .or_insert_with(|| Value::String(obs_up.to_owned()));
+                                }
+                            }
+                            Some(evidence)
+                        })
+                    } else {
+                        None
+                    }
+                };
+
+                let (probe_egress, probe_now) = if let Some(live_egress) = daemon_live_egress {
+                    (live_egress, pre_now)
+                } else {
+                    let egress = system.egress();
+                    let now = system.now();
+                    (egress, now)
+                };
                 let obs_at = cached["observed_at"].as_f64().unwrap_or(0.0);
                 let same_egress_and_context = (-2.0..=FRESH_DETECTION_REUSE_TTL_SECS)
                     .contains(&(probe_now - obs_at))
@@ -590,15 +663,33 @@ impl Controller {
         let roots = system.observation_roots()?;
         let profiles = system.supports_chatgpt_profiles();
         let saved = if profiles { chatgpt::selection(&self.storage)? } else { None };
-        let slot = requested.or_else(|| saved.as_ref().map(|s| s.slot)).or(profiles.then_some(Slot::A));
-        let use_bundle_mode = requested.is_some()
-            && (crate::accounts::chatgpt_bundle::read_bundle_state(&self.storage)
-                .active_slot
-                .is_some()
+        let bundle_state = if profiles {
+            Some(crate::accounts::chatgpt_bundle::read_bundle_state(&self.storage))
+        } else {
+            None
+        };
+        let use_bundle_mode = profiles
+            && (bundle_state
+                .as_ref()
+                .is_some_and(|st| st.active_slot.is_some())
                 || self.storage.paths.home.join(".codex/auth.json").is_file()
                 || Slot::ALL
                     .into_iter()
                     .any(|s| crate::accounts::chatgpt_bundle::has_saved_bundle(&self.storage, s)));
+        let active_bundle_slot = bundle_state
+            .as_ref()
+            .and_then(|st| st.active_slot.as_deref())
+            .and_then(|s| Slot::parse(Some(s)).ok());
+        let slot = requested
+            .or_else(|| {
+                if use_bundle_mode {
+                    active_bundle_slot
+                } else {
+                    None
+                }
+            })
+            .or_else(|| saved.as_ref().map(|s| s.slot))
+            .or(profiles.then_some(Slot::A));
         let previous = match (roots.as_slice(), requested) {
             ([], _) => None,
             ([running], Some(wanted)) if running.kind == Kind::OpenaiMain => {
@@ -693,7 +784,13 @@ impl Controller {
                 )?;
             }
         }
-        let profile = slot.map(|slot| Profile::prepare(&self.storage, slot)).transpose()?;
+        let profile = if use_bundle_mode {
+            slot.map(|_| Profile::prepare(&self.storage, Slot::A))
+                .transpose()?
+        } else {
+            slot.map(|slot| Profile::prepare(&self.storage, slot))
+                .transpose()?
+        };
         crate::setup_progress::emit(crate::setup_progress::Phase::VerifyLaunchConditions);
         let profile_pid = if let Some(profile) = &profile {
             Some(system.open_chatgpt_profile(profile)?)

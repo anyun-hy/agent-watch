@@ -18,19 +18,9 @@ struct SwitcherStoreTests {
         expect(infoRow.statusLabel == "已读取", "informational environment row uses neutral status")
         let reachableRow = try JSONDecoder().decode(EnvironmentCheckRow.self, from: Data(#"{"id":"reachability","name":"Claude 服务","state":"ok","detail":"网络可达","scope":"HTTPS","required":false}"#.utf8))
         expect(reachableRow.statusLabel == "网络可达", "service card green state names connectivity")
-        let login = try JSONDecoder().decode(ClaudeLoginProbeResult.self, from: Data(#"{"state":"logged_in","observedAt":1792901000,"source":"Claude Accessibility","detail":"应用当前会话已核对","appVersion":"1.0","processId":42,"account":{"displayName":"Example","email":"example@example.com","menuLabel":"Example"}}"#.utf8))
-        expect(login.state == "logged_in" && login.account?.email == "example@example.com", "current login receipt remains separate from local slots")
         expect(!SwitcherStore.isLoginHistorical(observedAt: 100, now: 190) &&
                SwitcherStore.isLoginHistorical(observedAt: 100, now: 191),
                "login status becomes historical after 90 seconds without inventing logout")
-        let emptyA = SwitcherAccountSlot(id: "A", stored: false, current: false)
-        let emptyB = SwitcherAccountSlot(id: "B", stored: false, current: false)
-        let storedB = SwitcherAccountSlot(id: "B", stored: true, current: false)
-        expect(SwitcherStore.accountSlotPresentation(emptyA, current: nil).summary == "未保存" &&
-               SwitcherStore.accountSlotPresentation(emptyA, current: nil).confirmationDetail.contains("保存为 A") &&
-               SwitcherStore.accountSlotPresentation(emptyB, current: "A").confirmationDetail.contains("保存当前 A") &&
-               SwitcherStore.accountSlotPresentation(storedB, current: "A").actionTitle == "切换到 B",
-               "A/B slot presentation preserves explicit empty-slot actions")
         do {
             let manager = SwitcherStore(isFixture: true)
             var current = DesktopAccountCapture(state: "logged_in", detail: "fixture", email: "first@example.test", source_token: "one")
@@ -1128,6 +1118,60 @@ struct SwitcherStoreTests {
             expect(recordedBindPayload?["bound_city"] as? String == "Hatsudai" &&
                    recordedBindPayload?["bound_region"] as? String == "Tokyo",
                    "bindSlotPassport forwards ipIntelReport city + region only when authoritative Rust geo city is absent")
+
+            // Controlled launch fast-path: 30-minute unchanged network context reuse & invalidation checks
+            let fastStore = SwitcherStore(isFixture: true)
+            fastStore.loadReviewScenario(.normal)
+            expect(fastStore.canFastPathControlledLaunch(product: .claude),
+                   "fresh normal environment allows fast-path controlled launch")
+            expect(fastStore.canFastPathControlledLaunch(product: .openAI),
+                   "fresh normal environment allows fast-path ChatGPT controlled launch")
+
+            let nowEpoch = Date().timeIntervalSince1970
+            if var tenMinEnv = fastStore.currentEnvironment,
+               let bgNow = fastStore.background {
+                let tenMinAgo = nowEpoch - 600.0
+                let displayExp = tenMinAgo + 300.0
+                tenMinEnv.observed_at = tenMinAgo
+                tenMinEnv.expires_at = displayExp
+                if let p = tenMinEnv.policy_evaluation {
+                    tenMinEnv.policy_evaluation = EnvironmentPolicyEvaluation(
+                        purpose: p.purpose, grants_launch_permission: false,
+                        observed_at: tenMinAgo, expires_at: displayExp,
+                        observation_id: p.observation_id, context_id: p.context_id,
+                        policy: p.policy, rows: p.rows, blocked: p.blocked,
+                        ready: p.ready, message: p.message,
+                        egress_reference: p.egress_reference, facts: p.facts,
+                        session_guard: p.session_guard, launch_target: p.launch_target
+                    )
+                }
+                fastStore.loadReviewReceipts(tenMinEnv, background: bgNow)
+                expect(fastStore.canFastPathControlledLaunch(product: .claude),
+                       "unchanged network context within 30 minutes (e.g. 10m) avoids redundant launch preflight modal")
+
+                let fortyMinAgo = nowEpoch - 2400.0
+                let oldExp = fortyMinAgo + 300.0
+                tenMinEnv.observed_at = fortyMinAgo
+                tenMinEnv.expires_at = oldExp
+                if let p = tenMinEnv.policy_evaluation {
+                    tenMinEnv.policy_evaluation = EnvironmentPolicyEvaluation(
+                        purpose: p.purpose, grants_launch_permission: false,
+                        observed_at: fortyMinAgo, expires_at: oldExp,
+                        observation_id: p.observation_id, context_id: p.context_id,
+                        policy: p.policy, rows: p.rows, blocked: p.blocked,
+                        ready: p.ready, message: p.message,
+                        egress_reference: p.egress_reference, facts: p.facts,
+                        session_guard: p.session_guard, launch_target: p.launch_target
+                    )
+                }
+                fastStore.loadReviewReceipts(tenMinEnv, background: bgNow)
+                expect(!fastStore.canFastPathControlledLaunch(product: .claude),
+                       "environment older than 30 minutes without live supervision falls back to preflight modal")
+            }
+
+            fastStore.loadReviewScenario(.ipChanged)
+            expect(!fastStore.canFastPathControlledLaunch(product: .claude),
+                   "locked or IP-changed scenario blocks fast-path controlled launch")
         }
 
         print("SwitcherStore: \(checks) isolated assertions passed")

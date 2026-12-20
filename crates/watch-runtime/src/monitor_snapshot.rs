@@ -175,29 +175,100 @@ pub fn process_rows(round: &ProcessRound, active: &[u32]) -> Vec<Value> {
 }).collect()
 }
 
-fn append_live_failed_instances(store: &StateStore, authority: &Value, round: &ProcessRound, rows: &mut Vec<Value>, now: f64) {
-    use agent_watch_core::{controlled_launch::{ManagedInstanceState, ManagedLaunchInstance}, processes::{Kind, LaunchTarget}};
+fn append_live_failed_instances(
+    store: &StateStore,
+    authority: &Value,
+    round: &ProcessRound,
+    rows: &mut Vec<Value>,
+    now: f64,
+    registry_input: &std::cell::OnceCell<crate::channel_policy_status::ProcessRegistry>,
+) {
+    use agent_watch_core::{
+        controlled_launch::ManagedInstanceState,
+        processes::{Kind, LaunchTarget},
+    };
     if !crate::channel_policy_status::producer_is_current(authority)
-        || !authority["captured_at"].as_f64().is_some_and(|at| now.is_finite() && now >= at - 1.0 && now - at < 10.0) { return; }
-    let raw = store.read_json(&store.paths.watch().join("state/managed-launch-instances.json"), json!([])).unwrap_or(json!([]));
-    for value in raw.as_array().into_iter().flatten() {
-        let Ok(instance) = serde_json::from_value::<ManagedLaunchInstance>(value.clone()) else { continue; };
-        if instance.uid != round.uid || authority["executor_boot_id"].as_str() != Some(instance.executor_boot_id.as_str()) { continue; }
+        || !authority["captured_at"]
+            .as_f64()
+            .is_some_and(|at| now.is_finite() && now >= at - 1.0 && now - at < 10.0)
+    {
+        return;
+    }
+    let (raw, parsed) =
+        registry_input.get_or_init(|| crate::channel_policy_status::read_process_registry(store));
+    let Some(raw_arr) = raw.as_array() else {
+        return;
+    };
+    for (idx, value) in raw_arr.iter().enumerate() {
+        let parsed_owned;
+        let instance = if let Some(inst) = parsed.as_ref().and_then(|list| list.get(idx)) {
+            inst
+        } else if let Ok(inst) =
+            serde_json::from_value::<agent_watch_core::controlled_launch::ManagedLaunchInstance>(
+                value.clone(),
+            )
+        {
+            parsed_owned = inst;
+            &parsed_owned
+        } else {
+            continue;
+        };
+        if instance.uid != round.uid
+            || authority["executor_boot_id"].as_str() != Some(instance.executor_boot_id.as_str())
+        {
+            continue;
+        }
         let visibility = &value["process_visibility"];
-        let Some(at) = visibility["observed_at"].as_f64().filter(|at| at.is_finite() && now >= *at - 1.0 && now - *at < 10.0) else { continue; };
+        let Some(at) = visibility["observed_at"]
+            .as_f64()
+            .filter(|at| at.is_finite() && now >= *at - 1.0 && now - *at < 10.0)
+        else {
+            continue;
+        };
         let root_kind = match instance.target {
-            LaunchTarget::ClaudeDesktop => Kind::ClaudeMain, LaunchTarget::CodexDesktop => Kind::CodexMain,
-            LaunchTarget::ChatgptDesktop => Kind::ChatgptMain, LaunchTarget::ClaudeCli => Kind::ClaudeCode, LaunchTarget::CodexCli => Kind::CodexCli,
+            LaunchTarget::ClaudeDesktop => Kind::ClaudeMain,
+            LaunchTarget::CodexDesktop => Kind::CodexMain,
+            LaunchTarget::ChatgptDesktop => Kind::ChatgptMain,
+            LaunchTarget::ClaudeCli => Kind::ClaudeCode,
+            LaunchTarget::CodexCli => Kind::CodexCli,
         };
         for member in visibility["members"].as_array().into_iter().flatten() {
-            if member["currently_verified"] == true && instance.state != ManagedInstanceState::Failed { continue; }
-            let Some(pid) = member["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else { continue; };
-            let Some(seconds) = member["start_seconds"].as_u64() else { continue; };
-            let Some(micros) = member["start_microseconds"].as_u64().and_then(|v| u32::try_from(v).ok()) else { continue; };
-            if member["uid"] != instance.uid || rows.iter().any(|row| row["pid"] == pid) { continue; }
-            let Some(digest) = member["audit_identity_digest"].as_str() else { continue; };
-            if !agent_watch_system::process_lifetime_audit_digest_matches(pid, instance.uid, seconds, micros, digest) { continue; }
-            let kind = if pid == instance.pid { root_kind } else { root_kind.child() };
+            if member["currently_verified"] == true && instance.state != ManagedInstanceState::Failed
+            {
+                continue;
+            }
+            let Some(pid) = member["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
+                continue;
+            };
+            let Some(seconds) = member["start_seconds"].as_u64() else {
+                continue;
+            };
+            let Some(micros) = member["start_microseconds"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+            else {
+                continue;
+            };
+            if member["uid"] != instance.uid || rows.iter().any(|row| row["pid"] == pid) {
+                continue;
+            }
+            let Some(digest) = member["audit_identity_digest"].as_str() else {
+                continue;
+            };
+            if !agent_watch_system::process_lifetime_audit_digest_matches(
+                pid,
+                instance.uid,
+                seconds,
+                micros,
+                digest,
+            ) {
+                continue;
+            }
+            let kind = if pid == instance.pid {
+                root_kind
+            } else {
+                root_kind.child()
+            };
             rows.push(json!({"id":format!("{pid}|{seconds}:{micros}"),"pid":pid,
                 "started":format!("{seconds}.{micros:06}"),"kind":kind,"authorized":false,
                 "uid":instance.uid,"startSeconds":seconds,"startMicroseconds":micros,
@@ -797,21 +868,84 @@ pub(crate) fn assemble_with_active(
     let (events, event_error) = match events(store) { Ok(events) => (events, None), Err(_) => (Vec::new(), Some("事件日志不可读取")) };
     let mut channel_supervision = crate::channel_history::runtime_frame(store);
     let mut rows = process_rows(round, active);
+    let policy_cache = std::cell::OnceCell::new();
+    let registry_cache = std::cell::OnceCell::new();
     for (row, target) in rows.iter_mut().zip(&round.targets) {
-        row["protection"] = crate::channel_policy_status::process_protection(store, &channel_supervision, &target.identity, target.kind, at);
+        row["protection"] = crate::channel_policy_status::process_protection_in_snapshot(
+            store,
+            &channel_supervision,
+            &target.identity,
+            target.kind,
+            at,
+            &policy_cache,
+            &registry_cache,
+        );
     }
-    append_live_failed_instances(store, &channel_supervision, round, &mut rows, at);
-    let (channel_events, vpn_supervision) = channel_supervision.as_object_mut().map(|frame| (
-        frame.remove("events"),
-        frame.remove("vpn_supervision").unwrap_or(Value::Null),
-    )).unwrap_or((None, Value::Null));
-    let mut snapshot = json!({"capturedAt":at,"health":{"state":if quality{"running"}else{"degraded"},"mode":mode,"pid":producer.pid,"heartbeatAge":0.0,"started":producer.start_stamp,"detail":if quality{"后台进程存活，采样心跳正常"}else{"部分监控采样需要检查"},"alerts":"开启"},
-        "installed":installed,"autoStart":false,"keepAlive":false,"hasBaseline":has_session_reference(store,at),"stderrBytes":0,
-        "processes":rows,"targetDiscovery":round.discovery,"events":events,"eventError":event_error,"proxy":managed_proxy_snapshot(store, at).or_else(|| proxy(tag)),"proxyError":Value::Null,"channelSupervision":channel_supervision,"vpnSupervision":vpn_supervision,"backendVersion":VERSION,"monitoredApps":MONITORED,"logPath":store.paths.base().join("events.jsonl")});
-    if snapshot["channelSupervision"].get("event_history").is_none() {
-        snapshot["channelEvents"] = channel_events.unwrap_or_else(|| json!([]));
+    append_live_failed_instances(
+        store,
+        &channel_supervision,
+        round,
+        &mut rows,
+        at,
+        &registry_cache,
+    );
+    let (channel_events, vpn_supervision) = channel_supervision
+        .as_object_mut()
+        .map(|frame| {
+            (
+                frame.remove("events"),
+                frame.remove("vpn_supervision").unwrap_or(Value::Null),
+            )
+        })
+        .unwrap_or((None, Value::Null));
+    let has_separate_history = channel_supervision.get("event_history").is_some();
+    let proxy_value = managed_proxy_snapshot(store, at).or_else(|| proxy(tag));
+    let mut map = serde_json::Map::with_capacity(20);
+    map.insert("capturedAt".into(), json!(at));
+    map.insert(
+        "health".into(),
+        json!({
+            "state": if quality { "running" } else { "degraded" },
+            "mode": mode,
+            "pid": producer.pid,
+            "heartbeatAge": 0.0,
+            "started": producer.start_stamp,
+            "detail": if quality { "后台进程存活，采样心跳正常" } else { "部分监控采样需要检查" },
+            "alerts": "开启"
+        }),
+    );
+    map.insert("installed".into(), Value::Bool(installed));
+    map.insert("autoStart".into(), Value::Bool(false));
+    map.insert("keepAlive".into(), Value::Bool(false));
+    map.insert(
+        "hasBaseline".into(),
+        Value::Bool(has_session_reference(store, at)),
+    );
+    map.insert("stderrBytes".into(), json!(0));
+    map.insert("processes".into(), Value::Array(rows));
+    map.insert(
+        "targetDiscovery".into(),
+        round.discovery.clone().unwrap_or(Value::Null),
+    );
+    map.insert("events".into(), Value::Array(events));
+    map.insert("eventError".into(), json!(event_error));
+    map.insert("proxy".into(), proxy_value.unwrap_or(Value::Null));
+    map.insert("proxyError".into(), Value::Null);
+    map.insert("channelSupervision".into(), channel_supervision);
+    map.insert("vpnSupervision".into(), vpn_supervision);
+    map.insert("backendVersion".into(), json!(VERSION));
+    map.insert("monitoredApps".into(), json!(MONITORED));
+    map.insert(
+        "logPath".into(),
+        json!(store.paths.base().join("events.jsonl")),
+    );
+    if !has_separate_history {
+        map.insert(
+            "channelEvents".into(),
+            channel_events.unwrap_or_else(|| Value::Array(Vec::new())),
+        );
     }
-    snapshot
+    Value::Object(map)
 }
 
 fn load_channel_events(store: &StateStore, snapshot: &mut Value, allow_live_fallback: bool) {
@@ -857,11 +991,43 @@ pub fn published_path(store: &StateStore) -> std::path::PathBuf {
     store.paths.watch().join("state/runtime-snapshot.json")
 }
 pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Result<()> {
-    let mut frame = json!({"schema":1,"producer":producer,"snapshot":snapshot});
-    if snapshot["channelSupervision"].get("event_history").is_some() {
-        if let Some(object) = frame["snapshot"].as_object_mut() { object.remove("channelEvents"); }
+    #[derive(serde::Serialize)]
+    struct PublishedFrameRef<'a> {
+        schema: u8,
+        producer: &'a Identity,
+        snapshot: &'a Value,
     }
-    store.atomic_json(&published_path(store), &frame)
+
+    if snapshot["channelSupervision"].get("event_history").is_some()
+        && snapshot.get("channelEvents").is_some()
+    {
+        if let Some(obj) = snapshot.as_object() {
+            let mut trimmed = serde_json::Map::with_capacity(obj.len());
+            for (k, v) in obj {
+                if k != "channelEvents" {
+                    trimmed.insert(k.clone(), v.clone());
+                }
+            }
+            let trimmed_val = Value::Object(trimmed);
+            let mut data = serde_json::to_vec(&PublishedFrameRef {
+                schema: 1,
+                producer,
+                snapshot: &trimmed_val,
+            })
+            .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
+            data.push(b'\n');
+            return store.atomic_bytes(&published_path(store), &data, 0o600);
+        }
+    }
+
+    let mut data = serde_json::to_vec(&PublishedFrameRef {
+        schema: 1,
+        producer,
+        snapshot,
+    })
+    .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
+    data.push(b'\n');
+    store.atomic_bytes(&published_path(store), &data, 0o600)
 }
 pub fn read<R: ReadRunner>(store: &StateStore, runner: &R, include_channel_events: bool) -> Result<Value> {
     let (mut result, merged_live) = read_verified_snapshot(store, runner)?;
@@ -946,10 +1112,11 @@ fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Resu
         return Ok((empty(store, at, "后台尚未提供Rust采样快照"), false));
     };
     let mut raw = strict_json(&bytes)?;
-    let snapshot = &raw["snapshot"];
-    let producer: Identity = serde_json::from_value(raw["producer"].clone())
+    let schema_ok = raw["schema"] == 1;
+    let producer: Identity = serde_json::from_value(raw["producer"].take())
         .map_err(|_| CoreError::new("invalid_snapshot_producer", "快照生产者身份无效"))?;
-    if raw["schema"] != 1
+    let snapshot = &raw["snapshot"];
+    if !schema_ok
         || !producer.valid()
         || !snapshot["capturedAt"]
             .as_f64()

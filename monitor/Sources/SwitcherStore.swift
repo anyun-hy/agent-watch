@@ -152,6 +152,7 @@ struct EnvironmentAuditReceipt: Decodable {
     let rows: [EnvironmentCheckRow]
     let blocked: [String]
     let message: String
+    var policy: String? = nil
     var egress_reference: EgressReference?
     var facts: ProtectionFacts?
 }
@@ -799,9 +800,6 @@ struct AIVersionsReceipt: Decodable, Equatable {
     let claude: AIProductVersionsInfo
     let chatgpt: AIProductVersionsInfo
     let has_multi_version_warnings: Bool
-}
-struct AccountSlotPresentation {
-    let summary, confirmationTitle, confirmationDetail, actionTitle: String
 }
 
 struct EnvironmentValueRow: Decodable, Identifiable {
@@ -1470,36 +1468,6 @@ final class SwitcherStore: ObservableObject {
     }
     static func isLoginHistorical(observedAt: Double, now: Double) -> Bool {
         now - observedAt > 90
-    }
-    static func accountSlotPresentation(_ slot: SwitcherAccountSlot, current: String?) -> AccountSlotPresentation {
-        if slot.current {
-            let summary = slot.login_state == "logged_in" ? "当前正在使用 · 本地已登录" : "当前使用"
-            return .init(summary: summary, confirmationTitle: "", confirmationDetail: "", actionTitle: "")
-        }
-        if slot.stored {
-            let summary = slot.login_state == "logged_in" ? "本地已登录 · 点击切换" : "已保存 · 点击切换"
-            return .init(summary: summary, confirmationTitle: "切换到账号 \(slot.id)",
-                         confirmationDetail: "将先保存当前资料，再载入 \(slot.id) 并通过受控预检启动 Claude。失败时自动恢复原资料。",
-                         actionTitle: "切换到 \(slot.id)")
-        }
-        if slot.id == "A", current == nil {
-            let summary: String
-            if slot.profile_state == "active_unarchived" {
-                summary = "检测到本机已登录资料 · 可归档为槽位 A"
-            } else if slot.profile_state == "absent" {
-                summary = "空槽 · 尚未保存资料"
-            } else {
-                summary = "未保存"
-            }
-            return .init(summary: summary, confirmationTitle: "将当前资料保存为 A",
-                         confirmationDetail: "将当前资料保存为 A 并通过受控预检重新打开 Claude，保持当前登录状态。",
-                         actionTitle: "保存当前资料为 A 并打开")
-        }
-        let source = current ?? "A"
-        let emptySummary = slot.profile_state == "absent" ? "空槽 · 尚未建立资料" : "未保存"
-        return .init(summary: emptySummary, confirmationTitle: "首次使用账号 \(slot.id)",
-                     confirmationDetail: "将先保存当前 \(source) 资料，再打开空的 \(slot.id) 资料槽以便登录第二个 Claude 账号；失败时恢复原资料。",
-                     actionTitle: "保存当前并打开 \(slot.id)")
     }
 
     func sessionEvidence(for product: MonitoredProduct) -> SessionProtectionEvidence? {
@@ -2356,8 +2324,150 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
+    static let controlledLaunchReuseWindowSeconds: TimeInterval = 1800.0
+    private var cachedPersistedEnvironment: (receipt: CurrentEnvironmentReceipt, mtime: Date)?
+
+    private static func persistedEnvironmentDetectionURL() -> URL {
+        let env = ProcessInfo.processInfo.environment
+        let homeURL: URL = {
+            if let cwHome = env["CW_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cwHome.isEmpty {
+                return URL(fileURLWithPath: cwHome, isDirectory: true)
+            }
+            return FileManager.default.homeDirectoryForCurrentUser
+        }()
+        let primary = homeURL
+            .appendingPathComponent("Library/Application Support/AgentWatch/switcher/last-environment-detection.json")
+        if FileManager.default.fileExists(atPath: primary.path) {
+            return primary
+        }
+        let legacy = homeURL
+            .appendingPathComponent("Library/Application Support/ClaudeWatch/switcher/last-environment-detection.json")
+        return FileManager.default.fileExists(atPath: legacy.path) ? legacy : primary
+    }
+
+    private static func synthesizePersistedEnvironmentReceipt(from data: Data) -> CurrentEnvironmentReceipt? {
+        guard var raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let observedAt = raw["observed_at"] as? Double,
+              observedAt.isFinite else {
+            return nil
+        }
+        if let status = raw["status"] as? String, status == "error" || status == "partial" {
+            return nil
+        }
+        let rawExpires = (raw["expires_at"] as? Double) ?? (observedAt + 30.0)
+        let displayExpires = max(rawExpires, observedAt + 300.0)
+        raw["purpose"] = "environment_detection"
+        raw["grants_launch_permission"] = false
+        if raw["audit_expires_at"] == nil {
+            raw["audit_expires_at"] = rawExpires
+        }
+        raw["expires_at"] = displayExpires
+        if raw["candidates"] == nil {
+            let localCandidates = ((raw["display_facts"] as? [String: Any])?["local"] as? [String: Any])?["candidates"] as? [String]
+            raw["candidates"] = localCandidates ?? []
+        }
+        if raw["message"] == nil {
+            raw["message"] = "已读取最近环境检测回执。"
+        }
+        if raw["policy_evaluation"] == nil {
+            var preview: [String: Any] = [
+                "purpose": "launch_requirements_preview",
+                "grants_launch_permission": false,
+                "observed_at": observedAt,
+                "expires_at": displayExpires,
+                "rows": (raw["rows"] as? [[String: Any]]) ?? [],
+                "blocked": (raw["blocked"] as? [String]) ?? [],
+                "ready": (raw["ready"] as? Bool) ?? false,
+                "message": (raw["message"] as? String) ?? ""
+            ]
+            for key in ["observation_id", "context_id", "policy", "egress_reference", "facts", "session_guard"] {
+                if let val = raw[key], !(val is NSNull) {
+                    preview[key] = val
+                }
+            }
+            raw["policy_evaluation"] = preview
+        }
+        if raw["chatgpt_policy_evaluation"] == nil,
+           var gptPreview = ((raw["display_facts"] as? [String: Any])?["chatgpt_preview"]) as? [String: Any] {
+            gptPreview["purpose"] = "launch_requirements_preview"
+            gptPreview["grants_launch_permission"] = false
+            gptPreview["observed_at"] = observedAt
+            gptPreview["expires_at"] = displayExpires
+            raw["chatgpt_policy_evaluation"] = gptPreview
+        }
+        guard let normalized = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
+        return try? JSONDecoder().decode(CurrentEnvironmentReceipt.self, from: normalized)
+    }
+
+    private func loadPersistedEnvironmentCandidate(now: TimeInterval) -> CurrentEnvironmentReceipt? {
+        guard !isFixture else { return nil }
+        let url = Self.persistedEnvironmentDetectionURL()
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
+              let size = (attrs[.size] as? NSNumber)?.intValue,
+              size > 0, size <= 4_000_000 else {
+            return nil
+        }
+        let mtime = (attrs[.modificationDate] as? Date) ?? .distantPast
+        let receipt: CurrentEnvironmentReceipt
+        if let cached = cachedPersistedEnvironment, cached.mtime == mtime {
+            receipt = cached.receipt
+        } else {
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = Self.synthesizePersistedEnvironmentReceipt(from: data) else {
+                return nil
+            }
+            cachedPersistedEnvironment = (decoded, mtime)
+            receipt = decoded
+        }
+        let age = now - receipt.observed_at
+        guard receipt.observed_at.isFinite,
+              age >= -5.0,
+              age < Self.controlledLaunchReuseWindowSeconds,
+              receipt.context_transition?.state == "stable" else {
+            return nil
+        }
+        if let auditPolicy = audit?.policy ?? currentPolicyEvaluation?.policy,
+           let receiptPolicy = receipt.policy_evaluation?.policy,
+           !auditPolicy.isEmpty, !receiptPolicy.isEmpty,
+           auditPolicy != receiptPolicy {
+            return nil
+        }
+        return receipt
+    }
+
+    private func evaluation(for product: MonitoredProduct, in env: CurrentEnvironmentReceipt) -> EnvironmentPolicyEvaluation? {
+        if env.observation_id != nil && env.observation_id == currentEnvironment?.observation_id {
+            if let liveEval = policyEvaluation(for: product) {
+                return liveEval
+            }
+        }
+        switch product {
+        case .claude:
+            if let preview = env.policy_evaluation,
+               Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return preview
+            }
+            return nil
+        case .openAI:
+            if let gptEval = env.chatgpt_policy_evaluation,
+               Self.acceptsDisplayPolicy(gptEval, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return gptEval
+            }
+            if let preview = env.policy_evaluation,
+               Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return preview
+            }
+            return nil
+        }
+    }
+
     /// Fast-path `<1s` modal-less controlled launch check.
-    /// Returns `true` only when all live guard, freshness, session, channel, and slot passport checks are green.
+    /// Reuses an unchanged network context for up to 30 minutes (`1800s`) — or continuously while
+    /// `monitor.isEnvironmentReceiptStillLiveSupervised(env)` holds — and also supports cold-open
+    /// direct launch when persisted `last-environment-detection.json` or live daemon supervision
+    /// confirms a healthy, matched, non-CN tunnel with zero conflicting processes or passport drift.
     func canFastPathControlledLaunch(
         product: MonitoredProduct,
         targetSlot: String? = nil,
@@ -2371,25 +2481,20 @@ final class SwitcherStore: ObservableObject {
               chatGPTAccounts?.recovery_required != true else {
             return false
         }
+        if settings[Setting.enabled.key] as? Bool == false || settings[Setting.guardEnabled.key] as? Bool == false {
+            return false
+        }
         if let session = sessionEvidence(for: product)?.session {
             if session.phase == "locked" || session.state == "locked" || session.state == "risk" {
                 return false
             }
         }
-        let now = Date().timeIntervalSince1970
-        guard let env = currentEnvironment,
-              !currentEnvironmentIsHistorical,
-              env.observed_at.isFinite,
-              now >= env.observed_at - 2.0,
-              (now - env.observed_at) < 60.0,
-              env.context_transition?.state == "stable" else {
-            return false
+        if product == .claude, let claudeGuard = currentEnvironment?.session_guard {
+            if claudeGuard.phase == "locked" || claudeGuard.state == "locked" || claudeGuard.state == "risk" {
+                return false
+            }
         }
-        guard let eval = policyEvaluation(for: product),
-              eval.ready,
-              eval.blocked.isEmpty else {
-            return false
-        }
+
         if let monitor {
             if !monitor.unmanagedPids(for: product).isEmpty {
                 return false
@@ -2397,28 +2502,128 @@ final class SwitcherStore: ObservableObject {
             if monitor.managedVpn.mode == .managed && monitor.managedVpn.runtime?.state != "running" {
                 return false
             }
-            if let sup = monitor.vpnSupervision {
-                if sup.requires_migration == true { return false }
-                let supState = sup.vpn_match?.state ?? ""
-                if ["mismatched", "mismatch", "unknown", "stale"].contains(supState) {
+            if monitor.live {
+                if let sup = monitor.vpnSupervision {
+                    if sup.requires_migration == true { return false }
+                    let supState = sup.vpn_match?.state ?? ""
+                    if ["mismatched", "mismatch", "unknown", "stale"].contains(supState) {
+                        return false
+                    }
+                }
+                if let ch = monitor.channelState(for: product) {
+                    if ch.sandbox_ready == false { return false }
+                    if ch.display_state == .blocked || ch.display_state == .failed || ch.display_state == .disconnecting {
+                        return false
+                    }
+                    if let verdict = ch.vpn_match?.verdict,
+                       ["mismatched", "mismatch", "unknown", "stale"].contains(verdict) {
+                        return false
+                    }
+                    if !ch.local_proxy_ready && ch.session_id?.isEmpty == false {
+                        return false
+                    }
+                }
+                if let liveMode = monitor.liveEgress?.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines),
+                   liveMode == "direct" {
                     return false
                 }
-            }
-            if let ch = monitor.channelState(for: product) {
-                if ch.sandbox_ready == false { return false }
-                if ch.display_state == .blocked || ch.display_state == .failed || ch.display_state == .disconnecting {
-                    return false
-                }
-                if let verdict = ch.vpn_match?.verdict,
-                   ["mismatched", "mismatch", "unknown", "stale"].contains(verdict) {
-                    return false
-                }
-                if !ch.local_proxy_ready && ch.session_id?.isEmpty == false {
+                if let liveCC = monitor.liveEgress?.country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                   liveCC == "CN" {
                     return false
                 }
             }
         }
+
+        let now = Date().timeIntervalSince1970
+        let resolvedEnv: CurrentEnvironmentReceipt? = {
+            if let mem = currentEnvironment {
+                return currentEnvironmentIsHistorical ? nil : mem
+            }
+            return loadPersistedEnvironmentCandidate(now: now)
+        }()
+
+        var verifiedByEnvironmentReceipt = false
+        var fallbackExitIP: String? = nil
+        var fallbackExitCC: String? = nil
+
+        if let env = resolvedEnv {
+            let age = now - env.observed_at
+            let withinReuseWindow = env.observed_at.isFinite
+                && age >= -5.0
+                && (age < Self.controlledLaunchReuseWindowSeconds
+                    || monitor?.isEnvironmentReceiptStillLiveSupervised(env) == true)
+            if withinReuseWindow,
+               env.context_transition?.state == "stable",
+               let eval = evaluation(for: product, in: env),
+               eval.ready,
+               eval.blocked.isEmpty {
+                let envIP = (env.egress_reference?.ip ?? env.display_facts?.online?.geo?.ip)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let envCC = (env.egress_reference?.country ?? env.display_facts?.online?.geo?.country)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if envCC == "CN" {
+                    return false
+                }
+                if let monitor, monitor.live,
+                   let live = monitor.liveEgress {
+                    let liveIP = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !liveIP.isEmpty, let envIP, !envIP.isEmpty, liveIP != envIP {
+                        return false
+                    }
+                    let liveCC = live.country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    if !liveCC.isEmpty, let envCC, !envCC.isEmpty, liveCC != envCC {
+                        return false
+                    }
+                    if let liveCtx = live.context_id?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !liveCtx.isEmpty,
+                       let envCtx = env.context_id?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !envCtx.isEmpty,
+                       liveCtx != envCtx {
+                        return false
+                    }
+                }
+                verifiedByEnvironmentReceipt = true
+                fallbackExitIP = envIP
+                fallbackExitCC = envCC
+            }
+        }
+
+        if !verifiedByEnvironmentReceipt {
+            // Cold-open fallback when `currentEnvironment == nil` (not invalidated by a context shift):
+            // allow fast-path handoff to `watch-engine launch` ONLY if the live daemon already confirms
+            // a matched VPN supervision state, a fresh non-CN non-direct `liveEgress`, and an unlocked session.
+            // `watch-engine launch` always performs its own authoritative pre-launch audit and safely falls back
+            // to `MandatoryLaunchPreflightSheet` on any unmet gate.
+            guard currentEnvironment == nil,
+                  !currentEnvironmentIsHistorical,
+                  let monitor,
+                  monitor.live,
+                  let sup = monitor.vpnSupervision,
+                  sup.requires_migration != true,
+                  sup.vpn_match?.state == "matched",
+                  let live = monitor.liveEgress else {
+                return false
+            }
+            let liveIP = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            let liveCC = live.country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let liveMode = live.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !liveIP.isEmpty,
+                  !liveCC.isEmpty,
+                  liveCC != "CN",
+                  liveMode != "direct" else {
+                return false
+            }
+            if let audit, !audit.ready || !audit.blocked.isEmpty {
+                return false
+            }
+            fallbackExitIP = liveIP
+            fallbackExitCC = liveCC
+        }
+
         let accountState = (product == .claude) ? accounts : chatGPTAccounts
+        if product == .claude, accountState?.legacy_conflict != nil {
+            return false
+        }
         let effectiveSlot = targetSlot
             ?? accountState?.effectiveCurrentSlot
             ?? accountState?.current
@@ -2428,20 +2633,39 @@ final class SwitcherStore: ObservableObject {
            let passport = slot.slot_passport,
            passport.enabled {
             let boundCC = passport.bound_country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            let liveCC = (monitor?.liveEgress?.country
-                ?? env.egress_reference?.country
-                ?? env.display_facts?.online?.geo?.country
-                ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let liveCC = (monitor?.liveEgress?.country ?? fallbackExitCC ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             if !boundCC.isEmpty {
                 guard !liveCC.isEmpty, liveCC == boundCC else { return false }
             }
-            if passport.ip_policy != "same_isp_city",
-               let boundIP = passport.bound_ip?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !boundIP.isEmpty {
-                let liveIP = (monitor?.liveEgress?.ip
-                    ?? env.egress_reference?.ip
-                    ?? env.display_facts?.online?.geo?.ip
-                    ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if passport.ip_policy == "same_isp_city" {
+                let boundCity = (passport.canonicalCityDisplay ?? passport.bound_city ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !boundCity.isEmpty {
+                    let rawLiveCity = monitor?.liveEgress?.city
+                        ?? resolvedEnv?.display_facts?.online?.geo?.city
+                    let normLiveCity = SlotPassportModel.canonicalDisplayCity(
+                        countryCode: liveCC,
+                        region: resolvedEnv?.display_facts?.online?.geo?.region,
+                        rawCity: rawLiveCity
+                    ) ?? rawLiveCity?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if normLiveCity.isEmpty || normLiveCity.caseInsensitiveCompare(boundCity) != .orderedSame {
+                        return false
+                    }
+                }
+                let boundASN = (passport.bound_asn ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if !boundASN.isEmpty {
+                    let liveASN = (monitor?.liveEgress?.asn
+                        ?? resolvedEnv?.display_facts?.online?.asn?.number.map { "AS\($0)" }
+                        ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    if liveASN.isEmpty || liveASN != boundASN {
+                        return false
+                    }
+                }
+            } else if let boundIP = passport.bound_ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !boundIP.isEmpty {
+                let liveIP = (monitor?.liveEgress?.ip ?? fallbackExitIP ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !liveIP.isEmpty, liveIP == boundIP else { return false }
             }
             let boundTZ = passport.bound_timezone.trimmingCharacters(in: .whitespacesAndNewlines)

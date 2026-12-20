@@ -8,13 +8,14 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const EVENT_MAX_BYTES: usize = 1_048_576;
 const EXPORT_MAX_BYTES: usize = 2_000_000;
+const EVENT_TAIL_WINDOW_BYTES: u64 = 131_072;
 const DEFAULT_COOLDOWN: f64 = 300.0;
 const CRITICAL_COOLDOWN: f64 = 600.0;
 const FAILURE_RETRY_BASE: f64 = 30.0;
@@ -669,11 +670,8 @@ impl EventStore {
         self.storage
             .private_dir(path.parent().ok_or_else(|| invalid("事件路径无效"))?)?;
         if deduplicate {
-            let bytes = self
-                .storage
-                .read_bytes(&path, EXPORT_MAX_BYTES)?
-                .unwrap_or_default();
-            if Self::parse(&bytes)
+            let events = self.read_tail_events(&path, 200, |_| true)?;
+            if events
                 .iter()
                 .rev()
                 .find(|event| event.category == category && event.fields.action == fields.action)
@@ -718,7 +716,13 @@ impl EventStore {
             .open(&path)
             .map_err(|_| CoreError::new("event_write_failed", "私有事件日志不可写"))?;
         file.write_all(&raw)
-            .and_then(|_| file.sync_data())
+            .and_then(|_| {
+                if stream == "events" {
+                    file.sync_data()
+                } else {
+                    Ok(())
+                }
+            })
             .map_err(|_| CoreError::new("event_write_failed", "私有事件日志不可写"))?;
         Ok(Some(event))
     }
@@ -779,32 +783,88 @@ impl EventStore {
             invalid_records,
         })
     }
+    fn read_tail_events<F>(&self, path: &Path, maximum: usize, mut keep: F) -> Result<Vec<Event>>
+    where
+        F: FnMut(&Event) -> bool,
+    {
+        self.storage.guarded(path)?;
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(NOFOLLOW)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(CoreError::new("state_io_failed", "受管理状态文件操作失败")),
+        };
+        let meta = file
+            .metadata()
+            .map_err(|_| CoreError::new("state_io_failed", "受管理状态文件操作失败"))?;
+        if !meta.is_file() {
+            return Err(CoreError::new("unsafe_path", "状态文件不是普通文件"));
+        }
+        let file_len = meta.len();
+        if file_len > EXPORT_MAX_BYTES as u64 {
+            return Err(CoreError::new("oversize_state", "状态文件过大"));
+        }
+        if file_len == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut window = EVENT_TAIL_WINDOW_BYTES;
+        loop {
+            let full_read = file_len <= window;
+            let seek_pos = if full_read {
+                SeekFrom::Start(0)
+            } else {
+                SeekFrom::End(-(window as i64))
+            };
+            file.seek(seek_pos)
+                .map_err(|_| CoreError::new("state_io_failed", "受管理状态文件操作失败"))?;
+            let cap = if full_read {
+                file_len as usize
+            } else {
+                window as usize
+            };
+            let mut buf = Vec::with_capacity(cap);
+            (&mut file)
+                .take(EXPORT_MAX_BYTES as u64 + 1)
+                .read_to_end(&mut buf)
+                .map_err(|_| CoreError::new("state_io_failed", "受管理状态文件操作失败"))?;
+            if buf.len() > EXPORT_MAX_BYTES {
+                return Err(CoreError::new("oversize_state", "状态文件过大"));
+            }
+            let slice = if full_read {
+                buf.as_slice()
+            } else if let Some(first_nl) = buf.iter().position(|&b| b == b'\n') {
+                &buf[first_nl + 1..]
+            } else {
+                &[][..]
+            };
+            let mut values: Vec<Event> = Self::parse(slice)
+                .into_iter()
+                .filter(|event| keep(event))
+                .collect();
+            if full_read || values.len() >= maximum {
+                if values.len() > maximum {
+                    values.drain(..values.len() - maximum);
+                }
+                return Ok(values);
+            }
+            window = window
+                .saturating_mul(4)
+                .min(file_len.max(EVENT_TAIL_WINDOW_BYTES));
+        }
+    }
     pub fn recent(&self, maximum: usize) -> Result<Vec<Event>> {
         let maximum = maximum.clamp(1, 200);
-        let bytes = self
-            .storage
-            .read_bytes(&self.events(), EXPORT_MAX_BYTES)?
-            .unwrap_or_default();
-        let mut values = Self::parse(&bytes);
-        if values.len() > maximum {
-            values.drain(..values.len() - maximum);
-        }
-        Ok(values)
+        self.read_tail_events(&self.events(), maximum, |_| true)
     }
     pub fn recent_non_traffic(&self, maximum: usize) -> Result<Vec<Event>> {
-        let bytes = self
-            .storage
-            .read_bytes(&self.events(), EXPORT_MAX_BYTES)?
-            .unwrap_or_default();
-        let mut values: Vec<_> = Self::parse(&bytes)
-            .into_iter()
-            .filter(|event| event.category != "traffic-counter")
-            .collect();
         let maximum = maximum.clamp(1, 200);
-        if values.len() > maximum {
-            values.drain(..values.len() - maximum);
-        }
-        Ok(values)
+        self.read_tail_events(&self.events(), maximum, |event| {
+            event.category != "traffic-counter"
+        })
     }
     /// Export only structured, redacted event history; it never exports raw
     /// process, account, network, configuration, or notification data.

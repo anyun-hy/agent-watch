@@ -161,7 +161,11 @@ final class LeakCheckStore: ObservableObject {
             } else if let deadline = reply.item.valid_until, now.timeIntervalSince1970 > deadline {
                 code = "evidence_expired"; detail = "检测结果已过期，请重新检测。"
             } else {
-                var value = state(kind); value.verdict = reply.item.verdict; set(value, for: kind)
+                if state(kind).verdict != reply.item.verdict {
+                    var value = state(kind)
+                    value.verdict = reply.item.verdict
+                    set(value, for: kind)
+                }
                 continue
             }
             var value = state(kind)

@@ -306,3 +306,72 @@ fn guard_events_accept_only_known_families_and_keep_strict_field_validation() {
     assert_eq!(events.history().unwrap().events.len(), 4);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn tail_window_reader_parses_latest_events_and_expands_past_trailing_traffic_counters() {
+    let (events, root) = store("tail-window");
+    let dir = root.join("Library/Application Support/AgentWatch/switcher");
+    fs::create_dir_all(&dir).unwrap();
+    let mut raw = String::with_capacity(550_000);
+    // Write an early non-traffic warning event followed by > 250KB of legacy traffic-counter lines,
+    // plus 5 latest non-traffic events at the end so total file size exceeds 128KB (`131_072` bytes).
+    raw.push_str(&format!(
+        "{}\n",
+        serde_json::json!({
+            "id": "early-non-traffic",
+            "time": 10.0,
+            "category": "activity-unavailable",
+            "status": "partial"
+        })
+    ));
+    for idx in 0..3200 {
+        raw.push_str(&format!(
+            "{}\n",
+            serde_json::json!({
+                "id": format!("legacy-traffic-{idx:04}"),
+                "time": 100.0 + idx as f64,
+                "category": "traffic-counter",
+                "pid": 20_000 + idx,
+                "bytes_in": idx
+            })
+        ));
+    }
+    for idx in 0..5 {
+        raw.push_str(&format!(
+            "{}\n",
+            serde_json::json!({
+                "id": format!("tail-launch-{idx}"),
+                "time": 9000.0 + idx as f64,
+                "category": "controlled-launch",
+                "operation": "claude",
+                "pid": 500 + idx,
+                "status": "ok"
+            })
+        ));
+    }
+    let path = dir.join("events.jsonl");
+    fs::write(&path, raw.as_bytes()).unwrap();
+    assert!(
+        fs::metadata(&path).unwrap().len() > 131_072,
+        "fixture must exceed 128KB tail window"
+    );
+
+    // 1. Small recent request resolves purely within the 128KB tail window without partial-line corruption.
+    let recent_five = events.recent_non_traffic(5).unwrap();
+    assert_eq!(recent_five.len(), 5);
+    assert_eq!(recent_five[0].id, "tail-launch-0");
+    assert_eq!(recent_five[4].id, "tail-launch-4");
+
+    // 2. Requesting more non-traffic events than exist in the trailing 128KB expands cleanly to recover `early-non-traffic`.
+    let all_non_traffic = events.recent_non_traffic(100).unwrap();
+    assert_eq!(all_non_traffic.len(), 6);
+    assert_eq!(all_non_traffic[0].id, "early-non-traffic");
+    assert_eq!(all_non_traffic[5].id, "tail-launch-4");
+
+    let recent_any = events.recent(3).unwrap();
+    assert_eq!(recent_any.len(), 3);
+    assert_eq!(recent_any[0].id, "tail-launch-2");
+    assert_eq!(recent_any[2].id, "tail-launch-4");
+
+    fs::remove_dir_all(root).unwrap();
+}
