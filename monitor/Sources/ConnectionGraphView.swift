@@ -3,10 +3,42 @@ import SwiftUI
 
 private enum GraphNodeID: String {
     case code, desktop, managed, gateway, tag, node, service
+
+    var filterKey: String {
+        switch self {
+        case .code: return "cli"
+        case .desktop, .managed: return "desktop"
+        case .gateway: return "gateway"
+        case .tag: return "proxy"
+        case .node: return "node"
+        case .service: return "service"
+        }
+    }
+
+    static func fromFilterKey(_ key: String?) -> GraphNodeID? {
+        switch key {
+        case "cli": return .code
+        case "desktop": return .desktop
+        case "gateway": return .gateway
+        case "proxy": return .tag
+        case "node": return .node
+        case "service": return .service
+        default: return nil
+        }
+    }
+}
+
+private enum TopologyVisualTone: Equatable {
+    case litConfirmed
+    case standbyBlue
+    case warningAmber
+    case cutoffRed
+    case historicalBlue
+    case idleDashed
 }
 
 /// Read-only entry status footer for the monitoring graph; configuration lives solely in Background Protection.
-private struct ManagedEntryReadonlyStrip: View {
+struct ManagedEntryReadonlyStrip: View {
     @ObservedObject var control: ManagedEntryControl
     let product: MonitoredProduct
     var hasUnmanagedRunning: Bool = false
@@ -15,11 +47,12 @@ private struct ManagedEntryReadonlyStrip: View {
     private var state: ManagedEntryControl.State { control.state(for: product) }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             let active = state.report?.activation_configured == true || state.report?.entry_generated == true
             Image(systemName: active ? "shield.checkered" : "shield")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(hasUnmanagedRunning ? p.amber : (active ? p.mint : p.secondary))
-            Text("受控桌面入口").font(WatchTypography.caption.weight(.medium))
+            Text(tr("受控桌面入口")).font(WatchTypography.small.weight(.medium))
             if let report = state.report {
                 Badge(text: report.activation_configured ? "官方图标已接管" : (report.entry_generated ? "已生成" : "未生成"),
                       color: (report.activation_configured || report.entry_generated) ? p.mint : p.secondary)
@@ -32,11 +65,11 @@ private struct ManagedEntryReadonlyStrip: View {
             } else {
                 Badge(text: state.busy ? "读取中" : "状态待读取", color: p.secondary)
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
             PageLink(title: hasUnmanagedRunning ? "核对并重新同步入口" : "前往保护与设置", p: p, action: onOpenProtection)
         }
-        .padding(.horizontal, 23).padding(.vertical, 8)
-        .background(p.elevated.opacity(0.22))
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .background(p.elevated.opacity(0.24))
         .task(id: product) { await control.refresh(for: product) }
     }
 }
@@ -144,31 +177,49 @@ struct ManagedEntryPanel: View {
         .padding(.horizontal, 23)
         .padding(.vertical, 4)
     }
-
 }
 
-/// The illustration is a native projection of one existing sample.
+/// Compact Always-Lit 2D Interactive Connection Topology Graph with click-to-filter linkage.
 struct ConnectionGraphView: View {
     @ObservedObject var store: MonitorStore
     let p: Palette
+    @Binding var selectedFilterNode: String?
+    var showsEntryStrip: Bool
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("topologyGraphCollapsed") private var topologyGraphCollapsed = false
     @State private var selectedNode: GraphNodeID = .gateway
-    @State private var compactToolbar = true
-    @State private var expandedNode: GraphNodeID?
+    @State private var compactToolbar = false
+
+    init(
+        store: MonitorStore,
+        p: Palette,
+        selectedFilterNode: Binding<String?> = .constant(nil),
+        showsEntryStrip: Bool = true
+    ) {
+        self._store = ObservedObject(wrappedValue: store)
+        self.p = p
+        self._selectedFilterNode = selectedFilterNode
+        self.showsEntryStrip = showsEntryStrip
+    }
 
     private var selectedProduct: MonitoredProduct { store.networkSelection.product }
     private var display: GraphDisplayState { store.graphDisplay(for: selectedProduct) }
-    /// The canvas is always built from one sample.  A historical canvas never
-    /// borrows the current proxy, processes, or configuration.
     private var sample: GraphPathSample? { display.sample }
     private var processes: [WatchedProcess] { sample?.processes ?? display.currentProcesses }
+    private var liveProcesses: [WatchedProcess] { display.currentProcesses }
     private var currentScope: ConnectionGraphScope {
         ConnectionGraphScope(product: selectedProduct, processes: display.currentProcesses, flows: display.currentFlows)
     }
     private var flows: [Flow] { currentScope.platformFlows }
+    private var allProductFlows: [Flow] { currentScope.flows }
     private var serviceGroups: [ConnectionServiceGroup] {
-        ConnectionInventory.groups(product: selectedProduct, processes: display.currentProcesses,
-                                   flows: display.currentFlows, proxyEndpoint: display.currentProxy?.endpoint ?? "127.0.0.1:7890")
+        ConnectionInventory.groups(
+            product: selectedProduct,
+            processes: display.currentProcesses,
+            flows: display.currentFlows,
+            proxyEndpoint: liveProxy?.endpoint ?? "127.0.0.1:7890"
+        )
     }
     private var backendCoversSelectedProduct: Bool {
         guard let apps = store.snapshot?.monitoredApps else { return false }
@@ -176,255 +227,385 @@ struct ConnectionGraphView: View {
     }
     private var backendCoverageKnown: Bool { store.snapshot?.monitoredApps?.isEmpty == false }
     private var proxy: ProxySnapshot? { sample?.proxy }
+    private var liveProxy: ProxySnapshot? { store.proxy ?? (store.live ? display.verifiedLiveProxy : nil) }
+    private var channelState: FamilyChannelMonitorState? { store.channelState(for: selectedProduct) }
     private var graph: ConnectionGraphProjection { display.projection }
     private var codeGraph: ConnectionGraphProjection? { display.sourceProjection(.cli) }
     private var desktopGraph: ConnectionGraphProjection? { display.sourceProjection(.desktop) }
     private var managedGraph: ConnectionGraphProjection? { display.sourceProjection(.managed) }
-    private var codeSelected: Bool { codeGraph != nil }
-    private var desktopSelected: Bool { desktopGraph != nil }
+
+    private var cliProcesses: [WatchedProcess] { processes.filter { $0.sourceRole == .cli } }
+    private var desktopProcesses: [WatchedProcess] {
+        processes.filter { $0.sourceRole == .desktop || $0.sourceRole == .child }
+    }
     private var managedProcess: WatchedProcess? { processes.first(where: { $0.sourceRole == .managed }) }
     private var hasManaged: Bool { selectedProduct == .openAI && managedProcess != nil }
-    private var codeProcess: WatchedProcess? {
-        processes.first(where: { $0.sourceRole == .cli })
-    }
+    private var codeProcess: WatchedProcess? { cliProcesses.first }
     private var desktopProcess: WatchedProcess? {
         if selectedProduct == .openAI {
             return processes.first(where: { $0.kind.hasSuffix("desktop-main") })
                 ?? processes.first(where: { $0.sourceRole == .desktop })
+                ?? processes.first(where: { $0.sourceRole == .child })
         }
-        return processes.first(where: { $0.sourceRole == .desktop })
+        return processes.first(where: { $0.kind == "desktop-main" })
+            ?? processes.first(where: { $0.sourceRole == .desktop })
             ?? processes.first(where: { $0.sourceRole == .child })
     }
+
     private var codeTitle: String { selectedProduct.graphCLITitle }
-    private var gatewayIsTun: Bool { graph.gatewayTitle.localizedCaseInsensitiveContains("TUN") }
-    private var gatewayIsProxy: Bool { graph.routePresentation == "proxy" }
-    private var gatewayNodeTitle: String { "Access Gateway" }
+    private var gatewayNodeTitle: String { "Seatbelt 受控网关" }
+    private var targetServiceIdleTitle: String {
+        selectedProduct == .claude ? "Claude 服务器" : "OpenAI 服务器"
+    }
+    private var targetServiceDisplayTitle: String {
+        if graph.flow == nil { return targetServiceIdleTitle }
+        if selectedProduct == .openAI && serverTarget.title == "ChatGPT 服务器" {
+            return "OpenAI 服务器"
+        }
+        return serverTarget.title
+    }
     private var shouldAnimate: Bool {
-        display.canAnimate && !reduceMotion
+        display.canAnimate && !reduceMotion && !isGatewayBlocked
     }
     private var serverTarget: ServerTargetPresentation {
-        ServerTargetPresentation(product: selectedProduct, flow: graph.flow,
+        ServerTargetPresentation(
+            product: selectedProduct,
+            flow: graph.flow,
             reference: display.isHistorical ? sample?.reference : store.reference(for: graph.flow),
             now: display.isHistorical ? (sample?.referenceCapturedAt ?? sample?.observedAt ?? 0) : store.now.timeIntervalSince1970,
-            historical: display.isHistorical)
+            historical: display.isHistorical
+        )
     }
-    private var countText: String {
-        guard display.countsAvailable, let count = display.platformFlowCount else { return "平台连接 —" }
-        return "\(count) 条平台连接"
+
+    // MARK: - Live Always-Lit Infrastructure State ("底座链路常亮")
+
+    private var isManagedVpnActive: Bool {
+        if display.isHistorical { return proxy?.entrySource == "managed-vpn" }
+        return liveProxy?.entrySource == "managed-vpn" || store.managedVpn.mode == .managed
     }
+
+    private var seatbeltPort: String {
+        if let port = channelState?.local_proxy_port, port > 0 { return String(port) }
+        return "1023"
+    }
+
+    private var isGatewayBlocked: Bool {
+        if display.isHistorical { return false }
+        if display.safetyBlocked || store.isConfirmedFlowBlocked(for: selectedProduct) { return true }
+        if let cs = channelState {
+            if cs.scopedDisplayState == .blocked || cs.scopedDisplayState == .failed { return true }
+            if cs.headerGatewayBadge.tone == .blocked { return true }
+        }
+        if selectedProduct == .claude,
+           let ev = store.switcher.sessionDisplayEvidence,
+           !ev.isStale(at: store.now.timeIntervalSince1970),
+           ev.session.phase == "locked" {
+            return true
+        }
+        return false
+    }
+
+    private var seatbeltInfraReady: Bool {
+        if display.isHistorical { return false }
+        if channelState?.sandbox_ready == false { return false }
+        if let cs = channelState {
+            if cs.local_proxy_ready || cs.backend == "seatbelt" || cs.managedMemberCount > 0 {
+                return store.live
+            }
+        }
+        return store.live
+    }
+
+    private var isGatewayForwarding: Bool {
+        guard !display.isHistorical, !isGatewayBlocked else { return false }
+        if display.phase == .live { return true }
+        if let cs = channelState, cs.managedMemberCount > 0, cs.scopedDisplayState == .forwarding, cs.isPermitted {
+            return true
+        }
+        return false
+    }
+
+    private var gatewayTone: TopologyVisualTone {
+        if isGatewayBlocked { return .cutoffRed }
+        if display.isHistorical { return graph.gatewayState == .mismatch ? .warningAmber : .historicalBlue }
+        if channelState?.sandbox_ready == false || channelState?.hasUnmanagedMembers == true { return .warningAmber }
+        if isGatewayForwarding { return .litConfirmed }
+        if seatbeltInfraReady { return .litConfirmed }
+        return .idleDashed
+    }
+
+    private var gatewayBadgeText: String {
+        if isGatewayBlocked { return "已熔断阻断" }
+        if display.isHistorical { return "历史记录" }
+        if channelState?.sandbox_ready == false { return "门禁待就绪" }
+        if isGatewayForwarding { return "放行中" }
+        if seatbeltInfraReady { return "网关待命" }
+        return "待就绪"
+    }
+
+    private var gatewayEndpointLine: String {
+        if display.isHistorical {
+            let ep = graph.gatewayEndpoint.replacingOccurrences(of: "http://", with: "")
+            return ep == "—" ? "127.0.0.1:\(seatbeltPort)" : ep
+        }
+        if graph.routePresentation == "tun", !graph.gatewayEndpoint.isEmpty, graph.gatewayEndpoint != "—" {
+            return "127.0.0.1:\(seatbeltPort) · \(graph.gatewayEndpoint)"
+        }
+        return "127.0.0.1:\(seatbeltPort)"
+    }
+
+    private var gatewaySubtitleLine: String {
+        if isGatewayBlocked {
+            return "0ms 断流锁存 · QUIC/UDP 已封死"
+        }
+        if display.isHistorical {
+            return "\(graph.gatewayTitle) · 仅供回看"
+        }
+        if channelState?.sandbox_ready == false {
+            return "沙箱门禁待核验 · 默认闭锁"
+        }
+        if let cs = channelState, cs.active_flows_count > 0 {
+            return "QUIC/UDP 已封死 · \(cs.active_flows_count) 活动流"
+        }
+        if seatbeltInfraReady {
+            return "Seatbelt 就绪 · QUIC/UDP 已封死"
+        }
+        return "等待后台守护回执"
+    }
+
+    private var proxyInfraOnline: Bool {
+        if display.isHistorical { return graph.groupState != .pending }
+        if isManagedVpnActive {
+            return store.managedVpn.runtime?.state == "running"
+                || (store.live && liveProxy?.entryState == "verified")
+        }
+        return (store.live && liveProxy?.entryState == "verified")
+            || (store.live && store.managedVpn.externalController?.available == true)
+    }
+
+    private var proxyHasMismatch: Bool {
+        if display.isHistorical { return graph.groupState == .mismatch }
+        if graph.groupState == .mismatch { return true }
+        if let lp = liveProxy, lp.entryState == "mismatch" || (lp.entryState == "verified" && !lp.coversProxy) {
+            return true
+        }
+        return false
+    }
+
+    private var proxyTone: TopologyVisualTone {
+        if proxyHasMismatch { return .warningAmber }
+        if display.isHistorical { return proxyInfraOnline ? .historicalBlue : .idleDashed }
+        if proxyInfraOnline { return .litConfirmed }
+        return .idleDashed
+    }
+
+    private var proxyHubTitle: String {
+        isManagedVpnActive ? "独立内置隧道" : "外部代理分流"
+    }
+
+    private var proxyEndpointLine: String {
+        if display.isHistorical {
+            return sample?.proxy.endpoint ?? "127.0.0.1:7890"
+        }
+        if isManagedVpnActive {
+            let rtEp = store.managedVpn.runtime?.upstream_endpoint?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ep = (rtEp?.isEmpty == false ? rtEp! : nil) ?? liveProxy?.endpoint ?? "127.0.0.1:2080"
+            return "sing-box · \(ep)"
+        }
+        let ep = (liveProxy?.endpoint.isEmpty == false ? liveProxy!.endpoint : "127.0.0.1:7890")
+            .replacingOccurrences(of: "http://", with: "")
+        if let client = store.managedVpn.externalController?.client_label?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !client.isEmpty {
+            let short = client.components(separatedBy: " ").first ?? client
+            return "\(short) \(ep)"
+        }
+        return ep
+    }
+
+    private var proxyModeBadgeText: String {
+        if display.isHistorical { return "历史" }
+        if isManagedVpnActive {
+            return store.managedVpn.runtime?.state == "running" || proxyInfraOnline ? "sing-box" : "待启动"
+        }
+        let raw = (liveProxy?.mode ?? store.managedVpn.externalController?.current_mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !raw.isEmpty { return raw }
+        return proxyInfraOnline ? "ONLINE" : "待采样"
+    }
+
+    private var proxySubtitleLine: String {
+        if display.isHistorical { return graph.groupTitle }
+        if isManagedVpnActive {
+            let proto = store.managedVpn.selectedNode?.compactProtocolLabel
+                ?? store.managedVpn.runtime?.protocol_label
+                ?? "TUN/Proxy"
+            return "\(proto) · 仅受控 AI 流量"
+        }
+        let modeUpper = (liveProxy?.mode ?? store.managedVpn.externalController?.current_mode ?? "").uppercased()
+        let hasTun = store.managedVpn.externalController?.tun_enabled == true || graph.routePresentation == "tun"
+        let groupName: String = {
+            if graph.flow != nil, graph.groupTitle != "分组待确认" { return graph.groupTitle }
+            if let g = liveProxy?.expectedGroup, !g.isEmpty { return g }
+            if let g = store.managedVpn.externalController?.active_group, !g.isEmpty { return g }
+            return "分流在线"
+        }()
+        var parts: [String] = []
+        if !modeUpper.isEmpty { parts.append(modeUpper) }
+        if hasTun { parts.append("TUN") }
+        parts.append(groupName)
+        return parts.joined(separator: " · ")
+    }
+
+    private var resolvedNodeName: String {
+        if graph.flow != nil, graph.nodeTitle != "节点待确认" {
+            return graph.nodeTitle
+        }
+        if display.isHistorical {
+            return sample?.proxy.currentNode ?? graph.nodeTitle
+        }
+        if isManagedVpnActive {
+            let candidates = [
+                store.managedVpn.selectedNode?.cleanDisplayName,
+                store.managedVpn.runtime?.node_name,
+                liveProxy?.currentNode,
+                store.liveEgress?.selected_node,
+            ]
+            return candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? ""
+        }
+        let candidates = [
+            liveProxy?.currentNode,
+            store.managedVpn.externalController?.active_node,
+            store.liveEgress?.selected_node,
+            liveProxy?.selectedNode,
+            liveProxy?.expectedNode,
+        ]
+        return candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? ""
+    }
+
+    private var resolvedExitIP: String? {
+        if display.isHistorical {
+            return sample?.egressIP
+        }
+        if let ip = store.liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines), !ip.isEmpty {
+            return ip
+        }
+        if isManagedVpnActive,
+           let probeIP = store.managedVpn.selectedNode?.probe?.egress_ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !probeIP.isEmpty {
+            return probeIP
+        }
+        if store.live, !store.switcher.currentEnvironmentIsHistorical,
+           let envIP = store.switcher.currentEnvironment?.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envIP.isEmpty {
+            return envIP
+        }
+        return nil
+    }
+
+    private var resolvedExitCountryAndASN: String {
+        if display.isHistorical {
+            return sample?.egressIP ?? "历史节点记录"
+        }
+        let ip = resolvedExitIP
+        let country = store.liveEgress?.country.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? (isManagedVpnActive ? store.managedVpn.selectedNode?.probe?.country : nil)
+            ?? (store.live && !store.switcher.currentEnvironmentIsHistorical ? store.switcher.currentEnvironment?.egress_reference?.country : nil)
+        let asnText: String? = {
+            if let liveAsn = store.liveEgress?.asn?.trimmingCharacters(in: .whitespacesAndNewlines), !liveAsn.isEmpty {
+                return liveAsn
+            }
+            if let ip, let report = store.ipIntel.report(for: ip), let asn = report.asn {
+                return "AS\(asn)"
+            }
+            return nil
+        }()
+        if let ip {
+            if let asnText, !asnText.isEmpty {
+                return "\(ip) · \(asnText)"
+            }
+            if let country, !country.isEmpty {
+                return "\(ip) · \(country)"
+            }
+            return ip
+        }
+        if let country, !country.isEmpty {
+            return "出口地区 \(country)"
+        }
+        return proxyInfraOnline ? "节点已就绪 · 待出口回执" : "等待出口采样"
+    }
+
+    private var nodeInfraOnline: Bool {
+        if display.isHistorical { return graph.nodeState != .pending }
+        return (!resolvedNodeName.isEmpty || resolvedExitIP != nil) && (proxyInfraOnline || store.liveEgress != nil)
+    }
+
+    private var nodeHasMismatch: Bool {
+        if display.isHistorical { return graph.nodeState == .mismatch }
+        if graph.nodeState == .mismatch { return true }
+        if liveProxy?.selectionDiffers == true { return true }
+        if isVpnSupervisionDriftedOrMigrationNeeded { return true }
+        return false
+    }
+
+    private var nodeTone: TopologyVisualTone {
+        if nodeHasMismatch { return .warningAmber }
+        if display.isHistorical { return nodeInfraOnline ? .historicalBlue : .idleDashed }
+        if nodeInfraOnline { return .litConfirmed }
+        return .idleDashed
+    }
+
+    private var nodeBadgeText: String {
+        if nodeHasMismatch { return "偏离" }
+        if display.isHistorical { return "历史" }
+        if isManagedVpnActive, let ms = store.managedVpn.selectedNode?.probe?.latency_ms {
+            return "\(ms)ms"
+        }
+        if let cc = store.liveEgress?.country.trimmingCharacters(in: .whitespacesAndNewlines), !cc.isEmpty {
+            return cc.uppercased()
+        }
+        return nodeInfraOnline ? "已就绪" : "待测定"
+    }
+
+    private var targetTone: TopologyVisualTone {
+        if isGatewayBlocked && !processes.isEmpty { return .cutoffRed }
+        if display.isHistorical {
+            return graph.flow != nil ? (graph.targetEdgeState == .mismatch ? .warningAmber : .historicalBlue) : .idleDashed
+        }
+        guard graph.flow != nil else { return .idleDashed }
+        if graph.targetEdgeState == .mismatch { return .warningAmber }
+        if graph.targetEdgeState == .confirmed { return .litConfirmed }
+        return .standbyBlue
+    }
+
+    // MARK: - Header Status & Supervision
+
+    private var headerBadgeTitle: String {
+        if isGatewayBlocked { return "网关熔断阻断" }
+        if display.phase == .stopped || (processes.isEmpty && !display.isHistorical && seatbeltInfraReady && proxyInfraOnline) {
+            return "应用未运行 · 底座常亮"
+        }
+        return display.title
+    }
+
     private var statusColor: Color {
+        if isGatewayBlocked { return p.red }
         switch display.phase {
         case .failed, .partial, .expired: return p.amber
         case .live: return p.mint
+        case .stopped:
+            return (seatbeltInfraReady && proxyInfraOnline) ? p.mint : p.secondary
         case _ where display.isHistorical: return p.blue
         default: return p.secondary
         }
     }
-    private var needsAttention: Bool { [.failed, .partial, .expired].contains(display.phase) }
+
+    private var countText: String {
+        guard display.countsAvailable, let count = display.platformFlowCount else { return "平台连接 —" }
+        return "\(count) 条平台连接"
+    }
+
     private var sampleText: String {
         guard let sampledAt = display.sampledAt else { return display.detail }
-        return (display.isHistorical ? "上次记录 " : "采样 ") + timeText(sampledAt)
-    }
-    private func historicalTitle(_ current: String) -> String { display.isHistorical ? "上次 " + current : current }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 8) {
-                HStack(alignment: .center, spacing: 12) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 17)).foregroundStyle(p.mint)
-                        Text("连接全景").font(WatchTypography.section)
-                    }
-                    Spacer()
-                    Badge(text: display.title, color: statusColor)
-                }
-                graphToolbar
-                if store.switcher.busy { launchProgressView.frame(maxWidth: .infinity, alignment: .trailing) }
-                HStack(spacing: 10) {
-                    Text(tr(display.detail))
-                        .foregroundStyle(needsAttention ? p.amber : p.secondary)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    if !backendCoversSelectedProduct && backendCoverageKnown {
-                        Text(tr("采集器暂未覆盖此应用")).foregroundStyle(p.amber)
-                    }
-                    VStack(alignment: .trailing, spacing: 3) {
-                        Text(tr(sampleText)).lineLimit(1)
-                        Text(tr(countText)).lineLimit(1)
-                    }.foregroundStyle(p.secondary)
-                }.font(WatchTypography.small).frame(height: 36)
-            }.padding(.horizontal, 23).padding(.top, 17).padding(.bottom, 7)
-
-            protectionSummary
-
-            ViewThatFits(in: .horizontal) {
-                wideScene.frame(minWidth: 900)
-                compactScene
-            }
-
-            HStack(spacing: 22) {
-                legend(.confirmed, tr("已确认"))
-                legend(.pending, tr("路径未关联 / 参考路径"))
-                legend(.mismatch, tr("路径差异"))
-                legend(.configuration, tr("配置参考"))
-                Spacer(minLength: 12)
-                Text(tr("点击节点查看证据")).font(WatchTypography.small).foregroundStyle(p.secondary)
-            }.padding(.horizontal, 24).padding(.top, 2).padding(.bottom, 12)
-
-            if expandedNode != nil {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "info.circle").font(.system(size: 15)).foregroundStyle(p.blue).padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(tr(detailTitle)).font(WatchTypography.bodyStrong)
-                        Text(tr(detailText)).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                            .lineSpacing(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    }
-                    Spacer(minLength: 0)
-                    Button { expandedNode = nil } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(p.secondary)
-                    }.buttonStyle(.plain).help("收起详情")
-                }.padding(.horizontal, 19).padding(.vertical, 11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.elevated.opacity(0.65))
-            }
-            if let archived = display.archivedSample {
-                archivedPath(archived)
-            }
-            Divider()
-            ManagedEntryReadonlyStrip(
-                control: store.managedEntryControl,
-                product: selectedProduct,
-                hasUnmanagedRunning: !store.unmanagedPids(for: selectedProduct).isEmpty,
-                p: p,
-                onOpenProtection: { store.page = .protection }
-            )
-            .id(selectedProduct)
-        }
-        .background {
-            ZStack {
-                p.graphBackground
-                RadialGradient(colors: [p.blue.opacity(p.dark ? 0.09 : 0.04), .clear],
-                               center: .init(x: 0.55, y: 0.47), startRadius: 10, endRadius: 370)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(p.border, lineWidth: 1))
-        .onAppear { store.synchronizeNetworkSelection() }
-    }
-
-    private var graphToolbar: some View {
-        let layout = compactToolbar ? AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
-                                    : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            HStack(spacing: 12) {
-                Picker("应用", selection: $store.networkSelection.product) {
-                    ForEach(MonitoredProduct.allCases) { product in Text(product.title).tag(product) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 252)
-                    .onChange(of: selectedProduct) {
-                        store.synchronizeNetworkSelection(); expandedNode = nil
-                        if selectedNode == .managed && selectedProduct != .openAI { selectedNode = .gateway }
-                    }
-                let platform = serviceGroups.filter { $0.purpose == .platform }
-                if display.countsAvailable, !platform.isEmpty {
-                    Menu {
-                        ForEach(platform) { group in
-                            Button(group.name) { store.selectNetworkFlow(group.representative, product: selectedProduct) }
-                        }
-                    } label: {
-                        Text("平台服务 \(platform.count) 项").font(WatchTypography.caption)
-                    }.menuStyle(.borderlessButton).frame(maxWidth: 148)
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 8) {
-                if compactToolbar { Spacer(minLength: 0) }
-                GraphLaunchButton(product: selectedProduct, monitor: store, switcher: store.switcher,
-                                  processControl: store.processControl, p: p).fixedSize()
-                AIProcessCloseButton(product: selectedProduct, store: store, control: store.processControl,
-                                     switcher: store.switcher, p: p)
-                    .id(selectedProduct).fixedSize()
-            }.fixedSize(horizontal: !compactToolbar, vertical: false)
-        }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 800 } action: { compactToolbar = $0 }
-    }
-
-    private var protectionSummary: some View {
-        let text: String
-        let symbol: String
-        let tint: Color
-        if processes.isEmpty && flows.isEmpty && !display.isHistorical {
-            text = "当前所选应用未运行 · 受控网关待命中"
-            symbol = "shield.lefthalf.filled"
-            tint = p.secondary
-        } else if let channelState = store.channelState(for: selectedProduct) {
-            let now = store.now.timeIntervalSince1970
-            let showDisposition = channelState.scopedDisplayState == .blocked
-                || channelState.scopedDisplayState == .disconnecting
-                || ["close", "force"].contains(channelState.process_disposition_action ?? "")
-            let disposition = showDisposition && (channelState.managedMemberCount > 0 || channelState.process_disposition_action == "force")
-                ? "（\(channelState.processDispositionLabel(now: now))）" : ""
-            let previous = channelState.previousProcessDispositionLabel(now: now).map { "\n\($0)" } ?? ""
-            text = "\(channelState.protectionScopeLabel)\(disposition) · \(channelState.scopeSummary)\n\(channelState.gatewayCountsLabel)\(previous)"
-            switch channelState.scopedDisplayState {
-            case .forwarding:
-                symbol = "checkmark.shield.fill"; tint = p.mint
-            case .disconnecting:
-                symbol = "arrow.triangle.2.circlepath.circle.fill"; tint = p.amber
-            case .blocked:
-                symbol = "nosign"; tint = p.red
-            case .failed:
-                symbol = "exclamationmark.triangle.fill"; tint = p.red
-            case .pendingVerification:
-                symbol = "clock.badge.questionmark"; tint = p.secondary
-            }
-        } else if selectedProduct == .openAI {
-            text = "ChatGPT / Codex 通道状态待同步；当前连接图保持独立判断。"
-            symbol = "network"; tint = p.secondary
-        } else if let evidence = store.switcher.sessionDisplayEvidence {
-            let value = evidence.presentation(at: store.now.timeIntervalSince1970)
-            text = value.detail + " 回执 \(timeText(evidence.observedAt))。"
-            symbol = value.symbol
-            tint = value.tone == "danger" ? p.red : value.tone == "warning" ? p.amber : value.tone == "success" ? p.mint : p.secondary
-        } else {
-            text = "Claude 会话保护状态尚未读取；当前连接图保持独立判断。"
-            symbol = "shield"; tint = p.secondary
-        }
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: symbol).foregroundStyle(tint)
-                Text(tr(text)).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(2)
-                Spacer(minLength: 0)
-            }
-            if let vpnSummary = vpnSupervisionSummaryText {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(tr(vpnSummary))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(vpnSupervisionSummaryTint)
-                        .lineLimit(2)
-                    Spacer(minLength: 6)
-                    if isVpnSupervisionDriftedOrMigrationNeeded {
-                        if store.managedVpn.mode == .external {
-                            Button("采纳当前节点为基线") {
-                                Task {
-                                    _ = await store.switcher.adoptCurrentLiveVpnExpectation(
-                                        from: store.managedVpn.externalController
-                                    )
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                            .disabled(store.switcher.busy)
-                        }
-                        Button("前往 VPN 与节点") {
-                            store.page = .vpn
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-                }
-            }
-        }.padding(.horizontal, 23).padding(.vertical, 6).background(p.elevated.opacity(0.35))
+        return (display.isHistorical ? "历史 " : "采样 ") + timeText(sampledAt)
     }
 
     private var isVpnSupervisionDriftedOrMigrationNeeded: Bool {
@@ -433,71 +614,1059 @@ struct ConnectionGraphView: View {
         return state == "mismatched" || state == "mismatch" || !sup.differences.isEmpty || sup.requires_migration == true
     }
 
-    private var vpnSupervisionSummaryText: String? {
+    private var vpnSupervisionAlertText: String? {
         var parts: [String] = []
         if store.switcher.policySyncPendingApply {
             parts.append("策略已保存 · 待执行器应用")
         }
         if let sup = store.vpnSupervision {
             let state = sup.vpn_match?.state ?? "unknown"
-            let stateZh: String = {
-                switch state {
-                case "matched": return "已匹配预期"
-                case "mismatched", "mismatch": return "偏离预期"
-                case "stale": return "采样已过期"
-                case "unknown": return "待确认"
-                default: return state
-                }
-            }()
-            parts.append("VPN 监督：\(stateZh)")
+            if state == "mismatched" || state == "mismatch" {
+                parts.append("VPN 监督：偏离预期")
+            } else if state == "stale" {
+                parts.append("VPN 监督：采样已过期")
+            }
             if sup.requires_migration == true {
                 parts.append("配置待迁移确认")
             }
-            if let channelState = store.channelState(for: selectedProduct), channelState.sandbox_ready == false {
+            if channelState?.sandbox_ready == false {
                 let reason = sup.unavailable_reason ?? "I03_server_identity_unverified"
-                parts.append("沙箱生产门禁未就绪（\(reason)）")
+                parts.append("沙箱门禁未就绪（\(reason)）")
             }
             if !sup.differences.isEmpty {
                 let diffText = sup.differences.map { "\($0.field): 预期 \($0.expected) ≠ 实际 \($0.observed)" }.joined(separator: "；")
                 parts.append("偏差：\(diffText)")
             }
-            let reasons = store.vpnUnknownOrStaleReasons
-            if !reasons.isEmpty {
-                parts.append("未完成核验项：\(reasons.joined(separator: ", "))")
-            }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var vpnSupervisionSummaryTint: Color {
-        if let sup = store.vpnSupervision {
-            let state = sup.vpn_match?.state ?? "unknown"
-            if state == "mismatched" || state == "mismatch" || !sup.differences.isEmpty { return p.red }
-            if state == "unknown" || state == "stale" || sup.requires_migration == true { return p.amber }
+    private var collapsedPipelineSummary: String {
+        let clientPart: String = {
+            if liveProcesses.isEmpty {
+                return "\(selectedProduct.graphCLITitle)/\(selectedProduct.graphDesktopTitle) (待命)"
+            }
+            return "\(selectedProduct.title) (\(liveProcesses.count) 进程 / \(allProductFlows.count) 连接)"
+        }()
+        let gwPart = "Seatbelt :\(seatbeltPort) (\(gatewayBadgeText))"
+        let proxyShort: String = {
+            if isManagedVpnActive { return "内置隧道 (\(proxyModeBadgeText))" }
+            let port = (liveProxy?.endpoint ?? "127.0.0.1:7890").split(separator: ":").last.map(String.init) ?? "7890"
+            return "代理 :\(port) (\(proxyModeBadgeText))"
+        }()
+        let nodeShort = resolvedNodeName.isEmpty ? "节点待定" : resolvedNodeName
+        let ipShort = resolvedExitIP.map { " (\($0))" } ?? ""
+        return "\(clientPart) ──▶ \(gwPart) ──▶ \(proxyShort) ──▶ \(nodeShort)\(ipShort)"
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+                .padding(.horizontal, 14)
+                .padding(.top, 11)
+                .padding(.bottom, 8)
+
+            if store.switcher.busy {
+                launchProgressView
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+            }
+
+            if let alertText = vpnSupervisionAlertText {
+                supervisionAlertBar(alertText)
+            }
+
+            Divider().opacity(0.65)
+
+            if topologyGraphCollapsed {
+                collapsedSummaryBar
+            } else {
+                topologyCanvasContainer
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+
+                forensicsStrip
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
+
+                if let archived = display.archivedSample {
+                    Divider().opacity(0.5)
+                    archivedPath(archived)
+                }
+            }
+
+            if showsEntryStrip {
+                Divider().opacity(0.65)
+                ManagedEntryReadonlyStrip(
+                    control: store.managedEntryControl,
+                    product: selectedProduct,
+                    hasUnmanagedRunning: !store.unmanagedPids(for: selectedProduct).isEmpty,
+                    p: p,
+                    onOpenProtection: { store.page = .protection }
+                )
+                .id(selectedProduct)
+            }
         }
-        if store.channelState(for: selectedProduct)?.sandbox_ready == false ||
-           store.switcher.policySyncPendingApply {
-            return p.amber
+        .background {
+            ZStack {
+                p.graphBackground
+                RadialGradient(
+                    colors: [p.blue.opacity(p.dark ? 0.07 : 0.03), .clear],
+                    center: .init(x: 0.55, y: 0.45),
+                    startRadius: 10,
+                    endRadius: 340
+                )
+            }
         }
-        return p.secondary
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.8), lineWidth: 1))
+        .onAppear {
+            store.synchronizeNetworkSelection()
+            if let mapped = GraphNodeID.fromFilterKey(selectedFilterNode) {
+                selectedNode = mapped
+            }
+        }
+        .onChange(of: selectedFilterNode) { _, newValue in
+            if let mapped = GraphNodeID.fromFilterKey(newValue) {
+                selectedNode = mapped
+            }
+        }
+    }
+
+    // MARK: - Header & Collapsed Strip
+
+    private var headerBar: some View {
+        let layout = compactToolbar
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        return layout {
+            HStack(spacing: 9) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isGatewayBlocked ? p.red : p.mint)
+                Text(tr("实时数据面连接拓扑")).font(WatchTypography.section)
+
+                Picker("应用", selection: $store.networkSelection.product) {
+                    ForEach(MonitoredProduct.allCases) { product in
+                        Text(product.title).tag(product)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 218)
+                .onChange(of: selectedProduct) {
+                    store.synchronizeNetworkSelection()
+                    if selectedNode == .managed && selectedProduct != .openAI {
+                        selectedNode = .gateway
+                    }
+                }
+
+                Badge(text: headerBadgeTitle, color: statusColor)
+
+                let platform = serviceGroups.filter { $0.purpose == .platform }
+                if display.countsAvailable, platform.count > 1 {
+                    Menu {
+                        ForEach(platform) { group in
+                            Button(group.name) {
+                                store.selectNetworkFlow(group.representative, product: selectedProduct)
+                            }
+                        }
+                    } label: {
+                        Text(tr("目标 \(platform.count) 项")).font(WatchTypography.small)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                if !backendCoversSelectedProduct && backendCoverageKnown {
+                    Badge(text: "采集未覆盖", color: p.amber)
+                }
+
+                Spacer(minLength: 4)
+            }
+
+            HStack(spacing: 7) {
+                if compactToolbar {
+                    Text(tr("\(sampleText) · \(countText)"))
+                        .font(WatchTypography.monoSmall)
+                        .foregroundStyle(p.secondary)
+                    Spacer(minLength: 4)
+                } else {
+                    Text(tr("\(sampleText) · \(countText)"))
+                        .font(WatchTypography.monoSmall)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                }
+
+                GraphLaunchButton(
+                    product: selectedProduct,
+                    monitor: store,
+                    switcher: store.switcher,
+                    processControl: store.processControl,
+                    p: p
+                )
+                .fixedSize()
+
+                AIProcessCloseButton(
+                    product: selectedProduct,
+                    store: store,
+                    control: store.processControl,
+                    switcher: store.switcher,
+                    p: p
+                )
+                .id(selectedProduct)
+                .fixedSize()
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        topologyGraphCollapsed.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: topologyGraphCollapsed ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(tr(topologyGraphCollapsed ? "展开拓扑" : "收起拓扑"))
+                            .font(WatchTypography.small.weight(.medium))
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .foregroundStyle(p.text)
+                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(tr(topologyGraphCollapsed ? "展开 2D 实时连接拓扑图" : "收起拓扑画布为单行摘要"))
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 880 } action: { compactToolbar = $0 }
+    }
+
+    private func supervisionAlertBar(_ text: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(isVpnSupervisionDriftedOrMigrationNeeded ? p.red : p.amber)
+            Text(tr(text))
+                .font(WatchTypography.monoSmall)
+                .foregroundStyle(isVpnSupervisionDriftedOrMigrationNeeded ? p.red : p.amber)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if isVpnSupervisionDriftedOrMigrationNeeded {
+                if store.managedVpn.mode == .external {
+                    Button("采纳当前节点为基线") {
+                        Task {
+                            _ = await store.switcher.adoptCurrentLiveVpnExpectation(
+                                from: store.managedVpn.externalController
+                            )
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                    .disabled(store.switcher.busy)
+                }
+                Button("前往 VPN 与节点") {
+                    store.page = .vpn
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background((isVpnSupervisionDriftedOrMigrationNeeded ? p.red : p.amber).opacity(0.08))
+    }
+
+    private var collapsedSummaryBar: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(isGatewayBlocked ? p.red : (seatbeltInfraReady && proxyInfraOnline ? p.mint : p.amber))
+                .frame(width: 7, height: 7)
+            Text(collapsedPipelineSummary)
+                .font(WatchTypography.monoSmall)
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+            Spacer(minLength: 8)
+            if selectedFilterNode != nil {
+                clearFilterPill
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(p.surface.opacity(0.55))
+    }
+
+    // MARK: - Compact 2D 4-Column Topology Canvas (~174px height!)
+
+    private var topologyCanvasContainer: some View {
+        let canvasHeight: CGFloat = hasManaged ? 218 : 174
+        return GeometryReader { outer in
+            let available = outer.size.width
+            if available < 720 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    topologyScene(width: 780, height: canvasHeight)
+                        .frame(width: 780, height: canvasHeight)
+                }
+            } else {
+                topologyScene(width: available, height: canvasHeight)
+                    .frame(width: available, height: canvasHeight)
+            }
+        }
+        .frame(height: canvasHeight)
+    }
+
+    @ViewBuilder
+    private func topologyScene(width: CGFloat, height: CGFloat) -> some View {
+        let colGap: CGFloat = max(28, min(46, (width - 680) / 3 + 28))
+        let cardW = max(148, min(208, (width - 24 - colGap * 3) / 4))
+        let col1X = 12 + cardW / 2
+        let col2X = col1X + cardW + colGap
+        let col3X = col2X + cardW + colGap
+        let col4X = width - 12 - cardW / 2
+        let topY: CGFloat = 55
+        let midY: CGFloat = hasManaged ? 115 : 91
+        let botY: CGFloat = hasManaged ? 176 : 128
+        let localBoundary = (col3X + cardW / 2 + col4X - cardW / 2) / 2
+
+        ZStack(alignment: .topLeading) {
+            // Subtle Dual Zone Backdrops (Local Mac vs Remote Exit/Target)
+            RoundedRectangle(cornerRadius: 10)
+                .fill(p.blue.opacity(p.dark ? 0.035 : 0.022))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+                .frame(width: localBoundary - 4, height: height)
+
+            RoundedRectangle(cornerRadius: 10)
+                .fill(p.surface.opacity(p.dark ? 0.30 : 0.45))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+                .frame(width: width - localBoundary - 4, height: height)
+                .offset(x: localBoundary + 4, y: 0)
+
+            HStack(spacing: 5) {
+                LucideGraphIcon(name: "laptop").frame(width: 11, height: 11)
+                Text(tr("本机 Mac · 受控沙箱与分流底座")).font(WatchTypography.small)
+            }
+            .foregroundStyle(p.secondary)
+            .offset(x: 10, y: 5)
+
+            HStack(spacing: 5) {
+                LucideGraphIcon(name: "globe").frame(width: 11, height: 11)
+                Text(tr("远端出口与 AI 目标集群")).font(WatchTypography.small)
+            }
+            .foregroundStyle(p.secondary)
+            .offset(x: localBoundary + 12, y: 5)
+
+            // Edges (Curved Bezier Connectors)
+            topologyEdges(
+                col1X: col1X,
+                col2X: col2X,
+                col3X: col3X,
+                col4X: col4X,
+                cardW: cardW,
+                topY: topY,
+                midY: midY,
+                botY: botY
+            )
+
+            // Column 1: Client Sources (CLI + Desktop [+ optional Managed])
+            clientSourceCard(
+                .code,
+                title: codeTitle,
+                symbol: "square-terminal",
+                role: .cli,
+                primaryProcess: codeProcess,
+                memberProcesses: cliProcesses,
+                sourceGraph: codeGraph,
+                width: cardW
+            )
+            .position(x: col1X, y: topY)
+
+            if hasManaged {
+                clientSourceCard(
+                    .managed,
+                    title: "Codex 托管后台",
+                    symbol: "server",
+                    role: .managed,
+                    primaryProcess: managedProcess,
+                    memberProcesses: managedProcess.map { [$0] } ?? [],
+                    sourceGraph: managedGraph,
+                    width: cardW
+                )
+                .position(x: col1X, y: 115)
+            }
+
+            clientSourceCard(
+                .desktop,
+                title: selectedProduct.graphDesktopTitle,
+                symbol: "monitor",
+                role: .desktop,
+                primaryProcess: desktopProcess,
+                memberProcesses: desktopProcesses,
+                sourceGraph: desktopGraph,
+                width: cardW
+            )
+            .position(x: col1X, y: botY)
+
+            // Column 2: Middle Hop 1 — Seatbelt Controlled Gateway (Always Lit!)
+            gatewayCard(width: cardW)
+                .position(x: col2X, y: midY)
+
+            // Column 3: Middle Hop 2 — Local Proxy / Built-in Tunnel (Always Lit!)
+            proxyHubCard(width: cardW)
+                .position(x: col3X, y: midY)
+
+            // Column 4: Exit Node (Always Lit!) + Target Service Session Hop
+            exitNodeCard(width: cardW)
+                .position(x: col4X, y: topY)
+
+            targetServerCard(width: cardW)
+                .position(x: col4X, y: botY)
+        }
+    }
+
+    @ViewBuilder
+    private func topologyEdges(
+        col1X: CGFloat,
+        col2X: CGFloat,
+        col3X: CGFloat,
+        col4X: CGFloat,
+        cardW: CGFloat,
+        topY: CGFloat,
+        midY: CGFloat,
+        botY: CGFloat
+    ) -> some View {
+        let c1Right = col1X + cardW / 2
+        let c2Left = col2X - cardW / 2
+        let c2Right = col2X + cardW / 2
+        let c3Left = col3X - cardW / 2
+        let c3Right = col3X + cardW / 2
+        let c4Left = col4X - cardW / 2
+        let bend1 = max(14, (c2Left - c1Right) * 0.5)
+        let bend2 = max(12, (c3Left - c2Right) * 0.5)
+        let bend3 = max(14, (c4Left - c3Right) * 0.5)
+
+        // Edge 1a: CLI -> Seatbelt Gateway
+        let cliTone = sourceEdgeTone(process: codeProcess, sourceGraph: codeGraph)
+        connectorRibbon(
+            from: CGPoint(x: c1Right, y: topY),
+            to: CGPoint(x: c2Left, y: midY),
+            c1: CGPoint(x: c1Right + bend1, y: topY),
+            c2: CGPoint(x: c2Left - bend1, y: midY),
+            tone: cliTone,
+            animated: codeGraph != nil && shouldAnimate,
+            showsArrow: cliTone != .idleDashed
+        )
+
+        // Edge 1b: Desktop -> Seatbelt Gateway
+        let desktopTone = sourceEdgeTone(process: desktopProcess, sourceGraph: desktopGraph)
+        connectorRibbon(
+            from: CGPoint(x: c1Right, y: botY),
+            to: CGPoint(x: c2Left, y: midY),
+            c1: CGPoint(x: c1Right + bend1, y: botY),
+            c2: CGPoint(x: c2Left - bend1, y: midY),
+            tone: desktopTone,
+            animated: desktopGraph != nil && shouldAnimate,
+            showsArrow: desktopTone != .idleDashed
+        )
+
+        if hasManaged {
+            let mgTone = sourceEdgeTone(process: managedProcess, sourceGraph: managedGraph)
+            connectorRibbon(
+                from: CGPoint(x: c1Right, y: 115),
+                to: CGPoint(x: c2Left, y: midY),
+                c1: CGPoint(x: c1Right + bend1, y: 115),
+                c2: CGPoint(x: c2Left - bend1, y: midY),
+                tone: mgTone,
+                animated: managedGraph != nil && shouldAnimate,
+                showsArrow: mgTone != .idleDashed
+            )
+        }
+
+        // Edge 2: Seatbelt Gateway -> Proxy/Tunnel (STAYS LIT when both are verified ready!)
+        let gwToProxyTone: TopologyVisualTone = {
+            if isGatewayBlocked { return .cutoffRed }
+            if display.isHistorical {
+                return graph.gatewayEdgeState == .mismatch ? .warningAmber : (graph.flow != nil ? .historicalBlue : .idleDashed)
+            }
+            if graph.gatewayEdgeState == .mismatch || proxyHasMismatch { return .warningAmber }
+            if seatbeltInfraReady && proxyInfraOnline { return .litConfirmed }
+            return .idleDashed
+        }()
+        connectorRibbon(
+            from: CGPoint(x: c2Right, y: midY),
+            to: CGPoint(x: c3Left, y: midY),
+            c1: CGPoint(x: c2Right + bend2, y: midY),
+            c2: CGPoint(x: c3Left - bend2, y: midY),
+            tone: gwToProxyTone,
+            animated: graph.flow != nil && shouldAnimate,
+            showsArrow: gwToProxyTone != .idleDashed
+        )
+
+        // Edge 3: Proxy/Tunnel -> Exit Node (STAYS LIT when proxy & node are verified online!)
+        let proxyToNodeTone: TopologyVisualTone = {
+            if isGatewayBlocked { return .cutoffRed }
+            if display.isHistorical {
+                return graph.nodeEdgeState == .mismatch ? .warningAmber : (graph.flow != nil ? .historicalBlue : .idleDashed)
+            }
+            if graph.nodeEdgeState == .mismatch || nodeHasMismatch { return .warningAmber }
+            if proxyInfraOnline && nodeInfraOnline { return .litConfirmed }
+            return .idleDashed
+        }()
+        connectorRibbon(
+            from: CGPoint(x: c3Right, y: midY),
+            to: CGPoint(x: c4Left, y: topY),
+            c1: CGPoint(x: c3Right + bend3, y: midY),
+            c2: CGPoint(x: c4Left - bend3, y: topY),
+            tone: proxyToNodeTone,
+            animated: graph.flow != nil && shouldAnimate,
+            showsArrow: proxyToNodeTone != .idleDashed
+        )
+
+        // Edge 4: Exit Node -> Target AI Server (Lit when active flow exists; dashed idle when app idle!)
+        let nodeBottom = topY + 29
+        let targetTop = botY - 29
+        connectorRibbon(
+            from: CGPoint(x: col4X, y: nodeBottom),
+            to: CGPoint(x: col4X, y: targetTop),
+            c1: CGPoint(x: col4X, y: (nodeBottom + targetTop) / 2),
+            c2: CGPoint(x: col4X, y: (nodeBottom + targetTop) / 2),
+            tone: targetTone,
+            animated: graph.flow != nil && shouldAnimate,
+            showsArrow: targetTone != .idleDashed
+        )
+    }
+
+    private func sourceEdgeTone(process: WatchedProcess?, sourceGraph: ConnectionGraphProjection?) -> TopologyVisualTone {
+        if isGatewayBlocked {
+            return process != nil ? .cutoffRed : .idleDashed
+        }
+        if display.isHistorical {
+            guard let sg = sourceGraph else { return .idleDashed }
+            return sg.sourceEdgeState == .mismatch ? .warningAmber : .historicalBlue
+        }
+        if let sg = sourceGraph {
+            return sg.sourceEdgeState == .mismatch ? .warningAmber : .litConfirmed
+        }
+        if let process {
+            return store.isProcessUnmanaged(process) ? .warningAmber : .standbyBlue
+        }
+        return .idleDashed
+    }
+
+    // MARK: - 6 Clickable Topology Node Cards
+
+    private func clientSourceCard(
+        _ id: GraphNodeID,
+        title: String,
+        symbol: String,
+        role: ProcessSourceRole,
+        primaryProcess: WatchedProcess?,
+        memberProcesses: [WatchedProcess],
+        sourceGraph: ConnectionGraphProjection?,
+        width: CGFloat
+    ) -> some View {
+        let pids = Set(memberProcesses.map(\.pid))
+        let roleFlowCount = allProductFlows.filter { pids.contains($0.pid) }.count
+        let tone: TopologyVisualTone = {
+            if isGatewayBlocked && primaryProcess != nil { return .cutoffRed }
+            if display.isHistorical { return sourceGraph != nil ? .historicalBlue : .idleDashed }
+            if let sg = sourceGraph {
+                return sg.sourceEdgeState == .mismatch ? .warningAmber : .litConfirmed
+            }
+            if let primaryProcess {
+                return store.isProcessUnmanaged(primaryProcess) ? .warningAmber : .standbyBlue
+            }
+            return .idleDashed
+        }()
+
+        let line2: String = {
+            if display.isHistorical {
+                return sourceGraph?.sourcePID.map { "上次 PID \($0)" } ?? "未经过此来源"
+            }
+            guard let proc = primaryProcess else {
+                return store.snapshot == nil ? (store.error == nil ? "读取中…" : "读取失败") : "未启动 · 待命"
+            }
+            let extra = max(0, memberProcesses.count - 1)
+            return extra > 0 ? "PID \(proc.pid) (+\(extra) 子进程)" : "PID \(proc.pid)"
+        }()
+
+        let line3: String = {
+            if isGatewayBlocked && primaryProcess != nil {
+                return "连接已切断 · 0 字节防漏"
+            }
+            if display.isHistorical {
+                return sourceGraph?.sourceLocal ?? "历史待命"
+            }
+            guard let proc = primaryProcess else {
+                return seatbeltInfraReady ? "底座链路常亮待命" : "等待受控启动"
+            }
+            if store.isProcessUnmanaged(proc) {
+                return roleFlowCount > 0 ? "\(roleFlowCount) 条连接 · 未进沙箱" : "外部启动 · 未受控"
+            }
+            if roleFlowCount > 0 {
+                return "\(roleFlowCount) 条活跃连接 · 受控中"
+            }
+            return "受控运行 · 待发起连接"
+        }()
+
+        return Button { handleNodeTap(id) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    if id == .desktop {
+                        BrandLogo(brand: selectedProduct == .claude ? .claude : .chatgpt, size: 14)
+                    } else {
+                        LucideGraphIcon(name: symbol)
+                            .frame(width: 13, height: 13)
+                            .foregroundStyle(toneColor(tone))
+                    }
+                    Text(tr(title))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    statusDot(tone: tone)
+                }
+                Text(tr(line2))
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                Text(tr(line3))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(tone == .idleDashed ? p.secondary.opacity(0.85) : toneColor(tone))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(width: width, height: 58, alignment: .leading)
+            .background(nodeCardBackground(id: id, tone: tone))
+            .opacity(tone == .idleDashed ? 0.86 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .help(tr("点击查看 \(title) 取证并筛选下方列表"))
+    }
+
+    private func gatewayCard(width: CGFloat) -> some View {
+        let tone = gatewayTone
+        return Button { handleNodeTap(.gateway) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Image(systemName: isGatewayBlocked ? "nosign" : "shield.lefthalf.filled.badge.checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(toneColor(tone))
+                    Text(tr(gatewayNodeTitle))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Spacer(minLength: 2)
+                    miniPill(text: gatewayBadgeText, color: toneColor(tone))
+                }
+                Text(gatewayEndpointLine)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Text(tr(gatewaySubtitleLine))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(isGatewayBlocked ? p.red : p.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(width: width, height: 64, alignment: .leading)
+            .background(nodeCardBackground(id: .gateway, tone: tone))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .help(tr("点击查看 Seatbelt 受控网关取证并筛选经网关连接"))
+    }
+
+    private func proxyHubCard(width: CGFloat) -> some View {
+        let tone = proxyTone
+        return Button { handleNodeTap(.tag) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    LucideGraphIcon(name: "network")
+                        .frame(width: 13, height: 13)
+                        .foregroundStyle(toneColor(tone))
+                    Text(tr(proxyHubTitle))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+                    Spacer(minLength: 2)
+                    miniPill(text: proxyModeBadgeText, color: toneColor(tone))
+                }
+                Text(proxyEndpointLine)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(tr(proxySubtitleLine))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(width: width, height: 64, alignment: .leading)
+            .background(nodeCardBackground(id: .tag, tone: tone))
+            .opacity(tone == .idleDashed ? 0.86 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .help(tr("点击查看分流代理/隧道取证并筛选代理链路"))
+    }
+
+    private func exitNodeCard(width: CGFloat) -> some View {
+        let tone = nodeTone
+        let title = isManagedVpnActive ? "内置隧道节点" : "代理节点"
+        let nodeText = resolvedNodeName.isEmpty ? "节点待确认" : resolvedNodeName
+        return Button { handleNodeTap(.node) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    LucideGraphIcon(name: "server")
+                        .frame(width: 13, height: 13)
+                        .foregroundStyle(toneColor(tone))
+                    Text(tr(title))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    miniPill(text: nodeBadgeText, color: toneColor(tone))
+                }
+                Text(tr(nodeText))
+                    .font(WatchTypography.small.weight(.medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(tr(resolvedExitCountryAndASN))
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(width: width, height: 58, alignment: .leading)
+            .background(nodeCardBackground(id: .node, tone: tone))
+            .opacity(tone == .idleDashed ? 0.86 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .help(tr("点击查看落地节点与公网出口 IP/ASN 取证"))
+    }
+
+    private func targetServerCard(width: CGFloat) -> some View {
+        let tone = targetTone
+        let line2: String = {
+            if let flow = graph.flow {
+                let port = flow.destinationPort ?? 443
+                return flow.host.contains(":") ? flow.host : "\(flow.host):\(port)"
+            }
+            if processes.isEmpty && !display.isHistorical {
+                return "未启动 · 待命"
+            }
+            return "等待平台会话请求"
+        }()
+        let line3: String = {
+            if graph.flow != nil {
+                return serverTarget.addressLine
+            }
+            return selectedProduct == .claude ? "api.anthropic.com:443" : "api.openai.com:443"
+        }()
+        let badgeLabel: String = {
+            if let flow = graph.flow { return flow.transport.uppercased() }
+            return "TLS 1.3"
+        }()
+
+        return Button { handleNodeTap(.service) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    BrandLogo(brand: selectedProduct == .claude ? .claude : .chatgpt, size: 14)
+                    Text(tr(targetServiceDisplayTitle))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Text(badgeLabel)
+                        .font(WatchTypography.monoSmall)
+                        .foregroundStyle(tone == .idleDashed ? p.secondary : toneColor(tone))
+                }
+                Text(tr(line2))
+                    .font(graph.flow == nil && processes.isEmpty ? WatchTypography.small : WatchTypography.monoSmall)
+                    .foregroundStyle(tone == .idleDashed ? p.secondary : p.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 4) {
+                    if graph.flow != nil {
+                        CountryFlag(code: serverTarget.regionCountryCode, width: 13)
+                    }
+                    Text(tr(line3))
+                        .font(WatchTypography.monoSmall)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(width: width, height: 58, alignment: .leading)
+            .background(nodeCardBackground(id: .service, tone: tone))
+            .opacity(tone == .idleDashed ? 0.86 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .help(tr("点击查看目标服务器会话端点与 DNS/实测 IP 取证"))
+    }
+
+    // MARK: - Bottom 1-Bar Monospace Node Forensics Strip & Filter Linkage
+
+    private func handleNodeTap(_ node: GraphNodeID) {
+        selectedNode = node
+        let key = node.filterKey
+        if selectedFilterNode == key {
+            selectedFilterNode = nil
+        } else {
+            selectedFilterNode = key
+        }
+    }
+
+    private var forensicsStrip: some View {
+        HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "scope")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(p.blue)
+                Text(tr("节点取证："))
+                    .font(WatchTypography.small.weight(.semibold))
+                    .foregroundStyle(p.text)
+                Text(forensicsSummaryText)
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            if selectedFilterNode != nil {
+                clearFilterPill
+            } else {
+                Text(tr("实线=已核验通路 · 虚线=应用待命 · 红线=熔断阻断（点击节点联动筛选）"))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary.opacity(0.85))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(p.elevated.opacity(p.dark ? 0.52 : 0.68), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.55), lineWidth: 1))
+    }
+
+    private var clearFilterPill: some View {
+        Button {
+            selectedFilterNode = nil
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                    .font(.system(size: 11))
+                Text(tr("清除节点筛选"))
+                    .font(WatchTypography.small.weight(.medium))
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .foregroundStyle(p.blue)
+            .background(p.blue.opacity(0.12), in: Capsule())
+            .overlay(Capsule().strokeBorder(p.blue.opacity(0.35), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var forensicsSummaryText: String {
+        switch selectedNode {
+        case .code:
+            let pids = cliProcesses.map { String($0.pid) }
+            let pidsSummary = pids.isEmpty ? "当前未运行 (0 PID)" : "PID \(pids.prefix(4).joined(separator: ",")) (共 \(cliProcesses.count) 个)"
+            let flowItems = allProductFlows.filter { f in cliProcesses.contains(where: { $0.pid == f.pid }) }
+            let localSocket = codeGraph?.sourceLocal ?? flowItems.first?.local ?? "待建连"
+            return "[\(codeTitle)] \(pidsSummary) · 活跃流 \(flowItems.count) 条 · 本地 socket=\(localSocket) · 受控入口=127.0.0.1:\(seatbeltPort)"
+
+        case .desktop, .managed:
+            let list = selectedNode == .managed ? (managedProcess.map { [$0] } ?? []) : desktopProcesses
+            let mainPid = (selectedNode == .managed ? managedProcess : desktopProcess).map { "主 PID \($0.pid)" } ?? "当前未运行 (0 PID)"
+            let unmanagedCount = list.filter { store.isProcessUnmanaged($0) }.count
+            let flowItems = allProductFlows.filter { f in list.contains(where: { $0.pid == f.pid }) }
+            let label = selectedNode == .managed ? "Codex 托管后台" : selectedProduct.graphDesktopTitle
+            return "[\(label)] \(mainPid) · 进程树 \(list.count) 个 (未受控 \(unmanagedCount)) · 活跃流 \(flowItems.count) 条 · 受控入口=127.0.0.1:\(seatbeltPort)"
+
+        case .gateway:
+            if let cs = channelState {
+                let backendName = cs.backend ?? "seatbelt"
+                return "[\(gatewayNodeTitle)] 127.0.0.1:\(seatbeltPort) · backend=\(backendName) · 状态=\(gatewayBadgeText) · permit_gen=\(cs.permit_generation) · 活动流=\(cs.active_flows_count) 断开=\(cs.terminated_flows_count) 拒绝=\(cs.blocked_new_connections) · QUIC/UDP 已封死"
+            }
+            return "[\(gatewayNodeTitle)] 127.0.0.1:\(seatbeltPort) · 状态=\(gatewayBadgeText) · Seatbelt 沙箱直连拦截已配置 · QUIC/UDP 已封死"
+
+        case .tag:
+            if isManagedVpnActive {
+                let rt = store.managedVpn.runtime
+                let pidText = rt?.pid.map { "PID \($0)" } ?? "内置守护"
+                let ep = rt?.upstream_endpoint ?? liveProxy?.endpoint ?? "127.0.0.1:2080"
+                let state = rt?.state ?? (proxyInfraOnline ? "running" : "idle")
+                return "[\(proxyHubTitle)] sing-box (\(pidText)) · 入口=\(ep) · state=\(state) · 作用域=仅受控 AI 进程独立出站"
+            }
+            let pSnap = liveProxy ?? proxy
+            let ep = pSnap?.endpoint ?? "127.0.0.1:7890"
+            let pidText = pSnap?.listenerPID.map { "PID \($0)" } ?? "PID 待确认"
+            let modeText = (pSnap?.mode ?? "unknown").uppercased()
+            let entryText = pSnap?.entryState ?? "pending"
+            let chainText = graph.flow?.chains.isEmpty == false
+                ? graph.flow!.chains.joined(separator: " → ")
+                : "\(pSnap?.expectedGroup ?? "默认分组") → \(resolvedNodeName.isEmpty ? "待定" : resolvedNodeName)"
+            return "[\(proxyHubTitle)] \(ep) (\(pidText)) · mode=\(modeText) · entry=\(entryText) · 链路=\(chainText)"
+
+        case .node:
+            let nodeLabel = resolvedNodeName.isEmpty ? "未测定" : resolvedNodeName
+            let ipLabel = resolvedExitIP ?? "待采样"
+            let asnOrg: String = {
+                if let ip = resolvedExitIP, let rep = store.ipIntel.report(for: ip) {
+                    let asn = rep.asn.map { "AS\($0)" } ?? ""
+                    let org = rep.asOrganization ?? rep.company_name ?? ""
+                    let merged = [asn, org].filter { !$0.isEmpty }.joined(separator: " ")
+                    if !merged.isEmpty { return merged }
+                }
+                return store.liveEgress?.asn ?? "ASN 待查询"
+            }()
+            let expected = (liveProxy ?? proxy)?.expectedNode ?? ""
+            let baseNote = expected.isEmpty ? "" : " · 预期基线=\(expected)"
+            return "[落地节点] \(nodeLabel) · exit=\(ipLabel) · \(asnOrg)\(baseNote)"
+
+        case .service:
+            let hosts = Array(Set(flows.map(\.host))).sorted()
+            let hostList = hosts.isEmpty
+                ? (selectedProduct == .claude ? "api.anthropic.com:443 (待命)" : "api.openai.com:443 (待命)")
+                : hosts.prefix(3).joined(separator: ", ")
+            let addr = graph.flow != nil ? serverTarget.addressLine : "无活跃远端会话"
+            let region = graph.flow != nil ? " · \(serverTarget.regionLine)" : ""
+            return "[\(targetServiceDisplayTitle)] 目标主机=\(hostList) · \(addr)\(region)"
+        }
+    }
+
+    // MARK: - Visual Styling Helpers
+
+    private func toneColor(_ tone: TopologyVisualTone) -> Color {
+        switch tone {
+        case .litConfirmed: return p.mint
+        case .standbyBlue, .historicalBlue: return p.blue
+        case .warningAmber: return p.amber
+        case .cutoffRed: return p.red
+        case .idleDashed: return p.secondary
+        }
+    }
+
+    private func statusDot(tone: TopologyVisualTone) -> some View {
+        Circle()
+            .fill(toneColor(tone).opacity(tone == .idleDashed ? 0.45 : 0.95))
+            .frame(width: 6, height: 6)
+    }
+
+    private func miniPill(text: String, color: Color) -> some View {
+        Text(tr(text))
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .foregroundStyle(color)
+            .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    @ViewBuilder
+    private func nodeCardBackground(id: GraphNodeID, tone: TopologyVisualTone) -> some View {
+        let isActiveFilter = selectedFilterNode == id.filterKey
+        let isInspected = selectedNode == id
+        let borderColor: Color = {
+            if isActiveFilter { return p.blue }
+            switch tone {
+            case .litConfirmed: return p.mint.opacity(isInspected ? 0.95 : 0.72)
+            case .standbyBlue: return p.blue.opacity(isInspected ? 0.9 : 0.65)
+            case .historicalBlue: return p.blue.opacity(0.6)
+            case .warningAmber: return p.amber.opacity(0.88)
+            case .cutoffRed: return p.red.opacity(0.92)
+            case .idleDashed: return isInspected ? p.blue.opacity(0.65) : p.border.opacity(0.85)
+            }
+        }()
+        let lineWidth: CGFloat = isActiveFilter ? 1.8 : (tone == .idleDashed ? 1.1 : 1.4)
+
+        RoundedRectangle(cornerRadius: 9)
+            .fill(
+                LinearGradient(
+                    colors: [
+                        isActiveFilter ? p.blue.opacity(p.dark ? 0.16 : 0.08) : p.surface,
+                        p.surface.opacity(tone == .idleDashed ? 0.68 : 0.92),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .overlay {
+                if tone == .idleDashed && !isActiveFilter {
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(borderColor, style: StrokeStyle(lineWidth: lineWidth, dash: [5, 4]))
+                } else {
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(borderColor, lineWidth: lineWidth)
+                }
+            }
+    }
+
+    private func connectorRibbon(
+        from start: CGPoint,
+        to end: CGPoint,
+        c1: CGPoint,
+        c2: CGPoint,
+        tone: TopologyVisualTone,
+        animated: Bool = false,
+        showsArrow: Bool = true
+    ) -> some View {
+        let path = Path { pth in
+            pth.move(to: start)
+            pth.addCurve(to: end, control1: c1, control2: c2)
+        }
+        return FlowRibbon(
+            path: path,
+            end: end,
+            control: c2,
+            tone: tone,
+            tint: toneColor(tone),
+            secondary: p.secondary,
+            dark: p.dark,
+            animate: animated,
+            showsArrow: showsArrow
+        )
+        .allowsHitTesting(false)
     }
 
     private var launchProgressView: some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text(tr(store.switcher.activity.isEmpty ? "正在检查启动条件…" : store.switcher.activity))
-                    .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                    .lineLimit(1)
-            }
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(tr(store.switcher.activity.isEmpty ? "正在检查启动条件…" : store.switcher.activity))
+                .font(WatchTypography.small)
+                .foregroundStyle(p.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
             if let stage = store.switcher.activityStage {
-                HStack(spacing: 6) {
-                    ProgressView(value: Double(stage), total: Double(SetupProgressPhase.launchStageCount))
-                        .controlSize(.small)
-                        .frame(width: 100)
-                    Text("第 \(stage)/\(SetupProgressPhase.launchStageCount) 步")
-                        .font(WatchTypography.small).foregroundStyle(p.secondary)
-                }
+                ProgressView(value: Double(stage), total: Double(SetupProgressPhase.launchStageCount))
+                    .controlSize(.small)
+                    .frame(width: 90)
+                Text("第 \(stage)/\(SetupProgressPhase.launchStageCount) 步")
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.secondary)
             }
         }
         .accessibilityLabel("启动检查进度")
@@ -505,411 +1674,19 @@ struct ConnectionGraphView: View {
 
     private func archivedPath(_ sample: GraphPathSample) -> some View {
         DisclosureGroup("查看已归档的上次路径") {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 let flow = sample.flow
                 let source = flow.flatMap { item in sample.processes.first(where: { $0.pid == item.pid }) }
-                Text("采样 \(timeText(sample.observedAt)) · \(source?.sourceDisplay ?? "来源待确认") · PID \(flow?.pid.description ?? "—")")
-                Text("接入：\(flow?.transport ?? "—") · \(flow?.local ?? "—") → \(flow?.peer ?? "—")")
-                Text("路径：\(flow?.routePath ?? "待确认")")
-                Text("TAG：\(flow?.chains.isEmpty == false ? flow!.chains.joined(separator: " → ") : "未提供")")
-                Text("目标：\(flow?.host ?? "目标待确认")")
-                Text("原始说明：\(flow?.reason ?? "未提供")")
-                Text("此记录来自已退出进程或已变化的网络上下文；不会参与当前计数、动画或保护判断。")
-                    .foregroundStyle(p.secondary)
-            }.font(WatchTypography.small).padding(.top, 5)
-        }.font(WatchTypography.caption).padding(.horizontal, 23).padding(.vertical, 9)
-    }
-
-    private var wideScene: some View {
-        GeometryReader { geometry in
-            let width = max(900, geometry.size.width)
-            let sourceX: CGFloat = 108
-            let gatewayX = width * 0.35
-            let tagX = width * 0.56
-            let exitX = width * 0.84
-            let sceneHeight: CGFloat = hasManaged ? 382 : 278
-            let desktopY: CGFloat = hasManaged ? 303 : 210
-            graphCanvas(width: width, height: sceneHeight, localWidth: width * 0.68)
-            if graph.flow != nil {
-                sourceRibbons(sourceX: sourceX, gatewayX: gatewayX, sourceWidth: 178, gatewayWidth: 174, sourceTop: 91, sourceBottom: desktopY, gatewayY: 150)
-                pathRibbons(gatewayX: gatewayX, tagX: tagX, exitX: exitX, gatewayWidth: 174, tagWidth: 164, exitWidth: 220, gatewayY: 150, tagY: 150, exitTop: 91, exitBottom: 210, unresolvedY: 239)
-            } else {
-                referenceRibbons(sourceX: sourceX, gatewayX: gatewayX, tagX: tagX, exitX: exitX, sourceWidth: 178, gatewayWidth: 174, tagWidth: 164, exitWidth: 220, sourceTop: 91, sourceBottom: desktopY, gatewayY: 150, tagY: 150, exitTop: 91, exitBottom: 210)
+                Text("采样 \(timeText(sample.observedAt)) · \(source?.sourceDisplay ?? "来源待确认") · PID \(flow?.pid.description ?? "—") · \(flow?.transport ?? "—") \(flow?.local ?? "—") → \(flow?.peer ?? "—")")
+                Text("链路：\(flow?.chains.isEmpty == false ? flow!.chains.joined(separator: " → ") : (flow?.routePath ?? "未提供")) · 目标：\(flow?.host ?? "待确认")")
             }
-            if hasManaged {
-                managedRibbon(sourceX: sourceX, gatewayX: gatewayX, sourceWidth: 178, gatewayWidth: 174, sourceY: 197, gatewayY: 150)
-                sourceNode(.managed, title: "Codex 托管后台", symbol: "server", process: managedProcess, active: managedGraph != nil, width: 178)
-                    .position(x: sourceX, y: 197)
-            }
-            sourceNode(.code, title: codeTitle, symbol: "square-terminal", process: codeProcess, active: codeSelected, width: 178)
-                .position(x: sourceX, y: 91)
-            sourceNode(.desktop, title: selectedProduct.graphDesktopTitle, symbol: "monitor", process: desktopProcess, active: desktopSelected, width: 178)
-                .position(x: sourceX, y: desktopY)
-            gateway(width: 174).position(x: gatewayX, y: 150)
-            tagHub(width: 164).position(x: tagX, y: 150)
-            exitNode(width: 220).position(x: exitX, y: 91)
-            targetNode(width: 220).position(x: exitX, y: 210)
-        }.frame(height: hasManaged ? 382 : 278)
-    }
-
-    private var compactScene: some View {
-        GeometryReader { geometry in
-            let width = max(740, geometry.size.width)
-            let sourceX: CGFloat = 103
-            let middleX = width * 0.49
-            let exitX = width * 0.82
-            let sceneHeight: CGFloat = hasManaged ? 400 : 356
-            let desktopY: CGFloat = hasManaged ? 302 : 246
-            graphCanvas(width: width, height: sceneHeight, localWidth: width * 0.65)
-            if graph.flow != nil {
-                sourceRibbons(sourceX: sourceX, gatewayX: middleX, sourceWidth: 170, gatewayWidth: 160, sourceTop: 92, sourceBottom: desktopY, gatewayY: 92)
-                compactPathRibbons(middleX: middleX, exitX: exitX, gatewayWidth: 160, tagWidth: 160, exitWidth: 176, gatewayY: 92, tagY: 246, exitTop: 92, exitBottom: 246, unresolvedY: 330)
-            } else {
-                compactReferenceRibbons(sourceX: sourceX, middleX: middleX, exitX: exitX, sourceWidth: 170, gatewayWidth: 160, tagWidth: 160, exitWidth: 176, sourceTop: 92, sourceBottom: desktopY, gatewayY: 92, tagY: 246, exitTop: 92, exitBottom: 246)
-            }
-            if hasManaged {
-                managedRibbon(sourceX: sourceX, gatewayX: middleX, sourceWidth: 170, gatewayWidth: 160, sourceY: 197, gatewayY: 92)
-                sourceNode(.managed, title: "Codex 托管后台", symbol: "server", process: managedProcess, active: managedGraph != nil, width: 170)
-                    .position(x: sourceX, y: 197)
-            }
-            sourceNode(.code, title: codeTitle, symbol: "square-terminal", process: codeProcess, active: codeSelected, width: 170)
-                .position(x: sourceX, y: 92)
-            sourceNode(.desktop, title: selectedProduct.graphDesktopTitle, symbol: "monitor", process: desktopProcess, active: desktopSelected, width: 170)
-                .position(x: sourceX, y: desktopY)
-            gateway(width: 160).position(x: middleX, y: 92)
-            tagHub(width: 160).position(x: middleX, y: 246)
-            exitNode(width: 176).position(x: exitX, y: 92)
-            targetNode(width: 176).position(x: exitX, y: 246)
-        }.frame(height: hasManaged ? 400 : 356)
-    }
-
-    @ViewBuilder private func graphCanvas(width: CGFloat, height: CGFloat, localWidth: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 18)
-            .fill(p.blue.opacity(p.dark ? 0.028 : 0.02))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(p.border.opacity(0.8), lineWidth: 1))
-            .frame(width: localWidth - 24, height: height - 48).offset(x: 12, y: 36)
-        RoundedRectangle(cornerRadius: 18)
-            .fill(p.surface.opacity(0.27))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
-            .frame(width: width - localWidth - 16, height: height - 48).offset(x: localWidth + 4, y: 36)
-        HStack(spacing: 6) {
-            LucideGraphIcon(name: "laptop").frame(width: 14, height: 14)
-            Text("本机 Mac").font(WatchTypography.small)
-            Text("进程与代理").font(WatchTypography.small).foregroundStyle(p.secondary)
-        }.foregroundStyle(p.secondary).offset(x: 24, y: 13)
-        HStack(spacing: 6) {
-            LucideGraphIcon(name: "globe").frame(width: 13, height: 13)
-            Text("节点与连接目标").font(WatchTypography.small)
-        }.foregroundStyle(p.secondary).offset(x: localWidth + 18, y: 13)
-    }
-
-    @ViewBuilder private func sourceRibbons(sourceX: CGFloat, gatewayX: CGFloat, sourceWidth: CGFloat, gatewayWidth: CGFloat, sourceTop: CGFloat, sourceBottom: CGFloat, gatewayY: CGFloat) -> some View {
-        let sourceRight = sourceX + sourceWidth / 2
-        let gatewayLeft = gatewayX - gatewayWidth / 2
-        ribbon(from: CGPoint(x: sourceRight, y: sourceTop), to: CGPoint(x: gatewayLeft, y: gatewayY), c1: CGPoint(x: sourceRight + 28, y: sourceTop), c2: CGPoint(x: gatewayLeft - 28, y: gatewayY), state: codeGraph?.sourceEdgeState ?? .pending, animated: codeGraph != nil && shouldAnimate, showsArrow: codeGraph != nil)
-        ribbon(from: CGPoint(x: sourceRight, y: sourceBottom), to: CGPoint(x: gatewayLeft, y: gatewayY), c1: CGPoint(x: sourceRight + 28, y: sourceBottom), c2: CGPoint(x: gatewayLeft - 28, y: gatewayY), state: desktopGraph?.sourceEdgeState ?? .pending, animated: desktopGraph != nil && shouldAnimate, showsArrow: desktopGraph != nil)
-    }
-
-    private func managedRibbon(sourceX: CGFloat, gatewayX: CGFloat, sourceWidth: CGFloat, gatewayWidth: CGFloat, sourceY: CGFloat, gatewayY: CGFloat) -> some View {
-        let start = sourceX + sourceWidth / 2
-        let end = gatewayX - gatewayWidth / 2
-        return ribbon(from: CGPoint(x: start, y: sourceY), to: CGPoint(x: end, y: gatewayY),
-                      c1: CGPoint(x: start + 28, y: sourceY), c2: CGPoint(x: end - 28, y: gatewayY),
-                      state: managedGraph?.sourceEdgeState ?? .pending, animated: managedGraph != nil && shouldAnimate,
-                      showsArrow: managedGraph != nil)
-    }
-
-    @ViewBuilder private func pathRibbons(gatewayX: CGFloat, tagX: CGFloat, exitX: CGFloat, gatewayWidth: CGFloat, tagWidth: CGFloat, exitWidth: CGFloat, gatewayY: CGFloat, tagY: CGFloat, exitTop: CGFloat, exitBottom: CGFloat, unresolvedY: CGFloat) -> some View {
-        let gatewayRight = gatewayX + gatewayWidth / 2
-        let tagLeft = tagX - tagWidth / 2
-        let tagRight = tagX + tagWidth / 2
-        let exitLeft = exitX - exitWidth / 2
-        if ["proxy", "tun"].contains(graph.routePresentation) {
-            ribbon(from: CGPoint(x: gatewayRight, y: gatewayY), to: CGPoint(x: tagLeft, y: tagY), c1: CGPoint(x: gatewayRight + 20, y: gatewayY), c2: CGPoint(x: tagLeft - 20, y: tagY), state: graph.gatewayEdgeState, animated: shouldAnimate)
-            ribbon(from: CGPoint(x: tagRight, y: tagY), to: CGPoint(x: exitLeft, y: exitTop), c1: CGPoint(x: tagRight + 24, y: tagY), c2: CGPoint(x: exitLeft - 24, y: exitTop), state: graph.nodeEdgeState, animated: shouldAnimate)
-            ribbon(from: CGPoint(x: exitX, y: exitTop + 42), to: CGPoint(x: exitX, y: exitBottom - 42), c1: CGPoint(x: exitX, y: exitTop + 58), c2: CGPoint(x: exitX, y: exitBottom - 58), state: graph.targetEdgeState, animated: shouldAnimate)
-        } else if graph.routePresentation == "unresolved" {
-            ribbon(from: CGPoint(x: gatewayRight, y: gatewayY + 26), to: CGPoint(x: exitLeft, y: exitBottom), c1: CGPoint(x: gatewayRight + 36, y: unresolvedY), c2: CGPoint(x: exitLeft - 36, y: unresolvedY), state: .pending)
-            Text("路径待关联").font(WatchTypography.small).foregroundStyle(p.secondary).position(x: (gatewayX + exitX) / 2, y: unresolvedY)
+            .font(WatchTypography.monoSmall)
+            .foregroundStyle(p.secondary)
+            .padding(.top, 4)
         }
-    }
-
-    @ViewBuilder private func compactPathRibbons(middleX: CGFloat, exitX: CGFloat, gatewayWidth: CGFloat, tagWidth: CGFloat, exitWidth: CGFloat, gatewayY: CGFloat, tagY: CGFloat, exitTop: CGFloat, exitBottom: CGFloat, unresolvedY: CGFloat) -> some View {
-        let gatewayBottom = gatewayY + 42
-        let tagTop = tagY - 42
-        let tagRight = middleX + tagWidth / 2
-        let exitLeft = exitX - exitWidth / 2
-        if ["proxy", "tun"].contains(graph.routePresentation) {
-            ribbon(from: CGPoint(x: middleX, y: gatewayBottom), to: CGPoint(x: middleX, y: tagTop), c1: CGPoint(x: middleX, y: gatewayBottom + 20), c2: CGPoint(x: middleX, y: tagTop - 20), state: graph.gatewayEdgeState, animated: shouldAnimate)
-            ribbon(from: CGPoint(x: tagRight, y: tagY), to: CGPoint(x: exitLeft, y: exitTop), c1: CGPoint(x: tagRight + 20, y: tagY), c2: CGPoint(x: exitLeft - 20, y: exitTop), state: graph.nodeEdgeState, animated: shouldAnimate)
-            ribbon(from: CGPoint(x: exitX, y: exitTop + 42), to: CGPoint(x: exitX, y: exitBottom - 42), c1: CGPoint(x: exitX, y: exitTop + 58), c2: CGPoint(x: exitX, y: exitBottom - 58), state: graph.targetEdgeState, animated: shouldAnimate)
-        } else if graph.routePresentation == "unresolved" {
-            ribbon(from: CGPoint(x: middleX + gatewayWidth / 2, y: gatewayY + 24), to: CGPoint(x: exitLeft, y: exitBottom), c1: CGPoint(x: middleX + gatewayWidth / 2 + 28, y: unresolvedY), c2: CGPoint(x: exitLeft - 28, y: unresolvedY), state: .pending)
-            Text("路径待关联").font(WatchTypography.small).foregroundStyle(p.secondary).position(x: (middleX + exitX) / 2, y: unresolvedY)
-        }
-    }
-
-    @ViewBuilder private func referenceRibbons(sourceX: CGFloat, gatewayX: CGFloat, tagX: CGFloat, exitX: CGFloat, sourceWidth: CGFloat, gatewayWidth: CGFloat, tagWidth: CGFloat, exitWidth: CGFloat, sourceTop: CGFloat, sourceBottom: CGFloat, gatewayY: CGFloat, tagY: CGFloat, exitTop: CGFloat, exitBottom: CGFloat) -> some View {
-        let sourceRight = sourceX + sourceWidth / 2
-        let gatewayLeft = gatewayX - gatewayWidth / 2
-        let gatewayRight = gatewayX + gatewayWidth / 2
-        let tagLeft = tagX - tagWidth / 2
-        let tagRight = tagX + tagWidth / 2
-        let exitLeft = exitX - exitWidth / 2
-        ribbon(from: CGPoint(x: sourceRight, y: sourceTop), to: CGPoint(x: gatewayLeft, y: gatewayY), c1: CGPoint(x: sourceRight + 28, y: sourceTop), c2: CGPoint(x: gatewayLeft - 28, y: gatewayY), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: sourceRight, y: sourceBottom), to: CGPoint(x: gatewayLeft, y: gatewayY), c1: CGPoint(x: sourceRight + 28, y: sourceBottom), c2: CGPoint(x: gatewayLeft - 28, y: gatewayY), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: gatewayRight, y: gatewayY), to: CGPoint(x: tagLeft, y: tagY), c1: CGPoint(x: gatewayRight + 20, y: gatewayY), c2: CGPoint(x: tagLeft - 20, y: tagY), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: tagRight, y: tagY), to: CGPoint(x: exitLeft, y: exitTop), c1: CGPoint(x: tagRight + 24, y: tagY), c2: CGPoint(x: exitLeft - 24, y: exitTop), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: exitX, y: exitTop + 42), to: CGPoint(x: exitX, y: exitBottom - 42), c1: CGPoint(x: exitX, y: exitTop + 58), c2: CGPoint(x: exitX, y: exitBottom - 58), state: .pending, showsArrow: false)
-    }
-
-    @ViewBuilder private func compactReferenceRibbons(sourceX: CGFloat, middleX: CGFloat, exitX: CGFloat, sourceWidth: CGFloat, gatewayWidth: CGFloat, tagWidth: CGFloat, exitWidth: CGFloat, sourceTop: CGFloat, sourceBottom: CGFloat, gatewayY: CGFloat, tagY: CGFloat, exitTop: CGFloat, exitBottom: CGFloat) -> some View {
-        let sourceRight = sourceX + sourceWidth / 2
-        let gatewayLeft = middleX - gatewayWidth / 2
-        let tagRight = middleX + tagWidth / 2
-        let exitLeft = exitX - exitWidth / 2
-        ribbon(from: CGPoint(x: sourceRight, y: sourceTop), to: CGPoint(x: gatewayLeft, y: gatewayY), c1: CGPoint(x: sourceRight + 28, y: sourceTop), c2: CGPoint(x: gatewayLeft - 28, y: gatewayY), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: sourceRight, y: sourceBottom), to: CGPoint(x: gatewayLeft, y: gatewayY), c1: CGPoint(x: sourceRight + 28, y: sourceBottom), c2: CGPoint(x: gatewayLeft - 28, y: gatewayY), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: middleX, y: gatewayY + 42), to: CGPoint(x: middleX, y: tagY - 42), c1: CGPoint(x: middleX, y: gatewayY + 62), c2: CGPoint(x: middleX, y: tagY - 62), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: tagRight, y: tagY), to: CGPoint(x: exitLeft, y: exitTop), c1: CGPoint(x: tagRight + 20, y: tagY), c2: CGPoint(x: exitLeft - 20, y: exitTop), state: .pending, showsArrow: false)
-        ribbon(from: CGPoint(x: exitX, y: exitTop + 42), to: CGPoint(x: exitX, y: exitBottom - 42), c1: CGPoint(x: exitX, y: exitTop + 58), c2: CGPoint(x: exitX, y: exitBottom - 58), state: .pending, showsArrow: false)
-    }
-
-    private func sourceNode(_ id: GraphNodeID, title: String, symbol: String,
-                            process: WatchedProcess?, active: Bool, width: CGFloat) -> some View {
-        let sourceGraph = id == .code ? codeGraph : id == .managed ? managedGraph : desktopGraph
-        let state: GraphEvidence = sourceGraph?.sourceEdgeState ?? .pending
-        let idleText = store.snapshot == nil ? (store.error == nil ? "读取中…" : "读取失败") : "未检测到进程"
-        let role: ProcessSourceRole = id == .code ? .cli : id == .managed ? .managed : .desktop
-        let connectionCount = flows.filter { flow in processes.contains { $0.pid == flow.pid && $0.sourceRole == role } }.count
-        let sourceStatus: String
-        if display.isHistorical { sourceStatus = active ? "上次观测来源" : "此路径未经过此来源" }
-        else if !display.countsAvailable { sourceStatus = "当前计数不可确认" }
-        else if !store.live { sourceStatus = "等待最新采样" }
-        else if process == nil { sourceStatus = idleText }
-        else { sourceStatus = "\(connectionCount) 条平台连接" }
-        return Button { selectNode(id) } label: {
-            HStack(alignment: .center, spacing: 9) {
-                Group {
-                    if id == .desktop { BrandLogo(brand:selectedProduct == .claude ? .claude : .chatgpt,size:20).frame(width:28,height:28) }
-                    else { glyph(symbol,state:state) }
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(tr(title)).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(verbatim: tr(sourceStatus))
-                        .font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
-                    Text(tr(sourceGraph?.sourceLocal ?? (connectionCount > 0 ? "未归入当前路径" : (process != nil ? "运行中 · PID \(process!.pid)" : "等待连接样本"))))
-                        .font(WatchTypography.small).foregroundStyle(p.secondary)
-                        .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 86)
-                .background(tileBackground(id, state: state))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain)
-            .help(tr(sourceGraph.map { $0.sourceLocal + "\n" + $0.summary } ?? (connectionCount > 0 ? "存在平台连接，但尚未归入当前显示的路径。" : (process != nil ? "进程已在运行，正在通过系统代理隧道出海。" : (store.snapshot == nil ? "正在读取进程状态" : "当前没有关联到此设备的连接样本")))))
-            .accessibilityLabel("\(tr(title))，\(tr(sourceStatus))，\(tr(evidenceLabel(state)))")
-    }
-
-    private func gateway(width: CGFloat) -> some View {
-        Button { selectNode(.gateway) } label: {
-            HStack(spacing: 9) {
-                glyph(gatewayIsProxy ? "router" : graph.routePresentation == "localService" ? "server" : "network",
-                      state: graph.gatewayState)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(tr(historicalTitle(gatewayNodeTitle)))
-                        .font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.78)
-                    Text(graph.gatewayEndpoint.replacingOccurrences(of: "http://", with: ""))
-                        .font(WatchTypography.small).foregroundStyle(p.secondary)
-                        .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: "\(tr(graph.gatewayTitle)) · " + tr(evidenceLabel(graph.gatewayState)))
-                        .font(WatchTypography.small).foregroundStyle(color(graph.gatewayState)).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 86)
-                .background(tileBackground(.gateway, state: graph.gatewayState))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(tr(graph.gatewayDetail))
-            .accessibilityLabel("\(tr(historicalTitle(gatewayNodeTitle)))，\(tr(evidenceLabel(graph.gatewayState)))")
-    }
-
-    private var isManagedVpnActive: Bool {
-        proxy?.entrySource == "managed-vpn" || store.managedVpn.mode == .managed
-    }
-
-    private func tagHub(width: CGFloat) -> some View {
-        let title = isManagedVpnActive ? "内置 VPN 隧道" : "外部代理分流"
-        let groupText = isManagedVpnActive ? "仅受控 AI 流量" : graph.groupTitle
-        return Button { selectNode(.tag) } label: {
-            HStack(spacing: 9) {
-                glyph("network", state: graph.groupState)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(tr(historicalTitle(title))).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(tr(groupText)).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                        .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
-                    Text(tr(evidenceLabel(graph.groupState))).font(WatchTypography.small).foregroundStyle(color(graph.groupState)).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 86)
-                .background(tileBackground(.tag, state: graph.groupState))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(tr("\(title)：\(groupText)\n查看分组与本次样本的关联证据"))
-            .accessibilityLabel("\(tr(title))，\(tr(groupText))，\(tr(evidenceLabel(graph.groupState)))")
-    }
-
-    private func exitNode(width: CGFloat) -> some View {
-        let title = isManagedVpnActive ? "内置隧道节点" : "代理节点"
-        return Button { selectNode(.node) } label: {
-            HStack(spacing: 10) {
-                glyph("server", state: graph.nodeState)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(tr(historicalTitle(title)))
-                            .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                        Text(tr(evidenceLabel(graph.nodeState))).font(WatchTypography.small).foregroundStyle(color(graph.nodeState)).lineLimit(1)
-                    }
-                    Text(tr(graph.nodeTitle)).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                        .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
-                    if graph.nodeState == .confirmed || graph.nodeState == .mismatch,
-                       let global = proxy?.globalNode, !global.isEmpty, global != graph.nodeTitle {
-                        Text(tr("GLOBAL 配置：") + global).font(WatchTypography.small).foregroundStyle(p.secondary)
-                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text(tr(isManagedVpnActive ? "内置节点独立出站" : "节点出口未单独测定")).font(WatchTypography.small).foregroundStyle(p.secondary).lineLimit(1)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 86)
-                .background(tileBackground(.node, state: graph.nodeState))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(tr(graph.nodeTitle + "；查看此节点的出口与路由证据"))
-            .accessibilityLabel("\(tr(title))，\(graph.nodeTitle)，\(tr(evidenceLabel(graph.nodeState)))")
-    }
-
-    private func targetNode(width: CGFloat) -> some View {
-        Button { selectNode(.service) } label: {
-            HStack(spacing: 10) {
-                BrandLogo(brand:selectedProduct == .claude ? .claude : .chatgpt,size:20).frame(width:28,height:28)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(tr(historicalTitle(serverTarget.title))).font(WatchTypography.bodyStrong).foregroundStyle(p.text).lineLimit(1)
-                    Text(tr(serverTarget.addressLine)).font(WatchTypography.caption).foregroundStyle(p.secondary)
-                        .lineLimit(2).truncationMode(.middle)
-                    HStack(spacing:6) {
-                        CountryFlag(code:serverTarget.regionCountryCode,width:16)
-                        Text(tr(serverTarget.regionLine)).font(WatchTypography.small).foregroundStyle(p.secondary)
-                            .lineLimit(1).truncationMode(.tail)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(.horizontal, 10).frame(width: width, height: 86)
-                .background(tileBackground(.service, state: graph.targetEdgeState))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).help(tr(serverTarget.detail))
-            .accessibilityLabel("\(tr(serverTarget.title))，\(tr(serverTarget.addressLine))，\(tr(serverTarget.regionLine))")
-    }
-
-    private func selectNode(_ node: GraphNodeID) {
-        if selectedNode == node, expandedNode == node {
-            expandedNode = nil
-        } else {
-            selectedNode = node
-            expandedNode = node
-        }
-    }
-
-    private func tileBackground(_ id: GraphNodeID, state: GraphEvidence) -> some View {
-        RoundedRectangle(cornerRadius: 12)
-            .fill(LinearGradient(colors: [p.surface, p.surface.opacity(0.82)], startPoint: .top, endPoint: .bottom))
-            .overlay(RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(selectedNode == id ? color(state).opacity(0.7) : p.border.opacity(0.9), lineWidth: 1))
-    }
-
-    private func glyph(_ symbol: String, state: GraphEvidence) -> some View {
-        LucideGraphIcon(name: symbol).frame(width: 28, height: 28)
-            .foregroundStyle(state == .pending ? p.secondary.opacity(0.9) : color(state))
-            .frame(width: 36, height: 42)
-    }
-
-    private func ribbon(from start: CGPoint, to end: CGPoint, c1: CGPoint, c2: CGPoint,
-                        state: GraphEvidence, animated: Bool = false, showsArrow: Bool = true) -> some View {
-        let path = Path { path in
-            path.move(to: start); path.addCurve(to: end, control1: c1, control2: c2)
-        }
-        return FlowRibbon(path: path, end: end, control: c2, state: state, tint: color(state), secondary: p.secondary,
-                          dark: p.dark, animate: animated, showsArrow: showsArrow)
-            .allowsHitTesting(false)
-    }
-
-    private func legend(_ state: GraphEvidence, _ title: String) -> some View {
-        HStack(spacing: 6) {
-            if state == .pending {
-                Capsule().fill(color(state).opacity(0.6)).frame(width: 4, height: 2)
-                Capsule().fill(color(state).opacity(0.6)).frame(width: 4, height: 2).padding(.leading, -4)
-            } else {
-                Circle().fill(color(state)).frame(width: 5, height: 5)
-            }
-            Text(title).font(WatchTypography.small).foregroundStyle(p.secondary)
-        }
-    }
-    private func color(_ state: GraphEvidence) -> Color {
-        switch state {
-        case .confirmed: return p.mint
-        case .pending: return p.secondary
-        case .mismatch: return p.amber
-        case .configuration: return p.blue
-        }
-    }
-    private func evidenceLabel(_ state: GraphEvidence) -> String {
-        if display.isHistorical { return graph.flow?.policy == "mismatch" ? "历史差异" : "历史记录" }
-        switch state {
-        case .confirmed: return "已确认"
-        case .pending: return "未关联"
-        case .mismatch: return "路径差异"
-        case .configuration: return store.proxyFresh ? "配置参考" : "等待采样"
-        }
-    }
-    private var detailTitle: String {
-        let title: String
-        switch selectedNode {
-        case .code: title = codeTitle
-        case .desktop: title = selectedProduct == .openAI ? "ChatGPT / Codex 桌面应用" : selectedProduct.graphDesktopTitle
-        case .managed: title = "Codex 托管后台"
-        case .gateway: title = gatewayNodeTitle
-        case .tag: title = "TAG · " + graph.groupTitle
-        case .node: title = "代理节点 · " + graph.nodeTitle
-        case .service: title = serverTarget.title
-        }
-        return historicalTitle(title)
-    }
-    private var detailText: String {
-        let text: String
-        switch selectedNode {
-        case .code, .desktop, .managed:
-            let sourceProcess = selectedNode == .code ? codeProcess : selectedNode == .managed ? managedProcess : desktopProcess
-            let evidenceDetail = sourceProcess.map { store.processEvidenceText($0) + "\n" } ?? ""
-            let sourceGraph = selectedNode == .code ? codeGraph : selectedNode == .managed ? managedGraph : desktopGraph
-            let sourceDetail = selectedProduct == .openAI
-                ? (selectedNode == .desktop ? "桌面应用来源；Chromium 组件与 MCP 工具独立分组。\n" : selectedNode == .managed ? "按托管服务身份显示；客户端归属待确认。\n" : "仅展示后台识别为独立 Codex CLI 的进程；桌面内置服务不重复计入。\n")
-                : ""
-            if let sourceGraph, let flow = sourceGraph.flow {
-                text = evidenceDetail + sourceDetail + "PID \(flow.pid) · \(flow.transport) · 本地端点 \(flow.local)\n" + sourceGraph.summary
-            } else {
-                let role: ProcessSourceRole = selectedNode == .code ? .cli : selectedNode == .managed ? .managed : .desktop
-                let hasOtherPath = flows.contains { flow in processes.contains { $0.pid == flow.pid && $0.sourceRole == role } }
-                text = evidenceDetail + sourceDetail + (hasOtherPath ? "存在平台连接，但未归入当前显示的路径；可在连接列表中选择查看。" : "尚无与此进程关联的连接样本。出现连接后，图中才会显示对应路径。")
-            }
-        case .gateway:
-            let scope = store.channelState(for: selectedProduct).map { "\n当前监督范围：\($0.scopeSummary)\n\($0.gatewayCountsLabel) · \($0.policy_sync_label_zh)\n累计计数来自当前网关记录，不代表本轮连接，也不包含未覆盖进程的流量。" } ?? ""
-            let path = graph.gatewayDetail + (gatewayIsProxy ? "\n" + (proxy?.listenerPath ?? "监听者路径未取得") : "")
-            let pathDetail = display.isHistorical ? "上次路径证据，不代表当前连接：\n" + path + "\n原始说明：" + (graph.flow?.reason ?? "") : path
-            return pathDetail + scope
-        case .tag:
-            text = graph.flow?.chains.isEmpty == false
-                ? (graph.flow?.chains.joined(separator: " → ") ?? "") + "\n" + graph.summary
-                : "尚未获得该应用的实际路由规则记录；配置参考可在代理详情中查看。"
-        case .node:
-            let configuration = selectedProduct == .openAI ? "\n海外AI 分组配置：\(proxy?.selectedNode ?? "未取得")\nGLOBAL 配置：\(proxy?.globalNode ?? "未取得")\n采样控制器模式：\(modeName(proxy?.mode ?? ""))" : ""
-            text = "当前连接记录的节点：\(graph.nodeTitle)\n" + graph.summary + configuration
-                + "\n最终公网出口 IP 未取得。配置选项与这条连接实际使用的节点分开核对。"
-        case .service:
-            text = serverTarget.detail + "\n" + graph.summary
-        }
-        return display.isHistorical ? "以下为上次记录，不代表当前路径。\n" + text + "\n原始说明：" + (graph.flow?.reason ?? "") : text
+        .font(WatchTypography.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
     }
 }
 
@@ -917,7 +1694,7 @@ private struct FlowRibbon: View {
     let path: Path
     let end: CGPoint
     let control: CGPoint
-    let state: GraphEvidence
+    let tone: TopologyVisualTone
     let tint: Color
     let secondary: Color
     let dark: Bool
@@ -933,31 +1710,48 @@ private struct FlowRibbon: View {
         return windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
     }
 
-    private var observed: Bool { state == .confirmed || state == .mismatch }
-    private var shouldAnimate: Bool { animate && observed && appActive && windowVisible }
+    private var isSolidLit: Bool {
+        switch tone {
+        case .litConfirmed, .standbyBlue, .warningAmber, .historicalBlue:
+            return true
+        case .cutoffRed, .idleDashed:
+            return false
+        }
+    }
+
+    private var shouldAnimate: Bool { animate && isSolidLit && appActive && windowVisible }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 4.0, paused: !shouldAnimate)) { context in
             let progress = shouldAnimate
-                ? CGFloat((context.date.timeIntervalSinceReferenceDate * 0.22).truncatingRemainder(dividingBy: 1))
+                ? CGFloat((context.date.timeIntervalSinceReferenceDate * 0.24).truncatingRemainder(dividingBy: 1))
                 : 0
             ZStack(alignment: .topLeading) {
-                if observed {
-                    path.stroke(tint.opacity(dark ? 0.13 : 0.10), style: StrokeStyle(lineWidth: 12, lineCap: .round))
-                    path.stroke(tint.opacity(dark ? 0.24 : 0.20), style: StrokeStyle(lineWidth: 7.5, lineCap: .round))
-                    path.stroke(tint.opacity(shouldAnimate ? (dark ? 0.34 : 0.36) : (dark ? 0.72 : 0.82)),
-                                style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+                if tone == .cutoffRed {
+                    path.stroke(tint.opacity(dark ? 0.20 : 0.14), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    path.stroke(tint.opacity(0.88), style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [5, 4]))
+                } else if isSolidLit {
+                    path.stroke(tint.opacity(dark ? 0.14 : 0.10), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                    path.stroke(
+                        tint.opacity(shouldAnimate ? (dark ? 0.42 : 0.46) : (dark ? 0.78 : 0.85)),
+                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                    )
                     if shouldAnimate {
                         movingMarks(progress: progress)
                     }
                 } else {
-                    path.stroke(secondary.opacity(dark ? 0.32 : 0.38), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 7]))
+                    path.stroke(
+                        secondary.opacity(dark ? 0.34 : 0.40),
+                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 5])
+                    )
                 }
                 if showsArrow {
                     let angle = atan2(end.y - control.y, end.x - control.x) * 180 / .pi
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(observed ? tint : secondary.opacity(0.55))
-                        .rotationEffect(.degrees(angle)).position(end)
+                    Image(systemName: tone == .cutoffRed ? "xmark" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle((isSolidLit || tone == .cutoffRed) ? tint : secondary.opacity(0.55))
+                        .rotationEffect(.degrees(tone == .cutoffRed ? 0 : angle))
+                        .position(end)
                 }
             }
         }
@@ -974,11 +1768,11 @@ private struct FlowRibbon: View {
         }
     }
 
-    @ViewBuilder private func movingMarks(progress: CGFloat) -> some View {
-        // The marks indicate an evidenced sampled path, never measured throughput.
+    @ViewBuilder
+    private func movingMarks(progress: CGFloat) -> some View {
         ForEach(Array([progress, (progress + 0.48).truncatingRemainder(dividingBy: 1)].enumerated()), id: \.offset) { item in
             let start = item.element
-            let length: CGFloat = 0.105
+            let length: CGFloat = 0.12
             let end = start + length
             mark(path.trimmedPath(from: start, to: min(end, 1)))
             if end > 1 {
@@ -988,9 +1782,9 @@ private struct FlowRibbon: View {
     }
 
     private func mark(_ segment: Path) -> some View {
-        segment.stroke(tint.opacity(dark ? 0.36 : 0.28), style: StrokeStyle(lineWidth: 7.5, lineCap: .round))
+        segment.stroke(tint.opacity(dark ? 0.34 : 0.26), style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
             .overlay {
-                segment.stroke(tint, style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
+                segment.stroke(tint, style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
             }
     }
 }

@@ -304,6 +304,70 @@ fn purge_ipapi_disk_caches(store: &StateStore) {
     }
 }
 
+/// Periodically sweeps expired `network-meta-<sha256>.json` cache files and orphaned
+/// idle `netmeta-<prefix48>.lock` files from `switcher/` so long-uptime daemons do
+/// not accumulate hundreds of stale files.
+pub fn prune_stale_network_meta_caches(store: &StateStore, max_age: Duration) {
+    let base = store.paths.base();
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return;
+    };
+    let now_sys = std::time::SystemTime::now();
+    let min_lock_idle = Duration::from_secs(600);
+    let mut live_prefixes = std::collections::HashSet::new();
+    let mut lock_candidates: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        if let Some(hex) = name_str
+            .strip_prefix("network-meta-")
+            .and_then(|s| s.strip_suffix(".json"))
+        {
+            if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let expired = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|mtime| now_sys.duration_since(mtime).ok())
+                    .is_some_and(|age| age > max_age);
+                if expired {
+                    let _ = std::fs::remove_file(&path);
+                } else {
+                    live_prefixes.insert(hex[..48].to_owned());
+                }
+            }
+        } else if let Some(prefix) = name_str
+            .strip_prefix("netmeta-")
+            .and_then(|s| s.strip_suffix(".lock"))
+        {
+            if prefix.len() == 48 && prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let idle_long_enough = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|mtime| now_sys.duration_since(mtime).ok())
+                    .is_some_and(|age| age > min_lock_idle);
+                if idle_long_enough {
+                    let stem = format!("netmeta-{prefix}");
+                    lock_candidates.push((prefix.to_owned(), stem, path));
+                }
+            }
+        }
+    }
+
+    for (prefix, stem, path) in lock_candidates {
+        if !live_prefixes.contains(&prefix) {
+            if let Ok(_guard) = store.lock(&stem, None) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 pub fn ipapi_key_status(store: &StateStore) -> Value {
     let key = read_ipapi_key(store);
     json!({

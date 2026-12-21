@@ -159,6 +159,30 @@ pub fn read_update_progress(storage: &crate::storage::StateStore) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Marks a residual `"relaunching"` progress file as `"completed"` once the newly
+/// launched daemon is up, preventing `state/update-progress.json` from remaining
+/// stuck at `"relaunching"` indefinitely after an upgrade finishes.
+pub fn finalize_relaunch_update_progress(storage: &crate::storage::StateStore, now: f64) {
+    let current = read_update_progress(storage);
+    if current.get("phase").and_then(Value::as_str) != Some("relaunching") {
+        return;
+    }
+    let updated_at = current.get("updated_at").and_then(Value::as_f64).unwrap_or(0.0);
+    if now.is_finite() && updated_at.is_finite() && now - updated_at < 2.0 {
+        return;
+    }
+    record_update_progress(
+        storage,
+        &serde_json::json!({
+            "schema": 1,
+            "phase": "completed",
+            "percent": 100,
+            "updated_at": now,
+            "message": "应用与后台已完成更新并正常运行"
+        }),
+    );
+}
+
 pub fn fetch_github_release_notes_fallback(
     source_url: &str,
     version: &str,

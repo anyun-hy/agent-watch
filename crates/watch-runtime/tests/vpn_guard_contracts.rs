@@ -2526,6 +2526,25 @@ fn single_transient_local_guard_unknown_preserves_permitted_flow_but_second_cons
     }).unwrap();
     assert_eq!(snap_fail.families["claude"].permit_state, ChannelPermitState::Revoked);
     assert_eq!(snap_fail.families["claude"].reason_code, "proxy_or_tun_failed");
+
+    // 6. Newer matched `VpnObservationUpdated` supersedes an older pre-recovery `proxy: "fail"`
+    // `local_guard` snapshot instead of re-triggering a stale `proxy_or_tun_failed` lock.
+    let mut recovered_obs = sup2.latest_vpn_observation().unwrap().clone();
+    recovered_obs.sample_seq += 1;
+    recovered_obs.epoch.change_generation += 1;
+    recovered_obs.sample_started_at = start2 + 2.0;
+    recovered_obs.observed_at = start2 + 2.0;
+    recovered_obs.valid_until = start2 + 62.0;
+    let snap_recovered = sup2
+        .handle_event(SupervisionEvent::VpnObservationUpdated {
+            observation: recovered_obs,
+            observed_at: start2 + 2.0,
+        })
+        .unwrap();
+    assert_ne!(
+        snap_recovered.families["claude"].reason_code,
+        "proxy_or_tun_failed"
+    );
 }
 
 #[test]

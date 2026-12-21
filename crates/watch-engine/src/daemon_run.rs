@@ -557,7 +557,7 @@ fn spawn_vpn_observation_worker(
                 use agent_watch_runtime::commands::{ReadCommand, ReadRunner};
                 let runner = super::runtime::runner().ok()?;
                 let out = runner
-                    .run(ReadCommand::RouteDefaultV4, &[], Duration::from_millis(80), 8 * 1024)
+                    .run(ReadCommand::RouteDefaultV4, &[], Duration::from_millis(500), 8 * 1024)
                     .ok()?;
                 if out.status != 0 {
                     return None;
@@ -2054,6 +2054,7 @@ impl ProductionChannelStack {
             .resolve_runtime_config_state(self.packaged_backend);
         if let Some(reason) = resolved.blocking_reason() {
             self.supervisor.set_config_blocking_reason(Some(reason), now)?;
+            let _ = self.enforcer.publish_protocol_coverage(&self.supervisor.storage);
             return Ok(());
         }
         self.synchronize_runtime_policy(resolved.config, now)?;
@@ -2067,6 +2068,7 @@ impl ProductionChannelStack {
                 Err(err) => {
                     self.enforcer.configure_seatbelt_backend(false, now)?;
                     self.enforcer.record_activation_failure(&err.code, now)?;
+                    let _ = self.enforcer.publish_protocol_coverage(&self.supervisor.storage);
                     return Ok(());
                 }
             };
@@ -2133,6 +2135,7 @@ impl ProductionChannelStack {
         let report = reg.identity_report(true, components_ready, true);
         let sandbox_ready = self.apply_backend_identity_gate(&report, components_ready, now)?;
         if let Some(code) = component_error { self.enforcer.record_activation_failure(&code, now)?; }
+        let _ = self.enforcer.publish_protocol_coverage(&self.supervisor.storage);
         // Configuration/registration metadata is not an execution receipt or an applied policy.
         reg.publish_runtime_state(self.supervisor.saved_policy_version(), self.enforcer.local_proxy_port(),
             components_ready, components_ready && sandbox_ready && self.enforcer.sandbox_ready()?, &report, now)?;
@@ -3012,6 +3015,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
         return Ok(json!({"status":"stopped","rounds":0}));
     }
     let owner = DaemonLease::acquire(storage.clone(), producer.clone(), &identities)?;
+    agent_watch_runtime::update::finalize_relaunch_update_progress(&storage, native::now());
     // Authenticate/publish the native collector relationship first. Cold
     // discovery must not hide an otherwise live, unready publisher for tens
     // of seconds. The normal snapshot reader still verifies this producer.
@@ -3056,7 +3060,18 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
         let store = storage.clone();
         let auto_enable_updater = !request.flag("once");
         let mut runtime = None;
+        let mut last_cache_prune: Option<Instant> = None;
         Some(spawn_baseline(stop.clone(), move || {
+            agent_watch_runtime::update::finalize_relaunch_update_progress(&store, native::now());
+            if last_cache_prune
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(6 * 3600))
+            {
+                agent_watch_runtime::network_client::prune_stale_network_meta_caches(
+                    &store,
+                    Duration::from_secs(48 * 3600),
+                );
+                last_cache_prune = Some(Instant::now());
+            }
             // Construct the adapter once inside this independent worker. A
             // failed observation must never terminate the guard worker.
             if runtime.is_none() {
@@ -3349,17 +3364,17 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                                 let preserved = (streak == 0)
                                     .then(|| last_verified_family_inventory.get(family.id))
                                     .flatten()
-                                    .filter(|prev| {
-                                        agent_watch_runtime::desktop_native::can_preserve_verified_inventory_on_transient_round(
+                                    .and_then(|prev| {
+                                        agent_watch_runtime::desktop_native::preserve_verified_inventory_on_transient_round(
                                             round, provider, prev,
                                         )
                                     });
-                                if let Some(prev) = preserved {
+                                if let Some((desktops, processes)) = preserved {
                                     transient_incomplete_streak.insert(family.id, 1);
                                     SupervisionEvent::ProcessInventoryUpdated {
                                         family: family.id.into(),
-                                        desktops: prev.0.clone(),
-                                        processes: prev.1.clone(),
+                                        desktops,
+                                        processes,
                                         observed_at: at,
                                     }
                                 } else {

@@ -604,12 +604,27 @@ fn summarize_ip_history(store: &StateStore, address: &str, baseline: &str) -> Ip
             }
         }
     }
-    let current_run = (!address.is_empty()).then(|| {
+    let mut current_run = (!address.is_empty()).then(|| {
         runs.last()
             .filter(|r| r.ip == address)
             .cloned()
             .or_else(|| runs.iter().rev().find(|r| r.ip == address).cloned())
     }).flatten();
+    if runs.len() <= 1 {
+        if let Some(ref mut cur) = current_run {
+            let recovered = crate::audit_store::recover_earliest_continuous_ip_from_events(
+                store,
+                address,
+                cur.first_seen,
+            );
+            if recovered.is_finite() && recovered > 0.0 && recovered < cur.first_seen {
+                cur.first_seen = recovered;
+                if let Some(first_run) = runs.first_mut().filter(|r| r.ip == address) {
+                    first_run.first_seen = first_run.first_seen.min(recovered);
+                }
+            }
+        }
+    }
     let last_baseline_seen_at = (!baseline.is_empty())
         .then(|| {
             runs.iter()

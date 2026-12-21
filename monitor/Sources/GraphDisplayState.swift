@@ -264,3 +264,16 @@ struct GraphContinuityStore {
     }
 
 }
+
+extension GraphDisplayState {
+    /// Verified live proxy snapshot available even when the monitored AI app is stopped/idle.
+    /// Never revives an expired or historical sample as current traffic.
+    var verifiedLiveProxy: ProxySnapshot? {
+        guard let proxy = currentProxy, proxy.entryState == "verified" else { return nil }
+        return proxy
+    }
+
+    var isClientIdleStandby: Bool {
+        !isHistorical && currentProcesses.isEmpty
+    }
+}

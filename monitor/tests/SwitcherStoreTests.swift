@@ -148,6 +148,17 @@ struct SwitcherStoreTests {
         let failedService = backgroundReceipt(at: 1000, sampling: true, guardReady: true, guardState: "error")
         expect(SessionProtectionEvidence.fromBackground(failedGuard)?.presentation(at: 1005).title == "保护后台不可用" &&
                SessionProtectionEvidence.fromBackground(failedService)?.presentation(at: 1005).title == "保护后台不可用", "actual guard or service failures remain unavailable")
+        let pendingDetail = "当前 VPN 状态与已保存预期不一致；恢复到预期状态后重新检查。Watch 不会修改 VPN。"
+        let pendingService = BackgroundServiceReceipt(
+            observed_at: 1000, backend_healthy: true, update_source_ready: false,
+            guard_backend_healthy: true, backend_sampling_state: "complete",
+            services: [.init(id: "guard", title: "保护", state: "pending", detail: pendingDetail, source: "fixture", desired: true, last_checked: 1000, backend_alive: true, protection_ready: false)],
+            policy_issues: [], session_guard: .init(state: "idle"),
+            backend_alive: true, protection_ready: false
+        )
+        let pendingPresentation = SessionProtectionEvidence.fromBackground(pendingService)?.presentation(at: 1005)
+        expect(pendingPresentation?.title == "运行中 · 保护待核验" && pendingPresentation?.detail == pendingDetail,
+               "live daemon with pending protection surfaces exact guard readiness detail")
         expect(SessionProtectionEvidence.fromBackground(backgroundReceipt(at: 1000, sampling: true, guardReady: nil))?.backendReady == true &&
                SessionProtectionEvidence.fromBackground(backgroundReceipt(at: 1000, sampling: false, guardReady: nil))?.backendReady == false,
                "older receipts without guard-specific health use the general health fallback")

@@ -475,11 +475,14 @@ fn environment_confirm_baseline_initializes_missing_file_clears_ip_history_and_u
     assert_eq!(created["values"]["ip"], "1.1.1.1");
     assert!(created["policy"].as_str().is_some_and(|s| !s.is_empty()));
 
-    // 2. Seed polluted 2h IP churn history + locked Claude & OpenAI sessions on the SAME IP (`1.1.1.1`),
-    // then confirm `1.1.1.1` and verify history is scrubbed and both sessions unlock!
+    // 2. Seed polluted 2h IP churn history (including an older `1.1.1.1` run at `990.0` BEFORE
+    // intermediate `114.114.114.114` / `8.8.4.4` churn, followed by the uninterrupted active
+    // `1.1.1.1` run starting at `1020.0`) + locked Claude & OpenAI sessions on `1.1.1.1`.
+    // Confirming `1.1.1.1` must scrub all other IPs, preserve `1020.0` as `first_seen` without
+    // erroneously crossing `8.8.4.4` back to `990.0` / `1000.0`, and unlock both sessions!
     fs::write(
         &history_path,
-        br#"[{"time":1000.0,"ip":"114.114.114.114"},{"time":1010.0,"ip":"8.8.4.4"},{"time":1020.0,"ip":"1.1.1.1"}]"#,
+        br#"[{"time":990.0,"ip":"1.1.1.1"},{"time":1000.0,"ip":"114.114.114.114"},{"time":1010.0,"ip":"8.8.4.4"},{"time":1020.0,"ip":"1.1.1.1"},{"time":1030.0,"ip":"1.1.1.1"}]"#,
     )
     .unwrap();
     fs::write(
@@ -505,8 +508,10 @@ fn environment_confirm_baseline_initializes_missing_file_clears_ip_history_and_u
     let cleaned_history: Value =
         serde_json::from_str(&fs::read_to_string(&history_path).unwrap()).unwrap();
     let arr = cleaned_history.as_array().unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["ip"], "1.1.1.1");
+    assert_eq!(arr.len(), 2, "{cleaned_history}");
+    assert!(arr.iter().all(|entry| entry["ip"] == "1.1.1.1"));
+    assert_eq!(arr[0]["time"], json!(1020.0));
+    assert!(arr[1]["time"].as_f64().is_some_and(|t| t > 1030.0));
 
     for path in [&session_path, &openai_session_path] {
         let s: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
@@ -514,6 +519,166 @@ fn environment_confirm_baseline_initializes_missing_file_clears_ip_history_and_u
         assert_eq!(s["baseline"]["ip"], "1.1.1.1");
         assert!(s.get("reason").is_none());
     }
+
+    // Re-confirming the same uninterrupted baseline IP keeps the `1020.0` `first_seen` anchor intact.
+    let (code, reconfirm_val) = call(
+        &home,
+        &["environment", "--confirm-baseline", "--apply", "--ip", "1.1.1.1"],
+        None,
+    );
+    assert_eq!(code, 0, "{reconfirm_val}");
+    let reconfirmed_history: Value =
+        serde_json::from_str(&fs::read_to_string(&history_path).unwrap()).unwrap();
+    let reconfirmed_arr = reconfirmed_history.as_array().unwrap();
+    assert_eq!(reconfirmed_arr.len(), 2, "{reconfirmed_history}");
+    assert_eq!(reconfirmed_arr[0]["ip"], "1.1.1.1");
+    assert_eq!(reconfirmed_arr[0]["time"], json!(1020.0));
+
+    // 3. Cross-IP regression: start from an older `9.9.9.9` baseline (`observed_at: 500.0`,
+    // `accepted_at: 500.0`) and `locked` / `ended` sessions on `9.9.9.9` (`observed_at: 500.0`),
+    // switch to `1.1.1.1` at `1020.0`, and confirm `1.1.1.1` TWICE in a row. Neither confirmation
+    // (nor legacy v4.6.17 state where `observed_at: 500.0` lingered under `1.1.1.1`) may leak
+    // `500.0` into `1.1.1.1`'s `first_seen` (`1020.0`).
+    fs::write(
+        &confirmed_path,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "observed_at": 500.0,
+            "accepted_at": 500.0,
+            "confirmed_at": 500.0,
+            "policy": created["policy"],
+            "values": { "ip": "9.9.9.9", "country": "JP" },
+            "sources": { "ip": "onboarding" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &history_path,
+        br#"[{"time":500.0,"ip":"9.9.9.9"},{"time":1020.0,"ip":"1.1.1.1"}]"#,
+    )
+    .unwrap();
+    fs::write(
+        &session_path,
+        br#"{"state":"locked","session_id":"claude-old-ip","baseline":{"ip":"9.9.9.9","country":"JP","observed_at":500.0},"reason":{"code":"egress_ip_changed"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &openai_session_path,
+        br#"{"state":"ended","session_id":"openai-old-ip","baseline":{"ip":"9.9.9.9","country":"JP","observed_at":500.0}}"#,
+    )
+    .unwrap();
+
+    for round in 1..=2 {
+        let (code, val) = call(
+            &home,
+            &["environment", "--confirm-baseline", "--apply", "--ip", "1.1.1.1"],
+            None,
+        );
+        assert_eq!(code, 0, "round {round}: {val}");
+        let hist: Value =
+            serde_json::from_str(&fs::read_to_string(&history_path).unwrap()).unwrap();
+        let hist_arr = hist.as_array().unwrap();
+        assert_eq!(hist_arr.len(), 2, "round {round}: {hist}");
+        assert_eq!(hist_arr[0]["ip"], "1.1.1.1");
+        assert_eq!(hist_arr[0]["time"], json!(1020.0), "round {round}: {hist}");
+    }
+    let updated_confirmed: Value =
+        serde_json::from_str(&fs::read_to_string(&confirmed_path).unwrap()).unwrap();
+    assert!(updated_confirmed.get("accepted_at").is_none());
+    assert!(updated_confirmed["observed_at"]
+        .as_f64()
+        .is_some_and(|t| t > 1020.0));
+    for path in [&session_path, &openai_session_path] {
+        let s: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(s["baseline"]["ip"], "1.1.1.1");
+        assert!(s["baseline"]["observed_at"]
+            .as_f64()
+            .is_some_and(|t| t > 1020.0));
+    }
+
+    // Legacy v4.6.17 upgraded-disk simulation: `confirmed-environment.json` and `ended` session
+    // were already rewritten to `1.1.1.1` by v4.6.17 while retaining `observed_at: 500.0`.
+    fs::write(
+        &confirmed_path,
+        serde_json::to_vec(&json!({
+            "schema": 1,
+            "observed_at": 500.0,
+            "accepted_at": 500.0,
+            "confirmed_at": 1500.0,
+            "policy": created["policy"],
+            "values": { "ip": "1.1.1.1", "country": "JP" },
+            "sources": { "ip": "主公手动核准新出口基准" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &session_path,
+        br#"{"state":"ended","session_id":"claude-v4617","baseline":{"ip":"1.1.1.1","country":"JP","observed_at":500.0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        &history_path,
+        br#"[{"time":1020.0,"ip":"1.1.1.1"},{"time":1500.0,"ip":"1.1.1.1"}]"#,
+    )
+    .unwrap();
+    let (code, legacy_val) = call(
+        &home,
+        &["environment", "--confirm-baseline", "--apply", "--ip", "1.1.1.1"],
+        None,
+    );
+    assert_eq!(code, 0, "{legacy_val}");
+    let legacy_hist: Value =
+        serde_json::from_str(&fs::read_to_string(&history_path).unwrap()).unwrap();
+    assert_eq!(legacy_hist[0]["time"], json!(1020.0), "{legacy_hist}");
+
+    // 5. External VPN expectation node sync: when `config.json` has an existing Seatbelt
+    // `vpn_expectation` pointing to an older node (`JP-03`), confirming baseline on `JP-11`
+    // atomically updates both `config.json` and `confirmed-environment.json` `vpn_expectation`.
+    let config_path = base.join("switcher/config.json");
+    let mut cfg = agent_watch_core::config::Config::default_for_new_install();
+    cfg.network_backend = Some(agent_watch_core::channel::NetworkBackendKind::Seatbelt);
+    cfg.country = "US".into();
+    cfg.proxy_mode = "tag".into();
+    cfg.proxy_url = "http://127.0.0.1:7890".into();
+    cfg.proxy_group = "GLOBAL".into();
+    let mut old_exp = agent_watch_core::vpn::VpnExpectation::unconfigured();
+    old_exp.configured = true;
+    old_exp.proxy_mode = "tag".into();
+    old_exp.proxy_url = "http://127.0.0.1:7890".into();
+    old_exp.proxy_group = "GLOBAL".into();
+    old_exp.running_mode = Some("global".into());
+    old_exp.require_tun = Some(true);
+    old_exp.expected_node = Some("JP-03".into());
+    old_exp.expected_chain = vec!["GLOBAL".into(), "JP-03".into()];
+    cfg.vpn_expectation = Some(old_exp);
+    fs::write(&config_path, serde_json::to_vec(&cfg.value().unwrap()).unwrap()).unwrap();
+    fs::write(
+        base.join("switcher/last-environment-detection.json"),
+        serde_json::to_vec(&json!({
+            "observed_at": 1500.0,
+            "egress_reference": { "ip": "1.1.1.1", "country": "JP", "observed_at": 1500.0 },
+            "display_facts": { "local": { "tag": { "api": { "selected_node": "JP-11" } } } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (code, sync_val) = call(
+        &home,
+        &["environment", "--confirm-baseline", "--apply", "--ip", "1.1.1.1"],
+        None,
+    );
+    assert_eq!(code, 0, "{sync_val}");
+    let synced_cfg: Value = serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(synced_cfg["country"], "JP");
+    assert_eq!(synced_cfg["vpn_expectation"]["expected_node"], "JP-11");
+    assert_eq!(synced_cfg["vpn_expectation"]["expected_chain"], json!([]));
+    let synced_confirmed: Value =
+        serde_json::from_str(&fs::read_to_string(&confirmed_path).unwrap()).unwrap();
+    assert_eq!(synced_confirmed["values"]["node"], "JP-11");
+    assert_eq!(synced_confirmed["vpn_expectation"]["expected_node"], "JP-11");
 }
 
 #[test]

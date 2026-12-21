@@ -1,5 +1,9 @@
 use agent_watch_runtime::{
+    audit_store::{
+        merge_ip_history_preserving_active_anchor, scrub_ip_history_for_confirmed_baseline,
+    },
     environment_display::receipt,
+    events::{EventFields, EventStore, VpnAuditRecord},
     storage::{Paths, StateStore},
 };
 use serde_json::{json, Value};
@@ -527,5 +531,190 @@ fn idle_session_never_masks_ip_history_churn_fail_and_same_ip_locked_session_exp
         .unwrap();
     assert_eq!(locked_ip_row["state"], json!("fail"));
     assert_eq!(locked_ip_row["required"], json!(true));
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn active_ip_first_seen_anchor_survives_beyond_48h_rolling_window_and_overflow_compaction() {
+    let (home, store) = store();
+    fs::create_dir_all(store.paths.base()).unwrap();
+    let five_days_ago = NOW - 5.0 * 86_400.0;
+    let six_days_ago = NOW - 6.0 * 86_400.0;
+    store
+        .atomic_json(
+            &store.paths.base().join("confirmed-environment.json"),
+            &json!({
+                "confirmed_at": NOW - 3600.0,
+                "values": { "ip": "1.1.1.1", "node": "日本家宽 01" }
+            }),
+        )
+        .unwrap();
+
+    let existing = json!([
+        {"time": six_days_ago, "ip": "8.8.8.8"},
+        {"time": five_days_ago, "ip": "1.1.1.1"},
+        {"time": NOW - 3.0 * 86_400.0, "ip": "1.1.1.1"},
+        {"time": NOW - 3600.0, "ip": "1.1.1.1"}
+    ]);
+    let merged =
+        merge_ip_history_preserving_active_anchor(&existing, "1.1.1.1", NOW, 1.0).unwrap();
+    // Expired other-IP history (>48h) is pruned, while the 5-day-old `first_seen` anchor of
+    // the uninterrupted active `1.1.1.1` segment is preserved at index 0.
+    assert!(merged.iter().all(|entry| entry["ip"] == "1.1.1.1"));
+    assert_eq!(merged[0]["time"], json!(five_days_ago));
+    assert_eq!(merged.last().unwrap()["time"], json!(NOW));
+
+    // Sub-second duplicate sample within `dedup_within_secs` is suppressed.
+    assert!(
+        merge_ip_history_preserving_active_anchor(&json!(merged), "1.1.1.1", NOW + 0.4, 1.0)
+            .is_none()
+    );
+
+    // Even when > 2,048 recent same-IP samples arrive within the last 2 hours, compaction
+    // never evicts the 5-day-old `first_seen` anchor of the active trailing segment.
+    let mut dense: Vec<Value> = vec![json!({"time": five_days_ago, "ip": "1.1.1.1"})];
+    for idx in 0..2_100 {
+        dense.push(json!({
+            "time": (NOW - 3_000.0) + f64::from(idx),
+            "ip": "1.1.1.1"
+        }));
+    }
+    let compacted =
+        merge_ip_history_preserving_active_anchor(&json!(dense), "1.1.1.1", NOW, 0.0).unwrap();
+    assert!(compacted.len() <= 2_048);
+    assert_eq!(compacted[0]["ip"], json!("1.1.1.1"));
+    assert_eq!(compacted[0]["time"], json!(five_days_ago));
+
+    store
+        .atomic_json(&store.paths.base().join("ip-history.json"), &json!(merged))
+        .unwrap();
+    let out = receipt(&store, audit(), session(), false).unwrap();
+    let ip_row = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "ip_history")
+        .unwrap();
+    let entries = ip_row["history_entries"].as_array().unwrap();
+    let current_entry = entries.iter().find(|e| e["role"] == "current").unwrap();
+    assert_eq!(current_entry["ip"], json!("1.1.1.1"));
+    assert_eq!(current_entry["first_seen"], json!(five_days_ago));
+    assert_eq!(current_entry["last_seen"], json!(NOW));
+    let baseline_entry = entries
+        .iter()
+        .find(|e| e["role"] == "confirmed_baseline")
+        .unwrap();
+    assert_eq!(baseline_entry["first_seen"], json!(five_days_ago));
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn truncated_single_entry_ip_history_recovers_continuous_start_from_vpn_transition_events_without_crossing_other_ip() {
+    let (home, store) = store();
+    fs::create_dir_all(store.paths.base()).unwrap();
+    let twelve_hours_ago = NOW - 12.0 * 3600.0;
+    let ten_hours_ago = NOW - 10.0 * 3600.0;
+    let eight_hours_ago = NOW - 8.0 * 3600.0;
+    let four_hours_ago = NOW - 4.0 * 3600.0;
+    let truncated_at = NOW - 600.0;
+
+    store
+        .atomic_json(
+            &store.paths.base().join("confirmed-environment.json"),
+            &json!({
+                "confirmed_at": truncated_at,
+                "values": { "ip": "1.1.1.1", "node": "日本家宽 01" }
+            }),
+        )
+        .unwrap();
+    // Simulate an `ip-history.json` truncated to a single recent record (e.g. today 15:18).
+    store
+        .atomic_json(
+            &store.paths.base().join("ip-history.json"),
+            &json!([{"time": truncated_at, "ip": "1.1.1.1"}]),
+        )
+        .unwrap();
+
+    let events = EventStore::new(store.clone());
+    let append_vpn = |at: f64, transition: &str, prev_ip: Option<&str>, curr_ip: Option<&str>| {
+        events
+            .append(
+                "vpn-transition",
+                EventFields {
+                    operation: Some("channel_supervisor".into()),
+                    action: Some(transition.into()),
+                    status: Some("ok".into()),
+                    vpn_audit: Some(VpnAuditRecord {
+                        transition: transition.into(),
+                        vpn_mode: Some("external".into()),
+                        previous_ip: prev_ip.map(str::to_owned),
+                        current_ip: curr_ip.map(str::to_owned),
+                        previous_country: prev_ip.map(|_| "JP".into()),
+                        current_country: curr_ip.map(|_| "JP".into()),
+                        gate_action: Some("permitted".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                at,
+            )
+            .unwrap();
+    };
+
+    // 12h ago: `1.1.1.1` was used in an earlier session, then 10h ago switched to `8.8.4.4`,
+    // then 8h ago switched back to `1.1.1.1` and stayed on `1.1.1.1` through 4h ago & now.
+    append_vpn(twelve_hours_ago, "egress_changed", None, Some("1.1.1.1"));
+    append_vpn(
+        ten_hours_ago,
+        "egress_changed",
+        Some("1.1.1.1"),
+        Some("8.8.4.4"),
+    );
+    append_vpn(
+        eight_hours_ago,
+        "egress_changed",
+        Some("8.8.4.4"),
+        Some("1.1.1.1"),
+    );
+    append_vpn(
+        four_hours_ago,
+        "matched_recovered",
+        Some("1.1.1.1"),
+        Some("1.1.1.1"),
+    );
+
+    let out = receipt(&store, audit(), session(), false).unwrap();
+    let ip_row = out["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "ip_history")
+        .unwrap();
+    let entries = ip_row["history_entries"].as_array().unwrap();
+    let current_entry = entries.iter().find(|e| e["role"] == "current").unwrap();
+    assert_eq!(current_entry["ip"], json!("1.1.1.1"));
+    assert_eq!(current_entry["first_seen"], json!(eight_hours_ago));
+    assert_eq!(current_entry["last_seen"], json!(truncated_at));
+    let baseline_entry = entries
+        .iter()
+        .find(|e| e["role"] == "confirmed_baseline")
+        .unwrap();
+    assert_eq!(baseline_entry["first_seen"], json!(eight_hours_ago));
+
+    // Also verify `scrub_ip_history_for_confirmed_baseline` recovers `eight_hours_ago` from
+    // `events.jsonl` and rejects stale same-IP candidates (`twelve_hours_ago`) older than the
+    // `8.8.4.4 -> 1.1.1.1` transition boundary!
+    let scrubbed = scrub_ip_history_for_confirmed_baseline(
+        &store,
+        &json!([{"time": truncated_at, "ip": "1.1.1.1"}]),
+        "1.1.1.1",
+        &[twelve_hours_ago],
+        NOW,
+    );
+    assert_eq!(scrubbed.len(), 2);
+    assert_eq!(scrubbed[0]["ip"], json!("1.1.1.1"));
+    assert_eq!(scrubbed[0]["time"], json!(eight_hours_ago));
+    assert_eq!(scrubbed[1]["time"], json!(NOW));
+
     let _ = fs::remove_dir_all(home);
 }

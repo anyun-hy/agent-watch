@@ -7,12 +7,31 @@ struct SessionProtectionEvidence {
     let backendReady: Bool
     var product: MonitoredProduct = .claude
     var readError: String = ""
+    var backendPendingTitle: String? = nil
+    var backendPendingDetail: String? = nil
 
     static func fromBackground(_ receipt: BackgroundServiceReceipt, product: MonitoredProduct = .claude, error: String = "") -> Self? {
         guard let session = (product == .claude ? receipt.session_guard : receipt.openai_session_guard) else { return nil }
+        let guardService = receipt.services.first(where: { $0.id == "guard" })
         let backendReady = receipt.protection_ready ?? ((receipt.guard_backend_healthy ?? receipt.backend_healthy) &&
-            receipt.services.first(where: { $0.id == "guard" })?.healthy == true)
-        return .init(session: session, observedAt: (session.state == "idle" || session.state == "missing" || session.state == "pending" || session.state == "unmanaged") ? receipt.observed_at : (session.sampled_at ?? 0), backendReady: backendReady, product: product, readError: error)
+            guardService?.healthy == true)
+        let backendAlive = (receipt.backend_alive ?? receipt.guard_backend_healthy) == true
+        let rawDetail = guardService?.detail.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pendingTitle: String? = (!backendReady && backendAlive && guardService?.state == "pending")
+            ? "运行中 · 保护待核验"
+            : nil
+        let pendingDetail: String? = !backendReady
+            ? (rawDetail.isEmpty ? (pendingTitle != nil ? "保护后台运行中，正在等待有效保护证据" : nil) : rawDetail)
+            : nil
+        return .init(
+            session: session,
+            observedAt: (session.state == "idle" || session.state == "missing" || session.state == "pending" || session.state == "unmanaged") ? receipt.observed_at : (session.sampled_at ?? 0),
+            backendReady: backendReady,
+            product: product,
+            readError: error,
+            backendPendingTitle: pendingTitle,
+            backendPendingDetail: pendingDetail
+        )
     }
 
     func isStale(at now: Double) -> Bool {
@@ -24,7 +43,14 @@ struct SessionProtectionEvidence {
         if !readError.isEmpty && session.state != "risk" && session.state != "locked" && session.phase != "locked" {
             return .init(title: "保护状态读取失败", detail: "保留上次记录：" + readError, symbol: "exclamationmark.triangle", tone: "warning")
         }
-        return .make(session, product: product, stale: isStale(at: now), backendReady: backendReady)
+        return .make(
+            session,
+            product: product,
+            stale: isStale(at: now),
+            backendReady: backendReady,
+            backendUnavailableTitle: backendPendingTitle,
+            backendUnavailableDetail: backendPendingDetail
+        )
     }
 }
 
@@ -41,7 +67,14 @@ struct SessionProtectionPresentation {
                      symbol: "exclamationmark.triangle", tone: "warning")
     }
 
-    static func make(_ session: SessionGuardStatus, product: MonitoredProduct = .claude, stale: Bool = false, backendReady: Bool = true) -> Self {
+    static func make(
+        _ session: SessionGuardStatus,
+        product: MonitoredProduct = .claude,
+        stale: Bool = false,
+        backendReady: Bool = true,
+        backendUnavailableTitle: String? = nil,
+        backendUnavailableDetail: String? = nil
+    ) -> Self {
         let appName = product == .claude ? "Claude" : "ChatGPT / Codex"
         let launchName = product == .claude ? "Claude" : "ChatGPT"
         if session.state == "risk" || session.state == "locked" || session.phase == "locked" {
@@ -55,8 +88,12 @@ struct SessionProtectionPresentation {
                          symbol: "clock", tone: "info")
         }
         if !backendReady {
-            return .init(title: "保护后台不可用", detail: "尚未取得有效保护心跳或保护未启用；具体原因见“后台保护”。",
-                         symbol: "exclamationmark.shield", tone: "warning")
+            return .init(
+                title: backendUnavailableTitle ?? "保护后台不可用",
+                detail: backendUnavailableDetail ?? "尚未取得有效保护心跳或保护未启用；具体原因见“后台保护”。",
+                symbol: "exclamationmark.shield",
+                tone: "warning"
+            )
         }
         switch session.state {
         case "idle":

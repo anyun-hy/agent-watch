@@ -1061,6 +1061,7 @@ pub struct ChannelSupervisor {
     last_recorded_history_ip: Option<String>,
     session_baseline_geo: BTreeMap<String, (Option<String>, Option<String>)>,
     latest_local_guard: Value,
+    latest_local_guard_at: Option<f64>,
     latest_environment_at: Option<f64>,
     process_dispatcher: Option<crate::process_disposition::ProcessDispositionDispatcher>,
     process_registry: Option<Arc<crate::sandbox_launch::SandboxLaunchRegistry>>,
@@ -1154,6 +1155,7 @@ impl ChannelSupervisor {
             last_recorded_history_ip: None,
             session_baseline_geo: BTreeMap::new(),
             latest_local_guard: Value::Null,
+            latest_local_guard_at: None,
             latest_environment_at: None,
             process_dispatcher: None,
             process_registry: None,
@@ -1374,30 +1376,9 @@ impl ChannelSupervisor {
         };
         let _lock = self.storage.lock("observations", None).ok();
         let current = self.storage.read_json(&history_path, json!([])).unwrap_or_else(|_| json!([]));
-        let cutoff = stamp - 172_800.0;
-        let mut updated: Vec<Value> = current
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|v| v["time"].as_f64().is_some_and(|at| at >= cutoff))
-            .cloned()
-            .collect();
-        let duplicate_tail = updated.last().is_some_and(|last| {
-            last["ip"].as_str() == Some(clean_ip.as_str())
-                && last["time"]
-                    .as_f64()
-                    .is_some_and(|t| (stamp - t).abs() < 1.0)
-        });
-        if !duplicate_tail {
-            updated.push(json!({"time": stamp, "ip": clean_ip}));
-            updated.sort_by(|a, b| {
-                a["time"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    .total_cmp(&b["time"].as_f64().unwrap_or(0.0))
-            });
-            let overflow = updated.len().saturating_sub(2_048);
-            updated.drain(..overflow);
+        if let Some(updated) = crate::audit_store::merge_ip_history_preserving_active_anchor(
+            &current, &clean_ip, stamp, 1.0,
+        ) {
             if self.storage.atomic_json(&history_path, &json!(updated)).is_ok() {
                 crate::native::notify_channel_update();
             }
@@ -2214,6 +2195,16 @@ impl ChannelSupervisor {
                     self.latest_egress.clear();
                     self.latest_live_egress = None;
                 }
+                if (matched_now || epoch_changed)
+                    && self
+                        .latest_local_guard_at
+                        .is_none_or(|at| at < observation.observed_at)
+                    && (self.latest_local_guard["proxy"] == "fail"
+                        || self.latest_local_guard["tun"] == "fail")
+                {
+                    self.latest_local_guard = Value::Null;
+                    self.latest_local_guard_at = None;
+                }
                 self.latest_vpn_observation = Some(observation);
                 self.latest_vpn_unavailable_reason = None;
                 self.record_vpn_observation_failure(previous_match, now);
@@ -2315,6 +2306,7 @@ impl ChannelSupervisor {
                 let local_guard_fail = local_guard["proxy"] == "fail"
                     || (tun_required_by_guard && local_guard["tun"] == "fail");
                 self.latest_local_guard = local_guard;
+                self.latest_local_guard_at = Some(source_at);
                 self.latest_environment_at = Some(source_at);
                 self.maybe_emit_vpn_transition_event(now);
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();

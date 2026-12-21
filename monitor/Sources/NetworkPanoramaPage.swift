@@ -12,6 +12,7 @@ struct NetworkPanoramaPage: View {
     @ObservedObject var leakChecks: LeakCheckStore
     let p: Palette
     var embedded: Bool = false
+    var systemMatrixContent: (() -> AnyView)? = nil
 
     @State private var rawEvidenceExpanded = false
     @State private var localInterfacesExpanded = false
@@ -74,23 +75,14 @@ struct NetworkPanoramaPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: embedded ? 12 : 14) {
             if !embedded {
                 topControlWorkbench
                 claudeSafetyVerdictBanner
             }
             executiveKpiStrip
             if embedded {
-                embeddedTabBar
-                if store.panoramaFocus == .ipIntel {
-                    ipIntelligenceModule
-                } else if store.panoramaFocus == .bgpTopology {
-                    BgpTopologyView(store: store, ipIntel: ipIntel, p: p)
-                } else if store.panoramaFocus == .aiEndpoints {
-                    aiEndpointsModule
-                } else if store.panoramaFocus == .leaks {
-                    leakForensicsModule
-                }
+                embeddedForensicsWorkbench
             } else {
                 if store.panoramaFocus == .all || store.panoramaFocus == .ipIntel {
                     ipIntelligenceModule
@@ -157,9 +149,27 @@ struct NetworkPanoramaPage: View {
 
     // MARK: - Top Control & Focus Bar
 
-    private var embeddedTabBar: some View {
-        Surface(p, padding: 10) {
-            focusAndLookupRow
+    private var embeddedForensicsWorkbench: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Surface(p, padding: 10) {
+                focusAndLookupRow
+            }
+
+            switch store.panoramaFocus {
+            case .all:
+                if let systemMatrixContent {
+                    systemMatrixContent()
+                }
+            case .ipIntel:
+                ipIntelligenceModule
+                auditReceiptFooter
+            case .bgpTopology:
+                BgpTopologyView(store: store, ipIntel: ipIntel, p: p)
+            case .aiEndpoints:
+                aiEndpointsModule
+            case .leaks:
+                leakForensicsModule
+            }
         }
     }
 
@@ -167,12 +177,34 @@ struct NetworkPanoramaPage: View {
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
+                    if embedded {
+                        HStack(spacing: 5) {
+                            Image(systemName: "waveform.badge.magnifyingglass")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.blue)
+                            Text(tr("工程师取证台"))
+                                .font(WatchTypography.captionStrong)
+                                .foregroundStyle(p.text)
+                        }
+                    }
                     focusSegmentedPills
                     Spacer(minLength: 8)
                     inlineIPLookupField
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    focusSegmentedPills
+                    HStack(spacing: 8) {
+                        if embedded {
+                            HStack(spacing: 5) {
+                                Image(systemName: "waveform.badge.magnifyingglass")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.blue)
+                                Text(tr("工程师取证台"))
+                                    .font(WatchTypography.captionStrong)
+                                    .foregroundStyle(p.text)
+                            }
+                        }
+                        focusSegmentedPills
+                    }
                     inlineIPLookupField
                 }
             }
@@ -194,7 +226,7 @@ struct NetworkPanoramaPage: View {
                         store.panoramaFocus = sec
                     }
                 } label: {
-                    Text(tr(sec.rawValue))
+                    Text(tr(embedded ? sec.workbenchTabTitle : sec.rawValue))
                         .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
                         .foregroundStyle(selected ? p.text : p.secondary)
                         .padding(.horizontal, 11)
@@ -1878,27 +1910,43 @@ struct NetworkPanoramaPage: View {
 
     // MARK: - Helpers
 
+    @ViewBuilder
     private func moduleSectionBanner<Trailing: View>(
         code: String,
         title: String,
         subtitle: String,
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(code)
-                .font(WatchTypography.small.monospaced().weight(.semibold))
-                .foregroundStyle(p.blue)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(p.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tr(title)).font(WatchTypography.section)
-                Text(tr(subtitle)).font(WatchTypography.small).foregroundStyle(p.secondary)
+        if embedded {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.secondary)
+                Text(tr(subtitle))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                trailing()
             }
-            Spacer(minLength: 8)
-            trailing()
+            .padding(.horizontal, 4)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(code)
+                    .font(WatchTypography.small.monospaced().weight(.semibold))
+                    .foregroundStyle(p.blue)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(p.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr(title)).font(WatchTypography.section)
+                    Text(tr(subtitle)).font(WatchTypography.small).foregroundStyle(p.secondary)
+                }
+                Spacer(minLength: 8)
+                trailing()
+            }
+            .padding(.top, 4)
         }
-        .padding(.top, 4)
     }
 
     private func kvBadgeRow(key: String, text: String, badge: String, badgeColor: Color) -> some View {

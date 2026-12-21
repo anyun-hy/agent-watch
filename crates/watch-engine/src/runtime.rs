@@ -751,7 +751,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     let storage = host.storage.clone();
     if confirm_baseline {
         let now = native::now();
-        let current_cfg = ConfigStore {
+        let mut current_cfg = ConfigStore {
             storage: storage.clone(),
         }
         .load()
@@ -763,9 +763,10 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             )
             .unwrap_or(Value::Null);
         let confirmed_path = storage.paths.base().join("confirmed-environment.json");
-        let mut confirmed = storage
+        let existing_confirmed = storage
             .read_json(&confirmed_path, Value::Null)
             .unwrap_or(Value::Null);
+        let mut confirmed = existing_confirmed.clone();
         if !confirmed.is_object() {
             confirmed = json!({
                 "schema": 1,
@@ -856,9 +857,29 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 (!current_cfg.country.is_empty()).then(|| current_cfg.country.clone())
             });
 
-        let node_name = request
+        let explicit_node = request
             .value("node")
-            .map(str::to_owned)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let supervision_frame_snapshot =
+            agent_watch_runtime::channel_policy_status::read_frame(&storage);
+        let raw_vpn_obs = supervision_frame_snapshot
+            .pointer("/vpn_supervision/observation")
+            .filter(|v| v.is_object())
+            .cloned()
+            .or_else(|| {
+                storage
+                    .read_json(&storage.paths.base().join("vpn-observation.json"), Value::Null)
+                    .ok()
+                    .filter(|v| v.is_object())
+            });
+        let parsed_vpn_obs = raw_vpn_obs
+            .as_ref()
+            .and_then(|v| serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v.clone()).ok());
+
+        let node_name = explicit_node
+            .clone()
             .or_else(|| {
                 last_detect
                     .pointer("/display_facts/local/tag/api/selected_node")
@@ -867,16 +888,13 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     .map(str::to_owned)
             })
             .or_else(|| {
-                storage
-                    .read_json(&storage.paths.base().join("vpn-observation.json"), Value::Null)
-                    .ok()
-                    .and_then(|v| {
-                        v.pointer("/selected_node/value")
-                            .or_else(|| v.get("selected_node"))
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                    })
+                raw_vpn_obs.as_ref().and_then(|v| {
+                    v.pointer("/selected_node/value")
+                        .or_else(|| v.get("selected_node"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
             })
             .or_else(|| {
                 current_cfg
@@ -886,10 +904,116 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     .filter(|s| !s.is_empty())
             });
 
+        // 外部 VPN 模式下，主公显式确认新出口基准时同步对齐 `config.json` 与
+        // `confirmed-environment.json` 的 `vpn_expectation`（含当前节点与国家），
+        // 避免点完「设为新的确认基准」后因旧节点预期未更新而继续卡在 `vpn_expectation_mismatched`。
+        if storage.paths.config().is_file()
+            && current_cfg.effective_vpn_source_mode()
+                == agent_watch_core::vpn_profile::VpnSourceMode::External
+            && !current_cfg.requires_backend_migration_setup()
+        {
+            let mut next_cfg = current_cfg.clone();
+            let mut cfg_dirty = false;
+            if let Some(ref cc) = detected_country {
+                if next_cfg.country != *cc {
+                    next_cfg.country = cc.clone();
+                    cfg_dirty = true;
+                }
+            }
+            if let Some(mut candidate) = parsed_vpn_obs
+                .as_ref()
+                .and_then(|obs| obs.to_candidate_expectation().ok())
+            {
+                if let Some(ref explicit) = explicit_node {
+                    candidate.expected_node = Some(explicit.clone());
+                } else if candidate.expected_node.is_none() && node_name.is_some() {
+                    candidate.expected_node = node_name.clone();
+                }
+                candidate.expected_chain.clear();
+                candidate.expected_rules_digest = None;
+                if !candidate.proxy_mode.is_empty() && next_cfg.proxy_mode != candidate.proxy_mode {
+                    next_cfg.proxy_mode = candidate.proxy_mode.clone();
+                    cfg_dirty = true;
+                }
+                if !candidate.proxy_url.is_empty() && next_cfg.proxy_url != candidate.proxy_url {
+                    next_cfg.proxy_url = candidate.proxy_url.clone();
+                    cfg_dirty = true;
+                }
+                if !candidate.proxy_group.is_empty()
+                    && next_cfg.proxy_group != candidate.proxy_group
+                {
+                    next_cfg.proxy_group = candidate.proxy_group.clone();
+                    cfg_dirty = true;
+                }
+                if candidate
+                    .bind_top_level_authority(
+                        &next_cfg.proxy_mode,
+                        &next_cfg.proxy_url,
+                        &next_cfg.proxy_group,
+                    )
+                    .is_ok()
+                    && next_cfg.vpn_expectation.as_ref() != Some(&candidate)
+                {
+                    next_cfg.vpn_expectation = Some(candidate);
+                    cfg_dirty = true;
+                }
+            } else if let Some(mut exp) = next_cfg
+                .vpn_expectation
+                .clone()
+                .filter(|e| e.configured)
+            {
+                let mut exp_dirty = false;
+                if let Some(ref resolved_node) = node_name {
+                    if exp.expected_node.as_deref() != Some(resolved_node.as_str()) {
+                        exp.expected_node = Some(resolved_node.clone());
+                        exp_dirty = true;
+                    }
+                }
+                if !exp.expected_chain.is_empty() {
+                    exp.expected_chain.clear();
+                    exp_dirty = true;
+                }
+                if exp.expected_rules_digest.is_some() {
+                    exp.expected_rules_digest = None;
+                    exp_dirty = true;
+                }
+                if exp_dirty {
+                    next_cfg.vpn_expectation = Some(exp);
+                    cfg_dirty = true;
+                }
+            }
+            if cfg_dirty {
+                if let Ok(next_val) = next_cfg.value() {
+                    if let Ok(validated) = agent_watch_core::config::Config::from_value(next_val) {
+                        if let Ok(wire) = validated.value() {
+                            let _op_lock = storage.lock("operation", None).ok();
+                            if storage.atomic_json(&storage.paths.config(), &wire).is_ok() {
+                                current_cfg = validated;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let same_target_ip = |raw: Option<&Value>| -> bool {
+            raw.and_then(Value::as_str)
+                .and_then(|s| agent_watch_core::network::public_unicast(s.trim()))
+                .as_deref()
+                == Some(valid_target_ip.as_str())
+        };
+        let prev_confirmed_same_ip = same_target_ip(existing_confirmed.pointer("/values/ip"));
+
         if let Ok(cfg_val) = current_cfg.value() {
             if let Ok(digest) = policy_digest(&cfg_val) {
                 confirmed["policy"] = json!(digest);
             }
+        }
+        if let Some(ref exp) = current_cfg.vpn_expectation {
+            confirmed["vpn_expectation"] = json!(exp);
+        }
+        if let Some(ref obs_val) = raw_vpn_obs {
+            confirmed["vpn_observation"] = obs_val.clone();
         }
         confirmed["values"]["ip"] = json!(valid_target_ip);
         if let Some(ref cc) = detected_country {
@@ -900,19 +1024,88 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 confirmed["values"]["node"] = json!(node);
             }
         }
+        confirmed["observed_at"] = json!(now);
         confirmed["confirmed_at"] = json!(now);
+        if !prev_confirmed_same_ip {
+            if let Some(obj) = confirmed.as_object_mut() {
+                obj.remove("accepted_at");
+                obj.remove("ip_first_seen_at");
+            }
+        }
         confirmed["sources"]["ip"] = json!("主公手动核准新出口基准");
         storage.atomic_json(&confirmed_path, &confirmed)?;
 
-        // 清理 switcher/ip-history.json 中的历史跳变与裸连抖动残留，仅保留当前刚核准的基准 IP，
-        // 使 2h >= 3 IP 熔断立刻恢复 ok。
+        // 清理 switcher/ip-history.json 中其它旧异号 IP 的历史跳变与裸连抖动残留（使 2h >= 3 IP
+        // 熔断立刻恢复 ok），同时完整保留当前刚核准 IP 末尾连续未变段的真实最早观测起点。
         {
             let _obs_lock = storage.lock("observations", None).ok();
             let history_path = storage.paths.base().join("ip-history.json");
-            let _ = storage.atomic_json(
-                &history_path,
-                &json!([{"time": now, "ip": valid_target_ip}]),
-            );
+            let existing_history = storage
+                .read_json(&history_path, json!([]))
+                .unwrap_or_else(|_| json!([]));
+            let push_time = |out: &mut Vec<f64>, raw: Option<&Value>| {
+                if let Some(t) = raw.and_then(Value::as_f64).filter(|t| t.is_finite() && *t > 0.0) {
+                    out.push(t);
+                }
+            };
+            let mut candidates = Vec::new();
+            let last_audit = storage
+                .read_json(&storage.paths.base().join("last-audit.json"), Value::Null)
+                .unwrap_or(Value::Null);
+            for doc in [&last_detect, &last_audit] {
+                if same_target_ip(doc.pointer("/egress_reference/ip")) {
+                    push_time(&mut candidates, doc.get("observed_at"));
+                    push_time(&mut candidates, doc.pointer("/egress_reference/observed_at"));
+                    push_time(&mut candidates, doc.pointer("/egress_reference/checked_at"));
+                } else if doc.pointer("/egress_reference/ip").is_none()
+                    && same_target_ip(doc.pointer("/display_facts/online/trace/ip"))
+                {
+                    push_time(&mut candidates, doc.get("observed_at"));
+                    push_time(
+                        &mut candidates,
+                        doc.pointer("/display_facts/online/source_times/trace"),
+                    );
+                }
+            }
+            let supervision_frame = agent_watch_runtime::channel_policy_status::read_frame(&storage);
+            if same_target_ip(supervision_frame.pointer("/live_egress/ip")) {
+                push_time(
+                    &mut candidates,
+                    supervision_frame.pointer("/live_egress/observed_at"),
+                );
+            }
+            if prev_confirmed_same_ip {
+                let ip_source = existing_confirmed
+                    .pointer("/sources/ip")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !matches!(ip_source, "主公手动核准新出口基准" | "环境设置同步确认") {
+                    push_time(&mut candidates, existing_confirmed.get("observed_at"));
+                    push_time(&mut candidates, existing_confirmed.get("accepted_at"));
+                } else if existing_confirmed.get("confirmed_at").is_none() {
+                    push_time(&mut candidates, existing_confirmed.get("accepted_at"));
+                }
+                push_time(&mut candidates, existing_confirmed.get("confirmed_at"));
+                push_time(&mut candidates, existing_confirmed.get("ip_first_seen_at"));
+            }
+            for family in ["claude", "openai"] {
+                let session_path = storage.paths.session_for(family);
+                if let Ok(session) = storage.read_json(&session_path, Value::Null) {
+                    let state = session.get("state").and_then(Value::as_str).unwrap_or("");
+                    if state != "ended" && same_target_ip(session.pointer("/baseline/ip")) {
+                        push_time(&mut candidates, session.pointer("/baseline/observed_at"));
+                    }
+                }
+            }
+            let scrubbed =
+                agent_watch_runtime::audit_store::scrub_ip_history_for_confirmed_baseline(
+                    &storage,
+                    &existing_history,
+                    &valid_target_ip,
+                    &candidates,
+                    now,
+                );
+            let _ = storage.atomic_json(&history_path, &json!(scrubbed));
         }
 
         // 无条件将处于 locked（或 ended）的 Claude 与 OpenAI 会话解锁重置为 ended（哪怕同 IP 也 100% 解锁）
@@ -929,6 +1122,8 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     if session.is_object() {
                         let state = session.get("state").and_then(Value::as_str).unwrap_or("");
                         if state == "locked" || state == "ended" {
+                            let prev_session_same_ip =
+                                same_target_ip(session.pointer("/baseline/ip"));
                             session["state"] = json!("ended");
                             session["ended_at"] = json!(now);
                             if !session["baseline"].is_object() {
@@ -941,7 +1136,9 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                             {
                                 session["baseline"]["country"] = json!(cc);
                             }
-                            if session["baseline"].get("observed_at").is_none() {
+                            if !prev_session_same_ip
+                                || session["baseline"].get("observed_at").is_none()
+                            {
                                 session["baseline"]["observed_at"] = json!(now);
                             }
                             if let Some(obj) = session.as_object_mut() {

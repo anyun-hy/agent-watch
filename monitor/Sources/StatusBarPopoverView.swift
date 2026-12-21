@@ -95,7 +95,7 @@ struct AnyunBrandBadge: View {
 /// Full-bounds hit-testable card button style with hover and press feedback for `NSPopover`.
 private struct PopoverCardButtonStyle: ButtonStyle {
     let p: Palette
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = 7
     var baseFill: Color
     var hoverFill: Color
     var baseStroke: Color
@@ -146,7 +146,7 @@ private struct PopoverCardButtonStyle: ButtonStyle {
 
 /// Compact pill / row button style ensuring 100% rectangle hit-testing and tactile feedback.
 private struct PopoverPillButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 7
+    var cornerRadius: CGFloat = 6
     var baseFill: Color = .clear
     var hoverFill: Color
     var activeStroke: Color = .clear
@@ -189,8 +189,8 @@ private struct PopoverPillButtonStyle: ButtonStyle {
     }
 }
 
-/// Read-only menu bar popover summarizing authoritative protection, egress,
-/// proxy, and AI client status from `MonitorStore` and `SwitcherStore`.
+/// High-density Engineer menu bar popover projecting live authoritative protection,
+/// egress, tunnel, Seatbelt `:1023`, and 4-slot AI telemetry from `MonitorStore` and `SwitcherStore`.
 /// Never introduces separate policy decisions or polling loops.
 struct StatusBarPopoverView: View {
     @ObservedObject var store: MonitorStore
@@ -216,6 +216,7 @@ struct StatusBarPopoverView: View {
     @State private var hoveredEgressRow = false
     @State private var hoveredProduct: MonitoredProduct?
     @State private var showInlineUpdateNote = false
+    @State private var launchingProduct: MonitoredProduct?
 
     init(
         store: MonitorStore,
@@ -256,10 +257,6 @@ struct StatusBarPopoverView: View {
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
         let short = (info?["CFBundleShortVersionString"] as? String) ?? ""
-        let build = (info?["CFBundleVersion"] as? String) ?? ""
-        if !short.isEmpty && !build.isEmpty {
-            return "v\(short) · #\(build)"
-        }
         return short.isEmpty ? "" : "v\(short)"
     }
 
@@ -307,29 +304,29 @@ struct StatusBarPopoverView: View {
     private var proxySummaryText: String {
         let managed = store.managedVpn
         if managed.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
-            let nodeName = managed.selectedNode?.name
+            let nodeName = managed.selectedNode?.cleanDisplayName
                 ?? store.proxy?.selectedNode
                 ?? managed.runtime?.node_name
-                ?? tr("待选定节点")
+                ?? tr("待选节点")
             if managed.runtime?.state == "running" {
-                return tr("内置 VPN · \(nodeName)")
+                return tr("内置隧道 · \(nodeName)")
             }
             if managed.runtime?.state == "error" {
-                return tr("内置 VPN · 隧道异常（已阻断）")
+                return tr("内置隧道 · 异常（已阻断）")
             }
-            return tr("内置 VPN · 未就绪")
+            return tr("内置隧道 · 未启动")
         }
         if store.liveEgress?.vpn_mode == "direct" {
-            return tr("本机物理直连 · 未开启 VPN")
+            return tr("本机物理直连 · 未开启代理")
         }
         if isExternalVpnSupervisionMismatched {
             if let proxy = store.proxy {
                 return tr("外部 VPN · \(modeName(proxy.mode)) · 偏离预期")
             }
-            return tr("外部 VPN · 监督偏离预期（已断流）")
+            return tr("外部 VPN · 偏离预期（已闭锁）")
         }
         if store.vpnSupervision?.requires_migration == true {
-            return tr("外部 VPN · 基线待确认")
+            return tr("外部 VPN · 基准待核准")
         }
         if let live = store.liveEgress,
            let liveNode = live.selected_node?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -347,7 +344,7 @@ struct StatusBarPopoverView: View {
            switcher.savedVpnExpectationModel.configured,
            !(switcher.savedVpnExpectationModel.expected_node ?? "").isEmpty,
            proxy.selectionDiffers {
-            return tr("外部 VPN · \(mode) · 节点偏离预期")
+            return tr("外部 VPN · \(mode) · 节点偏离")
         }
         if let activeNode {
             return tr("外部 VPN · \(mode) · \(activeNode)")
@@ -364,10 +361,7 @@ struct StatusBarPopoverView: View {
             if store.managedVpn.runtime?.state == "error" { return p.red }
             return p.amber
         }
-        if store.liveEgress?.vpn_mode == "direct" {
-            return p.red
-        }
-        if isExternalVpnSupervisionMismatched {
+        if store.liveEgress?.vpn_mode == "direct" || isExternalVpnSupervisionMismatched {
             return p.red
         }
         if isExternalVpnSupervisionPendingOrMigration {
@@ -388,15 +382,12 @@ struct StatusBarPopoverView: View {
         if switcher.updateStatus?.isAvailable == true {
             return false
         }
-        return store.checkingForUpdate || switcher.busy || switcher.hasUnsavedSettings || switcher.isFixture
+        return store.checkingForUpdate || switcher.busy || switcher.isFixture
     }
 
     private var updateButtonHelpText: String {
         if switcher.updateStatus?.isAvailable == true {
             return tr("打开新版本升级说明与安装面板")
-        }
-        if switcher.hasUnsavedSettings {
-            return tr("存在未保存的设置草稿，请先在主窗口保存或撤销")
         }
         if switcher.busy || store.checkingForUpdate {
             return tr("正在执行后台检查，请稍候")
@@ -405,28 +396,32 @@ struct StatusBarPopoverView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             headerSection
+
             if let available = switcher.updateStatus, available.isAvailable {
                 updateBanner(available)
             }
+
             if !initialization.entered {
                 firstRunBanner
             } else {
-                networkCard
-                productsCard
-                quickActionsGrid
+                telemetrySummaryCard
+                productsDeck
+                quickPagesGrid
             }
+
             if showInlineUpdateNote,
                let note = store.updateCheckNote,
                switcher.updateStatus?.isAvailable != true {
                 inlineUpdateNoteRow(note)
             }
-            Divider().overlay(p.border.opacity(0.6))
+
+            Divider().overlay(p.border.opacity(0.75))
             footerSection
         }
-        .padding(14)
-        .frame(width: 388)
+        .padding(12)
+        .frame(width: 366)
         .background(p.background)
         .foregroundStyle(p.text)
         .font(WatchTypography.caption)
@@ -441,52 +436,50 @@ struct StatusBarPopoverView: View {
         }
     }
 
+    // MARK: - 1. Header
+
     private var headerSection: some View {
-        HStack(alignment: .center, spacing: 10) {
-            AnyunApexMark(size: 24, color: sessionColor, ribbonColor: p.blue)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("Agent Watch")
-                        .font(WatchTypography.section)
+        HStack(alignment: .center, spacing: 8) {
+            AnyunApexMark(size: 20, color: sessionColor, ribbonColor: p.blue)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("Agent Watch")
+                    .font(WatchTypography.section)
+                    .lineLimit(1)
+                if !appVersionLabel.isEmpty {
+                    Text(appVersionLabel)
+                        .font(WatchTypography.monoMicro)
+                        .foregroundStyle(p.tertiary)
                         .lineLimit(1)
-                    if !appVersionLabel.isEmpty {
-                        Text(appVersionLabel)
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.secondary)
-                            .lineLimit(1)
-                    }
                 }
-                Button {
-                    if initialization.entered {
-                        onOpenPage(.protection)
-                    } else {
-                        onToggleWindow()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Circle().fill(sessionColor).frame(width: 6, height: 6)
-                        Text(tr(session.title))
-                            .font(WatchTypography.small.weight(.medium))
-                            .foregroundStyle(sessionColor)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(sessionColor.opacity(0.75))
-                    }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                }
-                .buttonStyle(
-                    PopoverPillButtonStyle(
-                        cornerRadius: 5,
-                        baseFill: .clear,
-                        hoverFill: sessionColor.opacity(0.12)
-                    )
-                )
-                .padding(.leading, -5)
-                .help(tr("前往保护与设置"))
             }
             Spacer(minLength: 4)
+            Button {
+                if initialization.entered {
+                    onOpenPage(.protection)
+                } else {
+                    onToggleWindow()
+                }
+            } label: {
+                HStack(spacing: 4.5) {
+                    Circle().fill(sessionColor).frame(width: 5.5, height: 5.5)
+                    Text(tr(session.title))
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(sessionColor)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+            }
+            .buttonStyle(
+                PopoverPillButtonStyle(
+                    cornerRadius: 5,
+                    baseFill: sessionColor.opacity(0.11),
+                    hoverFill: sessionColor.opacity(0.20),
+                    activeStroke: sessionColor.opacity(0.35)
+                )
+            )
+            .help(tr("前往门禁与守护策略"))
+
             refreshButton
         }
     }
@@ -500,28 +493,23 @@ struct StatusBarPopoverView: View {
                         .frame(width: 12, height: 12)
                 } else if popoverState.refreshJustCompleted {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(p.mint)
-                    Text(tr("已刷新"))
-                        .font(WatchTypography.custom(11, weight: .medium))
-                        .foregroundStyle(p.mint)
-                        .lineLimit(1)
                 } else {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                 }
             }
-            .padding(.horizontal, popoverState.refreshJustCompleted ? 8 : 0)
-            .frame(minWidth: 28, minHeight: 28)
+            .frame(width: 26, height: 26)
         }
         .buttonStyle(
             PopoverCardButtonStyle(
                 p: p,
-                cornerRadius: 7,
+                cornerRadius: 6,
                 baseFill: p.elevated,
-                hoverFill: p.blue.opacity(0.14),
-                baseStroke: p.border.opacity(0.45),
-                hoverStroke: p.blue.opacity(0.4)
+                hoverFill: p.hover,
+                baseStroke: p.border,
+                hoverStroke: p.blue.opacity(0.45)
             )
         )
         .disabled(popoverState.manualRefreshInFlight)
@@ -533,36 +521,38 @@ struct StatusBarPopoverView: View {
         Button {
             onOpenUpdateCenter()
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.blue)
-                Text(tr("发现新版本 \(available.versionLabel)，前往安装"))
+            HStack(spacing: 7) {
+                Image(systemName: store.isUpdateReadyToRestart ? "checkmark.seal.fill" : "arrow.down.circle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(store.isUpdateReadyToRestart ? p.mint : p.blue)
+                Text(tr(store.isUpdateReadyToRestart
+                        ? "新版本 \(available.versionLabel) 已就绪，点击重启升级"
+                        : "发现新版本 \(available.versionLabel)，前往升级"))
                     .font(WatchTypography.small.weight(.medium))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(p.secondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
         }
         .buttonStyle(
             PopoverCardButtonStyle(
                 p: p,
-                cornerRadius: 8,
-                baseFill: p.blue.opacity(0.14),
-                hoverFill: p.blue.opacity(0.22),
-                baseStroke: p.blue.opacity(0.35),
+                cornerRadius: 7,
+                baseFill: p.blue.opacity(0.12),
+                hoverFill: p.blue.opacity(0.20),
+                baseStroke: p.blue.opacity(0.32),
                 hoverStroke: p.blue.opacity(0.55)
             )
         )
     }
 
     private var firstRunBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             Text(tr("首次初始化尚未完成"))
                 .font(WatchTypography.captionStrong)
             Text(tr("请打开主窗口完成环境与权限核对后启用完整守护。"))
@@ -573,243 +563,247 @@ struct StatusBarPopoverView: View {
                 onToggleWindow()
             } label: {
                 Text(tr("打开初始化向导"))
-                    .font(WatchTypography.small.weight(.medium))
+                    .font(WatchTypography.small.weight(.semibold))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 5.5)
                     .foregroundStyle(p.blue)
             }
             .buttonStyle(
                 PopoverCardButtonStyle(
                     p: p,
-                    cornerRadius: 7,
-                    baseFill: p.blue.opacity(0.16),
-                    hoverFill: p.blue.opacity(0.24),
-                    baseStroke: p.blue.opacity(0.3),
-                    hoverStroke: p.blue.opacity(0.5)
+                    cornerRadius: 6,
+                    baseFill: p.blue.opacity(0.14),
+                    hoverFill: p.blue.opacity(0.22),
+                    baseStroke: p.blue.opacity(0.30),
+                    hoverStroke: p.blue.opacity(0.50)
                 )
             )
         }
         .padding(10)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
     }
 
-    private var networkCard: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            egressRow
-            channelRow
-            heartbeatRow
+    // MARK: - 2. Compact 1-Card Live Egress + Active Tunnel + Heartbeat Summary
+
+    private func egressAttributionBadge(for ip: String?) -> (text: String, color: Color)? {
+        guard let ip, !ip.isEmpty else { return nil }
+        if let report = store.ipIntel.currentReport, report.ip == ip, let score = report.score?.value {
+            let kindLabel: String
+            if report.is_residential == true {
+                kindLabel = "家宽"
+            } else if report.is_hosting == true || report.is_datacenter == true {
+                kindLabel = "机房"
+            } else {
+                kindLabel = "ISP"
+            }
+            let color: Color = score >= 85 ? p.mint : (score >= 65 ? p.amber : p.red)
+            return ("\(kindLabel) · \(score)分", color)
         }
-        .padding(6)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        if let asn = store.liveEgress?.asn?.trimmingCharacters(in: .whitespacesAndNewlines), !asn.isEmpty {
+            let short = asn.count > 14 ? String(asn.prefix(13)) + "…" : asn
+            return (short, store.liveEgress?.is_hosting == true ? p.amber : p.mint)
+        }
+        if let asnNum = switcher.currentEnvironment?.display_facts?.online?.asn?.number {
+            return ("AS\(asnNum)", p.blue)
+        }
+        return nil
     }
 
-    private var egressRow: some View {
+    private var telemetrySummaryCard: some View {
         let currentIP = activeEgress?.ip
         let isCopied = currentIP != nil && popoverState.copiedEgressIP == currentIP
+        let cc = CountryIdentity.code(activeEgress?.country ?? store.liveEgress?.country, country: activeEgress?.country)
+        let ipBadge = egressAttributionBadge(for: currentIP)
+        let canQuickAdopt = store.managedVpn.mode == .external
+            && (isExternalVpnSupervisionMismatched || store.vpnSupervision?.requires_migration == true)
+        let hasHeartbeatIssue = store.error != nil || (!store.live && store.snapshot != nil)
+        let gatewayPort = store.channelState(for: .claude)?.local_proxy_port
+            ?? store.channelState(for: .openAI)?.local_proxy_port
+            ?? 1023
 
-        return HStack(spacing: 2) {
-            Button {
-                onOpenEgress(currentIP)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "globe.asia.australia")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.secondary)
-                        .frame(width: 15)
-                    Text(tr("当前出口"))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.secondary)
-                    Spacer(minLength: 6)
-                    if let egress = activeEgress, let ip = egress.ip {
-                        HStack(spacing: 5) {
-                            if let code = CountryIdentity.code(egress.country, country: egress.country) {
-                                CountryFlag(code: code, width: 14)
-                                Text("\(ip) · \(code)")
-                                    .font(WatchTypography.small.weight(.medium))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            } else {
-                                Text(ip)
-                                    .font(WatchTypography.small.weight(.medium))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    } else {
-                        Text(tr(isRefreshing ? "正在读取…" : "等待采样"))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.secondary)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(p.secondary.opacity(0.65))
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(tr("查看出口 IP 深度画像与环境诊断"))
-
-            if let ip = currentIP, !ip.isEmpty {
+        return VStack(alignment: .leading, spacing: 5) {
+            // Top Hero Line: Flag + Monospace IP + Copy + Score/ASN tag
+            HStack(spacing: 4) {
                 Button {
-                    onCopyEgressIP(ip)
+                    onOpenEgress(currentIP)
                 } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .medium))
-                        if isCopied {
-                            Text(tr("已复制"))
-                                .font(WatchTypography.custom(10.5, weight: .medium))
+                    HStack(spacing: 6) {
+                        if let cc {
+                            CountryFlag(code: cc, width: 15)
+                        } else {
+                            Image(systemName: "globe.asia.australia")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.secondary)
+                        }
+                        if let ip = currentIP, !ip.isEmpty {
+                            Text(ip)
+                                .font(WatchTypography.mono.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(p.text)
                                 .lineLimit(1)
+                            if let cc {
+                                Text(cc)
+                                    .font(WatchTypography.monoMicro)
+                                    .foregroundStyle(p.secondary)
+                            }
+                        } else {
+                            Text(tr(isRefreshing ? "正在采样出口…" : "出口待采样"))
+                                .font(WatchTypography.captionStrong)
+                                .foregroundStyle(p.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        if let ipBadge {
+                            Badge(text: ipBadge.text, color: ipBadge.color)
                         }
                     }
-                    .foregroundStyle(isCopied ? p.mint : p.secondary)
-                    .padding(.horizontal, isCopied ? 6 : 5)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3.5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(tr("查看出口 IP 深度画像与环境取证"))
+
+                if let ip = currentIP, !ip.isEmpty {
+                    Button {
+                        onCopyEgressIP(ip)
+                    } label: {
+                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(isCopied ? p.mint : p.secondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(
+                        PopoverPillButtonStyle(
+                            cornerRadius: 5,
+                            baseFill: isCopied ? p.mint.opacity(0.12) : .clear,
+                            hoverFill: p.hover,
+                            activeStroke: p.borderStrong
+                        )
+                    )
+                    .help(tr(isCopied ? "已复制出口 IP" : "复制当前出口 IP"))
+                    .accessibilityLabel(tr("复制当前出口 IP"))
+                }
+            }
+            .background(
+                hoveredEgressRow ? p.hover : p.elevated,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .onHover { hoveredEgressRow = $0 }
+
+            // Sub-row A: Active Tunnel + Quick Adopt
+            HStack(spacing: 4) {
+                Button {
+                    onOpenPage(.vpn)
+                } label: {
+                    HStack(spacing: 5.5) {
+                        Circle().fill(proxyStatusColor).frame(width: 5.5, height: 5.5)
+                        Text(proxySummaryText)
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(proxyStatusColor == p.red ? p.red : (proxyStatusColor == p.amber ? p.amber : p.secondary))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(p.tertiary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
                 }
                 .buttonStyle(
                     PopoverPillButtonStyle(
                         cornerRadius: 5,
-                        baseFill: isCopied ? p.mint.opacity(0.12) : .clear,
-                        hoverFill: p.blue.opacity(0.14),
-                        activeStroke: p.blue.opacity(0.32)
+                        baseFill: .clear,
+                        hoverFill: p.hover
                     )
                 )
-                .fixedSize()
-                .help(tr("复制当前出口 IP"))
-                .accessibilityLabel(tr("复制当前出口 IP"))
-            }
-        }
-        .background(
-            hoveredEgressRow ? p.elevated.opacity(0.95) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6)
-        )
-        .onHover { hoveredEgressRow = $0 }
-    }
+                .help(tr("前往隧道与节点"))
 
-    private var channelRow: some View {
-        let canQuickAdopt = store.managedVpn.mode == .external
-            && (isExternalVpnSupervisionMismatched || store.vpnSupervision?.requires_migration == true)
-        return HStack(spacing: 4) {
+                if canQuickAdopt {
+                    Button {
+                        Task {
+                            _ = await switcher.adoptCurrentLiveVpnExpectation(
+                                from: store.managedVpn.externalController
+                            )
+                        }
+                    } label: {
+                        Text(tr("核准基准"))
+                            .font(WatchTypography.custom(10.5, weight: .semibold))
+                            .foregroundStyle(p.mint)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                    }
+                    .buttonStyle(
+                        PopoverPillButtonStyle(
+                            cornerRadius: 4.5,
+                            baseFill: p.mint.opacity(0.13),
+                            hoverFill: p.mint.opacity(0.22),
+                            activeStroke: p.mint.opacity(0.42)
+                        )
+                    )
+                    .fixedSize()
+                    .disabled(switcher.busy)
+                    .help(tr("一键核准当前外部 VPN 节点状态为监督基准"))
+                }
+            }
+
+            // Sub-row B: Seatbelt :1023 + Daemon Heartbeat
             Button {
-                onOpenPage(.vpn)
+                onOpenHeartbeat()
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "cable.connector")
-                        .font(.system(size: 11))
-                        .foregroundStyle(proxyStatusColor)
-                        .frame(width: 15)
-                    Text(tr("生效通道"))
-                        .font(WatchTypography.small)
+                HStack(spacing: 5.5) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(store.live ? p.mint : p.amber)
+                    Text("Seatbelt :\(gatewayPort)")
+                        .font(WatchTypography.monoMicro)
                         .foregroundStyle(p.secondary)
-                    Spacer(minLength: 6)
-                    Text(proxySummaryText)
-                        .font(WatchTypography.small)
-                        .foregroundStyle(proxyStatusColor == p.red ? p.red : (proxyStatusColor == p.amber ? p.amber : p.text))
+                    Text("·")
+                        .foregroundStyle(p.tertiary)
+                    Text(tr(heartbeatSummaryText))
+                        .font(WatchTypography.monoMicro)
+                        .monospacedDigit()
+                        .foregroundStyle(store.live ? p.secondary : p.amber)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(p.secondary.opacity(0.65))
+                        .foregroundStyle(p.tertiary)
                 }
                 .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+                .padding(.vertical, 3)
             }
             .buttonStyle(
                 PopoverPillButtonStyle(
-                    cornerRadius: 6,
+                    cornerRadius: 5,
                     baseFill: .clear,
-                    hoverFill: p.elevated.opacity(0.95)
+                    hoverFill: p.hover
                 )
             )
-            .help(tr("前往 VPN 与节点管理生效通道"))
-
-            if canQuickAdopt {
-                Button {
-                    Task {
-                        _ = await switcher.adoptCurrentLiveVpnExpectation(
-                            from: store.managedVpn.externalController
-                        )
-                    }
-                } label: {
-                    Text(tr("采纳"))
-                        .font(WatchTypography.custom(10.5, weight: .semibold))
-                        .foregroundStyle(p.mint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                }
-                .buttonStyle(
-                    PopoverPillButtonStyle(
-                        cornerRadius: 5,
-                        baseFill: p.mint.opacity(0.14),
-                        hoverFill: p.mint.opacity(0.24),
-                        activeStroke: p.mint.opacity(0.45)
-                    )
-                )
-                .fixedSize()
-                .disabled(switcher.busy)
-                .help(tr("一键采纳当前外部 VPN 状态为监督基线并解除阻断"))
-            }
+            .help(tr(hasHeartbeatIssue ? "查看事件记录与异常详情" : "查看实时连接拓扑与受控进程"))
         }
-    }
-
-    private var heartbeatRow: some View {
-        let hasIssue = store.error != nil || (!store.live && store.snapshot != nil)
-        return Button {
-            onOpenHeartbeat()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 11))
-                    .foregroundStyle(store.live ? p.mint : p.amber)
-                    .frame(width: 15)
-                Text(tr("采集心跳"))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                Spacer(minLength: 6)
-                Text(tr(heartbeatSummaryText))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(store.live ? p.secondary : p.amber)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(p.secondary.opacity(0.65))
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-        }
-        .buttonStyle(
-            PopoverPillButtonStyle(
-                cornerRadius: 6,
-                baseFill: .clear,
-                hoverFill: p.elevated.opacity(0.95)
-            )
-        )
-        .help(tr(hasIssue ? "查看事件记录与异常详情" : "查看实时连接与后台进程状态"))
+        .padding(7)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
     }
 
     private var heartbeatSummaryText: String {
-        if store.error != nil { return "读取异常" }
-        if !store.automatic { return "已暂停自动刷新" }
+        if store.error != nil { return "同步异常" }
+        if !store.automatic { return "监听暂停" }
         guard let snapshot = store.snapshot else { return "等待首次采样" }
         let stamp = timeText(snapshot.capturedAt)
-        return store.live ? "正常 · \(stamp)" : "待核对 · \(stamp)"
+        return store.live ? "心跳正常 \(stamp)" : "待核对 \(stamp)"
     }
 
-    private var productsCard: some View {
-        VStack(alignment: .leading, spacing: 3) {
+    // MARK: - 3. Direct Claude & ChatGPT/Codex Engineer Rows
+
+    private var productsDeck: some View {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(MonitoredProduct.allCases) { product in
-                productRow(product)
+                productCardRow(product)
             }
         }
-        .padding(6)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
     }
 
     private func activeSlotTag(for product: MonitoredProduct) -> String? {
@@ -836,86 +830,128 @@ struct StatusBarPopoverView: View {
         }
     }
 
-    private func productRow(_ product: MonitoredProduct) -> some View {
+    private func isDesktopRunning(_ product: MonitoredProduct) -> Bool {
+        let target = GraphLaunchTarget(product: product)
+        if let presence = store.desktopPresence {
+            return target.hasRunningDesktop(in: presence)
+        }
+        return store.snapshot.map { target.hasRunningDesktop(in: $0.processes) } ?? false
+    }
+
+    private func triggerQuickProductAction(_ product: MonitoredProduct) {
+        let target = GraphLaunchTarget(product: product)
+        let procs = store.snapshot?.processes.filter { $0.product == product } ?? []
+        if isDesktopRunning(product) || !procs.isEmpty {
+            onOpenProduct(product)
+            return
+        }
+        guard launchingProduct == nil, !switcher.busy, !store.processControl.busy else { return }
+        if target.capabilityBlockReason(store: switcher) == nil,
+           store.unmanagedPids(for: product).isEmpty,
+           switcher.canFastPathControlledLaunch(product: product, targetSlot: nil, monitor: store) {
+            Task { @MainActor in
+                launchingProduct = product
+                defer { launchingProduct = nil }
+                switcher.dismissMessage()
+                await switcher.perform(target.arguments)
+                if switcher.failure {
+                    onOpenProductAccounts(product)
+                } else {
+                    store.refresh(manual: true)
+                }
+            }
+        } else {
+            onOpenProductAccounts(product)
+        }
+    }
+
+    private func productCardRow(_ product: MonitoredProduct) -> some View {
         let processes = store.snapshot?.processes.filter { $0.product == product } ?? []
         let count = processes.count
         let channel = store.channelState(for: product)
         let status = productStatus(count: count, channel: channel)
         let slotTag = activeSlotTag(for: product)
-        let hasActiveSession = channel?.session_id?.isEmpty == false && channel?.reason_code != "idle_no_process"
-        let opensConnections = count > 0
-            || ((channel?.display_state == .blocked || channel?.display_state == .failed) && hasActiveSession)
-        let rowHelp = tr(opensConnections ? "查看该应用实时连接与网关状态" : "前往启动与账号启动应用或切换槽位")
-        let isRowHovered = hoveredProduct == product
+        let running = isDesktopRunning(product) || count > 0
+        let isLaunching = launchingProduct == product
+        let isHovered = hoveredProduct == product
+        let actionTint = running ? p.blue : (product == .claude ? p.mint : p.blue)
 
-        return HStack(spacing: 0) {
+        return HStack(spacing: 8) {
             Button {
                 onOpenProduct(product)
             } label: {
                 HStack(spacing: 8) {
-                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 16)
-                    Text(product.title)
-                        .font(WatchTypography.small.weight(.medium))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
+                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 17)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(product.title)
+                                .font(WatchTypography.captionStrong)
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            if let slotTag {
+                                Text(tr(slotTag))
+                                    .font(WatchTypography.monoMicro)
+                                    .foregroundStyle(slotTag == "待归槽" ? p.amber : p.blue)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(
+                                        (slotTag == "待归槽" ? p.amber : p.blue).opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 4)
+                                    )
+                            }
+                        }
+                        HStack(spacing: 4.5) {
+                            Circle().fill(status.color).frame(width: 5, height: 5)
+                            Text(tr(status.label))
+                                .font(WatchTypography.monoMicro)
+                                .foregroundStyle(status.color)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
                 }
-                .padding(.leading, 6)
-                .padding(.trailing, slotTag == nil ? 0 : 6)
-                .padding(.vertical, 5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(rowHelp)
-
-            if let slotTag {
-                Button {
-                    onOpenProductAccounts(product)
-                } label: {
-                    Text(tr(slotTag))
-                        .font(WatchTypography.custom(11.5, weight: .medium))
-                        .foregroundStyle(p.blue)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                }
-                .buttonStyle(
-                    PopoverPillButtonStyle(
-                        cornerRadius: 4.5,
-                        baseFill: p.blue.opacity(0.11),
-                        hoverFill: p.blue.opacity(0.22),
-                        activeStroke: p.blue.opacity(0.45)
-                    )
-                )
-                .help(tr("前往启动与账号管理槽位"))
-            }
+            .help(tr(running ? "查看该应用实时连接拓扑与受控进程" : "打开账号与四槽隔离管理"))
 
             Button {
-                onOpenProduct(product)
+                triggerQuickProductAction(product)
             } label: {
-                HStack(spacing: 5) {
-                    Spacer(minLength: 6)
-                    HStack(spacing: 5) {
-                        Circle().fill(status.color).frame(width: 5, height: 5)
-                        Text(tr(status.label))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(status.color)
-                            .lineLimit(1)
+                HStack(spacing: 4) {
+                    if isLaunching {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: running ? "point.3.connected.trianglepath.dotted" : "play.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(isRowHovered ? p.blue : p.secondary.opacity(0.7))
+                    Text(tr(isLaunching ? "启动中" : (running ? "连接" : "启动")))
+                        .font(WatchTypography.smallStrong)
+                        .lineLimit(1)
                 }
-                .padding(.leading, 4)
-                .padding(.trailing, 6)
+                .foregroundStyle(actionTint)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 5)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(rowHelp)
+            .buttonStyle(
+                PopoverCardButtonStyle(
+                    p: p,
+                    cornerRadius: 6,
+                    baseFill: actionTint.opacity(0.12),
+                    hoverFill: actionTint.opacity(0.22),
+                    baseStroke: actionTint.opacity(0.32),
+                    hoverStroke: actionTint.opacity(0.55)
+                )
+            )
+            .disabled(isLaunching || switcher.busy)
+            .help(tr(running ? "查看实时连接与进程拓扑" : "环境就绪时免弹窗受控直通启动，否则打开四槽与预检页"))
         }
-        .background(
-            isRowHovered ? p.elevated.opacity(0.95) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 6)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(isHovered ? p.elevated : p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(isHovered ? p.borderStrong : p.border, lineWidth: 1)
         )
         .onHover { hovering in
             if hovering {
@@ -927,16 +963,20 @@ struct StatusBarPopoverView: View {
     }
 
     private func productStatus(count: Int, channel: FamilyChannelMonitorState?) -> (label: String, color: Color) {
+        let port = channel?.local_proxy_port ?? 1023
         if let channel {
             let hasActiveSession = channel.session_id?.isEmpty == false
             if count == 0 && (!hasActiveSession || channel.reason_code == "idle_no_process") {
-                return ("未运行 · 网关待命", p.secondary)
+                if channel.vpn_match?.verdict == "mismatched" {
+                    return ("网关闭锁 (:\(port)) · VPN 偏离", p.amber)
+                }
+                return ("网关待命 (:\(port))", p.secondary)
             }
             switch channel.display_state {
             case .forwarding:
-                return (count > 0 ? "受控守护 · \(count) 进程" : "通道获准转发", p.mint)
+                return (count > 0 ? "受控守护 · \(count) 进程 (:\(port))" : "通道获准转发 (:\(port))", p.mint)
             case .blocked:
-                return ("已阻断断流", p.red)
+                return ("已熔断断流 (:\(port))", p.red)
             case .disconnecting:
                 return ("正在断开连接", p.amber)
             case .failed:
@@ -948,51 +988,68 @@ struct StatusBarPopoverView: View {
         if count > 0 {
             return ("运行中 · \(count) 进程", p.blue)
         }
-        return ("未运行", p.secondary)
+        return ("网关待命 (:1023)", p.secondary)
     }
 
-    private var quickActionsGrid: some View {
-        let items: [(String, String, Page)] = [
-            ("环境与诊断", Page.environment.symbol, .environment),
-            ("启动与账号", Page.switcher.symbol, .switcher),
-            ("VPN 与节点", Page.vpn.symbol, .vpn),
-            ("保护与设置", Page.protection.symbol, .protection),
-        ]
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-            ForEach(items, id: \.0) { title, symbol, destination in
-                Button {
-                    onOpenPage(destination)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: symbol)
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.blue)
-                            .frame(width: 14)
-                        Text(tr(title))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(p.secondary.opacity(0.55))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7.5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    // MARK: - 4. 5-Page Quick Jump Grid
+
+    private var quickPagesGrid: some View {
+        let flowCount = store.proxy?.flows.count ?? 0
+        let procCount = store.snapshot?.processes.count ?? 0
+        let runtimeSummary: String = {
+            if flowCount > 0 { return "\(flowCount) 活动连接" }
+            if procCount > 0 { return "\(procCount) 受控进程" }
+            return "拓扑 · 事件"
+        }()
+
+        return VStack(spacing: 5) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                ForEach(Page.primaryPages, id: \.self) { destination in
+                    quickPageButton(page: destination, trailingNote: nil)
                 }
-                .buttonStyle(
-                    PopoverCardButtonStyle(
-                        p: p,
-                        cornerRadius: 8,
-                        baseFill: p.surface,
-                        hoverFill: p.elevated,
-                        baseStroke: p.border.opacity(0.6),
-                        hoverStroke: p.blue.opacity(0.45)
-                    )
-                )
             }
+            quickPageButton(page: .network, trailingNote: runtimeSummary)
         }
+    }
+
+    private func quickPageButton(page: Page, trailingNote: String?) -> some View {
+        Button {
+            onOpenPage(page)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: page.symbol)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(p.blue)
+                    .frame(width: 14)
+                Text(tr(page.sidebarTitle))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let trailingNote {
+                    Text(tr(trailingNote))
+                        .font(WatchTypography.monoMicro)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(p.tertiary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(
+            PopoverCardButtonStyle(
+                p: p,
+                cornerRadius: 7,
+                baseFill: p.surface,
+                hoverFill: p.hover,
+                baseStroke: p.border,
+                hoverStroke: p.blue.opacity(0.45)
+            )
+        )
     }
 
     private func inlineUpdateNoteRow(_ note: String) -> some View {
@@ -1023,84 +1080,84 @@ struct StatusBarPopoverView: View {
             )
             .accessibilityLabel(tr("关闭提示"))
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5.5)
         .background(
             (store.updateCheckFailed ? p.amber : p.mint).opacity(0.10),
-            in: RoundedRectangle(cornerRadius: 7)
+            in: RoundedRectangle(cornerRadius: 6)
         )
     }
 
+    // MARK: - 5. Bottom Bar
+
     private var footerSection: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Button(action: onToggleWindow) {
                 HStack(spacing: 5) {
                     Image(systemName: popoverState.isMainWindowVisible ? "macwindow.badge.minus" : "macwindow")
                         .font(.system(size: 11))
                     Text(tr(popoverState.isMainWindowVisible ? "隐藏主窗口" : "打开主窗口"))
-                        .font(WatchTypography.small.weight(.medium))
+                        .font(WatchTypography.smallStrong)
                 }
                 .padding(.horizontal, 9)
-                .padding(.vertical, 5.5)
+                .padding(.vertical, 5)
             }
             .buttonStyle(
                 PopoverCardButtonStyle(
                     p: p,
-                    cornerRadius: 7,
+                    cornerRadius: 6,
                     baseFill: p.elevated,
-                    hoverFill: p.blue.opacity(0.14),
-                    baseStroke: p.border.opacity(0.45),
-                    hoverStroke: p.blue.opacity(0.38)
+                    hoverFill: p.hover,
+                    baseStroke: p.border,
+                    hoverStroke: p.blue.opacity(0.40)
                 )
             )
 
-            if switcher.updateSourceReady {
-                Button {
-                    if switcher.updateStatus?.isAvailable == true {
-                        onOpenUpdateCenter()
-                    } else {
-                        showInlineUpdateNote = true
-                        Task {
-                            await store.checkForUpdates()
-                            if switcher.updateStatus?.isAvailable == true {
-                                showInlineUpdateNote = false
-                                onOpenUpdateCenter()
-                            }
+            Button {
+                if switcher.updateStatus?.isAvailable == true {
+                    onOpenUpdateCenter()
+                } else {
+                    showInlineUpdateNote = true
+                    Task {
+                        await store.checkForUpdates()
+                        if switcher.updateStatus?.isAvailable == true {
+                            showInlineUpdateNote = false
+                            onOpenUpdateCenter()
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        if store.checkingForUpdate {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .frame(width: 11, height: 11)
-                        } else {
-                            Image(systemName: switcher.updateStatus?.isAvailable == true
-                                  ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
-                                .font(.system(size: 10))
-                        }
-                        Text(tr(store.checkingForUpdate ? "检查中…"
-                             : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新"))
-                            .font(WatchTypography.small)
-                    }
-                    .foregroundStyle(switcher.updateStatus?.isAvailable == true ? p.blue : p.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5.5)
                 }
-                .buttonStyle(
-                    PopoverCardButtonStyle(
-                        p: p,
-                        cornerRadius: 7,
-                        baseFill: switcher.updateStatus?.isAvailable == true ? p.blue.opacity(0.12) : p.elevated.opacity(0.65),
-                        hoverFill: p.blue.opacity(0.16),
-                        baseStroke: switcher.updateStatus?.isAvailable == true ? p.blue.opacity(0.35) : p.border.opacity(0.35),
-                        hoverStroke: p.blue.opacity(0.4)
-                    )
-                )
-                .disabled(updateCheckDisabled)
-                .opacity(updateCheckDisabled ? 0.45 : 1.0)
-                .help(updateButtonHelpText)
+            } label: {
+                HStack(spacing: 4) {
+                    if store.checkingForUpdate {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: switcher.updateStatus?.isAvailable == true
+                              ? "arrow.down.circle.fill" : "arrow.triangle.2.circlepath")
+                            .font(.system(size: 10))
+                    }
+                    Text(tr(store.checkingForUpdate ? "检查中…"
+                         : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新"))
+                        .font(WatchTypography.small)
+                }
+                .foregroundStyle(switcher.updateStatus?.isAvailable == true ? p.blue : p.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
             }
+            .buttonStyle(
+                PopoverCardButtonStyle(
+                    p: p,
+                    cornerRadius: 6,
+                    baseFill: switcher.updateStatus?.isAvailable == true ? p.blue.opacity(0.12) : p.elevated.opacity(0.75),
+                    hoverFill: p.hover,
+                    baseStroke: switcher.updateStatus?.isAvailable == true ? p.blue.opacity(0.35) : p.border,
+                    hoverStroke: p.blue.opacity(0.40)
+                )
+            )
+            .disabled(updateCheckDisabled)
+            .opacity(updateCheckDisabled ? 0.45 : 1.0)
+            .help(updateButtonHelpText)
 
             Spacer(minLength: 4)
 
@@ -1112,12 +1169,12 @@ struct StatusBarPopoverView: View {
                         .font(WatchTypography.small)
                 }
                 .foregroundStyle(p.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5.5)
+                .padding(.horizontal, 8.5)
+                .padding(.vertical, 5)
             }
             .buttonStyle(
                 PopoverPillButtonStyle(
-                    cornerRadius: 7,
+                    cornerRadius: 6,
                     baseFill: .clear,
                     hoverFill: p.red.opacity(0.13),
                     activeStroke: p.red.opacity(0.35)

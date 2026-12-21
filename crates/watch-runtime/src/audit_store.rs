@@ -709,13 +709,11 @@ impl AuditStore {
             // The earlier history was only input to this audit. Merge under
             // the writer lock so a concurrent observation is never replaced.
             let current = self.storage.read_json(&self.history_path(), json!([]))?;
-            let cutoff = system.now() - 172_800.0;
-            let mut updated = current.as_array().into_iter().flatten().filter(|v|
-                v["time"].as_f64().is_some_and(|at| at >= cutoff)).cloned().collect::<Vec<_>>();
-            updated.push(json!({"time":now,"ip":ip}));
-            updated.sort_by(|a,b| a["time"].as_f64().unwrap_or(0.0).total_cmp(&b["time"].as_f64().unwrap_or(0.0)));
-            updated.drain(..updated.len().saturating_sub(2_048));
-            self.storage.atomic_json(&self.history_path(), &json!(updated))?;
+            if let Some(updated) =
+                merge_ip_history_preserving_active_anchor(&current, ip, now, 0.0)
+            {
+                self.storage.atomic_json(&self.history_path(), &json!(updated))?;
+            }
         }
         if superseded {
             return Err(CoreError::new("superseded_audit", "更晚审计已保存，未用迟到结果覆盖"));
@@ -723,5 +721,275 @@ impl AuditStore {
         self.storage.atomic_json(&self.audit_path(), &output)?;
         self.storage.atomic_json(&self.detection_path(), &output)?;
         Ok((output, probe_output))
+    }
+}
+
+const IP_HISTORY_WINDOW_SECS: f64 = 172_800.0;
+const IP_HISTORY_RECENT_COMPACT_PROTECT_SECS: f64 = 7_200.0;
+const IP_HISTORY_MAX_ENTRIES: usize = 2_048;
+
+fn parse_sorted_ip_history(existing: &Value) -> Vec<(f64, String)> {
+    let mut entries: Vec<(f64, String)> = existing
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let time = item
+                .get("time")
+                .and_then(Value::as_f64)
+                .filter(|t| t.is_finite() && *t > 0.0)?;
+            let ip = item
+                .get("ip")
+                .and_then(Value::as_str)
+                .and_then(|s| agent_watch_core::network::public_unicast(s.trim()))?;
+            Some((time, ip))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    entries
+}
+
+/// Appends `(stamp, raw_ip)` into the 48-hour rolling `ip-history.json` list while
+/// permanently preserving the `first_seen` anchor of the trailing uninterrupted
+/// active IP segment (even across >48h stability or >2,048 entry compaction).
+///
+/// Returns `None` if `raw_ip` is not a valid public unicast IP, `stamp` is invalid,
+/// or the latest entry already recorded the same IP within `dedup_within_secs`.
+pub fn merge_ip_history_preserving_active_anchor(
+    existing: &Value,
+    raw_ip: &str,
+    stamp: f64,
+    dedup_within_secs: f64,
+) -> Option<Vec<Value>> {
+    if !stamp.is_finite() || stamp <= 0.0 {
+        return None;
+    }
+    let clean_ip = agent_watch_core::network::public_unicast(raw_ip.trim())?;
+    let entries = parse_sorted_ip_history(existing);
+
+    if dedup_within_secs.is_finite()
+        && dedup_within_secs > 0.0
+        && entries.last().is_some_and(|(last_time, last_ip)| {
+            last_ip == &clean_ip && (stamp - *last_time).abs() < dedup_within_secs
+        })
+    {
+        return None;
+    }
+
+    let mut active_tail_first_seen: Option<f64> = None;
+    for (t, ip) in entries.iter().rev() {
+        if ip == &clean_ip {
+            active_tail_first_seen = Some(active_tail_first_seen.map_or(*t, |cur| cur.min(*t)));
+        } else {
+            break;
+        }
+    }
+
+    let cutoff = stamp - IP_HISTORY_WINDOW_SECS;
+    let mut merged: Vec<(f64, String)> = entries
+        .into_iter()
+        .filter(|(t, _)| *t >= cutoff)
+        .collect();
+    if let Some(anchor_time) = active_tail_first_seen.filter(|t| *t < cutoff) {
+        merged.push((anchor_time, clean_ip.clone()));
+    }
+    merged.push((stamp, clean_ip));
+    merged.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    if merged.len() > IP_HISTORY_MAX_ENTRIES {
+        let recent_cutoff = merged
+            .last()
+            .map_or(stamp, |(t, _)| t.max(stamp))
+            - IP_HISTORY_RECENT_COMPACT_PROTECT_SECS;
+        let len = merged.len();
+        let mut compacted = Vec::with_capacity(len.min(IP_HISTORY_MAX_ENTRIES));
+        for i in 0..len {
+            let is_run_start = i == 0 || merged[i - 1].1 != merged[i].1;
+            let is_run_end = i + 1 == len || merged[i + 1].1 != merged[i].1;
+            let is_recent = merged[i].0 >= recent_cutoff;
+            if is_run_start || is_run_end || is_recent {
+                compacted.push(merged[i].clone());
+            }
+        }
+        merged = compacted;
+    }
+
+    if merged.len() > IP_HISTORY_MAX_ENTRIES {
+        let mut tail_start_idx = merged.len() - 1;
+        while tail_start_idx > 0 && merged[tail_start_idx - 1].1 == merged[merged.len() - 1].1 {
+            tail_start_idx -= 1;
+        }
+        let overflow = merged.len() - IP_HISTORY_MAX_ENTRIES;
+        if overflow <= tail_start_idx {
+            merged.drain(..overflow);
+        } else {
+            if tail_start_idx > 0 {
+                merged.drain(..tail_start_idx);
+            }
+            let remaining_overflow = merged.len().saturating_sub(IP_HISTORY_MAX_ENTRIES);
+            if remaining_overflow > 0 && merged.len() > remaining_overflow + 1 {
+                // Keep index 0 (`first_seen` anchor of the active trailing run)
+                // and the newest `IP_HISTORY_MAX_ENTRIES - 1` entries.
+                merged.drain(1..=remaining_overflow);
+            }
+        }
+    }
+
+    Some(
+        merged
+            .into_iter()
+            .map(|(time, ip)| json!({"time": time, "ip": ip}))
+            .collect(),
+    )
+}
+
+fn trace_continuous_ip_in_events(
+    store: &StateStore,
+    clean_ip: &str,
+    ceiling_time: f64,
+) -> (f64, Option<(f64, bool)>) {
+    if !ceiling_time.is_finite() || ceiling_time <= 0.0 {
+        return (ceiling_time, None);
+    }
+    let Some(target_ip) = agent_watch_core::network::public_unicast(clean_ip.trim()) else {
+        return (ceiling_time, None);
+    };
+    let Ok(events) = crate::events::EventStore::new(store.clone()).recent_non_traffic(200) else {
+        return (ceiling_time, None);
+    };
+
+    let mut vpn_events: Vec<_> = events
+        .into_iter()
+        .filter(|ev| {
+            ev.category == "vpn-transition"
+                && ev.time.is_finite()
+                && ev.time > 0.0
+                && ev.time <= ceiling_time
+                && ev.fields.vpn_audit.is_some()
+        })
+        .collect();
+    vpn_events.reverse();
+    vpn_events.sort_by(|a, b| b.time.total_cmp(&a.time));
+
+    let mut earliest_seen = ceiling_time;
+    let mut boundary_floor: Option<(f64, bool)> = None;
+
+    for ev in vpn_events {
+        if ev.time > earliest_seen {
+            continue;
+        }
+        let Some(vpn_audit) = ev.fields.vpn_audit.as_ref() else {
+            continue;
+        };
+        let curr_ip = vpn_audit
+            .current_ip
+            .as_deref()
+            .and_then(|s| agent_watch_core::network::public_unicast(s.trim()));
+        let prev_ip = vpn_audit
+            .previous_ip
+            .as_deref()
+            .and_then(|s| agent_watch_core::network::public_unicast(s.trim()));
+
+        match curr_ip {
+            Some(ref curr) if curr != &target_ip => {
+                boundary_floor = Some((ev.time, false));
+                break;
+            }
+            Some(_) => {
+                earliest_seen = earliest_seen.min(ev.time);
+                if prev_ip.as_deref().is_some_and(|prev| prev != target_ip) {
+                    boundary_floor = Some((ev.time, true));
+                    break;
+                }
+            }
+            None => {
+                if prev_ip.as_deref().is_some_and(|prev| prev != target_ip) {
+                    boundary_floor = Some((ev.time, false));
+                    break;
+                }
+            }
+        }
+    }
+
+    (earliest_seen, boundary_floor)
+}
+
+/// Traces backwards through recent `"vpn-transition"` audit events (`time <= ceiling_time`)
+/// to recover the earliest uninterrupted timestamp for `clean_ip`, stopping immediately
+/// at any transition from or observation of a different public IP.
+pub fn recover_earliest_continuous_ip_from_events(
+    store: &StateStore,
+    clean_ip: &str,
+    ceiling_time: f64,
+) -> f64 {
+    trace_continuous_ip_in_events(store, clean_ip, ceiling_time).0
+}
+
+/// Scrubs `ip-history.json` upon user baseline confirmation so older churn from other IPs
+/// is cleared (resetting 2h >= 3 IP circuit-breakers), while preserving the true continuous
+/// `first_seen` timestamp of `target_ip` without crossing any intermediate different IP.
+pub fn scrub_ip_history_for_confirmed_baseline(
+    store: &StateStore,
+    existing: &Value,
+    target_ip: &str,
+    candidate_same_ip_times: &[f64],
+    now: f64,
+) -> Vec<Value> {
+    let Some(clean_ip) = agent_watch_core::network::public_unicast(target_ip.trim()) else {
+        return Vec::new();
+    };
+    let stamp = if now.is_finite() && now > 0.0 {
+        now
+    } else {
+        crate::native::now()
+    };
+    let entries = parse_sorted_ip_history(existing);
+
+    let last_other_ip_time = entries
+        .iter()
+        .rev()
+        .find(|(_, ip)| ip != &clean_ip)
+        .map(|(t, _)| *t);
+
+    let mut earliest_seen = stamp;
+    for (t, ip) in entries.iter().rev() {
+        if ip == &clean_ip {
+            if *t <= stamp {
+                earliest_seen = earliest_seen.min(*t);
+            }
+        } else {
+            break;
+        }
+    }
+
+    if let Some(other_time) = last_other_ip_time {
+        for &t in candidate_same_ip_times {
+            if t.is_finite() && t > 0.0 && t <= stamp && t > other_time {
+                earliest_seen = earliest_seen.min(t);
+            }
+        }
+    } else {
+        let (recovered, event_floor) =
+            trace_continuous_ip_in_events(store, &clean_ip, earliest_seen);
+        earliest_seen = earliest_seen.min(recovered);
+        for &t in candidate_same_ip_times {
+            let after_floor = match event_floor {
+                Some((floor_time, true)) => t >= floor_time,
+                Some((floor_time, false)) => t > floor_time,
+                None => true,
+            };
+            if t.is_finite() && t > 0.0 && t <= stamp && after_floor {
+                earliest_seen = earliest_seen.min(t);
+            }
+        }
+    }
+
+    if earliest_seen < stamp - 0.001 {
+        vec![
+            json!({"time": earliest_seen, "ip": clean_ip}),
+            json!({"time": stamp, "ip": clean_ip}),
+        ]
+    } else {
+        vec![json!({"time": stamp, "ip": clean_ip})]
     }
 }

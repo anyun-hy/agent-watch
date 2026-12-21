@@ -74,16 +74,17 @@ pub fn supervision_inventory(round: &crate::sampler::ProcessRound, provider: Pro
 }
 
 /// Checks whether a single transient `!round.complete` process scan (caused by an
-/// unrelated short-lived process exiting mid-enumeration) still preserves 100% of
-/// the previously verified family members with live matching kernel `audit_token`s
-/// and zero newly-appeared unverified family processes.
-pub fn can_preserve_verified_inventory_on_transient_round(
+/// unrelated short-lived process exiting mid-enumeration) preserves verified family
+/// state (including idle `0 -> 0` and clean child exits where every missing previous
+/// PID is confirmed dead by the kernel) with live matching `audit_token`s and zero
+/// newly-appeared unverified family processes.
+pub fn preserve_verified_inventory_on_transient_round(
     round: &crate::sampler::ProcessRound,
     provider: Provider,
     previous: &GuardInventory,
-) -> bool {
-    if round.complete || previous.1.is_empty() || round.diagnostic_reasons.is_empty() {
-        return false;
+) -> Option<GuardInventory> {
+    if round.complete || round.diagnostic_reasons.is_empty() {
+        return None;
     }
     if !round.diagnostic_reasons.keys().all(|code| {
         matches!(
@@ -91,37 +92,65 @@ pub fn can_preserve_verified_inventory_on_transient_round(
             "identity_unavailable" | "inventory_count_mismatch"
         )
     }) {
-        return false;
+        return None;
     }
     let current_tokens = channel_process_tokens(&round.targets, provider);
-    if current_tokens.len() != previous.1.len() {
-        return false;
+    if previous.1.is_empty() {
+        return current_tokens.is_empty().then(|| (Vec::new(), Vec::new()));
     }
-    previous.1.iter().all(|prev| {
-        let Some(expected_audit) = prev.audit_token else {
-            return false;
-        };
-        let matching_token = current_tokens.iter().any(|cur| {
+    if current_tokens.len() > previous.1.len() {
+        return None;
+    }
+    for cur in &current_tokens {
+        let prev = previous.1.iter().find(|prev| {
             cur.pid == prev.pid
                 && cur.uid == prev.uid
                 && cur.start_seconds == prev.start_seconds
                 && cur.start_microseconds == prev.start_microseconds
                 && cur.role == prev.role
-        });
-        if !matching_token {
-            return false;
-        }
-        let Some(target) = round.targets.iter().find(|t| t.identity.pid == prev.pid) else {
-            return false;
-        };
-        agent_watch_system::process_audit_token(
-            prev.pid,
-            prev.uid,
-            prev.start_seconds,
-            prev.start_microseconds,
+        })?;
+        let expected_audit = prev.audit_token?;
+        let target = round.targets.iter().find(|t| t.identity.pid == cur.pid)?;
+        if agent_watch_system::process_audit_token(
+            cur.pid,
+            cur.uid,
+            cur.start_seconds,
+            cur.start_microseconds,
             &target.identity.executable,
-        ) == Some(expected_audit)
-    })
+        ) != Some(expected_audit)
+        {
+            return None;
+        }
+    }
+    let still_present = |pid: u32| current_tokens.iter().any(|cur| cur.pid == pid);
+    if !previous
+        .1
+        .iter()
+        .all(|prev| still_present(prev.pid) || agent_watch_system::is_process_definitely_dead(prev.pid))
+    {
+        return None;
+    }
+    let desktops = previous
+        .0
+        .iter()
+        .filter(|(d, _, _)| still_present(d.pid))
+        .cloned()
+        .collect();
+    let tokens = previous
+        .1
+        .iter()
+        .filter(|t| still_present(t.pid))
+        .cloned()
+        .collect();
+    Some((desktops, tokens))
+}
+
+pub fn can_preserve_verified_inventory_on_transient_round(
+    round: &crate::sampler::ProcessRound,
+    provider: Provider,
+    previous: &GuardInventory,
+) -> bool {
+    preserve_verified_inventory_on_transient_round(round, provider, previous).is_some()
 }
 
 fn unknown_guard_egress(family: &str, code: &str) -> Value {
