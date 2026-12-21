@@ -1039,7 +1039,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             desktop_sandbox_compat_no_sandbox: compat_no_sandbox,
             extra_deny_read_write_paths,
             block_external_bypasses,
-            allow_loopback_oauth_callback: false,
+            allow_loopback_oauth_callback: true,
             isolated_browser_profile_dir: None,
         };
         req.validate()?;
@@ -1062,51 +1062,18 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 command.env_remove(auth_var);
             }
         }
-        // Redirect stderr to an append file FD (or Stdio::null() fallback) rather than a
-        // short-lived pipe whose read end is dropped after 120ms, preventing EPIPE/SIGPIPE
-        // crashes when long-running Electron/Chromium desktop targets write to stderr later.
-        let mut stderr_log_cursor: Option<(PathBuf, u64)> = None;
-        let stderr_stdio = home
-            .as_deref()
-            .and_then(|h| crate::storage::Paths::new(h).ok())
-            .and_then(|paths| {
-                use std::os::unix::fs::OpenOptionsExt;
-                let store = StateStore::new(paths);
-                let logs_dir = store.paths.watch().join("logs");
-                store.private_dir(&logs_dir).ok()?;
-                let log_path = logs_dir.join(format!("sandbox-{}.err.log", spec.target.as_str()));
-                store.guarded(&log_path).ok()?;
-                if let Ok(meta) = fs::symlink_metadata(&log_path) {
-                    if meta.file_type().is_symlink() {
-                        return None;
-                    }
-                    if meta.len() > 2 * 1024 * 1024 {
-                        let prev = logs_dir
-                            .join(format!("sandbox-{}.previous.err.log", spec.target.as_str()));
-                        if store.guarded(&prev).is_ok() {
-                            let _ = fs::rename(&log_path, &prev);
-                        }
-                    }
-                }
-                let file = fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(&log_path)
-                    .ok()?;
-                let offset = file.metadata().map(|m| m.len()).unwrap_or(0);
-                stderr_log_cursor = Some((log_path, offset));
-                Some(std::process::Stdio::from(file))
-            })
-            .unwrap_or_else(std::process::Stdio::null);
+        // Use a short-lived stderr pipe ONLY for `watch-sandbox-launcher` pre-exec diagnostics:
+        // right before `exec()`, `watch-sandbox-launcher` redirects FD 2 of desktop targets to
+        // `/dev/null` (closing the `FD_CLOEXEC` pipe write-end upon `exec()`), so the Electron/Node
+        // target never inherits an `AgentWatch/logs` FD blocked by Seatbelt `fstat(2)` (`EPERM`)
+        // and never hits `EPIPE` on later stderr writes.
         let mut child = command.arg("--launch-json")
             .arg(&req_json)
             .arg("--registration-socket")
             .arg(registration_socket)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(stderr_stdio)
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|_| {
                 CoreError::new(
@@ -1114,34 +1081,39 @@ impl<R: ReadRunner> NativeDesktop<R> {
                     "无法启动 watch-sandbox-launcher",
                 )
             })?;
+        // 1. Read pre-exec launcher diagnostics until `exec()` closes the `FD_CLOEXEC` write-end (or process exits).
+        let mut launcher_err = String::new();
+        if let Some(err_pipe) = child.stderr.take() {
+            use std::io::Read;
+            let _ = err_pipe.take(4096).read_to_string(&mut launcher_err);
+        }
+        // 2. Verify the target survives initial dyld / AppKit / V8-Node bootstrap (~1.1s window),
+        //    returning immediately if a short-lived fixture exits 0, or reporting any crash/signal/non-zero exit.
         let mut early_exit = None;
-        crate::process_exit::wait_for_exits(vec![child.id()], Instant::now() + Duration::from_millis(120), || {
+        crate::process_exit::wait_for_exits(vec![child.id()], Instant::now() + Duration::from_millis(1100), || {
             early_exit = child.try_wait().ok().flatten();
             early_exit.is_some()
         });
         if let Some(status) = early_exit {
             if !status.success() {
-                let mut err_msg = String::new();
-                if let Some((log_path, offset)) = stderr_log_cursor {
-                    use std::io::{Read, Seek, SeekFrom};
-                    if let Ok(mut f) = fs::File::open(&log_path) {
-                        if f.seek(SeekFrom::Start(offset)).is_ok() {
-                            let _ = f.take(4096).read_to_string(&mut err_msg);
-                        }
-                    }
-                }
-                let err_detail = err_msg.trim();
+                use std::os::unix::process::ExitStatusExt;
+                let err_detail = launcher_err.trim();
                 let detail_suffix = if err_detail.is_empty() {
                     String::new()
                 } else {
                     format!(": {err_detail}")
                 };
+                let reason_desc = if let Some(code) = status.code() {
+                    format!("exit={code}")
+                } else if let Some(sig) = status.signal() {
+                    format!("signal={sig}")
+                } else {
+                    "terminated".to_string()
+                };
                 return Err(CoreError::new(
                     "sandbox_launch_rejected",
                     &format!(
-                        "watch-sandbox-launcher 拒绝或中止了桌面应用启动 (exit={}){}",
-                        status.code().unwrap_or(1),
-                        detail_suffix
+                        "受控桌面应用启动异常中止 ({reason_desc}){detail_suffix}"
                     ),
                 ));
             }

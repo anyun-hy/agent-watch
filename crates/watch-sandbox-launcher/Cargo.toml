@@ -16,8 +16,6 @@ agent-watch-runtime = { path = "../watch-runtime" }
 agent-watch-system = { path = "../watch-system" }
 serde.workspace = true
 serde_json.workspace = true
-nono = { git = "https://github.com/nolabs-ai/nono.git", rev = "e9796cca01eb863a9a83e96c18ae6120aa50beb1", default-features = false }
-
-[dev-dependencies]
 libc = "0.2"
+nono = { git = "https://github.com/nolabs-ai/nono.git", rev = "e9796cca01eb863a9a83e96c18ae6120aa50beb1", default-features = false }
 

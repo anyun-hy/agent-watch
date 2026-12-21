@@ -802,24 +802,17 @@ struct ConnectionGraphView: View {
                         .lineLimit(1)
                 }
 
-                GraphLaunchButton(
-                    product: selectedProduct,
-                    monitor: store,
-                    switcher: store.switcher,
-                    processControl: store.processControl,
-                    p: p
-                )
-                .fixedSize()
-
-                AIProcessCloseButton(
-                    product: selectedProduct,
-                    store: store,
-                    control: store.processControl,
-                    switcher: store.switcher,
-                    p: p
-                )
-                .id(selectedProduct)
-                .fixedSize()
+                if !liveProcesses.isEmpty {
+                    AIProcessCloseButton(
+                        product: selectedProduct,
+                        store: store,
+                        control: store.processControl,
+                        switcher: store.switcher,
+                        p: p
+                    )
+                    .id(selectedProduct)
+                    .fixedSize()
+                }
 
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {

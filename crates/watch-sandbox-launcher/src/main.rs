@@ -447,7 +447,31 @@ fn main() -> ExitCode {
         cmd.arg("--no-sandbox");
     }
 
+    // For non-CLI desktop/browser targets, redirect `STDERR_FILENO` (FD 2) to `/dev/null`
+    // right before `exec()` so Electron / Node.js `node::InitializeOncePerProcess` `fstat(2)`
+    // never hits Seatbelt `EPERM` on an AgentWatch log file or `EPIPE` on a closed pipe.
+    // Keep a `FD_CLOEXEC` duplicate so if `exec()` itself fails, `exec_failed` still reaches
+    // the parent's diagnostic pipe.
+    let saved_stderr_fd = if !req.target.cli() {
+        use std::os::fd::AsRawFd;
+        let dup_fd = unsafe { libc::fcntl(libc::STDERR_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+        if let Ok(devnull) = fs::OpenOptions::new().write(true).open("/dev/null") {
+            unsafe {
+                libc::dup2(devnull.as_raw_fd(), libc::STDERR_FILENO);
+            }
+        }
+        dup_fd
+    } else {
+        -1
+    };
+
     let err = cmd.exec();
+    if saved_stderr_fd >= 0 {
+        unsafe {
+            libc::dup2(saved_stderr_fd, libc::STDERR_FILENO);
+            libc::close(saved_stderr_fd);
+        }
+    }
     eprintln!("exec_failed: {err}");
     ExitCode::from(73)
 }

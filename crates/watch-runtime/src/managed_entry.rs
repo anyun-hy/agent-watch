@@ -553,7 +553,7 @@ pub fn prepare_desktop_managed_launch(
         desktop_sandbox_compat_no_sandbox: compat_no_sandbox,
         extra_deny_read_write_paths,
         block_external_bypasses,
-        allow_loopback_oauth_callback: spec.target.cli(),
+        allow_loopback_oauth_callback: true,
         isolated_browser_profile_dir: None,
     };
     req.validate()?;

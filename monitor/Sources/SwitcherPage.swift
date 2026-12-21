@@ -3,7 +3,7 @@ import CoreLocation
 import SwiftUI
 
 enum SwitcherSection: String, CaseIterable {
-    case environment = "总控与环境取证", accounts = "账号与四槽隔离", protection = "门禁与守护策略"
+    case environment = "总控台", accounts = "账号与四槽", protection = "策略与设置"
     var caption: String {
         switch self {
         case .environment: return Page.environment.caption
@@ -44,9 +44,6 @@ struct SwitcherPage: View {
     @State private var pendingArguments: [String] = []
     @State private var applyingSetup = false
     @State private var showSourceNoticePopover = false
-    @State private var heroLaunchRequest: CockpitLaunchRequest?
-    @State private var heroFastLaunchingProduct: MonitoredProduct?
-    @State private var heroSwitchingProduct: MonitoredProduct?
     @State private var coldStartIPCopied = false
     @State private var coldStartIPMasked = false
     @State private var autoSaveTask: Task<Void, Never>?
@@ -180,26 +177,6 @@ struct SwitcherPage: View {
                     monitor: monitor,
                     p: p,
                     onClose: { showEnvironmentAdjustment = false }
-                )
-                .watchDisplayEnvironment()
-            }
-            .sheet(item: $heroLaunchRequest) { req in
-                MandatoryLaunchPreflightSheet(
-                    request: req,
-                    store: store,
-                    monitor: monitor,
-                    p: p,
-                    onCompleted: {
-                        heroLaunchRequest = nil
-                    },
-                    onCancel: {
-                        heroLaunchRequest = nil
-                    },
-                    onOpenProtectionSettings: {
-                        policyProduct = req.product
-                        navigate(.protection)
-                        monitor?.page = .protection
-                    }
                 )
                 .watchDisplayEnvironment()
             }
@@ -350,65 +327,6 @@ struct SwitcherPage: View {
                 if !store.sourceNotices.isEmpty {
                     sourceNoticePill
                 }
-                if qs.lockedSession {
-                    Button {
-                        Task {
-                            if store.hasUnsavedSettings && !store.busy { await store.save() }
-                            _ = await store.confirmBaseline()
-                            await store.refreshBackground()
-                        }
-                    } label: {
-                        Label("核准当前出口并解锁会话", systemImage: "lock.open.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.amber)
-                    .controlSize(.small)
-                    .disabled(store.busy)
-                } else if qs.baselineNeedsConfirm {
-                    Button {
-                        Task {
-                            if store.hasUnsavedSettings && !store.busy { await store.save() }
-                            if qs.vpnDrifted, monitor?.managedVpn.mode != .managed {
-                                _ = await store.adoptCurrentLiveVpnExpectation()
-                            }
-                            _ = await store.confirmBaseline()
-                            await store.refreshBackground()
-                        }
-                    } label: {
-                        Label("设为常用出口基准", systemImage: "checkmark.seal.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(store.busy)
-                }
-
-                if qs.needsHostAlignment {
-                    Button {
-                        triggerQuickHostAlignment(qs)
-                    } label: {
-                        Label(
-                            qs.regionSwitched
-                                ? "一键对齐系统环境 (\(qs.liveCC))"
-                                : "一键对齐系统环境",
-                            systemImage: "wrench.and.screwdriver.fill"
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.blue)
-                    .controlSize(.small)
-                    .disabled(store.busy)
-                }
-
-                Button {
-                    store.dismissMessage()
-                    showEnvironmentAdjustment = true
-                } label: {
-                    Label("环境目标设置…", systemImage: "slider.horizontal.3")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.busy)
-
                 if monitor == nil {
                     EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
                         if store.readingEnvironment { store.cancelCurrentDetection() }
@@ -423,14 +341,6 @@ struct SwitcherPage: View {
                 }
             } else if section == .protection {
                 policyAutoSyncIndicator
-                Button {
-                    Task { await store.refreshBackground() }
-                } label: {
-                    Label("刷新状态", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.busy)
             }
         }
     }
@@ -904,7 +814,7 @@ struct SwitcherPage: View {
                 HStack(spacing: 10) {
                     Text(tr("核验项"))
                         .frame(width: 186, alignment: .leading)
-                    Text(tr("实测权威证据 (Monospace Authoritative Evidence)"))
+                    Text(tr("实测核验依据"))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(tr("数据源"))
                         .frame(width: 132, alignment: .leading)
@@ -1078,101 +988,20 @@ struct SwitcherPage: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func triggerHeroLaunch(_ req: CockpitLaunchRequest) {
-        let product = req.product
-        let targetSlot: String? = {
-            if case .switchAndLaunch(_, let s, _) = req { return s }
-            let info = heroActiveSlotInfo(for: product)
-            let state = heroAccountState(for: product)
-            return info.slotID ?? state?.current ?? state?.selected
-        }()
-        Task { @MainActor in
-            if store.hasUnsavedSettings && !store.busy {
-                await store.save()
-            }
-            if !heroHasUnmanagedProcesses(for: product),
-               store.canFastPathControlledLaunch(product: product, targetSlot: targetSlot, monitor: monitor) {
-                await executeHeroFastPathLaunch(req)
-            } else {
-                heroLaunchRequest = req
-            }
-        }
-    }
-
-    private func executeHeroFastPathLaunch(_ req: CockpitLaunchRequest) async {
-        let product = req.product
-        guard heroFastLaunchingProduct == nil, !store.busy else { return }
-        heroFastLaunchingProduct = product
-        defer { heroFastLaunchingProduct = nil }
-        store.dismissMessage()
-
-        switch req {
-        case .desktop(let prod):
-            await store.perform(GraphLaunchTarget(product: prod).arguments)
-            if store.failure {
-                heroLaunchRequest = req
-            } else {
-                monitor?.refresh(manual: true)
-            }
-
-        case .cli(let prod):
-            let targetArg = prod == .claude ? "claude-cli" : "codex-cli"
-            await store.perform(["checkdetail", "--online", "--require-ready", "--target", targetArg], refresh: false)
-            if store.failure {
-                heroLaunchRequest = req
-                return
-            }
-            switch store.launchControlledCLIInTerminal(prod, preferredTerminal: preferredTerminal) {
-            case .success:
-                monitor?.refresh(manual: true)
-            case .failure:
-                heroLaunchRequest = req
-            }
-
-        case .switchAndLaunch(let prod, let slot, _):
-            if prod == .openAI {
-                await store.switchChatGPTAccount(to: slot, launchAfter: true)
-            } else {
-                await store.perform(["account", "switch", slot, "--apply", "--ack-unverified-version"])
-            }
-            await store.refreshBackground()
-            if store.failure {
-                heroLaunchRequest = req
-            } else {
-                monitor?.refresh(manual: true)
-            }
-        }
-    }
-
     private var controlledInstancesDeck: some View {
         Surface(p, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(tr("受控实例与活跃槽位"))
+                    Text(tr("双 AI 通道与生效槽位"))
                         .font(WatchTypography.section)
-                    Text(tr("<1s 直通"))
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.mint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.mint.opacity(0.12), in: Capsule())
                     Spacer(minLength: 4)
-                    Button {
+                    PageLink(title: "账号与启动", p: p) {
                         navigate(.accounts)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(tr("四槽切换"))
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
                     }
-                    .buttonStyle(.borderless)
-                    .font(WatchTypography.captionStrong)
-                    .foregroundStyle(p.blue)
                 }
 
                 ForEach(MonitoredProduct.allCases) { product in
-                    heroProductCard(for: product)
+                    heroProductSummaryRow(for: product)
                 }
 
                 if hasLockedSession {
@@ -1180,7 +1009,7 @@ struct SwitcherPage: View {
                         Image(systemName: "lock.trianglebadge.exclamationmark.fill")
                             .font(.system(size: 12))
                             .foregroundStyle(p.amber)
-                        Text("会话因异常已锁定")
+                        Text(tr("会话因异常已安全锁定"))
                             .font(WatchTypography.small.weight(.semibold))
                             .foregroundStyle(p.text)
                         Spacer(minLength: 4)
@@ -1191,7 +1020,7 @@ struct SwitcherPage: View {
                                 await store.refreshBackground()
                             }
                         } label: {
-                            Label("核准当前出口并解锁会话", systemImage: "lock.open.fill")
+                            Label("核准当前出口并解锁", systemImage: "lock.open.fill")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(p.amber)
@@ -1206,7 +1035,7 @@ struct SwitcherPage: View {
         }
     }
 
-    private func heroProductCard(for product: MonitoredProduct) -> some View {
+    private func heroProductSummaryRow(for product: MonitoredProduct) -> some View {
         let session = store.sessionPresentation(for: product)
         let channel = channelState(product)
         let state = heroAccountState(for: product)
@@ -1223,12 +1052,10 @@ struct SwitcherPage: View {
         let desktopRunning = heroIsDesktopRunning(for: product)
         let unmanagedRunning = heroHasUnmanagedProcesses(for: product)
         let controlledDesktopRunning = desktopRunning && !unmanagedRunning
-        let isLaunching = heroFastLaunchingProduct == product
-        let isSwitching = heroSwitchingProduct == product || (product == .openAI && store.switchingChatGPTSlot != nil)
 
         let protectionBadge: (text: String, color: Color) = {
             if unmanagedRunning {
-                return ("⚠ 未受控裸启", p.amber)
+                return ("未受控运行", p.amber)
             }
             if controlledDesktopRunning {
                 return (channel?.protectionScopeLabel ?? "受控运行中 (:1023)", p.mint)
@@ -1252,195 +1079,80 @@ struct SwitcherPage: View {
             return ("四槽待命", p.secondary)
         }()
 
-        return VStack(alignment: .leading, spacing: 7) {
-            // Row 1: Product Brand + Versions + Live Session/Gateway Protection Status
-            HStack(spacing: 7) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 15)
-                Text(product.title)
-                    .font(WatchTypography.bodyStrong)
-                    .lineLimit(1)
-                if let ver = heroVersionSummary(for: product) {
-                    Text(ver)
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary)
+        return Button {
+            accountsPlatformTab = product == .claude ? "claude" : "chatgpt"
+            navigate(.accounts)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 15)
+                    Text(product.title)
+                        .font(WatchTypography.bodyStrong)
                         .lineLimit(1)
+                    Text(tr(slotPill.text))
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(slotPill.color)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(p.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
-                }
-                Spacer(minLength: 4)
-                Badge(text: protectionBadge.text, color: protectionBadge.color)
-            }
-
-            // Row 2: Active Slot Badge + Masked Email + Plan + Device Fingerprint (fp:...) + Passport
-            HStack(spacing: 6) {
-                Text(tr(slotPill.text))
-                    .font(WatchTypography.small.weight(.semibold))
-                    .foregroundStyle(slotPill.color)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(slotPill.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-
-                if let rawEmail, !rawEmail.isEmpty {
-                    Text(Self.maskAccountIdentifier(rawEmail))
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else {
-                    Text(tr("尚未绑定已登录账号"))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.secondary)
-                        .lineLimit(1)
-                }
-
-                if let planType, !planType.isEmpty {
-                    Badge(text: planType, color: p.blue)
-                }
-
-                Spacer(minLength: 4)
-
-                if let devShort, !devShort.isEmpty {
-                    Text("fp:\(devShort)")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary)
-                        .lineLimit(1)
-                        .help("当前槽位独立设备指纹")
-                }
-
-                if let passport, passport.enabled {
-                    Text("· \(passport.bound_country)")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.mint)
-                        .lineLimit(1)
-                }
-            }
-
-            if session.tone == "danger" || session.tone == "warning" {
-                Text(tr(session.detail))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(session.tone == "danger" ? p.red : p.amber)
-                    .lineLimit(1)
-            }
-
-            // Row 3: Direct Action Buttons (受控启动 / CLI / 浏览器 / 四槽切换 → / 策略)
-            HStack(spacing: 6) {
-                Button {
-                    triggerHeroLaunch(.desktop(product))
-                } label: {
-                    HStack(spacing: 4) {
-                        if isLaunching {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: unmanagedRunning ? "exclamationmark.triangle.fill" : (controlledDesktopRunning ? "checkmark.shield.fill" : "play.fill"))
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        Text(tr(isLaunching ? "启动中…" : (unmanagedRunning ? "受控重开" : (controlledDesktopRunning ? "受控运行中" : "受控启动"))))
-                            .font(WatchTypography.small.weight(.semibold))
+                        .background(slotPill.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                    if let planType, !planType.isEmpty {
+                        Text(planType)
+                            .font(WatchTypography.monoMicro.weight(.semibold))
+                            .foregroundStyle(p.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(p.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
-                    .foregroundStyle(controlledDesktopRunning ? p.mint : (p.dark ? Color.black : Color.white))
-                    .background(
-                        controlledDesktopRunning ? p.mint.opacity(0.14) : (unmanagedRunning ? p.amber : p.mint),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
+                    Spacer(minLength: 4)
+                    Badge(text: protectionBadge.text, color: protectionBadge.color)
                 }
-                .buttonStyle(.plain)
-                .disabled(controlledDesktopRunning || store.busy || isLaunching)
 
-                Button {
-                    triggerHeroLaunch(.cli(product))
-                } label: {
-                    Text(product == .claude ? ">_ CLI" : ">_ Codex")
-                        .font(WatchTypography.monoSmall.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.busy || isLaunching)
-
-                Button {
-                    let slot = activeSlotID ?? "A"
-                    Task {
-                        if store.hasUnsavedSettings && !store.busy { await store.save() }
-                        await store.launchControlledBrowser(product: product, slot: slot)
-                        monitor?.refresh(manual: true)
-                    }
-                } label: {
-                    Label("浏览器", systemImage: "globe")
-                        .font(WatchTypography.small)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.busy || store.isLaunchingBrowser(product, slot: activeSlotID ?? "A"))
-
-                Spacer(minLength: 2)
-
-                let archivedOtherSlots = (state?.accounts ?? []).filter {
-                    ($0.stored || $0.saved == true) && $0.id != activeSlotID
-                }
-                if !archivedOtherSlots.isEmpty && state?.active_unassigned == nil && state?.legacy_conflict == nil {
-                    Menu {
-                        ForEach(archivedOtherSlots) { candidate in
-                            let labelSuffix = candidate.account_label.map { " (\($0))" } ?? ""
-                            Button {
-                                if desktopRunning {
-                                    triggerHeroLaunch(.switchAndLaunch(product, slot: candidate.id, isFreshLogin: false))
-                                } else {
-                                    Task {
-                                        if store.hasUnsavedSettings && !store.busy { await store.save() }
-                                        heroSwitchingProduct = product
-                                        _ = await store.switchAccountQuietly(product, to: candidate.id)
-                                        heroSwitchingProduct = nil
-                                    }
-                                }
-                            } label: {
-                                Text(tr(desktopRunning ? "切换至槽位 \(candidate.id) 并重开\(labelSuffix)" : "静默切至槽位 \(candidate.id)\(labelSuffix)"))
-                            }
-                        }
-                        Divider()
-                        Button(tr("四槽切换与管理 →")) {
-                            accountsPlatformTab = product == .claude ? "claude" : "chatgpt"
-                            navigate(.accounts)
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            if isSwitching {
-                                ProgressView().controlSize(.mini)
-                            }
-                            Text(tr("四槽切换 →"))
-                                .font(WatchTypography.small)
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .disabled(store.busy || isSwitching)
-                } else {
-                    Button {
-                        accountsPlatformTab = product == .claude ? "claude" : "chatgpt"
-                        navigate(.accounts)
-                    } label: {
-                        Text(tr("四槽切换 →"))
+                HStack(spacing: 6) {
+                    if let rawEmail, !rawEmail.isEmpty {
+                        Text(Self.maskAccountIdentifier(rawEmail))
+                            .font(WatchTypography.monoSmall)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Text(tr("点击前往绑定或受控启动"))
                             .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+
+                    Spacer(minLength: 4)
+
+                    if let devShort, !devShort.isEmpty {
+                        Text("fp:\(devShort)")
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                    }
+
+                    if let passport, passport.enabled {
+                        Text("· \(passport.bound_country)")
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(p.mint)
+                            .lineLimit(1)
+                    }
                 }
 
-                Button {
-                    policyProduct = product
-                    navigate(.protection)
-                } label: {
-                    Text(tr("策略"))
+                if session.tone == "danger" || session.tone == "warning" {
+                    Text(tr(session.detail))
                         .font(WatchTypography.small)
+                        .foregroundStyle(session.tone == "danger" ? p.red : p.amber)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .contentShape(Rectangle())
         }
-        .padding(10)
-        .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .buttonStyle(.plain)
+        .help(tr("前往「账号与四槽隔离」启动或切换 \(product.title)"))
     }
     private func isTransientReceiptMessage(_ text: String) -> Bool {
         text.contains("当前网络上下文未确认") || text.contains("当前代理上下文不可用") || text.contains("网络已变更")
@@ -1797,44 +1509,32 @@ struct SwitcherPage: View {
 
     private var accountsContent: some View {
         Group {
-            UnifiedProductAccountCard(
-                product: .claude,
+            CockpitAccountWorkspaceView(
                 store: store,
                 monitor: monitor,
                 presence: desktopPresence,
                 managedEntryControl: managedEntryControl,
                 p: p,
-                onConfirmPrune: { info in
+                onConfirmPruneClaude: { info in
                     confirm("清理 Claude 旧版 CLI",
                             "将删除 Watch 管理的 Claude 内置 CLI 与独立 CLI 旧版本目录（\(info.prunable_versions.joined(separator: "、"))，约 \(info.prunableMBText)），保留各来源当前最新版本。清理前需确保 Claude 桌面端与 CLI 已退出；不会触碰原版切换器目录。",
                             ["account", "prune-cli", "--product", "claude", "--apply"],
                             action: "清理旧版本",
                             destructive: true)
                 },
-                onOpenProtectionSettings: {
-                    policyProduct = .claude
-                    navigate(.protection)
-                    monitor?.page = .protection
-                },
-                onFinishedSwitch: {
-                    if returnToOverviewAfterSwitch { finished() }
-                }
-            )
-            UnifiedProductAccountCard(
-                product: .openAI,
-                store: store,
-                monitor: monitor,
-                presence: desktopPresence,
-                managedEntryControl: managedEntryControl,
-                p: p,
-                onConfirmPrune: { info in
+                onConfirmPruneChatGPT: { info in
                     confirm("清理 ChatGPT / Codex 旧版 CLI",
                             "将删除已检测到的 Codex CLI 旧版本目录（\(info.prunable_versions.joined(separator: "、"))，约 \(info.prunableMBText)），保留当前最新版本。清理前需确保 ChatGPT 桌面端与 Codex CLI 已退出。",
                             ["account", "prune-cli", "--product", "chatgpt", "--apply"],
                             action: "清理旧版本",
                             destructive: true)
                 },
-                onOpenProtectionSettings: {
+                onOpenClaudeProtectionSettings: {
+                    policyProduct = .claude
+                    navigate(.protection)
+                    monitor?.page = .protection
+                },
+                onOpenChatGPTProtectionSettings: {
                     policyProduct = .openAI
                     navigate(.protection)
                     monitor?.page = .protection
@@ -1844,11 +1544,11 @@ struct SwitcherPage: View {
                 }
             )
             HStack {
-                Label("环境与守护新鲜就绪时支持 <1s 免弹窗直通受控启动；存在阻断或未核验项时自动开启 5 项安全预检就地修复。", systemImage: "checkmark.shield")
+                Text(tr("环境与守护就绪时支持 <1s 直通受控启动；存在未过门禁项时自动弹出安全预检并支持就地一键修复。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 Spacer()
-                Toggle("切号后自动返回总控台", isOn: $returnToOverviewAfterSwitch)
+                Toggle("切号后返回总控页", isOn: $returnToOverviewAfterSwitch)
                     .font(WatchTypography.small)
                     .controlSize(.small)
             }
@@ -1856,7 +1556,7 @@ struct SwitcherPage: View {
         }
     }
 
-    // MARK: - Page 4: Crisp 3-Panel Instant-Save Engineer Policy Workbench
+    // MARK: - Page 4: Crisp 2-Panel Instant-Save Engineer Policy Workbench
 
     private var protectionPolicyPanel: some View {
         let policy = AIPolicyCatalog.service(for: policyProduct)
@@ -1864,9 +1564,9 @@ struct SwitcherPage: View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         return Surface(p) {
             VStack(alignment: .leading, spacing: 14) {
-                // Header: 03 · 双 AI 门禁与断流策略 + Segmented Brand Switcher + Live Channel Badge
+                // Header: 02 · 双 AI 门禁与断流策略 + Segmented Brand Switcher + Live Channel Badge
                 HStack(alignment: .center, spacing: 10) {
-                    Text("03 · 门禁与断流策略")
+                    Text("02 · 门禁与断流策略")
                         .font(WatchTypography.small.weight(.semibold))
                         .foregroundStyle(p.secondary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -2222,7 +1922,6 @@ struct SwitcherPage: View {
                              symbol: "exclamationmark.shield", tint: p.red, p: p)
             }
             globalInfrastructurePanel
-            environmentBaselinePanel
             protectionPolicyPanel
             Surface(p) {
                 DisclosureGroup("底层发布源与公钥维护", isExpanded: $showSettings) {

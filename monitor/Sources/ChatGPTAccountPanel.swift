@@ -6,7 +6,6 @@ import SwiftUI
 enum AccountsWorkspacePlatformTab: String, CaseIterable, Identifiable {
     case claude = "claude"
     case chatgpt = "chatgpt"
-    case both = "both"
 
     var id: String { rawValue }
 
@@ -14,8 +13,6 @@ enum AccountsWorkspacePlatformTab: String, CaseIterable, Identifiable {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "chatgpt", "gpt", "openai":
             return .chatgpt
-        case "both", "dual", "all":
-            return .both
         default:
             return .claude
         }
@@ -28,7 +25,6 @@ struct AccountsPlatformSwitcherBar: View {
     let p: Palette
 
     @AppStorage("accountsWorkspacePlatformTab") private var rawTab = "claude"
-    @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
     @State private var activation = 0
 
     private var activeTab: AccountsWorkspacePlatformTab {
@@ -44,13 +40,16 @@ struct AccountsPlatformSwitcherBar: View {
             return ("待归槽", p.amber)
         }
         if let slot = state?.effectiveCurrentSlot {
+            if state?.accounts.first(where: { $0.id == slot })?.login_state == "token_expired" {
+                return ("需重登 · \(slot)", p.amber)
+            }
             let target = GraphLaunchTarget(product: product)
             let running: Bool = {
                 if let pres = monitor?.desktopPresence, target.hasRunningDesktop(in: pres) { return true }
                 if let procs = monitor?.snapshot?.processes, target.hasRunningDesktop(in: procs) { return true }
                 return false
             }()
-            return (running ? "● 槽位 \(slot)" : "槽位 \(slot)", p.mint)
+            return (running ? "运行中 · \(slot)" : "槽位 \(slot)", p.mint)
         }
         if state?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
             return ("待存槽", p.blue)
@@ -58,104 +57,24 @@ struct AccountsPlatformSwitcherBar: View {
         return ("待命", p.secondary)
     }
 
-    private var terminalShortTitle: String {
-        switch preferredTerminal {
-        case "ghostty": return "Ghostty"
-        case "iterm": return "iTerm2"
-        case "terminal": return "Terminal"
-        default: return "自动识别"
-        }
-    }
-
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            // Segmented Platform Bar
-            HStack(spacing: 3) {
-                platformTabButton(
-                    tab: .claude,
-                    symbol: "✴",
-                    title: "Claude 四槽隔离 (A–D)",
-                    badge: slotPill(for: .claude)
-                )
-                platformTabButton(
-                    tab: .chatgpt,
-                    symbol: "⚙",
-                    title: "ChatGPT / Codex 四槽隔离 (A–D)",
-                    badge: slotPill(for: .openAI)
-                )
-                dualTabButton
-            }
-            .padding(3)
-            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
-
-            Spacer(minLength: 8)
-
-            Text(tr("同节点可绑多槽 · 独立指纹与缓存桶"))
-                .font(WatchTypography.monoSmall)
-                .foregroundStyle(p.secondary)
-                .lineLimit(1)
-                .help(tr("A–D 各槽拥有独立设备指纹、IndexedDB 与受控 Cookie 容器，多个账号可安全共用同一优质 VPN 节点"))
-
-            Menu {
-                Button {
-                    preferredTerminal = "auto"
-                } label: {
-                    HStack {
-                        Text(tr("自动识别 (Ghostty / iTerm2 / Terminal)"))
-                        if preferredTerminal == "auto" { Image(systemName: "checkmark") }
-                    }
-                }
-                Button {
-                    preferredTerminal = "ghostty"
-                } label: {
-                    HStack {
-                        Text("Ghostty")
-                        if preferredTerminal == "ghostty" { Image(systemName: "checkmark") }
-                    }
-                }
-                Button {
-                    preferredTerminal = "iterm"
-                } label: {
-                    HStack {
-                        Text("iTerm2")
-                        if preferredTerminal == "iterm" { Image(systemName: "checkmark") }
-                    }
-                }
-                Button {
-                    preferredTerminal = "terminal"
-                } label: {
-                    HStack {
-                        Text(tr("macOS 终端 (Terminal.app)"))
-                        if preferredTerminal == "terminal" { Image(systemName: "checkmark") }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(p.secondary)
-                    Text(tr("CLI 终端: \(terminalShortTitle)"))
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.text)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(p.secondary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(tr("选择从「受控启动 → CLI」唤起的默认终端应用"))
+        HStack(spacing: 3) {
+            platformTabButton(
+                tab: .claude,
+                brand: .claude,
+                title: "Claude",
+                badge: slotPill(for: .claude)
+            )
+            platformTabButton(
+                tab: .chatgpt,
+                brand: .chatgpt,
+                title: "ChatGPT / Codex",
+                badge: slotPill(for: .openAI)
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+        .padding(3)
+        .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
         .task(id: activation) {
             await store.refreshChatGPTAccounts()
         }
@@ -171,7 +90,7 @@ struct AccountsPlatformSwitcherBar: View {
 
     private func platformTabButton(
         tab: AccountsWorkspacePlatformTab,
-        symbol: String,
+        brand: ServiceBrand,
         title: String,
         badge: (text: String, color: Color)
     ) -> some View {
@@ -182,15 +101,13 @@ struct AccountsPlatformSwitcherBar: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Text(verbatim: symbol)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(selected ? (tab == .claude ? p.amber : p.mint) : p.secondary)
+                BrandLogo(brand: brand, size: 14)
                 Text(tr(title))
                     .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
                     .foregroundStyle(selected ? p.text : p.secondary)
                     .lineLimit(1)
                 Text(tr(badge.text))
-                    .font(WatchTypography.monoSmall.weight(.medium))
+                    .font(WatchTypography.monoMicro.weight(.semibold))
                     .foregroundStyle(badge.color)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
@@ -198,43 +115,14 @@ struct AccountsPlatformSwitcherBar: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             .overlay(
-                RoundedRectangle(cornerRadius: 7)
+                RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(selected ? p.border.opacity(0.75) : Color.clear, lineWidth: 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 7))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
-    }
-
-    private var dualTabButton: some View {
-        let selected = activeTab == .both
-        return Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
-                rawTab = AccountsWorkspacePlatformTab.both.rawValue
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(selected ? p.blue : p.secondary)
-                Text(tr("双端同屏"))
-                    .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
-                    .foregroundStyle(selected ? p.text : p.secondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(selected ? p.border.opacity(0.75) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-        }
-        .buttonStyle(.plain)
-        .help(tr("在同一屏幕同时展开 Claude 与 ChatGPT / Codex 四槽隔离矩阵"))
     }
 }
 

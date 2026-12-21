@@ -113,6 +113,7 @@ pub struct CodexLocalAuthReading {
     pub device_id_short: Option<String>,
     pub auth_mode: Option<String>,
     pub has_refresh_token: bool,
+    pub token_expired: bool,
     pub last_refresh: Option<String>,
 }
 
@@ -324,9 +325,18 @@ pub fn inspect_codex_auth(store: &StateStore, codex_dir: &Path) -> CodexLocalAut
         out.account_id_short = short_device_id(acct_id);
     }
 
+    let mut access_exp: Option<i64> = None;
+    let mut id_exp: Option<i64> = None;
     for key in ["id_token", "access_token"] {
         if let Some(jwt) = tokens.get(key).and_then(Value::as_str) {
             if let Some(claims) = parse_jwt_public_claims(jwt) {
+                if let Some(exp_val) = claims.get("exp").and_then(Value::as_i64) {
+                    if key == "access_token" {
+                        access_exp = Some(exp_val);
+                    } else {
+                        id_exp = Some(exp_val);
+                    }
+                }
                 if out.email.is_none() {
                     out.email = clean_email(claims.get("email").and_then(Value::as_str)).or_else(
                         || {
@@ -353,8 +363,67 @@ pub fn inspect_codex_auth(store: &StateStore, codex_dir: &Path) -> CodexLocalAut
 
     if has_access || out.has_refresh_token || out.email.is_some() {
         out.login_state = "logged_in";
+        let now_sec = crate::native::now() as i64;
+        let jwt_not_fresh = match access_exp.or(id_exp) {
+            Some(exp) => exp + 60 < now_sec,
+            None => false,
+        };
+        if jwt_not_fresh && codex_log_reports_invalid_refresh_token(codex_dir, &auth_path) {
+            out.token_expired = true;
+        }
     }
     out
+}
+
+fn codex_log_reports_invalid_refresh_token(codex_dir: &Path, auth_path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let auth_mtime = fs::symlink_metadata(auth_path)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    for (rel, is_wal) in [("logs_2.sqlite-wal", true), ("logs_2.sqlite", false)] {
+        let cand = codex_dir.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&cand) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() < 32 {
+            continue;
+        }
+        if let (Some(am), Ok(lm)) = (auth_mtime, meta.modified()) {
+            if lm <= am {
+                continue;
+            }
+        }
+        let Ok(mut file) = fs::File::open(&cand) else {
+            continue;
+        };
+        let mut hdr = [0u8; 16];
+        if file.read_exact(&mut hdr).is_err() {
+            continue;
+        }
+        if is_wal {
+            if !matches!(&hdr[..4], [0x37, 0x7f, 0x06, 0x82] | [0x37, 0x7f, 0x06, 0x83]) {
+                continue;
+            }
+        } else if &hdr != b"SQLite format 3\0" {
+            continue;
+        }
+        let tail_offset = meta.len().saturating_sub(512 * 1024);
+        if file.seek(SeekFrom::Start(tail_offset)).is_err() {
+            continue;
+        }
+        let mut buf = Vec::with_capacity((meta.len() - tail_offset) as usize);
+        if file.take(512 * 1024).read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        const SIG_A: &[u8] = b"Your access token could not be refreshed";
+        const SIG_B: &[u8] = b"invalid_refresh_token";
+        if buf.windows(SIG_A.len()).any(|w| w == SIG_A)
+            || buf.windows(SIG_B.len()).any(|w| w == SIG_B)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 const BUNDLE_STATE_KEY: &str = "chatgpt:bundle-state-v1";
@@ -660,42 +729,46 @@ fn stage_active_chatgpt_to_dir(
             store.atomic_bytes(&staged_exec_path, fresh_exec.as_bytes(), 0o600)?;
         }
 
-        let def_src = app_src.join("Default");
-        if def_src.is_dir() {
-            let def_dst = app_dst.join("Default");
-            store.private_dir(&def_dst)?;
-            for name in CODEX_DEFAULT_WHITELIST_FILES {
-                let (b4, c4) = copy_regular_file_checked(&def_src.join(name), &def_dst.join(name))?;
-                total_bytes += b4;
-                file_count += c4;
-            }
-            for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
-                let (b5, c5) = copy_small_dir_checked(&def_src.join(dir_name), &def_dst.join(dir_name))?;
-                total_bytes += b5;
-                file_count += c5;
+        for profile_rel in ["Default", "codex-browser-app"] {
+            let prof_src = app_src.join(profile_rel);
+            if prof_src.is_dir() && fs::symlink_metadata(&prof_src).is_ok_and(|m| !m.file_type().is_symlink()) {
+                let prof_dst = app_dst.join(profile_rel);
+                store.private_dir(&prof_dst)?;
+                for name in CODEX_DEFAULT_WHITELIST_FILES {
+                    let (b4, c4) = copy_regular_file_checked(&prof_src.join(name), &prof_dst.join(name))?;
+                    total_bytes += b4;
+                    file_count += c4;
+                }
+                for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
+                    let (b5, c5) = copy_small_dir_checked(&prof_src.join(dir_name), &prof_dst.join(dir_name))?;
+                    total_bytes += b5;
+                    file_count += c5;
+                }
             }
         }
 
-        let parts_src = app_src.join("Partitions");
-        if parts_src.is_dir() {
-            if let Ok(entries) = fs::read_dir(&parts_src) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let Ok(m) = fs::symlink_metadata(&p) else { continue };
-                    if m.file_type().is_symlink() || !m.is_dir() {
-                        continue;
-                    }
-                    let part_dst = app_dst.join("Partitions").join(entry.file_name());
-                    store.private_dir(&part_dst)?;
-                    for name in CODEX_DEFAULT_WHITELIST_FILES {
-                        let (bp, cp) = copy_regular_file_checked(&p.join(name), &part_dst.join(name))?;
-                        total_bytes += bp;
-                        file_count += cp;
-                    }
-                    for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
-                        let (bp2, cp2) = copy_small_dir_checked(&p.join(dir_name), &part_dst.join(dir_name))?;
-                        total_bytes += bp2;
-                        file_count += cp2;
+        for parts_rel in ["Partitions", "Default/Partitions"] {
+            let parts_src = app_src.join(parts_rel);
+            if parts_src.is_dir() {
+                if let Ok(entries) = fs::read_dir(&parts_src) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+                        if m.file_type().is_symlink() || !m.is_dir() {
+                            continue;
+                        }
+                        let part_dst = app_dst.join(parts_rel).join(entry.file_name());
+                        store.private_dir(&part_dst)?;
+                        for name in CODEX_DEFAULT_WHITELIST_FILES {
+                            let (bp, cp) = copy_regular_file_checked(&p.join(name), &part_dst.join(name))?;
+                            total_bytes += bp;
+                            file_count += cp;
+                        }
+                        for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
+                            let (bp2, cp2) = copy_small_dir_checked(&p.join(dir_name), &part_dst.join(dir_name))?;
+                            total_bytes += bp2;
+                            file_count += cp2;
+                        }
                     }
                 }
             }
@@ -1362,7 +1435,7 @@ fn stash_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
                         &src,
                         &app_bucket.join(&name),
                     );
-                } else if name == "Default"
+                } else if matches!(name.as_str(), "Default" | "codex-browser-app")
                     && fs::symlink_metadata(&src)
                         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
                 {
@@ -1372,7 +1445,7 @@ fn stash_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
                                 continue;
                             };
                             if is_codex_per_slot_runtime_cache_name(&cname) {
-                                let dst = app_bucket.join("Default").join(&cname);
+                                let dst = app_bucket.join(&name).join(&cname);
                                 let _ = crate::accounts::move_entry_replacing_nosymlink(
                                     &child.path(),
                                     &dst,
@@ -1450,7 +1523,7 @@ fn restore_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
                     continue;
                 };
                 let src = entry.path();
-                if name == "Default"
+                if matches!(name.as_str(), "Default" | "codex-browser-app")
                     && fs::symlink_metadata(&src)
                         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
                 {
@@ -1460,7 +1533,7 @@ fn restore_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
                                 continue;
                             };
                             if is_codex_per_slot_runtime_cache_name(&cname) {
-                                let dst = app_dst.join("Default").join(&cname);
+                                let dst = app_dst.join(&name).join(&cname);
                                 let _ = crate::accounts::move_entry_replacing_nosymlink(
                                     &child.path(),
                                     &dst,
@@ -1541,13 +1614,15 @@ fn purge_codex_active_cross_account_state(store: &StateStore) {
     }
     remove_codex_caches_in_dir(&app_dst);
 
-    let mut profile_dirs = vec![app_dst.join("Default")];
-    let parts_dir = app_dst.join("Partitions");
-    if let Ok(entries) = fs::read_dir(&parts_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir()) {
-                profile_dirs.push(p);
+    let mut profile_dirs = vec![app_dst.join("Default"), app_dst.join("codex-browser-app")];
+    for parts_rel in ["Partitions", "Default/Partitions"] {
+        let parts_dir = app_dst.join(parts_rel);
+        if let Ok(entries) = fs::read_dir(&parts_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir()) {
+                    profile_dirs.push(p);
+                }
             }
         }
     }
@@ -1659,44 +1734,48 @@ fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path
                 0o600,
             )?;
         }
-        let def_src = app_src.join("Default");
-        if def_src.is_dir() {
-            let def_dst = app_dst.join("Default");
-            store.private_dir(&def_dst)?;
-            for name in CODEX_DEFAULT_WHITELIST_FILES {
-                let s = def_src.join(name);
-                if s.is_file() {
-                    let _ = copy_regular_file_checked(&s, &def_dst.join(name))?;
+        for profile_rel in ["Default", "codex-browser-app"] {
+            let prof_src = app_src.join(profile_rel);
+            if prof_src.is_dir() {
+                let prof_dst = app_dst.join(profile_rel);
+                store.private_dir(&prof_dst)?;
+                for name in CODEX_DEFAULT_WHITELIST_FILES {
+                    let s = prof_src.join(name);
+                    if s.is_file() {
+                        let _ = copy_regular_file_checked(&s, &prof_dst.join(name))?;
+                    }
                 }
-            }
-            for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
-                let s = def_src.join(dir_name);
-                let d = def_dst.join(dir_name);
-                if s.is_dir() {
-                    let _ = copy_small_dir_checked(&s, &d)?;
+                for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
+                    let s = prof_src.join(dir_name);
+                    let d = prof_dst.join(dir_name);
+                    if s.is_dir() {
+                        let _ = copy_small_dir_checked(&s, &d)?;
+                    }
                 }
             }
         }
-        let parts_src = app_src.join("Partitions");
-        if parts_src.is_dir() {
-            if let Ok(entries) = fs::read_dir(&parts_src) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if !fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir()) {
-                        continue;
-                    }
-                    let part_dst = app_dst.join("Partitions").join(entry.file_name());
-                    store.private_dir(&part_dst)?;
-                    for name in CODEX_DEFAULT_WHITELIST_FILES {
-                        let s = p.join(name);
-                        if s.is_file() {
-                            let _ = copy_regular_file_checked(&s, &part_dst.join(name))?;
+        for parts_rel in ["Partitions", "Default/Partitions"] {
+            let parts_src = app_src.join(parts_rel);
+            if parts_src.is_dir() {
+                if let Ok(entries) = fs::read_dir(&parts_src) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if !fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir()) {
+                            continue;
                         }
-                    }
-                    for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
-                        let s = p.join(dir_name);
-                        if s.is_dir() {
-                            let _ = copy_small_dir_checked(&s, &part_dst.join(dir_name))?;
+                        let part_dst = app_dst.join(parts_rel).join(entry.file_name());
+                        store.private_dir(&part_dst)?;
+                        for name in CODEX_DEFAULT_WHITELIST_FILES {
+                            let s = p.join(name);
+                            if s.is_file() {
+                                let _ = copy_regular_file_checked(&s, &part_dst.join(name))?;
+                            }
+                        }
+                        for dir_name in CODEX_DEFAULT_WHITELIST_DIRS {
+                            let s = p.join(dir_name);
+                            if s.is_dir() {
+                                let _ = copy_small_dir_checked(&s, &part_dst.join(dir_name))?;
+                            }
                         }
                     }
                 }
@@ -2875,10 +2954,13 @@ pub fn check_product_health<R: ReadRunner>(
 
         // 1. Credential & Refresh Token Health
         let cred_ok = active.login_state == "logged_in"
+            && !active.token_expired
             && active.auth_mode.as_deref() == Some("chatgpt")
             && active.has_refresh_token;
         let cred_status = if !slot_audit_passed {
             "fail"
+        } else if active.token_expired {
+            "warn"
         } else if cred_ok {
             "ok"
         } else if active.login_state == "logged_in" {
@@ -2890,11 +2972,11 @@ pub fn check_product_health<R: ReadRunner>(
             "id": "credential_health",
             "title": "Token 轮换与四槽资料完整性",
             "status": cred_status,
-            "summary": if !slot_audit_passed { "槽位资料异常" } else if cred_ok { "正常 · 胶囊无损" } else if active.login_state == "logged_in" { "缺少刷新令牌" } else { "未登录" },
+            "summary": if !slot_audit_passed { "槽位资料异常" } else if active.token_expired { "令牌已失效 · 需重登" } else if cred_ok { "正常 · 胶囊无损" } else if active.login_state == "logged_in" { "缺少刷新令牌" } else { "未登录" },
             "detail": format!(
                 "auth_mode={} · refresh_token={} · {}",
                 active.auth_mode.as_deref().unwrap_or("未设置"),
-                if active.has_refresh_token { "有效" } else { "未检出" },
+                if active.token_expired { "已失效(401 需重新登录)" } else if active.has_refresh_token { "有效" } else { "未检出" },
                 slot_audit_summary
             )
         }));
@@ -3469,6 +3551,69 @@ mod tests {
         // Live session & auth files MUST remain 100% intact!
         assert!(codex.join("auth.json").is_file());
         assert!(codex.join("sessions/2026/12/07/rollout-a.jsonl").is_file());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inspect_codex_auth_detects_expired_jwt_with_invalid_refresh_token_log_and_clears_on_relogin() {
+        let root = std::env::temp_dir().join(format!("cw-gpt-exp-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        let codex = store.paths.home.join(".codex");
+        fs::create_dir_all(&codex).unwrap();
+
+        let expired_jwt = make_fake_jwt(&json!({
+            "email": "expired@example.com",
+            "exp": 1_700_000_000_i64,
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "free" }
+        }));
+        fs::write(
+            codex.join("auth.json"),
+            serde_json::to_vec(&json!({
+                "auth_mode": "chatgpt",
+                "tokens": { "id_token": expired_jwt, "access_token": expired_jwt, "refresh_token": "rt_dead" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Without a newer SQLite failure log, an expired access_token alone is still considered refreshable
+        let r0 = inspect_codex_auth(&store, &codex);
+        assert_eq!(r0.login_state, "logged_in");
+        assert!(!r0.token_expired);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut fake_sqlite = Vec::from(&b"SQLite format 3\0"[..]);
+        fake_sqlite.extend_from_slice(&[0u8; 64]);
+        fake_sqlite.extend_from_slice(b"auth: Failed to refresh token: Your access token could not be refreshed.");
+        fs::write(codex.join("logs_2.sqlite"), &fake_sqlite).unwrap();
+
+        let r1 = inspect_codex_auth(&store, &codex);
+        assert_eq!(r1.login_state, "logged_in");
+        assert!(r1.token_expired, "newer invalid_refresh_token SQLite entry must flag token_expired");
+
+        // Re-login writes a fresh future `exp` JWT -> immediately clears `token_expired`
+        let fresh_exp = (crate::native::now() as i64) + 3600;
+        let fresh_jwt = make_fake_jwt(&json!({
+            "email": "expired@example.com",
+            "exp": fresh_exp,
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "free" }
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            codex.join("auth.json"),
+            serde_json::to_vec(&json!({
+                "auth_mode": "chatgpt",
+                "tokens": { "id_token": fresh_jwt, "access_token": fresh_jwt, "refresh_token": "rt_fresh" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let r2 = inspect_codex_auth(&store, &codex);
+        assert_eq!(r2.login_state, "logged_in");
+        assert!(!r2.token_expired, "fresh login JWT must clear token_expired immediately");
 
         fs::remove_dir_all(root).unwrap();
     }

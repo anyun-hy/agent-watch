@@ -47,10 +47,6 @@ struct MonitorView: View {
             sidebar.navigationSplitViewColumnWidth(min: 188, ideal: 206, max: 242)
         } detail: {
             VStack(spacing: 0) {
-                globalTelemetryStrip
-
-                if !store.page.isManualCheck { pageHeader }
-
                 if let mismatch = store.runtimeVersionMismatch {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
@@ -190,6 +186,9 @@ struct MonitorView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        if !store.page.isManualCheck {
+                            pageHeader
+                        }
                         switch store.page {
                         case .environment:
                             taskPage(.environment)
@@ -218,9 +217,9 @@ struct MonitorView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.top, 12)
-                    .padding(.bottom, 18)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 16)
+                    .padding(.bottom, 20)
                 }
                 footer
             }
@@ -318,310 +317,6 @@ struct MonitorView: View {
         }
     }
 
-    // MARK: - Persistent Global Engineer Telemetry Strip
-
-    private var liveResolvedEgressIP: String? {
-        if store.managedVpn.mode == .managed && store.managedVpn.runtime?.state != "running" {
-            return nil
-        }
-        let liveIP = store.liveEgress?.ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let liveIP, !liveIP.isEmpty { return liveIP }
-        if !switcher.currentEnvironmentIsHistorical,
-           let envIP = switcher.currentEnvironment?.egress_reference?.ip?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !envIP.isEmpty {
-            return envIP
-        }
-        return StatusBarController.resolveActiveEgress(store: store)?.ip
-    }
-
-    private var liveResolvedCountryCode: String? {
-        let rawCC = store.liveEgress?.country
-            ?? switcher.currentEnvironment?.egress_reference?.country
-            ?? switcher.currentEnvironment?.display_facts?.online?.geo?.country
-            ?? StatusBarController.resolveActiveEgress(store: store)?.country
-        return CountryIdentity.code(rawCC, country: rawCC)
-    }
-
-    private var liveResolvedAsnSummary: String? {
-        let ip = liveResolvedEgressIP
-        if let rawAsn = store.liveEgress?.asn?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawAsn.isEmpty {
-            return rawAsn
-        }
-        if let report = store.ipIntel.currentReport,
-           (ip == nil || report.ip == ip) {
-            let asnPart = report.asn.map { "AS\($0)" }
-            let orgPart = (report.company_name ?? report.asOrganization)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if let asnPart, let orgPart, !orgPart.isEmpty {
-                let shortOrg = orgPart.count > 16 ? String(orgPart.prefix(15)) + "…" : orgPart
-                return "\(asnPart) \(shortOrg)"
-            }
-            if let asnPart { return asnPart }
-        }
-        if let asnFacts = switcher.currentEnvironment?.display_facts?.online?.asn {
-            let asnPart = asnFacts.number.map { "AS\($0)" }
-            let orgPart = asnFacts.organization?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let asnPart, let orgPart, !orgPart.isEmpty {
-                let shortOrg = orgPart.count > 16 ? String(orgPart.prefix(15)) + "…" : orgPart
-                return "\(asnPart) \(shortOrg)"
-            }
-            if let asnPart { return asnPart }
-        }
-        if let row = switcher.currentEnvironment?.rows.first(where: { $0.id == "asn" || $0.id == "egress" }) {
-            if let asnNum = row.asn_num?.trimmingCharacters(in: .whitespacesAndNewlines), !asnNum.isEmpty {
-                let normalized = asnNum.uppercased().hasPrefix("AS") ? asnNum : "AS\(asnNum)"
-                if let isp = (row.isp ?? row.company_name ?? row.as_org)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !isp.isEmpty {
-                    let shortIsp = isp.count > 14 ? String(isp.prefix(13)) + "…" : isp
-                    return "\(normalized) \(shortIsp)"
-                }
-                return normalized
-            }
-        }
-        return nil
-    }
-
-    private var egressPillColor: Color {
-        guard let ip = liveResolvedEgressIP, !ip.isEmpty else { return p.amber }
-        if liveResolvedCountryCode == "CN" || store.liveEgress?.vpn_mode == "direct" {
-            return p.red
-        }
-        if store.liveEgress?.is_hosting == true {
-            return p.amber
-        }
-        if let report = store.ipIntel.currentReport, report.ip == ip, report.is_hosting == true || report.is_datacenter == true {
-            return p.amber
-        }
-        return p.mint
-    }
-
-    private var activeTunnelPillSummary: (modeLabel: String, nodeDetail: String, statusText: String, color: Color) {
-        if store.managedVpn.mode == .managed {
-            let node = store.managedVpn.selectedNode?.cleanDisplayName
-                ?? store.managedVpn.runtime?.node_name
-                ?? "未选节点"
-            let shortNode = node.count > 18 ? String(node.prefix(17)) + "…" : node
-            switch store.managedVpn.runtime?.state {
-            case "running":
-                return ("内置隧道", shortNode, "运行中", p.mint)
-            case "error":
-                return ("内置隧道", shortNode, "异常阻断", p.red)
-            default:
-                return ("内置隧道", shortNode, "待启动", p.amber)
-            }
-        } else {
-            if store.liveEgress?.vpn_mode == "direct" {
-                return ("外部 VPN", "物理直连", "未开代理", p.red)
-            }
-            let proxyNode: String? = {
-                if let proxy = store.proxy {
-                    let candidate = (proxy.mode == "global" ? proxy.globalNode : proxy.selectedNode)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !candidate.isEmpty { return candidate }
-                }
-                if let liveNode = store.liveEgress?.selected_node?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !liveNode.isEmpty {
-                    return liveNode
-                }
-                if let extNode = store.managedVpn.externalController?.active_node?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !extNode.isEmpty {
-                    return extNode
-                }
-                return nil
-            }()
-            let shortNode = proxyNode.map { $0.count > 18 ? String($0.prefix(17)) + "…" : $0 }
-                ?? (store.proxy.map { modeName($0.mode) } ?? "待采样")
-
-            let supState = store.vpnSupervision?.vpn_match?.state
-                ?? store.channelState(for: .claude)?.vpn_match?.verdict
-                ?? store.channelState(for: .openAI)?.vpn_match?.verdict
-            let hasDiffs = !(store.vpnSupervision?.differences.isEmpty ?? true)
-            if supState == "mismatched" || supState == "mismatch" || hasDiffs {
-                return ("外部 VPN", shortNode, "偏离基准", p.amber)
-            }
-            if store.vpnSupervision?.requires_migration == true {
-                return ("外部 VPN", shortNode, "待核准", p.amber)
-            }
-            if supState == "matched" || store.proxy?.entryState == "verified" {
-                return ("外部 VPN", shortNode, "已对齐", p.mint)
-            }
-            return ("外部 VPN", shortNode, "待核验", p.amber)
-        }
-    }
-
-    private var gatewayPillSummary: (value: String, detail: String, color: Color) {
-        let claudeCh = store.channelState(for: .claude)
-        let openaiCh = store.channelState(for: .openAI)
-        let port = claudeCh?.local_proxy_port ?? openaiCh?.local_proxy_port ?? 1023
-        let session = switcher.sessionDisplay
-        let totalManaged = (claudeCh?.managedMemberCount ?? 0) + (openaiCh?.managedMemberCount ?? 0)
-
-        if session.tone == "danger"
-            || store.isConfirmedFlowBlocked(for: .claude)
-            || store.isConfirmedFlowBlocked(for: .openAI) {
-            return ("Seatbelt :\(port)", "已熔断断流", p.red)
-        }
-        if totalManaged > 0,
-           (claudeCh?.scopedDisplayState == .forwarding || openaiCh?.scopedDisplayState == .forwarding) {
-            return ("Seatbelt :\(port)", "护航 \(totalManaged) 进程", p.mint)
-        }
-        if claudeCh?.headerGatewayBadge.tone == .blocked || openaiCh?.headerGatewayBadge.tone == .blocked {
-            return ("Seatbelt :\(port)", "门禁闭锁", p.amber)
-        }
-        let guardServiceHealthy = switcher.background?.protection_ready == true
-            || switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
-        if claudeCh?.local_proxy_ready == true || openaiCh?.local_proxy_ready == true || guardServiceHealthy {
-            return ("Seatbelt :\(port)", "待命就绪", p.mint)
-        }
-        if store.live || switcher.background?.backend_alive == true {
-            return ("Seatbelt :\(port)", "待核验", p.amber)
-        }
-        return ("Seatbelt :\(port)", "等待心跳", p.secondary)
-    }
-
-    private func shortSlotToken(for product: MonitoredProduct) -> String {
-        if product == .claude {
-            if switcher.accounts?.legacy_conflict != nil || switcher.accounts?.active_unassigned != nil {
-                return "待归槽"
-            }
-            if let cur = switcher.accounts?.effectiveCurrentSlot { return "槽位 \(cur)" }
-            if switcher.accounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
-                return "待存槽"
-            }
-            return "—"
-        } else {
-            if switcher.chatGPTAccounts?.active_unassigned != nil {
-                return "待归槽"
-            }
-            if let cur = switcher.chatGPTAccounts?.effectiveCurrentSlot { return "槽位 \(cur)" }
-            if switcher.chatGPTAccounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
-                return "待存槽"
-            }
-            return "—"
-        }
-    }
-
-    private var globalTelemetryStrip: some View {
-        let egressIP = liveResolvedEgressIP
-        let cc = liveResolvedCountryCode
-        let asnText = liveResolvedAsnSummary
-        let tunnel = activeTunnelPillSummary
-        let gateway = gatewayPillSummary
-        let claudeSlot = shortSlotToken(for: .claude)
-        let gptSlot = shortSlotToken(for: .openAI)
-        let hasActiveProcesses = !(store.snapshot?.processes.isEmpty ?? true)
-
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                // 1. Live Egress IP + Country + ASN/ISP (click -> .environment)
-                Button {
-                    store.panoramaFocus = .all
-                    store.page = .environment
-                } label: {
-                    HStack(spacing: 5.5) {
-                        Circle()
-                            .fill(egressPillColor)
-                            .frame(width: 6, height: 6)
-                        if let cc {
-                            CountryFlag(code: cc, width: 14)
-                        } else {
-                            Image(systemName: "globe.asia.australia")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(p.secondary)
-                        }
-                        Text(egressIP ?? tr("出口待采样"))
-                            .font(WatchTypography.monoSmall.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        if let cc {
-                            Text(cc)
-                                .font(WatchTypography.monoMicro)
-                                .foregroundStyle(p.secondary)
-                        }
-                        if let asnText, !asnText.isEmpty {
-                            Text(asnText)
-                                .font(WatchTypography.monoMicro)
-                                .foregroundStyle(p.secondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(p.surface.opacity(p.dark ? 0.7 : 0.85), in: RoundedRectangle(cornerRadius: 4))
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(p.tertiary)
-                    }
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 4.5)
-                    .background(
-                        (store.page == .environment ? p.blue.opacity(p.dark ? 0.16 : 0.10) : p.elevated),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(store.page == .environment ? p.blue.opacity(0.55) : p.border, lineWidth: 0.9)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(tr("实时出口遥测 · 点击前往总控与环境取证"))
-
-                // 2. Active Tunnel Mode + Node + Match Status (click -> .vpn)
-                TelemetryPill(
-                    label: tunnel.modeLabel,
-                    value: tunnel.nodeDetail,
-                    detail: tunnel.statusText,
-                    symbol: store.managedVpn.mode == .managed ? "lock.shield" : "cable.connector",
-                    statusColor: tunnel.color,
-                    p: p,
-                    isSelected: store.page == .vpn,
-                    monospacedValue: false
-                ) {
-                    store.page = .vpn
-                }
-                .help(tr("当前承载通道与节点匹配状态 · 点击前往隧道与节点"))
-
-                // 3. Seatbelt Controlled Gateway Readiness (:1023)
-                TelemetryPill(
-                    label: nil,
-                    value: gateway.value,
-                    detail: gateway.detail,
-                    symbol: "shield.lefthalf.filled",
-                    statusColor: gateway.color,
-                    p: p,
-                    isSelected: store.page == .protection || (hasActiveProcesses && store.page.matchesSidebarItem(.network)),
-                    monospacedValue: true
-                ) {
-                    store.page = hasActiveProcesses ? .network : .protection
-                }
-                .help(tr("Seatbelt 内核受控网关就绪态 · 点击查看门禁与连接详情"))
-
-                // 4. Active Dual-AI Slot Quick Indicator (click -> .switcher)
-                TelemetryPill(
-                    label: nil,
-                    value: "Claude \(claudeSlot) · ChatGPT \(gptSlot)",
-                    detail: nil,
-                    symbol: "person.text.rectangle",
-                    statusColor: (claudeSlot == "待归槽" || gptSlot == "待归槽") ? p.amber : p.blue,
-                    p: p,
-                    isSelected: store.page == .switcher,
-                    monospacedValue: false
-                ) {
-                    store.page = .switcher
-                }
-                .help(tr("双 AI 当前生效隔离槽位 · 点击前往账号与四槽隔离"))
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 7)
-        }
-        .background(p.surface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(p.border).frame(height: 1)
-        }
-    }
-
     private func taskPage(_ section: SwitcherSection) -> some View {
         SwitcherPage(store: store.switcher, p: p, monitor: store, desktopPresence: store.desktopPresence,
                      section: section, navigate: { target in
@@ -637,64 +332,86 @@ struct MonitorView: View {
         ipIntel: store.ipIntel, managedEntryControl: store.managedEntryControl, finished: { store.page = .environment })
     }
 
-    private func sidebarBadge(for page: Page) -> (text: String, color: Color)? {
+    private func sidebarPill(for page: Page) -> (text: String, alertTint: Color?) {
         switch page {
         case .environment:
-            if let cc = liveResolvedCountryCode {
-                return (cc, egressPillColor)
+            if let rows = switcher.currentEnvironment?.rows, !rows.isEmpty {
+                let fails = rows.filter { $0.state == "fail" }.count
+                let warns = rows.filter { $0.state == "warn" }.count
+                if fails > 0 { return ("\(fails) 阻断", p.red) }
+                if warns > 0 { return ("\(warns) 关注", p.amber) }
+                let oks = rows.filter { $0.state == "ok" }.count
+                return ("\(max(oks, rows.count)) OK", nil)
             }
-            return nil
+            return (store.liveEgress?.country.uppercased() ?? "检测", nil)
         case .switcher:
             let c = switcher.accounts?.effectiveCurrentSlot ?? "—"
             let g = switcher.chatGPTAccounts?.effectiveCurrentSlot ?? "—"
-            if c == "—" && g == "—" { return nil }
-            return ("\(c)/\(g)", p.secondary)
+            return ("\(c) / \(g)", nil)
         case .vpn:
-            let tag = store.managedVpn.mode == .managed ? "内置" : "外部"
-            return (tag, activeTunnelPillSummary.color)
+            if store.managedVpn.mode == .managed {
+                return ("内置", store.managedVpn.runtime?.state == "error" ? p.red : nil)
+            }
+            let rawName = (store.managedVpn.externalController?.client_label
+                ?? store.proxy?.listenerPath
+                ?? "").lowercased()
+            let label: String
+            if rawName.contains("flclash") {
+                label = "FlClash"
+            } else if rawName.contains("tag") {
+                label = "TAG"
+            } else if rawName.contains("mihomo") || rawName.contains("clash") {
+                label = "Mihomo"
+            } else {
+                label = "外部"
+            }
+            let drifted = (store.vpnSupervision?.vpn_match?.state == "mismatched")
+            return (label, drifted ? p.amber : nil)
         case .protection:
-            let tone = switcher.sessionDisplay.tone
-            if tone == "danger" { return ("锁定", p.red) }
-            if tone == "warning" { return ("关注", p.amber) }
-            return nil
+            if switcher.sessionDisplay.tone == "danger" {
+                return ("已锁定", p.red)
+            }
+            return ("即时保存", nil)
         case .network, .events:
             let flows = store.proxy?.flows.count ?? 0
-            let procs = store.snapshot?.processes.count ?? 0
-            if flows > 0 { return ("\(flows)", p.mint) }
-            if procs > 0 { return ("\(procs)P", p.blue) }
-            return nil
+            return ("\(flows) flows", nil)
         }
     }
 
     private func navRow(_ page: Page) -> some View {
         let selected = store.page.matchesSidebarItem(page)
-        let badge = sidebarBadge(for: page)
+        let pill = sidebarPill(for: page)
         return Button { store.page = page } label: {
             HStack(spacing: 8) {
                 Image(systemName: page.symbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selected ? p.blue : p.secondary)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.blue)
                     .frame(width: 17, height: 17)
                     .accessibilityHidden(true)
                 Text(tr(page.sidebarTitle))
                     .font(selected ? WatchTypography.bodyStrong : WatchTypography.body)
+                    .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.86)
+                    .minimumScaleFactor(0.88)
                 Spacer(minLength: 4)
-                if let badge {
-                    Text(badge.text)
-                        .font(WatchTypography.monoMicro)
-                        .monospacedDigit()
-                        .foregroundStyle(badge.color)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
-                        .background(badge.color.opacity(0.11), in: Capsule())
-                }
+                Text(tr(pill.text))
+                    .font(WatchTypography.monoMicro.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(pill.alertTint ?? (selected ? p.text : p.secondary))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        (pill.alertTint.map { $0.opacity(0.10) } ?? p.surface),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(pill.alertTint.map { $0.opacity(0.38) } ?? p.border, lineWidth: 0.9)
+                    )
             }
-            .foregroundStyle(p.text)
-            .padding(.horizontal, 7)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .background(selected ? p.active : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .background(selected ? p.active : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -706,18 +423,32 @@ struct MonitorView: View {
     private var sidebar: some View {
         let effLang = displayPrefs.effectiveLanguage
         return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    AnyunApexMark(size: 21, color: p.mint, ribbonColor: p.blue)
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [p.mint, p.blue],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 28, height: 28)
+                    Text("A")
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text("Agent Watch")
                         .font(WatchTypography.section)
+                        .foregroundStyle(p.text)
                         .lineLimit(1)
-                    Spacer(minLength: 0)
+                    Text("Seatbelt · 4-Slot")
+                        .font(WatchTypography.monoMicro)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
                 }
-                Text("Seatbelt :1023 · 4-Slot Isolation")
-                    .font(WatchTypography.monoMicro)
-                    .foregroundStyle(p.tertiary)
-                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
@@ -732,7 +463,7 @@ struct MonitorView: View {
                 Section {
                     ForEach(Page.monitorPages, id: \.self) { page in navRow(page) }
                 } header: {
-                    Text(tr("运行可观测")).foregroundStyle(p.tertiary)
+                    Text(tr("工程控制与可观测")).foregroundStyle(p.tertiary)
                 }
             }
             .listStyle(.sidebar)
@@ -756,12 +487,6 @@ struct MonitorView: View {
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    Spacer(minLength: 0)
-                    if let pid = store.snapshot?.health.pid {
-                        Text("PID \(pid)")
-                            .font(WatchTypography.monoMicro)
-                            .foregroundStyle(p.tertiary)
-                    }
                 }
                 HStack(spacing: 6) {
                     Text(appVersionLabel.isEmpty ? "Agent Watch" : appVersionLabel)
@@ -847,17 +572,15 @@ struct MonitorView: View {
     }
 
     private var pageHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(tr(Page.network.sidebarTitle))
                 .font(WatchTypography.pageTitle)
+                .accessibilityAddTraits(.isHeader)
             Text(tr(store.page.caption))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 12)
         .padding(.bottom, 2)
     }
 

@@ -436,13 +436,13 @@ struct AutomaticRefreshControl: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(tr("自动监听"))
+            Text(tr("自动检测与刷新"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
             Toggle(tr("自动检测环境并刷新后台数据"), isOn: $automatic)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.mini)
+                .controlSize(.small)
         }
         .fixedSize()
         .padding(.horizontal, 4)
@@ -484,23 +484,16 @@ struct BackgroundRefreshControl: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                ZStack {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .opacity(refreshing ? 0 : 1)
-                    if refreshing {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
+            ZStack {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .opacity(refreshing ? 0 : 1)
+                if refreshing {
+                    ProgressView()
+                        .controlSize(.mini)
                 }
-                .frame(width: 14, height: 14)
-                Text(tr(refreshing ? "刷新中…" : "重测刷新"))
-                    .font(WatchTypography.smallStrong)
-                    .lineLimit(1)
             }
-            .padding(.horizontal, 6)
-            .frame(height: 24)
+            .frame(width: 24, height: 22)
         }
         .disabled(refreshing)
         .accessibilityLabel(tr(refreshing ? "正在刷新后台与检测数据" : "刷新后台与检测数据"))

@@ -72,9 +72,9 @@ struct VpnNodesPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             pageHeader
-            modeSelectorBar
+            inactiveModePreviewStrip
 
             if !store.message.isEmpty {
                 HStack(alignment: .center, spacing: 10) {
@@ -156,106 +156,87 @@ struct VpnNodesPage: View {
         if store.mode == .managed {
             let rawName = store.selectedNode?.cleanDisplayName ?? store.runtime?.node_name ?? "未选节点"
             let ready = store.runtime?.state == "running"
-            return ("● 当前生效：独立内置隧道（\(rawName)）", ready ? p.mint : p.amber)
+            return ("当前生效：独立内置隧道（\(rawName)）", ready ? p.mint : p.amber)
         } else {
             let verdict = channelState(.claude)?.vpn_match?.verdict ?? channelState(.openAI)?.vpn_match?.verdict
             let syncApplied = switcher.policySyncState == nil || switcher.policySyncState == .applied
             let ready = syncApplied
                 && !isExternalVpnSupervisionBlocking
                 && (verdict == "matched" || (verdict == nil && store.externalController?.available == true))
-            return ("● 当前生效：复用本机外部 VPN", ready ? p.mint : p.amber)
+            return ("当前生效：复用外部 VPN", ready ? p.mint : p.amber)
         }
     }
 
     private var pageHeader: some View {
         let badge = activeModeHeaderBadge
-        return HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    Text(tr(Page.vpn.sidebarTitle)).font(WatchTypography.pageTitle)
-                    Badge(text: badge.text, color: badge.color)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text(tr(Page.vpn.sidebarTitle)).font(WatchTypography.pageTitle)
+                        Badge(text: badge.text, color: badge.color)
+                    }
+                    Text(tr("切换复用本机外部 VPN（TAG / FlClash / Mihomo）或启用仅接管受控 AI 流量的独立内置 sing-box 隧道。"))
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.secondary)
                 }
-                Text(tr("切换复用本机外部 VPN（TAG / FlClash / Mihomo）或启用仅接管受控 AI 流量的独立内置 sing-box 隧道。"))
-                    .font(WatchTypography.caption)
-                    .foregroundStyle(p.secondary)
+                Spacer(minLength: 10)
+                modeSegmentedControl
             }
-            Spacer(minLength: 8)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text(tr(Page.vpn.sidebarTitle)).font(WatchTypography.pageTitle)
+                        Badge(text: badge.text, color: badge.color)
+                    }
+                    Text(tr("切换复用本机外部 VPN（TAG / FlClash / Mihomo）或启用仅接管受控 AI 流量的独立内置 sing-box 隧道。"))
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.secondary)
+                }
+                modeSegmentedControl
+            }
         }
     }
 
-    private var modeSelectorBar: some View {
-        let isViewingActiveMode = workspaceTab == store.mode
-        return HStack(alignment: .center, spacing: 10) {
-            HStack(spacing: 4) {
-                modeTabPill(
-                    mode: .external,
-                    title: "复用本机外部 VPN"
-                )
-                modeTabPill(
-                    mode: .managed,
-                    title: "独立内置 VPN 隧道"
-                )
-            }
-            .padding(3)
-            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.7), lineWidth: 1))
-
-            Spacer(minLength: 8)
-
-            if isViewingActiveMode {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(p.mint)
-                        .frame(width: 6, height: 6)
-                    Text(
-                        store.mode == .external
-                            ? tr("当前生效 · Seatbelt 受控网关复用本机外部代理")
-                            : tr("当前生效 · watch-vpn-core (sing-box) 独立承载受控 AI")
-                    )
-                    .font(WatchTypography.monoSmall)
-                    .foregroundStyle(p.mint)
-                    .lineLimit(1)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(p.mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.mint.opacity(0.32), lineWidth: 1))
-            } else {
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(p.amber)
-                            .frame(width: 6, height: 6)
-                        Text(tr("预览中 · 未接管实时流量"))
-                            .font(WatchTypography.monoSmall.weight(.medium))
-                            .foregroundStyle(p.amber)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(p.amber.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.amber.opacity(0.35), lineWidth: 1))
-
-                    Button {
-                        activateMode(workspaceTab)
-                    } label: {
-                        Text(tr("切换并启用此模式"))
-                            .font(WatchTypography.captionStrong)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.mint)
-                    .controlSize(.small)
-                    .disabled(store.busy)
-                }
-            }
+    private var modeSegmentedControl: some View {
+        HStack(spacing: 3) {
+            modeTabPill(mode: .external, title: "复用本机外部 VPN")
+            modeTabPill(mode: .managed, title: "独立内置 VPN 隧道")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(isViewingActiveMode ? p.border.opacity(0.65) : p.amber.opacity(0.45), lineWidth: 1)
-        )
+        .padding(3)
+        .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var inactiveModePreviewStrip: some View {
+        if workspaceTab != store.mode {
+            HStack(spacing: 10) {
+                Image(systemName: "eye")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.amber)
+                Text(tr(workspaceTab == .managed
+                        ? "当前正在预览「独立内置 VPN 隧道」，尚未接管实时受控流量。"
+                        : "当前正在预览「复用本机外部 VPN」，实时流量仍由独立内置隧道承载。"))
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(p.text)
+                Spacer(minLength: 8)
+                Button {
+                    activateMode(workspaceTab)
+                } label: {
+                    Text(tr("切换并启用此模式"))
+                        .font(WatchTypography.captionStrong)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.mint)
+                .controlSize(.small)
+                .disabled(store.busy)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(p.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+        }
     }
 
     private func modeTabPill(mode: ManagedVpnMode, title: String) -> some View {
@@ -265,25 +246,14 @@ struct VpnNodesPage: View {
             workspaceTab = mode
         } label: {
             HStack(spacing: 6) {
+                if isRuntimeActive {
+                    Circle()
+                        .fill(p.mint)
+                        .frame(width: 6, height: 6)
+                }
                 Text(tr(title))
                     .font(isViewing ? WatchTypography.captionStrong : WatchTypography.caption)
                     .foregroundStyle(isViewing ? p.text : p.secondary)
-
-                if isRuntimeActive {
-                    Text(tr("● 当前生效"))
-                        .font(WatchTypography.monoSmall.weight(.semibold))
-                        .foregroundStyle(p.mint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(p.mint.opacity(0.14), in: Capsule())
-                } else if isViewing {
-                    Text(tr("预览中"))
-                        .font(WatchTypography.monoSmall.weight(.medium))
-                        .foregroundStyle(p.amber)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(p.amber.opacity(0.15), in: Capsule())
-                }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 5)

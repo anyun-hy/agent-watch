@@ -1002,9 +1002,10 @@ struct StatusBarPopoverView: View {
             return "拓扑 · 事件"
         }()
 
+        let gridPages: [Page] = [.environment, .switcher, .vpn, .protection]
         return VStack(spacing: 5) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
-                ForEach(Page.primaryPages, id: \.self) { destination in
+                ForEach(gridPages, id: \.self) { destination in
                     quickPageButton(page: destination, trailingNote: nil)
                 }
             }

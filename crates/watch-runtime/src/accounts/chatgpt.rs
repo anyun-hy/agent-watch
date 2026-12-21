@@ -215,8 +215,12 @@ fn legacy_account_root(store: &StateStore) -> PathBuf {
 
 #[cfg(test)]
 fn secondary_root(store: &StateStore) -> PathBuf {
-    // Stored under the neutral opaque container so no plain switcher directory name exists on disk.
-    crate::encrypted_vault::container_root(store).join("p1")
+    // Keep legacy secondary profile root outside `~/.cache/io.darwin.prefetch` (the encrypted
+    // vault path denied by Seatbelt) so legacy fallback paths never collide with Seatbelt denies.
+    store
+        .paths
+        .home
+        .join(".cache/io.darwin.webcache/openai-legacy/p1")
 }
 
 pub(crate) fn secondary_root_for_slot(store: &StateStore, slot: Slot) -> Option<PathBuf> {
@@ -226,7 +230,13 @@ pub(crate) fn secondary_root_for_slot(store: &StateStore, slot: Slot) -> Option<
         Slot::C => "p2",
         Slot::D => "p3",
     };
-    Some(crate::encrypted_vault::container_root(store).join(dir))
+    Some(
+        store
+            .paths
+            .home
+            .join(".cache/io.darwin.webcache/openai-legacy")
+            .join(dir),
+    )
 }
 
 pub struct Profile {
@@ -236,10 +246,14 @@ pub struct Profile {
 
 impl Profile {
     pub(crate) fn prepare(store: &StateStore, slot: Slot) -> Result<Self> {
-        let bundle_active = crate::accounts::chatgpt_bundle::read_bundle_state(store)
+        let bundle_mode = crate::accounts::chatgpt_bundle::read_bundle_state(store)
             .active_slot
-            .is_some();
-        let slot = if bundle_active {
+            .is_some()
+            || store.paths.home.join(".codex/auth.json").is_file()
+            || Slot::ALL
+                .into_iter()
+                .any(|s| crate::accounts::chatgpt_bundle::has_saved_bundle(store, s));
+        let slot = if bundle_mode {
             Slot::A
         } else {
             selection(store)?.map_or(slot, |s| s.physical_slot(slot))
@@ -407,7 +421,15 @@ fn status_receipt<R: ReadRunner>(
             row["profile_state"] = json!("present");
             row["login_state"] = json!(slot_auth
                 .as_ref()
-                .map(|a| if a.login_state == "uninitialized" { "logged_in" } else { a.login_state })
+                .map(|a| {
+                    if a.token_expired {
+                        "token_expired"
+                    } else if a.login_state == "uninitialized" {
+                        "logged_in"
+                    } else {
+                        a.login_state
+                    }
+                })
                 .unwrap_or("logged_in"));
             row["account_label"] = json!(resolved_label);
             row["plan_type"] = json!(slot_auth
@@ -424,7 +446,11 @@ fn status_receipt<R: ReadRunner>(
             row["stored"] = json!(false);
             if active_auth.login_state == "logged_in" {
                 row["profile_state"] = json!("active_unarchived");
-                row["login_state"] = json!("logged_in");
+                row["login_state"] = json!(if active_auth.token_expired {
+                    "token_expired"
+                } else {
+                    "logged_in"
+                });
                 row["account_label"] = json!(active_auth.public_label());
                 row["plan_type"] = json!(active_auth.plan_type.clone());
                 row["device_id_short"] = json!(active_auth.device_id_short.clone());
@@ -439,7 +465,11 @@ fn status_receipt<R: ReadRunner>(
             && active_auth.login_state == "logged_in"
         {
             row["profile_state"] = json!("active_unarchived");
-            row["login_state"] = json!("logged_in");
+            row["login_state"] = json!(if active_auth.token_expired {
+                "token_expired"
+            } else {
+                "logged_in"
+            });
             row["saved"] = json!(false);
             row["stored"] = json!(false);
             row["account_label"] = json!(active_auth.public_label());

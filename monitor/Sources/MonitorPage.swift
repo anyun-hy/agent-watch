@@ -26,8 +26,8 @@ enum Page: String, CaseIterable {
     case network = "连接与进程"
     case events = "事件记录"
 
-    static let primaryPages: [Page] = [.environment, .switcher, .vpn, .protection]
-    static let monitorPages: [Page] = [.network]
+    static let primaryPages: [Page] = [.environment, .switcher, .vpn]
+    static let monitorPages: [Page] = [.protection, .network]
     static let diagnosticPages: [Page] = []
     static var sidebarPages: [Page] { primaryPages + monitorPages }
     static var orderedPages: [Page] { [.environment, .switcher, .vpn, .protection, .network, .events] }
@@ -58,10 +58,10 @@ enum Page: String, CaseIterable {
 
     var sidebarTitle: String {
         switch self {
-        case .environment: return "总控与环境取证"
-        case .switcher: return "账号与四槽隔离"
-        case .vpn: return "隧道与节点"
-        case .protection: return "门禁与守护策略"
+        case .environment: return "总控台"
+        case .switcher: return "账号与四槽"
+        case .vpn: return "VPN 与路由"
+        case .protection: return "策略与设置"
         case .network: return "连接与事件"
         case .events: return "事件记录"
         }
@@ -79,11 +79,11 @@ enum Page: String, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .environment: return "shield.lefthalf.filled.badge.checkmark"
-        case .switcher: return "person.text.rectangle"
-        case .vpn: return "network.badge.shield.half.filled"
-        case .protection: return "slider.horizontal.3"
-        case .network: return "point.3.connected.trianglepath.dotted"
+        case .environment: return "command"
+        case .switcher: return "square.grid.2x2"
+        case .vpn: return "arrow.left.arrow.right"
+        case .protection: return "gearshape"
+        case .network: return "diamond.inset.filled"
         case .events: return "clock.arrow.circlepath"
         }
     }
