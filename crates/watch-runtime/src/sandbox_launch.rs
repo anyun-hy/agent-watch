@@ -228,6 +228,10 @@ struct RegistryInner {
     // Retain only a live kernel exec lifetime for visibility after file evidence
     // fails. These tokens are never consulted by attribution or approvals.
     visibility_tokens: BTreeMap<(String, u32), BoundProcessToken>,
+    // Bounded history of tokens previously verified for a family during this boot,
+    // used only to filter already-exited PIDs from a slightly earlier sampler snapshot
+    // so normal process shutdown never flashes a false `unmanaged_existing_processes` alarm.
+    recent_verified_tokens: Vec<(String, BoundProcessToken)>,
     instances: BTreeMap<String, ManagedLaunchInstance>,
     pid_to_instance: BTreeMap<u32, String>,
     child_identities: BTreeMap<u32, (String, BoundProcessToken)>,
@@ -286,6 +290,7 @@ impl SandboxLaunchRegistry {
                 content_reads: 0,
                 invalidated_families: BTreeSet::new(),
                 visibility_tokens: BTreeMap::new(),
+                recent_verified_tokens: Vec::new(),
                 instances: BTreeMap::new(),
                 pid_to_instance: BTreeMap::new(),
                 child_identities: BTreeMap::new(),
@@ -1323,11 +1328,13 @@ impl SandboxLaunchRegistry {
                     }
                     if let Some(m) = guard.instances.get_mut(&inst_id) {
                         if m.state == ManagedInstanceState::SandboxApplied {
-                            m.exec_identity = Some(tok);
+                            let fam = m.family.clone();
+                            m.exec_identity = Some(tok.clone());
                             m.verified_executable = Some(canon_main);
                             m.state = ManagedInstanceState::ExecVerified;
                             m.updated_at = now;
                             tree_changed = true;
+                            Self::remember_verified_token(&mut guard, &fam, &tok);
                         } else if m.state == ManagedInstanceState::ExecVerified
                             && m.exec_identity.as_ref() != Some(&tok)
                         {
@@ -1367,16 +1374,14 @@ impl SandboxLaunchRegistry {
                 }
             }
             let mut candidate_children = list_descendant_pids(&seed_roots, expected_uid);
-            if main_alive_and_matching {
-                if let Some(found) = prediscovered_crashpads.get(&inst_id) {
-                    for &pid in found {
-                        if guard
-                            .pid_to_instance
-                            .get(&pid)
-                            .is_none_or(|owner| owner == &inst_id)
-                        {
-                            candidate_children.push(pid);
-                        }
+            if let Some(found) = prediscovered_crashpads.get(&inst_id) {
+                for &pid in found {
+                    if guard
+                        .pid_to_instance
+                        .get(&pid)
+                        .is_none_or(|owner| owner == &inst_id)
+                    {
+                        candidate_children.push(pid);
                     }
                 }
             }
@@ -1438,6 +1443,7 @@ impl SandboxLaunchRegistry {
                     continue;
                 }
                 guard.pid_to_instance.insert(child_pid, inst_id.clone());
+                Self::remember_verified_token(&mut guard, &inst.family, &child_tok);
                 guard
                     .child_identities
                     .insert(child_pid, (canon_child, child_tok));
@@ -1511,6 +1517,65 @@ impl SandboxLaunchRegistry {
             }
         }
         tokens
+    }
+
+    fn remember_verified_token(guard: &mut RegistryInner, family: &str, token: &BoundProcessToken) {
+        if !token.has_verified_audit_token() {
+            return;
+        }
+        if guard
+            .recent_verified_tokens
+            .iter()
+            .any(|(f, existing)| f == family && existing.same_verified_kernel_identity(token))
+        {
+            return;
+        }
+        if guard.recent_verified_tokens.len() >= 512 {
+            let drain_count = guard.recent_verified_tokens.len().saturating_sub(384);
+            guard.recent_verified_tokens.drain(0..drain_count);
+        }
+        guard
+            .recent_verified_tokens
+            .push((family.to_owned(), token.clone()));
+    }
+
+    /// Returns `true` ONLY when `token` has ALREADY exited in the live kernel AND
+    /// belongs to a previously verified sandboxed member (or active/just-exited sandboxed
+    /// session within 5s) of `family`. Never matches live processes or synthetic test tokens.
+    pub fn is_exited_sandbox_family_snapshot_token(
+        &self,
+        family: &str,
+        token: &BoundProcessToken,
+        now: f64,
+    ) -> bool {
+        let Some(ref audit) = token.audit_token else {
+            return false;
+        };
+        if agent_watch_system::process_audit_token_matches(
+            token.pid,
+            token.uid,
+            token.start_seconds,
+            token.start_microseconds,
+            audit,
+        ) {
+            return false;
+        }
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        let was_verified = guard
+            .recent_verified_tokens
+            .iter()
+            .any(|(f, prev)| f == family && prev.same_verified_kernel_identity(token));
+        if was_verified {
+            return true;
+        }
+        guard.instances.values().any(|inst| {
+            inst.family == family
+                && inst.sandbox_evidence.is_some()
+                && inst.updated_at.is_finite()
+                && (0.0..=5.0).contains(&(now - inst.updated_at))
+        })
     }
 
     /// Check the already issued member without rediscovering another subtree.
@@ -1727,6 +1792,7 @@ impl SandboxLaunchRegistry {
                     Self::invalidate_instance(&mut guard, &inst_id, "script_interpreter_loaded_identity_mismatch");
                     return None;
                 }
+                Self::remember_verified_token(&mut guard, &inst.family, &verified_token);
                 inst.exec_identity = Some(verified_token.clone());
                 inst.verified_executable = Some(canon_exec);
                 inst.state = ManagedInstanceState::ExecVerified;

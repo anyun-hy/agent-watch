@@ -397,6 +397,8 @@ struct MonitorView: View {
                 Text(tr(pill.text))
                     .font(WatchTypography.monoMicro.weight(.medium))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(pill.alertTint ?? (selected ? p.text : p.secondary))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)

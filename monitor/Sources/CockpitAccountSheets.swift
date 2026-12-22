@@ -166,24 +166,24 @@ enum CockpitLaunchRequest: Identifiable, Equatable {
     var modalTitle: String {
         switch self {
         case .desktop:
-            return "受控启动安全预检 · \(product == .claude ? "Claude Desktop" : "ChatGPT Desktop")"
+            return "受控启动安全预检 · \(product == .claude ? "Claude 桌面端" : "ChatGPT / Codex 桌面端")"
         case .cli:
-            return "受控终端启动预检 · \(product == .claude ? "Claude Code CLI" : "Codex CLI")"
+            return "受控终端启动预检 · \(product == .claude ? "Claude CLI" : "Codex CLI")"
         case .switchAndLaunch(_, let slot, let isFresh):
             return isFresh
-                ? "登录新账号安全预检 · \(productTitle) 槽位 \(slot)"
-                : "切换并受控重开预检 · \(productTitle) 槽位 \(slot)"
+                ? "启动桌面端登新号安全预检 · \(productTitle) 槽位 \(slot)"
+                : "切号并启动桌面端预检 · \(productTitle) 槽位 \(slot)"
         }
     }
 
     var confirmButtonTitle: String {
         switch self {
         case .desktop:
-            return "检查通过 · 立即受控启动"
+            return "检查通过 · 立即启动\(product == .claude ? " Claude " : " ")桌面端"
         case .cli:
-            return "检查通过 · 在终端打开受控 CLI"
+            return "检查通过 · 在终端启动 \(product == .claude ? "Claude CLI" : "Codex CLI")"
         case .switchAndLaunch(_, let slot, let isFresh):
-            return isFresh ? "检查通过 · 打开槽位 \(slot) 登录新号" : "检查通过 · 切换至槽位 \(slot) 并启动"
+            return isFresh ? "检查通过 · 打开槽位 \(slot) 桌面端登新号" : "检查通过 · 切至槽位 \(slot) 并启动桌面端"
         }
     }
 }
@@ -340,6 +340,21 @@ struct UnifiedProductAccountCard: View {
         product == .claude ? "Claude" : "ChatGPT / Codex"
     }
 
+    private var desktopBrandName: String {
+        if product == .claude {
+            return "Claude"
+        }
+        let bid = (versionsInfo?.desktop.selected_bundle_id ?? "").lowercased()
+        let path = (versionsInfo?.desktop.selected_path ?? "").lowercased()
+        if bid.contains("codex") || path.contains("codex.app") {
+            return "Codex"
+        }
+        if bid.contains("openai.chat") || path.contains("chatgpt.app") {
+            return "ChatGPT"
+        }
+        return "Codex"
+    }
+
     private var fingerprintKeyLabel: String {
         product == .claude ? "ant-did" : "inst"
     }
@@ -461,6 +476,7 @@ struct UnifiedProductAccountCard: View {
                         ForEach(state.accounts) { slot in
                             CockpitSlotCard(
                                 product: product,
+                                desktopBrandName: desktopBrandName,
                                 slot: slot,
                                 state: state,
                                 isDesktopRunning: isControlledDesktopRunning,
@@ -1242,7 +1258,7 @@ struct UnifiedProductAccountCard: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(p.amber)
-                Text(tr("当前槽位 \(curSlot.id) 的 OpenAI Refresh Token 已过期失效（401），直接点击下方卡片的「受控启动并重登」在窗口内完成登录即可自动刷新凭证。"))
+                Text(tr("当前槽位 \(curSlot.id) 的 OpenAI Refresh Token 已过期失效（401），直接点击下方卡片的「启动桌面端重登」在窗口内完成登录即可自动刷新凭证。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1260,6 +1276,7 @@ struct UnifiedProductAccountCard: View {
 
 private struct CockpitSlotCard: View {
     let product: MonitoredProduct
+    let desktopBrandName: String
     let slot: SwitcherAccountSlot
     let state: SwitcherAccountState
     let isDesktopRunning: Bool
@@ -1622,7 +1639,7 @@ private struct CockpitSlotCard: View {
                 HStack(spacing: 4) {
                     Image(systemName: isDesktopRunningUnprotected ? "exclamationmark.triangle.fill" : (isDesktopRunning ? "checkmark.shield.fill" : (isTokenExpired ? "key.fill" : "play.fill")))
                         .font(.system(size: 10))
-                    Text(tr(isDesktopRunningUnprotected ? "退出并受控启动" : (isDesktopRunning ? "桌面端运行中" : (isTokenExpired ? "受控启动并重登" : "受控启动"))))
+                    Text(tr(isDesktopRunningUnprotected ? "重启桌面端入沙箱" : (isDesktopRunning ? "桌面端运行中" : (isTokenExpired ? "启动桌面端重登" : "启动 \(desktopBrandName) 桌面端"))))
                         .font(WatchTypography.captionStrong)
                 }
             }
@@ -1630,17 +1647,18 @@ private struct CockpitSlotCard: View {
             .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amber : (isDesktopRunning ? p.secondary : p.mint))
             .controlSize(.small)
             .disabled(isDesktopRunning || isLaunchBusy)
+            .help(tr("先核验出口与环境门禁，再挂载当前槽位凭据，最后在 Seatbelt 沙箱中启动 \(desktopBrandName) 桌面端"))
 
             Button {
                 onLaunchActiveCLI()
             } label: {
-                Label(product == .claude ? "启动 CLI" : "启动 Codex", systemImage: "terminal")
+                Label(product == .claude ? "启动 Claude CLI" : "启动 Codex CLI", systemImage: "terminal")
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(isLaunchBusy)
-            .help(tr("在默认终端中启动本槽位受控 \(product == .claude ? "Claude Code CLI" : "Codex CLI")"))
+            .help(tr("先核验出口与环境门禁，再在默认终端中启动本槽位受控 \(product == .claude ? "Claude Code CLI" : "Codex CLI")"))
 
             controlledBrowserButton
         } else if isArchived {
@@ -1650,7 +1668,7 @@ private struct CockpitSlotCard: View {
                 HStack(spacing: 4) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 9.5, weight: .semibold))
-                    Text(tr("切换并启动"))
+                    Text(tr("切号并启动桌面端"))
                         .font(WatchTypography.captionStrong)
                 }
             }
@@ -1659,8 +1677,8 @@ private struct CockpitSlotCard: View {
             .controlSize(.small)
             .disabled(isBusy)
             .help(tr(isDesktopRunning
-                  ? "安全退出当前桌面端、自动回写原槽位令牌，切换至槽位 \(slot.id) 并受控启动"
-                  : "通过安全预检后切换至槽位 \(slot.id) 并立即受控启动桌面端"))
+                  ? "先核验环境门禁，通过后安全退出当前桌面端、原子切换至槽位 \(slot.id) 凭据，最后启动 \(desktopBrandName) 桌面端"
+                  : "先核验环境门禁，通过后原子切换至槽位 \(slot.id) 凭据，最后启动 \(desktopBrandName) 桌面端"))
 
             if !isDesktopRunning {
                 Button {
@@ -1673,31 +1691,35 @@ private struct CockpitSlotCard: View {
                             Image(systemName: "arrow.left.arrow.right")
                                 .font(.system(size: 10, weight: .medium))
                         }
-                        Text(tr(isSwitchingThisSlot ? "切换中…" : "切换至此号"))
+                        Text(tr(isSwitchingThisSlot ? "切换中…" : "仅切号不启动"))
                             .font(WatchTypography.small.weight(.medium))
                     }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(isBusy)
-                .help(tr("后台原子挂载槽位 \(slot.id) 凭据与缓存桶并同步 CLI（不打开桌面窗口）"))
+                .help(tr("后台原子替换槽位 \(slot.id) 登录凭据与缓存桶并同步 CLI（不打开桌面端）"))
             }
+
+            controlledBrowserButton
         } else {
-            // Empty slot (A–D) — clean single primary bind action
+            // Empty slot (A–D) — explicit target purpose action
             Button {
                 onSwitchAndLaunch(slot.id, true)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .bold))
-                    Text(tr("登录绑定新号"))
+                    Text(tr("启动桌面端登新号"))
                         .font(WatchTypography.captionStrong)
                 }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(isBusy)
-            .help(tr("自动归档保护当前槽位资料，生成全新独立设备指纹打开空白受控窗口登录新账号"))
+            .help(tr("先核验环境门禁，自动归档保护原槽位资料、切换为空白独立指纹资料，最后启动 \(desktopBrandName) 桌面端登录新账号"))
+
+            controlledBrowserButton
         }
     }
 
@@ -1712,14 +1734,14 @@ private struct CockpitSlotCard: View {
                     Image(systemName: "globe")
                         .font(.system(size: 10.5, weight: .medium))
                 }
-                Text(tr(isLaunchingBrowserThisSlot ? "启动中…" : "隔离浏览器"))
+                Text(tr(isLaunchingBrowserThisSlot ? "启动中…" : "启动隔离网页"))
                     .font(WatchTypography.small.weight(.medium))
             }
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
         .disabled(isBusy)
-        .help(tr("在 Seatbelt 受控网关与槽位 \(slot.id) 独立 Cookie 容器内启动受控隔离浏览器（0 泄漏、零串号）"))
+        .help(tr("先核验环境门禁，再在 Seatbelt 受控网关与槽位 \(slot.id) 独立 Cookie 容器内启动隔离网页客户端（0 泄漏、零串号）"))
     }
 
     private var overflowMenu: some View {

@@ -675,6 +675,7 @@ fn bind_or_begin_browser_session(
                     session::GROUP_KEY,
                     session::GROUP_RECHECK_KEY,
                     session::GROUP_CONTINUITY_KEY,
+                    crate::session_store::PREARMED_LAUNCH_AT_KEY,
                 ] {
                     existing.extra.remove(key);
                 }
@@ -908,6 +909,14 @@ where
     })?;
 
     crate::setup_progress::emit(crate::setup_progress::Phase::OpenApplication);
+    let prearm_sessions = SessionStore::for_family(storage.clone(), spec.family);
+    let prearmed_browser_sid = prearm_sessions
+        .prearm_launch_verified(&receipts, &audit, &egress, AuditSystem::now(system))
+        .ok()
+        .flatten();
+    if prearmed_browser_sid.is_some() {
+        crate::native::notify_channel_update();
+    }
     let mut command = Command::new(&ctx.launcher_bin);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(loader_startup_input) {
@@ -917,7 +926,7 @@ where
     if !config.timezone.trim().is_empty() {
         command.env("TZ", config.timezone.trim());
     }
-    let mut child = command
+    let mut child = match command
         .arg("--launch-json")
         .arg(&req_json)
         .arg("--registration-socket")
@@ -926,12 +935,19 @@ where
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| {
-            CoreError::new(
+    {
+        Ok(c) => c,
+        Err(_) => {
+            if let Some(ref sid) = prearmed_browser_sid {
+                prearm_sessions.cancel_prearmed_launch(sid, AuditSystem::now(system));
+                crate::native::notify_channel_update();
+            }
+            return Err(CoreError::new(
                 "sandbox_launcher_spawn_failed",
                 "无法启动 watch-sandbox-launcher",
-            )
-        })?;
+            ));
+        }
+    };
 
     let child_pid = child.id();
     let confirm_deadline = Instant::now() + Duration::from_millis(3000);
@@ -949,6 +965,10 @@ where
                 } else {
                     format!(": {trimmed}")
                 };
+                if let Some(ref sid) = prearmed_browser_sid {
+                    prearm_sessions.cancel_prearmed_launch(sid, AuditSystem::now(system));
+                    crate::native::notify_channel_update();
+                }
                 return Err(CoreError::new(
                     "sandbox_launch_rejected",
                     &format!(
@@ -973,6 +993,10 @@ where
     }
 
     let Some(initial_tokens) = verified_tokens else {
+        if let Some(ref sid) = prearmed_browser_sid {
+            prearm_sessions.cancel_prearmed_launch(sid, AuditSystem::now(system));
+            crate::native::notify_channel_update();
+        }
         return Err(CoreError::new(
             "browser_start_unconfirmed",
             "启动窗口内未确认受控浏览器主进程完成沙箱 exec；未授予会话许可",

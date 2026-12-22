@@ -88,6 +88,19 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
         }
         Ok(())
     }
+    fn preflight_for_slot(&mut self, slot: &str) -> Result<()> {
+        let c = crate::config_store::ConfigStore {
+            storage: self.storage.clone(),
+        }
+        .load()?;
+        if !c.enabled {
+            return Err(CoreError::new("disabled", "Agent Watch 已禁用"));
+        }
+        let storage = self.storage.clone();
+        let mut r = self.runtime();
+        let controller = Controller::new(storage);
+        controller.preflight_for_claude_slot(&mut r, slot)
+    }
     fn active_cli_pids(&mut self) -> Result<Vec<u32>> {
         crate::process_exit::active_family_cli_pids(
             &self.desktop.runner,

@@ -46,6 +46,7 @@ pub fn capabilities_for_target(
         gateway,
         denied_ports,
         extra_deny_read_write_paths,
+        &[],
         isolate_host_process_list,
         false,
         false,
@@ -56,6 +57,7 @@ pub fn capabilities_for_request(
     gateway: SocketAddr,
     denied_ports: &[u16],
     extra_deny_read_write_paths: &[String],
+    allowed_app_unix_socket_dirs: &[String],
     isolate_host_process_list: bool,
     block_external_bypasses: bool,
     allow_loopback_oauth_callback: bool,
@@ -80,11 +82,21 @@ pub fn capabilities_for_request(
             .map_err(|error| error.to_string())?;
     }
     // Chromium / Electron applications (e.g. ChatGPT / Codex / Claude) require
-    // AF_UNIX bind in system temp folders for ProcessSingleton locking.
+    // AF_UNIX bind + SingletonSocket connect in system temp folders for ProcessSingleton
+    // locking, and Codex Desktop connects to its own internal MCP tools socket in /tmp.
+    // Arbitrary /tmp or /var/folders Unix socket relays (e.g. relay.sock) remain denied.
     caps.add_platform_rule("(allow system-socket (socket-domain AF_UNIX))")
         .map_err(|error| error.to_string())?;
     caps.add_platform_rule(
         "(allow network-bind (subpath \"/var/folders\") (subpath \"/private/var/folders\") (subpath \"/tmp\") (subpath \"/private/tmp\"))",
+    )
+    .map_err(|error| error.to_string())?;
+    caps.add_platform_rule(
+        "(allow network-outbound (regex \"^(/private)?/(var/folders|tmp)/.*/SingletonSocket$\"))",
+    )
+    .map_err(|error| error.to_string())?;
+    caps.add_platform_rule(
+        "(allow network-outbound (regex \"^(/private)?/tmp/codex-app-tools-[0-9]+/[^/]+\\.sock\\.mcp$\"))",
     )
     .map_err(|error| error.to_string())?;
 
@@ -142,11 +154,45 @@ pub fn capabilities_for_request(
         deny_subpaths.insert(resolved_str.to_owned());
         deny_subpaths.insert(raw.clone());
     }
-    for subpath in deny_subpaths {
+    let mut app_unix_subpaths = BTreeSet::new();
+    for raw in allowed_app_unix_socket_dirs {
+        if !raw.starts_with('/')
+            || raw == "/"
+            || raw.len() > 1024
+            || raw.chars().any(char::is_control)
+            || raw.contains(['"', '\\'])
+        {
+            return Err("allowed_app_unix_socket_dirs must be clean absolute paths".into());
+        }
+        let resolved = canonicalize_or_resolve_parent(Path::new(raw));
+        let resolved_str = resolved
+            .to_str()
+            .ok_or_else(|| "canonicalized app unix socket path is not valid UTF-8".to_string())?;
+        if !resolved_str.starts_with('/')
+            || resolved_str == "/"
+            || resolved_str.chars().any(char::is_control)
+            || resolved_str.contains(['"', '\\'])
+        {
+            return Err("canonicalized app unix socket path contains unsupported characters".into());
+        }
+        app_unix_subpaths.insert(resolved_str.to_owned());
+        app_unix_subpaths.insert(raw.clone());
+    }
+    for subpath in &app_unix_subpaths {
+        for op in ["network-bind", "network-outbound"] {
+            caps.add_platform_rule(format!("(allow {op} (subpath \"{subpath}\"))"))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    for subpath in &deny_subpaths {
         caps.add_platform_rule(format!(
             "(deny file-read* file-write* (subpath \"{subpath}\"))"
         ))
         .map_err(|error| error.to_string())?;
+        for op in ["network-bind", "network-outbound"] {
+            caps.add_platform_rule(format!("(deny {op} (subpath \"{subpath}\"))"))
+                .map_err(|error| error.to_string())?;
+        }
     }
 
     // nono emits `(allow network...)` / `(deny network...)` platform rules AFTER
@@ -396,6 +442,7 @@ mod tests {
             "127.0.0.1:18789".parse().unwrap(),
             &[19999],
             &["/var/run/docker.sock".into()],
+            &["/Users/tester/Library/Application Support/Codex".into()],
             false,
             true,
             true,

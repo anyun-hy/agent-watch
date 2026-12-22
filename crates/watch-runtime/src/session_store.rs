@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 pub mod desktop_groups;
 const CHANNEL_PROCESSES_KEY: &str = "channel_processes_v1";
+pub(crate) const PREARMED_LAUNCH_AT_KEY: &str = "prearmed_launch_at";
 
 pub struct SessionStore {
     pub storage: StateStore,
@@ -112,6 +113,77 @@ impl SessionStore {
         }
         self.begin_verified_inner(receipts, audit, current, now, Some(processes))
     }
+    /// Pre-arms an active verified channel session right after Stage-1 environment audit
+    /// and Stage-2 credential preparation succeed, immediately BEFORE spawning the sandboxed
+    /// target process, so the loopback gateway is already Permitted when the child's first
+    /// packets arrive (~5-50ms after `exec`). If an Active session for the same `context_id`
+    /// and `ip` already exists (e.g. a sibling CLI/Browser in the same family), preserves it
+    /// untouched and returns `Ok(None)`.
+    pub(crate) fn prearm_launch_verified(
+        &self,
+        receipts: &crate::receipt_store::ReceiptStore,
+        audit: &Value,
+        current: &Value,
+        now: f64,
+    ) -> Result<Option<String>> {
+        if audit["grants_launch_permission"] == false
+            || audit
+                .get("purpose")
+                .and_then(Value::as_str)
+                .is_some_and(|purpose| {
+                    matches!(
+                        purpose,
+                        "environment_detection" | "launch_requirements_preview"
+                    )
+                })
+        {
+            return Err(CoreError::new(
+                "display_receipt_not_authority",
+                "展示结果不能授予启动许可，必须重新执行完整预检",
+            ));
+        }
+        self.require_audit_family_scope(audit, None, true)?;
+        let context = audit
+            .get("context_id")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| CoreError::new("egress_unconfirmed", "审计回执缺少当前网络上下文"))?;
+        let current_ip = current.get("ip").and_then(Value::as_str);
+        let risk = receipts.session_risk(context, current_ip, now);
+        let _lock = self.storage.lock(&self.lock_name(), None)?;
+        if let Ok(Some(existing)) = self.load(now) {
+            if existing.state == Phase::Active
+                && existing.context_id == context
+                && existing.baseline.ip == current_ip.unwrap_or("")
+            {
+                return Ok(None);
+            }
+        }
+        let mut session = session::begin(audit, current, &risk, &Uuid::new_v4().to_string(), now)?;
+        Self::anchor_probe_baseline(&mut session, receipts, now);
+        session.state = Phase::Active;
+        session.bound_at = Some(now);
+        session
+            .extra
+            .insert(PREARMED_LAUNCH_AT_KEY.into(), json!(now));
+        let sid = session.session_id.clone();
+        self.save(&session)?;
+        Ok(Some(sid))
+    }
+    pub(crate) fn cancel_prearmed_launch(&self, session_id: &str, now: f64) {
+        let Ok(_lock) = self.storage.lock(&self.lock_name(), None) else {
+            return;
+        };
+        let Ok(Some(mut cur)) = self.load(now) else {
+            return;
+        };
+        if cur.session_id == session_id && !cur.extra.contains_key(CHANNEL_PROCESSES_KEY) {
+            cur.state = Phase::Ended;
+            cur.extra.remove(PREARMED_LAUNCH_AT_KEY);
+            cur.extra.insert("ended_at".into(), json!(now));
+            let _ = self.save(&cur);
+        }
+    }
     pub(crate) fn channel_processes(value: &Session) -> Result<Option<Vec<BoundProcessToken>>> {
         let Some(raw) = value.extra.get(CHANNEL_PROCESSES_KEY) else { return Ok(None); };
         let processes: Vec<BoundProcessToken> = serde_json::from_value(raw.clone())
@@ -144,14 +216,34 @@ impl SessionStore {
             None if matches!(value.state, Phase::Active | Phase::Locked) => {
                 let desktops = value.desktop_members()?;
                 if desktops.is_empty() {
-                    let Some(ref launcher) = value.launcher else {
-                        // Never clear a newly initialized session before any PID is bound.
-                        return Ok(());
-                    };
-                    if value.state != Phase::Locked {
-                        return Ok(());
+                    match value.launcher {
+                        Some(ref launcher) => {
+                            if value.state != Phase::Locked {
+                                return Ok(());
+                            }
+                            processes.iter().any(|p| p.pid == launcher.pid)
+                        }
+                        None => {
+                            if let Some(prearmed_at) = value
+                                .extra
+                                .get(PREARMED_LAUNCH_AT_KEY)
+                                .and_then(Value::as_f64)
+                            {
+                                if processes.is_empty()
+                                    && now.is_finite()
+                                    && prearmed_at.is_finite()
+                                    && (now - prearmed_at) > 15.0
+                                {
+                                    false
+                                } else {
+                                    return Ok(());
+                                }
+                            } else {
+                                // Never clear a newly initialized session before any PID is bound.
+                                return Ok(());
+                            }
+                        }
                     }
-                    processes.iter().any(|p| p.pid == launcher.pid)
                 } else {
                     processes.iter().any(|p| {
                         desktops.iter().any(|d| {

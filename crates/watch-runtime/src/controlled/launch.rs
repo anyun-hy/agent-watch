@@ -33,6 +33,37 @@ impl Controller {
         let _launch = self.storage.lock("launch", None)?;
         self.launch_observation(system, None)
     }
+    /// Stage-1 read-only launch preflight for a Claude slot switch: verifies backend
+    /// health, Seatbelt compatibility, egress/DNS/WebRTC/VPN launch criteria, and
+    /// `claude_slot`'s environment passport BEFORE quitting the running app or mutating
+    /// any credential files.
+    pub fn preflight_for_claude_slot<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        claude_slot: &str,
+    ) -> Result<()> {
+        Self::require_launch_backend(system)?;
+        let owner = system.observation_owner()?;
+        if !owner.valid() {
+            return Err(CoreError::new(
+                "launcher_identity_unavailable",
+                "启动器身份未确认",
+            ));
+        }
+        system.set_claude_slot_override(Some(claude_slot));
+        let res = (|| {
+            system.check_desktop_compatibility()?;
+            let _ = self.observation_audit_with_consistency(
+                system,
+                &owner,
+                Some(claude_slot),
+                false,
+            )?;
+            Ok(())
+        })();
+        system.set_claude_slot_override(None);
+        res
+    }
     /// Controlled Claude Desktop launch bound to `claude_slot` (passport gate,
     /// Desktop ↔ CLI consistency gate, `CLAUDE_CONFIG_DIR` and Seatbelt rules),
     /// used by an account switch before its slot marker is committed.
@@ -133,6 +164,42 @@ impl Controller {
         }
         Ok(())
     }
+    fn prearm_launched_channel_session(
+        &self,
+        target: LaunchTarget,
+        audit: &Value,
+        egress: &Value,
+        now: f64,
+    ) -> Option<String> {
+        let family = PolicyCatalog::family_for(target.provider()).map(|f| f.id)?;
+        let receipts = ReceiptStore {
+            storage: self.storage.clone(),
+        };
+        let sessions = SessionStore::for_family(self.storage.clone(), family);
+        let prearmed = sessions
+            .prearm_launch_verified(&receipts, audit, egress, now)
+            .ok()
+            .flatten();
+        if prearmed.is_some() {
+            crate::native::notify_channel_update();
+        }
+        prearmed
+    }
+    fn cancel_prearmed_launched_channel_session(
+        &self,
+        target: LaunchTarget,
+        session_id: Option<&str>,
+        now: f64,
+    ) {
+        let Some(sid) = session_id else {
+            return;
+        };
+        let Some(family) = PolicyCatalog::family_for(target.provider()).map(|f| f.id) else {
+            return;
+        };
+        SessionStore::for_family(self.storage.clone(), family).cancel_prearmed_launch(sid, now);
+        crate::native::notify_channel_update();
+    }
     fn bind_or_begin_launched_channel_session(
         &self,
         target: LaunchTarget,
@@ -213,6 +280,7 @@ impl Controller {
                         session::GROUP_KEY,
                         session::GROUP_RECHECK_KEY,
                         session::GROUP_CONTINUITY_KEY,
+                        crate::session_store::PREARMED_LAUNCH_AT_KEY,
                     ] {
                         existing.extra.remove(key);
                     }
@@ -406,6 +474,16 @@ impl Controller {
         system: &mut S,
         owner: &ProcessIdentity,
         explicit_slot: Option<&str>,
+    ) -> Result<(Value, Value)> {
+        self.observation_audit_with_consistency(system, owner, explicit_slot, true)
+    }
+
+    fn observation_audit_with_consistency<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        owner: &ProcessIdentity,
+        explicit_slot: Option<&str>,
+        check_active_slot_consistency: bool,
     ) -> Result<(Value, Value)> {
         const FRESH_DETECTION_REUSE_TTL_SECS: f64 = 1800.0;
         const DAEMON_SUPERVISION_FRESH_TTL_SECS: f64 = 30.0;
@@ -621,11 +699,13 @@ impl Controller {
             &audit,
             &current,
         )?;
-        if matches!(
-            target,
-            agent_watch_core::processes::LaunchTarget::ClaudeDesktop
-                | agent_watch_core::processes::LaunchTarget::ClaudeCli
-        ) {
+        if check_active_slot_consistency
+            && matches!(
+                target,
+                agent_watch_core::processes::LaunchTarget::ClaudeDesktop
+                    | agent_watch_core::processes::LaunchTarget::ClaudeCli
+            )
+        {
             crate::accounts::verify_claude_slot_desktop_cli_consistency(
                 &self.storage,
                 explicit_slot,
@@ -792,83 +872,95 @@ impl Controller {
                 .transpose()?
         };
         crate::setup_progress::emit(crate::setup_progress::Phase::VerifyLaunchConditions);
-        let profile_pid = if let Some(profile) = &profile {
-            Some(system.open_chatgpt_profile(profile)?)
-        } else {
-            system.open_desktop()?;
-            None
-        };
-        crate::setup_progress::emit(crate::setup_progress::Phase::OpenApplication);
-        let deadline = system.monotonic() + Duration::from_secs(10);
-        while system.monotonic() < deadline {
-            let roots = system.observation_roots()?;
-            if roots.len() == 1 {
-                let root = &roots[0];
-                if profile_pid.is_some_and(|pid| pid != root.identity.pid)
-                    || !target.accepts(root.kind)
-                    || root.identity.uid != owner.uid
-                    || !root.identity.valid()
-                {
-                    return Err(CoreError::new(
-                        "target_identity_mismatch",
-                        "目标身份不匹配，未登记观察会话",
-                    ));
-                }
-                let verified = system.observation_roots()?;
-                if system.monotonic() >= deadline
-                    || verified.len() != 1
-                    || !verified[0].identity.same_process(&root.identity)
-                    || verified[0].kind != root.kind
-                {
-                    return Err(CoreError::new(
-                        "target_identity_changed",
-                        "目标身份变化或超时，未登记观察会话",
-                    ));
-                }
-                let bind_now = system.now();
-                crate::lease_store::LeaseStore {
-                    storage: self.storage.clone(),
-                }
-                .save(
-                    &Lease {
-                        provider: root.kind.provider(),
-                        root: root.identity.clone(),
-                        owner: None,
-                        cli: false,
-                    },
-                    bind_now,
-                )?;
-                self.bind_or_begin_launched_channel_session(
-                    target,
-                    &audit,
-                    &current_egress,
-                    root.identity.pid,
-                    root.identity.uid,
-                    root.identity.start_seconds,
-                    root.identity.start_microseconds,
-                    ProcessRole::DesktopMain,
-                    bind_now,
-                );
-                let logging_error = self.record_launch(target, root.identity.pid, bind_now);
-                if let Some(slot) = slot {
-                    chatgpt::record(&self.storage, slot, &root.identity)?;
-                    if requested.is_some() {
-                        return Ok(json!({"status":"ok","product":"chatgpt","account":slot,"current":slot,"selected":slot,"pid":root.identity.pid,
-                            "login_verified":false,"authorization_scope":"observation","logging_error":logging_error,
-                            "message":format!("已用槽位 {} 的资料打开 ChatGPT，联网状态以监管执行回执为准。", slot.label())}));
+        let prearmed_sid =
+            self.prearm_launched_channel_session(target, &audit, &current_egress, system.now());
+        let stage3_res: Result<Value> = (|| {
+            let profile_pid = if let Some(profile) = &profile {
+                Some(system.open_chatgpt_profile(profile)?)
+            } else {
+                system.open_desktop()?;
+                None
+            };
+            crate::setup_progress::emit(crate::setup_progress::Phase::OpenApplication);
+            let deadline = system.monotonic() + Duration::from_secs(10);
+            while system.monotonic() < deadline {
+                let roots = system.observation_roots()?;
+                if roots.len() == 1 {
+                    let root = &roots[0];
+                    if profile_pid.is_some_and(|pid| pid != root.identity.pid)
+                        || !target.accepts(root.kind)
+                        || root.identity.uid != owner.uid
+                        || !root.identity.valid()
+                    {
+                        return Err(CoreError::new(
+                            "target_identity_mismatch",
+                            "目标身份不匹配，未登记观察会话",
+                        ));
                     }
+                    let verified = system.observation_roots()?;
+                    if system.monotonic() >= deadline
+                        || verified.len() != 1
+                        || !verified[0].identity.same_process(&root.identity)
+                        || verified[0].kind != root.kind
+                    {
+                        return Err(CoreError::new(
+                            "target_identity_changed",
+                            "目标身份变化或超时，未登记观察会话",
+                        ));
+                    }
+                    let bind_now = system.now();
+                    crate::lease_store::LeaseStore {
+                        storage: self.storage.clone(),
+                    }
+                    .save(
+                        &Lease {
+                            provider: root.kind.provider(),
+                            root: root.identity.clone(),
+                            owner: None,
+                            cli: false,
+                        },
+                        bind_now,
+                    )?;
+                    self.bind_or_begin_launched_channel_session(
+                        target,
+                        &audit,
+                        &current_egress,
+                        root.identity.pid,
+                        root.identity.uid,
+                        root.identity.start_seconds,
+                        root.identity.start_microseconds,
+                        ProcessRole::DesktopMain,
+                        bind_now,
+                    );
+                    let logging_error = self.record_launch(target, root.identity.pid, bind_now);
+                    if let Some(slot) = slot {
+                        chatgpt::record(&self.storage, slot, &root.identity)?;
+                        if requested.is_some() {
+                            return Ok(json!({"status":"ok","product":"chatgpt","account":slot,"current":slot,"selected":slot,"pid":root.identity.pid,
+                                "login_verified":false,"authorization_scope":"observation","logging_error":logging_error,
+                                "message":format!("已用槽位 {} 的资料打开 ChatGPT，联网状态以监管执行回执为准。", slot.label())}));
+                        }
+                    }
+                    return Ok(
+                        json!({"status":"ok","target":target,"provider":root.kind.provider(),"authorization_scope":"observation","pid":root.identity.pid,"audit":audit,"logging_error":logging_error,
+                        "message":"已启动并登记目标进程，联网状态以监管执行回执为准"}),
+                    );
                 }
-                return Ok(
-                    json!({"status":"ok","target":target,"provider":root.kind.provider(),"authorization_scope":"observation","pid":root.identity.pid,"audit":audit,"logging_error":logging_error,
-                    "message":"已启动并登记目标进程，联网状态以监管执行回执为准"}),
-                );
+                system.wait(deadline.saturating_sub(system.monotonic()));
             }
-            system.wait(deadline.saturating_sub(system.monotonic()));
+            Err(CoreError::new(
+                "target_start_unconfirmed",
+                "启动窗口内未确认唯一目标主进程；未授权，也未结束应用",
+            ))
+        })();
+        if stage3_res.is_err() {
+            self.cancel_prearmed_launched_channel_session(
+                target,
+                prearmed_sid.as_deref(),
+                system.now(),
+            );
         }
-        Err(CoreError::new(
-            "target_start_unconfirmed",
-            "启动窗口内未确认唯一目标主进程；未授权，也未结束应用",
-        ))
+        stage3_res
     }
     pub fn launch_cli<S: DesktopSystem>(
         &self,
@@ -908,7 +1000,20 @@ impl Controller {
                 diagnostic,
             });
         }
-        let mut child = system.spawn_cli(args)?;
+        let prearmed_cli_sid =
+            self.prearm_launched_channel_session(target, &cli_audit, &cli_egress, system.now());
+        let mut child = match system.spawn_cli(args) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cancel_prearmed_launched_channel_session(
+                    target,
+                    prearmed_cli_sid.as_deref(),
+                    system.now(),
+                );
+                let _ = lease.clear();
+                return Err(e);
+            }
+        };
         let cli_bind_now = system.now();
         self.bind_or_begin_launched_channel_session(
             target,

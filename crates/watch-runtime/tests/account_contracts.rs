@@ -1626,3 +1626,99 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
         "ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999ffff9999"
     );
 }
+
+#[test]
+fn stage1_preflight_runs_once_before_quitting_or_mutating_credentials() {
+    struct OrderedStageOs {
+        events: Vec<String>,
+        fail_preflight: bool,
+        running: bool,
+    }
+    impl AccountOs for OrderedStageOs {
+        fn claude_version(&mut self) -> Result<Option<String>> {
+            Ok(Some("1.0".into()))
+        }
+        fn preflight(&mut self) -> Result<()> {
+            panic!("switch_with_options must call slot-scoped preflight_for_slot")
+        }
+        fn preflight_for_slot(&mut self, slot: &str) -> Result<()> {
+            self.events.push(format!("stage1:preflight:{slot}"));
+            if self.fail_preflight {
+                Err(CoreError::new("preflight_not_ready", "stage1 blocked"))
+            } else {
+                Ok(())
+            }
+        }
+        fn quit_claude(&mut self) -> Result<()> {
+            self.events.push("stage2:quit".into());
+            self.running = false;
+            Ok(())
+        }
+        fn claude_running(&mut self) -> Result<bool> {
+            Ok(self.running)
+        }
+        fn clone_file(&mut self, source: &Path, target: &Path) -> Result<bool> {
+            self.events.push("stage2:swap_copy".into());
+            fs::copy(source, target).unwrap();
+            Ok(true)
+        }
+        fn launch_claude(&mut self) -> Result<()> {
+            panic!("must call launch_claude_for_slot")
+        }
+        fn launch_claude_for_slot(&mut self, slot: &str) -> Result<()> {
+            self.events.push(format!("stage3:launch:{slot}"));
+            self.running = true;
+            Ok(())
+        }
+    }
+
+    let f = Fixture::new();
+    let storage = f.storage();
+    file(&storage.paths.active().join("Cookie"), "slot-a-cookie");
+    let legacy = f.home.join(".claude-switcher");
+    file(&legacy.join("accounts/B/Cookie"), "slot-b-cookie");
+
+    let mut store = AccountStore::new(
+        storage,
+        OrderedStageOs {
+            events: Vec::new(),
+            fail_preflight: true,
+            running: true,
+        },
+    );
+    store.import_legacy(&legacy, true).unwrap();
+
+    // 1. If Stage-1 environment preflight fails, neither quit nor credential swap may run.
+    let err = store
+        .switch_with_options("B", &config(), true, true)
+        .unwrap_err();
+    assert_eq!(err.code, "preflight_not_ready");
+    assert_eq!(store.os.events, vec!["stage1:preflight:B"]);
+    assert!(store.os.running, "running app must not be quit on Stage-1 failure");
+    assert_eq!(
+        fs::read_to_string(store.storage.paths.active().join("Cookie")).unwrap(),
+        "slot-a-cookie"
+    );
+
+    // 2. When Stage-1 passes, execution follows Stage 1 (once) -> Stage 2 (quit + swap) -> Stage 3 (launch).
+    store.os.events.clear();
+    store.os.fail_preflight = false;
+    store
+        .switch_with_options("B", &config(), true, true)
+        .unwrap();
+    assert_eq!(store.os.events.first().map(String::as_str), Some("stage1:preflight:B"));
+    assert_eq!(
+        store
+            .os
+            .events
+            .iter()
+            .filter(|e| e.starts_with("stage1:"))
+            .count(),
+        1,
+        "Stage-1 preflight must execute once without redundant re-audits"
+    );
+    let quit_pos = store.os.events.iter().position(|e| e == "stage2:quit").unwrap();
+    let swap_pos = store.os.events.iter().position(|e| e == "stage2:swap_copy").unwrap();
+    let launch_pos = store.os.events.iter().position(|e| e == "stage3:launch:B").unwrap();
+    assert!(quit_pos < swap_pos && swap_pos < launch_pos, "{:?}", store.os.events);
+}

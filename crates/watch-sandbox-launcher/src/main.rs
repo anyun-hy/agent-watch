@@ -31,6 +31,60 @@ use std::{
     process::{Command, ExitCode},
 };
 
+fn current_user_home_dir() -> Option<PathBuf> {
+    unsafe {
+        let pw = libc::getpwuid(libc::geteuid());
+        if !pw.is_null() && !(*pw).pw_dir.is_null() {
+            let cstr = std::ffi::CStr::from_ptr((*pw).pw_dir);
+            if let Ok(s) = cstr.to_str() {
+                if s.starts_with('/') && !s.chars().any(char::is_control) {
+                    return Some(PathBuf::from(s));
+                }
+            }
+        }
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn target_app_unix_socket_dirs(req: &ControlledLaunchRequest) -> Vec<String> {
+    use agent_watch_core::processes::LaunchTarget;
+    let mut dirs = Vec::new();
+    if let Some(home) = current_user_home_dir() {
+        let candidates: &[&str] = match req.target {
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => &[
+                "Library/Application Support/Claude",
+                ".claude",
+                ".cache/io.darwin.webcache/claude",
+            ],
+            LaunchTarget::ChatgptDesktop
+            | LaunchTarget::CodexDesktop
+            | LaunchTarget::CodexCli => &[
+                "Library/Application Support/Codex",
+                "Library/Application Support/ChatGPT",
+                "Library/Application Support/com.openai.chat",
+                ".codex",
+                ".cache/io.darwin.webcache/openai-legacy",
+            ],
+        };
+        for rel in candidates {
+            let full = home.join(rel);
+            if let Some(s) = full.to_str() {
+                if s.starts_with('/') && !s.chars().any(char::is_control) && !s.contains(['"', '\\']) {
+                    dirs.push(s.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(ref iso) = req.isolated_browser_profile_dir {
+        if iso.starts_with('/') && !iso.chars().any(char::is_control) && !iso.contains(['"', '\\']) {
+            dirs.push(iso.clone());
+        }
+    }
+    dirs
+}
+
 const BYPASS_SHIM_TOOLS: [&str; 4] = ["open", "osascript", "docker", "open-browser"];
 
 fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> String {
@@ -312,10 +366,12 @@ fn main() -> ExitCode {
     };
 
     let isolate_host_process_list = !req.target.cli();
+    let app_unix_socket_dirs = target_app_unix_socket_dirs(&req);
     let capabilities = match network_policy::capabilities_for_request(
         gw_addr,
         &extra_deny_ports,
         &req.extra_deny_read_write_paths,
+        &app_unix_socket_dirs,
         isolate_host_process_list,
         req.block_external_bypasses,
         req.allow_loopback_oauth_callback,

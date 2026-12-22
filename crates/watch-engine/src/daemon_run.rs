@@ -2164,6 +2164,37 @@ impl ProductionChannelStack {
             if let Some(reg) = &self.sandbox_registry {
                 let auto_adopt = self.supervisor.config().auto_adopt_desktop_for_family(family);
                 let verified_tokens = reg.verified_family_tokens(family, delivered_at);
+                // Prune snapshot entries that belonged to a sandboxed instance and already
+                // exited in the kernel between sampler capture and `deliver_event_at`, so normal
+                // shutdown never flashes `unmanaged_existing_processes` or dead-PID receipts.
+                let mut exited_sandbox_pids = std::collections::BTreeSet::new();
+                processes.retain(|token| {
+                    let keep = verified_tokens
+                        .iter()
+                        .any(|verified| verified.same_verified_kernel_identity(token))
+                        || !reg.is_exited_sandbox_family_snapshot_token(
+                            family,
+                            token,
+                            delivered_at,
+                        );
+                    if !keep {
+                        exited_sandbox_pids.insert((
+                            token.pid,
+                            token.start_seconds,
+                            token.start_microseconds,
+                        ));
+                    }
+                    keep
+                });
+                if !exited_sandbox_pids.is_empty() {
+                    desktops.retain(|(d, _, _)| {
+                        !exited_sandbox_pids.contains(&(
+                            d.pid,
+                            d.start_seconds,
+                            d.start_microseconds,
+                        ))
+                    });
+                }
                 for verified in &verified_tokens {
                     if !processes
                         .iter()

@@ -2248,9 +2248,8 @@ impl<O: AccountOs> AccountStore<O> {
                 }
             }
         }
-        if launch_after {
-            self.os.preflight_for_slot(target)?;
-        }
+        // Stage 2: Only after Stage-1 environment, passport, CLI conflict, and slot
+        // integrity checks all pass, safely quit running Claude and swap credentials.
         self.os.quit_claude()?;
         if self.os.claude_running()? {
             return Err(err("claude_restarted", "Claude 尚在运行，未准备资料"));
@@ -2405,8 +2404,9 @@ impl<O: AccountOs> AccountStore<O> {
             // `verify_claude_slot_desktop_cli_consistency`, `CLAUDE_CONFIG_DIR`, and Seatbelt
             // rules all see `target`'s prepared bucket instead of the outgoing slot.
             self.restore_claude_cli_account_snapshot(target, target_was_stored);
+            // Stage 3: Finally launch the controlled target process now that environment
+            // has been verified and slot credentials + CLI bucket are atomically in place.
             if launch_after {
-                self.os.preflight_for_slot(target)?;
                 if self.os.claude_running()? {
                     return Err(err("claude_restarted", "启动前 Claude 重新出现"));
                 }
