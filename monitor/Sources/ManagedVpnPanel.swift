@@ -228,7 +228,7 @@ struct VpnNodesPage: View {
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.mint)
+                .tint(p.blue)
                 .controlSize(.small)
                 .disabled(store.busy)
             }
@@ -673,7 +673,7 @@ struct VpnNodesPage: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.mint)
+                        .tint(p.blue)
                         .controlSize(.small)
                         .disabled(switcher.busy)
                     }
@@ -775,11 +775,11 @@ struct VpnNodesPage: View {
                     } label: {
                         Text(tr("核准当前节点为新基准"))
                             .font(WatchTypography.custom(10.5, weight: .semibold))
-                            .foregroundStyle(p.mint)
+                            .foregroundStyle(p.blue)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(p.mint.opacity(0.14), in: Capsule())
-                            .overlay(Capsule().strokeBorder(p.mint.opacity(0.4), lineWidth: 1))
+                            .background(p.blue.opacity(0.11), in: Capsule())
+                            .overlay(Capsule().strokeBorder(p.blue.opacity(0.32), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(switcher.busy)
@@ -1324,7 +1324,7 @@ struct VpnNodesPage: View {
                                 activateMode(.managed)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(p.mint)
+                            .tint(p.blue)
                             .controlSize(.small)
                             .disabled(store.busy || (store.nodes.isEmpty && !store.isFixture))
                         } else {
@@ -1618,11 +1618,11 @@ struct VpnNodesPage: View {
         let isLive = store.mode == .managed && isSelected && store.runtime?.state == "running"
         let probing = store.probingNodeIDs.contains(node.id)
         let cardBg: Color = isLive
-            ? p.mint.opacity(0.1)
-            : (isSelected ? p.blue.opacity(0.08) : p.elevated.opacity(0.3))
+            ? p.active
+            : (isSelected ? p.elevated.opacity(0.65) : p.elevated.opacity(0.28))
         let cardBorder: Color = isLive
-            ? p.mint.opacity(0.7)
-            : (isSelected ? p.blue.opacity(0.55) : p.border.opacity(0.6))
+            ? p.borderStrong
+            : (isSelected ? p.blue.opacity(0.50) : p.border.opacity(0.65))
 
         return VStack(alignment: .leading, spacing: 4) {
             // Line 1: Active/selected indicator + Node Name + Monospace RTT ms badge

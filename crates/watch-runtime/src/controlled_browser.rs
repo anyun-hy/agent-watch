@@ -104,6 +104,20 @@ pub fn normalize_browser_slot(slot: &str) -> Result<&'static str> {
     }
 }
 
+pub fn normalize_browser_slot_for_ns(webcache_ns: &str, slot: &str) -> Result<String> {
+    if webcache_ns == "antigravity" {
+        let trimmed = slot.trim();
+        if (1..=2).contains(&trimmed.len()) && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Ok(trimmed.to_ascii_uppercase());
+        }
+        return Err(CoreError::new(
+            "invalid_slot",
+            "Antigravity 受控浏览器槽位参数须为有效字母槽位（A–Z）",
+        ));
+    }
+    normalize_browser_slot(slot).map(str::to_owned)
+}
+
 pub fn validate_browser_https_url(url_override: Option<&str>, default_url: &str) -> Result<String> {
     let raw = match url_override {
         Some(v) => v.trim(),
@@ -157,10 +171,10 @@ pub fn slot_profile_dir_path(
     webcache_ns: &str,
     slot: &str,
 ) -> Result<PathBuf> {
-    let norm_slot = normalize_browser_slot(slot)?;
     if !matches!(webcache_ns, "claude" | "openai" | "antigravity") {
         return Err(CoreError::new("invalid_product", "未知受控浏览器容器命名空间"));
     }
+    let norm_slot = normalize_browser_slot_for_ns(webcache_ns, slot)?;
     let secret = load_or_init_slot_hmac_key(storage)?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
     let msg = format!("io.darwin.webcache.slot.v1:{webcache_ns}:{norm_slot}");
@@ -181,10 +195,10 @@ pub fn existing_slot_profile_dir_path(
     webcache_ns: &str,
     slot: &str,
 ) -> Option<PathBuf> {
-    let norm_slot = normalize_browser_slot(slot).ok()?;
     if !matches!(webcache_ns, "claude" | "openai" | "antigravity") {
         return None;
     }
+    let norm_slot = normalize_browser_slot_for_ns(webcache_ns, slot).ok()?;
     let paths = crate::storage::Paths::new(home).ok()?;
     let storage = StateStore::new(paths);
     let key_path = storage.paths.watch().join("state/webcache-slot-key.bin");
@@ -260,13 +274,13 @@ pub fn purge_slot_browser_profile(storage: &StateStore, product: &str, slot: &st
     let Ok(spec) = resolve_product_spec(product) else {
         return;
     };
-    let Ok(norm_slot) = normalize_browser_slot(slot) else {
+    let Ok(norm_slot) = normalize_browser_slot_for_ns(spec.webcache_ns, slot) else {
         return;
     };
-    if slot_browser_is_currently_running(storage, spec.webcache_ns, norm_slot) {
+    if slot_browser_is_currently_running(storage, spec.webcache_ns, &norm_slot) {
         return;
     }
-    let Ok(dir) = slot_profile_dir_path(storage, spec.webcache_ns, norm_slot) else {
+    let Ok(dir) = slot_profile_dir_path(storage, spec.webcache_ns, &norm_slot) else {
         return;
     };
     if storage.guarded(&dir).is_ok()
@@ -709,7 +723,8 @@ where
     S: AuditSystem + ServiceSystem,
 {
     let spec = resolve_product_spec(product)?;
-    let norm_slot = normalize_browser_slot(slot)?;
+    let norm_slot_owned = normalize_browser_slot_for_ns(spec.webcache_ns, slot)?;
+    let norm_slot = norm_slot_owned.as_str();
     let target_url = validate_browser_https_url(url_override, spec.default_url)?;
 
     let _operation = storage.lock("operation", None)?;
@@ -838,9 +853,19 @@ where
             .paths
             .home
             .join("Library/Application Support/ChatGPT"),
+        storage
+            .paths
+            .home
+            .join("Library/Application Support/Antigravity"),
+        storage
+            .paths
+            .home
+            .join("Library/Application Support/Antigravity IDE"),
         storage.paths.home.join(".claude"),
         storage.paths.home.join(".claude.json"),
         storage.paths.home.join(".codex"),
+        storage.paths.home.join(".gemini"),
+        storage.paths.home.join(".antigravity"),
         storage.paths.home.join(".cache/io.darwin.webcache/claude/a"),
         storage.paths.home.join(".cache/io.darwin.webcache/claude/b"),
         storage.paths.home.join(".cache/io.darwin.webcache/claude/c"),

@@ -160,6 +160,7 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
               --disable-quic \
               --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
               --proxy-server="$PROXY_SERVER" \
+              --proxy-bypass-list="<-loopback>" \
               --user-data-dir="$OAUTH_PROFILE_DIR" \
               "$URL" >/dev/null 2>&1 </dev/null &
             exit 0
@@ -486,14 +487,20 @@ fn main() -> ExitCode {
     if let Some(ref cwd) = req.cwd {
         cmd.current_dir(cwd);
     }
+    // Preserve direct loopback IPC (`127.0.0.1`, `localhost`, `::1`) for local app bridges
+    // (e.g. Antigravity's local `language_server` Hub UI & `hostBridgeServer`, OAuth loopback
+    // callbacks, and local MCP stdio/loopback sockets). Kernel Seatbelt (`network_policy.rs`)
+    // already hard-denies `localhost:<vpn_proxy_port>` (`7890`, `7891`, `7897`, `9090`, `1080`,
+    // etc.), so loopback proxy bypass cannot reach any external VPN listener directly.
+    const LOOPBACK_NO_PROXY: &str = "127.0.0.1,localhost,::1";
     cmd.env("HTTP_PROXY", &proxy_url)
         .env("HTTPS_PROXY", &proxy_url)
         .env("ALL_PROXY", &proxy_url)
         .env("http_proxy", &proxy_url)
         .env("https_proxy", &proxy_url)
         .env("all_proxy", &proxy_url)
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy");
+        .env("NO_PROXY", LOOPBACK_NO_PROXY)
+        .env("no_proxy", LOOPBACK_NO_PROXY);
     if let Some(ref shim_dir) = staged_shim_dir {
         let existing_path = std::env::var_os("PATH").unwrap_or_default();
         let mut path_entries = vec![shim_dir.clone()];
@@ -506,6 +513,7 @@ fn main() -> ExitCode {
 
     if req.proxy_adaptation == ProxyAdaptationKind::EnvAndElectronSwitches {
         cmd.arg(format!("--proxy-server={proxy_url}"));
+        cmd.arg("--proxy-bypass-list=<-loopback>");
     }
     if req.desktop_sandbox_compat_no_sandbox {
         cmd.arg("--no-sandbox");

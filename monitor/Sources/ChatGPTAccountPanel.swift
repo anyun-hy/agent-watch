@@ -50,10 +50,10 @@ struct AccountsPlatformSwitcherBar: View {
             if slotObj?.login_state == "token_expired" {
                 return ("槽位 \(slot) · 需重登", "需重登", p.amber)
             }
-            return ("槽位 \(slot) · \(label)", countText, p.mint)
+            return ("槽位 \(slot) · \(label)", countText, p.secondary)
         }
         if let unarch = state?.accounts.first(where: { $0.profile_state == "active_unarchived" }) {
-            return (unarch.account_label ?? "本机已登录 · 待存槽", "待存槽", p.blue)
+            return (unarch.account_label ?? "本机已登录 · 待存槽", "待存槽", p.amber)
         }
         return ("A–D 四槽待命", countText, p.secondary)
     }
@@ -67,10 +67,10 @@ struct AccountsPlatformSwitcherBar: View {
             return ("新号待归槽 · \(un.email)", "待归槽", p.amber)
         }
         if let active = state?.activeAccount {
-            return ("槽位 \(active.slotLetter) · \(active.email)", countText, p.mint)
+            return ("槽位 \(active.slotLetter) · \(active.email)", countText, p.secondary)
         }
         if let importInfo = state?.cockpit_import, importInfo.available, count == 0 {
-            return ("可导入 Cockpit \(importInfo.count) 个账号", "待导入", p.blue)
+            return ("可导入 Cockpit \(importInfo.count) 个账号", "可导入", p.secondary)
         }
         return ("A–D 槽位待命", countText, p.secondary)
     }

@@ -997,12 +997,16 @@ impl<R: ReadRunner> NativeDesktop<R> {
         let extra_deny_read_write_paths = home
             .as_deref()
             .map(|h| {
-                let claude_slot = self.effective_claude_slot(h);
+                let explicit_slot = if spec.target == LaunchTarget::ClaudeDesktop {
+                    Some(self.effective_claude_slot(h))
+                } else {
+                    None
+                };
                 crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
                     spec.target,
                     compat_no_sandbox,
                     h,
-                    Some(claude_slot.as_str()),
+                    explicit_slot.as_deref(),
                 )
             })
             .unwrap_or_default();
@@ -1607,13 +1611,12 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     }
 
     fn active_standalone_cli_pids(&mut self) -> Result<Vec<u32>> {
-        let fam = if matches!(
-            self.desktop.target(),
-            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli
-        ) {
-            "claude"
-        } else {
-            "openai"
+        let fam = match self.desktop.target() {
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => "claude",
+            LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde
+            | LaunchTarget::AntigravityCli => "antigravity",
+            _ => "openai",
         };
         crate::process_exit::active_family_cli_pids(
             &self.desktop.runner,
@@ -1624,13 +1627,12 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     }
 
     fn active_all_cli_and_server_pids(&mut self) -> Result<Vec<u32>> {
-        let fam = if matches!(
-            self.desktop.target(),
-            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli
-        ) {
-            "claude"
-        } else {
-            "openai"
+        let fam = match self.desktop.target() {
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => "claude",
+            LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde
+            | LaunchTarget::AntigravityCli => "antigravity",
+            _ => "openai",
         };
         crate::process_exit::active_family_cli_pids(
             &self.desktop.runner,

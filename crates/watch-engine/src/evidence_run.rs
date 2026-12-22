@@ -250,6 +250,7 @@ fn channel_network_key(store: &StateStore) -> Value {
         frame.pointer("/vpn_supervision/current_epoch"),
         frame.pointer("/egress/claude/ip"),
         frame.pointer("/egress/openai/ip"),
+        frame.pointer("/egress/antigravity/ip"),
     ])
 }
 

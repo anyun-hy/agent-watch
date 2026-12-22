@@ -781,6 +781,45 @@ fn normalize_executable_candidate(raw: &str, kind: AntigravityClientKind) -> Pat
     }
 }
 
+pub fn bundle_root_from_client_path(exe_path: &Path) -> Option<PathBuf> {
+    app_bundle_root_from_exe(exe_path)
+}
+
+pub fn slot_context_for_home(home: &Path) -> (String, Vec<String>) {
+    let mut all_slots: Vec<String> = ["A", "B", "C", "D"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let Ok(paths) = crate::storage::Paths::new(home) else {
+        return ("A".to_string(), all_slots);
+    };
+    let store = StateStore::new(paths);
+    let doc = load_vault(&store);
+    for acct in &doc.accounts {
+        let s = acct.slot.trim().to_ascii_uppercase();
+        if !s.is_empty() && !all_slots.contains(&s) {
+            all_slots.push(s);
+        }
+    }
+    if let Some(ref pending) = doc.pending_fresh_slot {
+        let s = pending.trim().to_ascii_uppercase();
+        if !s.is_empty() && !all_slots.contains(&s) {
+            all_slots.push(s.clone());
+        }
+        if !s.is_empty() {
+            return (s, all_slots);
+        }
+    }
+    let active = doc
+        .current_account_id
+        .as_deref()
+        .and_then(|cid| doc.accounts.iter().find(|a| a.id == cid))
+        .map(|a| a.slot.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "A".to_string());
+    (active, all_slots)
+}
+
 fn app_bundle_root_from_exe(exe_path: &Path) -> Option<PathBuf> {
     for anc in exe_path.ancestors() {
         if anc.extension().and_then(|e| e.to_str()) == Some("app") {
@@ -2198,47 +2237,7 @@ fn remove_isolated_cli_tokens(store: &StateStore, account_id: &str) {
     }
 }
 
-// MARK: - Process Lifecycle: Loopback Debug Arg Preservation, Quit, Hub Reload & Launch
-
-fn capture_safe_loopback_debug_args(pids: &[u32]) -> Vec<String> {
-    let &[pid] = pids else {
-        return Vec::new();
-    };
-    let Ok(out) = Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let cmd = String::from_utf8_lossy(&out.stdout);
-    let mut port = None;
-    let mut addr = None;
-    for tok in cmd.split_whitespace() {
-        if tok == "--" {
-            break;
-        }
-        if let Some(val) = tok.strip_prefix("--remote-debugging-port=") {
-            if val.parse::<u16>().is_ok() {
-                port = Some(tok.to_owned());
-            }
-        } else if let Some(val) = tok.strip_prefix("--remote-debugging-address=") {
-            if matches!(val, "127.0.0.1" | "localhost" | "[::1]") {
-                addr = Some(tok.to_owned());
-            }
-        }
-    }
-    let mut preserved = Vec::new();
-    if let Some(p) = port {
-        preserved.push(p);
-        if let Some(a) = addr {
-            preserved.push(a);
-        }
-    }
-    preserved
-}
+// MARK: - Process Lifecycle: Graceful Quit, Hub Reload & Controlled Terminal Command
 
 fn pid_is_alive(pid: u32) -> bool {
     Command::new("/bin/kill")
@@ -2384,38 +2383,6 @@ fn try_hot_reload_client_hub(kind: AntigravityClientKind, root_pids: &[u32]) -> 
     true
 }
 
-fn launch_desktop_or_ide_app(exe_path: &Path, extra_args: &[String]) -> Result<()> {
-    if let Some(app_bundle) = app_bundle_root_from_exe(exe_path) {
-        let mut cmd = Command::new("/usr/bin/open");
-        cmd.arg("-a").arg(&app_bundle);
-        if !extra_args.is_empty() {
-            cmd.arg("--args");
-            for arg in extra_args {
-                cmd.arg(arg);
-            }
-        }
-        let out = cmd
-            .output()
-            .map_err(|_| agy_err("launch_failed", "调用 macOS open 启动客户端失败"))?;
-        if !out.status.success() {
-            let detail = String::from_utf8_lossy(&out.stderr);
-            return Err(agy_err(
-                "launch_failed",
-                &format!("启动客户端失败：{}", detail.trim()),
-            ));
-        }
-        Ok(())
-    } else {
-        let mut cmd = Command::new(exe_path);
-        for arg in extra_args {
-            cmd.arg(arg);
-        }
-        cmd.spawn()
-            .map(|_| ())
-            .map_err(|_| agy_err("launch_failed", "直接启动自定义客户端可执行文件失败"))
-    }
-}
-
 fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -2436,6 +2403,25 @@ fn build_cli_shell_command(
         .map(str::trim)
         .filter(|s| !s.is_empty() && isolated_home.is_none())
         .map(str::to_owned)
+        .or_else(|| {
+            if isolated_home.is_none() {
+                std::env::current_exe()
+                    .ok()
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n == "watch-engine")
+                    })
+                    .map(|engine| {
+                        format!(
+                            "{} launch --target antigravity-cli --apply",
+                            shell_single_quote(&engine.to_string_lossy())
+                        )
+                    })
+            } else {
+                None
+            }
+        })
         .unwrap_or_else(|| shell_single_quote(&agy_binary.to_string_lossy()));
 
     if let Some(iso_home) = isolated_home {
@@ -2509,6 +2495,7 @@ pub fn switch_account(
     store: &StateStore,
     opts: &AntigravitySwitchOptions,
     preflight_gate: impl FnOnce() -> Result<()>,
+    mut controlled_desktop_launcher: impl FnMut(AntigravityClientKind, &str) -> Result<Value>,
 ) -> Result<Value> {
     let target_id = opts.account_id.trim();
     if target_id.is_empty() {
@@ -2674,7 +2661,7 @@ pub fn switch_account(
             if opts.launch {
                 match opts.client {
                     AntigravityClientKind::Desktop | AntigravityClientKind::Ide => {
-                        launch_desktop_or_ide_app(Path::new(&client_status.resolved_path), &[])?;
+                        let _ = controlled_desktop_launcher(opts.client, &client_status.resolved_path)?;
                     }
                     AntigravityClientKind::Cli => {
                         let cmd_str = build_cli_shell_command(
@@ -2731,15 +2718,11 @@ pub fn switch_account(
     let live_before = observe_live_antigravity_readonly(home, now_secs);
     let _ = auto_write_back_if_needed(&mut doc, live_before.as_ref(), now_secs);
 
-    let mut preserved_debug_args = Vec::new();
     if matches!(opts.client, AntigravityClientKind::Desktop | AntigravityClientKind::Ide)
-        && (opts.launch || !opts.hot_reload)
+        && opts.launch
         && !client_status.running_pids.is_empty()
     {
-        preserved_debug_args = capture_safe_loopback_debug_args(&client_status.running_pids);
-        if opts.launch {
-            graceful_quit_target_client(opts.client, &client_status.running_pids)?;
-        }
+        graceful_quit_target_client(opts.client, &client_status.running_pids)?;
     }
 
     publish_shared_credentials_atomic(home, &target_account, opts.client)?;
@@ -2805,15 +2788,14 @@ pub fn switch_account(
 
     match opts.client {
         AntigravityClientKind::Desktop | AntigravityClientKind::Ide => {
-            launch_desktop_or_ide_app(
-                Path::new(&client_status.resolved_path),
-                &preserved_debug_args,
-            )?;
+            let launch_receipt =
+                controlled_desktop_launcher(opts.client, &client_status.resolved_path)?;
             let mut st = status(store)?;
             st["launched"] = json!(true);
             st["client"] = json!(opts.client.as_str());
+            st["launch_receipt"] = launch_receipt;
             st["message"] = json!(format!(
-                "已完成环境核验、切换至槽位 {} ({}) 并启动 {}",
+                "已完成环境核验、切换至槽位 {} ({}) 并在 Seatbelt 受控网关中启动 {}",
                 target_account.slot,
                 target_account.email,
                 opts.client.display_name()

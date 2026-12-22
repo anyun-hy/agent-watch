@@ -439,7 +439,7 @@ struct StatusBarPopoverView: View {
 
     private var headerSection: some View {
         HStack(alignment: .center, spacing: 8) {
-            AnyunApexMark(size: 20, color: sessionColor, ribbonColor: p.blue)
+            AnyunApexMark(size: 19, color: p.text, ribbonColor: sessionColor)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text("Agent Watch")
                     .font(WatchTypography.section)
@@ -508,7 +508,7 @@ struct StatusBarPopoverView: View {
                 baseFill: p.elevated,
                 hoverFill: p.hover,
                 baseStroke: p.border,
-                hoverStroke: p.blue.opacity(0.45)
+                hoverStroke: p.borderStrong
             )
         )
         .disabled(popoverState.manualRefreshInFlight)
@@ -601,10 +601,10 @@ struct StatusBarPopoverView: View {
         }
         if let asn = store.liveEgress?.asn?.trimmingCharacters(in: .whitespacesAndNewlines), !asn.isEmpty {
             let short = asn.count > 14 ? String(asn.prefix(13)) + "…" : asn
-            return (short, store.liveEgress?.is_hosting == true ? p.amber : p.mint)
+            return (short, store.liveEgress?.is_hosting == true ? p.amber : p.secondary)
         }
         if let asnNum = switcher.currentEnvironment?.display_facts?.online?.asn?.number {
-            return ("AS\(asnNum)", p.blue)
+            return ("AS\(asnNum)", p.secondary)
         }
         return nil
     }
@@ -729,16 +729,16 @@ struct StatusBarPopoverView: View {
                     } label: {
                         Text(tr("核准基准"))
                             .font(WatchTypography.custom(10.5, weight: .semibold))
-                            .foregroundStyle(p.mint)
+                            .foregroundStyle(p.blue)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
                     }
                     .buttonStyle(
                         PopoverPillButtonStyle(
                             cornerRadius: 4.5,
-                            baseFill: p.mint.opacity(0.13),
-                            hoverFill: p.mint.opacity(0.22),
-                            activeStroke: p.mint.opacity(0.42)
+                            baseFill: p.blue.opacity(0.10),
+                            hoverFill: p.blue.opacity(0.18),
+                            activeStroke: p.blue.opacity(0.34)
                         )
                     )
                     .fixedSize()
@@ -871,14 +871,19 @@ struct StatusBarPopoverView: View {
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if let slotTag {
+                            let isPendingSlot = (slotTag == "待归槽" || slotTag == "待存槽")
                             Text(tr(slotTag))
                                 .font(WatchTypography.monoMicro)
-                                .foregroundStyle(slotTag == "待归槽" ? p.amber : p.blue)
+                                .foregroundStyle(isPendingSlot ? p.amber : p.secondary)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(
-                                    (slotTag == "待归槽" ? p.amber : p.blue).opacity(0.12),
+                                    isPendingSlot ? p.amber.opacity(0.09) : p.elevated,
                                     in: RoundedRectangle(cornerRadius: 4)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .strokeBorder(isPendingSlot ? p.amber.opacity(0.24) : p.border, lineWidth: 0.7)
                                 )
                         }
                     }
@@ -976,7 +981,7 @@ struct StatusBarPopoverView: View {
             HStack(spacing: 6) {
                 Image(systemName: page.symbol)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(p.blue)
+                    .foregroundStyle(p.secondary)
                     .frame(width: 14)
                 Text(tr(page.sidebarTitle))
                     .font(WatchTypography.small)
@@ -1004,7 +1009,7 @@ struct StatusBarPopoverView: View {
                 baseFill: p.surface,
                 hoverFill: p.hover,
                 baseStroke: p.border,
-                hoverStroke: p.blue.opacity(0.45)
+                hoverStroke: p.borderStrong
             )
         )
     }
@@ -1066,7 +1071,7 @@ struct StatusBarPopoverView: View {
                     baseFill: p.elevated,
                     hoverFill: p.hover,
                     baseStroke: p.border,
-                    hoverStroke: p.blue.opacity(0.40)
+                    hoverStroke: p.borderStrong
                 )
             )
 

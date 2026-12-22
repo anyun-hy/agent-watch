@@ -81,9 +81,11 @@ pub fn capabilities_for_request(
         caps.add_platform_rule(format!("(allow mach-lookup (global-name \"{service}\"))"))
             .map_err(|error| error.to_string())?;
     }
-    // Chromium / Electron applications (e.g. ChatGPT / Codex / Claude) require
-    // AF_UNIX bind + SingletonSocket connect in system temp folders for ProcessSingleton
-    // locking, and Codex Desktop connects to its own internal MCP tools socket in /tmp.
+    // Chromium / Electron applications (e.g. ChatGPT / Codex / Claude / Antigravity)
+    // require AF_UNIX bind + SingletonSocket connect in system temp folders for
+    // ProcessSingleton locking; Codex Desktop connects to its internal MCP tools socket,
+    // Antigravity `language_server` connects to its internal `exebox-escape` command
+    // sandbox socket, and Antigravity IDE connects to its built-in `vscode-git` IPC socket.
     // Arbitrary /tmp or /var/folders Unix socket relays (e.g. relay.sock) remain denied.
     caps.add_platform_rule("(allow system-socket (socket-domain AF_UNIX))")
         .map_err(|error| error.to_string())?;
@@ -91,14 +93,15 @@ pub fn capabilities_for_request(
         "(allow network-bind (subpath \"/var/folders\") (subpath \"/private/var/folders\") (subpath \"/tmp\") (subpath \"/private/tmp\"))",
     )
     .map_err(|error| error.to_string())?;
-    caps.add_platform_rule(
-        "(allow network-outbound (regex \"^(/private)?/(var/folders|tmp)/.*/SingletonSocket$\"))",
-    )
-    .map_err(|error| error.to_string())?;
-    caps.add_platform_rule(
-        "(allow network-outbound (regex \"^(/private)?/tmp/codex-app-tools-[0-9]+/[^/]+\\.sock\\.mcp$\"))",
-    )
-    .map_err(|error| error.to_string())?;
+    for sock_regex in [
+        "^(/private)?/(var/folders|tmp)/.*/SingletonSocket$",
+        "^(/private)?/tmp/codex-app-tools-[0-9]+/[^/]+\\.sock\\.mcp$",
+        "^(/private)?/tmp/exebox-escape-[0-9]+/escape\\.sock$",
+        "^(/private)?/(var/folders|tmp)/.*/vscode-git-[0-9a-fA-F]+\\.sock$",
+    ] {
+        caps.add_platform_rule(format!("(allow network-outbound (regex \"{sock_regex}\"))"))
+            .map_err(|error| error.to_string())?;
+    }
 
     // Physically sever macOS CoreLocation / locationd IPC and database reads inside
     // all supervised AI clients and controlled browsers so Wi-Fi BSSID geolocation

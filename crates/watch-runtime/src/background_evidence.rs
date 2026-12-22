@@ -201,6 +201,12 @@ pub fn refresh_active_session<S: EvidenceSystem>(
     let channel_bound = SessionStore::channel_processes(&session)?.is_some();
     let desktop = session.desktop.as_ref();
     if !channel_bound && desktop.is_none() {
+        if session
+            .extra
+            .contains_key(crate::session_store::PREARMED_LAUNCH_AT_KEY)
+        {
+            return Ok(json!({"status":"idle","count":0}));
+        }
         return Err(err("evidence_identity_unknown", "受控会话缺少主进程身份"));
     }
     let binding_matches = |s: &Session| if channel_bound {

@@ -16,6 +16,7 @@ struct AntigravityAccountPanel: View {
     @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
 
     @State private var launchRequest: CockpitLaunchRequest?
+    @State private var fastLaunchError: String?
     @State private var fastLaunching = false
     @State private var quittingProcesses = false
     @State private var refreshing = false
@@ -300,13 +301,18 @@ struct AntigravityAccountPanel: View {
                 monitor: monitor,
                 p: p,
                 onCompleted: {
+                    fastLaunchError = nil
                     launchRequest = nil
                     if case .antigravity(_, let s, _) = req, s != nil {
                         onFinishedSwitch?()
                     }
                 },
-                onCancel: { launchRequest = nil },
-                onOpenProtectionSettings: onOpenProtectionSettings
+                onCancel: {
+                    fastLaunchError = nil
+                    launchRequest = nil
+                },
+                onOpenProtectionSettings: onOpenProtectionSettings,
+                initialError: fastLaunchError
             )
             .watchDisplayEnvironment()
         }
@@ -633,6 +639,7 @@ struct AntigravityAccountPanel: View {
 
     private func triggerLaunchRequest(_ req: CockpitLaunchRequest) {
         Task { @MainActor in
+            fastLaunchError = nil
             await ensureAccountSettingsReady(store)
             let targetSlot: String? = {
                 if case .antigravity(_, let s, _) = req {
@@ -685,7 +692,12 @@ struct AntigravityAccountPanel: View {
                 customCommand: nil,
                 clientPath: nil
             )
-            if case .failure = switchRes {
+            if case .failure(let err) = switchRes {
+                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? err.localizedDescription
+                    : store.message
+                fastLaunchError = errMsg
+                localNotice = errMsg
                 launchRequest = req
                 return
             }
@@ -695,6 +707,11 @@ struct AntigravityAccountPanel: View {
         if client == .cli {
             await store.perform(["checkdetail", "--online", "--require-ready", "--target", "antigravity-cli"], refresh: false)
             if store.failure {
+                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !errMsg.isEmpty {
+                    fastLaunchError = errMsg
+                    localNotice = errMsg
+                }
                 launchRequest = req
                 return
             }
@@ -702,7 +719,9 @@ struct AntigravityAccountPanel: View {
             case .success:
                 monitor?.refresh(manual: true)
                 if slot != nil { onFinishedSwitch?() }
-            case .failure:
+            case .failure(let err):
+                fastLaunchError = err.localizedDescription
+                localNotice = err.localizedDescription
                 launchRequest = req
             }
         } else {
@@ -711,7 +730,12 @@ struct AntigravityAccountPanel: View {
                 await store.refreshBackground()
                 monitor?.refresh(manual: true)
                 if slot != nil { onFinishedSwitch?() }
-            case .failure:
+            case .failure(let err):
+                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? err.localizedDescription
+                    : store.message
+                fastLaunchError = errMsg
+                localNotice = errMsg
                 launchRequest = req
             }
         }
@@ -883,7 +907,7 @@ private struct AntigravitySlotCard: View {
             return (isControlledAnyDesktopRunning ? "受控运行中" : "当前生效", p.mint)
         }
         if slot.stored {
-            return ("已存档就绪", p.blue)
+            return ("已存档就绪", p.secondary)
         }
         return ("空槽待绑", p.secondary)
     }
@@ -910,20 +934,20 @@ private struct AntigravitySlotCard: View {
 
     private var credentialBucketStatus: (text: String, color: Color) {
         if isCurrentActive {
-            return ("双端已挂载", p.mint)
+            return ("双端已挂载", p.secondary)
         }
         if slot.stored {
-            return ("加密胶囊已存", p.blue)
+            return ("加密胶囊已存", p.secondary)
         }
         return ("空白隔离桶", p.secondary)
     }
 
     private var agySyncStatus: (text: String, color: Color) {
         if isCurrentActive {
-            return ("agy:当前同步", p.mint)
+            return ("agy:当前同步", p.secondary)
         }
         if slot.stored {
-            return (slot.unified_oauth ? "agy:随槽同步" : "agy:仅IDE凭证", slot.unified_oauth ? p.blue : p.amber)
+            return (slot.unified_oauth ? "agy:随槽同步" : "agy:仅IDE凭证", slot.unified_oauth ? p.secondary : p.amber)
         }
         return ("agy:待分配", p.secondary)
     }
@@ -935,16 +959,16 @@ private struct AntigravitySlotCard: View {
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: slot.slot)
                     .font(WatchTypography.mono.weight(.bold))
-                    .foregroundStyle(isCurrentActive ? (p.dark ? Color.black : Color.white) : (hasAccountIdentity ? p.blue : p.secondary))
+                    .foregroundStyle(isCurrentActive ? Color.white : (hasAccountIdentity ? p.text : p.secondary))
                     .frame(width: 25, height: 25)
                     .background(
-                        isCurrentActive ? p.mint : (hasAccountIdentity ? p.blue.opacity(0.14) : p.elevated),
+                        isCurrentActive ? p.accentBadgeFill : (hasAccountIdentity ? p.elevated : p.elevated.opacity(0.6)),
                         in: RoundedRectangle(cornerRadius: 6)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
                             .strokeBorder(
-                                isCurrentActive ? Color.clear : (hasAccountIdentity ? p.blue.opacity(0.35) : p.border.opacity(0.65)),
+                                isCurrentActive ? p.borderStrong.opacity(0.45) : (hasAccountIdentity ? p.borderStrong : p.border.opacity(0.65)),
                                 lineWidth: 1
                             )
                     )
@@ -971,10 +995,11 @@ private struct AntigravitySlotCard: View {
                 if let plan = slot.plan_type, !plan.isEmpty {
                     Text(plan)
                         .font(WatchTypography.monoSmall.weight(.semibold))
-                        .foregroundStyle(p.blue)
+                        .foregroundStyle(p.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(p.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.border.opacity(0.85), lineWidth: 1))
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
@@ -1032,13 +1057,13 @@ private struct AntigravitySlotCard: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            isCurrentActive ? p.mint.opacity(0.07) : (hasAccountIdentity ? p.surface : p.background.opacity(0.55)),
+            hasAccountIdentity ? p.surface : p.background.opacity(0.55),
             in: RoundedRectangle(cornerRadius: 10)
         )
         .overlay {
             if hasAccountIdentity {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isCurrentActive ? p.mint.opacity(0.58) : p.border.opacity(0.78), lineWidth: isCurrentActive ? 1.5 : 1)
+                    .strokeBorder(isCurrentActive ? p.borderStrong : p.border, lineWidth: isCurrentActive ? 1.25 : 1)
             } else {
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(p.border.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
@@ -1132,7 +1157,7 @@ private struct AntigravitySlotCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(desktopUnmanaged ? p.amber : (desktopControlled ? p.secondary : p.mint))
+            .tint(desktopUnmanaged ? p.amber : (desktopControlled ? p.secondary : p.blue))
             .controlSize(.small)
             .disabled(desktopControlled || isLaunchBusy)
             .help(tr("先核验出口与环境门禁，再在 Seatbelt 受控网关 (:1023) 中启动 Antigravity 桌面端"))

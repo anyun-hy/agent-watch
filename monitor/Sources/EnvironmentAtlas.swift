@@ -325,8 +325,8 @@ struct EnvironmentAtlasPlate: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(p.mint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.mint.opacity(0.28), lineWidth: 1))
+                    .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border, lineWidth: 1))
                 }
             }
             Divider().padding(.vertical, compact ? 1 : 2)

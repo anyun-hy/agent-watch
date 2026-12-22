@@ -2898,7 +2898,11 @@ impl ChannelSupervisor {
                     .and_then(Value::as_str),
             );
             let mem = self.session_baseline_geo.get(&s.session_id);
-            let prod = if family == "claude" { "claude" } else { "chatgpt" };
+            let prod = match family {
+                "claude" => "claude",
+                "antigravity" => "antigravity",
+                _ => "chatgpt",
+            };
             let slot_passport = agent_watch_core::account::ACCOUNT_SLOTS
                 .into_iter()
                 .find_map(|slot| crate::slot_passport_store::read_slot_passport(&self.storage, prod, slot))
@@ -3360,7 +3364,11 @@ impl ChannelSupervisor {
             request_id: self.next_audit_request_id,
             family: family.into(),
             target: if !has_managed_desktop && has_managed_process {
-                if family == "claude" { LaunchTarget::ClaudeCli } else { LaunchTarget::CodexCli }
+                match family {
+                    "claude" => LaunchTarget::ClaudeCli,
+                    "antigravity" => LaunchTarget::AntigravityCli,
+                    _ => LaunchTarget::CodexCli,
+                }
             } else {
                 PolicyCatalog::family(family).and_then(PolicyCatalog::guard_target).unwrap_or_default()
             },

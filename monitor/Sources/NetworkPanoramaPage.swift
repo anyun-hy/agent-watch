@@ -728,15 +728,15 @@ struct NetworkPanoramaPage: View {
                         Text(tr(passedLabel))
                             .font(WatchTypography.custom(11.5, weight: .semibold))
                     }
-                    .foregroundStyle(p.mint)
+                    .foregroundStyle(p.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(p.mint.opacity(0.14), in: Capsule())
+                    .background(p.elevated, in: Capsule())
                 }
             }
             Text(tr(title))
                 .font(WatchTypography.bodyStrong)
-                .foregroundStyle(passed ? p.mint : p.text)
+                .foregroundStyle(p.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
             Text(tr(subtitle))
@@ -748,13 +748,13 @@ struct NetworkPanoramaPage: View {
         .padding(13)
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
         .background(
-            selected ? p.blue.opacity(0.06) : (passed ? p.mint.opacity(0.05) : p.surface),
+            selected ? p.active : p.surface,
             in: RoundedRectangle(cornerRadius: 11)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 11)
                 .strokeBorder(
-                    selected ? p.blue : (passed ? p.mint.opacity(0.52) : tint.opacity(0.32)),
+                    selected ? p.blue : (passed ? p.border : tint.opacity(0.38)),
                     lineWidth: selected ? 1.5 : 1
                 )
         )

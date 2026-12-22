@@ -239,7 +239,7 @@ struct AppUpdateCenterSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.mint)
+                .tint(p.blue)
                 .disabled(isLocked || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
             } else {
                 Button {
@@ -283,8 +283,8 @@ struct AppUpdateCenterSheet: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.mint.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.mint.opacity(0.28), lineWidth: 1))
+        .background(p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border, lineWidth: 1))
     }
 
     private var stageTitles: [String] {

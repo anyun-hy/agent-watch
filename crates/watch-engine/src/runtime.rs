@@ -1104,7 +1104,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 push_time(&mut candidates, existing_confirmed.get("confirmed_at"));
                 push_time(&mut candidates, existing_confirmed.get("ip_first_seen_at"));
             }
-            for family in ["claude", "openai"] {
+            for family in ["claude", "openai", "antigravity"] {
                 let session_path = storage.paths.session_for(family);
                 if let Ok(session) = storage.read_json(&session_path, Value::Null) {
                     let state = session.get("state").and_then(Value::as_str).unwrap_or("");
@@ -1124,14 +1124,14 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             let _ = storage.atomic_json(&history_path, &json!(scrubbed));
         }
 
-        // 无条件将处于 locked（或 ended）的 Claude 与 OpenAI 会话解锁重置为 ended（哪怕同 IP 也 100% 解锁）
-        for family in ["claude", "openai"] {
+        // 无条件将处于 locked（或 ended）的三平台会话解锁重置为 ended（哪怕同 IP 也 100% 解锁）
+        for family in ["claude", "openai", "antigravity"] {
             let lock_name = if family == "claude" {
-                "session-guard"
+                "session-guard".to_string()
             } else {
-                "session-guard-openai"
+                format!("session-guard-{family}")
             };
-            let _session_lock = storage.lock(lock_name, None).ok();
+            let _session_lock = storage.lock(&lock_name, None).ok();
             let session_path = storage.paths.session_for(family);
             if session_path.is_file() {
                 if let Ok(mut session) = storage.read_json(&session_path, Value::Null) {
@@ -1343,6 +1343,35 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     }
                 }
                 Ok(())
+            },
+            |client_kind, resolved_exe_path| {
+                let target = match client_kind {
+                    AntigravityClientKind::Ide => {
+                        agent_watch_core::processes::LaunchTarget::AntigravityIde
+                    }
+                    _ => agent_watch_core::processes::LaunchTarget::AntigravityDesktop,
+                };
+                let default_bundle = match client_kind {
+                    AntigravityClientKind::Ide => "/Applications/Antigravity IDE.app",
+                    _ => "/Applications/Antigravity.app",
+                };
+                if let Some(bundle_root) =
+                    antigravity::bundle_root_from_client_path(std::path::Path::new(resolved_exe_path))
+                        .filter(|b| b.to_str() != Some(default_bundle))
+                {
+                    desktop.select_target_source(target, &bundle_root)?;
+                } else {
+                    desktop.select_target(target)?;
+                }
+                let mut desktop_runtime = DesktopRuntime {
+                    desktop: &mut desktop,
+                    network: host.network.clone(),
+                    system: &mut host,
+                    storage: storage.clone(),
+                    started: Instant::now(),
+                    cli: None,
+                };
+                Controller::new(storage.clone()).launch(&mut desktop_runtime)
             })?;
             return Ok(Some(OperationOutcome::Receipt(res)));
         }

@@ -22,24 +22,25 @@ enum WatchTypography {
 
 struct Palette {
     let dark: Bool
-    // High-contrast, low-glare slate tokens designed for dense engineer telemetry
-    // in both light and dark macOS appearances.
-    var background: Color { color(0x181F27, 0xF7F9FB) }
-    var sidebar: Color { color(0x141A21, 0xF0F3F7) }
-    var surface: Color { color(0x1F2833, 0xFFFFFF) }
-    var elevated: Color { color(0x25303D, 0xF2F5F9) }
-    var hover: Color { color(0x2B3847, 0xE8EEF5) }
-    var active: Color { color(0x2F4054, 0xDFE8F3) }
-    var graphBackground: Color { color(0x1B232D, 0xF9FBFD) }
-    var border: Color { color(0x313F4F, 0xD8E0E9) }
-    var borderStrong: Color { color(0x425368, 0xC2CEDB) }
-    var text: Color { color(0xE6EDF5, 0x18222D) }
-    var secondary: Color { color(0x9FB0C2, 0x52606E) }
-    var tertiary: Color { color(0x6E8094, 0x7B8896) }
-    var mint: Color { color(0x34D399, 0x057A55) }
-    var blue: Color { color(0x60A5FA, 0x2563EB) }
-    var amber: Color { color(0xFBBF24, 0x9A5B00) }
-    var red: Color { color(0xF87171, 0xC81E1E) }
+    // Low-glare neutral Graphite / Obsidian Zinc tokens with a single restrained
+    // slate-indigo interactive accent and muted semantic dots for long-session clarity.
+    var background: Color { color(0x111214, 0xF4F5F7) }
+    var sidebar: Color { color(0x151619, 0xECEEF1) }
+    var surface: Color { color(0x181A1E, 0xFAFBFD) }
+    var elevated: Color { color(0x202328, 0xEFF1F4) }
+    var hover: Color { color(0x262A31, 0xE7EAEF) }
+    var active: Color { color(0x2B2F37, 0xE1E5EC) }
+    var graphBackground: Color { color(0x14161A, 0xF6F7F9) }
+    var border: Color { color(0x282B32, 0xE1E4E8) }
+    var borderStrong: Color { color(0x363A44, 0xCBD0D8) }
+    var text: Color { color(0xECEEF2, 0x181A1F) }
+    var secondary: Color { color(0x949AA6, 0x5C626E) }
+    var tertiary: Color { color(0x686E7A, 0x8A909C) }
+    var mint: Color { color(0x30A46C, 0x18794E) }
+    var blue: Color { color(0x6E8EF5, 0x3B5CCC) }
+    var amber: Color { color(0xE5A000, 0xAD5700) }
+    var red: Color { color(0xE5484D, 0xC52828) }
+    var accentBadgeFill: Color { color(0x2A2E37, 0x1F232B) }
 
     func color(_ night: UInt32, _ day: UInt32) -> Color {
         let value = dark ? night : day
@@ -89,10 +90,10 @@ struct Badge: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .foregroundStyle(color)
-        .background(color.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+        .background(color.opacity(0.075), in: RoundedRectangle(cornerRadius: 5))
         .overlay(
             RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(color.opacity(0.28), lineWidth: 0.8)
+                .strokeBorder(color.opacity(0.19), lineWidth: 0.8)
         )
         .accessibilityElement(children: .combine)
     }
@@ -106,8 +107,8 @@ struct MonospaceTag: View {
 
     var body: some View {
         let fg = tint ?? p.secondary
-        let bg = tint != nil ? fg.opacity(0.11) : p.elevated
-        let stroke = tint != nil ? fg.opacity(0.28) : p.border
+        let bg = tint != nil ? fg.opacity(0.075) : p.elevated
+        let stroke = tint != nil ? fg.opacity(0.19) : p.border
         Text(text)
             .font(WatchTypography.monoMicro)
             .monospacedDigit()
@@ -153,12 +154,12 @@ struct TelemetryPill: View {
 
     private func pillContent(interactive: Bool) -> some View {
         let bgFill: Color = {
-            if isSelected { return p.blue.opacity(p.dark ? 0.16 : 0.10) }
+            if isSelected { return p.active }
             if interactive && isHovered { return p.hover }
             return p.elevated
         }()
         let borderColor: Color = {
-            if isSelected { return p.blue.opacity(0.55) }
+            if isSelected { return p.borderStrong }
             if interactive && isHovered { return p.borderStrong }
             return p.border
         }()
@@ -195,7 +196,7 @@ struct TelemetryPill: View {
             if interactive {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(isHovered ? p.blue : p.tertiary)
+                    .foregroundStyle(isHovered ? p.text : p.tertiary)
             }
         }
         .padding(.horizontal, 8.5)
@@ -236,7 +237,7 @@ struct EngineerPanelHeader<Trailing: View>: View {
             if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(p.blue)
+                    .foregroundStyle(p.secondary)
             }
             Text(tr(title))
                 .font(WatchTypography.captionStrong)
@@ -395,10 +396,10 @@ struct InlineNotice: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
-        .background(tint.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 8))
+        .background(tint.opacity(p.dark ? 0.09 : 0.06), in: RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+                .strokeBorder(tint.opacity(0.22), lineWidth: 1)
         )
     }
 }

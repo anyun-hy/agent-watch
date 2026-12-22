@@ -375,12 +375,14 @@ struct UnifiedProductAccountCard: View {
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
     var onOpenProtectionSettings: (() -> Void)? = nil
+    var initialError: String? = nil
     var onFinishedSwitch: (() -> Void)? = nil
     var embeddedInWorkspace: Bool = false
 
     @AppStorage("accountsWorkspacePlatformTab") private var workspacePlatformTab = "claude"
     @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
     @State private var launchRequest: CockpitLaunchRequest?
+    @State private var fastLaunchError: String?
     @State private var fastLaunching = false
     @State private var quittingProcesses = false
     @State private var bindingSlotID: String?
@@ -698,13 +700,18 @@ struct UnifiedProductAccountCard: View {
                 monitor: monitor,
                 p: p,
                 onCompleted: {
+                    fastLaunchError = nil
                     launchRequest = nil
                     if case .switchAndLaunch = req {
                         onFinishedSwitch?()
                     }
                 },
-                onCancel: { launchRequest = nil },
-                onOpenProtectionSettings: onOpenProtectionSettings
+                onCancel: {
+                    fastLaunchError = nil
+                    launchRequest = nil
+                },
+                onOpenProtectionSettings: onOpenProtectionSettings,
+                initialError: fastLaunchError
             )
             .watchDisplayEnvironment()
         }
@@ -848,6 +855,7 @@ struct UnifiedProductAccountCard: View {
 
     private func triggerLaunchRequest(_ req: CockpitLaunchRequest) {
         Task { @MainActor in
+            fastLaunchError = nil
             await ensureAccountSettingsReady(store)
             let targetSlot: String? = {
                 if case .switchAndLaunch(_, let s, _) = req { return s }
@@ -887,6 +895,11 @@ struct UnifiedProductAccountCard: View {
             let args = GraphLaunchTarget(product: prod).arguments
             await store.perform(args)
             if store.failure {
+                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !errMsg.isEmpty {
+                    fastLaunchError = errMsg
+                    localNotice = errMsg
+                }
                 launchRequest = req
             } else {
                 monitor?.refresh(manual: true)
@@ -896,13 +909,20 @@ struct UnifiedProductAccountCard: View {
             let targetArg = prod == .claude ? "claude-cli" : "codex-cli"
             await store.perform(["checkdetail", "--online", "--require-ready", "--target", targetArg], refresh: false)
             if store.failure {
+                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !errMsg.isEmpty {
+                    fastLaunchError = errMsg
+                    localNotice = errMsg
+                }
                 launchRequest = req
                 return
             }
             switch store.launchControlledCLIInTerminal(prod, preferredTerminal: preferredTerminal) {
             case .success:
                 monitor?.refresh(manual: true)
-            case .failure:
+            case .failure(let err):
+                fastLaunchError = err.localizedDescription
+                localNotice = err.localizedDescription
                 launchRequest = req
             }
 
@@ -914,6 +934,11 @@ struct UnifiedProductAccountCard: View {
             }
             await store.refreshBackground()
             if store.failure {
+                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !errMsg.isEmpty {
+                    fastLaunchError = errMsg
+                    localNotice = errMsg
+                }
                 launchRequest = req
             } else {
                 monitor?.refresh(manual: true)
@@ -1437,7 +1462,7 @@ private struct CockpitSlotCard: View {
             return (isTokenExpired ? "令牌失效 · 需重登" : "本机已登录 · 待存槽", p.amber)
         }
         if isArchived {
-            return ("已存档就绪", p.blue)
+            return ("已存档就绪", p.secondary)
         }
         return ("空槽待绑", p.secondary)
     }
@@ -1470,13 +1495,13 @@ private struct CockpitSlotCard: View {
 
     private var cacheBucketStatus: (text: String, color: Color) {
         if isCurrentActive && isArchived {
-            return ("独立桶已挂载", p.mint)
+            return ("独立桶已挂载", p.secondary)
         }
         if isCurrentActive || isUnarchivedActive {
             return ("活动桶待归档", p.amber)
         }
         if isArchived {
-            return ("加密胶囊已存", p.blue)
+            return ("加密胶囊已存", p.secondary)
         }
         return ("空白隔离桶", p.secondary)
     }
@@ -1485,13 +1510,13 @@ private struct CockpitSlotCard: View {
         if product == .claude {
             switch slot.cli_sync_state ?? "empty" {
             case "synced":
-                return ("CLI:已同步", p.mint, false)
+                return ("CLI:已同步", p.secondary, false)
             case "cli_token_missing":
                 return ("CLI:待登令牌", p.amber, false)
             case "cli_unauthenticated":
                 return ("CLI:待首次登录", p.secondary, false)
             case "desktop_unauthenticated":
-                return ("CLI:仅CLI已登", p.blue, false)
+                return ("CLI:仅CLI已登", p.secondary, false)
             case "mismatch":
                 return ("CLI:⚠异号", p.red, true)
             default:
@@ -1502,10 +1527,10 @@ private struct CockpitSlotCard: View {
                 if isTokenExpired {
                     return ("Codex:令牌失效(需重登)", p.amber, false)
                 }
-                return ("Codex:当前同步", p.mint, false)
+                return ("Codex:当前同步", p.secondary, false)
             }
             if isArchived {
-                return ("Codex:随槽同步", p.blue, false)
+                return ("Codex:随槽同步", p.secondary, false)
             }
             if isUnarchivedActive {
                 return ("Codex:待存槽", p.amber, false)
@@ -1525,16 +1550,16 @@ private struct CockpitSlotCard: View {
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: slot.id)
                     .font(WatchTypography.mono.weight(.bold))
-                    .foregroundStyle(isCurrentActive ? (p.dark ? Color.black : Color.white) : (hasAccountIdentity ? p.blue : p.secondary))
+                    .foregroundStyle(isCurrentActive ? Color.white : (hasAccountIdentity ? p.text : p.secondary))
                     .frame(width: 25, height: 25)
                     .background(
-                        isCurrentActive ? p.mint : (hasAccountIdentity ? p.blue.opacity(0.14) : p.elevated),
+                        isCurrentActive ? p.accentBadgeFill : (hasAccountIdentity ? p.elevated : p.elevated.opacity(0.6)),
                         in: RoundedRectangle(cornerRadius: 6)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
                             .strokeBorder(
-                                isCurrentActive ? Color.clear : (hasAccountIdentity ? p.blue.opacity(0.35) : p.border.opacity(0.65)),
+                                isCurrentActive ? p.borderStrong.opacity(0.45) : (hasAccountIdentity ? p.borderStrong : p.border.opacity(0.65)),
                                 lineWidth: 1
                             )
                     )
@@ -1551,10 +1576,11 @@ private struct CockpitSlotCard: View {
                 if let plan = slot.plan_type, !plan.isEmpty {
                     Text(plan)
                         .font(WatchTypography.monoSmall.weight(.semibold))
-                        .foregroundStyle(p.blue)
+                        .foregroundStyle(p.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(p.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 5))
+                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.border.opacity(0.85), lineWidth: 1))
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
@@ -1619,13 +1645,13 @@ private struct CockpitSlotCard: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            isCurrentActive ? p.mint.opacity(0.07) : (hasAccountIdentity ? p.surface : p.background.opacity(0.55)),
+            hasAccountIdentity ? p.surface : p.background.opacity(0.55),
             in: RoundedRectangle(cornerRadius: 10)
         )
         .overlay {
             if hasAccountIdentity {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isCurrentActive ? p.mint.opacity(0.58) : p.border.opacity(0.78), lineWidth: isCurrentActive ? 1.5 : 1)
+                    .strokeBorder(isCurrentActive ? p.borderStrong : p.border, lineWidth: isCurrentActive ? 1.25 : 1)
             } else {
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(p.border.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
@@ -1744,7 +1770,7 @@ private struct CockpitSlotCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amber : (isDesktopRunning ? p.secondary : p.mint))
+            .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amber : (isDesktopRunning ? p.secondary : p.blue))
             .controlSize(.small)
             .disabled(isDesktopRunning || isLaunchBusy)
             .help(tr("先核验出口与环境门禁，再挂载当前槽位凭据，最后在 Seatbelt 沙箱中启动 \(desktopBrandName) 桌面端"))
@@ -1934,6 +1960,7 @@ struct MandatoryLaunchPreflightSheet: View {
     let onCompleted: () -> Void
     let onCancel: () -> Void
     var onOpenProtectionSettings: (() -> Void)? = nil
+    var initialError: String? = nil
 
     private static let egressGateIDs: Set<String> = [
         "egress", "ip_history", "timezone", "locale", "ipv6", "language", "location", "browser_location", "asn"
@@ -2304,10 +2331,10 @@ struct MandatoryLaunchPreflightSheet: View {
                     .disabled(!allGatesPassed || isSelfHealingBusy)
                 }
                 .padding(10)
-                .background((isFreshLogin ? p.mint : p.blue).opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder((isFreshLogin ? p.mint : p.blue).opacity(0.40), lineWidth: 1)
+                        .strokeBorder(p.border, lineWidth: 1)
                 )
             }
 
@@ -2353,7 +2380,7 @@ struct MandatoryLaunchPreflightSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(allGatesPassed ? p.mint : p.secondary)
+                .tint(allGatesPassed ? p.blue : p.secondary)
                 .disabled(!allGatesPassed || executing)
                 .keyboardShortcut(.defaultAction)
             }
@@ -2363,26 +2390,32 @@ struct MandatoryLaunchPreflightSheet: View {
         .background(p.background)
         .foregroundStyle(p.text)
         .task {
+            if let initialError, !initialError.isEmpty, actionError == nil {
+                actionError = initialError
+            }
+            let preserveErr = (initialError?.isEmpty == false)
             await ensureAccountSettingsReady(store)
             if store.isFixture {
                 if let s = resolvedTargetSlotID {
                     slotCheck = await store.checkSlotPassport(product, slot: s, liveIntel: monitor?.ipIntel.currentReport)
                 }
                 if activeEvaluation == nil {
-                    await runLivePreflightCheck(forceLeakRefresh: false)
+                    await runLivePreflightCheck(forceLeakRefresh: false, preserveInitialError: preserveErr)
                 }
             } else {
-                await runLivePreflightCheck(forceLeakRefresh: false)
+                await runLivePreflightCheck(forceLeakRefresh: false, preserveInitialError: preserveErr)
             }
         }
     }
 
     // MARK: - Live Preflight Verification & 1-Click Self-Healing Actions
 
-    private func runLivePreflightCheck(forceLeakRefresh: Bool = false) async {
+    private func runLivePreflightCheck(forceLeakRefresh: Bool = false, preserveInitialError: Bool = false) async {
         guard !checking else { return }
         checking = true
-        actionError = nil
+        if !preserveInitialError {
+            actionError = nil
+        }
         await ensureAccountSettingsReady(store)
         monitor?.ipIntel.queryCurrentExit(force: forceLeakRefresh)
         if let leakChecks = monitor?.leakChecks {
@@ -3567,6 +3600,7 @@ struct ProductLaunchConfigSheet: View {
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
     var onOpenProtectionSettings: (() -> Void)? = nil
+    var initialError: String? = nil
     var onOpenTokenImport: (() -> Void)? = nil
     let onClose: () -> Void
 
@@ -4185,7 +4219,7 @@ struct SlotPassportBindSheet: View {
                     Text(saving ? "正在绑定…" : "绑定当前环境至槽位 \(slotID)")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.mint)
+                .tint(p.blue)
                 .disabled(saving || (liveIP?.isEmpty != false && !store.isFixture))
             }
         }

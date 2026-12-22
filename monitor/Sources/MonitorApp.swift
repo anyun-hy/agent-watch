@@ -112,7 +112,7 @@ struct MonitorView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
-                            .tint(p.mint)
+                            .tint(p.blue)
                             .disabled(store.restartingForUpdate || switcher.busy || switcher.isFixture)
                         } else {
                             Button("查看更新说明与升级…") {
@@ -392,8 +392,8 @@ struct MonitorView: View {
         return Button { store.page = page } label: {
             HStack(spacing: 8) {
                 Image(systemName: page.symbol)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(p.blue)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? p.text : p.secondary)
                     .frame(width: 17, height: 17)
                     .accessibilityHidden(true)
                 Text(tr(page.sidebarTitle))
@@ -436,17 +436,13 @@ struct MonitorView: View {
             HStack(spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [p.mint, p.blue],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .fill(p.accentBadgeFill)
                         .frame(width: 28, height: 28)
-                    Text("A")
-                        .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(p.borderStrong.opacity(0.55), lineWidth: 0.8)
+                        )
+                    AnyunApexMark(size: 15.5, color: .white, ribbonColor: .white.opacity(0.88))
                 }
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text("Agent Watch")
@@ -597,7 +593,7 @@ struct MonitorView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             HStack(spacing: 5) {
-                AnyunApexMark(size: 12, color: p.mint.opacity(0.88), ribbonColor: p.blue.opacity(0.88))
+                AnyunApexMark(size: 12, color: p.secondary.opacity(0.85), ribbonColor: p.secondary.opacity(0.55))
                 Text("© 2026 Anyun")
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)

@@ -86,9 +86,21 @@ impl DesktopManagedEntrySpec {
     /// Returns true when this desktop bundle requires the controlled network
     /// sandbox compatibility mode (`B2`: outer `nono` Seatbelt network confinement
     /// + Keychain Mach allow + canonicalized sensitive directory deny + `--no-sandbox`).
+    ///
+    /// Both `Antigravity` (`com.google.antigravity`) and `Antigravity IDE`
+    /// (`com.google.antigravity-ide`) spawn Chromium GPU/Network helpers whose inner
+    /// `SeatbeltExecServer::InitializeSandbox()` (`sandbox_init_with_parameters`) is
+    /// rejected by XNU once `watch-sandbox-launcher` applies the outer `nono` Seatbelt,
+    /// causing Electron to abort before `app.whenReady()` unless `--no-sandbox` is passed.
     pub fn requires_no_sandbox_compat(&self) -> bool {
-        self.target_bundle_id == "com.openai.codex"
-            && Self::bundle_has_aperitif_components(&self.target_bundle_path)
+        matches!(
+            self.target,
+            LaunchTarget::AntigravityDesktop | LaunchTarget::AntigravityIde
+        ) || matches!(
+            self.target_bundle_id.as_str(),
+            "com.google.antigravity" | "com.google.antigravity-ide"
+        ) || (self.target_bundle_id == "com.openai.codex"
+            && Self::bundle_has_aperitif_components(&self.target_bundle_path))
     }
 
     /// Kernel Seatbelt `file-read*` / `file-write*` deny paths enforced for EVERY
@@ -133,6 +145,8 @@ impl DesktopManagedEntrySpec {
             "Applications/Claude (Controlled).app",
             "Applications/ChatGPT (Controlled).app",
             "Applications/Codex (Controlled).app",
+            "Applications/Antigravity (Controlled).app",
+            "Applications/Antigravity IDE (Controlled).app",
             "Library/Logs/AgentWatch",
             "Library/Logs/AgentWatchInstaller",
             "Library/Logs/ClaudeWatch",
@@ -257,6 +271,26 @@ impl DesktopManagedEntrySpec {
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
                 ]);
+                let (active_agy_slot, all_agy_slots) =
+                    crate::accounts::antigravity::slot_context_for_home(home);
+                let cur_agy_slot = explicit_slot
+                    .map(str::trim)
+                    .filter(|s| (1..=2).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic()))
+                    .map(str::to_ascii_uppercase)
+                    .unwrap_or(active_agy_slot);
+                for slot_label in all_agy_slots {
+                    if slot_label != cur_agy_slot && dynamic_abs_denies.len() < 48 {
+                        if let Some(browser_dir) =
+                            crate::controlled_browser::existing_slot_profile_dir_path(
+                                home,
+                                "antigravity",
+                                &slot_label,
+                            )
+                        {
+                            dynamic_abs_denies.push(browser_dir);
+                        }
+                    }
+                }
             }
         }
         if compat_no_sandbox {
@@ -988,10 +1022,18 @@ mod vault_deny_tests {
             LaunchTarget::ChatgptDesktop,
             LaunchTarget::CodexDesktop,
             LaunchTarget::CodexCli,
+            LaunchTarget::AntigravityDesktop,
+            LaunchTarget::AntigravityIde,
+            LaunchTarget::AntigravityCli,
         ] {
             let paths = DesktopManagedEntrySpec::target_deny_read_write_paths(
                 target,
-                target == LaunchTarget::ChatgptDesktop,
+                matches!(
+                    target,
+                    LaunchTarget::ChatgptDesktop
+                        | LaunchTarget::AntigravityDesktop
+                        | LaunchTarget::AntigravityIde
+                ),
                 home,
             );
             assert!(paths.contains(&"/Users/tester/.cache/io.darwin.prefetch".to_string()));
@@ -1021,6 +1063,17 @@ mod vault_deny_tests {
                     assert!(paths.contains(&"/Users/tester/.claude.json".to_string()));
                     assert!(paths.contains(&"/Users/tester/.claude/projects".to_string()));
                 }
+            } else if matches!(
+                target,
+                LaunchTarget::AntigravityDesktop
+                    | LaunchTarget::AntigravityIde
+                    | LaunchTarget::AntigravityCli
+            ) {
+                assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude".to_string()));
+                assert!(paths.contains(&"/Users/tester/.claude.json".to_string()));
+                assert!(paths.contains(&"/Users/tester/.codex".to_string()));
+                assert!(paths.contains(&"/Users/tester/Library/Application Support/Codex".to_string()));
+                assert!(!paths.contains(&"/Users/tester/Library/Application Support/Antigravity".to_string()));
             } else {
                 assert!(paths.contains(&"/Users/tester/Library/Application Support/Claude".to_string()));
                 assert!(paths.contains(&"/Users/tester/.claude.json".to_string()));
