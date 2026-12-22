@@ -237,13 +237,16 @@ private final class IpIntelRunner: @unchecked Sendable {
         var args = query.isEmpty ? ["ip-intel"] : ["ip-intel", "--ip", query]
         if force { args.append("--refresh") }
         task.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        env["CW_UI_LANG"] = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+        task.environment = env
         task.standardOutput = out
         task.standardError = FileHandle.nullDevice
 
         lock.lock()
         if cancelled {
             lock.unlock()
-            return .failure(query: query, message: "查询已取消")
+            return .failure(query: query, message: tr("查询已取消"))
         }
         process = task
         do {
@@ -387,13 +390,16 @@ final class BgpTopologyRunner: @unchecked Sendable {
         if !queryDate.isEmpty && queryDate != "live" { args += ["--date", queryDate] }
         if force { args.append("--refresh") }
         task.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        env["CW_UI_LANG"] = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+        task.environment = env
         task.standardOutput = out
         task.standardError = FileHandle.nullDevice
 
         lock.lock()
         if cancelled {
             lock.unlock()
-            return .failure(ip: queryIP, message: "BGP 拓扑查询已取消")
+            return .failure(ip: queryIP, message: tr("BGP 拓扑查询已取消"))
         }
         process = task
         do {

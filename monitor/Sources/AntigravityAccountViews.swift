@@ -387,7 +387,7 @@ struct AntigravityAccountPanel: View {
                 set: { if !$0 { confirmUnbindSlot = nil } }
             )
         ) {
-            Button("取消", role: .cancel) { confirmUnbindSlot = nil }
+            Button(tr("取消"), role: .cancel) { confirmUnbindSlot = nil }
             if let target = confirmUnbindSlot {
                 Button(tr("确认解绑槽位 \(target.slot)"), role: .destructive) {
                     confirmUnbindSlot = nil
@@ -443,7 +443,7 @@ struct AntigravityAccountPanel: View {
                 Button {
                     showHealthSheet = true
                 } label: {
-                    Label("槽位体检", systemImage: "checkmark.shield")
+                    Label(tr("槽位体检"), systemImage: "checkmark.shield")
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.bordered)
@@ -453,7 +453,7 @@ struct AntigravityAccountPanel: View {
                 Button {
                     showConfigSheet = true
                 } label: {
-                    Label("配置", systemImage: "gearshape")
+                    Label(tr("配置"), systemImage: "gearshape")
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.bordered)
@@ -1182,7 +1182,7 @@ private struct AntigravitySlotCard: View {
             Button {
                 onLaunchActiveClient(.cli)
             } label: {
-                Label("启动 agy CLI", systemImage: "terminal")
+                Label(tr("启动 agy CLI"), systemImage: "terminal")
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.bordered)
@@ -1287,19 +1287,19 @@ private struct AntigravitySlotCard: View {
                 Button {
                     onSwitchAndLaunchClient(slot.slot, .cli, false)
                 } label: {
-                    Label("切号并在终端启动受控 agy CLI", systemImage: "terminal")
+                    Label(tr("切号并在终端启动受控 agy CLI"), systemImage: "terminal")
                 }
 
                 Button {
                     onLaunchIsolatedContainerCLI(slot.slot, false)
                 } label: {
-                    Label("启动本槽独立 0700 容器 agy CLI（不切桌面端）", systemImage: "terminal.fill")
+                    Label(tr("启动本槽独立 0700 容器 agy CLI（不切桌面端）"), systemImage: "terminal.fill")
                 }
 
                 Button {
                     onSwitchQuietly(slot.slot, true)
                 } label: {
-                    Label("热重载切至槽位 \(slot.slot)（保留已开窗口）", systemImage: "bolt.horizontal")
+                    Label(tr("热重载切至槽位 \(slot.slot)（保留已开窗口）"), systemImage: "bolt.horizontal")
                 }
 
                 Divider()
@@ -1309,7 +1309,7 @@ private struct AntigravitySlotCard: View {
                 Button {
                     onLaunchIsolatedContainerCLI(slot.slot, true)
                 } label: {
-                    Label("复制本槽独立容器 agy 启动命令", systemImage: "doc.on.clipboard")
+                    Label(tr("复制本槽独立容器 agy 启动命令"), systemImage: "doc.on.clipboard")
                 }
             }
 
@@ -1323,7 +1323,7 @@ private struct AntigravitySlotCard: View {
                 Button {
                     onSaveActiveToCurrent()
                 } label: {
-                    Label("更新保存本机当前登录至槽位 \(slot.slot)", systemImage: "tray.and.arrow.down")
+                    Label(tr("更新保存本机当前登录至槽位 \(slot.slot)"), systemImage: "tray.and.arrow.down")
                 }
             }
 
@@ -1331,7 +1331,7 @@ private struct AntigravitySlotCard: View {
                 Button {
                     onEditNotes(slot)
                 } label: {
-                    Label("编辑槽位 \(slot.slot) 备注…", systemImage: "pencil")
+                    Label(tr("编辑槽位 \(slot.slot) 备注…"), systemImage: "pencil")
                 }
             }
 
@@ -1347,7 +1347,7 @@ private struct AntigravitySlotCard: View {
                 Button {
                     onUnbindPassport(slot.slot)
                 } label: {
-                    Label("解除本槽专属环境护照", systemImage: "lock.open")
+                    Label(tr("解除本槽专属环境护照"), systemImage: "lock.open")
                 }
             }
 
@@ -1356,13 +1356,13 @@ private struct AntigravitySlotCard: View {
             Button {
                 onExportSlotDiagnostic(slot)
             } label: {
-                Label("导出复制本槽脱敏隔离摘要", systemImage: "doc.on.doc")
+                Label(tr("导出复制本槽脱敏隔离摘要"), systemImage: "doc.on.doc")
             }
 
             Button {
                 onOpenHealthSheet()
             } label: {
-                Label("查看槽位隔离体检报告…", systemImage: "checkmark.shield")
+                Label(tr("查看槽位隔离体检报告…"), systemImage: "checkmark.shield")
             }
 
             if slot.stored {

@@ -23,6 +23,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-release:
     name: Build & Sign arm64 Release (macOS 26)
@@ -97,6 +101,22 @@ jobs:
           set -euo pipefail
           python3 tools/generate-ai-policy-swift.py --check
           python3 tools/generate-i18n.py --check
+          SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+          MIN_MACOS="$(/bin/cat monitor/macos-minimum.txt)"
+          xcrun swiftc -typecheck -swift-version 5 -parse-as-library \
+            -target "arm64-apple-macosx${MIN_MACOS}" \
+            -sdk "$SDK_PATH" \
+            -module-cache-path "${RUNNER_TEMP}/watch-swift-module-cache" \
+            -framework SwiftUI -framework AppKit -framework WebKit -framework MapKit \
+            monitor/Sources/*.swift
+          xcrun swiftc -typecheck -swift-version 5 -parse-as-library \
+            -target "arm64-apple-macosx${MIN_MACOS}" \
+            -sdk "$SDK_PATH" \
+            -module-cache-path "${RUNNER_TEMP}/watch-swift-module-cache" \
+            -framework AppKit -framework Foundation \
+            monitor/Sources/BoundedDiagnosticLog.swift \
+            monitor/Sources/MonitorPublicationObserver.swift \
+            monitor/ControlledEntry/ControlledEntryApp.swift
           cargo check --workspace --all-targets
           cargo test -p agent-watch-core
           cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions

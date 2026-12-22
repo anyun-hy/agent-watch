@@ -671,7 +671,7 @@ struct UnifiedProductAccountCard: View {
                         InlineNotice(title: "存在未完成的账号切换事务",
                                      detail: "上次切换中断，写操作已暂停；可按事务日志安全找回原资料。",
                                      symbol: "arrow.counterclockwise.circle", tint: p.amber, p: p)
-                        Button("恢复账号资料") {
+                        Button(tr("恢复账号资料")) {
                             Task {
                                 await ensureAccountSettingsReady(store)
                                 await store.perform(["account", "recover", "--apply"])
@@ -768,7 +768,7 @@ struct UnifiedProductAccountCard: View {
                 set: { if !$0 { confirmUnbindSlotID = nil } }
             )
         ) {
-            Button("取消", role: .cancel) {
+            Button(tr("取消"), role: .cancel) {
                 confirmUnbindSlotID = nil
             }
             if let targetSlot = confirmUnbindSlotID {
@@ -797,7 +797,7 @@ struct UnifiedProductAccountCard: View {
                 set: { if !$0 { confirmOverwriteSlotID = nil } }
             )
         ) {
-            Button("取消", role: .cancel) {
+            Button(tr("取消"), role: .cancel) {
                 confirmOverwriteSlotID = nil
             }
             if let targetSlot = confirmOverwriteSlotID {
@@ -999,22 +999,22 @@ struct UnifiedProductAccountCard: View {
                 Button {
                     showHealthSheet = true
                 } label: {
-                    Label("四槽体检", systemImage: "checkmark.shield")
+                    Label(tr("四槽体检"), systemImage: "checkmark.shield")
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("核验 \(moduleTitle) A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 Seatbelt 沙箱网关")
+                .help(tr("核验 \(moduleTitle) A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 Seatbelt 沙箱网关"))
 
                 Button {
                     showConfigSheet = true
                 } label: {
-                    Label("配置", systemImage: "gearshape")
+                    Label(tr("配置"), systemImage: "gearshape")
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("配置 \(moduleTitle) 客户端路径、受控 CLI 默认终端、Dock 原版图标接管与防漏策略")
+                .help(tr("配置 \(moduleTitle) 客户端路径、受控 CLI 默认终端、Dock 原版图标接管与防漏策略"))
 
                 if let monitor, hasAnyRunningProcess {
                     AIProcessCloseButton(
@@ -1876,7 +1876,7 @@ private struct CockpitSlotCard: View {
                 Button {
                     onLaunchBrowser(slot.id)
                 } label: {
-                    Label("打开槽位 \(slot.id) 隔离浏览器", systemImage: "globe")
+                    Label(tr("打开槽位 \(slot.id) 隔离浏览器"), systemImage: "globe")
                 }
                 Divider()
             }
@@ -1885,7 +1885,7 @@ private struct CockpitSlotCard: View {
                 Button {
                     onSaveQuietly(slot.id)
                 } label: {
-                    Label("更新保存当前登录至槽位 \(slot.id)", systemImage: "tray.and.arrow.down")
+                    Label(tr("更新保存当前登录至槽位 \(slot.id)"), systemImage: "tray.and.arrow.down")
                 }
             }
 
@@ -1899,7 +1899,7 @@ private struct CockpitSlotCard: View {
                 Button {
                     onUnbindPassport(slot.id)
                 } label: {
-                    Label("解除本槽专属环境护照", systemImage: "lock.open")
+                    Label(tr("解除本槽专属环境护照"), systemImage: "lock.open")
                 }
             }
 
@@ -1907,7 +1907,7 @@ private struct CockpitSlotCard: View {
                 Button {
                     onResetSlotCLI(slot.id)
                 } label: {
-                    Label("重置本槽 CLI 登录态", systemImage: "terminal")
+                    Label(tr("重置本槽 CLI 登录态"), systemImage: "terminal")
                 }
             }
 
@@ -1916,13 +1916,13 @@ private struct CockpitSlotCard: View {
             Button {
                 onExportSlotDiagnostic(slot.id)
             } label: {
-                Label("导出复制本槽脱敏隔离摘要", systemImage: "doc.on.doc")
+                Label(tr("导出复制本槽脱敏隔离摘要"), systemImage: "doc.on.doc")
             }
 
             Button {
                 onOpenHealthSheet()
             } label: {
-                Label("查看 A–D 四槽隔离体检报告…", systemImage: "checkmark.shield")
+                Label(tr("查看 A–D 四槽隔离体检报告…"), systemImage: "checkmark.shield")
             }
 
             if isArchived || isCurrentActive {
@@ -2361,7 +2361,7 @@ struct MandatoryLaunchPreflightSheet: View {
 
                 Spacer()
 
-                Button("取消") {
+                Button(tr("取消")) {
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -2694,7 +2694,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("① 实测出口与系统地区格式/时区对齐").font(WatchTypography.captionStrong)
+                    Text(tr("① 实测出口与系统地区格式/时区对齐")).font(WatchTypography.captionStrong)
                     Spacer()
                     Text(tr(summary))
                         .font(WatchTypography.monoSmall)
@@ -2831,7 +2831,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("② Seatbelt 内核沙箱与受控网关 (127.0.0.1:1023)").font(WatchTypography.captionStrong)
+                    Text(tr("② Seatbelt 内核沙箱与受控网关 (127.0.0.1:1023)")).font(WatchTypography.captionStrong)
                     Spacer()
                     Text(tr(eval == nil ? "核验中…" : (ok ? "✓ 就绪" : "待就地修复")))
                         .font(WatchTypography.monoSmall)
@@ -2930,7 +2930,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("③ VPN 隧道与 AI 域名分流覆盖").font(WatchTypography.captionStrong)
+                    Text(tr("③ VPN 隧道与 AI 域名分流覆盖")).font(WatchTypography.captionStrong)
                     Spacer()
                     Text(tr(summary))
                         .font(WatchTypography.monoSmall)
@@ -3021,7 +3021,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("④ DNS Fake-IP & UDP / STUN 零国内泄漏").font(WatchTypography.captionStrong)
+                    Text(tr("④ DNS Fake-IP & UDP / STUN 零国内泄漏")).font(WatchTypography.captionStrong)
                     Spacer()
                     if !blocked {
                         Button {
@@ -3141,7 +3141,7 @@ struct MandatoryLaunchPreflightSheet: View {
                         .padding(.top, 1)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            Text("⑤ 槽位环境护照与设备指纹硬隔离").font(WatchTypography.captionStrong)
+                            Text(tr("⑤ 槽位环境护照与设备指纹硬隔离")).font(WatchTypography.captionStrong)
                             Spacer()
                             Text(blocked ? tr(missingIP ? "未读到出口 IP" : "专属护照不符") : verifiedBadge)
                                 .font(WatchTypography.monoSmall)
@@ -3262,7 +3262,7 @@ struct MandatoryLaunchPreflightSheet: View {
                     gateStatusIcon(.ok).padding(.top, 1)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text("⑤ 挂载账号槽位与设备指纹隔离").font(WatchTypography.captionStrong)
+                            Text(tr("⑤ 挂载账号槽位与设备指纹隔离")).font(WatchTypography.captionStrong)
                             Spacer()
                             Button(tr(resettingSlotCLI ? "重置中…" : "重置本槽 CLI 登录")) {
                                 Task {
@@ -3365,9 +3365,9 @@ struct ProductHealthCheckSheet: View {
             HStack(spacing: 10) {
                 BrandLogo(brand: product.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(productTitle) 槽位隔离与拦截防线体检")
+                    Text(tr("\(productTitle) 槽位隔离与拦截防线体检"))
                         .font(WatchTypography.section)
-                    Text("离线核验凭据轮换回写、双端同步、设备指纹独立性、Seatbelt 沙箱网关与断流策略。")
+                    Text(tr("离线核验凭据轮换回写、双端同步、设备指纹独立性、Seatbelt 沙箱网关与断流策略。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -3402,7 +3402,7 @@ struct ProductHealthCheckSheet: View {
                                     Image(systemName: "person.2.badge.key.fill")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(report.slot_audit_passed == false ? p.red : p.mint)
-                                    Text("A–D 四卡槽资料完整性与防关联深度自检")
+                                    Text(tr("A–D 四卡槽资料完整性与防关联深度自检"))
                                         .font(WatchTypography.captionStrong)
                                     Spacer()
                                     if let passed = report.slot_audit_passed {
@@ -3435,7 +3435,7 @@ struct ProductHealthCheckSheet: View {
                             Divider()
                         }
 
-                        Text("全局 6 维沙箱网关与拦截防线核验")
+                        Text(tr("全局 6 维沙箱网关与拦截防线核验"))
                             .font(WatchTypography.captionStrong)
 
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -3469,7 +3469,7 @@ struct ProductHealthCheckSheet: View {
             } else if loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("正在读取 \(productTitle) 6 维体检报告…")
+                    Text(tr("正在读取 \(productTitle) 6 维体检报告…"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
                 }
@@ -3484,11 +3484,11 @@ struct ProductHealthCheckSheet: View {
                 Button {
                     onOpenConfig()
                 } label: {
-                    Label("打开专属配置…", systemImage: "gearshape")
+                    Label(tr("打开专属配置…"), systemImage: "gearshape")
                 }
                 .buttonStyle(.bordered)
                 Spacer()
-                Button("完成") { onClose() }
+                Button(tr("完成")) { onClose() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -3567,7 +3567,7 @@ struct ProductHealthCheckSheet: View {
                     }
                 }
             } else {
-                Text("尚未绑定存档账号，可直接切入登录新号或从外部切换器导入。")
+                Text(tr("尚未绑定存档账号，可直接切入登录新号或从外部切换器导入。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3624,14 +3624,14 @@ struct ProductLaunchConfigSheet: View {
             HStack(spacing: 10) {
                 BrandLogo(brand: product.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(productTitle) 启动与入口配置")
+                    Text(tr("\(productTitle) 启动与入口配置"))
                         .font(WatchTypography.section)
-                    Text("管理桌面与 CLI 路径、受控终端启动器、Dock 原版图标沙箱自动接管，并查看当前保护策略摘要。")
+                    Text(tr("管理桌面与 CLI 路径、受控终端启动器、Dock 原版图标沙箱自动接管，并查看当前保护策略摘要。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
                 Spacer()
-                Button("完成") { onClose() }
+                Button(tr("完成")) { onClose() }
                     .keyboardShortcut(.cancelAction)
             }
 
@@ -3640,10 +3640,10 @@ struct ProductLaunchConfigSheet: View {
             // 1. Detected Paths & Optional Old CLI Prune
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("客户端与 CLI 路径识别").font(WatchTypography.captionStrong)
+                    Text(tr("客户端与 CLI 路径识别")).font(WatchTypography.captionStrong)
                     Spacer()
                     if let info = versionsInfo, !info.prunable_versions.isEmpty, let onConfirmPrune {
-                        Button("清理旧版 CLI (\(info.prunableMBText))…") {
+                        Button(tr("清理旧版 CLI (\(info.prunableMBText))…")) {
                             onClose()
                             onConfirmPrune(info)
                         }
@@ -3665,7 +3665,7 @@ struct ProductLaunchConfigSheet: View {
                                 : info.standalone_cli.selected_path,
                             version: info.standalone_cli.selected_version.isEmpty ? info.embedded_cli.latest : info.standalone_cli.selected_version)
                 } else {
-                    Text("正在读取路径信息…").font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("正在读取路径信息…")).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }
             .padding(12)
@@ -3675,8 +3675,8 @@ struct ProductLaunchConfigSheet: View {
             // 2. Controlled Terminal Launcher Picker
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("受控 CLI 默认终端应用").font(WatchTypography.captionStrong)
-                    Text("从「受控启动 ▾ → 终端启动受控 CLI」或槽位卡片「>_ CLI」打开的目标终端。")
+                    Text(tr("受控 CLI 默认终端应用")).font(WatchTypography.captionStrong)
+                    Text(tr("从「受控启动 ▾ → 终端启动受控 CLI」或槽位卡片「>_ CLI」打开的目标终端。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -3703,7 +3703,7 @@ struct ProductLaunchConfigSheet: View {
             let bypassBlocked = store.isOn(Setting.blockExternalBypasses)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("当前生效防漏与异常处置策略摘要（只读）").font(WatchTypography.captionStrong)
+                    Text(tr("当前生效防漏与异常处置策略摘要（只读）")).font(WatchTypography.captionStrong)
                     Badge(
                         text: bypassBlocked ? "沙箱外旁路：已拦截" : "沙箱外旁路：已放行",
                         color: bypassBlocked ? p.mint : p.amber
@@ -3732,7 +3732,7 @@ struct ProductLaunchConfigSheet: View {
                 .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 7))
 
                 HStack {
-                    Text("各细项启动前门禁与四维风险处置档位统一在《门禁与守护策略》按应用独立保存。")
+                    Text(tr("各细项启动前门禁与四维风险处置档位统一在《门禁与守护策略》按应用独立保存。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                     Spacer(minLength: 8)
@@ -3744,7 +3744,7 @@ struct ProductLaunchConfigSheet: View {
                             monitor?.page = .protection
                         }
                     } label: {
-                        Label("前往调整门禁与守护策略", systemImage: "slider.horizontal.3")
+                        Label(tr("前往调整门禁与守护策略"), systemImage: "slider.horizontal.3")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -3832,7 +3832,7 @@ struct ProductLaunchConfigSheet: View {
                             onOpenTokenImport()
                         }
                     } label: {
-                        Label("导入 Token / JSON…", systemImage: "square.and.arrow.down")
+                        Label(tr("导入 Token / JSON…"), systemImage: "square.and.arrow.down")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -3888,10 +3888,10 @@ private struct DockAutoAdoptConfigRow: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text("Dock 原版图标点击自动进 Seatbelt 沙箱").font(WatchTypography.captionStrong)
+                    Text(tr("Dock 原版图标点击自动进 Seatbelt 沙箱")).font(WatchTypography.captionStrong)
                     Badge(text: configured ? "全模式已开启" : "建议开启", color: configured ? p.mint : p.amber)
                 }
-                Text("开启后，无论外部 VPN 还是内置 VPN，直接点 Dock 原版图标都会在 1s 内自动转入受控网关（127.0.0.1:1023）。")
+                Text(tr("开启后，无论外部 VPN 还是内置 VPN，直接点 Dock 原版图标都会在 1s 内自动转入受控网关（127.0.0.1:1023）。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3933,14 +3933,14 @@ struct ExternalBypassProtectionRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text("沙箱外浏览器与虚拟化旁路拦截（推荐拒绝）")
+                    Text(tr("沙箱外浏览器与虚拟化旁路拦截（推荐拒绝）"))
                         .font(WatchTypography.captionStrong)
                     Badge(
                         text: isBlockingEnabled ? "已拦截（安全默认）" : "已放行（高风险）",
                         color: isBlockingEnabled ? p.mint : p.red
                     )
                 }
-                Text("内核级封禁 lsopen、AppleScript 及 Docker/虚拟机旁路调用，防止受控 AI 唤醒宿主机外部浏览器绕开受控网关暴露真实 IP；网页登录请使用槽位卡片上的「🌐 受控浏览器」。")
+                Text(tr("内核级封禁 lsopen、AppleScript 及 Docker/虚拟机旁路调用，防止受控 AI 唤醒宿主机外部浏览器绕开受控网关暴露真实 IP；网页登录请使用槽位卡片上的「🌐 受控浏览器」。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3975,9 +3975,9 @@ struct ExternalBypassProtectionRow: View {
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(isBlockingEnabled ? p.border.opacity(0.6) : p.red.opacity(0.45), lineWidth: 1)
         )
-        .alert("风险警告：强烈建议拒绝沙箱外旁路", isPresented: $showDisableBypassAlert) {
-            Button("保持拒绝（推荐）", role: .cancel) {}
-            Button("知悉风险，仍要允许", role: .destructive) {
+        .alert(tr("风险警告：强烈建议拒绝沙箱外旁路"), isPresented: $showDisableBypassAlert) {
+            Button(tr("保持拒绝（推荐）"), role: .cancel) {}
+            Button(tr("知悉风险，仍要允许"), role: .destructive) {
                 store.flag(Setting.blockExternalBypasses).wrappedValue = false
                 if autoSave {
                     Task {
@@ -3987,7 +3987,7 @@ struct ExternalBypassProtectionRow: View {
                 }
             }
         } message: {
-            Text("关闭后，受控 AI 或内部脚本可唤起宿主机外部浏览器、AppleScript 或外部容器，这些请求将绕开受控网关（尤其在仅开启内置独立 VPN 时会直接暴露本机真实 IP）。建议保持拒绝，并使用槽位卡片上的「🌐 受控浏览器」完成网页登录。")
+            Text(tr("关闭后，受控 AI 或内部脚本可唤起宿主机外部浏览器、AppleScript 或外部容器，这些请求将绕开受控网关（尤其在仅开启内置独立 VPN 时会直接暴露本机真实 IP）。建议保持拒绝，并使用槽位卡片上的「🌐 受控浏览器」完成网页登录。"))
         }
     }
 }
@@ -4094,9 +4094,9 @@ struct SlotPassportBindSheet: View {
             HStack(spacing: 10) {
                 BrandLogo(brand: product.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(productTitle) 槽位 \(slotID) · 绑定专属环境护照")
+                    Text(tr("\(productTitle) 槽位 \(slotID) · 绑定专属环境护照"))
                         .font(WatchTypography.section)
-                    Text("绑定后，启动此槽位前自动核验出口国家、城市、运营商 ASN 与系统时区（支持多槽共用同一优质节点）。")
+                    Text(tr("绑定后，启动此槽位前自动核验出口国家、城市、运营商 ASN 与系统时区（支持多槽共用同一优质节点）。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -4122,7 +4122,7 @@ struct SlotPassportBindSheet: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("即将绑定的当前实测环境").font(WatchTypography.captionStrong)
+                    Text(tr("即将绑定的当前实测环境")).font(WatchTypography.captionStrong)
                     Spacer()
                     if let ex = existingPassport, ex.enabled {
                         Badge(text: "当前已绑：\(ex.summaryBadgeText)", color: p.mint)
@@ -4153,7 +4153,7 @@ struct SlotPassportBindSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("选择家宽 IP 校验策略").font(WatchTypography.captionStrong)
+                Text(tr("选择家宽 IP 校验策略")).font(WatchTypography.captionStrong)
 
                 policyOptionCard(
                     id: "same_isp_city",
@@ -4176,7 +4176,7 @@ struct SlotPassportBindSheet: View {
 
             HStack {
                 if let ex = existingPassport, ex.enabled {
-                    Button("解除此槽位绑定", role: .destructive) {
+                    Button(tr("解除此槽位绑定"), role: .destructive) {
                         Task {
                             saving = true
                             await ensureAccountSettingsReady(store)
@@ -4193,7 +4193,7 @@ struct SlotPassportBindSheet: View {
                     .disabled(saving)
                 }
                 Spacer()
-                Button("取消") { onClose() }
+                Button(tr("取消")) { onClose() }
                     .disabled(saving)
                 Button {
                     Task {

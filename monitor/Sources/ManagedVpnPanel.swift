@@ -89,7 +89,7 @@ struct VpnNodesPage: View {
                         Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("关闭提示")
+                    .accessibilityLabel(tr("关闭提示"))
                 }
             }
             if let err = store.errorMessage, !err.isEmpty {
@@ -125,28 +125,28 @@ struct VpnNodesPage: View {
                 .watchDisplayEnvironment()
         }
         .alert(
-            "删除节点",
+            tr("删除节点"),
             isPresented: Binding(get: { pendingDeleteNode != nil }, set: { if !$0 { pendingDeleteNode = nil } }),
             presenting: pendingDeleteNode
         ) { node in
-            Button("删除节点", role: .destructive) {
+            Button(tr("删除节点"), role: .destructive) {
                 Task { await store.deleteNode(id: node.id) }
             }
-            Button("取消", role: .cancel) {}
+            Button(tr("取消"), role: .cancel) {}
         } message: { node in
-            Text("将从本机私密凭据库移除「\(node.cleanDisplayName)」及关联密钥，不影响其他节点。")
+            Text(tr("将从本机私密凭据库移除「\(node.cleanDisplayName)」及关联密钥，不影响其他节点。"))
         }
         .alert(
-            "删除订阅源",
+            tr("删除订阅源"),
             isPresented: Binding(get: { pendingDeleteSubscription != nil }, set: { if !$0 { pendingDeleteSubscription = nil } }),
             presenting: pendingDeleteSubscription
         ) { sub in
-            Button("删除订阅及关联节点", role: .destructive) {
+            Button(tr("删除订阅及关联节点"), role: .destructive) {
                 Task { await store.deleteSubscription(id: sub.id) }
             }
-            Button("取消", role: .cancel) {}
+            Button(tr("取消"), role: .cancel) {}
         } message: { sub in
-            Text("将删除订阅「\(sub.label.isEmpty ? sub.host : sub.label)」（\(sub.host)）及其同步的 \(sub.node_count) 个节点与私密订阅地址。")
+            Text(tr("将删除订阅「\(sub.label.isEmpty ? sub.host : sub.label)」（\(sub.host)）及其同步的 \(sub.node_count) 个节点与私密订阅地址。"))
         }
     }
 
@@ -308,12 +308,12 @@ struct VpnNodesPage: View {
                 HStack(spacing: 10) {
                     Image(systemName: "globe.americas.fill")
                         .foregroundStyle(p.blue)
-                    Text("当前通道出口地区为 \(activeCC)，与已保存的「环境设置」（\(savedCC) · \(switcher.savedTargetTimezone)）不一致。")
+                    Text(tr("当前通道出口地区为 \(activeCC)，与已保存的「环境设置」（\(savedCC) · \(switcher.savedTargetTimezone)）不一致。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.text)
                     Spacer(minLength: 8)
                     if let openEnvironmentSettings {
-                        Button("前往同步环境设置 →") {
+                        Button(tr("前往同步环境设置 →")) {
                             openEnvironmentSettings()
                         }
                         .buttonStyle(.borderedProminent)
@@ -783,7 +783,7 @@ struct VpnNodesPage: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(switcher.busy)
-                    .help("一键将当前实际节点与出口 IP 核准为最新监督基准")
+                    .help(tr("一键将当前实际节点与出口 IP 核准为最新监督基准"))
                 }
             }
             Text(value)
@@ -1042,7 +1042,7 @@ struct VpnNodesPage: View {
                 .tint(hasExternalNodeOrChainDrift ? p.mint : p.blue)
                 .controlSize(.small)
                 .disabled(switcher.busy || !canSyncFromLiveExternal)
-                .help("一键将当前外部客户端模式、策略组、生效节点及出口 IP 同步核准为最新守护基准")
+                .help(tr("一键将当前外部客户端模式、策略组、生效节点及出口 IP 同步核准为最新守护基准"))
             }
 
             LazyVGrid(
@@ -1146,11 +1146,11 @@ struct VpnNodesPage: View {
             Image(systemName: "shippingbox")
                 .font(.system(size: 11))
                 .foregroundStyle(p.secondary)
-            Text("内置 sing-box 私密凭据库：\(store.subscriptions.count) 个订阅源 · \(store.nodes.count) 个节点就绪（仅接管受控 AI，不影响宿主机网络）")
+            Text(tr("内置 sing-box 私密凭据库：\(store.subscriptions.count) 个订阅源 · \(store.nodes.count) 个节点就绪（仅接管受控 AI，不影响宿主机网络）"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
             Spacer(minLength: 8)
-            Button("查看内置 sing-box 节点库 →") {
+            Button(tr("查看内置 sing-box 节点库 →")) {
                 workspaceTab = .managed
             }
             .buttonStyle(.borderless)
@@ -1199,7 +1199,7 @@ struct VpnNodesPage: View {
                 Task { await store.setRelayViaHostVpn(false) }
             } label: {
                 Label(
-                    "物理网卡单跳直出（推荐 · 零二次中转）",
+                    tr("物理网卡单跳直出（推荐 · 零二次中转）"),
                     systemImage: store.relayViaHostVpn ? "circle" : "checkmark.circle.fill"
                 )
             }
@@ -1207,7 +1207,7 @@ struct VpnNodesPage: View {
                 Task { await store.setRelayViaHostVpn(true) }
             } label: {
                 Label(
-                    "经宿主机外部 VPN 链式中继（Dialer-Proxy · 仅纯海外裸家宽使用）",
+                    tr("经宿主机外部 VPN 链式中继（Dialer-Proxy · 仅纯海外裸家宽使用）"),
                     systemImage: store.relayViaHostVpn ? "checkmark.circle.fill" : "circle"
                 )
             }
@@ -1232,7 +1232,7 @@ struct VpnNodesPage: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .disabled(store.busy)
-        .help("切换 watch-vpn-core (sing-box) 出站路径：物理网卡直出 vs 宿主机前置代理链式中继")
+        .help(tr("切换 watch-vpn-core (sing-box) 出站路径：物理网卡直出 vs 宿主机前置代理链式中继"))
     }
 
     private var managedConsoleCard: some View {
@@ -1279,7 +1279,7 @@ struct VpnNodesPage: View {
                         }
 
                         if let ip = node?.probe?.egress_ip, !ip.isEmpty {
-                            Text("出口 \(ip)" + (node?.probe?.country.map { " [\($0)]" } ?? ""))
+                            Text(tr("出口 \(ip)") + (node?.probe?.country.map { " [\($0)]" } ?? ""))
                                 .font(WatchTypography.monoSmall)
                                 .foregroundStyle(p.mint)
                                 .lineLimit(1)
@@ -1310,9 +1310,9 @@ struct VpnNodesPage: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(node == nil || selectedProbing || store.batchProbing)
-                        .help("立即复测当前节点的 TCP/TLS 转发 RTT 与真实出口 IP")
+                        .help(tr("立即复测当前节点的 TCP/TLS 转发 RTT 与真实出口 IP"))
 
-                        Button("＋ 导入订阅/节点") {
+                        Button(tr("＋ 导入订阅/节点")) {
                             showImportSheet = true
                         }
                         .buttonStyle(.bordered)
@@ -1320,7 +1320,7 @@ struct VpnNodesPage: View {
                         .disabled(store.busy)
 
                         if !isManagedActive {
-                            Button("切换并启用此模式") {
+                            Button(tr("切换并启用此模式")) {
                                 activateMode(.managed)
                             }
                             .buttonStyle(.borderedProminent)
@@ -1339,7 +1339,7 @@ struct VpnNodesPage: View {
                             let badgeColor: Color = running ? p.mint : (rtState == "error" ? p.red : p.amber)
                             Badge(text: badgeText, color: badgeColor)
                             if !running && !isTransitioning {
-                                Button("⟳ 重连") {
+                                Button(tr("⟳ 重连")) {
                                     Task { await store.reconnectSelectedNode() }
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -1372,12 +1372,12 @@ struct VpnNodesPage: View {
                     Image(systemName: "link.badge.plus")
                         .font(.system(size: 12))
                         .foregroundStyle(p.secondary)
-                    Text("尚未添加远程订阅源；支持 VLESS-Reality / Trojan / Hysteria2 / VMess / Shadowsocks / TUIC 订阅链接与 Clash YAML。")
+                    Text(tr("尚未添加远程订阅源；支持 VLESS-Reality / Trojan / Hysteria2 / VMess / Shadowsocks / TUIC 订阅链接与 Clash YAML。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Button("＋ 导入订阅 / 单节点…") {
+                    Button(tr("＋ 导入订阅 / 单节点…")) {
                         showImportSheet = true
                     }
                     .buttonStyle(.borderedProminent)
@@ -1427,7 +1427,7 @@ struct VpnNodesPage: View {
                     .lineLimit(1)
             }
 
-            Text("\(sub.node_count) 节点")
+            Text(tr("\(sub.node_count) 节点"))
                 .font(WatchTypography.monoSmall.weight(.medium))
                 .foregroundStyle(p.blue)
                 .padding(.horizontal, 6)
@@ -1449,7 +1449,7 @@ struct VpnNodesPage: View {
             }
 
             if let err = sub.last_error, !err.isEmpty {
-                Text("同步异常")
+                Text(tr("同步异常"))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.red)
                     .help(err)
@@ -1458,7 +1458,7 @@ struct VpnNodesPage: View {
             Spacer(minLength: 6)
 
             HStack(spacing: 6) {
-                Button("↻ 刷新订阅") {
+                Button(tr("↻ 刷新订阅")) {
                     Task { await store.syncSubscription(id: sub.id) }
                 }
                 .buttonStyle(.bordered)
@@ -1466,7 +1466,7 @@ struct VpnNodesPage: View {
                 .disabled(store.busy)
 
                 Menu {
-                    Button("删除订阅及关联节点…", role: .destructive) {
+                    Button(tr("删除订阅及关联节点…"), role: .destructive) {
                         pendingDeleteSubscription = sub
                     }
                 } label: {
@@ -1528,9 +1528,9 @@ struct VpnNodesPage: View {
                     .tint(p.blue)
                     .controlSize(.small)
                     .disabled(store.busy || store.batchProbing || filteredNodes.isEmpty)
-                    .help("并发执行 TCP/TLS 真连接延迟与远端公网出口 IP 实测")
+                    .help(tr("并发执行 TCP/TLS 真连接延迟与远端公网出口 IP 实测"))
 
-                    Toggle("按 RTT 排序", isOn: $sortByLatency)
+                    Toggle(tr("按 RTT 排序"), isOn: $sortByLatency)
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
                         .font(WatchTypography.small)
@@ -1540,7 +1540,7 @@ struct VpnNodesPage: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 10.5))
                             .foregroundStyle(p.secondary)
-                        TextField("搜索节点 / 协议 / IP…", text: $searchQuery)
+                        TextField(tr("搜索节点 / 协议 / IP…"), text: $searchQuery)
                             .textFieldStyle(.plain)
                             .font(WatchTypography.small)
                         if !searchQuery.isEmpty {
@@ -1641,7 +1641,7 @@ struct VpnNodesPage: View {
                     .font(WatchTypography.captionStrong)
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                    .help("点击一键启用节点：\(node.cleanDisplayName)")
+                    .help(tr("点击一键启用节点：\(node.cleanDisplayName)"))
 
                 Spacer(minLength: 4)
 
@@ -1678,7 +1678,7 @@ struct VpnNodesPage: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(probing)
-                .help("单点 TCP/TLS 测速")
+                .help(tr("单点 TCP/TLS 测速"))
 
                 Menu {
                     Button(isLive ? "当前生效中" : "一键启用此节点") {
@@ -1687,20 +1687,20 @@ struct VpnNodesPage: View {
                     .disabled(isLive || store.busy)
 
                     if store.mode == .external {
-                        Button("仅设为候选（保持外部 VPN）") {
+                        Button(tr("仅设为候选（保持外部 VPN）")) {
                             Task { await store.selectNode(id: node.id) }
                         }
                         .disabled(isSelected || store.busy)
                     }
 
-                    Button("复测 TCP/TLS 延迟") {
+                    Button(tr("复测 TCP/TLS 延迟")) {
                         Task { await store.probeNode(id: node.id) }
                     }
                     .disabled(probing)
 
                     if !node.isBuiltinService {
                         Divider()
-                        Button("删除节点…", role: .destructive) {
+                        Button(tr("删除节点…"), role: .destructive) {
                             pendingDeleteNode = node
                         }
                         .disabled(store.busy)
@@ -1909,16 +1909,16 @@ private struct ManagedVpnImportSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("导入独立 VPN 节点或订阅").font(WatchTypography.pageTitle)
-                    Text("粘贴 HTTPS 订阅链接（支持先拉取预览再导入）、Clash YAML 节点或分享链接。")
+                    Text(tr("导入独立 VPN 节点或订阅")).font(WatchTypography.pageTitle)
+                    Text(tr("粘贴 HTTPS 订阅链接（支持先拉取预览再导入）、Clash YAML 节点或分享链接。"))
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 Spacer()
-                Button("取消", action: onDismiss)
+                Button(tr("取消"), action: onDismiss)
             }
 
             if isRemoteURL {
-                TextField("订阅备注名称（可选，例如：TAG 主力线路）", text: $subscriptionLabel)
+                TextField(tr("订阅备注名称（可选，例如：TAG 主力线路）"), text: $subscriptionLabel)
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -1954,7 +1954,7 @@ private struct ManagedVpnImportSheet: View {
                 .buttonStyle(.bordered)
                 .disabled(previewing || rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Text("自动解码 Unicode 国旗并过滤流量/到期伪节点；支持 Shadowsocks Obfs 与 Reality 自动解析。")
+                Text(tr("自动解码 Unicode 国旗并过滤流量/到期伪节点；支持 Shadowsocks Obfs 与 Reality 自动解析。"))
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
                 Spacer()
             }
@@ -1964,7 +1964,7 @@ private struct ManagedVpnImportSheet: View {
             } else if let payload = previewPayload, !payload.nodes.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text("解析预览（共 \(payload.nodes.count) 个可用节点，密钥已脱敏）")
+                        Text(tr("解析预览（共 \(payload.nodes.count) 个可用节点，密钥已脱敏）"))
                             .font(WatchTypography.captionStrong)
                         if let label = payload.subscription_label, !label.isEmpty {
                             Badge(text: label, color: p.blue)
@@ -1993,10 +1993,10 @@ private struct ManagedVpnImportSheet: View {
             }
 
             HStack {
-                Text("订阅地址与节点密钥仅存于本机 0600 私密库。")
+                Text(tr("订阅地址与节点密钥仅存于本机 0600 私密库。"))
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
                 Spacer()
-                Button("取消", action: onDismiss)
+                Button(tr("取消"), action: onDismiss)
                 Button(store.busy ? "导入中…" : "确认安全导入") {
                     Task {
                         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)

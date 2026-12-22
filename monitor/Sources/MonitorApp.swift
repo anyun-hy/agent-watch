@@ -53,9 +53,9 @@ struct MonitorView: View {
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(p.blue)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("检测到新版本应用，需同步升级后台运行组件")
+                            Text(tr("检测到新版本应用，需同步升级后台运行组件"))
                                 .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                            Text(store.runtimeSyncError ?? "\(mismatch.summary) 仅需一次管理员授权即可完成同步，原有账号与策略全部保留。")
+                            Text(tr(store.runtimeSyncError ?? "\(mismatch.summary) 仅需一次管理员授权即可完成同步，原有账号与策略全部保留。"))
                                 .font(WatchTypography.caption)
                                 .foregroundStyle(store.runtimeSyncError == nil ? p.secondary : p.amber)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -68,7 +68,7 @@ struct MonitorView: View {
                                 if store.syncingRuntime {
                                     ProgressView().controlSize(.small)
                                 }
-                                Text(store.syncingRuntime ? "正在同步…" : "同步升级后台与网关")
+                                Text(tr(store.syncingRuntime ? "正在同步…" : "同步升级后台与网关"))
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -89,12 +89,12 @@ struct MonitorView: View {
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(bannerTint)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(readyToRestart ? "新版本 \(available.versionLabel) 已下载校验完毕 · 等待重启生效" : "发现新版本 \(available.versionLabel)")
+                            Text(tr(readyToRestart ? "新版本 \(available.versionLabel) 已下载校验完毕 · 等待重启生效" : "发现新版本 \(available.versionLabel)"))
                                 .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
                             Text(
-                                readyToRestart
+                                tr(readyToRestart
                                     ? "更新包已完成 RSA 签名与全文件哈希校验，账号与配置将 100% 保留；点击右侧按钮立即重启完成升级。"
-                                    : (available.message ?? "已完成签名校验，可原地升级并保留全部配置、账号与初始化状态（无需重新初始化）。")
+                                    : (available.message ?? "已完成签名校验，可原地升级并保留全部配置、账号与初始化状态（无需重新初始化）。"))
                             )
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.secondary)
@@ -102,12 +102,12 @@ struct MonitorView: View {
                         }
                         Spacer(minLength: 8)
                         if readyToRestart {
-                            Button("查看更新内容") {
+                            Button(tr("查看更新内容")) {
                                 store.showUpdateSheet = true
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            Button("立即重启软件") {
+                            Button(tr("立即重启软件")) {
                                 Task { await store.restartToApplyStagedUpdate() }
                             }
                             .buttonStyle(.borderedProminent)
@@ -115,7 +115,7 @@ struct MonitorView: View {
                             .tint(p.blue)
                             .disabled(store.restartingForUpdate || switcher.busy || switcher.isFixture)
                         } else {
-                            Button("查看更新说明与升级…") {
+                            Button(tr("查看更新说明与升级…")) {
                                 store.showUpdateSheet = true
                             }
                             .buttonStyle(.borderedProminent)
@@ -138,34 +138,34 @@ struct MonitorView: View {
                             .foregroundStyle(p.amber)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(
-                                switcher.updateRecoveryRequired
+                                tr(switcher.updateRecoveryRequired
                                     ? "检测到未完成的应用升级事务"
                                     : (switcher.setupRecoveryRequired
                                         ? "检测到未完成的环境或后台变更事务"
-                                        : "检测到未完成的账号切换事务")
+                                        : "检测到未完成的账号切换事务"))
                             )
                             .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                            Text("新的写操作已暂停；点击右侧恢复按钮将按现有事务记录安全回滚或完成收敛，保留账号与外部修改。")
+                            Text(tr("新的写操作已暂停；点击右侧恢复按钮将按现有事务记录安全回滚或完成收敛，保留账号与外部修改。"))
                                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
                         if switcher.setupRecoveryRequired {
-                            Button("恢复未完成变更…") { confirmRecoveryAction = .setup }
+                            Button(tr("恢复未完成变更…")) { confirmRecoveryAction = .setup }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .tint(p.amber)
                                 .disabled(switcher.busy)
                         }
                         if switcher.updateRecoveryRequired {
-                            Button("恢复未完成升级…") { confirmRecoveryAction = .update }
+                            Button(tr("恢复未完成升级…")) { confirmRecoveryAction = .update }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .tint(p.amber)
                                 .disabled(switcher.busy)
                         }
                         if accountRecoveryRequired {
-                            Button("恢复未完成账号切换…") { confirmRecoveryAction = .account }
+                            Button(tr("恢复未完成账号切换…")) { confirmRecoveryAction = .account }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .tint(p.amber)
@@ -220,6 +220,7 @@ struct MonitorView: View {
                     .padding(.horizontal, 22)
                     .padding(.top, 16)
                     .padding(.bottom, 20)
+                    .id(displayPrefs.revision)
                 }
                 footer
             }
@@ -264,17 +265,17 @@ struct MonitorView: View {
                 .watchDisplayEnvironment()
         }
         .alert(
-            confirmRecoveryAction == .update
+            tr(confirmRecoveryAction == .update
                 ? "恢复整包更新"
-                : (confirmRecoveryAction == .account ? "恢复未完成账号切换" : "恢复未完成变更"),
+                : (confirmRecoveryAction == .account ? "恢复未完成账号切换" : "恢复未完成变更")),
             isPresented: Binding(get: { confirmRecoveryAction != nil }, set: { if !$0 { confirmRecoveryAction = nil } }),
             presenting: confirmRecoveryAction
         ) { kind in
-            Button("取消", role: .cancel) { confirmRecoveryAction = nil }
+            Button(tr("取消"), role: .cancel) { confirmRecoveryAction = nil }
             Button(
-                kind == .update
+                tr(kind == .update
                     ? "恢复整包更新"
-                    : (kind == .account ? "恢复账号切换" : "恢复记录中的变更")
+                    : (kind == .account ? "恢复账号切换" : "恢复记录中的变更"))
             ) {
                 confirmRecoveryAction = nil
                 Task {
@@ -293,11 +294,11 @@ struct MonitorView: View {
         } message: { kind in
             switch kind {
             case .update:
-                Text("将依据升级事务记录恢复应用与后台组件。")
+                Text(tr("将依据升级事务记录恢复应用与后台组件。"))
             case .account:
-                Text("将依据账号事务记录安全回滚或完成未结束的槽位切换，保留本地已登录凭据。")
+                Text(tr("将依据账号事务记录安全回滚或完成未结束的槽位切换，保留本地已登录凭据。"))
             case .setup:
-                Text("将按现有事务记录恢复仍匹配的设置、原配置与基线。")
+                Text(tr("将按现有事务记录恢复仍匹配的设置、原配置与基线。"))
             }
         }
     }
@@ -548,7 +549,7 @@ struct MonitorView: View {
                         HStack(spacing: 3) {
                             Image(systemName: "globe")
                                 .font(.system(size: 11, weight: .medium))
-                            Text(effLang.shortBadge)
+                            Text(displayPrefs.selectorBadgeLabel)
                                 .font(WatchTypography.small)
                                 .lineLimit(1)
                         }
@@ -842,7 +843,7 @@ private struct MainWindowSceneRootView: View {
 
     var body: some View {
         MonitorEntryView(store: store, initialization: initialization)
-            .watchDisplayEnvironment()
+            .watchDisplayEnvironment(resetIdentity: false)
             .onAppear {
                 let openMain = openWindow
                 delegate.registerOpenMainWindow {

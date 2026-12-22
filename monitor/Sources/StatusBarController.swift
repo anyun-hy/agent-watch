@@ -189,7 +189,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 self?.popoverOpenMainWindowFallback = action
             }
         )
-        .watchDisplayEnvironment()
+        .watchDisplayEnvironment(resetIdentity: false)
         let hosting = PopoverFirstMouseHostingController(rootView: content)
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting

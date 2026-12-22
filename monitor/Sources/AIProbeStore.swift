@@ -122,6 +122,9 @@ private final class AIProbeRunner: @unchecked Sendable {
         let task = Process(), output = Pipe()
         task.executableURL = engine
         task.arguments = ["ai-probe", "--service", service.rawValue]
+        var env = ProcessInfo.processInfo.environment
+        env["CW_UI_LANG"] = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+        task.environment = env
         task.standardOutput = output
         task.standardError = FileHandle.nullDevice
         lock.lock()

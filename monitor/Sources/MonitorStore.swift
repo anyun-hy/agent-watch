@@ -79,6 +79,7 @@ final class MonitorStore: ObservableObject {
     private var pendingBackgroundRead = false
     private var backgroundRetry: DispatchWorkItem?
     private var switcherReady: AnyCancellable?
+    private var languageRevisionCancellable: AnyCancellable?
     private var environmentRefreshScheduler = EnvironmentRefreshScheduler()
     private var diagnosticContext = DiagnosticContextTracker()
     private var refreshGate = MonitorRefreshGate()
@@ -203,6 +204,17 @@ final class MonitorStore: ObservableObject {
         started = true
         if !switcher.isFixture {
             observePublications()
+            languageRevisionCancellable = WatchDisplayPreferences.shared.$revision
+                .dropFirst()
+                .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, !self.switcher.isFixture else { return }
+                    self.ipIntel.queryCurrentExit(force: false)
+                    self.refresh(manual: false)
+                    Task { @MainActor in
+                        await self.switcher.refreshLocalizedReceiptsAfterLanguageChange()
+                    }
+                }
             wakeToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                 object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in

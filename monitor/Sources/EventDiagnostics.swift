@@ -175,6 +175,9 @@ enum DiagnosticLogRunner {
             do {
                 let task = Process(), cancellation = SwitcherReadCancellation()
                 task.executableURL = engine; task.arguments = [command, "--apply"]
+                var env = ProcessInfo.processInfo.environment
+                env["CW_UI_LANG"] = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+                task.environment = env
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8) { cancellation.cancel() }
                 let output = try SwitcherCommandRunner.execute(task, input: data, cancellation: cancellation)
                 guard let response = try JSONSerialization.jsonObject(with: output) as? [String: Any],

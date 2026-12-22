@@ -210,6 +210,23 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
         Locale(identifier: effectiveLanguage.localeIdentifier)
     }
 
+    var selectorBadgeLabel: String {
+        let eff = effectiveLanguage
+        if currentLanguageSetting == .system {
+            let prefix: String = {
+                switch eff {
+                case .zhHans, .system: return "系统"
+                case .zhHant: return "系統"
+                case .en: return "Auto"
+                case .ja: return "自動"
+                case .ko: return "자동"
+                }
+            }()
+            return "\(prefix) · \(eff.shortBadge)"
+        }
+        return eff.shortBadge
+    }
+
     func localizedBundle(for lang: WatchLanguage) -> Bundle? {
         let lproj = lang.lprojName
         stateLock.lock()
@@ -235,6 +252,33 @@ enum WatchL10n {
     private static var dynamicCacheCurrent: [String: String] = [:]
     private static var dynamicCachePrevious: [String: String] = [:]
     private static var dynamicCacheLang: WatchLanguage = .zhHans
+    private static let reverseLock = NSLock()
+    private static var cachedReverseToZhHans: [String: String]?
+
+    private static func reverseCanonicalZhHans(_ raw: String) -> String? {
+        reverseLock.lock()
+        if let map = cachedReverseToZhHans {
+            reverseLock.unlock()
+            return map[raw]
+        }
+        var map: [String: String] = [:]
+        map.reserveCapacity(GeneratedL10nCatalog.enExact.count * 3)
+        for dict in [
+            GeneratedL10nCatalog.enExact,
+            GeneratedL10nCatalog.jaExact,
+            GeneratedL10nCatalog.koExact,
+            GeneratedL10nCatalog.zhHantExact,
+        ] {
+            for (zh, loc) in dict where !loc.isEmpty && loc != zh {
+                if map[loc] == nil {
+                    map[loc] = zh
+                }
+            }
+        }
+        cachedReverseToZhHans = map
+        reverseLock.unlock()
+        return map[raw]
+    }
 
     private static let zhHantTermPairs: [(String, String)] = [
         ("操作系统", "作業系統"),
@@ -298,9 +342,17 @@ enum WatchL10n {
         guard !raw.isEmpty else { return raw }
         let lang = targetLang ?? WatchDisplayPreferences.shared.effectiveLanguage
         if lang == .zhHans {
+            if let canonical = reverseCanonicalZhHans(raw) {
+                return canonical
+            }
             return raw
         }
-        if !containsCJK(raw) {
+        let sourceKey: String
+        if containsCJK(raw) {
+            sourceKey = reverseCanonicalZhHans(raw) ?? raw
+        } else if let canonical = reverseCanonicalZhHans(raw) {
+            sourceKey = canonical
+        } else {
             return raw
         }
 
@@ -309,17 +361,17 @@ enum WatchL10n {
             dynamicCacheCurrent.removeAll(keepingCapacity: true)
             dynamicCachePrevious.removeAll(keepingCapacity: true)
             dynamicCacheLang = lang
-        } else if let cached = dynamicCacheCurrent[raw] {
+        } else if let cached = dynamicCacheCurrent[sourceKey] {
             cacheLock.unlock()
             return cached
-        } else if let older = dynamicCachePrevious[raw] {
-            dynamicCacheCurrent[raw] = older
+        } else if let older = dynamicCachePrevious[sourceKey] {
+            dynamicCacheCurrent[sourceKey] = older
             cacheLock.unlock()
             return older
         }
         cacheLock.unlock()
 
-        let resolved = translateUncached(raw, lang: lang)
+        let resolved = translateUncached(sourceKey, lang: lang)
 
         cacheLock.lock()
         if dynamicCacheLang == lang {
@@ -327,7 +379,7 @@ enum WatchL10n {
                 dynamicCachePrevious = dynamicCacheCurrent
                 dynamicCacheCurrent.removeAll(keepingCapacity: true)
             }
-            dynamicCacheCurrent[raw] = resolved
+            dynamicCacheCurrent[sourceKey] = resolved
         }
         cacheLock.unlock()
         return resolved
@@ -407,18 +459,36 @@ func tr(_ text: String) -> String {
     WatchL10n.translate(text)
 }
 
+private struct WatchLanguageRevisionKey: EnvironmentKey {
+    static let defaultValue: UInt64 = 0
+}
+
+extension EnvironmentValues {
+    var watchLanguageRevision: UInt64 {
+        get { self[WatchLanguageRevisionKey.self] }
+        set { self[WatchLanguageRevisionKey.self] = newValue }
+    }
+}
+
 private struct WatchDisplayEnvironmentModifier: ViewModifier {
     @ObservedObject private var prefs = WatchDisplayPreferences.shared
+    let resetIdentity: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
+        let base = content
             .environment(\.locale, prefs.activeLocale)
-            .id(prefs.effectiveLanguage.rawValue)
+            .environment(\.watchLanguageRevision, prefs.revision)
+        if resetIdentity {
+            base.id(prefs.revision)
+        } else {
+            base
+        }
     }
 }
 
 extension View {
-    func watchDisplayEnvironment() -> some View {
-        modifier(WatchDisplayEnvironmentModifier())
+    func watchDisplayEnvironment(resetIdentity: Bool = true) -> some View {
+        modifier(WatchDisplayEnvironmentModifier(resetIdentity: resetIdentity))
     }
 }

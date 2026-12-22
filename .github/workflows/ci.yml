@@ -16,8 +16,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check-release-tag:
+    name: Check Release Tag Overlap
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+    steps:
+      - name: Skip duplicate macOS-26 job when HEAD carries a release tag
+        id: gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "push" ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sleep 3
+          if git ls-remote --tags "$REPO_URL" 'refs/tags/v*.*.*' | awk '{print $1}' | grep -Fxq "$HEAD_SHA"; then
+            echo "Commit $HEAD_SHA is already covered by a v*.*.* Release macOS Build; skipping duplicate macOS-26 runner allocation."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   verify-macos:
     name: Static Typecheck & Core Contract Tests (macOS 26)
+    needs: check-release-tag
+    if: needs.check-release-tag.outputs.should_run == 'true'
     runs-on: macos-26
     steps:
       - name: Checkout repository

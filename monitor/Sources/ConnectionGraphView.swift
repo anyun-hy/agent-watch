@@ -92,7 +92,7 @@ struct ManagedEntryPanel: View {
                     .foregroundStyle(state.report?.activation_configured == true ? p.mint : p.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text("自动接管官方图标启动 (Opt-in)").font(WatchTypography.caption.weight(.medium))
+                        Text(tr("自动接管官方图标启动 (Opt-in)")).font(WatchTypography.caption.weight(.medium))
                         if let report = state.report {
                             Badge(text: report.activation_configured ? "已开启" : "默认关闭",
                                   color: report.activation_configured ? p.mint : p.secondary)
@@ -107,14 +107,14 @@ struct ManagedEntryPanel: View {
                 if state.busy {
                     ProgressView().controlSize(.small)
                 } else if let report = state.report {
-                    Toggle("自动接管官方图标启动", isOn: Binding(
+                    Toggle(tr("自动接管官方图标启动"), isOn: Binding(
                         get: { report.activation_configured },
                         set: { enable in
                             if enable { showingConfirmation = true } else { apply(false) }
                         }
                     )).toggleStyle(.switch).controlSize(.small).labelsHidden()
                 } else {
-                    Button("重新读取") { refreshID = UUID() }.controlSize(.small)
+                    Button(tr("重新读取")) { refreshID = UUID() }.controlSize(.small)
                 }
             }
             .padding(.horizontal, 23).padding(.vertical, 6)
@@ -123,12 +123,12 @@ struct ManagedEntryPanel: View {
         }
         .task(id: refreshID) { await control.refresh(for: product) }
         .onDisappear { mutation?.cancel() }
-        .confirmationDialog("开启 \(product.graphDesktopTitle) 官方图标自动接管？",
+        .confirmationDialog(tr("开启 \(product.graphDesktopTitle) 官方图标自动接管？"),
                             isPresented: $showingConfirmation, titleVisibility: .visible) {
-            Button("确认开启") { apply(true) }
-            Button("取消", role: .cancel) {}
+            Button(tr("确认开启")) { apply(true) }
+            Button(tr("取消"), role: .cancel) {}
         } message: {
-            Text("不再生成第二个 Controlled 应用图标。开启后从 Dock 或 Spotlight 直接点击官方原版图标启动时，后台将自动按当前底座模式纳入会话保护（并自动移除旧版遗留包装入口）。")
+            Text(tr("不再生成第二个 Controlled 应用图标。开启后从 Dock 或 Spotlight 直接点击官方原版图标启动时，后台将自动按当前底座模式纳入会话保护（并自动移除旧版遗留包装入口）。"))
         }
     }
 
@@ -144,12 +144,12 @@ struct ManagedEntryPanel: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text("检测到系统中存在多个 \(product.graphDesktopTitle) 安装来源")
+                    Text(tr("检测到系统中存在多个 \(product.graphDesktopTitle) 安装来源"))
                         .font(WatchTypography.caption.weight(.semibold))
                         .foregroundStyle(p.amber)
                     Badge(text: "共 \(state.candidateSources.count) 个安装", color: p.amber)
                 }
-                Text("以下为发现的候选路径，不代表已选用。实际启动来源由后台核验。")
+                Text(tr("以下为发现的候选路径，不代表已选用。实际启动来源由后台核验。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 VStack(alignment: .leading, spacing: 2) {
@@ -763,7 +763,7 @@ struct ConnectionGraphView: View {
                     .foregroundStyle(isGatewayBlocked ? p.red : p.mint)
                 Text(tr("实时数据面连接拓扑")).font(WatchTypography.section)
 
-                Picker("应用", selection: $store.networkSelection.product) {
+                Picker(tr("应用"), selection: $store.networkSelection.product) {
                     ForEach(MonitoredProduct.allCases) { product in
                         Text(product.title).tag(product)
                     }
@@ -864,7 +864,7 @@ struct ConnectionGraphView: View {
             Spacer(minLength: 6)
             if isVpnSupervisionDriftedOrMigrationNeeded {
                 if store.managedVpn.mode == .external {
-                    Button("采纳当前节点为基线") {
+                    Button(tr("采纳当前节点为基线")) {
                         Task {
                             _ = await store.switcher.adoptCurrentLiveVpnExpectation(
                                 from: store.managedVpn.externalController
@@ -875,7 +875,7 @@ struct ConnectionGraphView: View {
                     .controlSize(.mini)
                     .disabled(store.switcher.busy)
                 }
-                Button("前往 VPN 与节点") {
+                Button(tr("前往 VPN 与节点")) {
                     store.page = .vpn
                 }
                 .buttonStyle(.bordered)
@@ -1674,12 +1674,12 @@ struct ConnectionGraphView: View {
                 ProgressView(value: Double(stage), total: Double(SetupProgressPhase.launchStageCount))
                     .controlSize(.small)
                     .frame(width: 90)
-                Text("第 \(stage)/\(SetupProgressPhase.launchStageCount) 步")
+                Text(tr("第 \(stage)/\(SetupProgressPhase.launchStageCount) 步"))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.secondary)
             }
         }
-        .accessibilityLabel("启动检查进度")
+        .accessibilityLabel(tr("启动检查进度"))
     }
 
     private func archivedPath(_ sample: GraphPathSample) -> some View {
@@ -1687,8 +1687,8 @@ struct ConnectionGraphView: View {
             VStack(alignment: .leading, spacing: 4) {
                 let flow = sample.flow
                 let source = flow.flatMap { item in sample.processes.first(where: { $0.pid == item.pid }) }
-                Text("采样 \(timeText(sample.observedAt)) · \(source?.sourceDisplay ?? "来源待确认") · PID \(flow?.pid.description ?? "—") · \(flow?.transport ?? "—") \(flow?.local ?? "—") → \(flow?.peer ?? "—")")
-                Text("链路：\(flow?.chains.isEmpty == false ? flow!.chains.joined(separator: " → ") : (flow?.routePath ?? "未提供")) · 目标：\(flow?.host ?? "待确认")")
+                Text(tr("采样 \(timeText(sample.observedAt)) · \(source?.sourceDisplay ?? "来源待确认") · PID \(flow?.pid.description ?? "—") · \(flow?.transport ?? "—") \(flow?.local ?? "—") → \(flow?.peer ?? "—")"))
+                Text(tr("链路：\(flow?.chains.isEmpty == false ? flow!.chains.joined(separator: " → ") : (flow?.routePath ?? "未提供")) · 目标：\(flow?.host ?? "待确认")"))
             }
             .font(WatchTypography.monoSmall)
             .foregroundStyle(p.secondary)

@@ -397,6 +397,136 @@ def validate_data(data: dict) -> None:
                 )
 
 
+def _parse_swift_single_line_string(src: str, start_quote: int):
+    n = len(src)
+    if start_quote + 2 < n and src[start_quote : start_quote + 3] == '"""':
+        return None
+    parts: list[str] = []
+    buf: list[str] = []
+    inners: list = []
+    i = start_quote + 1
+    while i < n:
+        ch = src[i]
+        if ch == "\\":
+            if i + 1 < n and src[i + 1] == "(":
+                parts.append("".join(buf))
+                buf = []
+                depth = 1
+                j = i + 2
+                while j < n and depth > 0:
+                    c2 = src[j]
+                    if c2 == '"':
+                        sub = _parse_swift_single_line_string(src, j)
+                        if sub is None:
+                            return None
+                        inners.append(sub)
+                        j = sub[0]
+                        continue
+                    if c2 == "(":
+                        depth += 1
+                    elif c2 == ")":
+                        depth -= 1
+                    j += 1
+                if depth != 0:
+                    return None
+                i = j
+                continue
+            nxt = src[i + 1] if i + 1 < n else ""
+            if nxt == "n":
+                buf.append("\n")
+            elif nxt == "t":
+                buf.append("\t")
+            elif nxt == '"':
+                buf.append('"')
+            elif nxt == "\\":
+                buf.append("\\")
+            else:
+                buf.append("\\" + nxt)
+            i += 2
+            continue
+        if ch == '"':
+            parts.append("".join(buf))
+            return (i + 1, parts, inners)
+        if ch == "\n":
+            return None
+        buf.append(ch)
+        i += 1
+    return None
+
+
+def verify_swift_tr_coverage(data: dict) -> bool:
+    cjk_re = re.compile(r"[\u4e00-\u9fff]")
+    kana_re = re.compile(r"[\u3040-\u30ff]")
+    exact_set = set(data["exact"].keys())
+    tpl_regexes = []
+    for t in data["templates"]:
+        parts = split_template_parts(t["zh"])
+        if sum(len(p) for p in parts) == 0:
+            continue
+        pieces = ["^"]
+        for i, p in enumerate(parts):
+            pieces.append(re.escape(p))
+            if i < len(parts) - 1:
+                is_last = (i == len(parts) - 2) and (parts[-1] == "")
+                pieces.append("([\\s\\S]*)" if is_last else "([\\s\\S]*?)")
+        pieces.append("$")
+        tpl_regexes.append(re.compile("".join(pieces)))
+
+    def covered(s: str) -> bool:
+        if not s or not cjk_re.search(s) or kana_re.search(s):
+            return True
+        if s in exact_set or any(r.match(s) for r in tpl_regexes):
+            return True
+        for sep in ("\n", " · ", "　", "；"):
+            if sep in s:
+                segs = s.split(sep)
+                if len(segs) > 1 and all(covered(seg) for seg in segs):
+                    return True
+        if "：" in s:
+            lhs, rhs = s.split("：", 1)
+            if lhs and rhs and covered(lhs) and covered(rhs):
+                return True
+        return False
+
+    uncovered: list[tuple[str, str]] = []
+    tr_call_re = re.compile(r'\btr\(\s*(?=")')
+    sources_dir = ROOT / "monitor" / "Sources"
+    for swift_file in sorted(sources_dir.glob("*.swift")):
+        if swift_file.name in ("GeneratedL10nCatalog.swift", "WatchL10n.swift"):
+            continue
+        src = swift_file.read_text(encoding="utf-8")
+        for m in tr_call_re.finditer(src):
+            parsed = _parse_swift_single_line_string(src, m.end())
+            if parsed is None:
+                continue
+            _, parts, _ = parsed
+            if len(parts) == 1:
+                s = parts[0]
+                if not covered(s):
+                    uncovered.append((swift_file.name, s))
+            elif all(mid != "" for mid in parts[1:-1]):
+                dummy = "".join(
+                    pt + (f"__ARG{idx}__" if idx < len(parts) - 1 else "")
+                    for idx, pt in enumerate(parts)
+                )
+                if cjk_re.search(dummy) and not covered(dummy):
+                    tpl = "".join(
+                        pt + (f"{{{idx}}}" if idx < len(parts) - 1 else "")
+                        for idx, pt in enumerate(parts)
+                    )
+                    uncovered.append((swift_file.name, tpl))
+
+    if uncovered:
+        print(
+            f"UNCOVERED tr(...) strings in Swift sources ({len(uncovered)} total):",
+            file=sys.stderr,
+        )
+        for fname, item in uncovered[:25]:
+            print(f"  - {fname}: {item!r}", file=sys.stderr)
+        return False
+    return True
+
+
 def write_or_check(path: Path, content: str, check: bool) -> bool:
     if check:
         if not path.exists():
@@ -431,6 +561,8 @@ def main() -> int:
 
     ok &= write_or_check(SWIFT_CATALOG, render_swift_catalog(data), args.check)
     ok &= write_or_check(RUST_CATALOG, render_rust_catalog(data), args.check)
+    if args.check:
+        ok &= verify_swift_tr_coverage(data)
 
     if not ok:
         return 1

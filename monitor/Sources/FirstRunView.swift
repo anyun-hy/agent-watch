@@ -53,12 +53,12 @@ struct FirstRunView: View {
                                 HStack {
                                     SectionHeading(title: "检查进度", p: p)
                                     Spacer()
-                                    Text("\(initialization.passedCount) / \(initialization.rows.count) 项已通过")
+                                    Text(tr("\(initialization.passedCount) / \(initialization.rows.count) 项已通过"))
                                         .font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
                                 }
                                 ProgressView(value: Double(initialization.passedCount), total: Double(initialization.rows.count))
                                     .progressViewStyle(.linear).tint(p.mint)
-                                    .accessibilityLabel("初始化检查进度")
+                                    .accessibilityLabel(tr("初始化检查进度"))
                             }.padding(16)
                             Divider()
                             ForEach(Array(initialization.rows.enumerated()), id: \.element.id) { index, row in
@@ -71,7 +71,7 @@ struct FirstRunView: View {
                         Surface(p) {
                             DisclosureGroup(isExpanded: $showingPolicyDetails) {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    Text("以下为该次环境采样记录；最终能否进入以第 8 项联合复核与当前后台心跳为准。")
+                                    Text(tr("以下为该次环境采样记录；最终能否进入以第 8 项联合复核与当前后台心跳为准。"))
                                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                                         .padding(.top, 4)
                                     ForEach(policy.rows.filter(\.required)) { row in
@@ -104,7 +104,7 @@ struct FirstRunView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "checklist.checked")
                                         .foregroundStyle(p.mint)
-                                    Text("最近一次环境检测的必检项目")
+                                    Text(tr("最近一次环境检测的必检项目"))
                                         .font(WatchTypography.section)
                                     Spacer()
                                     Text(showingPolicyDetails ? "收起明细" : "展开查看 9 项明细")
@@ -116,7 +116,7 @@ struct FirstRunView: View {
                     }
                     Surface(p) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("当前保护后台核对").font(WatchTypography.section)
+                            Text(tr("当前保护后台核对")).font(WatchTypography.section)
                             Group {
                                 let now = max(Date(), store.now).timeIntervalSince1970
                                 let background = switcher.background
@@ -134,7 +134,7 @@ struct FirstRunView: View {
                             }
                         }
                     }
-                    Text("授权与检测由此窗口依次完成。首次启用后，Watch 自有守护会按已保存设置在重新打开软件或重启电脑后恢复。")
+                    Text(tr("授权与检测由此窗口依次完成。首次启用后，Watch 自有守护会按已保存设置在重新打开软件或重启电脑后恢复。"))
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }.frame(maxWidth: 880).frame(maxWidth: .infinity)
                     .padding(32)
@@ -202,7 +202,7 @@ struct FirstRunView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 12) {
-                    Text("首次初始化检查").font(WatchTypography.pageTitle)
+                    Text(tr("首次初始化检查")).font(WatchTypography.pageTitle)
                     Spacer(minLength: 8)
                     Button {
                         showingManagedVpnSheet = true
@@ -216,9 +216,9 @@ struct FirstRunView: View {
                     .tint(managedRunning ? p.mint : p.blue)
                     .disabled(recoveringTransaction)
                 }
-                Text("全部项目通过后，才能进入 Agent Watch。需要权限时会说明操作并弹出授权窗口；若本机未安装外部 Clash / TAG，可直接点击右上角「配置独立内置 VPN…」导入订阅或节点完成初始化。")
+                Text(tr("全部项目通过后，才能进入 Agent Watch。需要权限时会说明操作并弹出授权窗口；若本机未安装外部 Clash / TAG，可直接点击右上角「配置独立内置 VPN…」导入订阅或节点完成初始化。"))
                     .font(WatchTypography.body).foregroundStyle(p.secondary)
-                Text("全部通过后，等待期间会自动刷新 DNS、WebRTC 和环境状态。")
+                Text(tr("全部通过后，等待期间会自动刷新 DNS、WebRTC 和环境状态。"))
                     .font(WatchTypography.caption).foregroundStyle(p.secondary)
             }
         }
@@ -245,10 +245,10 @@ struct FirstRunView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(p.amber)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("检测到未完成的历史事务，需先恢复以解除写锁")
+                        Text(tr("检测到未完成的历史事务，需先恢复以解除写锁"))
                             .font(WatchTypography.bodyStrong)
                             .foregroundStyle(p.text)
-                        Text("点击下方对应按钮即可安全回滚或收敛未完成事务（保留已有账号与节点配置），恢复完成后将自动重新运行初始化检查。")
+                        Text(tr("点击下方对应按钮即可安全回滚或收敛未完成事务（保留已有账号与节点配置），恢复完成后将自动重新运行初始化检查。"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -313,13 +313,13 @@ struct FirstRunView: View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("配置独立内置 VPN 隧道").font(WatchTypography.title)
-                    Text("导入订阅或单节点并点击节点启用独立内置隧道后，无需安装外部 Clash / TAG 即可直接完成首次初始化。")
+                    Text(tr("配置独立内置 VPN 隧道")).font(WatchTypography.title)
+                    Text(tr("导入订阅或单节点并点击节点启用独立内置隧道后，无需安装外部 Clash / TAG 即可直接完成首次初始化。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
                 }
                 Spacer(minLength: 12)
-                Button("完成并返回向导") {
+                Button(tr("完成并返回向导")) {
                     showingManagedVpnSheet = false
                 }
                 .buttonStyle(.borderedProminent)
@@ -387,7 +387,7 @@ struct FirstRunView: View {
                         NSWorkspace.shared.open(url)
                     }
                 } label: {
-                    Label("前往关闭系统定位…", systemImage: "location.slash.fill")
+                    Label(tr("前往关闭系统定位…"), systemImage: "location.slash.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -498,12 +498,12 @@ struct FirstRunView: View {
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 if row.status == .running, row.step == .dns {
-                    Text("DNS 需要多轮查询，请等待本轮完成。")
+                    Text(tr("DNS 需要多轮查询，请等待本轮完成。"))
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 if row.step == .accessibility && !AccessibilityPermission.trusted && (row.status == .authorization || row.status == .failed) {
                     HStack(spacing: 12) {
-                        Button("打开辅助功能设置") {
+                        Button(tr("打开辅助功能设置")) {
                             if let request = initialization.approval, request.action == .accessibility {
                                 Task { await initialization.authorize(request) }
                             } else {
@@ -513,9 +513,9 @@ struct FirstRunView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(p.mint)
                         .frame(minHeight: 36)
-                        Button("在访达中显示") { AccessibilityPermission.revealAppInFinder() }
+                        Button(tr("在访达中显示")) { AccessibilityPermission.revealAppInFinder() }
                             .frame(minHeight: 36)
-                        Button("我已授权，重新核对") {
+                        Button(tr("我已授权，重新核对")) {
                             Task {
                                 if initialization.approval?.action == .accessibility {
                                     await initialization.recheckAuthorization()
@@ -528,7 +528,7 @@ struct FirstRunView: View {
                     }.disabled(initialization.running)
                 } else if row.status == .authorization, let request = initialization.approval {
                     HStack(spacing: 12) {
-                        Button("查看并确认…") { showingApproval = request }.frame(minHeight: 36)
+                        Button(tr("查看并确认…")) { showingApproval = request }.frame(minHeight: 36)
                     }.disabled(initialization.running)
                 }
                 if row.step == .connection && row.status == .failed {
@@ -536,12 +536,12 @@ struct FirstRunView: View {
                         Button {
                             showingManagedVpnSheet = true
                         } label: {
-                            Label("配置独立内置 VPN…", systemImage: "network.badge.shield.half.filled")
+                            Label(tr("配置独立内置 VPN…"), systemImage: "network.badge.shield.half.filled")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(p.blue)
                         .frame(minHeight: 34)
-                        Button("重新检查连接") {
+                        Button(tr("重新检查连接")) {
                             Task { await initialization.retry() }
                         }
                         .buttonStyle(.bordered)
@@ -564,12 +564,12 @@ struct FirstRunView: View {
     }
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("退出") { NSApp.terminate(nil) }.frame(minHeight: 44).disabled(initialization.running)
-            Button("检查记录…") { showingReport = true }.frame(minHeight: 44)
+            Button(tr("退出")) { NSApp.terminate(nil) }.frame(minHeight: 44).disabled(initialization.running)
+            Button(tr("检查记录…")) { showingReport = true }.frame(minHeight: 44)
             Spacer()
-            Button("重新检查") { Task { await initialization.retry() } }
+            Button(tr("重新检查")) { Task { await initialization.retry() } }
                 .frame(minHeight: 44).disabled(initialization.running)
-            Button("进入 Agent Watch") { Task { await initialization.enter() } }
+            Button(tr("进入 Agent Watch")) { Task { await initialization.enter() } }
                 .buttonStyle(.borderedProminent).tint(p.mint).frame(minHeight: 44)
                 .disabled(!initialization.canEnter(at: Date().timeIntervalSince1970))
         }.padding(.horizontal, 32).padding(.vertical, 12).background(p.surface)
@@ -587,7 +587,7 @@ struct FirstRunView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 260)
-            Text("TAG 配置与独立原版保镖保持不变。")
+            Text(tr("TAG 配置与独立原版保镖保持不变。"))
                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
             HStack(spacing: 12) {
                 Button(request.action == .accessibility ? "暂不授权" : "暂不应用") {
@@ -595,7 +595,7 @@ struct FirstRunView: View {
                     showingApproval = nil
                 }.frame(minHeight: 44)
                 if request.action == .accessibility {
-                    Button("在访达中显示") { AccessibilityPermission.revealAppInFinder() }
+                    Button(tr("在访达中显示")) { AccessibilityPermission.revealAppInFinder() }
                         .frame(minHeight: 44)
                 }
                 Spacer()
@@ -609,8 +609,8 @@ struct FirstRunView: View {
     }
     private var report: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("初始化检查记录").font(WatchTypography.title)
-            Text("第 2 步逐轮记录自动保存到本机日志；首次失败与重试分别保留。可复制下方记录，不包含 IP、节点、账号或凭据。")
+            Text(tr("初始化检查记录")).font(WatchTypography.title)
+            Text(tr("第 2 步逐轮记录自动保存到本机日志；首次失败与重试分别保留。可复制下方记录，不包含 IP、节点、账号或凭据。"))
                 .font(WatchTypography.caption).foregroundStyle(p.secondary)
             ScrollView {
                 Text(initialization.diagnosticReport).font(WatchTypography.mono).textSelection(.enabled)
@@ -621,11 +621,11 @@ struct FirstRunView: View {
                     switch result {
                     case let .success(url, message):
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(p.mint)
-                        Text("已导出 \(url.lastPathComponent)：\(message)")
+                        Text(tr("已导出 \(url.lastPathComponent)：\(message)"))
                             .font(WatchTypography.caption).foregroundStyle(p.secondary)
                             .lineLimit(2).textSelection(.enabled)
                         Spacer(minLength: 6)
-                        Button("在访达中显示") { DiagnosticExportRunner.revealInFinder(url) }
+                        Button(tr("在访达中显示")) { DiagnosticExportRunner.revealInFinder(url) }
                             .controlSize(.small)
                     case let .failure(message):
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.amber)
@@ -637,13 +637,13 @@ struct FirstRunView: View {
                 }
             }
             HStack {
-                Button("关闭") { showingReport = false }.frame(minHeight: 44)
+                Button(tr("关闭")) { showingReport = false }.frame(minHeight: 44)
                 Spacer()
-                Button("复制记录") {
+                Button(tr("复制记录")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(initialization.diagnosticReport, forType: .string)
                 }.frame(minHeight: 44)
-                Button("保存记录…") {
+                Button(tr("保存记录…")) {
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "AgentWatch-initialization.txt"
                     if panel.runModal() == .OK, let url = panel.url {

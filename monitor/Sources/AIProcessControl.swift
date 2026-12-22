@@ -137,7 +137,17 @@ enum AIProcessInventory {
         let task = Process(), pipe = Pipe()
         task.executableURL = executable; task.arguments = arguments
         let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
-        task.environment = ["HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"]
+        #if PROCESS_HELPER
+        let uiLang = ProcessInfo.processInfo.environment["CW_UI_LANG"] ?? "zh-Hans"
+        #else
+        let uiLang = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+        #endif
+        task.environment = [
+            "HOME": home,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "LC_ALL": "C",
+            "CW_UI_LANG": uiLang,
+        ]
         let inputPipe = input.map { _ in Pipe() }
         if let inputPipe { task.standardInput = inputPipe }
         else { task.standardInput = FileHandle.nullDevice }

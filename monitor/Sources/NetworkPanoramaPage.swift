@@ -250,7 +250,7 @@ struct NetworkPanoramaPage: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12))
                 .foregroundStyle(p.secondary)
-            TextField("查任意公网 IP（留空查当前出口）", text: $ipIntel.queryInput)
+            TextField(tr("查任意公网 IP（留空查当前出口）"), text: $ipIntel.queryInput)
                 .textFieldStyle(.roundedBorder)
                 .font(WatchTypography.mono)
                 .frame(minWidth: 210, maxWidth: 270)
@@ -277,7 +277,7 @@ struct NetworkPanoramaPage: View {
             .disabled(ipIntel.isRunning || ipIntel.bgpRunning)
 
             if !ipIntel.currentExitIP.isEmpty && !ipIntel.selectedIP.isEmpty && ipIntel.selectedIP != ipIntel.currentExitIP {
-                Button("切回当前出口") {
+                Button(tr("切回当前出口")) {
                     if store.panoramaFocus != .bgpTopology {
                         store.panoramaFocus = .ipIntel
                     }
@@ -299,13 +299,13 @@ struct NetworkPanoramaPage: View {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text("全景风控与链路诊断台").font(WatchTypography.title)
+                            Text(tr("全景风控与链路诊断台")).font(WatchTypography.title)
                             Badge(
                                 text: store.managedVpn.mode == .managed ? "独立内置 VPN 通道" : "复用本机外部 VPN",
                                 color: store.managedVpn.mode == .managed ? p.mint : p.blue
                             )
                         }
-                        Text("纯 Rust 并发核验：api.ipapi.is + RIPEstat RPKI + DoH 逆向 PTR + AI 全端点边缘协议栈 + 双权威 DNS / STUN 防泄漏。")
+                        Text(tr("纯 Rust 并发核验：api.ipapi.is + RIPEstat RPKI + DoH 逆向 PTR + AI 全端点边缘协议栈 + 双权威 DNS / STUN 防泄漏。"))
                             .font(WatchTypography.caption)
                             .foregroundStyle(p.secondary)
                     }
@@ -358,7 +358,7 @@ struct NetworkPanoramaPage: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 12))
                             .foregroundStyle(p.secondary)
-                        TextField("输入任意公网 IP 单独查画像（留空查当前通道出口）", text: $ipIntel.queryInput)
+                        TextField(tr("输入任意公网 IP 单独查画像（留空查当前通道出口）"), text: $ipIntel.queryInput)
                             .textFieldStyle(.roundedBorder)
                             .font(WatchTypography.mono)
                             .frame(minWidth: 260, maxWidth: 320)
@@ -374,7 +374,7 @@ struct NetworkPanoramaPage: View {
                         .disabled(ipIntel.isRunning)
 
                         if !ipIntel.currentExitIP.isEmpty && !ipIntel.selectedIP.isEmpty && ipIntel.selectedIP != ipIntel.currentExitIP {
-                            Button("切回当前出口") {
+                            Button(tr("切回当前出口")) {
                                 ipIntel.focusAndQuery(ipIntel.currentExitIP)
                             }
                             .buttonStyle(.borderless)
@@ -787,15 +787,15 @@ struct NetworkPanoramaPage: View {
                             .overlay(Capsule().strokeBorder((ipIntel.ipapiKeyMasked != nil ? p.mint : p.border).opacity(0.35), lineWidth: 0.8))
                         }
                         .buttonStyle(.plain)
-                        .help("配置可选的 ipapi.is 免费 API Key（1000 次/天完整滥用率画像，本机 0600 私密存储）")
+                        .help(tr("配置可选的 ipapi.is 免费 API Key（1000 次/天完整滥用率画像，本机 0600 私密存储）"))
 
                         if ipIntel.isRunning {
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.small)
-                                Text("正在并发取证…").font(WatchTypography.small).foregroundStyle(p.secondary)
+                                Text(tr("正在并发取证…")).font(WatchTypography.small).foregroundStyle(p.secondary)
                             }
                         } else if let r = ipIntel.currentReport, let ts = r.finishedAt {
-                            Text("采样于 \(timeText(ts, date: true))")
+                            Text(tr("采样于 \(timeText(ts, date: true))"))
                                 .font(WatchTypography.small.monospacedDigit())
                                 .foregroundStyle(p.secondary)
                         }
@@ -827,7 +827,7 @@ struct NetworkPanoramaPage: View {
                     HStack(spacing: 12) {
                         if ipIntel.isRunning {
                             ProgressView()
-                            Text("正在通过受控代理并发请求 api.ipapi.is、RIPEstat RPKI、ipinfo.io 与 DoH PTR…")
+                            Text(tr("正在通过受控代理并发请求 api.ipapi.is、RIPEstat RPKI、ipinfo.io 与 DoH PTR…"))
                                 .font(WatchTypography.body)
                                 .foregroundStyle(p.secondary)
                         } else {
@@ -835,8 +835,8 @@ struct NetworkPanoramaPage: View {
                                 .font(.system(size: 20))
                                 .foregroundStyle(p.secondary)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("尚未载入 IP 风控画像").font(WatchTypography.bodyStrong)
-                                Text("点击右上角「一键全景深度扫描」或在输入框填入任意公网 IP 即可获取完整十维风控分析。")
+                                Text(tr("尚未载入 IP 风控画像")).font(WatchTypography.bodyStrong)
+                                Text(tr("点击右上角「一键全景深度扫描」或在输入框填入任意公网 IP 即可获取完整十维风控分析。"))
                                     .font(WatchTypography.caption).foregroundStyle(p.secondary)
                             }
                         }
@@ -884,7 +884,7 @@ struct NetworkPanoramaPage: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(copiedTag == "hero_ip" ? p.mint : p.secondary)
-                .help("复制 IP 地址")
+                .help(tr("复制 IP 地址"))
 
                 if isCustomIP {
                     Badge(text: "指定 IP 查询（非当前通道出口）", color: p.amber)
@@ -987,11 +987,11 @@ struct NetworkPanoramaPage: View {
         return Surface(p, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("纯 Rust 可解释评分明细（满分 100 基准逐项核算）", systemImage: "function")
+                    Label(tr("纯 Rust 可解释评分明细（满分 100 基准逐项核算）"), systemImage: "function")
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.secondary)
                     Spacer()
-                    Text("非第三方黑盒分数 · 每项加减分可独立核查")
+                    Text(tr("非第三方黑盒分数 · 每项加减分可独立核查"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -1063,7 +1063,7 @@ struct NetworkPanoramaPage: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("逆向主机名 (DoH PTR)").font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(tr("逆向主机名 (DoH PTR)")).font(WatchTypography.small).foregroundStyle(p.secondary)
                         Spacer()
                         Text(nonEmpty(r.rdns) ?? tr("未配置反向 PTR 记录"))
                             .font(WatchTypography.small.monospaced())
@@ -1080,7 +1080,7 @@ struct NetworkPanoramaPage: View {
 
                 if let scenarios = r.ai_scenarios {
                     Divider()
-                    Text("AI 业务场景风控适配评估").font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
+                    Text(tr("AI 业务场景风控适配评估")).font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
                     scenarioRow(brand: .claude, name: "Claude Desktop / Web", verdict: scenarios.claude)
                     scenarioRow(brand: .chatgpt, name: "ChatGPT / Codex", verdict: scenarios.chatgpt)
                     scenarioRow(brand: nil, name: "Anthropic / OpenAI API", verdict: scenarios.api)
@@ -1114,7 +1114,7 @@ struct NetworkPanoramaPage: View {
     private var ipapiKeyConfigSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("ipapi.is 权威情报密钥（可选）", systemImage: "key.shield")
+                Label(tr("ipapi.is 权威情报密钥（可选）"), systemImage: "key.shield")
                     .font(WatchTypography.section)
                 Spacer()
                 Button { showApiKeySheet = false } label: {
@@ -1122,13 +1122,13 @@ struct NetworkPanoramaPage: View {
                 }
                 .buttonStyle(.borderless)
             }
-            Text("配置免费 ipapi.is API Key 后可解锁每日 1,000 次完整企业/ASN 定量历史滥用率；未配置时自动使用 RIPEstat WHOIS、PeeringDB 与 ipquery.io 多源免密钥模式。")
+            Text(tr("配置免费 ipapi.is API Key 后可解锁每日 1,000 次完整企业/ASN 定量历史滥用率；未配置时自动使用 RIPEstat WHOIS、PeeringDB 与 ipquery.io 多源免密钥模式。"))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Text("当前状态").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(tr("当前状态")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 if let masked = ipIntel.ipapiKeyMasked {
                     Badge(text: "已启用 · \(masked)", color: p.mint)
                 } else {
@@ -1148,7 +1148,7 @@ struct NetworkPanoramaPage: View {
 
             HStack {
                 if ipIntel.ipapiKeyMasked != nil {
-                    Button("移除当前密钥", role: .destructive) {
+                    Button(tr("移除当前密钥"), role: .destructive) {
                         Task {
                             await ipIntel.clearIpapiKey()
                             apiKeyDraft = ""
@@ -1157,7 +1157,7 @@ struct NetworkPanoramaPage: View {
                     .disabled(ipIntel.savingKey)
                 }
                 Spacer()
-                Button("关闭") { showApiKeySheet = false }
+                Button(tr("关闭")) { showApiKeySheet = false }
                 Button(ipIntel.savingKey ? "正在保存…" : "保存并立即重测") {
                     Task {
                         if await ipIntel.saveIpapiKey(apiKeyDraft) {
@@ -1187,7 +1187,7 @@ struct NetworkPanoramaPage: View {
                 SectionHeading(title: "ASN 自治系统与企业主体档案", p: p)
 
                 HStack(alignment: .firstTextBaseline, spacing: 14) {
-                    Text("自治系统编号 (ASN)")
+                    Text(tr("自治系统编号 (ASN)"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
@@ -1313,7 +1313,7 @@ struct NetworkPanoramaPage: View {
         return LazyVGrid(columns: cols, spacing: 12) {
             Surface(p, padding: 15) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("风险深度检测（匿名与代理）", systemImage: "eye.trianglebadge.exclamationmark")
+                    Label(tr("风险深度检测（匿名与代理）"), systemImage: "eye.trianglebadge.exclamationmark")
                         .font(WatchTypography.bodyStrong)
                     threatPillRow("商业 VPN 出口", detected: r.is_vpn == true, detail: nonEmpty(r.vpn_service))
                     threatPillRow("公开 / 共享代理 (Proxy)", detected: r.is_proxy == true)
@@ -1324,13 +1324,13 @@ struct NetworkPanoramaPage: View {
 
             Surface(p, padding: 15) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("技术与异常行为指标", systemImage: "cpu")
+                    Label(tr("技术与异常行为指标"), systemImage: "cpu")
                         .font(WatchTypography.bodyStrong)
                     threatPillRow("单 IP 恶意滥用记录", detected: r.is_abuser == true)
                     threatPillRow("搜索引擎 / 自动化爬虫", detected: r.is_crawler == true, warnOnly: true)
                     threatPillRow("Bogon / 保留非公网段", detected: r.is_bogon == true, cleanLabel: "否 (公网可达)")
                     HStack {
-                        Text("特殊接入属性").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                        Text(tr("特殊接入属性")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         Spacer()
                         let tags = [
                             r.is_mobile == true ? "蜂窝移动网" : nil,
@@ -1344,22 +1344,22 @@ struct NetworkPanoramaPage: View {
 
             Surface(p, padding: 15) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("BGP 路由签名与反向域名", systemImage: "point.3.filled.connected.trianglepath.dotted")
+                    Label(tr("BGP 路由签名与反向域名"), systemImage: "point.3.filled.connected.trianglepath.dotted")
                         .font(WatchTypography.bodyStrong)
                     let rpkiStatus = r.rpki?.status ?? "unknown"
                     let rpkiColor: Color = rpkiStatus == "valid" ? p.mint : rpkiStatus.hasPrefix("invalid") ? p.red : p.secondary
                     HStack {
-                        Text("RIPE RPKI 状态").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                        Text(tr("RIPE RPKI 状态")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                         Spacer()
                         Badge(text: r.rpki?.label ?? "Unknown", color: rpkiColor)
                     }
                     if let roa = r.rpki?.roas.first {
-                        Text("ROA 授权：\(roa.origin) · \(roa.prefix)\(roa.max_length.map { " (max /\($0))" } ?? "")")
+                        Text(tr("ROA 授权：\(roa.origin) · \(roa.prefix)\(roa.max_length.map { " (max /\($0))" } ?? "")"))
                             .font(WatchTypography.small.monospaced())
                             .foregroundStyle(p.secondary)
                     }
                     Divider()
-                    Text("关联反向域名 (PTR)").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr("关联反向域名 (PTR)")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                     if let domains = r.related_domains, !domains.isEmpty {
                         ForEach(domains.prefix(3)) { item in
                             HStack {
@@ -1372,7 +1372,7 @@ struct NetworkPanoramaPage: View {
                             }
                         }
                     } else {
-                        Text("未检出 PTR 关联域名").font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(tr("未检出 PTR 关联域名")).font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
                 }
             }
@@ -1394,7 +1394,7 @@ struct NetworkPanoramaPage: View {
         return AnyView(Surface(p, padding: 15) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("多源地理位置交叉核验（防广播漂移与错配）", systemImage: "map")
+                    Label(tr("多源地理位置交叉核验（防广播漂移与错配）"), systemImage: "map")
                         .font(WatchTypography.bodyStrong)
                     Spacer()
                     Badge(
@@ -1514,7 +1514,7 @@ struct NetworkPanoramaPage: View {
                         .foregroundStyle(p.secondary)
                         .textSelection(.enabled)
                     if let ip = nonEmpty(ep.exitIP) {
-                        Text("出口 \(ip)")
+                        Text(tr("出口 \(ip)"))
                             .font(WatchTypography.small.monospaced())
                             .foregroundStyle(p.text)
                     }
@@ -1570,13 +1570,13 @@ struct NetworkPanoramaPage: View {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .foregroundStyle(p.mint)
             VStack(alignment: .leading, spacing: 3) {
-                Text("本机运行中 AI 进程实时连接印证（区分诊断请求与应用实际流量）")
+                Text(tr("本机运行中 AI 进程实时连接印证（区分诊断请求与应用实际流量）"))
                     .font(WatchTypography.captionStrong)
                 HStack(spacing: 16) {
-                    Text("Claude：\(claudeScope.processes.count) 进程 / \(claudeScope.platformFlows.count) 连接 · 节点：\(claudeNodes.isEmpty ? "暂无活跃连接" : claudeNodes.joined(separator: "、"))")
+                    Text(tr("Claude：\(claudeScope.processes.count) 进程 / \(claudeScope.platformFlows.count) 连接 · 节点：\(claudeNodes.isEmpty ? "暂无活跃连接" : claudeNodes.joined(separator: "、"))"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
-                    Text("ChatGPT / Codex：\(gptScope.processes.count) 进程 / \(gptScope.platformFlows.count) 连接 · 节点：\(gptNodes.isEmpty ? "暂无活跃连接" : gptNodes.joined(separator: "、"))")
+                    Text(tr("ChatGPT / Codex：\(gptScope.processes.count) 进程 / \(gptScope.platformFlows.count) 连接 · 节点：\(gptNodes.isEmpty ? "暂无活跃连接" : gptNodes.joined(separator: "、"))"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -1616,7 +1616,7 @@ struct NetworkPanoramaPage: View {
             )
 
             if store.managedVpn.mode == .managed || store.proxy?.entrySource == "managed-vpn" {
-                Text("当前按「独立内置 VPN 隧道」口径实测：DNS 查询穿透内置隧道解析，受控 AI 直连 UDP/STUN 由本地环回沙盒强制阻断。")
+                Text(tr("当前按「独立内置 VPN 隧道」口径实测：DNS 查询穿透内置隧道解析，受控 AI 直连 UDP/STUN 由本地环回沙盒强制阻断。"))
                     .font(WatchTypography.caption)
                     .foregroundStyle(p.mint)
                     .padding(.bottom, 2)
@@ -1666,7 +1666,7 @@ struct NetworkPanoramaPage: View {
         return Surface(p, padding: 16) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Label("DNS 权威递归解析出口", systemImage: "server.rack")
+                    Label(tr("DNS 权威递归解析出口"), systemImage: "server.rack")
                         .font(WatchTypography.bodyStrong)
                     Spacer()
                     Badge(text: state.running ? "检测中…" : state.verdict.title, color: tint)
@@ -1682,7 +1682,7 @@ struct NetworkPanoramaPage: View {
                             Image(systemName: "checkmark.shield.fill")
                                 .foregroundStyle(p.mint)
                                 .font(.system(size: 13))
-                            Text("Fake-IP 虚拟网卡已接管 AI 域名解析（Claude 连接零国内 DNS 暴露）")
+                            Text(tr("Fake-IP 虚拟网卡已接管 AI 域名解析（Claude 连接零国内 DNS 暴露）"))
                                 .font(WatchTypography.captionStrong)
                                 .foregroundStyle(p.text)
                         }
@@ -1726,7 +1726,7 @@ struct NetworkPanoramaPage: View {
                     .foregroundStyle(p.secondary)
                     .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                 } else {
-                    Text("观测到的上游递归解析器 (\(resolvers.count))")
+                    Text(tr("观测到的上游递归解析器 (\(resolvers.count))"))
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.secondary)
 
@@ -1744,7 +1744,7 @@ struct NetworkPanoramaPage: View {
                 if let httpRef {
                     Divider()
                     HStack {
-                        Text("同轮代理 HTTP 对照出口").font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(tr("同轮代理 HTTP 对照出口")).font(WatchTypography.small).foregroundStyle(p.secondary)
                         Spacer()
                         CountryFlag(code: codes[httpRef.address] ?? httpRef.country)
                         Text("\(httpRef.address) [\(httpRef.country ?? "—")]")
@@ -1771,7 +1771,7 @@ struct NetworkPanoramaPage: View {
         return Surface(p, padding: 16) {
             VStack(alignment: .leading, spacing: 11) {
                 HStack {
-                    Label("WebRTC / STUN 反射与双栈网卡盘点", systemImage: "antenna.radiowaves.left.and.right")
+                    Label(tr("WebRTC / STUN 反射与双栈网卡盘点"), systemImage: "antenna.radiowaves.left.and.right")
                         .font(WatchTypography.bodyStrong)
                     Spacer()
                     Badge(text: state.running ? "检测中…" : state.verdict.title, color: tint)
@@ -1792,7 +1792,7 @@ struct NetworkPanoramaPage: View {
                 }
 
                 Divider()
-                Text("公网 STUN 反射与直连公网候选 (\(publicCandidates.count))")
+                Text(tr("公网 STUN 反射与直连公网候选 (\(publicCandidates.count))"))
                     .font(WatchTypography.captionStrong)
                     .foregroundStyle(p.secondary)
 
@@ -1836,7 +1836,7 @@ struct NetworkPanoramaPage: View {
                 if let httpRef {
                     Divider()
                     HStack {
-                        Text("同轮代理 HTTP 对照出口").font(WatchTypography.small).foregroundStyle(p.secondary)
+                        Text(tr("同轮代理 HTTP 对照出口")).font(WatchTypography.small).foregroundStyle(p.secondary)
                         Spacer()
                         CountryFlag(code: codes[httpRef.address] ?? httpRef.country)
                         Text("\(httpRef.address) [\(httpRef.country ?? "—")]")
@@ -1886,7 +1886,7 @@ struct NetworkPanoramaPage: View {
                         DetailRow(title: "IP 情报代理传输", value: r.transport ?? "受控本地回环代理", p: p, monospaced: true)
                         DetailRow(title: "原始响应 SHA-256", value: r.sha256 ?? "—", p: p, monospaced: true)
                         if let statuses = r.source_statuses {
-                            Text("权威情报源子状态：")
+                            Text(tr("权威情报源子状态："))
                                 .font(WatchTypography.captionStrong)
                                 .padding(.top, 4)
                             Text(statuses.pretty)
@@ -1895,7 +1895,7 @@ struct NetworkPanoramaPage: View {
                                 .textSelection(.enabled)
                         }
                     }
-                    Text("免责与边界说明：IP 纯净度评分、RPKI 与泄漏探针均反映本轮受控网络通道的客观技术特征，不访问或修改任何已登录 AI 账号凭据。")
+                    Text(tr("免责与边界说明：IP 纯净度评分、RPKI 与泄漏探针均反映本轮受控网络通道的客观技术特征，不访问或修改任何已登录 AI 账号凭据。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .padding(.top, 4)

@@ -3977,6 +3977,16 @@ final class SwitcherStore: ObservableObject {
         await readAntigravityAccounts()
     }
 
+    func refreshLocalizedReceiptsAfterLanguageChange() async {
+        guard !isFixture, !busy else { return }
+        await refreshBackground(maximumAge: 0)
+        await refreshChatGPTAccounts()
+        await refreshAntigravityAccounts()
+        if currentEnvironment != nil && !readingEnvironment && !busy {
+            _ = await detectCurrentEnvironment(refreshStun: false)
+        }
+    }
+
     func readAntigravityAccounts() async {
         antigravityAccountRevision += 1
         let revision = antigravityAccountRevision

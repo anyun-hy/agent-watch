@@ -350,7 +350,7 @@ struct ProductVersionsSection: View {
                 .padding(.top, 8)
             } label: {
                 HStack(spacing: 8) {
-                    Text("桌面端与 CLI 版本").font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
+                    Text(tr("桌面端与 CLI 版本")).font(WatchTypography.captionStrong).foregroundStyle(p.secondary)
                     if !desktopVer.isEmpty {
                         Text("Desktop \(desktopVer)").font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
                     }
@@ -383,11 +383,11 @@ private struct ProductVersionsDetailBody: View {
             standaloneCLIRow
             if !info.prunable_versions.isEmpty {
                 HStack(alignment: .center, spacing: 10) {
-                    Text("可清理旧版本：\(info.prunable_versions.joined(separator: "、"))（约 \(info.prunableMBText)）")
+                    Text(tr("可清理旧版本：\(info.prunable_versions.joined(separator: "、"))（约 \(info.prunableMBText)）"))
                         .font(WatchTypography.small).foregroundStyle(p.amber)
                     Spacer(minLength: 4)
                     if let onConfirmPrune {
-                        Button("清理旧版本…") {
+                        Button(tr("清理旧版本…")) {
                             onConfirmPrune(info)
                         }
                         .buttonStyle(.borderedProminent)
@@ -415,20 +415,20 @@ private struct ProductVersionsDetailBody: View {
                 if info.desktop.multiple_versions {
                     Badge(text: "\(info.desktop.installs.count) 个副本", color: p.amber)
                 } else if !info.desktop.installs.isEmpty {
-                    Text("单版本").font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("单版本")).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }
             if info.desktop.multiple_versions {
                 ForEach(info.desktop.installs) { install in
                     let ver = SwitcherStore.formattedVersion(install.version, build: install.build_version)
-                    Text("\(tr(install.selected ? "当前" : "副本")) · \(ver.isEmpty ? tr("版本未知") : ver) · \(install.path)")
+                    Text(tr("\(tr(install.selected ? "当前" : "副本")) · \(ver.isEmpty ? tr("版本未知") : ver) · \(install.path)"))
                         .font(WatchTypography.small).foregroundStyle(p.amber).textSelection(.enabled)
                 }
             } else if !info.desktop.selected_path.isEmpty {
                 Text(info.desktop.selected_path).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).textSelection(.enabled)
             }
             if info.desktop.sandbox_compat_mode {
-                Text("已启用受控网络沙盒兼容保护（钥匙串放行 + 高敏目录隔离）。")
+                Text(tr("已启用受控网络沙盒兼容保护（钥匙串放行 + 高敏目录隔离）。"))
                     .font(WatchTypography.small).foregroundStyle(p.blue)
             }
         }
@@ -446,22 +446,22 @@ private struct ProductVersionsDetailBody: View {
                             .font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
                 } else {
-                    Text("未检测到").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr("未检测到")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 Spacer(minLength: 4)
                 if !info.embedded_cli.redundant_versions.isEmpty {
                     Badge(text: "\(info.embedded_cli.redundant_versions.count) 个旧版 · \(info.embedded_cli.redundantMBText)", color: p.amber)
                 } else if info.embedded_cli.bundled_in_app && info.embedded_cli.present {
-                    Text("随应用包").font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("随应用包")).font(WatchTypography.small).foregroundStyle(p.secondary)
                 } else if info.embedded_cli.present {
-                    Text("无冗余旧版").font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("无冗余旧版")).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }
             if !info.embedded_cli.path.isEmpty {
                 Text(info.embedded_cli.path).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).textSelection(.enabled)
             }
             if !info.embedded_cli.legacy_redundant_versions.isEmpty {
-                Text("原版切换器目录另检测到旧版：\(info.embedded_cli.legacy_redundant_versions.joined(separator: "、"))（只读提示，本工具不修改原版目录）")
+                Text(tr("原版切换器目录另检测到旧版：\(info.embedded_cli.legacy_redundant_versions.joined(separator: "、"))（只读提示，本工具不修改原版目录）"))
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
             }
         }
@@ -478,22 +478,22 @@ private struct ProductVersionsDetailBody: View {
                             .font(WatchTypography.small).foregroundStyle(p.secondary)
                     }
                 } else if info.standalone_cli.installs.isEmpty {
-                    Text("未检测到独立安装").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr("未检测到独立安装")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 } else {
-                    Text("已安装").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                    Text(tr("已安装")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 }
                 Spacer(minLength: 4)
                 if info.standalone_cli.multiple_versions {
                     Badge(text: "\(info.standalone_cli.installs.count) 个安装来源", color: p.amber)
                 } else if !info.standalone_cli.installs.isEmpty {
-                    Text("单来源").font(WatchTypography.small).foregroundStyle(p.secondary)
+                    Text(tr("单来源")).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
             }
             if info.standalone_cli.multiple_versions {
                 ForEach(info.standalone_cli.installs) { install in
                     let label = tr(install.source_label.isEmpty ? install.source_kind : install.source_label)
                     let ver = install.version.isEmpty ? label : "\(install.version)（\(label)）"
-                    Text("\(tr(install.selected ? "当前" : "其他来源")) · \(ver) · \(install.path)")
+                    Text(tr("\(tr(install.selected ? "当前" : "其他来源")) · \(ver) · \(install.path)"))
                         .font(WatchTypography.small).foregroundStyle(p.amber).textSelection(.enabled)
                 }
             } else if !info.standalone_cli.selected_path.isEmpty {

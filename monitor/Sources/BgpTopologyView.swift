@@ -56,9 +56,9 @@ struct BgpTopologyView: View {
                         if ipIntel.bgpRunning {
                             ProgressView()
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("正在通过受控代理并发请求 RIPE RIS 全局 BGP 路由表与多 RIR WHOIS 网络注册档案…")
+                                Text(tr("正在通过受控代理并发请求 RIPE RIS 全局 BGP 路由表与多 RIR WHOIS 网络注册档案…"))
                                     .font(WatchTypography.bodyStrong)
-                                Text("自动折叠 AS_PATH 重复宣告、识别全球 Tier-1 免结算骨干网，并提取每个自治系统的网络所属地址。")
+                                Text(tr("自动折叠 AS_PATH 重复宣告、识别全球 Tier-1 免结算骨干网，并提取每个自治系统的网络所属地址。"))
                                     .font(WatchTypography.small)
                                     .foregroundStyle(p.secondary)
                             }
@@ -67,14 +67,14 @@ struct BgpTopologyView: View {
                                 .font(.system(size: 20))
                                 .foregroundStyle(p.blue)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("尚未加载当前出口的 BGP 路由拓扑")
+                                Text(tr("尚未加载当前出口的 BGP 路由拓扑"))
                                     .font(WatchTypography.bodyStrong)
-                                Text("点击右侧「刷新拓扑」立即拉取当前受控出口 IP 的全球 BGP 上游路径与各节点网络所属地址。")
+                                Text(tr("点击右侧「刷新拓扑」立即拉取当前受控出口 IP 的全球 BGP 上游路径与各节点网络所属地址。"))
                                     .font(WatchTypography.small)
                                     .foregroundStyle(p.secondary)
                             }
                             Spacer()
-                            Button("立即拉取 BGP 拓扑") {
+                            Button(tr("立即拉取 BGP 拓扑")) {
                                 ipIntel.queryBgpTopology(ip: ipIntel.selectedIP, date: ipIntel.selectedBgpDate, force: true)
                             }
                             .buttonStyle(.borderedProminent)
@@ -102,9 +102,9 @@ struct BgpTopologyView: View {
                 .padding(.vertical, 3)
                 .background(p.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 2) {
-                Text("全球 BGP 路由拓扑与自治系统网络所属地址")
+                Text(tr("全球 BGP 路由拓扑与自治系统网络所属地址"))
                     .font(WatchTypography.section)
-                Text("聚合 RIPE RIS 全球观测点 AS_PATH 与五大 RIR (APNIC / ARIN / RIPE) 机构登记通信地址")
+                Text(tr("聚合 RIPE RIS 全球观测点 AS_PATH 与五大 RIR (APNIC / ARIN / RIPE) 机构登记通信地址"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
             }
@@ -156,7 +156,7 @@ struct BgpTopologyView: View {
                 HStack(alignment: .center, spacing: 0) {
                     // Column 1: Origin AS (Vertically Centered)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("源 AS")
+                        Text(tr("源 AS"))
                             .font(WatchTypography.captionStrong)
                             .foregroundStyle(p.secondary)
                         if let origin {
@@ -169,7 +169,7 @@ struct BgpTopologyView: View {
 
                     // Column 2: Direct Upstreams + Share % Labels
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("直接上游 · 路径占比")
+                        Text(tr("直接上游 · 路径占比"))
                             .font(WatchTypography.captionStrong)
                             .foregroundStyle(p.secondary)
                             .padding(.leading, 54)
@@ -191,12 +191,12 @@ struct BgpTopologyView: View {
                     // Column 3: Deduplicated Second-Hop Upstreams (Blue = Tier 1)
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 6) {
-                            Text("二级上游 · 蓝框 = Tier 1")
+                            Text(tr("二级上游 · 蓝框 = Tier 1"))
                                 .font(WatchTypography.captionStrong)
                                 .foregroundStyle(p.secondary)
                         }
                         if seconds.isEmpty {
-                            Text("该前缀直接与一级骨干对等互联，无额外二级跳")
+                            Text(tr("该前缀直接与一级骨干对等互联，无额外二级跳"))
                                 .font(WatchTypography.small)
                                 .foregroundStyle(p.secondary)
                                 .frame(width: 244, alignment: .leading)
@@ -230,7 +230,7 @@ struct BgpTopologyView: View {
                     legendDot(color: p.secondary.opacity(0.65), label: "灰框 = 区域传输 / 对等自治域")
                     Spacer(minLength: 8)
                     if selectedASN != nil {
-                        Button("取消路径高亮") {
+                        Button(tr("取消路径高亮")) {
                             withAnimation(.easeInOut(duration: 0.15)) {
                                 selectedASN = nil
                             }
@@ -239,7 +239,7 @@ struct BgpTopologyView: View {
                         .font(WatchTypography.small)
                         .foregroundStyle(p.blue)
                     } else {
-                        Text("点击任意 AS 节点可高亮关联路径并查看完整 WHOIS 注册地址；连线粗细 = 路径占比。")
+                        Text(tr("点击任意 AS 节点可高亮关联路径并查看完整 WHOIS 注册地址；连线粗细 = 路径占比。"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                     }
@@ -514,7 +514,7 @@ struct BgpTopologyView: View {
                     Image(systemName: "building.2.crop.circle.fill")
                         .font(.system(size: 15))
                         .foregroundStyle(node.is_tier1 ? p.blue : p.mint)
-                    Text("选中拓扑节点网络所属地址详情 · \(node.asn_label)")
+                    Text(tr("选中拓扑节点网络所属地址详情 · \(node.asn_label)"))
                         .font(WatchTypography.bodyStrong)
                     Badge(text: roleText, color: node.role == "origin" ? p.mint : (node.is_tier1 ? p.blue : p.secondary))
                     if !node.rir.isEmpty {
@@ -581,10 +581,10 @@ struct BgpTopologyView: View {
         return Surface(p, padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("拓扑全节点网络所属地址名录（共 \(allNodes.count) 个自治系统）")
+                    Text(tr("拓扑全节点网络所属地址名录（共 \(allNodes.count) 个自治系统）"))
                         .font(WatchTypography.bodyStrong)
                     Spacer()
-                    Text("数据来源：RIPEstat Multi-RIR WHOIS / APNIC / ARIN / RIPE")
+                    Text(tr("数据来源：RIPEstat Multi-RIR WHOIS / APNIC / ARIN / RIPE"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }

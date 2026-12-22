@@ -269,7 +269,7 @@ struct EnvironmentAtlasPlate: View {
                         .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
-                    .help("复制当前出口公网 IP")
+                    .help(tr("复制当前出口公网 IP"))
 
                     Button {
                         ipMasked.toggle()
@@ -410,17 +410,17 @@ struct EnvironmentAtlasPlate: View {
             AtlasCaption(text: "系统核对 · \(totalItems) 项" + (historical ? "（历史）" : ""), tint: p.secondary)
             HStack(spacing: 5) {
                 Circle().fill(historical ? p.secondary : accent).frame(width: 6, height: 6)
-                Text("正常 \(okCount)").font(WatchTypography.captionStrong)
+                Text(tr("正常 \(okCount)")).font(WatchTypography.captionStrong)
             }
             HStack(spacing: 5) {
                 Circle().fill(issueCount > 0 ? p.red : p.secondary.opacity(0.5)).frame(width: 6, height: 6)
-                Text("需处理 \(issueCount)").font(WatchTypography.captionStrong)
+                Text(tr("需处理 \(issueCount)")).font(WatchTypography.captionStrong)
                     .foregroundStyle(issueCount > 0 ? p.red : p.secondary)
             }
             if pendingCount > 0 {
                 HStack(spacing: 5) {
                     Circle().fill(p.amber).frame(width: 6, height: 6)
-                    Text("待确认 \(pendingCount)").font(WatchTypography.captionStrong).foregroundStyle(p.amber)
+                    Text(tr("待确认 \(pendingCount)")).font(WatchTypography.captionStrong).foregroundStyle(p.amber)
                 }
             }
             Spacer(minLength: 0)

@@ -44,18 +44,18 @@ struct AIProcessCloseButton: View {
                 .foregroundStyle(p.red).background(p.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain).disabled(control.busy).opacity(control.busy ? 0.55 : 1)
-        .help("核对身份后强制结束 \(product.title) 桌面应用、CLI 与关联子进程；未保存内容可能丢失")
-        .accessibilityLabel("强制结束 \(product.title)")
-        .confirmationDialog("强制结束 \(product.title)？", isPresented: $confirming, titleVisibility: .visible) {
+        .help(tr("核对身份后强制结束 \(product.title) 桌面应用、CLI 与关联子进程；未保存内容可能丢失"))
+        .accessibilityLabel(tr("强制结束 \(product.title)"))
+        .confirmationDialog(tr("强制结束 \(product.title)？"), isPresented: $confirming, titleVisibility: .visible) {
             if let plan = pending {
-                Button("强制结束 \(plan.targets.count) 个已核实进程", role: .destructive) {
+                Button(tr("强制结束 \(plan.targets.count) 个已核实进程"), role: .destructive) {
                     Task {
                         message = await control.execute(plan); pending = nil; showingMessage = true
                         if !control.isFixture { store.refresh(manual: true) }
                     }
                 }
             }
-            Button("取消", role: .cancel) { pending = nil }
+            Button(tr("取消"), role: .cancel) { pending = nil }
         } message: {
             Text(tr(confirmationMessage))
         }

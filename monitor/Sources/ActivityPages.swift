@@ -382,7 +382,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                 case let .success(url, message):
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(p.mint)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("诊断包已导出：\(url.lastPathComponent)")
+                        Text(tr("诊断包已导出：\(url.lastPathComponent)"))
                             .font(WatchTypography.captionStrong)
                             .textSelection(.enabled)
                         Text(message)
@@ -391,12 +391,12 @@ struct RuntimeConnectionsAndEventsPage: View {
                             .textSelection(.enabled)
                     }
                     Spacer(minLength: 8)
-                    Button("在访达中显示") { DiagnosticExportRunner.revealInFinder(url) }
+                    Button(tr("在访达中显示")) { DiagnosticExportRunner.revealInFinder(url) }
                         .controlSize(.small)
                 case let .failure(message):
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.amber)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("诊断包导出失败").font(WatchTypography.captionStrong)
+                        Text(tr("诊断包导出失败")).font(WatchTypography.captionStrong)
                         Text(message)
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
@@ -491,8 +491,8 @@ struct ProcessActivityPage: View {
                 }
                 Spacer()
                 if lockedProduct == nil {
-                    Picker("筛选应用", selection: $product) {
-                        Text("全部").tag(nil as MonitoredProduct?)
+                    Picker(tr("筛选应用"), selection: $product) {
+                        Text(tr("全部")).tag(nil as MonitoredProduct?)
                         ForEach(MonitoredProduct.allCases) { Text($0.title).tag(Optional($0)) }
                     }
                     .pickerStyle(.segmented)
@@ -777,11 +777,11 @@ struct EventTimelinePage: View {
         .sheet(isPresented: $showOperationLog) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text("工具操作记录").font(WatchTypography.pageTitle)
+                    Text(tr("工具操作记录")).font(WatchTypography.pageTitle)
                     Spacer()
-                    Button("关闭") { showOperationLog = false }
+                    Button(tr("关闭")) { showOperationLog = false }
                 }
-                Text("环境确认、账号切换与后台维护的最近操作记录。").font(WatchTypography.caption).foregroundStyle(p.secondary)
+                Text(tr("环境确认、账号切换与后台维护的最近操作记录。")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 ScrollView {
                     Text(store.switcher.operationLog.isEmpty ? "暂无操作记录" : store.switcher.operationLog)
                         .font(WatchTypography.mono).textSelection(.enabled)
@@ -809,7 +809,7 @@ struct EventTimelinePage: View {
                             : "来自已有监控日志；最新记录在前。",
                         p: p
                     )
-                    .help("本地日志按容量轮转。意外退出时，尚未写入的记录可能缺失。")
+                    .help(tr("本地日志按容量轮转。意外退出时，尚未写入的记录可能缺失。"))
                 }
                 Spacer()
                 if let nf = nodeFilter {
@@ -831,11 +831,11 @@ struct EventTimelinePage: View {
                     .help(tr("仅显示与 \(TopologyNodeFilterMatcher.label(for: nf, product: selectedProduct)) 关联的事件"))
                 }
                 if hasHistoryBackend && hasLoaded {
-                    Text("已显示 \(filteredEvents.count) / \(total) 条")
+                    Text(tr("已显示 \(filteredEvents.count) / \(total) 条"))
                         .font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
                         .padding(.leading, 8)
                 } else if !hasHistoryBackend && store.snapshot != nil {
-                    Text("\(filteredEvents.count) 条")
+                    Text(tr("\(filteredEvents.count) 条"))
                         .font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
                         .padding(.leading, 8)
                 }
@@ -849,7 +849,7 @@ struct EventTimelinePage: View {
                     InlineNotice(title: "后台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
                     Button { dismissedBackendLogNotice = true } label: {
                         Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
-                    }.buttonStyle(.borderless).accessibilityLabel("关闭警告").padding(.top, 10)
+                    }.buttonStyle(.borderless).accessibilityLabel(tr("关闭警告")).padding(.top, 10)
                 }.padding(.top, 10)
             }
             if let error = diagnosticLog.error {
@@ -857,7 +857,7 @@ struct EventTimelinePage: View {
                     InlineNotice(title: "前台诊断日志不完整", detail: error, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
                     Button { diagnosticLog.clearError() } label: {
                         Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
-                    }.buttonStyle(.borderless).accessibilityLabel("关闭警告").padding(.top, 10)
+                    }.buttonStyle(.borderless).accessibilityLabel(tr("关闭警告")).padding(.top, 10)
                 }.padding(.top, 10)
             }
             if leakTrace.error != nil {
@@ -865,13 +865,13 @@ struct EventTimelinePage: View {
                     InlineNotice(title: "检测过程日志不完整", detail: "本次运行曾发生检测过程日志写入失败，部分历史可能缺失。", symbol: "exclamationmark.triangle", tint: p.amber, p: p)
                     Button { leakTrace.clearError() } label: {
                         Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
-                    }.buttonStyle(.borderless).accessibilityLabel("关闭警告").padding(.top, 10)
+                    }.buttonStyle(.borderless).accessibilityLabel(tr("关闭警告")).padding(.top, 10)
                 }.padding(.top, 10)
             }
             if let notice = store.notificationAccess.notice {
                 HStack {
                     Text(notice)
-                    Button("打开通知设置") {
+                    Button(tr("打开通知设置")) {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                             NSWorkspace.shared.open(url)
                         }
@@ -981,7 +981,7 @@ struct EventTimelinePage: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
-            Picker("类型", selection: $filter) {
+            Picker(tr("类型"), selection: $filter) {
                 ForEach(filters, id: \.self) { Text(tr($0)).tag($0) }
             }
             .pickerStyle(.menu)
@@ -990,12 +990,12 @@ struct EventTimelinePage: View {
 
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(p.secondary)
-                TextField("搜索事件、原因或 PID…", text: $query)
+                TextField(tr("搜索事件、原因或 PID…"), text: $query)
                     .textFieldStyle(.plain).font(WatchTypography.monoSmall)
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(p.secondary)
-                    }.buttonStyle(.plain).accessibilityLabel("清除搜索")
+                    }.buttonStyle(.plain).accessibilityLabel(tr("清除搜索"))
                 }
             }
             .padding(.horizontal, 9).frame(height: 28).frame(maxWidth: 320)
@@ -1008,11 +1008,11 @@ struct EventTimelinePage: View {
                     Button(exportingDiagnostics ? "正在导出…" : "导出诊断包…") { exportDiagnostics() }
                         .controlSize(.small).disabled(exportingDiagnostics)
                 }
-                Button("刷新记录") { Task { await loadHistory(reset: true) } }
+                Button(tr("刷新记录")) { Task { await loadHistory(reset: true) } }
                     .controlSize(.small).disabled(loading)
             }
             Menu("日志操作") {
-                Button("查看工具操作记录…") {
+                Button(tr("查看工具操作记录…")) {
                     Task {
                         await store.switcher.perform(["logs"], refresh: false)
                         if !store.switcher.failure { showOperationLog = true }
@@ -1022,15 +1022,15 @@ struct EventTimelinePage: View {
                 Divider()
                 if hasHistoryBackend {
                     Group {
-                        Button("打开主事件日志") { openLog(named: "events.jsonl") }
-                        Button("打开检测摘要日志") { openLog(named: "diagnostic-events.jsonl") }
+                        Button(tr("打开主事件日志")) { openLog(named: "events.jsonl") }
+                        Button(tr("打开检测摘要日志")) { openLog(named: "diagnostic-events.jsonl") }
                             .disabled(!logExists(named: "diagnostic-events.jsonl"))
-                        Button("打开流量采样日志") { openLog(named: "traffic-events.jsonl") }
+                        Button(tr("打开流量采样日志")) { openLog(named: "traffic-events.jsonl") }
                             .disabled(!logExists(named: "traffic-events.jsonl"))
-                        Button("显示日志文件夹") { openLogFolder() }
+                        Button(tr("显示日志文件夹")) { openLogFolder() }
                     }.disabled(store.snapshot?.logPath.isEmpty != false)
                 } else {
-                    Button("打开日志") { openLog() }.disabled(store.snapshot?.logPath.isEmpty != false)
+                    Button(tr("打开日志")) { openLog() }.disabled(store.snapshot?.logPath.isEmpty != false)
                 }
             }.fixedSize().controlSize(.small)
         }
@@ -1115,7 +1115,7 @@ struct EventTimelinePage: View {
                 case let .success(url, message):
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(p.mint)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("诊断包已导出：\(url.lastPathComponent)")
+                        Text(tr("诊断包已导出：\(url.lastPathComponent)"))
                             .font(WatchTypography.bodyStrong)
                             .textSelection(.enabled)
                         Text(message)
@@ -1123,12 +1123,12 @@ struct EventTimelinePage: View {
                             .textSelection(.enabled)
                     }
                     Spacer(minLength: 8)
-                    Button("在访达中显示") { DiagnosticExportRunner.revealInFinder(url) }
+                    Button(tr("在访达中显示")) { DiagnosticExportRunner.revealInFinder(url) }
                         .controlSize(.small)
                 case let .failure(message):
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.amber)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("诊断包导出失败").font(WatchTypography.bodyStrong)
+                        Text(tr("诊断包导出失败")).font(WatchTypography.bodyStrong)
                         Text(message)
                             .font(WatchTypography.caption).foregroundStyle(p.secondary)
                             .textSelection(.enabled)
@@ -1137,7 +1137,7 @@ struct EventTimelinePage: View {
                 }
                 Button { diagnosticExportResult = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
-                }.buttonStyle(.plain).accessibilityLabel("关闭提示")
+                }.buttonStyle(.plain).accessibilityLabel(tr("关闭提示"))
             }
         }
     }
@@ -1318,7 +1318,7 @@ private struct EventBurstRow: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(timestamp).font(WatchTypography.monoSmall).foregroundStyle(p.secondary).fixedSize()
-                Text("已合并 \(events.count) 条")
+                Text(tr("已合并 \(events.count) 条"))
                     .font(WatchTypography.small.weight(.medium))
                     .foregroundStyle(p.blue)
                     .padding(.horizontal, 6).padding(.vertical, 1)

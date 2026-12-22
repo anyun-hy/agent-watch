@@ -419,13 +419,14 @@ struct StatusBarPopoverView: View {
             Divider().overlay(p.border.opacity(0.75))
             footerSection
         }
+        .id(displayPrefs.revision)
         .padding(12)
         .frame(width: 366)
         .background(p.background)
         .foregroundStyle(p.text)
         .font(WatchTypography.caption)
         .environment(\.locale, displayPrefs.activeLocale)
-        .id(displayPrefs.effectiveLanguage.rawValue)
+        .environment(\.watchLanguageRevision, displayPrefs.revision)
         .preferredColorScheme(dark ? .dark : .light)
         .onAppear {
             let openMain = openWindow

@@ -141,6 +141,9 @@ enum ServerReferenceRunner {
             guard let runtime=Bundle.main.url(forResource:"watch-engine",withExtension:nil),FileManager.default.isExecutableFile(atPath:runtime.path) else{return nil}
             process.executableURL=runtime
             process.arguments=["server-reference","--host",request.host]+(request.observedIP.map{["--ip",$0]} ?? [])
+            var env = ProcessInfo.processInfo.environment
+            env["CW_UI_LANG"] = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+            process.environment = env
         }
         process.standardOutput = output; process.standardError = errors
         do { try process.run() } catch { return nil }
