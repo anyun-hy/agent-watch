@@ -16,7 +16,13 @@ use serde::Deserialize;
 use std::time::Duration;
 
 pub const VERSION: &str = "3.0.0";
-pub const MONITORED: [&str; 3] = ["claude", "codex", "chatgpt"];
+pub const MONITORED: [&str; 5] = [
+    "claude",
+    "codex",
+    "chatgpt",
+    "antigravity",
+    "antigravity-ide",
+];
 pub fn endpoint(value: &Value) -> String {
     let Some(row) = value.as_array().filter(|v| v.len() == 2) else {
         return "未确认".into();
@@ -229,8 +235,11 @@ fn append_live_failed_instances(
             LaunchTarget::ClaudeDesktop => Kind::ClaudeMain,
             LaunchTarget::CodexDesktop => Kind::CodexMain,
             LaunchTarget::ChatgptDesktop => Kind::ChatgptMain,
+            LaunchTarget::AntigravityDesktop => Kind::AntigravityMain,
+            LaunchTarget::AntigravityIde => Kind::AntigravityIdeMain,
             LaunchTarget::ClaudeCli => Kind::ClaudeCode,
             LaunchTarget::CodexCli => Kind::CodexCli,
+            LaunchTarget::AntigravityCli => Kind::AntigravityCli,
         };
         for member in visibility["members"].as_array().into_iter().flatten() {
             if member["currently_verified"] == true && instance.state != ManagedInstanceState::Failed

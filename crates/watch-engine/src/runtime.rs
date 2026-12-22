@@ -198,6 +198,19 @@ pub fn openai_session_view(host: &Host) -> Value {
     session_view_for_family_from_frame(host, "openai", &frame, &evidence, now)
 }
 
+fn antigravity_session_view(host: &Host) -> Value {
+    let now = native::now();
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(&host.storage);
+    let evidence = (ConfigStore {
+        storage: host.storage.clone(),
+    })
+    .load()
+    .ok()
+    .map(|config| agent_watch_runtime::channel_policy_status::guard_summary(&frame, &config, now))
+    .unwrap_or(Value::Null);
+    session_view_for_family_from_frame(host, "antigravity", &frame, &evidence, now)
+}
+
 fn session_view_from_frame(host: &Host, frame: &Value, evidence: &Value, now: f64) -> Value {
     session_view_for_family_from_frame(host, "claude", frame, evidence, now)
 }
@@ -299,6 +312,8 @@ fn background_from_frame(host: &Host, config: &agent_watch_core::config::Config,
     value["session_guard"] = session_view_from_frame(host, frame.value(), evidence, now);
     value["openai_session_guard"] =
         session_view_for_family_from_frame(host, "openai", frame.value(), evidence, now);
+    value["antigravity_session_guard"] =
+        session_view_for_family_from_frame(host, "antigravity", frame.value(), evidence, now);
     value["egress_reference"] = services::latest_egress_reference(&host.storage);
     Ok(value)
 }
@@ -538,6 +553,7 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     persist,
                 )?;
                 receipt["openai_session_guard"] = openai_session_view(&host);
+                receipt["antigravity_session_guard"] = antigravity_session_view(&host);
                 if let Some(trace) = guard_diagnostics {
                     if let Ok(value) = serde_json::to_value(trace) {
                         receipt["guard_diagnostics"] = value;

@@ -37,6 +37,8 @@ impl LeaseStore {
             Provider::Codex => "codex",
             Provider::Chatgpt => "chatgpt",
             Provider::Openai => "openai",
+            Provider::Antigravity => "antigravity",
+            Provider::AntigravityIde => "antigravity-ide",
         };
         let path = self.desktop_path(desktop.pid);
         self.storage.atomic_bytes(
@@ -241,6 +243,8 @@ impl LeaseStore {
                     Provider::Codex => Kind::CodexLauncher,
                     Provider::Chatgpt => Kind::ChatgptLauncher,
                     Provider::Openai => Kind::OpenaiLauncher,
+                    Provider::Antigravity => Kind::AntigravityLauncher,
+                    Provider::AntigravityIde => Kind::AntigravityIdeLauncher,
                 },
             })
             .collect()
@@ -369,6 +373,8 @@ fn legacy_lease(text: &str, inventory: &BTreeMap<u32, Identity>, uid: u32) -> Op
         "codex" => Provider::Codex,
         "chatgpt" => Provider::Chatgpt,
         "openai" => Provider::Openai,
+        "antigravity" => Provider::Antigravity,
+        "antigravity-ide" => Provider::AntigravityIde,
         _ => return None,
     };
     let lookup = |pid: &str, stamp: &str| -> Option<Identity> {

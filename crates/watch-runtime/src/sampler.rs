@@ -43,7 +43,7 @@ fn cli_paths(paths: &Paths) -> TrustedCliPaths {
     cli_alias_snapshot(paths, cli_alias_signature).map(|snapshot| snapshot.trusted).unwrap_or_default()
 }
 
-type CliAliasSignature = Vec<(PathBuf, bool, Vec<i128>, Option<PathBuf>)>;
+type CliAliasSignature = Vec<(PathBuf, u8, Vec<i128>, Option<PathBuf>)>;
 
 struct CliAliasSnapshot {
     signature: CliAliasSignature,
@@ -52,13 +52,19 @@ struct CliAliasSnapshot {
 
 fn trusted_cli_paths(signature: &CliAliasSignature) -> TrustedCliPaths {
     let mut known = TrustedCliPaths::default();
-    for (_, claude, _, resolved) in signature {
+    for (_, kind_tag, _, resolved) in signature {
         if let Some(path) = resolved {
             let path = path.to_string_lossy().into_owned();
-            if *claude {
-                known.claude.insert(path);
-            } else {
-                known.codex.insert(path);
+            match *kind_tag {
+                1 => {
+                    known.claude.insert(path);
+                }
+                2 => {
+                    known.antigravity.insert(path);
+                }
+                _ => {
+                    known.codex.insert(path);
+                }
             }
         }
     }
@@ -84,7 +90,15 @@ fn cli_alias_snapshot(paths: &Paths, mut read: impl FnMut(&Paths) -> CliAliasSig
 // Watch only the supported aliases, including both link and target identity.
 // No directory-tree scan or process arguments are needed to invalidate this cache.
 fn cli_alias_signature(paths: &Paths) -> CliAliasSignature {
-    process_roots::cli_aliases(&paths.home).into_iter().map(|(path, claude)| {
+    let all_aliases = process_roots::cli_aliases(&paths.home)
+        .into_iter()
+        .map(|(p, claude)| (p, if claude { 1u8 } else { 0u8 }))
+        .chain(
+            process_roots::antigravity_cli_aliases(&paths.home)
+                .into_iter()
+                .map(|p| (p, 2u8)),
+        );
+    all_aliases.map(|(path, kind_tag)| {
         let mut facts = Vec::new();
         for metadata in [fs::symlink_metadata(&path), fs::metadata(&path)] {
             if let Ok(m) = metadata {
@@ -94,7 +108,7 @@ fn cli_alias_signature(paths: &Paths) -> CliAliasSignature {
             } else { facts.push(-1); }
         }
         let resolved = canonical(&path);
-        (path, claude, facts, resolved)
+        (path, kind_tag, facts, resolved)
     }).collect()
 }
 fn load_mcp_specs(paths: &Paths) -> Vec<McpSpec> {

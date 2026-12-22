@@ -12,6 +12,8 @@ fn provider_bundle_id(provider: Provider) -> &'static str {
         Provider::Claude => "com.anthropic.claudefordesktop",
         Provider::Codex | Provider::Openai => "com.openai.codex",
         Provider::Chatgpt => "com.openai.chat",
+        Provider::Antigravity => "com.google.antigravity",
+        Provider::AntigravityIde => "com.google.antigravity-ide",
     }
 }
 
@@ -22,6 +24,8 @@ fn provider_app_prefix(provider: Provider) -> &'static str {
         Provider::Claude => "/Applications/Claude.app/Contents/",
         Provider::Codex | Provider::Openai => "/Applications/Codex.app/Contents/",
         Provider::Chatgpt => "/Applications/ChatGPT.app/Contents/",
+        Provider::Antigravity => "/Applications/Antigravity.app/Contents/",
+        Provider::AntigravityIde => "/Applications/Antigravity IDE.app/Contents/",
     }
 }
 
@@ -55,6 +59,7 @@ pub struct RootEvidence<'a> {
 pub struct TrustedCliPaths {
     pub claude: BTreeSet<String>,
     pub codex: BTreeSet<String>,
+    pub antigravity: BTreeSet<String>,
     /// Runtime-verified installations. None retains the legacy pure classifier
     /// API; production discovery supplies Some, including an empty catalog.
     pub desktop_catalog: Option<Vec<(PathBuf, String, PathBuf)>>,
@@ -73,6 +78,14 @@ pub fn cli_aliases(home: &Path) -> Vec<(PathBuf, bool)> {
         (home.join(".local/bin/codex"), false),
         ("/opt/homebrew/bin/codex".into(), false),
         ("/usr/local/bin/codex".into(), false),
+    ]
+}
+pub fn antigravity_cli_aliases(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".local/bin/agy"),
+        home.join(".gemini/bin/agy"),
+        "/opt/homebrew/bin/agy".into(),
+        "/usr/local/bin/agy".into(),
     ]
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +180,10 @@ pub fn desktop_kind(bundle: &str, id: &str, main: bool) -> Option<Kind> {
         ("com.openai.codex", _, false) => Some(Kind::CodexHelper),
         ("com.openai.chat", _, true) => Some(Kind::ChatgptMain),
         ("com.openai.chat", _, false) => Some(Kind::ChatgptHelper),
+        ("com.google.antigravity", _, true) => Some(Kind::AntigravityMain),
+        ("com.google.antigravity", _, false) => Some(Kind::AntigravityHelper),
+        ("com.google.antigravity-ide", _, true) => Some(Kind::AntigravityIdeMain),
+        ("com.google.antigravity-ide", _, false) => Some(Kind::AntigravityIdeHelper),
         _ => None,
     }
 }
@@ -178,6 +195,7 @@ fn cli_kind_with_reason(path: &str, home: &Path, trusted: &TrustedCliPaths) -> O
     let exact_reason=trusted.cli_reasons.get(path).copied().unwrap_or(MatchReason::SupportedCliAlias);
     if trusted.claude.contains(path) { return Some((Kind::ClaudeCode, exact_reason)); }
     if trusted.codex.contains(path) { return Some((Kind::CodexCli, exact_reason)); }
+    if trusted.antigravity.contains(path) { return Some((Kind::AntigravityCli, exact_reason)); }
     if trusted.exact_cli_catalog { return None; }
     let home = home.to_string_lossy();
     if path.starts_with(&format!("{home}/.local/share/claude/versions/")) || claude_script(path) {
@@ -187,6 +205,14 @@ fn cli_kind_with_reason(path: &str, home: &Path, trusted: &TrustedCliPaths) -> O
     if (path.contains("/Caskroom/codex/") && path.ends_with("/bin/codex"))
         || codex_script(path) || (path.contains("/node_modules/@openai/codex/") && path.ends_with("/codex")) {
         return Some((Kind::CodexCli, MatchReason::KnownCliLayout));
+    }
+    if path == format!("{home}/.local/bin/agy")
+        || path == format!("{home}/.gemini/bin/agy")
+        || path == "/opt/homebrew/bin/agy"
+        || path == "/usr/local/bin/agy"
+        || (path.contains("/Caskroom/antigravity") && path.ends_with("/agy"))
+    {
+        return Some((Kind::AntigravityCli, MatchReason::KnownCliLayout));
     }
     None
 }

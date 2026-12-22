@@ -3,7 +3,13 @@ import Foundation
 
 /// Native presence only; process membership and protection are backend facts.
 struct WorkspaceDesktopPresence: Equatable {
-    static let supervisedBundleIDs: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.codex", "com.openai.chat"]
+    static let supervisedBundleIDs: Set<String> = [
+        "com.anthropic.claudefordesktop",
+        "com.openai.codex",
+        "com.openai.chat",
+        "com.google.antigravity",
+        "com.google.antigravity-ide"
+    ]
     private struct Entry: Equatable {
         let bundle: String
         let bundleName: String?
@@ -24,7 +30,15 @@ struct WorkspaceDesktopPresence: Equatable {
     }
 
     func processIDs(for product: MonitoredProduct) -> Set<pid_t> {
-        let bundles = product == .claude ? ["com.anthropic.claudefordesktop"] : ["com.openai.codex", "com.openai.chat"]
+        let bundles: [String]
+        switch product {
+        case .claude:
+            bundles = ["com.anthropic.claudefordesktop"]
+        case .openAI:
+            bundles = ["com.openai.codex", "com.openai.chat"]
+        case .antigravity:
+            bundles = ["com.google.antigravity", "com.google.antigravity-ide"]
+        }
         return Set(processes.compactMap { bundles.contains($0.value.bundle) ? $0.key : nil })
     }
 
@@ -37,6 +51,11 @@ struct WorkspaceDesktopPresence: Equatable {
         }
     }
 
+    func containsAntigravity() -> Bool {
+        processes.values.contains { entry in
+            entry.bundle == "com.google.antigravity" || entry.bundle == "com.google.antigravity-ide"
+        }
+    }
 }
 
 /// Subscribe before seeding the initial inventory. Launch/termination changes

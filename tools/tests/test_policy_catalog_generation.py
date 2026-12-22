@@ -19,11 +19,11 @@ class PolicyCatalogGeneration(unittest.TestCase):
     def test_source_catalog_remains_single_authority_for_structure(self):
         criteria, families = MODULE.parse(RUST)
         self.assertEqual([c["id"] for c in criteria], ["ip", "cn", "dns", "webrtc", "session"])
-        self.assertEqual([f["id"] for f in families], ["claude", "openai"])
-        self.assertEqual([f["prefix"] for f in families], ["claude", "gpt"])
+        self.assertEqual([f["id"] for f in families], ["claude", "openai", "antigravity"])
+        self.assertEqual([f["prefix"] for f in families], ["claude", "gpt", "agy"])
         # Preserve the configured product defaults; explicit user settings
         # still determine the action independently of this catalog fallback.
-        self.assertEqual([f["default"] for f in families], ["force", "close"])
+        self.assertEqual([f["default"] for f in families], ["force", "close", "close"])
         self.assertEqual({tuple(f["actions"]) for f in families}, {("force", "close", "warn")})
 
     def test_combined_risk_code_cannot_create_an_extra_ui_switch(self):

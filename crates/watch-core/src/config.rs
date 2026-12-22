@@ -49,6 +49,18 @@ pub struct Config {
     pub require_browser_location_off: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpt_require_browser_location_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_require_ipv6_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_require_stun: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_require_dns: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_require_pinned_rules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_require_location_off: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_require_browser_location_off: Option<bool>,
     pub guard_enabled: bool,
     pub timezone_watchdog: bool,
     pub auto_update: bool,
@@ -86,6 +98,8 @@ pub struct Config {
     pub auto_adopt_claude_desktop: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_adopt_openai_desktop: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_adopt_antigravity_desktop: Option<bool>,
     pub update_url: String,
     pub update_public_key: String,
     pub verified_claude_versions: Vec<String>,
@@ -117,6 +131,12 @@ impl Default for Config {
             gpt_require_location_off: None,
             require_browser_location_off: None,
             gpt_require_browser_location_off: None,
+            agy_require_ipv6_off: None,
+            agy_require_stun: None,
+            agy_require_dns: None,
+            agy_require_pinned_rules: None,
+            agy_require_location_off: None,
+            agy_require_browser_location_off: None,
             guard_enabled: false,
             timezone_watchdog: false,
             auto_update: false,
@@ -134,6 +154,7 @@ impl Default for Config {
             managed_vpn: None,
             auto_adopt_claude_desktop: None,
             auto_adopt_openai_desktop: None,
+            auto_adopt_antigravity_desktop: None,
             update_url: String::new(),
             update_public_key: String::new(),
             verified_claude_versions: Vec::new(),
@@ -160,6 +181,8 @@ impl Config {
             let key = format!("gpt_close_{criterion}");
             cfg.policy_actions.insert(key.clone(), "force".into());
             approved.push(key);
+            cfg.policy_actions
+                .insert(format!("agy_close_{criterion}"), "force".into());
         }
         approved.sort();
         cfg.gpt_force_approved_v1 = approved;
@@ -195,6 +218,7 @@ impl Config {
         match family {
             "claude" => self.auto_adopt_claude_desktop.unwrap_or(false),
             "openai" => self.auto_adopt_openai_desktop.unwrap_or(false),
+            "antigravity" => self.auto_adopt_antigravity_desktop.unwrap_or(false),
             _ => false,
         }
     }
@@ -206,9 +230,18 @@ impl Config {
         )
     }
 
+    pub fn is_antigravity_target(target: crate::processes::LaunchTarget) -> bool {
+        matches!(
+            target.provider(),
+            Provider::Antigravity | Provider::AntigravityIde
+        )
+    }
+
     pub fn require_ipv6_off_for(&self, target: crate::processes::LaunchTarget) -> bool {
         if Self::is_openai_target(target) {
             self.gpt_require_ipv6_off.unwrap_or(self.require_ipv6_off)
+        } else if Self::is_antigravity_target(target) {
+            self.agy_require_ipv6_off.unwrap_or(self.require_ipv6_off)
         } else {
             self.require_ipv6_off
         }
@@ -217,6 +250,8 @@ impl Config {
     pub fn require_dns_for(&self, target: crate::processes::LaunchTarget) -> bool {
         if Self::is_openai_target(target) {
             self.gpt_require_dns.unwrap_or(self.require_dns)
+        } else if Self::is_antigravity_target(target) {
+            self.agy_require_dns.unwrap_or(self.require_dns)
         } else {
             self.require_dns
         }
@@ -225,6 +260,8 @@ impl Config {
     pub fn require_stun_for(&self, target: crate::processes::LaunchTarget) -> bool {
         if Self::is_openai_target(target) {
             self.gpt_require_stun.unwrap_or(self.require_stun)
+        } else if Self::is_antigravity_target(target) {
+            self.agy_require_stun.unwrap_or(self.require_stun)
         } else {
             self.require_stun
         }
@@ -233,6 +270,9 @@ impl Config {
     pub fn require_pinned_rules_for(&self, target: crate::processes::LaunchTarget) -> bool {
         if Self::is_openai_target(target) {
             self.gpt_require_pinned_rules
+                .unwrap_or(self.require_pinned_rules)
+        } else if Self::is_antigravity_target(target) {
+            self.agy_require_pinned_rules
                 .unwrap_or(self.require_pinned_rules)
         } else {
             self.require_pinned_rules
@@ -247,6 +287,9 @@ impl Config {
         if Self::is_openai_target(target) {
             self.gpt_require_location_off
                 .unwrap_or_else(|| self.effective_require_location_off())
+        } else if Self::is_antigravity_target(target) {
+            self.agy_require_location_off
+                .unwrap_or_else(|| self.effective_require_location_off())
         } else {
             self.effective_require_location_off()
         }
@@ -259,6 +302,9 @@ impl Config {
     pub fn require_browser_location_off_for(&self, target: crate::processes::LaunchTarget) -> bool {
         if Self::is_openai_target(target) {
             self.gpt_require_browser_location_off
+                .unwrap_or_else(|| self.effective_require_browser_location_off())
+        } else if Self::is_antigravity_target(target) {
+            self.agy_require_browser_location_off
                 .unwrap_or_else(|| self.effective_require_browser_location_off())
         } else {
             self.effective_require_browser_location_off()
@@ -288,8 +334,15 @@ impl Config {
             "gpt_require_location_off",
             "require_browser_location_off",
             "gpt_require_browser_location_off",
+            "agy_require_ipv6_off",
+            "agy_require_stun",
+            "agy_require_dns",
+            "agy_require_pinned_rules",
+            "agy_require_location_off",
+            "agy_require_browser_location_off",
             "auto_adopt_claude_desktop",
             "auto_adopt_openai_desktop",
+            "auto_adopt_antigravity_desktop",
         ] {
             merged.insert(key.into(), Value::Null);
         }
@@ -308,8 +361,15 @@ impl Config {
                     | "gpt_require_location_off"
                     | "require_browser_location_off"
                     | "gpt_require_browser_location_off"
+                    | "agy_require_ipv6_off"
+                    | "agy_require_stun"
+                    | "agy_require_dns"
+                    | "agy_require_pinned_rules"
+                    | "agy_require_location_off"
+                    | "agy_require_browser_location_off"
                     | "auto_adopt_claude_desktop"
                     | "auto_adopt_openai_desktop"
+                    | "auto_adopt_antigravity_desktop"
             ) {
                 if !value.is_null() && !value.is_boolean() {
                     return Err(invalid(&format!("{key} 必须是布尔值")));

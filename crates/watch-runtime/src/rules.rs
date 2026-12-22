@@ -4,7 +4,7 @@
 use agent_watch_core::{
     error::{CoreError, Result},
     processes::LaunchTarget,
-    tag_config::{OPENAI_RULE_DOMAINS, PINNED_RULE_DOMAINS, RULE_DOMAINS},
+    tag_config::{ANTIGRAVITY_RULE_DOMAINS, OPENAI_RULE_DOMAINS, PINNED_RULE_DOMAINS, RULE_DOMAINS},
 };
 use serde_json::{json, Value};
 
@@ -247,6 +247,8 @@ pub fn inspect_tag_rules_for_target(
 ) -> Value {
     let domains: &[&str] = if agent_watch_core::config::Config::is_openai_target(target) {
         &OPENAI_RULE_DOMAINS
+    } else if agent_watch_core::config::Config::is_antigravity_target(target) {
+        &ANTIGRAVITY_RULE_DOMAINS
     } else {
         &RULE_DOMAINS
     };

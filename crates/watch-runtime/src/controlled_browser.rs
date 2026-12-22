@@ -77,9 +77,16 @@ fn resolve_product_spec(product: &str) -> Result<ProductBrowserSpec> {
             rep_target: LaunchTarget::ChatgptDesktop,
             default_url: "https://chatgpt.com",
         }),
+        "antigravity" => Ok(ProductBrowserSpec {
+            product: "antigravity",
+            family: "antigravity",
+            webcache_ns: "antigravity",
+            rep_target: LaunchTarget::AntigravityDesktop,
+            default_url: "https://accounts.google.com",
+        }),
         _ => Err(CoreError::new(
             "invalid_product",
-            "受控浏览器产品参数须为 claude 或 chatgpt",
+            "受控浏览器产品参数须为 claude、chatgpt 或 antigravity",
         )),
     }
 }
@@ -151,7 +158,7 @@ pub fn slot_profile_dir_path(
     slot: &str,
 ) -> Result<PathBuf> {
     let norm_slot = normalize_browser_slot(slot)?;
-    if !matches!(webcache_ns, "claude" | "openai") {
+    if !matches!(webcache_ns, "claude" | "openai" | "antigravity") {
         return Err(CoreError::new("invalid_product", "未知受控浏览器容器命名空间"));
     }
     let secret = load_or_init_slot_hmac_key(storage)?;
@@ -175,7 +182,7 @@ pub fn existing_slot_profile_dir_path(
     slot: &str,
 ) -> Option<PathBuf> {
     let norm_slot = normalize_browser_slot(slot).ok()?;
-    if !matches!(webcache_ns, "claude" | "openai") {
+    if !matches!(webcache_ns, "claude" | "openai" | "antigravity") {
         return None;
     }
     let paths = crate::storage::Paths::new(home).ok()?;

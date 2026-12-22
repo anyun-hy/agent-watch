@@ -686,6 +686,37 @@ impl AuditStore {
         if let Some(preview) = chatgpt_preview {
             output["display_facts"]["chatgpt_preview"] = preview;
         }
+        if capture_chatgpt_preview {
+            let mut ag_local = output["display_facts"]["local"].clone();
+            let _ = ag_local
+                .as_object_mut()
+                .map(|m| m.remove("desktop_compatibility_error"));
+            for key in ["backend_healthy", "backend_native"] {
+                ag_local[key] = json!(
+                    output["display_facts"]["local"][key] == true && after[key] == true
+                );
+            }
+            if let Ok(mut ag_preview) = audit::evaluate_target(
+                AuditInput {
+                    config: &after_config,
+                    local: &ag_local,
+                    online: &output["display_facts"]["online"],
+                    history: &history,
+                    zones,
+                    policy: &policy,
+                    now,
+                    confirmed_ip,
+                },
+                agent_watch_core::processes::LaunchTarget::AntigravityDesktop,
+                |v| format!("{v:.0}"),
+            ) {
+                ag_preview["context_id"] = json!(context);
+                ag_preview["observation_id"] = json!(id);
+                ag_preview["purpose"] = json!("launch_requirements_preview");
+                ag_preview["grants_launch_permission"] = json!(false);
+                output["display_facts"]["antigravity_preview"] = ag_preview;
+            }
+        }
         if !options.persist {
             return Ok((output, probe_output));
         }

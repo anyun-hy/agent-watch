@@ -68,6 +68,7 @@ final class ManagedEntryControl: ObservableObject {
         switch product {
         case .claude: return "claude-desktop"
         case .openAI: return "chatgpt-desktop"
+        case .antigravity: return "antigravity-desktop"
         }
     }
 

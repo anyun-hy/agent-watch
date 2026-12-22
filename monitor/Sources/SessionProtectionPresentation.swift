@@ -11,7 +11,13 @@ struct SessionProtectionEvidence {
     var backendPendingDetail: String? = nil
 
     static func fromBackground(_ receipt: BackgroundServiceReceipt, product: MonitoredProduct = .claude, error: String = "") -> Self? {
-        guard let session = (product == .claude ? receipt.session_guard : receipt.openai_session_guard) else { return nil }
+        let sessionOpt: SessionGuardStatus?
+        switch product {
+        case .claude: sessionOpt = receipt.session_guard
+        case .openAI: sessionOpt = receipt.openai_session_guard
+        case .antigravity: sessionOpt = receipt.antigravity_session_guard
+        }
+        guard let session = sessionOpt else { return nil }
         let guardService = receipt.services.first(where: { $0.id == "guard" })
         let backendReady = receipt.protection_ready ?? ((receipt.guard_backend_healthy ?? receipt.backend_healthy) &&
             guardService?.healthy == true)
@@ -75,8 +81,8 @@ struct SessionProtectionPresentation {
         backendUnavailableTitle: String? = nil,
         backendUnavailableDetail: String? = nil
     ) -> Self {
-        let appName = product == .claude ? "Claude" : "ChatGPT / Codex"
-        let launchName = product == .claude ? "Claude" : "ChatGPT"
+        let appName = product.title
+        let launchName = product == .claude ? "Claude" : (product == .antigravity ? "Antigravity" : "ChatGPT")
         if session.state == "risk" || session.state == "locked" || session.phase == "locked" {
             let stop = session.stop_state == "confirmed" ? "\(appName) 已确认退出。" : (session.stop_state == "failed" ? "退出失败（\(session.stop_error ?? "未知错误")），待后台重试。" : "正在等待退出确认。")
             return .init(title: "会话保护已触发",

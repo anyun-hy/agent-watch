@@ -242,7 +242,7 @@ struct ConnectionGraphView: View {
     private var hasManaged: Bool { selectedProduct == .openAI && managedProcess != nil }
     private var codeProcess: WatchedProcess? { cliProcesses.first }
     private var desktopProcess: WatchedProcess? {
-        if selectedProduct == .openAI {
+        if selectedProduct == .openAI || selectedProduct == .antigravity {
             return processes.first(where: { $0.kind.hasSuffix("desktop-main") })
                 ?? processes.first(where: { $0.sourceRole == .desktop })
                 ?? processes.first(where: { $0.sourceRole == .child })
@@ -253,9 +253,23 @@ struct ConnectionGraphView: View {
     }
 
     private var codeTitle: String { selectedProduct.graphCLITitle }
+    private var desktopNodeTitle: String {
+        guard selectedProduct == .antigravity else { return selectedProduct.graphDesktopTitle }
+        let hasDesktop = desktopProcesses.contains(where: { $0.kind == "antigravity-desktop-main" })
+        let hasIDE = desktopProcesses.contains(where: { $0.kind == "antigravity-ide-desktop-main" })
+        if hasDesktop && hasIDE { return "Antigravity + IDE" }
+        if hasIDE { return "Antigravity IDE" }
+        if hasDesktop { return "Antigravity" }
+        return selectedProduct.graphDesktopTitle
+    }
     private var gatewayNodeTitle: String { "Seatbelt 受控网关" }
-    private var targetServiceIdleTitle: String {
-        selectedProduct == .claude ? "Claude 服务器" : "OpenAI 服务器"
+    private var targetServiceIdleTitle: String { selectedProduct.serverTitle }
+    private var targetServiceIdleHost: String {
+        switch selectedProduct {
+        case .claude: return "api.anthropic.com:443"
+        case .openAI: return "api.openai.com:443"
+        case .antigravity: return "cloudaicompanion.googleapis.com:443"
+        }
     }
     private var targetServiceDisplayTitle: String {
         if graph.flow == nil { return targetServiceIdleTitle }
@@ -757,7 +771,7 @@ struct ConnectionGraphView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 218)
+                .frame(width: 316)
                 .onChange(of: selectedProduct) {
                     store.synchronizeNetworkSelection()
                     if selectedNode == .managed && selectedProduct != .openAI {
@@ -994,7 +1008,7 @@ struct ConnectionGraphView: View {
 
             clientSourceCard(
                 .desktop,
-                title: selectedProduct.graphDesktopTitle,
+                title: desktopNodeTitle,
                 symbol: "monitor",
                 role: .desktop,
                 primaryProcess: desktopProcess,
@@ -1210,7 +1224,10 @@ struct ConnectionGraphView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     if id == .desktop {
-                        BrandLogo(brand: selectedProduct == .claude ? .claude : .chatgpt, size: 14)
+                        let desktopBrand: ServiceBrand = (selectedProduct == .antigravity && primaryProcess?.kind.hasPrefix("antigravity-ide") == true)
+                            ? .antigravityIDE
+                            : selectedProduct.brand
+                        BrandLogo(brand: desktopBrand, size: 14)
                     } else {
                         LucideGraphIcon(name: symbol)
                             .frame(width: 13, height: 13)
@@ -1371,7 +1388,7 @@ struct ConnectionGraphView: View {
             if graph.flow != nil {
                 return serverTarget.addressLine
             }
-            return selectedProduct == .claude ? "api.anthropic.com:443" : "api.openai.com:443"
+            return targetServiceIdleHost
         }()
         let badgeLabel: String = {
             if let flow = graph.flow { return flow.transport.uppercased() }
@@ -1381,7 +1398,7 @@ struct ConnectionGraphView: View {
         return Button { handleNodeTap(.service) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    BrandLogo(brand: selectedProduct == .claude ? .claude : .chatgpt, size: 14)
+                    BrandLogo(brand: selectedProduct.brand, size: 14)
                     Text(tr(targetServiceDisplayTitle))
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.text)
@@ -1496,7 +1513,7 @@ struct ConnectionGraphView: View {
             let mainPid = (selectedNode == .managed ? managedProcess : desktopProcess).map { "主 PID \($0.pid)" } ?? "当前未运行 (0 PID)"
             let unmanagedCount = list.filter { store.isProcessUnmanaged($0) }.count
             let flowItems = allProductFlows.filter { f in list.contains(where: { $0.pid == f.pid }) }
-            let label = selectedNode == .managed ? "Codex 托管后台" : selectedProduct.graphDesktopTitle
+            let label = selectedNode == .managed ? "Codex 托管后台" : desktopNodeTitle
             return "[\(label)] \(mainPid) · 进程树 \(list.count) 个 (未受控 \(unmanagedCount)) · 活跃流 \(flowItems.count) 条 · 受控入口=127.0.0.1:\(seatbeltPort)"
 
         case .gateway:
@@ -1543,7 +1560,7 @@ struct ConnectionGraphView: View {
         case .service:
             let hosts = Array(Set(flows.map(\.host))).sorted()
             let hostList = hosts.isEmpty
-                ? (selectedProduct == .claude ? "api.anthropic.com:443 (待命)" : "api.openai.com:443 (待命)")
+                ? "\(targetServiceIdleHost) (待命)"
                 : hosts.prefix(3).joined(separator: ", ")
             let addr = graph.flow != nil ? serverTarget.addressLine : "无活跃远端会话"
             let region = graph.flow != nil ? " · \(serverTarget.regionLine)" : ""

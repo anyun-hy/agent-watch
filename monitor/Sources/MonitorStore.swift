@@ -824,9 +824,8 @@ final class MonitorStore: ObservableObject {
         _ = await iterator.next()  // also returns immediately on task cancellation
     }
     func channelState(for product: MonitoredProduct) -> FamilyChannelMonitorState? {
-        let family = product == .claude ? "claude" : "openai"
         return channelSubscription.effectiveState(
-            for: family,
+            for: product.familyID,
             now: now.timeIntervalSince1970,
             live: live
         )

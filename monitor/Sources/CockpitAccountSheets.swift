@@ -5,7 +5,7 @@ import SwiftUI
 // MARK: - Settings Auto-Sync Helper (Zero `hasUnsavedSettings` Button Lockout!)
 
 @MainActor
-private func ensureAccountSettingsReady(_ store: SwitcherStore) async {
+func ensureAccountSettingsReady(_ store: SwitcherStore) async {
     guard store.hasUnsavedSettings, !store.busy else { return }
     await store.save()
     if store.failure || store.hasUnsavedSettings {
@@ -19,12 +19,13 @@ private func ensureAccountSettingsReady(_ store: SwitcherStore) async {
 // MARK: - Graceful Process Termination & Unmanaged Detection Helpers
 
 @MainActor
-private enum CockpitGracefulProcessTerminator {
+enum CockpitGracefulProcessTerminator {
     static func quitAll(
         product: MonitoredProduct,
         store: SwitcherStore,
         monitor: MonitorStore?,
-        presence: WorkspaceDesktopPresence? = nil
+        presence: WorkspaceDesktopPresence? = nil,
+        antigravityClientFilter: String? = nil
     ) async -> Bool {
         if store.isFixture || monitor?.processControl.isFixture == true {
             return true
@@ -41,11 +42,21 @@ private enum CockpitGracefulProcessTerminator {
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             guard let bundle = app.bundleIdentifier else { continue }
             let matched: Bool = {
-                if product == .claude {
+                switch product {
+                case .claude:
                     return bundle == "com.anthropic.claudefordesktop"
+                case .openAI:
+                    return bundle == "com.openai.chat"
+                        || (bundle == "com.openai.codex" && app.bundleURL?.lastPathComponent.lowercased() == "chatgpt.app")
+                case .antigravity:
+                    if antigravityClientFilter == "antigravity" {
+                        return bundle == "com.google.antigravity"
+                    }
+                    if antigravityClientFilter == "antigravity_ide" {
+                        return bundle == "com.google.antigravity-ide"
+                    }
+                    return bundle == "com.google.antigravity" || bundle == "com.google.antigravity-ide"
                 }
-                return bundle == "com.openai.chat"
-                    || (bundle == "com.openai.codex" && app.bundleURL?.lastPathComponent.lowercased() == "chatgpt.app")
             }()
             if matched {
                 appsByPID[app.processIdentifier] = app
@@ -115,7 +126,7 @@ private enum CockpitGracefulProcessTerminator {
 }
 
 @MainActor
-private func cockpitHasUnmanagedProcesses(
+func cockpitHasUnmanagedProcesses(
     product: MonitoredProduct,
     store: SwitcherStore,
     monitor: MonitorStore?
@@ -140,27 +151,64 @@ private func cockpitHasUnmanagedProcesses(
 
 // MARK: - Cockpit Launch Mode & Sheet Routing
 
+enum AntigravityLaunchClient: String, Equatable {
+    case desktop = "antigravity"
+    case ide = "antigravity_ide"
+    case cli = "cli"
+
+    var displayName: String {
+        switch self {
+        case .desktop: return "Antigravity"
+        case .ide: return "Antigravity IDE"
+        case .cli: return "agy CLI"
+        }
+    }
+
+    var brand: ServiceBrand {
+        self == .ide ? .antigravityIDE : .antigravity
+    }
+
+    var checkTargetName: String {
+        switch self {
+        case .desktop: return "antigravity-desktop"
+        case .ide: return "antigravity-ide"
+        case .cli: return "antigravity-cli"
+        }
+    }
+}
+
 enum CockpitLaunchRequest: Identifiable, Equatable {
     case desktop(MonitoredProduct)
     case cli(MonitoredProduct)
     case switchAndLaunch(MonitoredProduct, slot: String, isFreshLogin: Bool)
+    case antigravity(client: AntigravityLaunchClient, slot: String?, isFreshLogin: Bool)
 
     var id: String {
         switch self {
         case .desktop(let p): return "desktop-\(p.rawValue)"
         case .cli(let p): return "cli-\(p.rawValue)"
         case .switchAndLaunch(let p, let slot, let fresh): return "switch-\(p.rawValue)-\(slot)-\(fresh)"
+        case .antigravity(let client, let slot, let fresh):
+            return "agy-\(client.rawValue)-\(slot ?? "active")-\(fresh)"
         }
     }
 
     var product: MonitoredProduct {
         switch self {
         case .desktop(let p), .cli(let p), .switchAndLaunch(let p, _, _): return p
+        case .antigravity: return .antigravity
+        }
+    }
+
+    var brand: ServiceBrand {
+        switch self {
+        case .antigravity(let client, _, _): return client.brand
+        default: return product.brand
         }
     }
 
     var productTitle: String {
-        product == .claude ? "Claude" : "ChatGPT / Codex"
+        product.title
     }
 
     var modalTitle: String {
@@ -173,6 +221,16 @@ enum CockpitLaunchRequest: Identifiable, Equatable {
             return isFresh
                 ? "启动桌面端登新号安全预检 · \(productTitle) 槽位 \(slot)"
                 : "切号并启动桌面端预检 · \(productTitle) 槽位 \(slot)"
+        case .antigravity(let client, let slot, let isFresh):
+            if let slot {
+                if isFresh {
+                    return "启动 \(client.displayName) 登新号安全预检 · 槽位 \(slot)"
+                }
+                return "切号并启动 \(client.displayName) 预检 · 槽位 \(slot)"
+            }
+            return client == .cli
+                ? "受控终端启动预检 · Antigravity CLI (agy)"
+                : "受控启动安全预检 · \(client.displayName)"
         }
     }
 
@@ -184,6 +242,18 @@ enum CockpitLaunchRequest: Identifiable, Equatable {
             return "检查通过 · 在终端启动 \(product == .claude ? "Claude CLI" : "Codex CLI")"
         case .switchAndLaunch(_, let slot, let isFresh):
             return isFresh ? "检查通过 · 打开槽位 \(slot) 桌面端登新号" : "检查通过 · 切至槽位 \(slot) 并启动桌面端"
+        case .antigravity(let client, let slot, let isFresh):
+            if let slot {
+                if isFresh {
+                    return "检查通过 · 打开槽位 \(slot) \(client.displayName) 登新号"
+                }
+                return client == .cli
+                    ? "检查通过 · 切至槽位 \(slot) 并在终端启动 agy CLI"
+                    : "检查通过 · 切至槽位 \(slot) 并启动 \(client.displayName)"
+            }
+            return client == .cli
+                ? "检查通过 · 在终端启动 agy CLI"
+                : "检查通过 · 立即启动 \(client.displayName)"
         }
     }
 }
@@ -202,6 +272,7 @@ struct CockpitAccountWorkspaceView: View {
     var onOpenProtectionSettings: ((MonitoredProduct) -> Void)? = nil
     var onOpenClaudeProtectionSettings: (() -> Void)? = nil
     var onOpenChatGPTProtectionSettings: (() -> Void)? = nil
+    var onOpenAntigravityProtectionSettings: (() -> Void)? = nil
     var onFinishedSwitch: (() -> Void)? = nil
 
     @AppStorage("accountsWorkspacePlatformTab") private var rawTab = "claude"
@@ -223,7 +294,16 @@ struct CockpitAccountWorkspaceView: View {
                 AntigravityAccountPanel(
                     store: store,
                     monitor: monitor,
+                    presence: presence,
+                    managedEntryControl: managedEntryControl,
                     p: p,
+                    onOpenProtectionSettings: {
+                        if let onOpenAntigravityProtectionSettings {
+                            onOpenAntigravityProtectionSettings()
+                        } else {
+                            onOpenProtectionSettings?(.antigravity)
+                        }
+                    },
                     onFinishedSwitch: onFinishedSwitch
                 )
             }
@@ -839,6 +919,9 @@ struct UnifiedProductAccountCard: View {
                 monitor?.refresh(manual: true)
                 onFinishedSwitch?()
             }
+
+        case .antigravity:
+            launchRequest = req
         }
     }
 
@@ -1885,14 +1968,28 @@ struct MandatoryLaunchPreflightSheet: View {
     }
 
     private var resolvedTargetSlotID: String? {
-        if case .switchAndLaunch(_, let s, _) = request { return s }
-        let state = product == .claude ? store.accounts : store.chatGPTAccounts
-        return state?.current ?? state?.selected
+        switch request {
+        case .switchAndLaunch(_, let s, _):
+            return s
+        case .antigravity(_, let s, _):
+            return s ?? store.antigravityAccounts?.activeSlotLetter
+        default:
+            let state = product == .claude ? store.accounts : store.chatGPTAccounts
+            return state?.current ?? state?.selected
+        }
     }
 
     private var activeEvaluation: EnvironmentPolicyEvaluation? {
         guard let env = store.currentEnvironment, !store.currentEnvironmentIsHistorical else { return nil }
-        let eval = product == .claude ? store.currentPolicyEvaluation : (env.chatgpt_policy_evaluation ?? store.currentPolicyEvaluation)
+        let eval: EnvironmentPolicyEvaluation?
+        switch product {
+        case .claude:
+            eval = store.currentPolicyEvaluation
+        case .openAI:
+            eval = env.chatgpt_policy_evaluation ?? store.currentPolicyEvaluation
+        case .antigravity:
+            eval = env.antigravity_policy_evaluation ?? store.currentPolicyEvaluation
+        }
         guard let preview = eval,
               SwitcherStore.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: store.hasUnsavedSettings) else {
             return nil
@@ -1932,6 +2029,10 @@ struct MandatoryLaunchPreflightSheet: View {
             return true
         }
         if case .switchAndLaunch = request {
+            let procs = (monitor?.snapshot?.processes ?? []).filter { $0.product == product && $0.sourceRole == .cli }
+            if !procs.isEmpty { return true }
+        }
+        if case .antigravity(_, let s, _) = request, s != nil {
             let procs = (monitor?.snapshot?.processes ?? []).filter { $0.product == product && $0.sourceRole == .cli }
             if !procs.isEmpty { return true }
         }
@@ -2040,7 +2141,7 @@ struct MandatoryLaunchPreflightSheet: View {
         VStack(alignment: .leading, spacing: 11) {
             // Modal Header
             HStack(alignment: .center, spacing: 10) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 22)
+                BrandLogo(brand: request.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(tr(request.modalTitle))
@@ -2158,10 +2259,15 @@ struct MandatoryLaunchPreflightSheet: View {
                 gateRowAccountAndDevice
             }
 
-            if let targetSlot = resolvedTargetSlotID, SwitcherStore.validAccountSlots.contains(targetSlot) {
+            if let targetSlot = resolvedTargetSlotID,
+               (SwitcherStore.validAccountSlots.contains(targetSlot)
+                || (product == .antigravity && !targetSlot.isEmpty && targetSlot.allSatisfy { $0 >= "A" && $0 <= "Z" })) {
                 let isFreshLogin: Bool = {
-                    if case .switchAndLaunch(_, _, let fresh) = request { return fresh }
-                    return false
+                    switch request {
+                    case .switchAndLaunch(_, _, let fresh): return fresh
+                    case .antigravity(_, _, let fresh): return fresh
+                    default: return false
+                    }
                 }()
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -2440,6 +2546,55 @@ struct MandatoryLaunchPreflightSheet: View {
                 monitor?.refresh(manual: true)
                 executing = false
                 onCompleted()
+            }
+
+        case .antigravity(let client, let slot, _):
+            if let slot {
+                let switchRes = await store.switchOrLaunchAntigravity(
+                    accountID: slot,
+                    client: client.rawValue,
+                    launch: false,
+                    hotReload: false,
+                    isolatedCLI: false,
+                    copyOnly: false,
+                    workingDir: nil,
+                    terminal: nil,
+                    customCommand: nil,
+                    clientPath: nil
+                )
+                if case .failure(let err) = switchRes {
+                    actionError = err.localizedDescription
+                    executing = false
+                    return
+                }
+            }
+            if client == .cli {
+                await store.perform(["checkdetail", "--online", "--require-ready", "--target", "antigravity-cli"], refresh: false)
+                if store.failure {
+                    actionError = store.auditOperationMessage.isEmpty ? store.message : store.auditOperationMessage
+                    executing = false
+                    return
+                }
+                switch store.launchControlledCLIInTerminal(.antigravity, preferredTerminal: preferredTerminal) {
+                case .success:
+                    monitor?.refresh(manual: true)
+                    executing = false
+                    onCompleted()
+                case .failure(let err):
+                    actionError = err.localizedDescription
+                    executing = false
+                }
+            } else {
+                switch await store.launchControlledAntigravityDesktopClient(client.rawValue) {
+                case .success:
+                    await store.refreshBackground()
+                    monitor?.refresh(manual: true)
+                    executing = false
+                    onCompleted()
+                case .failure(let err):
+                    actionError = err.localizedDescription
+                    executing = false
+                }
             }
         }
     }
@@ -2725,9 +2880,16 @@ struct MandatoryLaunchPreflightSheet: View {
             if vpnDrifted {
                 return "外部 VPN 当前节点或路由模式与已存基准不同，可一键核准当前节点为新基准或前往切换节点。"
             }
+            let domainScope: String = {
+                switch product {
+                case .claude: return "Anthropic 核心域名"
+                case .openAI: return "OpenAI / ChatGPT 核心域名"
+                case .antigravity: return "Google / Antigravity 核心域名"
+                }
+            }()
             return isManaged
                 ? "流量经独立内置 sing-box 隧道承载且 AI 端点连通已核验，零改动宿主机全局网络"
-                : "本地代理监听与 AI 端点连通核验通过 · \(product == .claude ? "Anthropic 核心域名" : "OpenAI / ChatGPT 核心域名")分流全覆盖"
+                : "本地代理监听与 AI 端点连通核验通过 · \(domainScope)分流全覆盖"
         }()
 
         return HStack(alignment: .top, spacing: 10) {
@@ -2880,11 +3042,20 @@ struct MandatoryLaunchPreflightSheet: View {
     }
 
     private var gateRowAccountAndDevice: some View {
-        let state = product == .claude ? store.accounts : store.chatGPTAccounts
+        let state: SwitcherAccountState? = {
+            switch product {
+            case .claude: return store.accounts
+            case .openAI: return store.chatGPTAccounts
+            case .antigravity: return store.antigravityAccounts?.asSwitcherAccountState
+            }
+        }()
         let targetSlotID = resolvedTargetSlotID
         let isFresh: Bool = {
-            if case .switchAndLaunch(_, _, let f) = request { return f }
-            return false
+            switch request {
+            case .switchAndLaunch(_, _, let f): return f
+            case .antigravity(_, _, let f): return f
+            default: return false
+            }
         }()
         let slotObj = state?.accounts.first(where: { $0.id == targetSlotID })
             ?? state?.accounts.first(where: { $0.profile_state == "active_unarchived" })
@@ -3154,14 +3325,14 @@ struct ProductHealthCheckSheet: View {
     @State private var loading = true
     @State private var copiedReport = false
 
-    private var productTitle: String { product == .claude ? "Claude" : "ChatGPT / Codex" }
+    private var productTitle: String { product.title }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 22)
+                BrandLogo(brand: product.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(productTitle) A–D 四槽隔离与拦截防线体检")
+                    Text("\(productTitle) 槽位隔离与拦截防线体检")
                         .font(WatchTypography.section)
                     Text("离线核验凭据轮换回写、双端同步、设备指纹独立性、Seatbelt 沙箱网关与断流策略。")
                         .font(WatchTypography.small)
@@ -3396,13 +3567,19 @@ struct ProductLaunchConfigSheet: View {
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
     var onOpenProtectionSettings: (() -> Void)? = nil
+    var onOpenTokenImport: (() -> Void)? = nil
     let onClose: () -> Void
 
     @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
+    @State private var savingClientKey: String? = nil
 
-    private var productTitle: String { product == .claude ? "Claude" : "ChatGPT / Codex" }
+    private var productTitle: String { product.title }
     private var versionsInfo: AIProductVersionsInfo? {
-        product == .claude ? store.aiVersions?.claude : store.aiVersions?.chatgpt
+        switch product {
+        case .claude: return store.aiVersions?.claude
+        case .openAI: return store.aiVersions?.chatgpt
+        case .antigravity: return nil
+        }
     }
     private var policy: AIServicePolicy {
         AIPolicyCatalog.service(for: product)
@@ -3411,7 +3588,7 @@ struct ProductLaunchConfigSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 22)
+                BrandLogo(brand: product.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(productTitle) 启动与入口配置")
                         .font(WatchTypography.section)
@@ -3442,7 +3619,9 @@ struct ProductLaunchConfigSheet: View {
                         .disabled(store.busy)
                     }
                 }
-                if let info = versionsInfo {
+                if product == .antigravity {
+                    antigravityClientPathRows
+                } else if let info = versionsInfo {
                     pathRow(label: product == .claude ? "Desktop 应用" : "ChatGPT 应用",
                             path: info.desktop.selected_path.isEmpty ? "未检测到安装" : info.desktop.selected_path,
                             version: SwitcherStore.formattedVersion(info.desktop.selected_version, build: info.desktop.selected_build))
@@ -3545,6 +3724,104 @@ struct ProductLaunchConfigSheet: View {
         .frame(width: 610)
         .background(p.background)
         .foregroundStyle(p.text)
+    }
+
+    @ViewBuilder
+    private var antigravityClientPathRows: some View {
+        let clients: [(key: String, label: String, brand: ServiceBrand)] = [
+            ("antigravity", "Antigravity 桌面端", .antigravity),
+            ("antigravity_ide", "Antigravity IDE", .antigravityIDE),
+            ("cli", "agy CLI", .antigravity)
+        ]
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(clients, id: \.key) { item in
+                let info = store.antigravityAccounts?.clientInfo(item.key)
+                let pathText = (info?.resolved_path.isEmpty == false)
+                    ? info!.resolved_path
+                    : (info?.default_path ?? "未检测到安装")
+                HStack(spacing: 8) {
+                    if item.key == "cli" {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.blue)
+                            .frame(width: 15)
+                    } else {
+                        BrandLogo(brand: item.brand, size: 15)
+                    }
+                    Text(tr(item.label))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                        .frame(width: 112, alignment: .leading)
+                    Text(pathText)
+                        .font(WatchTypography.monoSmall)
+                        .foregroundStyle(info?.installed == true ? p.text : p.amber)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 4)
+                    if let ver = info?.version, !ver.isEmpty {
+                        Badge(text: ver, color: p.blue)
+                    } else if info?.installed == false {
+                        Badge(text: "未安装", color: p.amber)
+                    }
+                    Button(tr("选择…")) {
+                        chooseAntigravityClientPath(clientKey: item.key, isCLI: item.key == "cli")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(savingClientKey != nil)
+                    if info?.is_custom_path == true {
+                        Button(tr("重置")) {
+                            Task {
+                                savingClientKey = item.key
+                                _ = await store.saveAntigravityClientPath(client: item.key, path: nil)
+                                savingClientKey = nil
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.blue)
+                        .disabled(savingClientKey != nil)
+                    }
+                }
+            }
+            if let onOpenTokenImport {
+                Divider().padding(.vertical, 2)
+                HStack {
+                    Text(tr("支持粘贴导出的 JSON 或 Google 1// Refresh Token 离线导入账号至下一个空槽位。"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                    Spacer()
+                    Button {
+                        onClose()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            onOpenTokenImport()
+                        }
+                    } label: {
+                        Label("导入 Token / JSON…", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private func chooseAntigravityClientPath(clientKey: String, isCLI: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = !isCLI
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: isCLI ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path : "/Applications")
+        panel.prompt = tr("选择客户端")
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                savingClientKey = clientKey
+                _ = await store.saveAntigravityClientPath(client: clientKey, path: url.path)
+                savingClientKey = nil
+            }
+        }
     }
 
     private func pathRow(label: String, path: String, version: String) -> some View {
@@ -3699,7 +3976,7 @@ struct SlotPassportBindSheet: View {
     @State private var errorText: String?
     @State private var liveObservation: LiveSlotObservationModel?
 
-    private var productTitle: String { product == .claude ? "Claude" : "ChatGPT / Codex" }
+    private var productTitle: String { product.title }
 
     private static func nonEmpty(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
@@ -3781,7 +4058,7 @@ struct SlotPassportBindSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 22)
+                BrandLogo(brand: product.brand, size: 22)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(productTitle) 槽位 \(slotID) · 绑定专属环境护照")
                         .font(WatchTypography.section)

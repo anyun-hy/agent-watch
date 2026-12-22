@@ -48,6 +48,9 @@ pub enum Provider {
     Codex,
     Chatgpt,
     Openai,
+    Antigravity,
+    #[serde(rename = "antigravity-ide")]
+    AntigravityIde,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -57,8 +60,11 @@ pub enum LaunchTarget {
     ClaudeDesktop,
     CodexDesktop,
     ChatgptDesktop,
+    AntigravityDesktop,
+    AntigravityIde,
     ClaudeCli,
     CodexCli,
+    AntigravityCli,
 }
 /// macOS ps executable rows used by release and reinstall. Match the
 /// executable itself and its owner, never a path appearing in argv.
@@ -85,8 +91,11 @@ impl LaunchTarget {
             "claude-desktop" => Some(Self::ClaudeDesktop),
             "codex-desktop" => Some(Self::CodexDesktop),
             "chatgpt-desktop" => Some(Self::ChatgptDesktop),
+            "antigravity-desktop" => Some(Self::AntigravityDesktop),
+            "antigravity-ide" => Some(Self::AntigravityIde),
             "claude-cli" => Some(Self::ClaudeCli),
             "codex-cli" => Some(Self::CodexCli),
+            "antigravity-cli" => Some(Self::AntigravityCli),
             _ => None,
         }
     }
@@ -95,20 +104,24 @@ impl LaunchTarget {
             Self::ClaudeDesktop => "claude-desktop",
             Self::CodexDesktop => "codex-desktop",
             Self::ChatgptDesktop => "chatgpt-desktop",
+            Self::AntigravityDesktop => "antigravity-desktop",
+            Self::AntigravityIde => "antigravity-ide",
             Self::ClaudeCli => "claude-cli",
             Self::CodexCli => "codex-cli",
+            Self::AntigravityCli => "antigravity-cli",
         }
     }
     pub fn protected(self) -> bool {
         self == Self::ClaudeDesktop
     }
     pub fn cli(self) -> bool {
-        matches!(self, Self::ClaudeCli | Self::CodexCli)
+        matches!(self, Self::ClaudeCli | Self::CodexCli | Self::AntigravityCli)
     }
     pub fn cli_provider(self) -> Option<Provider> {
         match self {
             Self::ClaudeCli => Some(Provider::Claude),
             Self::CodexCli => Some(Provider::Codex),
+            Self::AntigravityCli => Some(Provider::Antigravity),
             _ => None,
         }
     }
@@ -120,6 +133,8 @@ impl LaunchTarget {
             Self::ClaudeDesktop | Self::ClaudeCli => Provider::Claude,
             Self::CodexDesktop | Self::CodexCli => Provider::Codex,
             Self::ChatgptDesktop => Provider::Chatgpt,
+            Self::AntigravityDesktop | Self::AntigravityCli => Provider::Antigravity,
+            Self::AntigravityIde => Provider::AntigravityIde,
         }
     }
     pub fn accepts(self, kind: Kind) -> bool {
@@ -127,8 +142,11 @@ impl LaunchTarget {
             Self::ClaudeDesktop => kind == Kind::ClaudeMain,
             Self::CodexDesktop => matches!(kind, Kind::CodexMain | Kind::OpenaiMain),
             Self::ChatgptDesktop => matches!(kind, Kind::ChatgptMain | Kind::OpenaiMain),
+            Self::AntigravityDesktop => kind == Kind::AntigravityMain,
+            Self::AntigravityIde => kind == Kind::AntigravityIdeMain,
             Self::ClaudeCli => kind == Kind::ClaudeCode,
             Self::CodexCli => kind == Kind::CodexCli,
+            Self::AntigravityCli => kind == Kind::AntigravityCli,
         }
     }
 }
@@ -187,6 +205,24 @@ pub enum Kind {
     OpenaiChild,
     #[serde(rename = "openai-launcher")]
     OpenaiLauncher,
+    #[serde(rename = "antigravity-desktop-main")]
+    AntigravityMain,
+    #[serde(rename = "antigravity-desktop-helper")]
+    AntigravityHelper,
+    #[serde(rename = "antigravity-cli")]
+    AntigravityCli,
+    #[serde(rename = "antigravity-child")]
+    AntigravityChild,
+    #[serde(rename = "antigravity-launcher")]
+    AntigravityLauncher,
+    #[serde(rename = "antigravity-ide-desktop-main")]
+    AntigravityIdeMain,
+    #[serde(rename = "antigravity-ide-desktop-helper")]
+    AntigravityIdeHelper,
+    #[serde(rename = "antigravity-ide-child")]
+    AntigravityIdeChild,
+    #[serde(rename = "antigravity-ide-launcher")]
+    AntigravityIdeLauncher,
 }
 impl Kind {
     pub fn provider(self) -> Provider {
@@ -205,25 +241,54 @@ impl Kind {
             | Self::ChatgptHelper
             | Self::ChatgptChild
             | Self::ChatgptLauncher => Provider::Chatgpt,
-            _ => Provider::Openai,
+            Self::AntigravityMain
+            | Self::AntigravityHelper
+            | Self::AntigravityCli
+            | Self::AntigravityChild
+            | Self::AntigravityLauncher => Provider::Antigravity,
+            Self::AntigravityIdeMain
+            | Self::AntigravityIdeHelper
+            | Self::AntigravityIdeChild
+            | Self::AntigravityIdeLauncher => Provider::AntigravityIde,
+            Self::OpenaiMain
+            | Self::OpenaiHelper
+            | Self::OpenaiChild
+            | Self::OpenaiLauncher => Provider::Openai,
         }
     }
     pub fn role(self) -> ProcessRole {
         match self {
-            Self::ClaudeMain | Self::CodexMain | Self::ChatgptMain | Self::OpenaiMain => {
+            Self::ClaudeMain
+            | Self::CodexMain
+            | Self::ChatgptMain
+            | Self::OpenaiMain
+            | Self::AntigravityMain
+            | Self::AntigravityIdeMain => {
                 ProcessRole::DesktopMain
             }
-            Self::ClaudeHelper | Self::CodexHelper | Self::ChatgptHelper | Self::OpenaiHelper => {
+            Self::ClaudeHelper
+            | Self::CodexHelper
+            | Self::ChatgptHelper
+            | Self::OpenaiHelper
+            | Self::AntigravityHelper
+            | Self::AntigravityIdeHelper => {
                 ProcessRole::DesktopHelper
             }
-            Self::ClaudeCode | Self::CodexCli => ProcessRole::Cli,
-            Self::ClaudeChild | Self::CodexChild | Self::ChatgptChild | Self::OpenaiChild => {
+            Self::ClaudeCode | Self::CodexCli | Self::AntigravityCli => ProcessRole::Cli,
+            Self::ClaudeChild
+            | Self::CodexChild
+            | Self::ChatgptChild
+            | Self::OpenaiChild
+            | Self::AntigravityChild
+            | Self::AntigravityIdeChild => {
                 ProcessRole::Child
             }
             Self::ClaudeLauncher
             | Self::CodexLauncher
             | Self::ChatgptLauncher
-            | Self::OpenaiLauncher => ProcessRole::Launcher,
+            | Self::OpenaiLauncher
+            | Self::AntigravityLauncher
+            | Self::AntigravityIdeLauncher => ProcessRole::Launcher,
         }
     }
     pub fn from_provider_role(provider: Provider, role: ProcessRole) -> Option<Self> {
@@ -248,6 +313,16 @@ impl Kind {
             (Provider::Openai, ProcessRole::Cli) => None,
             (Provider::Openai, ProcessRole::Child) => Some(Self::OpenaiChild),
             (Provider::Openai, ProcessRole::Launcher) => Some(Self::OpenaiLauncher),
+            (Provider::Antigravity, ProcessRole::DesktopMain) => Some(Self::AntigravityMain),
+            (Provider::Antigravity, ProcessRole::DesktopHelper) => Some(Self::AntigravityHelper),
+            (Provider::Antigravity, ProcessRole::Cli) => Some(Self::AntigravityCli),
+            (Provider::Antigravity, ProcessRole::Child) => Some(Self::AntigravityChild),
+            (Provider::Antigravity, ProcessRole::Launcher) => Some(Self::AntigravityLauncher),
+            (Provider::AntigravityIde, ProcessRole::DesktopMain) => Some(Self::AntigravityIdeMain),
+            (Provider::AntigravityIde, ProcessRole::DesktopHelper) => Some(Self::AntigravityIdeHelper),
+            (Provider::AntigravityIde, ProcessRole::Cli) => None,
+            (Provider::AntigravityIde, ProcessRole::Child) => Some(Self::AntigravityIdeChild),
+            (Provider::AntigravityIde, ProcessRole::Launcher) => Some(Self::AntigravityIdeLauncher),
         }
     }
     pub fn child(self) -> Self {
@@ -572,6 +647,23 @@ pub fn classify_role(
         return Some(role(
             "chromium_crashpad",
             "Chromium 崩溃报告",
+            "runtime_component",
+        ));
+    }
+    if basename(executable).starts_with("language_server") {
+        return Some(role(
+            "antigravity_language_server",
+            "Antigravity 语言与 Agent 服务",
+            "runtime_component",
+        ));
+    }
+    if matches!(
+        basename(executable),
+        "agy-desktop-helper" | "agy-desktop-rtc" | "agy-desktop-script"
+    ) {
+        return Some(role(
+            "antigravity_helper",
+            "Antigravity 桌面组件",
             "runtime_component",
         ));
     }

@@ -39,6 +39,12 @@ enum Setting {
     static let gptRequirePinnedRules = FlagSetting(key: "gpt_require_pinned_rules")
     static let gptRequireLocationOff = FlagSetting(key: "gpt_require_location_off")
     static let gptRequireBrowserLocationOff = FlagSetting(key: "gpt_require_browser_location_off")
+    static let agyRequireIPv6Off = FlagSetting(key: "agy_require_ipv6_off")
+    static let agyRequireDNS = FlagSetting(key: "agy_require_dns")
+    static let agyRequireStun = FlagSetting(key: "agy_require_stun")
+    static let agyRequirePinnedRules = FlagSetting(key: "agy_require_pinned_rules")
+    static let agyRequireLocationOff = FlagSetting(key: "agy_require_location_off")
+    static let agyRequireBrowserLocationOff = FlagSetting(key: "agy_require_browser_location_off")
     static let requireResidentialASN = FlagSetting(key: "require_residential_asn")
     static let requireResidentialAsn = requireResidentialASN
     static let require_residential_asn = requireResidentialASN
@@ -157,6 +163,30 @@ struct PrelaunchGateDescriptor: Identifiable {
                       detail: "启动前要求 STUN 探针无真实 IP 暴露", symbol: "waveform.path.ecg",
                       setting: Setting.gptRequireStun, fallback: Setting.requireStun, badge: nil),
                 .init(id: "gpt_asn", title: "要求原生家宽 / 拦截机房 ASN",
+                      detail: "开启后检测到机房、托管商或商业代理 ASN 时阻止启动；关闭时仅作风险提示", symbol: "building.2",
+                      setting: Setting.requireResidentialASN, fallback: nil, badge: nil)
+            ]
+        case .antigravity:
+            return [
+                .init(id: "agy_location", title: "要求系统地理定位已关闭",
+                      detail: "阻断 CoreLocation Wi-Fi 定位与自动时区回跳", symbol: "location.slash",
+                      setting: Setting.agyRequireLocationOff, fallback: Setting.requireLocationOff, badge: nil),
+                .init(id: "agy_browser_location", title: "要求浏览器定位已关闭",
+                      detail: "核验本机浏览器禁止网站获取位置（受控浏览器自动锁死）", symbol: "safari",
+                      setting: Setting.agyRequireBrowserLocationOff, fallback: Setting.requireBrowserLocationOff, badge: nil),
+                .init(id: "agy_ipv6", title: "要求 IPv6 已关闭",
+                      detail: "防止双栈网络下 IPv6 旁路直连", symbol: "network.slash",
+                      setting: Setting.agyRequireIPv6Off, fallback: Setting.requireIPv6Off, badge: nil),
+                .init(id: "agy_rules", title: "要求代理规则覆盖通过",
+                      detail: "核验代理规则表覆盖 Google / Antigravity 域名", symbol: "arrow.triangle.branch",
+                      setting: Setting.agyRequirePinnedRules, fallback: Setting.requirePinnedRules, badge: nil),
+                .init(id: "agy_dns", title: "要求 DNS 递归出口无泄漏",
+                      detail: "启动前要求 DNS 探针递归出口通过", symbol: "server.rack",
+                      setting: Setting.agyRequireDNS, fallback: Setting.requireDNS, badge: nil),
+                .init(id: "agy_stun", title: "要求 UDP / STUN 出口一致",
+                      detail: "启动前要求 STUN 探针无真实 IP 暴露", symbol: "waveform.path.ecg",
+                      setting: Setting.agyRequireStun, fallback: Setting.requireStun, badge: nil),
+                .init(id: "agy_asn", title: "要求原生家宽 / 拦截机房 ASN",
                       detail: "开启后检测到机房、托管商或商业代理 ASN 时阻止启动；关闭时仅作风险提示", symbol: "building.2",
                       setting: Setting.requireResidentialASN, fallback: nil, badge: nil)
             ]

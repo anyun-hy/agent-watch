@@ -2,14 +2,25 @@ import Foundation
 
 /// Presentation-only identity. No IP geolocation or service routing is inferred.
 enum ServiceBrand: String, CaseIterable {
-    case claude, chatgpt, cloudflare
-    var title: String { switch self { case .claude: return "Claude"; case .chatgpt: return "ChatGPT"; case .cloudflare: return "Cloudflare" } }
+    case claude, chatgpt, antigravity
+    case antigravityIDE = "antigravity-ide"
+    case cloudflare
+    var title: String {
+        switch self {
+        case .claude: return "Claude"
+        case .chatgpt: return "ChatGPT"
+        case .antigravity: return "Antigravity"
+        case .antigravityIDE: return "Antigravity IDE"
+        case .cloudflare: return "Cloudflare"
+        }
+    }
     static func endpoint(_ value: String) -> ServiceBrand? {
         let host = URL(string:value)?.host ?? URL(string:"https://"+value)?.host
         guard let host = host?.lowercased() else { return nil }
         func belongs(_ root: String) -> Bool { host == root || host.hasSuffix("."+root) }
         if ["claude.ai","claude.com","anthropic.com"].contains(where:belongs) { return .claude }
         if ["chatgpt.com","openai.com","oaiusercontent.com"].contains(where:belongs) { return .chatgpt }
+        if ["antigravity.google","cloudaicompanion.googleapis.com","generativelanguage.googleapis.com","oauth2.googleapis.com","accounts.google.com"].contains(where:belongs) { return .antigravity }
         if host == "1.1.1.1" || belongs("cloudflare.com") { return .cloudflare }
         return nil
     }

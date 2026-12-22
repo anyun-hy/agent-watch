@@ -995,15 +995,17 @@ impl SandboxLaunchRegistry {
         };
 
         let instance_id = format!("sandbox-inst-{}", Uuid::new_v4());
-        let family = if matches!(
-            wire.request.target,
+        let family = match wire.request.target {
             agent_watch_core::processes::LaunchTarget::CodexDesktop
-                | agent_watch_core::processes::LaunchTarget::CodexCli
-                | agent_watch_core::processes::LaunchTarget::ChatgptDesktop
-        ) {
-            "openai".to_string()
-        } else {
-            "claude".to_string()
+            | agent_watch_core::processes::LaunchTarget::CodexCli
+            | agent_watch_core::processes::LaunchTarget::ChatgptDesktop => "openai".to_string(),
+            agent_watch_core::processes::LaunchTarget::AntigravityDesktop
+            | agent_watch_core::processes::LaunchTarget::AntigravityIde
+            | agent_watch_core::processes::LaunchTarget::AntigravityCli => {
+                "antigravity".to_string()
+            }
+            agent_watch_core::processes::LaunchTarget::ClaudeDesktop
+            | agent_watch_core::processes::LaunchTarget::ClaudeCli => "claude".to_string(),
         };
 
         let (expected_exe, expected_sha, script_entry, script_fingerprint) = if let Some(c) = &binding {
@@ -1155,6 +1157,8 @@ impl SandboxLaunchRegistry {
                     LaunchTarget::ClaudeDesktop
                         | LaunchTarget::CodexDesktop
                         | LaunchTarget::ChatgptDesktop
+                        | LaunchTarget::AntigravityDesktop
+                        | LaunchTarget::AntigravityIde
                 ) {
                     continue;
                 }
@@ -1308,11 +1312,16 @@ impl SandboxLaunchRegistry {
                     let role = match inst.target {
                         agent_watch_core::processes::LaunchTarget::ClaudeDesktop
                         | agent_watch_core::processes::LaunchTarget::CodexDesktop
-                        | agent_watch_core::processes::LaunchTarget::ChatgptDesktop => {
+                        | agent_watch_core::processes::LaunchTarget::ChatgptDesktop
+                        | agent_watch_core::processes::LaunchTarget::AntigravityDesktop
+                        | agent_watch_core::processes::LaunchTarget::AntigravityIde => {
                             ProcessRole::DesktopMain
                         }
                         agent_watch_core::processes::LaunchTarget::ClaudeCli
-                        | agent_watch_core::processes::LaunchTarget::CodexCli => ProcessRole::Cli,
+                        | agent_watch_core::processes::LaunchTarget::CodexCli
+                        | agent_watch_core::processes::LaunchTarget::AntigravityCli => {
+                            ProcessRole::Cli
+                        }
                     };
                     let tok = BoundProcessToken::with_system_identity(
                         main_kernel.pid,
@@ -1771,11 +1780,14 @@ impl SandboxLaunchRegistry {
             let role = match inst.target {
                 agent_watch_core::processes::LaunchTarget::ClaudeDesktop
                 | agent_watch_core::processes::LaunchTarget::CodexDesktop
-                | agent_watch_core::processes::LaunchTarget::ChatgptDesktop => {
+                | agent_watch_core::processes::LaunchTarget::ChatgptDesktop
+                | agent_watch_core::processes::LaunchTarget::AntigravityDesktop
+                | agent_watch_core::processes::LaunchTarget::AntigravityIde => {
                     ProcessRole::DesktopMain
                 }
                 agent_watch_core::processes::LaunchTarget::ClaudeCli
-                | agent_watch_core::processes::LaunchTarget::CodexCli => ProcessRole::Cli,
+                | agent_watch_core::processes::LaunchTarget::CodexCli
+                | agent_watch_core::processes::LaunchTarget::AntigravityCli => ProcessRole::Cli,
             };
             let verified_token = BoundProcessToken::with_system_identity(
                 kernel_id.pid,

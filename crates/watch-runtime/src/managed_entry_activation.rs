@@ -212,6 +212,8 @@ impl ManagedEntryActivationManager {
             LaunchTarget::ClaudeDesktop => Ok("Claude (Controlled).app"),
             LaunchTarget::CodexDesktop => Ok("Codex (Controlled).app"),
             LaunchTarget::ChatgptDesktop => Ok("ChatGPT (Controlled).app"),
+            LaunchTarget::AntigravityDesktop => Ok("Antigravity (Controlled).app"),
+            LaunchTarget::AntigravityIde => Ok("Antigravity IDE (Controlled).app"),
             _ => Err(err("invalid_desktop_target", "该目标不属于桌面受控入口")),
         }
     }
@@ -220,6 +222,7 @@ impl ManagedEntryActivationManager {
         match target {
             LaunchTarget::ClaudeCli => Ok("claude"),
             LaunchTarget::CodexCli => Ok("codex"),
+            LaunchTarget::AntigravityCli => Ok("agy"),
             _ => Err(err("invalid_cli_target", "该目标不属于受控 CLI 入口")),
         }
     }

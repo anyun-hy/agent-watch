@@ -137,7 +137,7 @@ pub fn prepare<R: ReadRunner>(runner: &R, paths: &Paths, family: &str, desktop_o
 
 fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protected: BTreeSet<u32>,
     mut inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>) -> Result<ExitPlan> {
-    if !matches!(family, "claude" | "openai") || round.uid != agent_watch_system::effective_uid()
+    if !matches!(family, "claude" | "openai" | "antigravity") || round.uid != agent_watch_system::effective_uid()
         || !round.complete || round.match_evidence.values().any(|e| e.reason == MatchReason::InstallationPending) {
         return Err(CoreError::new("process_inventory_incomplete", "进程归属不完整，未生成退出计划"));
     }

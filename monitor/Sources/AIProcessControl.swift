@@ -62,7 +62,7 @@ struct AIProcessClosePlan: Sendable {
         }
         return .init(product: product, targets: wire.targets.map(\.process), requestID: wire.request_id, payload: data, force: wire.force ?? false)
     }
-    static func family(_ product: MonitoredProduct) -> String { product == .claude ? "claude" : "openai" }
+    static func family(_ product: MonitoredProduct) -> String { product.familyID }
 }
 struct AIProcessExitReceipt: Decodable {
     let schema: Int

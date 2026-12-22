@@ -1,9 +1,15 @@
 import Foundation
 
 enum AITargetService: Equatable {
-    case claude, chatGPT
+    case claude, chatGPT, antigravity
 
-    var title: String { self == .claude ? "Claude 服务器" : "ChatGPT 服务器" }
+    var title: String {
+        switch self {
+        case .claude: return "Claude 服务器"
+        case .chatGPT: return "ChatGPT 服务器"
+        case .antigravity: return "Google / Antigravity 服务器"
+        }
+    }
 
     static func normalizedHost(_ value: String) -> String? {
         let parts = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -25,6 +31,9 @@ enum AITargetService: Equatable {
         func belongs(to root: String) -> Bool { host == root || host.hasSuffix("." + root) }
         if ["claude.ai", "anthropic.com"].contains(where: belongs) { return .claude }
         if ["chatgpt.com", "openai.com", "oaiusercontent.com"].contains(where: belongs) { return .chatGPT }
+        if ["antigravity.google", "googleapis.com", "accounts.google.com", "gstatic.com", "googleusercontent.com"].contains(where: belongs) {
+            return .antigravity
+        }
         return nil
     }
 }
@@ -71,7 +80,7 @@ struct ServerTargetPresentation {
 
     init(product: MonitoredProduct, flow: Flow?, reference: ServerReference?, now: Double, historical: Bool = false) {
         let service = flow.flatMap { AITargetService.identify($0.host) }
-        title = service?.title ?? (flow == nil ? (product == .claude ? "Claude 服务器" : "ChatGPT 服务器") : "连接目标")
+        title = service?.title ?? (flow == nil ? product.serverTitle : "连接目标")
         let request = ServerReferenceRequest(flow: flow)
         let validReference = request.flatMap { request in reference.flatMap { $0.applies(to: request, now: now) ? $0 : nil } }
         let actualIP = flow?.association == "correlated" && flow?.destinationIPState == "public" ? flow?.destinationIP : nil

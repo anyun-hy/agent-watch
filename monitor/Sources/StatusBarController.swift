@@ -177,7 +177,10 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             onCopyEgressIP: { [weak self] ip in self?.copyEgressIP(ip) },
             onOpenHeartbeat: { [weak self] in self?.openHeartbeatDestination() },
             onOpenProduct: { [weak self] product in self?.openProductSmart(product) },
-            onOpenProductAccounts: { [weak self] product in self?.openPage(.switcher) },
+            onOpenProductAccounts: { [weak self] product in
+                UserDefaults.standard.set(product.workspaceTabRawValue, forKey: "accountsWorkspacePlatformTab")
+                self?.openPage(.switcher)
+            },
             onOpenUpdateCenter: { [weak self] in self?.openUpdateCenter() },
             onToggleWindow: { [weak self] in self?.toggleMainWindowFromPopover() },
             onRefresh: { [weak self] in self?.refreshNow() },

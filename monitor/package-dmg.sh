@@ -109,7 +109,7 @@ ATTACHED=1
 [[ -f "$MOUNT/安装说明.txt" ]] || { printf 'Mounted DMG is missing the Chinese instructions.\n' >&2; exit 1; }
 /usr/bin/codesign --verify --deep --strict "$MOUNT/$APP_NAME"
 [[ "$('/usr/libexec/PlistBuddy' -c 'Print :CFBundleVersion' "$MOUNT/$APP_NAME/Contents/Info.plist")" == "$BUILD_NUMBER" ]] || { printf 'Mounted app build mismatch.\n' >&2; exit 1; }
-for brand in claude chatgpt cloudflare; do
+for brand in claude chatgpt antigravity antigravity-ide cloudflare; do
   [[ -s "$MOUNT/$APP_NAME/Contents/Resources/Identity/brands/$brand.png" ]] || { printf 'Brand logo missing: %s\n' "$brand" >&2; exit 1; }
 done
 FLAG_COUNT=$(find "$MOUNT/$APP_NAME/Contents/Resources/Identity/flags" -name '*.png' -type f | wc -l | tr -d ' ')

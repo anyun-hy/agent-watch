@@ -61,16 +61,18 @@ struct AccountsPlatformSwitcherBar: View {
     private var antigravityMetaAndBadge: (meta: String, badgeText: String, badgeColor: Color) {
         let state = store.antigravityAccounts
         let count = state?.accounts.count ?? 0
-        if let active = state?.activeAccount {
-            return ("#\(active.index) · \(active.email)", "\(count) 个账号", p.blue)
-        }
+        let totalSlots = max(4, state?.resolvedSlots.count ?? 4)
+        let countText = "\(count) / \(totalSlots) 槽"
         if let un = state?.active_unassigned {
-            return ("待存号 · \(un.email)", "待归档", p.amber)
+            return ("新号待归槽 · \(un.email)", "待归槽", p.amber)
+        }
+        if let active = state?.activeAccount {
+            return ("槽位 \(active.slotLetter) · \(active.email)", countText, p.mint)
         }
         if let importInfo = state?.cockpit_import, importInfo.available, count == 0 {
             return ("可导入 Cockpit \(importInfo.count) 个账号", "待导入", p.blue)
         }
-        return (count > 0 ? "已存档 \(count) 个账号" : "支持不限数量 Google 账号", "\(count) 个账号", p.secondary)
+        return ("A–D 槽位待命", countText, p.secondary)
     }
 
     var body: some View {
@@ -106,7 +108,7 @@ struct AccountsPlatformSwitcherBar: View {
                 badgeText: agyInfo.badgeText,
                 badgeColor: agyInfo.badgeColor
             ) {
-                AntigravityBrandMark(size: 22)
+                BrandLogo(brand: .antigravity, size: 18)
             }
         }
         .padding(5)

@@ -349,7 +349,13 @@ struct MonitorView: View {
                 || switcher.chatGPTAccounts?.recovery_required == true {
                 return ("待恢复", p.amber)
             }
-            return ("3 平台", nil)
+            let cSlot = (switcher.accounts?.legacy_conflict == nil && switcher.accounts?.active_unassigned == nil)
+                ? (switcher.accounts?.effectiveCurrentSlot ?? "–") : "!"
+            let gSlot = (switcher.chatGPTAccounts?.active_unassigned == nil)
+                ? (switcher.chatGPTAccounts?.effectiveCurrentSlot ?? "–") : "!"
+            let aSlot = (switcher.antigravityAccounts?.active_unassigned == nil)
+                ? (switcher.antigravityAccounts?.activeSlotLetter ?? "–") : "!"
+            return ("\(cSlot)/\(gSlot)/\(aSlot)", nil)
         case .vpn:
             if store.managedVpn.mode == .managed {
                 return ("内置", store.managedVpn.runtime?.state == "error" ? p.red : nil)

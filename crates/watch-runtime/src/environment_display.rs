@@ -932,6 +932,15 @@ pub fn receipt(store: &StateStore, audit: Value, session: Value, persist: bool) 
             value["expires_at"] = json!(display_expires);
             value
         });
+    let antigravity_preview = audit["display_facts"]["antigravity_preview"]
+        .as_object()
+        .map(|_| {
+            let mut value = audit["display_facts"]["antigravity_preview"].clone();
+            value["purpose"] = json!("launch_requirements_preview");
+            value["grants_launch_permission"] = json!(false);
+            value["expires_at"] = json!(display_expires);
+            value
+        });
     let mut output = audit;
     output["status"] = json!("ok");
     output["purpose"] = json!("environment_detection");
@@ -969,6 +978,9 @@ pub fn receipt(store: &StateStore, audit: Value, session: Value, persist: bool) 
     output["policy_evaluation"] = preview;
     if let Some(preview) = chatgpt_preview {
         output["chatgpt_policy_evaluation"] = preview;
+    }
+    if let Some(preview) = antigravity_preview {
+        output["antigravity_policy_evaluation"] = preview;
     }
     // The environment page consumes a narrow subset of the captured sample:
     // rule/mode evidence (mode card, global-mode recommendation, summary

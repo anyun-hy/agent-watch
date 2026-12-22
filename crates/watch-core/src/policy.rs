@@ -159,7 +159,14 @@ const OPENAI: PolicyFamily = PolicyFamily {
     actions: &["force", "close", "warn"],
     default_action: "close",
 };
-pub const FAMILIES: &[PolicyFamily] = &[CLAUDE, OPENAI];
+const ANTIGRAVITY: PolicyFamily = PolicyFamily {
+    id: "antigravity",
+    key_prefix: "agy",
+    providers: &[Provider::Antigravity, Provider::AntigravityIde],
+    actions: &["force", "close", "warn"],
+    default_action: "close",
+};
+pub const FAMILIES: &[PolicyFamily] = &[CLAUDE, OPENAI, ANTIGRAVITY];
 
 /// Lookup over the declared families. Nothing outside this table knows a
 /// family's keys or capabilities.
@@ -188,6 +195,7 @@ impl PolicyCatalog {
         match family.id {
             "claude" => Some(crate::processes::LaunchTarget::ClaudeDesktop),
             "openai" => Some(crate::processes::LaunchTarget::CodexDesktop),
+            "antigravity" => Some(crate::processes::LaunchTarget::AntigravityDesktop),
             _ => None,
         }
     }

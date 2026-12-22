@@ -593,6 +593,53 @@ pub fn inject_vscdb_account_atomic(
     })
 }
 
+pub fn clear_vscdb_account_atomic(db_path: &Path, service_machine_id: &str) -> Result<()> {
+    if !db_path.is_file() {
+        return Ok(());
+    }
+    let existing = read_vscdb_items(db_path, &[UNIFIED_OAUTH_KEY]).unwrap_or_default();
+    let prev_topic = existing
+        .get(UNIFIED_OAUTH_KEY)
+        .and_then(|raw| std::str::from_utf8(raw).ok())
+        .and_then(|b64| STANDARD.decode(b64.trim()).ok())
+        .unwrap_or_default();
+    let mut cleaned_topic = remove_unified_topic_entry(&prev_topic, "oauthTokenInfoSentinelKey");
+    cleaned_topic = remove_unified_topic_entry(&cleaned_topic, "authStateWithContextSentinelKey");
+
+    let mut sql = String::from(
+        "BEGIN IMMEDIATE;\nCREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);\n",
+    );
+    if cleaned_topic.is_empty() {
+        sql.push_str(&format!(
+            "DELETE FROM ItemTable WHERE key = {};\n",
+            sql_text(UNIFIED_OAUTH_KEY)
+        ));
+    } else {
+        let b64 = STANDARD.encode(&cleaned_topic);
+        sql.push_str(&format!(
+            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ({}, {});\n",
+            sql_text(UNIFIED_OAUTH_KEY),
+            sql_text(&b64)
+        ));
+    }
+    for k in [USER_STATUS_KEY, ENTERPRISE_PREFS_KEY, AUTH_SYNC_KEY] {
+        sql.push_str(&format!(
+            "DELETE FROM ItemTable WHERE key = {};\n",
+            sql_text(k)
+        ));
+    }
+    if !service_machine_id.trim().is_empty() {
+        sql.push_str(&format!(
+            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ({}, {});\n",
+            sql_text(SERVICE_MACHINE_ID_KEY),
+            sql_text(service_machine_id.trim())
+        ));
+    }
+    sql.push_str("COMMIT;\n");
+    run_sqlite_stdin(db_path, false, &sql)?;
+    Ok(())
+}
+
 pub fn restore_vscdb_backup(backup: &VscdbBackup) {
     if !backup.existed_before {
         let _ = fs::remove_file(&backup.db_path);
@@ -989,6 +1036,7 @@ fn parse_cockpit_account_value(
 
     Some(AntigravityStoredAccount {
         id: raw_id,
+        slot: String::new(),
         email,
         name,
         notes,

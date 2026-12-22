@@ -8,7 +8,7 @@ enum TopologyNodeFilterMatcher {
         case "gateway": return "Seatbelt 受控网关 (:1023)"
         case "proxy": return "代理与隧道分流"
         case "node": return "落地代理节点"
-        case "service": return product == .claude ? "Claude 服务器" : "OpenAI 服务器"
+        case "service": return product.serverTitle
         default: return key
         }
     }
@@ -63,10 +63,20 @@ enum TopologyNodeFilterMatcher {
         let haystack = (event.title + " " + event.detail + " " + (event.rawDetail ?? "") + " " + event.category).lowercased()
         switch filter {
         case "cli":
-            let tokens = product == .claude ? ["claude code", "kind=code", "cli"] : ["codex", "cli"]
+            let tokens: [String]
+            switch product {
+            case .claude: tokens = ["claude code", "kind=code", "cli"]
+            case .openAI: tokens = ["codex", "cli"]
+            case .antigravity: tokens = ["agy", "antigravity-cli", "cli"]
+            }
             return event.category == "process" || tokens.contains(where: { haystack.contains($0) })
         case "desktop":
-            let tokens = product == .claude ? ["claude desktop", "desktop", "helper"] : ["chatgpt", "desktop", "helper"]
+            let tokens: [String]
+            switch product {
+            case .claude: tokens = ["claude desktop", "desktop", "helper"]
+            case .openAI: tokens = ["chatgpt", "desktop", "helper"]
+            case .antigravity: tokens = ["antigravity", "ide", "language_server", "desktop", "helper"]
+            }
             return tokens.contains(where: { haystack.contains($0) })
         case "gateway":
             return ["网关", "seatbelt", "1023", "permit", "audit_token", "断流", "阻断", "channel", "转发"].contains(where: { haystack.contains($0) })
@@ -75,7 +85,12 @@ enum TopologyNodeFilterMatcher {
         case "node":
             return ["节点", "出口", "egress", "node", "基准", "基线", "exit"].contains(where: { haystack.contains($0) })
         case "service":
-            let hosts = product == .claude ? ["anthropic", "claude.ai"] : ["openai", "chatgpt.com"]
+            let hosts: [String]
+            switch product {
+            case .claude: hosts = ["anthropic", "claude.ai"]
+            case .openAI: hosts = ["openai", "chatgpt.com"]
+            case .antigravity: hosts = ["googleapis", "antigravity.google", "accounts.google.com"]
+            }
             return hosts.contains(where: { haystack.contains($0) }) || event.category == "network"
         default:
             return false

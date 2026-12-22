@@ -213,6 +213,7 @@ impl ConfigStore {
         match family {
             "claude" => current.auto_adopt_claude_desktop = flag,
             "openai" => current.auto_adopt_openai_desktop = flag,
+            "antigravity" => current.auto_adopt_antigravity_desktop = flag,
             _ => {
                 return Err(agent_watch_core::error::CoreError::new(
                     "invalid_target",

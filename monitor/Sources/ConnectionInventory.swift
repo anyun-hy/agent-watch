@@ -73,9 +73,15 @@ enum ConnectionInventory {
         if flow.association == "local_service" || (loopback(flow.peer) && !gateway && !viaControlledGateway) { return .local }
         if flow.flowKind == "core_platform" { return .platform }
         let domain = host(flow.host)
-        let domains = process?.product == .claude
-            ? ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"]
-            : ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "auth0.openai.com"]
+        let domains: [String]
+        switch process?.product {
+        case .claude:
+            domains = ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"]
+        case .antigravity:
+            domains = ["antigravity.google", "googleapis.com", "accounts.google.com", "gstatic.com", "googleusercontent.com"]
+        case .openAI, .none:
+            domains = ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "auth0.openai.com"]
+        }
         if domains.contains(where: { domain == $0 || domain.hasSuffix("." + $0) }) { return .platform }
         // The helper process name establishes ownership, not request purpose.
         // A missing host or a raw socket IP remains unidentified.
@@ -122,6 +128,8 @@ extension WatchedProcess {
         case "chromium_renderer": return "Chromium 渲染器"
         case "chromium_gpu": return "Chromium GPU 组件"
         case "chromium_crashpad": return "Chromium 崩溃报告"
+        case "antigravity_language_server": return "Antigravity 语言服务"
+        case "antigravity_helper": return "Antigravity 辅助组件"
         default: return name
         }
     }

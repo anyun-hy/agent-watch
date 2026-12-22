@@ -38,5 +38,17 @@ enum GeneratedPolicyCatalog {
             actions: ["force", "close", "warn"],
             defaultAction: "close"
         ),
+        .init(
+            id: "antigravity", keyPrefix: "agy",
+            criteria: [
+                .init(id: "ip", fallback: "close"),
+                .init(id: "cn", fallback: "close"),
+                .init(id: "dns", fallback: "close"),
+                .init(id: "webrtc", fallback: "close"),
+                .init(id: "session", fallback: "close"),
+            ],
+            actions: ["force", "close", "warn"],
+            defaultAction: "close"
+        ),
     ]
 }

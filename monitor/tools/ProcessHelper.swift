@@ -2,7 +2,17 @@ import AppKit
 import Darwin
 import Foundation
 
-enum MonitoredProduct: Equatable, Sendable { case claude, openAI }
+enum MonitoredProduct: Equatable, Sendable {
+    case claude, openAI, antigravity
+
+    var familyID: String {
+        switch self {
+        case .claude: return "claude"
+        case .openAI: return "openai"
+        case .antigravity: return "antigravity"
+        }
+    }
+}
 
 @main
 struct WatchProcessHelper {

@@ -65,12 +65,23 @@ enum AIPolicyCatalog {
             default: return nil  // Generator refuses an unsupported action.
             }
         }
+        let familyTitle: String
+        let familySubtitle: String
+        switch family.id {
+        case "claude":
+            familyTitle = "Claude 会话处置策略"
+            familySubtitle = "会话建立时记录当时的出口 IP、DNS 递归出口与 WebRTC 公网候选作为基线；运行中任一项偏离基线即按下表处置。探针采样缺失或过期只提示、不处置。"
+        case "antigravity":
+            familyTitle = "Antigravity 会话处置策略"
+            familySubtitle = "与 Claude、ChatGPT / Codex 分开保存。受控启动 Antigravity、Antigravity IDE 或 agy CLI 后，运行中任一项偏离基线即按下表处置。"
+        default:
+            familyTitle = "ChatGPT / Codex 会话处置策略"
+            familySubtitle = "与 Claude 分开保存，改动互不影响。判据沿用同一台机器本轮的出口、DNS 递归出口与 WebRTC 公网候选。"
+        }
         return AIServicePolicy(
             id: family.id,
-            title: isClaude ? "Claude 会话处置策略" : "ChatGPT / Codex 会话处置策略",
-            subtitle: isClaude
-                ? "会话建立时记录当时的出口 IP、DNS 递归出口与 WebRTC 公网候选作为基线；运行中任一项偏离基线即按下表处置。探针采样缺失或过期只提示、不处置。"
-                : "与 Claude 分开保存，改动互不影响。判据沿用同一台机器本轮的出口、DNS 递归出口与 WebRTC 公网候选。",
+            title: familyTitle,
+            subtitle: familySubtitle,
             keyPrefix: family.keyPrefix,
             criteria: criteria,
             actions: actions,
@@ -93,7 +104,7 @@ enum AIPolicyCatalog {
     /// The policy a monitored product maps to. Claude and ChatGPT / Codex
     /// are separate families; key ownership comes from the generated rows.
     static func service(for product: MonitoredProduct) -> AIServicePolicy {
-        let wanted = product == .claude ? "claude" : "openai"
+        let wanted = product.familyID
         return services.first { $0.id == wanted } ?? services[0]
     }
 

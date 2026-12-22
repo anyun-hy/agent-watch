@@ -215,7 +215,6 @@ struct StatusBarPopoverView: View {
 
     @State private var hoveredEgressRow = false
     @State private var hoveredProduct: MonitoredProduct?
-    @State private var hoveredAntigravity = false
     @State private var showInlineUpdateNote = false
 
     init(
@@ -803,12 +802,12 @@ struct StatusBarPopoverView: View {
             ForEach(MonitoredProduct.allCases) { product in
                 productCardRow(product)
             }
-            antigravityCardRow
         }
     }
 
     private func activeSlotTag(for product: MonitoredProduct) -> String? {
-        if product == .claude {
+        switch product {
+        case .claude:
             if switcher.accounts?.legacy_conflict != nil || switcher.accounts?.active_unassigned != nil {
                 return "待归槽"
             }
@@ -817,7 +816,7 @@ struct StatusBarPopoverView: View {
                 return "待存槽"
             }
             return nil
-        } else {
+        case .openAI:
             if switcher.chatGPTAccounts?.active_unassigned != nil {
                 return "待归槽"
             }
@@ -826,6 +825,14 @@ struct StatusBarPopoverView: View {
             }
             if switcher.chatGPTAccounts?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
                 return "待存槽"
+            }
+            return nil
+        case .antigravity:
+            if switcher.antigravityAccounts?.active_unassigned != nil {
+                return "待归槽"
+            }
+            if let cur = switcher.antigravityAccounts?.activeSlotLetter {
+                return "槽位 \(cur)"
             }
             return nil
         }
@@ -856,7 +863,7 @@ struct StatusBarPopoverView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 17)
+                BrandLogo(brand: product.brand, size: 17)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(product.title)
@@ -909,84 +916,6 @@ struct StatusBarPopoverView: View {
                 hoveredProduct = nil
             }
         }
-    }
-
-    private var antigravityCardRow: some View {
-        let agy = switcher.antigravityAccounts
-        let activeAcct = agy?.activeAccount
-        let count = agy?.accounts.count ?? 0
-        let tagText: String? = {
-            if let activeAcct {
-                return "#\(activeAcct.index)"
-            }
-            if agy?.active_unassigned != nil {
-                return "待存号"
-            }
-            return count > 0 ? "\(count) 号" : nil
-        }()
-        let subtitle: (text: String, color: Color) = {
-            if let activeAcct {
-                return (activeAcct.email, p.mint)
-            }
-            if let un = agy?.active_unassigned {
-                return (un.email, p.amber)
-            }
-            return ("点击前往管理切号", p.secondary)
-        }()
-
-        return Button {
-            UserDefaults.standard.set("antigravity", forKey: "accountsWorkspacePlatformTab")
-            onOpenPage(.switcher)
-        } label: {
-            HStack(spacing: 8) {
-                AntigravityBrandMark(size: 21)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text("Antigravity")
-                            .font(WatchTypography.captionStrong)
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        if let tagText {
-                            Text(tr(tagText))
-                                .font(WatchTypography.monoMicro)
-                                .foregroundStyle(tagText == "待存号" ? p.amber : p.blue)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    (tagText == "待存号" ? p.amber : p.blue).opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 4)
-                                )
-                        }
-                    }
-                    HStack(spacing: 4.5) {
-                        Circle().fill(subtitle.color).frame(width: 5, height: 5)
-                        Text(tr(subtitle.text))
-                            .font(WatchTypography.monoMicro)
-                            .foregroundStyle(subtitle.color)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
-                Spacer(minLength: 4)
-                Text(tr("前往账号页"))
-                    .font(WatchTypography.monoMicro)
-                    .foregroundStyle(p.secondary)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(p.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(tr("前往「账号与切号」管理 Antigravity / Antigravity IDE / agy CLI"))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(hoveredAntigravity ? p.elevated : p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(hoveredAntigravity ? p.borderStrong : p.border, lineWidth: 1)
-        )
-        .onHover { hoveredAntigravity = $0 }
     }
 
     private func productStatus(count: Int, channel: FamilyChannelMonitorState?) -> (label: String, color: Color) {

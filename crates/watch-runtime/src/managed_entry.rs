@@ -244,6 +244,20 @@ impl DesktopManagedEntrySpec {
                     }
                 }
             }
+            LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde
+            | LaunchTarget::AntigravityCli => {
+                rels.extend([
+                    "Library/Application Support/Claude",
+                    ".claude",
+                    ".claude.json",
+                    ".cache/io.darwin.webcache/claude",
+                    "Library/Application Support/Codex",
+                    "Library/Application Support/ChatGPT",
+                    ".codex",
+                    ".cache/io.darwin.webcache/openai",
+                ]);
+            }
         }
         if compat_no_sandbox {
             rels.extend([".aws", ".gnupg"]);
@@ -336,8 +350,11 @@ impl DesktopManagedEntrySpec {
             LaunchTarget::ClaudeDesktop => "io.local.watchpanel.entry.claude-desktop",
             LaunchTarget::CodexDesktop => "io.local.watchpanel.entry.codex-desktop",
             LaunchTarget::ChatgptDesktop => "io.local.watchpanel.entry.chatgpt-desktop",
+            LaunchTarget::AntigravityDesktop => "io.local.watchpanel.entry.antigravity-desktop",
+            LaunchTarget::AntigravityIde => "io.local.watchpanel.entry.antigravity-ide",
             LaunchTarget::ClaudeCli => "io.local.watchpanel.entry.claude-cli",
             LaunchTarget::CodexCli => "io.local.watchpanel.entry.codex-cli",
+            LaunchTarget::AntigravityCli => "io.local.watchpanel.entry.antigravity-cli",
         }
     }
 
@@ -389,7 +406,9 @@ impl DesktopManagedEntrySpec {
         let adaptation = match target {
             LaunchTarget::ClaudeDesktop
             | LaunchTarget::CodexDesktop
-            | LaunchTarget::ChatgptDesktop => {
+            | LaunchTarget::ChatgptDesktop
+            | LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde => {
                 ProxyAdaptationKind::EnvAndElectronSwitches
             }
             _ => ProxyAdaptationKind::EnvOnly,
@@ -746,6 +765,8 @@ pub fn stage_desktop_entry_bundle(
         LaunchTarget::ClaudeDesktop => "Claude (Controlled).app",
         LaunchTarget::CodexDesktop => "Codex (Controlled).app",
         LaunchTarget::ChatgptDesktop => "ChatGPT (Controlled).app",
+        LaunchTarget::AntigravityDesktop => "Antigravity (Controlled).app",
+        LaunchTarget::AntigravityIde => "Antigravity IDE (Controlled).app",
         _ => {
             return Err(CoreError::new(
                 "invalid_desktop_entry_target",

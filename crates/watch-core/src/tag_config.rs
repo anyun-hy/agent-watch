@@ -38,7 +38,18 @@ pub const OPENAI_RULE_DOMAINS: [&str; 9] = [
     "stripe.network",
     "stripecdn.com",
 ];
-pub const PINNED_RULE_DOMAINS: [&str; 18] = [
+pub const ANTIGRAVITY_RULE_DOMAINS: [&str; 9] = [
+    "googleapis.com",
+    "cloudaicompanion.googleapis.com",
+    "generativelanguage.googleapis.com",
+    "oauth2.googleapis.com",
+    "accounts.google.com",
+    "clients6.google.com",
+    "antigravity.google",
+    "gstatic.com",
+    "googleusercontent.com",
+];
+pub const PINNED_RULE_DOMAINS: [&str; 27] = [
     "claude.ai",
     "claude.com",
     "anthropic.com",
@@ -48,6 +59,15 @@ pub const PINNED_RULE_DOMAINS: [&str; 18] = [
     "oaistatic.com",
     "oaiusercontent.com",
     "sora.com",
+    "googleapis.com",
+    "cloudaicompanion.googleapis.com",
+    "generativelanguage.googleapis.com",
+    "oauth2.googleapis.com",
+    "accounts.google.com",
+    "clients6.google.com",
+    "antigravity.google",
+    "gstatic.com",
+    "googleusercontent.com",
     "challenges.cloudflare.com",
     "datadoghq.com",
     "segment.io",

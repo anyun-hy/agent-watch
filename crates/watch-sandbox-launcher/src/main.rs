@@ -67,6 +67,14 @@ fn target_app_unix_socket_dirs(req: &ControlledLaunchRequest) -> Vec<String> {
                 ".codex",
                 ".cache/io.darwin.webcache/openai-legacy",
             ],
+            LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde
+            | LaunchTarget::AntigravityCli => &[
+                "Library/Application Support/Antigravity",
+                "Library/Application Support/Antigravity IDE",
+                ".gemini",
+                ".antigravity",
+            ],
         };
         for rel in candidates {
             let full = home.join(rel);

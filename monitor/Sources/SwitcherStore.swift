@@ -171,6 +171,7 @@ struct CurrentEnvironmentReceipt: Decodable {
     var context_transition: EnvironmentContextTransition?
     var policy_evaluation: EnvironmentPolicyEvaluation?
     var chatgpt_policy_evaluation: EnvironmentPolicyEvaluation? = nil
+    var antigravity_policy_evaluation: EnvironmentPolicyEvaluation? = nil
     var egress_reference: EgressReference?
     var facts: ProtectionFacts?
     var session_guard: SessionGuardStatus?
@@ -443,6 +444,7 @@ struct BackgroundServiceReceipt: Decodable {
     var facts: ProtectionFacts?
     var session_guard: SessionGuardStatus?
     var openai_session_guard: SessionGuardStatus? = nil
+    var antigravity_session_guard: SessionGuardStatus? = nil
     var backend_diagnostics: BackendInitializationDiagnostics?
     var backend_alive: Bool? = nil
     var protection_ready: Bool? = nil
@@ -613,6 +615,7 @@ struct SlotPassportCheckResponse: Codable, Equatable {
 
 struct AntigravityAccountItem: Codable, Identifiable, Equatable {
     let id: String
+    var slot: String? = nil
     let index: Int
     let email: String
     var name: String? = nil
@@ -628,6 +631,53 @@ struct AntigravityAccountItem: Codable, Identifiable, Equatable {
     let created_at: Int64
     var last_switched_at: Int64? = nil
     var slot_passport: SlotPassportModel? = nil
+
+    var slotLetter: String {
+        if let s = slot?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            return s.uppercased()
+        }
+        return Self.indexToLetter(max(0, index - 1))
+    }
+
+    static func indexToLetter(_ idx: Int) -> String {
+        var n = max(0, idx)
+        var chars: [Character] = []
+        repeat {
+            let rem = n % 26
+            chars.append(Character(UnicodeScalar(65 + rem)!))
+            n = (n / 26) - 1
+        } while n >= 0
+        return String(chars.reversed())
+    }
+}
+
+struct AntigravitySlotCardItem: Codable, Identifiable, Equatable {
+    var id: String { slot }
+    let slot: String
+    var accountID: String? = nil
+    let stored: Bool
+    let current: Bool
+    let email: String
+    var name: String? = nil
+    var notes: String? = nil
+    var plan_type: String? = nil
+    let unified_oauth: Bool
+    let missing_desktop_scope: Bool
+    var project_id: String? = nil
+    var is_gcp_tos: Bool? = nil
+    let device_id_short: String
+    let source: String
+    let created_at: Int64
+    var last_switched_at: Int64? = nil
+    var slot_passport: SlotPassportModel? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case slot
+        case accountID = "id"
+        case stored, current, email, name, notes, plan_type, unified_oauth
+        case missing_desktop_scope, project_id, is_gcp_tos, device_id_short
+        case source, created_at, last_switched_at, slot_passport
+    }
 }
 
 struct AntigravityClientInfo: Codable, Identifiable, Equatable {
@@ -648,6 +698,7 @@ struct AntigravityUnassignedInfo: Codable, Equatable {
     let email: String
     let unified_oauth: Bool
     let source: String
+    var recommended_slot: String? = nil
 }
 
 struct AntigravityCockpitImportInfo: Codable, Equatable {
@@ -660,16 +711,138 @@ struct AntigravityAccountState: Codable, Equatable {
     let schema: Int
     let product: String
     var current: String? = nil
+    var current_account_id: String? = nil
     let accounts: [AntigravityAccountItem]
+    var slots: [AntigravitySlotCardItem]? = nil
     var active_unassigned: AntigravityUnassignedInfo? = nil
     let clients: [AntigravityClientInfo]
     let cockpit_import: AntigravityCockpitImportInfo
 
     var activeAccount: AntigravityAccountItem? {
-        if let cur = current, let found = accounts.first(where: { $0.id == cur }) {
+        if let cid = current_account_id, let found = accounts.first(where: { $0.id == cid }) {
+            return found
+        }
+        if let cur = current, let found = accounts.first(where: { $0.slotLetter == cur.uppercased() || $0.id == cur }) {
             return found
         }
         return accounts.first(where: \.current)
+    }
+
+    var activeSlotLetter: String? {
+        if let activeAccount { return activeAccount.slotLetter }
+        if let cur = current?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cur.isEmpty,
+           cur.allSatisfy({ $0.isLetter }) {
+            return cur.uppercased()
+        }
+        return nil
+    }
+
+    var resolvedSlots: [AntigravitySlotCardItem] {
+        if let slots, !slots.isEmpty { return slots }
+        let count = max(4, accounts.count + (accounts.count >= 4 ? 1 : 0))
+        return (0..<count).map { idx in
+            let letter = AntigravityAccountItem.indexToLetter(idx)
+            if let acct = accounts.first(where: { $0.slotLetter == letter }) {
+                return AntigravitySlotCardItem(
+                    slot: letter,
+                    accountID: acct.id,
+                    stored: true,
+                    current: acct.current || activeAccount?.id == acct.id,
+                    email: acct.email,
+                    name: acct.name,
+                    notes: acct.notes,
+                    plan_type: acct.plan_type,
+                    unified_oauth: acct.unified_oauth,
+                    missing_desktop_scope: acct.missing_desktop_scope,
+                    project_id: acct.project_id,
+                    is_gcp_tos: acct.is_gcp_tos,
+                    device_id_short: acct.device_id_short,
+                    source: acct.source,
+                    created_at: acct.created_at,
+                    last_switched_at: acct.last_switched_at,
+                    slot_passport: acct.slot_passport
+                )
+            }
+            return AntigravitySlotCardItem(
+                slot: letter,
+                accountID: letter,
+                stored: false,
+                current: false,
+                email: "",
+                name: nil,
+                notes: nil,
+                plan_type: nil,
+                unified_oauth: false,
+                missing_desktop_scope: false,
+                project_id: nil,
+                is_gcp_tos: nil,
+                device_id_short: "",
+                source: "",
+                created_at: 0,
+                last_switched_at: nil,
+                slot_passport: nil
+            )
+        }
+    }
+
+    var recommendedEmptySlot: String {
+        if let rec = active_unassigned?.recommended_slot?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rec.isEmpty {
+            return rec.uppercased()
+        }
+        return resolvedSlots.first(where: { !$0.stored })?.slot
+            ?? AntigravityAccountItem.indexToLetter(resolvedSlots.count)
+    }
+
+    var asSwitcherAccountState: SwitcherAccountState {
+        let mappedSlots: [SwitcherAccountSlot] = resolvedSlots.map { item in
+            SwitcherAccountSlot(
+                id: item.slot,
+                stored: item.stored,
+                current: item.current,
+                saved: item.stored,
+                login_state: item.stored ? "signed_in" : "signed_out",
+                profile_state: item.stored ? "present" : "empty",
+                account_label: item.stored ? item.email : nil,
+                plan_type: item.plan_type,
+                device_id_short: item.device_id_short.isEmpty ? nil : item.device_id_short,
+                slot_passport: item.slot_passport,
+                cli_sync_state: item.unified_oauth ? "synced" : "desktop_only",
+                cli_account_label: item.unified_oauth ? item.email : nil
+            )
+        }
+        let mappedUnassigned: SwitcherAccountState.ActiveUnassignedAccount? = active_unassigned.map { un in
+            SwitcherAccountState.ActiveUnassignedAccount(
+                reason: "unassigned_live_account",
+                login_state: "signed_in",
+                account_label: un.email,
+                email: un.email,
+                account_uuid_short: nil,
+                plan_type: un.unified_oauth ? "Unified" : nil,
+                device_id_short: nil,
+                previous_slot: nil,
+                previous_slot_label: nil,
+                recommended_slot: recommendedEmptySlot,
+                matching_existing_slot: nil,
+                empty_slot: recommendedEmptySlot,
+                legacy_current: nil,
+                legacy_backup_slot: nil
+            )
+        }
+        return SwitcherAccountState(
+            current: activeSlotLetter,
+            recovery_required: false,
+            accounts: mappedSlots,
+            detail: "Antigravity 字母槽位隔离存储",
+            selected: activeSlotLetter,
+            login_checked: true,
+            app_version: clientInfo("antigravity")?.version,
+            build_version: clientInfo("antigravity_ide")?.version,
+            legacy_conflict: nil,
+            active_unassigned: mappedUnassigned,
+            importable_legacy_slots: nil
+        )
     }
 
     func clientInfo(_ kind: String) -> AntigravityClientInfo? {
@@ -1416,6 +1589,9 @@ final class SwitcherStore: ObservableObject {
         var chatgptPreview = preview
         chatgptPreview.launch_target = "chatgpt-desktop"
         environment.chatgpt_policy_evaluation = chatgptPreview
+        var antigravityPreview = preview
+        antigravityPreview.launch_target = "antigravity-desktop"
+        environment.antigravity_policy_evaluation = antigravityPreview
         currentEnvironment = environment
         currentPolicyEvaluation = Self.acceptsDisplayPolicy(preview, for: environment, hasUnsavedSettings: false) ? preview : nil
         let base = try! JSONDecoder().decode(BackgroundServiceReceipt.self, from: Self.fixtureBackground(settings: settings))
@@ -1608,8 +1784,10 @@ final class SwitcherStore: ObservableObject {
         Setting.blockExternalBypasses.key,
         Setting.requireLocationOff.key,
         Setting.gptRequireLocationOff.key,
+        Setting.agyRequireLocationOff.key,
         Setting.requireBrowserLocationOff.key,
-        Setting.gptRequireBrowserLocationOff.key
+        Setting.gptRequireBrowserLocationOff.key,
+        Setting.agyRequireBrowserLocationOff.key
     ]
 
     private static let flagFallbackKeyMap: [String: String] = [
@@ -1618,7 +1796,13 @@ final class SwitcherStore: ObservableObject {
         Setting.gptRequireStun.key: Setting.requireStun.key,
         Setting.gptRequirePinnedRules.key: Setting.requirePinnedRules.key,
         Setting.gptRequireLocationOff.key: Setting.requireLocationOff.key,
-        Setting.gptRequireBrowserLocationOff.key: Setting.requireBrowserLocationOff.key
+        Setting.gptRequireBrowserLocationOff.key: Setting.requireBrowserLocationOff.key,
+        Setting.agyRequireIPv6Off.key: Setting.requireIPv6Off.key,
+        Setting.agyRequireDNS.key: Setting.requireDNS.key,
+        Setting.agyRequireStun.key: Setting.requireStun.key,
+        Setting.agyRequirePinnedRules.key: Setting.requirePinnedRules.key,
+        Setting.agyRequireLocationOff.key: Setting.requireLocationOff.key,
+        Setting.agyRequireBrowserLocationOff.key: Setting.requireBrowserLocationOff.key
     ]
 
     private static let externalOwnedConfigKeys: Set<String> = [
@@ -1626,7 +1810,8 @@ final class SwitcherStore: ObservableObject {
         "managed_vpn",
         "auto_adopt_claude_desktop",
         "auto_adopt_chatgpt_desktop",
-        "auto_adopt_codex_desktop"
+        "auto_adopt_codex_desktop",
+        "auto_adopt_antigravity_desktop"
     ]
 
     private static func effectiveBoolValue(in dict: [String: Any], key: String, fallbackKey: String? = nil) -> Bool {
@@ -2362,9 +2547,21 @@ final class SwitcherStore: ObservableObject {
         guard let environment = currentEnvironment, !currentEnvironmentIsHistorical else {
             return "请先在环境状态取得有效的同轮检查结果。"
         }
-        let evaluation = product == .claude ? currentPolicyEvaluation : environment.chatgpt_policy_evaluation
+        let evaluation: EnvironmentPolicyEvaluation?
+        let targetMatches: Bool
+        switch product {
+        case .claude:
+            evaluation = currentPolicyEvaluation
+            targetMatches = evaluation != nil
+        case .openAI:
+            evaluation = environment.chatgpt_policy_evaluation
+            targetMatches = evaluation?.launch_target == "chatgpt-desktop"
+        case .antigravity:
+            evaluation = environment.antigravity_policy_evaluation ?? currentPolicyEvaluation
+            targetMatches = evaluation != nil
+        }
         guard let preview = evaluation,
-              (product == .claude || preview.launch_target == "chatgpt-desktop"),
+              targetMatches,
               Self.acceptsDisplayPolicy(preview, for: environment, hasUnsavedSettings: hasUnsavedSettings) else {
             return "当前应用的同轮环境检查尚未完成，请重新检测。"
         }
@@ -2390,6 +2587,13 @@ final class SwitcherStore: ObservableObject {
                let gptEval = env.chatgpt_policy_evaluation,
                Self.acceptsDisplayPolicy(gptEval, for: env, hasUnsavedSettings: hasUnsavedSettings) {
                 return gptEval
+            }
+            return currentPolicyEvaluation
+        case .antigravity:
+            if let env = currentEnvironment,
+               let agyEval = env.antigravity_policy_evaluation,
+               Self.acceptsDisplayPolicy(agyEval, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return agyEval
             }
             return currentPolicyEvaluation
         }
@@ -2467,6 +2671,14 @@ final class SwitcherStore: ObservableObject {
             gptPreview["expires_at"] = displayExpires
             raw["chatgpt_policy_evaluation"] = gptPreview
         }
+        if raw["antigravity_policy_evaluation"] == nil,
+           var agyPreview = ((raw["display_facts"] as? [String: Any])?["antigravity_preview"]) as? [String: Any] {
+            agyPreview["purpose"] = "launch_requirements_preview"
+            agyPreview["grants_launch_permission"] = false
+            agyPreview["observed_at"] = observedAt
+            agyPreview["expires_at"] = displayExpires
+            raw["antigravity_policy_evaluation"] = agyPreview
+        }
         guard let normalized = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
         return try? JSONDecoder().decode(CurrentEnvironmentReceipt.self, from: normalized)
     }
@@ -2525,6 +2737,16 @@ final class SwitcherStore: ObservableObject {
             if let gptEval = env.chatgpt_policy_evaluation,
                Self.acceptsDisplayPolicy(gptEval, for: env, hasUnsavedSettings: hasUnsavedSettings) {
                 return gptEval
+            }
+            if let preview = env.policy_evaluation,
+               Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return preview
+            }
+            return nil
+        case .antigravity:
+            if let agyEval = env.antigravity_policy_evaluation,
+               Self.acceptsDisplayPolicy(agyEval, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+                return agyEval
             }
             if let preview = env.policy_evaluation,
                Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: hasUnsavedSettings) {
@@ -2691,7 +2913,15 @@ final class SwitcherStore: ObservableObject {
             fallbackExitCC = liveCC
         }
 
-        let accountState = (product == .claude) ? accounts : chatGPTAccounts
+        let accountState: SwitcherAccountState?
+        switch product {
+        case .claude:
+            accountState = accounts
+        case .openAI:
+            accountState = chatGPTAccounts
+        case .antigravity:
+            accountState = antigravityAccounts?.asSwitcherAccountState
+        }
         if product == .claude, accountState?.legacy_conflict != nil {
             return false
         }
@@ -2815,12 +3045,13 @@ final class SwitcherStore: ObservableObject {
         ]
         let claudeBlockedOnLeak = currentPolicyEvaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
         let gptBlockedOnLeak = currentEnvironment?.chatgpt_policy_evaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
+        let agyBlockedOnLeak = currentEnvironment?.antigravity_policy_evaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
         let envRowPendingLeak = currentEnvironment?.rows.contains(where: {
             leakGateIDs.contains($0.id) && $0.state != "ok"
         }) == true
         let envFactsLeakRisk = currentEnvironment?.facts?.risks?.contains(where: { leakRiskIDs.contains($0.id) }) == true
         let policyMissing = (currentEnvironment != nil && currentPolicyEvaluation == nil && !hasUnsavedSettings)
-        guard claudeBlockedOnLeak || gptBlockedOnLeak || envRowPendingLeak || envFactsLeakRisk || policyMissing else {
+        guard claudeBlockedOnLeak || gptBlockedOnLeak || agyBlockedOnLeak || envRowPendingLeak || envFactsLeakRisk || policyMissing else {
             return
         }
         evidenceRefreshTask?.cancel()
@@ -2877,6 +3108,16 @@ final class SwitcherStore: ObservableObject {
                 if let gptEval = currentEnvironment?.chatgpt_policy_evaluation {
                     currentEnvironment?.chatgpt_policy_evaluation = Self.applyingLeakRowUpdate(
                         to: gptEval,
+                        rowID: "dns",
+                        state: item.state,
+                        detail: updated.detail,
+                        sampledAt: sampledAt,
+                        reused: reused
+                    )
+                }
+                if let agyEval = currentEnvironment?.antigravity_policy_evaluation {
+                    currentEnvironment?.antigravity_policy_evaluation = Self.applyingLeakRowUpdate(
+                        to: agyEval,
                         rowID: "dns",
                         state: item.state,
                         detail: updated.detail,
@@ -3205,7 +3446,7 @@ final class SwitcherStore: ObservableObject {
 
     /// Runs the 6-dimension product & gateway health check (`account check --product ...`).
     func checkProductHealth(_ product: MonitoredProduct) async -> ProductHealthReport? {
-        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let prodArg = product.accountProductArg
         if isFixture {
             return ProductHealthReport(
                 status: "ok",
@@ -3240,7 +3481,7 @@ final class SwitcherStore: ObservableObject {
         ipIntelReport: IpIntelReport? = nil,
         liveObservation: LiveSlotObservationModel? = nil
     ) async -> Result<String, Error> {
-        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let prodArg = product.accountProductArg
         if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已为槽位 \(slot) 绑定专属环境（\(ipPolicy == "same_isp_city" ? "家宽同城同运营商" : "静态精确锁 IP")）。"
             accountFeedback[product] = msg
@@ -3283,6 +3524,9 @@ final class SwitcherStore: ObservableObject {
             if product == .claude {
                 let st = try await accountCommand(["status"])
                 try consumeStatus(st)
+            } else if product == .antigravity {
+                antigravityFeedback = msg
+                if !isFixture { await readAntigravityAccounts() }
             } else if isFixture {
                 let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
                 consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
@@ -3296,7 +3540,7 @@ final class SwitcherStore: ObservableObject {
     }
 
     func unbindSlotPassport(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
-        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let prodArg = product.accountProductArg
         if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已解除槽位 \(slot) 专属绑定。"
             accountFeedback[product] = msg
@@ -3311,6 +3555,9 @@ final class SwitcherStore: ObservableObject {
             if product == .claude {
                 let st = try await accountCommand(["status"])
                 try consumeStatus(st)
+            } else if product == .antigravity {
+                antigravityFeedback = msg
+                if !isFixture { await readAntigravityAccounts() }
             } else if isFixture {
                 let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
                 consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
@@ -3331,7 +3578,7 @@ final class SwitcherStore: ObservableObject {
         allowOverwrite: Bool,
         syncLegacyBackup: Bool
     ) async -> Result<String, Error> {
-        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let prodArg = product.accountProductArg
         guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else {
             let errMsg = hasUnsavedSettings ? "请先保存或撤销未保存的设置草稿。" : "后台正在执行操作，请稍后再试。"
             return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
@@ -3356,6 +3603,9 @@ final class SwitcherStore: ObservableObject {
             if product == .claude {
                 let st = try await accountCommand(["status"])
                 try consumeStatus(st)
+            } else if product == .antigravity {
+                antigravityFeedback = msg
+                if !isFixture { await readAntigravityAccounts() }
             } else if isFixture {
                 let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
                 consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
@@ -3432,7 +3682,7 @@ final class SwitcherStore: ObservableObject {
     /// Unbinds an archived account capsule (and its linked `SlotEnvironmentPassport`) from `slot` (`A` or `B`)
     /// without signing out or deleting the user's currently active local login session.
     func unbindAccountSlot(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
-        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let prodArg = product.accountProductArg
         if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已解绑槽位 \(slot) 存档与专属环境绑定（当前本机登录保持不变）。"
             accountFeedback[product] = msg
@@ -3448,6 +3698,9 @@ final class SwitcherStore: ObservableObject {
             if product == .claude {
                 let st = try await accountCommand(["status"])
                 try consumeStatus(st)
+            } else if product == .antigravity {
+                antigravityFeedback = msg
+                if !isFixture { await readAntigravityAccounts() }
             } else if isFixture {
                 let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
                 consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
@@ -3466,7 +3719,7 @@ final class SwitcherStore: ObservableObject {
         slot: String,
         liveIntel: IpIntelReport? = nil
     ) async -> SlotPassportCheckResponse? {
-        let prodArg = product == .claude ? "claude" : "chatgpt"
+        let prodArg = product.accountProductArg
         let envGeo = currentEnvironment?.display_facts?.online?.geo
         let envIP = currentEnvironment?.egress_reference?.ip ?? envGeo?.ip
         if isFixture && accountCommandFixture == nil {
@@ -3537,16 +3790,27 @@ final class SwitcherStore: ObservableObject {
             accountFeedback[product] = msg
             return
         }
-        guard Self.validAccountSlots.contains(slot) else {
-            let msg = "槽位标识无效，仅支持槽位 A、B、C 或 D。"
+        let isValidLetterSlot = product == .antigravity
+            ? (!slot.isEmpty && slot.allSatisfy { $0 >= "A" && $0 <= "Z" })
+            : Self.validAccountSlots.contains(slot)
+        guard isValidLetterSlot else {
+            let msg = product == .antigravity
+                ? "槽位标识无效，仅支持大写字母槽位（A、B、C…）。"
+                : "槽位标识无效，仅支持槽位 A、B、C 或 D。"
             failure = true
             message = msg
             accountFeedback[product] = msg
             return
         }
 
-        let prodArg = product == .claude ? "claude" : "chatgpt"
-        let displayTitle = product == .claude ? "Claude" : "ChatGPT"
+        let prodArg = product.accountProductArg
+        let displayTitle: String = {
+            switch product {
+            case .claude: return "Claude"
+            case .openAI: return "ChatGPT"
+            case .antigravity: return "Antigravity"
+            }
+        }()
         var args = ["browser-launch", "--product", prodArg, "--slot", slot]
         if let cleanURL = url?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanURL.isEmpty {
             args += ["--url", cleanURL]
@@ -3598,11 +3862,22 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    /// Launches controlled `claude-cli` or `codex-cli` inside the user's preferred macOS terminal
+    /// Launches controlled `claude-cli`, `codex-cli`, or `antigravity-cli` (`agy`) inside the user's preferred macOS terminal
     /// AFTER mandatory preflight verification has passed.
     func launchControlledCLIInTerminal(_ product: MonitoredProduct, preferredTerminal: String) -> Result<String, Error> {
-        let targetName = product == .claude ? "claude-cli" : "codex-cli"
-        let displayCLI = product == .claude ? "Claude Code CLI" : "Codex CLI"
+        let targetName: String
+        let displayCLI: String
+        switch product {
+        case .claude:
+            targetName = "claude-cli"
+            displayCLI = "Claude Code CLI"
+        case .openAI:
+            targetName = "codex-cli"
+            displayCLI = "Codex CLI"
+        case .antigravity:
+            targetName = "antigravity-cli"
+            displayCLI = "Antigravity CLI (agy)"
+        }
         if isFixture {
             let msg = "隔离预览：已通过预检并模拟在终端启动受控 \(displayCLI)。"
             accountFeedback[product] = msg
@@ -3661,6 +3936,35 @@ final class SwitcherStore: ObservableObject {
         } catch {
             return .failure(error)
         }
+    }
+
+    /// Launches `Antigravity.app` (`antigravity-desktop`) or `Antigravity IDE.app` (`antigravity-ide`)
+    /// through Agent Watch's native Seatbelt `:1023` controlled gateway launcher.
+    func launchControlledAntigravityDesktopClient(_ client: String) async -> Result<String, Error> {
+        let isIDE = (client == "antigravity_ide")
+        let targetName = isIDE ? "antigravity-ide" : "antigravity-desktop"
+        let displayName = isIDE ? "Antigravity IDE" : "Antigravity"
+        var args = ["launch", "--target", targetName]
+        if let info = antigravityAccounts?.clientInfo(client),
+           info.is_custom_path {
+            let rawPath = info.resolved_path.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let appRange = rawPath.range(of: ".app") {
+                let bundlePath = String(rawPath[..<appRange.upperBound])
+                args += ["--target-bundle", bundlePath]
+            }
+        }
+        args.append("--apply")
+        await perform(args)
+        if failure {
+            let errText = message.isEmpty ? "受控启动 \(displayName) 未通过安全门禁核验。" : message
+            antigravityFeedback = errText
+            accountFeedback[.antigravity] = errText
+            return .failure(NSError(domain: "Switcher", code: 2, userInfo: [NSLocalizedDescriptionKey: errText]))
+        }
+        let okMsg = message.isEmpty ? "已在 Seatbelt 受控网关 (:1023) 中启动 \(displayName)。" : message
+        antigravityFeedback = okMsg
+        accountFeedback[.antigravity] = okMsg
+        return .success(okMsg)
     }
 
     func refreshChatGPTAccounts() async {

@@ -185,6 +185,30 @@ pub fn read_slot_passport_value(store: &StateStore, product: &str, slot: &str) -
     read_slot_passport(store, product, slot).and_then(|p| serde_json::to_value(p).ok())
 }
 
+pub fn migrate_slot_passport_key_unlocked(
+    store: &StateStore,
+    product: &str,
+    old_slot: &str,
+    new_slot: &str,
+) {
+    if old_slot.trim().is_empty() || new_slot.trim().is_empty() || old_slot == new_slot {
+        return;
+    }
+    let Ok(prod) = normalize_product(product) else {
+        return;
+    };
+    let mut doc = load_doc(store);
+    let old_key = key_for(prod, old_slot.trim());
+    let new_key = key_for(prod, new_slot.trim());
+    if let Some(mut entry) = doc.bindings.remove(&old_key) {
+        if !doc.bindings.contains_key(&new_key) {
+            entry.slot = new_slot.trim().to_owned();
+            doc.bindings.insert(new_key, entry);
+        }
+        let _ = save_doc(store, &doc);
+    }
+}
+
 /// Builds a `LiveSlotObservation` from an optional in-flight `audit` + `egress` pair
 /// (during controlled launch) or from the latest recorded detection + runtime state.
 pub fn collect_live_observation(

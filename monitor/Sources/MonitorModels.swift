@@ -85,6 +85,9 @@ struct WatchedProcess: Decodable, Identifiable, Sendable {
     /// Product ownership is derived solely from the stable backend kind contract.
     /// The three-field process records themselves remain unchanged.
     var product: MonitoredProduct {
+        if kind.hasPrefix("antigravity-") {
+            return .antigravity
+        }
         if kind.hasPrefix("codex-") || kind.hasPrefix("chatgpt-") || kind.hasPrefix("openai-") {
             return .openAI
         }
@@ -98,20 +101,24 @@ struct WatchedProcess: Decodable, Identifiable, Sendable {
         // node, so closing Codex/ChatGPT leaves no orphan backend card behind.
         if runtimeRole == "codex_managed" && roleEvidence == "managed_app_server" { return .desktop }
         if runtimeRole == "codex_managed_unconfirmed" && roleEvidence == "managed_path_only" { return .child }
-        if kind == "code" || kind == "codex-cli" { return .cli }
+        if kind == "code" || kind == "codex-cli" || kind == "antigravity-cli" { return .cli }
         if kind.contains("desktop-") { return .desktop }
         // These providers have no standalone CLI kind. The backend has already
         // attributed their descendants to a verified desktop process tree.
-        if kind == "openai-child" || kind == "chatgpt-child" { return .desktop }
-        // A legacy codex-child may descend from desktop or CLI, or be reparented.
-        // Its three-field record does not establish which source owns it.
+        if kind == "openai-child" || kind == "chatgpt-child" || kind == "antigravity-ide-child" { return .desktop }
+        // A legacy codex-child or antigravity-child may descend from desktop or CLI.
         return .child
     }
 
     var productDisplay: String { product.title }
     var sourceDisplay: String {
         switch sourceRole {
-        case .cli: return product == .openAI ? "独立 CLI" : "Claude Code"
+        case .cli:
+            switch product {
+            case .claude: return "Claude Code"
+            case .openAI: return "独立 CLI"
+            case .antigravity: return "agy CLI"
+            }
         case .desktop: return "桌面应用"
         case .managed: return "Codex 托管后台"
         case .child: return "来源待确认"
@@ -136,6 +143,13 @@ struct WatchedProcess: Decodable, Identifiable, Sendable {
         case "openai-desktop-main": return "ChatGPT 桌面应用"
         case "openai-desktop-helper": return "ChatGPT 桌面辅助进程"
         case "openai-child": return "ChatGPT 桌面关联子进程"
+        case "antigravity-desktop-main": return "Antigravity"
+        case "antigravity-desktop-helper": return "Antigravity 辅助进程"
+        case "antigravity-cli": return "Antigravity CLI (agy)"
+        case "antigravity-child": return "Antigravity 关联子进程"
+        case "antigravity-ide-desktop-main": return "Antigravity IDE"
+        case "antigravity-ide-desktop-helper": return "Antigravity IDE 辅助进程"
+        case "antigravity-ide-child": return "Antigravity IDE 关联子进程"
         default: return "关联子进程"
         }
     }
@@ -189,30 +203,70 @@ enum ProcessSourceRole: Sendable, Equatable {
 enum MonitoredProduct: String, CaseIterable, Identifiable, Sendable, Hashable {
     case claude
     case openAI
+    case antigravity
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .claude: return "Claude"
         case .openAI: return "ChatGPT / Codex"
+        case .antigravity: return "Antigravity"
+        }
+    }
+    var brand: ServiceBrand {
+        switch self {
+        case .claude: return .claude
+        case .openAI: return .chatgpt
+        case .antigravity: return .antigravity
+        }
+    }
+    var familyID: String {
+        switch self {
+        case .claude: return "claude"
+        case .openAI: return "openai"
+        case .antigravity: return "antigravity"
+        }
+    }
+    var accountProductArg: String {
+        switch self {
+        case .claude: return "claude"
+        case .openAI: return "chatgpt"
+        case .antigravity: return "antigravity"
+        }
+    }
+    var workspaceTabRawValue: String {
+        switch self {
+        case .claude: return "claude"
+        case .openAI: return "chatgpt"
+        case .antigravity: return "antigravity"
         }
     }
     var graphDesktopTitle: String {
         switch self {
         case .claude: return "Claude Desktop"
         case .openAI: return "ChatGPT"
+        case .antigravity: return "Antigravity / IDE"
         }
     }
     var graphCLITitle: String {
         switch self {
         case .claude: return "Claude Code"
         case .openAI: return "Codex CLI"
+        case .antigravity: return "agy CLI"
+        }
+    }
+    var serverTitle: String {
+        switch self {
+        case .claude: return "Claude 服务器"
+        case .openAI: return "OpenAI 服务器"
+        case .antigravity: return "Google / Antigravity 服务器"
         }
     }
     func covered(by apps: [String]) -> Bool {
         switch self {
         case .claude: return apps.contains("claude")
         case .openAI: return apps.contains("codex") && apps.contains("chatgpt")
+        case .antigravity: return apps.contains("antigravity") || apps.contains("antigravity-ide")
         }
     }
 }

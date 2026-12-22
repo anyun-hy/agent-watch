@@ -15,9 +15,15 @@ struct AIProcessCloseButton: View {
     /// Automatic warn/close/force preferences do not change this button's scope.
     private var confirmationMessage: String {
         if control.isFixture { return "当前为隔离预览，只模拟关闭，不影响实际应用。" }
-        let scope = product == .openAI
-            ? "对象包括 ChatGPT / Codex 桌面应用、独立 CLI 及已核实的关联子进程。"
-            : "对象包括 Claude Desktop、Claude Code 及已核实的关联子进程。"
+        let scope: String
+        switch product {
+        case .claude:
+            scope = "对象包括 Claude Desktop、Claude Code 及已核实的关联子进程。"
+        case .openAI:
+            scope = "对象包括 ChatGPT / Codex 桌面应用、独立 CLI 及已核实的关联子进程。"
+        case .antigravity:
+            scope = "对象包括 Antigravity、Antigravity IDE、agy CLI 及已核实的关联子进程。"
+        }
         return "本次将强制结束已核实的进程，不等待程序正常退出。此按钮独立于后台风险处置策略。\n\n\(scope)\n\n当前对话和运行任务会中断，未保存内容可能丢失；请先保存工作。"
     }
 

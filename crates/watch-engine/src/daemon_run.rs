@@ -2284,6 +2284,16 @@ impl ProductionChannelStack {
                                     }
                                     let target_flag = if family_owned == "claude" {
                                         "claude-desktop"
+                                    } else if family_owned == "antigravity" {
+                                        if identity
+                                            .executable_path
+                                            .to_ascii_lowercase()
+                                            .contains("antigravity ide.app")
+                                        {
+                                            "antigravity-ide"
+                                        } else {
+                                            "antigravity-desktop"
+                                        }
                                     } else if identity.executable_path.to_ascii_lowercase().contains("codex.app") {
                                         "codex-desktop"
                                     } else {

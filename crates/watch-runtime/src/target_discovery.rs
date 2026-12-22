@@ -21,13 +21,15 @@ use std::{
     time::Duration,
 };
 
-pub const DESKTOP_IDS: [(&str, LaunchTarget); 3] = [
+pub const DESKTOP_IDS: [(&str, LaunchTarget); 5] = [
     (
         "com.anthropic.claudefordesktop",
         LaunchTarget::ClaudeDesktop,
     ),
     ("com.openai.codex", LaunchTarget::CodexDesktop),
     ("com.openai.chat", LaunchTarget::ChatgptDesktop),
+    ("com.google.antigravity", LaunchTarget::AntigravityDesktop),
+    ("com.google.antigravity-ide", LaunchTarget::AntigravityIde),
 ];
 pub const BUNDLED_CLI_ENTRIES: [&str; 4] = [
     "Contents/Resources/codex",
@@ -35,7 +37,7 @@ pub const BUNDLED_CLI_ENTRIES: [&str; 4] = [
     "Contents/Resources/CodexCLI.app/Contents/MacOS/codex",
     "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
 ];
-pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 7] = [
+pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 14] = [
     "Contents/Resources/codex-cli/bin/codex-exec-server",
     "Contents/Resources/codex-cli/bin/codex-code-mode-host",
     "Contents/Resources/cua_node/bin/node",
@@ -43,6 +45,13 @@ pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 7] = [
     "Contents/Resources/codex-cli/codex-path/rg",
     "Contents/Resources/app.asar.unpacked/resources/github-mcp/github-mcp-server",
     "Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper",
+    "Contents/Resources/bin/language_server",
+    "Contents/Resources/bin/agy-desktop-helper",
+    "Contents/Resources/bin/agy-desktop-rtc",
+    "Contents/Resources/bin/agy-desktop-script",
+    "Contents/Resources/bin/cable_ble_scanner",
+    "Contents/Resources/app/node_modules/@vscode/ripgrep/bin/rg",
+    "Contents/Resources/app/node_modules/node-pty/build/Release/spawn-helper",
 ];
 
 pub const CONTROLLED_BROWSER_CANDIDATES: [(&str, &str, &str); 3] = [
@@ -260,10 +269,10 @@ impl DiscoveredTarget {
     }
     pub fn kind(&self) -> Option<Kind> {
         if self.target.cli() {
-            return Some(if self.target == LaunchTarget::ClaudeCli {
-                Kind::ClaudeCode
-            } else {
-                Kind::CodexCli
+            return Some(match self.target {
+                LaunchTarget::ClaudeCli => Kind::ClaudeCode,
+                LaunchTarget::AntigravityCli => Kind::AntigravityCli,
+                _ => Kind::CodexCli,
             });
         }
         process_roots::desktop_kind(
@@ -410,6 +419,8 @@ impl DiscoverySnapshot {
             {
                 if r.target == LaunchTarget::ClaudeCli {
                     trusted.claude.insert(path.into());
+                } else if r.target == LaunchTarget::AntigravityCli {
+                    trusted.antigravity.insert(path.into());
                 } else {
                     trusted.codex.insert(path.into());
                 }
@@ -1614,6 +1625,7 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
         for (target, key, name) in [
             (LaunchTarget::ClaudeCli, "CLAUDE_CODE_BIN", "claude"),
             (LaunchTarget::CodexCli, "CODEX_CLI_BIN", "codex"),
+            (LaunchTarget::AntigravityCli, "ANTIGRAVITY_CLI_BIN", "agy"),
         ] {
             let entry = self
                 .inputs
@@ -1631,11 +1643,17 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                         .find(|p| executable_file(p) && !is_watch_shim(p, &self.inputs.home, None))
                 })
                 .or_else(|| {
-                    process_roots::cli_aliases(&self.inputs.home)
-                        .into_iter()
-                        .filter(|(_, claude)| *claude == (target == LaunchTarget::ClaudeCli))
-                        .map(|(p, _)| p)
-                        .find(|p| executable_file(p))
+                    if target == LaunchTarget::AntigravityCli {
+                        process_roots::antigravity_cli_aliases(&self.inputs.home)
+                            .into_iter()
+                            .find(|p| executable_file(p))
+                    } else {
+                        process_roots::cli_aliases(&self.inputs.home)
+                            .into_iter()
+                            .filter(|(_, claude)| *claude == (target == LaunchTarget::ClaudeCli))
+                            .map(|(p, _)| p)
+                            .find(|p| executable_file(p))
+                    }
                 });
             if let Some(entry) = entry {
                 // Preserve even a failed preferred entry. A different valid
@@ -1688,6 +1706,16 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                     } else {
                         LaunchTarget::CodexCli
                     },
+                    "supported_alias",
+                    true,
+                );
+            }
+        }
+        for entry in process_roots::antigravity_cli_aliases(&self.inputs.home) {
+            if !isolated_home(&self.inputs.home) || entry.starts_with(&self.inputs.home) {
+                self.cli(
+                    entry,
+                    LaunchTarget::AntigravityCli,
                     "supported_alias",
                     true,
                 );
