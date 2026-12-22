@@ -91,7 +91,20 @@ try:
 except (AssertionError, KeyError, OSError, ValueError, TypeError) as error:
     raise SystemExit(f"Invalid Rust component staging: {error}")
 PY
-BACKEND_VERSION=$("$RUST_COMPONENTS_DIR/watch-engine" --version | python3 -c 'import json,sys; print(json.load(sys.stdin)["backend_version"])')
+if [[ "$(uname -m)" == 'arm64' ]]; then
+  BACKEND_VERSION=$("$RUST_COMPONENTS_DIR/watch-engine" --version | python3 -c 'import json,sys; print(json.load(sys.stdin)["backend_version"])')
+else
+  BACKEND_VERSION=$(python3 - "$REPOSITORY_ROOT/crates/watch-runtime/src/monitor_snapshot.rs" <<'PY'
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+match = re.search(r'pub\s+const\s+VERSION:\s*&str\s*=\s*"([^"]+)"\s*;', text)
+if not match:
+    raise SystemExit("Unable to read monitor_snapshot::VERSION")
+print(match.group(1))
+PY
+  )
+fi
 BACKEND_SHA256=$(/usr/bin/shasum -a 256 "$RUST_COMPONENTS_DIR/watch-engine" | /usr/bin/awk '{print $1}')
 RUNTIME_SCHEMA=2
 
@@ -114,6 +127,9 @@ for CW_TARGET_ARCH in $CW_TARGETS; do
 done
 cp "$ROOT/build/AgentWatch.$CW_BUILD_ARCH" "$APP/Contents/MacOS/AgentWatch"
 cp "$ROOT/build/ControlledEntry.$CW_BUILD_ARCH" "$APP/Contents/Resources/ControlledEntry"
+for CW_BIN in "$APP/Contents/MacOS/AgentWatch" "$APP/Contents/Resources/ControlledEntry"; do
+  [[ "$(/usr/bin/lipo -archs "$CW_BIN" | /usr/bin/xargs)" == "arm64" ]] || { echo "Built binary must be arm64: $CW_BIN" >&2; exit 1; }
+done
 
 # Remove retired components from a reused candidate output.
 rm -rf "$APP/Contents/Library/SystemExtensions"

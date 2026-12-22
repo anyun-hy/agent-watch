@@ -45,7 +45,12 @@ if [[ "$BUILD_ONLY" == 1 ]]; then
 else
   [[ -n "$OUTPUT" ]] || { usage >&2; exit 2; }
 fi
-[[ "$(uname -m)" == 'arm64' ]] || { echo 'Rust candidate packaging requires an arm64 host.' >&2; exit 1; }
+if [[ "$(uname -m)" != 'arm64' ]]; then
+  if [[ "${CW_ALLOW_CROSS_ARM64:-0}" != '1' || "$(uname -s)" != 'Darwin' ]]; then
+    echo 'Rust candidate packaging requires an arm64 host.' >&2
+    exit 1
+  fi
+fi
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P)
 REPOSITORY_ROOT=$(cd "$SCRIPT_DIR/.." && pwd -P)
@@ -73,7 +78,45 @@ CC_aarch64_apple_darwin="$CW_APPLE_CLANG" MACOSX_DEPLOYMENT_TARGET="$CW_MACOS_MI
 
 ENGINE="$REPOSITORY_ROOT/target/aarch64-apple-darwin/release/agent-watch-engine"
 [[ -x "$ENGINE" ]] || { echo "Cargo did not produce executable engine: $ENGINE" >&2; exit 1; }
-COMPONENT_PATHS=$("$ENGINE" --component-paths) || { echo 'Rust engine could not report component paths.' >&2; exit 1; }
+if [[ "$(uname -m)" == 'arm64' ]]; then
+  COMPONENT_PATHS=$("$ENGINE" --component-paths) || { echo 'Rust engine could not report component paths.' >&2; exit 1; }
+else
+  COMPONENT_PATHS=$(python3 - "$REPOSITORY_ROOT/target/aarch64-apple-darwin/release" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+rel = Path(sys.argv[1]).resolve()
+candidates = sorted(
+    (rel / "build").glob("agent-watch-runtime-*/output"),
+    key=lambda p: p.stat().st_mtime,
+    reverse=True,
+)
+observer_path = None
+control_path = None
+for out_file in candidates:
+    obs = None
+    ctl = None
+    for line in out_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("cargo:rustc-env=CW_NATIVE_OBSERVER_BUILD_PATH="):
+            obs = line.split("=", 1)[1].strip()
+        elif line.startswith("cargo:rustc-env=CW_PROCESS_CONTROL_BUILD_PATH="):
+            ctl = line.split("=", 1)[1].strip()
+    if obs and ctl and Path(obs).is_file() and Path(ctl).is_file():
+        observer_path = obs
+        control_path = ctl
+        break
+if not observer_path or not control_path:
+    raise SystemExit("Could not locate cross-compiled native_observer / process_control in Cargo build outputs")
+print(json.dumps({
+    "native_observer": observer_path,
+    "process_control": control_path,
+    "sandbox_launcher": str(rel / "watch-sandbox-launcher"),
+    "gateway_broker": str(rel / "watch-gateway-broker"),
+}))
+PY
+  ) || { echo 'Cross-compiled Rust engine component paths could not be resolved.' >&2; exit 1; }
+fi
 
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/agent-watch-rust-components.XXXXXX")
 cleanup() { rm -rf "$STAGE"; }
@@ -85,6 +128,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -112,6 +156,9 @@ if len(set(bundle_names.values())) != len(bundle_names):
     raise SystemExit("Rust engine reported colliding component filenames")
 manifest = {"schema": 1, "architecture": "arm64", "kind": "rust-candidate", "components": {}}
 for field, source in components.items():
+    archs = subprocess.check_output(["/usr/bin/lipo", "-archs", str(source)], text=True).strip()
+    if archs != "arm64":
+        raise SystemExit(f"Component {field} ({source}) is not pure arm64 (got: {archs})")
     target = stage / bundle_names[field]
     shutil.copy2(source, target)
     target.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
