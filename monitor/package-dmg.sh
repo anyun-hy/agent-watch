@@ -32,8 +32,10 @@ for tool in hdiutil shasum plutil; do
   command -v "$tool" >/dev/null 2>&1 || { printf 'Missing required macOS tool: %s\n' "$tool" >&2; exit 1; }
 done
 USE_DISKUTIL_IMAGE=0
-if /usr/sbin/diskutil image create from --help >/dev/null 2>&1 && \
-   /usr/sbin/diskutil image attach --help >/dev/null 2>&1; then
+DISKUTIL_CREATE_HELP=$(/usr/sbin/diskutil image create from --help 2>&1 || true)
+DISKUTIL_ATTACH_HELP=$(/usr/sbin/diskutil image attach --help 2>&1 || true)
+if [[ "$DISKUTIL_CREATE_HELP" == *"--volumeName"* && \
+      "$DISKUTIL_ATTACH_HELP" == *"--mountPoint"* ]]; then
   USE_DISKUTIL_IMAGE=1
 fi
 if [[ -e "$DMG" || -e "$SHA_FILE" ]]; then
@@ -118,7 +120,7 @@ FLAG_COUNT=$(find "$MOUNT/$APP_NAME/Contents/Resources/Identity/flags" -name '*.
 if [[ "$USE_DISKUTIL_IMAGE" == '1' ]]; then
   /usr/sbin/diskutil eject "$MOUNT" >/dev/null
 else
-  hdiutil detach "$MOUNT" -quiet
+  hdiutil detach "$MOUNT" -quiet || { sleep 1; hdiutil detach "$MOUNT" -force -quiet; }
 fi
 ATTACHED=0
 
