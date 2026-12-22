@@ -2983,6 +2983,21 @@ final class SwitcherStore: ObservableObject {
         currentPolicyEvaluation = nil
         if currentEnvironment != nil { currentEnvironmentIsHistorical = true }
     }
+
+    func restoreCurrentEnvironmentFromHistoricalIfMatching() {
+        guard currentEnvironmentIsHistorical,
+              !readingEnvironment,
+              let result = currentEnvironment else {
+            return
+        }
+        currentEnvironmentIsHistorical = false
+        detectionError = ""
+        if currentPolicyEvaluation == nil,
+           let preview = result.policy_evaluation,
+           Self.acceptsDisplayPolicy(preview, for: result, hasUnsavedSettings: hasUnsavedSettings) {
+            currentPolicyEvaluation = preview
+        }
+    }
     private static func applyingLeakRowUpdate(
         to eval: EnvironmentPolicyEvaluation,
         rowID: String,

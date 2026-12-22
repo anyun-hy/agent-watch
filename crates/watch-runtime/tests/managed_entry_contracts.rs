@@ -614,12 +614,14 @@ fn run_controlled_entry_appkit_fixture(require_file_completion: bool) {
     let controlled_entry_bin = tmp.0.join("ControlledEntry");
     let module_cache = tmp.0.join("swift-module-cache");
     fs::create_dir_all(&module_cache).unwrap();
+    let min_macos = include_str!("../../../monitor/macos-minimum.txt").trim();
+    let swift_target = format!("arm64-apple-macosx{min_macos}");
     let compile_status = Command::new("swiftc")
         .args([
             "-module-cache-path",
             &module_cache.to_string_lossy(),
             "-target",
-            "arm64-apple-macosx26.0",
+            swift_target.as_str(),
             "-O",
             "-parse-as-library",
             &swift_src.to_string_lossy(),
@@ -771,7 +773,7 @@ app.run()
             "-module-cache-path",
             &module_cache.to_string_lossy(),
             "-target",
-            "arm64-apple-macosx26.0",
+            swift_target.as_str(),
             "-O",
             target_src.to_str().unwrap(),
             "-o",

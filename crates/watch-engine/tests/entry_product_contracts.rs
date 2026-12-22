@@ -281,6 +281,8 @@ fn v2_product_entry_uses_selected_source_and_native_component_with_no_system_wri
     assert!(!shim.exists());
 
     let wrapper_component = resources.join("ControlledEntry");
+    let min_macos = include_str!("../../../monitor/macos-minimum.txt").trim();
+    let swift_target = format!("arm64-apple-macosx{min_macos}");
     let compiled = Command::new("xcrun")
         .args([
             "--sdk",
@@ -288,7 +290,7 @@ fn v2_product_entry_uses_selected_source_and_native_component_with_no_system_wri
             "swiftc",
             "-parse-as-library",
             "-target",
-            "arm64-apple-macosx26.0",
+            swift_target.as_str(),
             "-module-cache-path",
         ])
         .arg(root.0.join("swift-cache"))

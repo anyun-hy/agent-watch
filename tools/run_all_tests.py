@@ -803,8 +803,8 @@ def main(argv: list[str] | None = None) -> int:
         error = "The native fixture suite requires Apple Silicon macOS; no tests were run"
     elif os.geteuid() == 0:
         error = "Run as the logged-in user, without sudo; UID rejection tests require an unprivileged process"
-    elif int(platform.mac_ver()[0].split(".")[0]) < 26:
-        error = "Current desktop fixtures target macOS 26 or later"
+    elif int(platform.mac_ver()[0].split(".")[0]) < int(minimum.split(".")[0]):
+        error = f"Current desktop fixtures target macOS {minimum} or later"
     return runner.run(error)
 
 

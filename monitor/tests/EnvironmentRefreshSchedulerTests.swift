@@ -106,6 +106,14 @@ struct EnvironmentRefreshSchedulerTests {
                "upstream PPPoE/NAT exit IP change alters composite event key even when VPN node and chain are unchanged")
         expect(environmentEventContext(proxyContext: nil, liveEgress: liveRedialChanged, vpnEpochKey: nil) != nil,
                "managed/live egress provides valid event context even before TAG proxy snapshot")
+        expect(environmentEventContext(proxyContext: nil, liveEgress: nil, vpnEpochKey: "b1:1",
+                                       fallbackExitIP: "106.178.162.98", vpnSourceMode: "external",
+                                       allowDirectFallback: false) == nil,
+               "transient sampler gap in external VPN mode must never synthesize direct|host-unproxied")
+        expect(environmentEventContext(proxyContext: nil, liveEgress: nil, vpnEpochKey: nil,
+                                       fallbackExitIP: nil, vpnSourceMode: "external",
+                                       allowDirectFallback: true) == "direct|host-unproxied",
+               "confirmed unproxied external mode still produces direct|host-unproxied")
 
         print("EnvironmentRefreshSchedulerTests: \(count) assertions passed")
     }

@@ -40,11 +40,13 @@ fn wait_for(path: &Path, marker: &str) {
 }
 
 fn compile(source: &Path, binary: &Path, root: &Path) {
+    let min_macos = include_str!("../../../monitor/macos-minimum.txt").trim();
+    let swift_target = format!("arm64-apple-macosx{min_macos}");
     let output = Command::new("swiftc")
         .args([
             "-parse-as-library",
             "-target",
-            "arm64-apple-macosx26.0",
+            swift_target.as_str(),
             "-module-cache-path",
         ])
         .arg(root.join("swift-cache"))

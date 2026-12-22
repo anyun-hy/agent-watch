@@ -10,7 +10,8 @@ struct MonitorSnapshotTimingTests {
         expect(!MonitorSnapshotTiming.isCurrent(capturedAt: 101, now: 100), "old clock must not create a live context")
         // MonitorStore now advances its clock before deriving the proxy context.
         expect(MonitorSnapshotTiming.isCurrent(capturedAt: 101, now: 101.001), "fresh snapshot creates a usable context")
-        expect(!MonitorSnapshotTiming.isCurrent(capturedAt: 101, now: 116.1), "expired snapshot remains unusable")
+        expect(MonitorSnapshotTiming.isCurrent(capturedAt: 101, now: 116.1), "multi-platform 40+ process daemon cycle stays current within 20s window")
+        expect(!MonitorSnapshotTiming.isCurrent(capturedAt: 101, now: 121.1), "expired snapshot remains unusable")
         var context = DiagnosticContextTracker()
         let now = Date(timeIntervalSince1970: 100)
         expect(context.observe("tag|global|JP-1", observedAt: now) == .initial,

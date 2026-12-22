@@ -362,8 +362,10 @@ pub fn run_contract() {
     let helper_cdhash = hardened_helper::cdhash(&hardened_helper::copy_signed(&repo.join("target/debug/watch-sandbox-launcher"), &helper));
     fs::copy(native::built_observer_path().unwrap(), runtime_dir.join("watch-native-observer")).unwrap();
     fs::copy(native::built_process_control_path().unwrap(), runtime_dir.join("watch-process-control")).unwrap();
+    let min_macos = include_str!("../../../../monitor/macos-minimum.txt").trim();
+    let swift_target = format!("arm64-apple-macosx{min_macos}");
     assert!(output("compile production AppKit wrapper", Command::new("xcrun").args([
-        "--sdk", "macosx", "swiftc", "-parse-as-library", "-target", "arm64-apple-macosx26.0", "-module-cache-path"
+        "--sdk", "macosx", "swiftc", "-parse-as-library", "-target", swift_target.as_str(), "-module-cache-path"
     ]).arg(root.0.join("swift-cache")).arg(repo.join("monitor/ControlledEntry/ControlledEntryApp.swift"))
         .arg(repo.join("monitor/Sources/BoundedDiagnosticLog.swift"))
         .arg(repo.join("monitor/Sources/MonitorPublicationObserver.swift")).arg("-o").arg(&wrapper_component).output().unwrap()).status.success());

@@ -50,7 +50,14 @@ final class LeakCheckStore: ObservableObject {
     }
     func autoLoadIfNeeded(_ kind: LeakKind) {
         guard !isFixture, evidenceTransport == nil else { return }
-        guard !state(kind).running, currentContext() != nil else { return }
+        guard !state(kind).running, let ctx = currentContext(), !ctx.isEmpty else { return }
+        if let reply = replies[kind],
+           reply.context == ctx,
+           reply.item.validity == "network",
+           reply.item.state == "ok",
+           state(kind).verdict.state == .matched {
+            return
+        }
         if let res = state(kind).result {
             let age = Date().timeIntervalSince1970 - res.finishedAt
             guard age > 900 || state(kind).verdict.state != .matched else { return }

@@ -515,7 +515,9 @@ struct EnvironmentDetectionControl: View {
     }
 }
 
-struct MonitorRefreshToolbar: ToolbarContent {
+#if compiler(>=6.2)
+@available(macOS 26.0, *)
+private struct MonitorRefreshToolbar26: ToolbarContent {
     @Binding var automatic: Bool
     let refreshing: Bool
     let p: Palette
@@ -531,5 +533,65 @@ struct MonitorRefreshToolbar: ToolbarContent {
                 .keyboardShortcut("r", modifiers: .command)
                 .help(tr("立即重测并刷新当前状态（⌘R）"))
         }
+    }
+}
+#endif
+
+private struct MonitorRefreshToolbarCompat: ToolbarContent {
+    @Binding var automatic: Bool
+    let refreshing: Bool
+    let p: Palette
+    let action: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .automatic) {
+            AutomaticRefreshControl(automatic: $automatic, p: p)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            BackgroundRefreshControl(refreshing: refreshing, action: action)
+                .keyboardShortcut("r", modifiers: .command)
+                .help(tr("立即重测并刷新当前状态（⌘R）"))
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func monitorRefreshToolbar(
+        automatic: Binding<Bool>,
+        refreshing: Bool,
+        p: Palette,
+        action: @escaping () -> Void
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self.toolbar {
+                MonitorRefreshToolbar26(
+                    automatic: automatic,
+                    refreshing: refreshing,
+                    p: p,
+                    action: action
+                )
+            }
+        } else {
+            self.toolbar {
+                MonitorRefreshToolbarCompat(
+                    automatic: automatic,
+                    refreshing: refreshing,
+                    p: p,
+                    action: action
+                )
+            }
+        }
+        #else
+        self.toolbar {
+            MonitorRefreshToolbarCompat(
+                automatic: automatic,
+                refreshing: refreshing,
+                p: p,
+                action: action
+            )
+        }
+        #endif
     }
 }

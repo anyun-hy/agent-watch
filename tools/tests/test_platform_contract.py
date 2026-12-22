@@ -11,7 +11,8 @@ class DeploymentContract(unittest.TestCase):
         minimum = (ROOT / "monitor/macos-minimum.txt").read_text(encoding="utf-8").strip()
         self.assertRegex(minimum, r"^[0-9]+\.[0-9]+$")
         for path, phrase in [
-            ("README.md", f"（现为 macOS {minimum}）"),
+            ("README.md", f"macOS {minimum} or later"),
+            ("README.zh-CN.md", f"macOS {minimum} 及以上"),
             ("monitor/README.md", f"（当前为 macOS {minimum}；"),
         ]:
             self.assertIn(phrase, (ROOT / path).read_text(encoding="utf-8"), path)

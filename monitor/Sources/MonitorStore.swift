@@ -296,7 +296,7 @@ final class MonitorStore: ObservableObject {
                     self.switcher.forgetManualAccount(product)
                 }
                 self.desktopPresence = presence
-                self.refresh(manual: true)
+                self.refresh(manual: false)
             }
             workspaceObserver = observer
             desktopPresence = observer.start()
@@ -572,6 +572,10 @@ final class MonitorStore: ObservableObject {
             if let age = value.health.heartbeatAge { deadlines.append(value.capturedAt + 30 - age) }
             deadlines.append(value.capturedAt + MonitorSnapshotTiming.snapshotMaximumAge)
             if let proxy = value.proxy { deadlines.append(proxy.observedAt + MonitorSnapshotTiming.proxyMaximumAge) }
+            if let egress = channelSubscription.liveEgress ?? value.channelSupervision?.live_egress,
+               egress.observed_at.isFinite {
+                deadlines.append(egress.observed_at + MonitorSnapshotTiming.liveEgressMaximumAge)
+            }
             for state in value.channelSupervision?.families.values ?? [:].values {
                 deadlines += [state.valid_until, state.blocked_evidence_valid_until,
                               state.process_disposition_receipt.map { $0.observed_at + 15 }].compactMap { $0 }
@@ -647,7 +651,7 @@ final class MonitorStore: ObservableObject {
             refresh()
             return
         }
-        let minInterval: TimeInterval = isForegroundUIVisible ? 1.5 : 15.0
+        let minInterval: TimeInterval = isForegroundUIVisible ? 3.0 : 15.0
         let remaining = lastSnapshotRead.addingTimeInterval(minInterval).timeIntervalSince(date)
         if remaining <= 0 {
             snapshotThrottleRetry?.cancel()
@@ -793,19 +797,32 @@ final class MonitorStore: ObservableObject {
                 if automatic, (liveExitChanged || liveModeChanged) {
                     switcher.invalidateCurrentEnvironmentRequest()
                 }
-                if !hadLiveEgress,
-                   transition != .changed,
+                if transition != .changed,
+                   !liveExitChanged,
                    !liveModeChanged,
                    liveIP == currentEnvironmentExitIP(switcher.currentEnvironment),
                    let enriched = currentEnvironmentRefreshContext() {
-                    environmentRefreshScheduler.adoptEquivalentContext(enriched)
+                    if !hadLiveEgress {
+                        environmentRefreshScheduler.adoptEquivalentContext(enriched)
+                    }
+                    if switcher.currentEnvironmentIsHistorical,
+                       environmentRefreshScheduler.stableContext == enriched {
+                        switcher.restoreCurrentEnvironmentFromHistoricalIfMatching()
+                    }
                 }
             }
         } else if hadLiveEgress {
-            lastObservedLiveExitIP = nil
-            lastObservedLiveVpnMode = nil
-            if automatic {
-                switcher.invalidateCurrentEnvironmentRequest()
+            let confirmedLiveDrop = live && (
+                hasExplicitProxyFailure
+                || isConfirmedExternalDirectUnproxied
+                || (managedVpn.mode == .managed && managedVpn.runtime?.state != "running")
+            )
+            if confirmedLiveDrop {
+                lastObservedLiveExitIP = nil
+                lastObservedLiveVpnMode = nil
+                if automatic {
+                    switcher.invalidateCurrentEnvironmentRequest()
+                }
             }
         }
         if automatic && transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
@@ -868,7 +885,7 @@ final class MonitorStore: ObservableObject {
         guard !ip.isEmpty,
               candidate.observed_at.isFinite,
               age >= -5,
-              age <= 600 else {
+              age <= MonitorSnapshotTiming.liveEgressMaximumAge else {
             return nil
         }
         let candMode = candidate.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1018,13 +1035,24 @@ final class MonitorStore: ObservableObject {
         }
         return first
     }
+    private var isConfirmedExternalDirectUnproxied: Bool {
+        guard live, managedVpn.mode != .managed, liveEgress == nil else { return false }
+        guard retainedDiagnosticContext() == nil else { return false }
+        guard let snap = snapshot else { return false }
+        if let rawProxy = snap.proxy {
+            return rawProxy.entryState == "unavailable"
+        }
+        return snap.proxyError != nil
+    }
     private func currentEnvironmentRefreshContext() -> String? {
-        environmentEventContext(
+        guard live else { return nil }
+        return environmentEventContext(
             proxyContext: currentDiagnosticContext(),
             liveEgress: liveEgress,
             vpnEpochKey: currentVpnEpochKey(),
             fallbackExitIP: currentEnvironmentExitIP(switcher.currentEnvironment),
-            vpnSourceMode: managedVpn.mode == .managed ? "managed" : "external"
+            vpnSourceMode: managedVpn.mode == .managed ? "managed" : "external",
+            allowDirectFallback: isConfirmedExternalDirectUnproxied
         )
     }
     private func context(from value: ProxySnapshot?) -> String? {

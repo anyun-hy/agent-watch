@@ -6,7 +6,7 @@
 
 *Protect **Claude**, **ChatGPT**, and **Codex** (Desktop & CLI) from proxy drops, IP drift, and DNS/WebRTC leaks — built with Rust and native SwiftUI.*
 
-[![Platform](https://img.shields.io/badge/macOS-26.0%2B%20(Apple%20Silicon)-111827?logo=apple&logoColor=white)](https://github.com/anyun-hy/agent-watch/releases/latest)
+[![Platform](https://img.shields.io/badge/macOS-15.0%2B%20(Apple%20Silicon)-111827?logo=apple&logoColor=white)](https://github.com/anyun-hy/agent-watch/releases/latest)
 [![Stack](https://img.shields.io/badge/Core-Rust%20%2B%20SwiftUI-EA580C?logo=rust&logoColor=white)](#architecture)
 [![Latest Release](https://img.shields.io/github/v/release/anyun-hy/agent-watch?label=Release&color=2563EB)](https://github.com/anyun-hy/agent-watch/releases/latest)
 [![License](https://img.shields.io/badge/License-Apache_2.0-16A34A)](LICENSE)
@@ -34,7 +34,7 @@ Desktop AI apps and coding CLIs frequently bypass system proxy settings, silentl
 
 ## System Requirements
 
-- **OS**: macOS 26.0 or later
+- **OS**: macOS 15.0 or later
 - **Architecture**: Apple Silicon (`arm64`)
 - **Proxy**: A local loopback proxy (such as TAG, HTTP/HTTPS, or SOCKS5)
 - **Runtime**: Self-contained native Rust engine and SwiftUI app — no Python installation required
@@ -117,7 +117,7 @@ cargo test -p agent-watch-runtime --lib diagnostic_bundle
 cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions --test app_lifecycle_contracts
 ```
 
-Releases are built and RSA-4096 signed automatically on GitHub Actions (`macos-26`, `arm64`) via [.github/workflows/release.yml](.github/workflows/release.yml) whenever a SemVer tag (`vX.Y.Z`) is pushed.
+Releases are built and RSA-4096 signed automatically on GitHub Actions (`macos-15`, `arm64`) via [.github/workflows/release.yml](.github/workflows/release.yml) whenever a SemVer tag (`vX.Y.Z`) is pushed.
 
 ### Additional Documentation
 

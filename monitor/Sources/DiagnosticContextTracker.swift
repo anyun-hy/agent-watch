@@ -56,7 +56,8 @@ func environmentEventContext(
     liveEgress: LiveEgressModel?,
     vpnEpochKey: String?,
     fallbackExitIP: String? = nil,
-    vpnSourceMode: String? = nil
+    vpnSourceMode: String? = nil,
+    allowDirectFallback: Bool = false
 ) -> String? {
     let base: String? = {
         if let proxyContext, !proxyContext.isEmpty { return proxyContext }
@@ -72,10 +73,10 @@ func environmentEventContext(
             let ip = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
             return ip.isEmpty ? nil : "live-ip|\(ip)"
         }
-        // In External mode, when all VPN proxies/controllers are turned off, still provide a
-        // deterministic direct-host refresh context instead of stalling on `schedule_context_missing`
-        // (Managed mode intentionally returns `nil` when inactive to fail closed).
-        if vpnSourceMode == "external" {
+        // In External mode, only synthesize a direct-host context when a fresh live
+        // snapshot explicitly confirms that no local VPN proxy is active — never
+        // during a transient snapshot age or sampler gap.
+        if vpnSourceMode == "external", allowDirectFallback {
             return "direct|host-unproxied"
         }
         return nil

@@ -228,14 +228,12 @@ struct MonitorView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("Agent Watch")
-        .toolbar {
-            MonitorRefreshToolbar(
-                automatic: $store.automatic,
-                refreshing: store.refreshing || store.switcher.readingEnvironment,
-                p: p
-            ) {
-                triggerUnifiedRefresh()
-            }
+        .monitorRefreshToolbar(
+            automatic: $store.automatic,
+            refreshing: store.refreshing || store.switcher.readingEnvironment,
+            p: p
+        ) {
+            triggerUnifiedRefresh()
         }
         .foregroundStyle(p.text)
         .font(WatchTypography.body)
