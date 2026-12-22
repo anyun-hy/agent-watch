@@ -29,8 +29,8 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build & Sign arm64 Release (macOS 15 Intel Cross-Build)
-    runs-on: macos-15-intel
+    name: Build & Sign arm64 Release (macOS 15+)
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -88,9 +88,8 @@ jobs:
           fi
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.99.1"
           targets: aarch64-apple-darwin
 
       - name: Cache Cargo artifacts
@@ -103,9 +102,7 @@ jobs:
           python3 tools/generate-ai-policy-swift.py --check
           python3 tools/generate-i18n.py --check
           SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
-          CLANG_PATH="$(xcrun --sdk macosx --find clang)"
           MIN_MACOS="$(/bin/cat monitor/macos-minimum.txt)"
-          rustup target add aarch64-apple-darwin
           xcrun swiftc -typecheck -swift-version 5 -parse-as-library \
             -target "arm64-apple-macosx${MIN_MACOS}" \
             -sdk "$SDK_PATH" \
@@ -120,7 +117,7 @@ jobs:
             monitor/Sources/BoundedDiagnosticLog.swift \
             monitor/Sources/MonitorPublicationObserver.swift \
             monitor/ControlledEntry/ControlledEntryApp.swift
-          SDKROOT="$SDK_PATH" CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$CLANG_PATH" CC_aarch64_apple_darwin="$CLANG_PATH" MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo check --workspace --all-targets --target aarch64-apple-darwin
+          cargo check --workspace --all-targets
           cargo test -p agent-watch-core
           cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions
 
@@ -137,7 +134,6 @@ jobs:
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
           CW_NETWORK_BACKEND: seatbelt
           CW_BUILD_ARCH: arm64
-          CW_ALLOW_CROSS_ARM64: "1"
           CW_VPN_CORE_BIN: ${{ runner.temp }}/watch-vpn-core
         run: |
           set -euo pipefail

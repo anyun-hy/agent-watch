@@ -58,9 +58,7 @@ ARCHS=$(/usr/bin/lipo -archs "$BIN_PATH" | /usr/bin/xargs)
 [[ "$ARCHS" == "arm64" ]] || { echo "Unexpected sing-box archs: ${ARCHS}" >&2; exit 1; }
 
 chmod 700 "$BIN_PATH"
-if [[ "$(uname -m)" == "arm64" ]]; then
-  "$BIN_PATH" version | head -n 3
-fi
+"$BIN_PATH" version | head -n 3
 
 mkdir -p "$(dirname "$OUTPUT")"
 cp "$BIN_PATH" "$OUTPUT"
