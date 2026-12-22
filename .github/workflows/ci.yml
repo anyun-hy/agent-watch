@@ -44,10 +44,10 @@ jobs:
           fi
 
   verify-macos:
-    name: Static Typecheck & Core Contract Tests (macOS 15+)
+    name: Static Typecheck & Core Contract Tests (macOS 26)
     needs: check-release-tag
     if: needs.check-release-tag.outputs.should_run == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
