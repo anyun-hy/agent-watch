@@ -1220,6 +1220,117 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         ).map(Some);
     }
     let mut desktop = native_desktop_for_request(request, &storage, host.runner.clone(), process_helper, authority)?;
+    if account_action && request.value("product") == Some("antigravity") {
+        use agent_watch_runtime::accounts::antigravity::{
+            self, AntigravityClientKind, AntigravitySwitchOptions,
+        };
+        if request.action.as_deref() == Some("import") {
+            let res = antigravity::import_from_cockpit(&storage, request.flag("apply"))?;
+            return Ok(Some(OperationOutcome::Receipt(res)));
+        }
+        if request.action.as_deref() == Some("switch") {
+            let extra = super::optional_bounded_input(65536);
+            let client = AntigravityClientKind::parse(request.value("client"))?;
+            let copy_only = request.flag("copy-only");
+            let launch = !request.flag("no-launch") && !copy_only;
+            let hot_reload = request.flag("hot-reload")
+                || extra
+                    .as_ref()
+                    .and_then(|v| v.get("hot_reload"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let opts = AntigravitySwitchOptions {
+                account_id: request
+                    .target
+                    .clone()
+                    .ok_or_else(|| CoreError::new("invalid_account", "请选择目标 Antigravity 账号"))?,
+                client,
+                launch,
+                hot_reload,
+                isolated_cli: request.flag("isolated-cli"),
+                copy_only,
+                working_dir: extra
+                    .as_ref()
+                    .and_then(|v| v.get("working_dir"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                terminal: extra
+                    .as_ref()
+                    .and_then(|v| v.get("terminal"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                custom_command: extra
+                    .as_ref()
+                    .and_then(|v| v.get("custom_command"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                client_path_override: extra
+                    .as_ref()
+                    .and_then(|v| v.get("client_path"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let storage_for_gate = storage.clone();
+            let res = antigravity::switch_account(&storage, &opts, move || {
+                let cfg = ConfigStore {
+                    storage: storage_for_gate.clone(),
+                }
+                .load()
+                .unwrap_or_default();
+                if !cfg.enabled {
+                    return Ok(());
+                }
+                let frame =
+                    agent_watch_runtime::channel_policy_status::read_frame(&storage_for_gate);
+                let last_detect = storage_for_gate
+                    .read_json(
+                        &storage_for_gate
+                            .paths
+                            .base()
+                            .join("last-environment-detection.json"),
+                        Value::Null,
+                    )
+                    .unwrap_or(Value::Null);
+                let live_country = frame
+                    .pointer("/live_egress/country")
+                    .or_else(|| last_detect.pointer("/egress_reference/country"))
+                    .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| s.len() == 2);
+                if live_country.as_deref() == Some("CN") {
+                    return Err(CoreError::new(
+                        "egress_cn_blocked",
+                        "当前出口位于中国大陆 (CN)，环境门禁已拦截切号与启动；请先连接海外纯净节点。",
+                    ));
+                }
+                if let Some(ref cc) = live_country {
+                    let expected_cc = cfg.country.trim().to_ascii_uppercase();
+                    if expected_cc.len() == 2 && &expected_cc != cc {
+                        return Err(CoreError::new(
+                            "egress_country_mismatch",
+                            &format!(
+                                "当前出口国家/地区 ({cc}) 与环境基准 ({expected_cc}) 不一致；请先在总控台核准当前出口或切换对应节点。"
+                            ),
+                        ));
+                    }
+                }
+                if let Some(rows) = last_detect.get("rows").and_then(Value::as_array) {
+                    if rows.iter().any(|r| {
+                        r.get("id").and_then(Value::as_str) == Some("dns")
+                            && r.get("state").and_then(Value::as_str) == Some("fail")
+                    }) {
+                        return Err(CoreError::new(
+                            "dns_leak_blocked",
+                            "检测到 DNS 泄漏项未通过，已拦截切号与启动；请先在总控台修复 DNS 防漏。",
+                        ));
+                    }
+                }
+                Ok(())
+            })?;
+            return Ok(Some(OperationOutcome::Receipt(res)));
+        }
+    }
     if account_action && request.value("product") == Some("chatgpt") {
         let slot = agent_watch_runtime::accounts::chatgpt::Slot::parse(request.target.as_deref())?;
         if request.action.as_deref() == Some("reconcile") {

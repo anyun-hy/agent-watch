@@ -139,6 +139,9 @@ struct SwitcherPage: View {
                 if store.chatGPTAccounts == nil {
                     await store.refreshChatGPTAccounts()
                 }
+                if store.antigravityAccounts == nil {
+                    await store.refreshAntigravityAccounts()
+                }
             }
             .onChange(of: store.busy) { _, busy in
                 if !busy, store.hasUnsavedSettings, !store.failure {
@@ -992,10 +995,10 @@ struct SwitcherPage: View {
         Surface(p, padding: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(tr("双 AI 通道与生效槽位"))
+                    Text(tr("三大 AI 通道与生效账号"))
                         .font(WatchTypography.section)
                     Spacer(minLength: 4)
-                    PageLink(title: "账号与启动", p: p) {
+                    PageLink(title: "前往账号与切号", p: p) {
                         navigate(.accounts)
                     }
                 }
@@ -1003,6 +1006,8 @@ struct SwitcherPage: View {
                 ForEach(MonitoredProduct.allCases) { product in
                     heroProductSummaryRow(for: product)
                 }
+
+                heroAntigravitySummaryRow
 
                 if hasLockedSession {
                     HStack(spacing: 8) {
@@ -1152,7 +1157,102 @@ struct SwitcherPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(tr("前往「账号与四槽隔离」启动或切换 \(product.title)"))
+        .help(tr("前往「账号与切号」启动或切换 \(product.title)"))
+    }
+
+    private var heroAntigravitySummaryRow: some View {
+        let agy = store.antigravityAccounts
+        let activeAcct = agy?.activeAccount
+        let total = agy?.accounts.count ?? 0
+        let unassigned = agy?.active_unassigned
+        let pill: (text: String, color: Color) = {
+            if let activeAcct {
+                return ("#\(activeAcct.index) / \(total) 号", p.blue)
+            }
+            if unassigned != nil {
+                return ("新号待存", p.amber)
+            }
+            return (total > 0 ? "\(total) 个账号" : "多号待命", p.secondary)
+        }()
+        let runningAny = agy?.clients.contains(where: \.running) == true
+        let statusBadge: (text: String, color: Color) = {
+            if runningAny {
+                return ("客户端运行中", p.mint)
+            }
+            if activeAcct != nil {
+                return ("凭据与指纹已同步", p.secondary)
+            }
+            return ("前往管理切号", p.secondary)
+        }()
+        let rawEmail = activeAcct?.email ?? unassigned?.email
+
+        return Button {
+            accountsPlatformTab = "antigravity"
+            navigate(.accounts)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    AntigravityBrandMark(size: 16)
+                    Text("Antigravity")
+                        .font(WatchTypography.bodyStrong)
+                        .lineLimit(1)
+                    Text(tr(pill.text))
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(pill.color)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(pill.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                    if let plan = activeAcct?.plan_type, !plan.isEmpty {
+                        Text(plan)
+                            .font(WatchTypography.monoMicro.weight(.semibold))
+                            .foregroundStyle(p.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(p.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    Spacer(minLength: 4)
+                    Badge(text: statusBadge.text, color: statusBadge.color)
+                }
+
+                HStack(spacing: 6) {
+                    if let rawEmail, !rawEmail.isEmpty {
+                        Text(Self.maskAccountIdentifier(rawEmail))
+                            .font(WatchTypography.monoSmall)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else {
+                        Text(tr("点击前往「账号与切号」管理或导入账号"))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let devShort = activeAcct?.device_id_short, !devShort.isEmpty {
+                        Text("fp:\(devShort)")
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                    }
+
+                    if let passport = activeAcct?.slot_passport, passport.enabled {
+                        Text("· \(passport.bound_country)")
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(p.mint)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tr("前往「账号与切号」管理 Antigravity、Antigravity IDE 与 agy CLI"))
     }
     private func isTransientReceiptMessage(_ text: String) -> Bool {
         text.contains("当前网络上下文未确认") || text.contains("当前代理上下文不可用") || text.contains("网络已变更")

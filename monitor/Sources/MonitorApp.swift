@@ -345,9 +345,11 @@ struct MonitorView: View {
             }
             return (store.liveEgress?.country.uppercased() ?? "检测", nil)
         case .switcher:
-            let c = switcher.accounts?.effectiveCurrentSlot ?? "—"
-            let g = switcher.chatGPTAccounts?.effectiveCurrentSlot ?? "—"
-            return ("\(c) / \(g)", nil)
+            if switcher.accounts?.recovery_required == true
+                || switcher.chatGPTAccounts?.recovery_required == true {
+                return ("待恢复", p.amber)
+            }
+            return ("3 平台", nil)
         case .vpn:
             if store.managedVpn.mode == .managed {
                 return ("内置", store.managedVpn.runtime?.state == "error" ? p.red : nil)
@@ -445,7 +447,7 @@ struct MonitorView: View {
                         .font(WatchTypography.section)
                         .foregroundStyle(p.text)
                         .lineLimit(1)
-                    Text("Seatbelt · 4-Slot")
+                    Text("Claude · Codex · AGY")
                         .font(WatchTypography.monoMicro)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)

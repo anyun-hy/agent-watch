@@ -45,7 +45,11 @@ fn normalize_product(raw: &str) -> Result<&'static str> {
     match raw.trim() {
         "claude" => Ok("claude"),
         "chatgpt" | "openai" => Ok("chatgpt"),
-        _ => Err(CoreError::new("invalid_product", "产品标识必须为 claude 或 chatgpt")),
+        "antigravity" => Ok("antigravity"),
+        _ => Err(CoreError::new(
+            "invalid_product",
+            "产品标识必须为 claude、chatgpt 或 antigravity",
+        )),
     }
 }
 
@@ -59,11 +63,40 @@ fn normalize_slot(raw: &str) -> Result<&'static str> {
     }
 }
 
-fn sibling_slots(slot: &str) -> Vec<&'static str> {
-    agent_watch_core::account::ACCOUNT_SLOTS
-        .into_iter()
-        .filter(|&s| s != slot)
-        .collect()
+fn normalize_slot_for_product<'a>(prod: &str, raw: &'a str) -> Result<&'a str> {
+    let trimmed = raw.trim();
+    if prod == "antigravity" {
+        if !trimmed.is_empty()
+            && trimmed.len() <= 128
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            Ok(trimmed)
+        } else {
+            Err(CoreError::new("invalid_account", "Antigravity 账号标识无效"))
+        }
+    } else {
+        normalize_slot(trimmed)
+    }
+}
+
+fn sibling_slots_for_doc(doc: &SlotBindingsDoc, prod: &str, slot: &str) -> Vec<String> {
+    if prod == "antigravity" {
+        let prefix = format!("{prod}:");
+        doc.bindings
+            .keys()
+            .filter_map(|k| k.strip_prefix(&prefix))
+            .filter(|&s| s != slot)
+            .map(str::to_owned)
+            .collect()
+    } else {
+        agent_watch_core::account::ACCOUNT_SLOTS
+            .into_iter()
+            .filter(|&s| s != slot)
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 fn key_for(product: &str, slot: &str) -> String {
@@ -140,7 +173,7 @@ pub fn read_slot_passport(
     slot: &str,
 ) -> Option<SlotEnvironmentPassport> {
     let prod = normalize_product(product).ok()?;
-    let sl = normalize_slot(slot).ok()?;
+    let sl = normalize_slot_for_product(prod, slot).ok()?;
     load_doc(store)
         .bindings
         .get(&key_for(prod, sl))
@@ -430,7 +463,7 @@ pub fn bind_slot_passport(
     input: &Value,
 ) -> Result<Value> {
     let prod = normalize_product(product)?;
-    let sl = normalize_slot(slot)?;
+    let sl = normalize_slot_for_product(prod, slot)?;
     let _op = store.lock("operation", None)?;
 
     let mut doc = load_doc(store);
@@ -697,9 +730,9 @@ pub fn bind_slot_passport(
         updated_at: native::now(),
     };
 
-    let siblings: Vec<SlotEnvironmentPassport> = sibling_slots(sl)
+    let siblings: Vec<SlotEnvironmentPassport> = sibling_slots_for_doc(&doc, prod, sl)
         .into_iter()
-        .filter_map(|sib_id| doc.bindings.get(&key_for(prod, sib_id)).cloned())
+        .filter_map(|sib_id| doc.bindings.get(&key_for(prod, &sib_id)).cloned())
         .collect();
     validate_no_siblings_collision(&passport, &siblings)?;
 
@@ -716,14 +749,20 @@ pub fn bind_slot_passport(
     .collect::<Vec<_>>()
     .join(" · ");
 
+    let prod_title = match prod {
+        "claude" => "Claude",
+        "antigravity" => "Antigravity",
+        _ => "ChatGPT / Codex",
+    };
+
     Ok(json!({
         "status": "ok",
         "product": prod,
         "slot": sl,
         "slot_passport": passport,
         "message": format!(
-            "已为 {} 槽位 {} 绑定专属防封环境（{} · IP {}）。启动前将按此设定强制逐项核验。",
-            if prod == "claude" { "Claude" } else { "ChatGPT / Codex" },
+            "已为 {} 账号/槽位 {} 绑定专属防封环境（{} · IP {}）。启动或切号前将按此设定强制逐项核验。",
+            prod_title,
             sl,
             loc_label,
             bound_ip.unwrap_or_default()
@@ -738,7 +777,7 @@ pub(crate) fn remove_slot_passport_unlocked(
     slot: &str,
 ) -> Result<bool> {
     let prod = normalize_product(product)?;
-    let sl = normalize_slot(slot)?;
+    let sl = normalize_slot_for_product(prod, slot)?;
     let mut doc = load_doc(store);
     let existed = doc.bindings.remove(&key_for(prod, sl)).is_some();
     if existed {
@@ -747,16 +786,18 @@ pub(crate) fn remove_slot_passport_unlocked(
     Ok(existed)
 }
 
-/// True when `slot` (`"A"` or `"B"`) currently holds an archived credential capsule
-/// or is the active bound slot for `product` (`"claude"` or `"chatgpt"`).
+/// True when `slot` (`"A"`..`"D"` or Antigravity account ID) currently holds an archived
+/// credential capsule or is the active bound slot for `product`.
 pub fn slot_has_bound_account(store: &StateStore, product: &str, slot: &str) -> bool {
     let Ok(prod) = normalize_product(product) else {
         return false;
     };
-    let Ok(sl) = normalize_slot(slot) else {
+    let Ok(sl) = normalize_slot_for_product(prod, slot) else {
         return false;
     };
-    if prod == "claude" {
+    if prod == "antigravity" {
+        crate::accounts::antigravity::has_stored_account(store, sl)
+    } else if prod == "claude" {
         let slot_dir = store.paths.accounts().join(sl);
         slot_dir.join("c0.dat").is_file()
             || slot_dir.join("profile").is_dir()
@@ -785,11 +826,11 @@ fn effective_siblings_for_gate(
     target_slot: &str,
 ) -> Vec<SlotEnvironmentPassport> {
     let target_has_account = slot_has_bound_account(store, prod, target_slot);
-    sibling_slots(target_slot)
+    sibling_slots_for_doc(doc, prod, target_slot)
         .into_iter()
         .filter_map(|sib_id| {
-            let sib = doc.bindings.get(&key_for(prod, sib_id)).filter(|p| p.enabled)?;
-            let sibling_has_account = slot_has_bound_account(store, prod, sib_id);
+            let sib = doc.bindings.get(&key_for(prod, &sib_id)).filter(|p| p.enabled)?;
+            let sibling_has_account = slot_has_bound_account(store, prod, &sib_id);
             if target_has_account && !sibling_has_account {
                 None
             } else {
@@ -801,7 +842,7 @@ fn effective_siblings_for_gate(
 
 pub fn unbind_slot_passport(store: &StateStore, product: &str, slot: &str) -> Result<Value> {
     let prod = normalize_product(product)?;
-    let sl = normalize_slot(slot)?;
+    let sl = normalize_slot_for_product(prod, slot)?;
     let _op = store.lock("operation", None)?;
     let _ = remove_slot_passport_unlocked(store, prod, sl)?;
     Ok(json!({
@@ -809,7 +850,7 @@ pub fn unbind_slot_passport(store: &StateStore, product: &str, slot: &str) -> Re
         "product": prod,
         "slot": sl,
         "slot_passport": Value::Null,
-        "message": format!("已解除槽位 {sl} 的专属 IP 与环境绑定（恢复使用全局环境设置）。"),
+        "message": format!("已解除 {sl} 的专属 IP 与环境绑定（恢复使用全局环境设置）。"),
     }))
 }
 
@@ -820,7 +861,7 @@ pub fn check_slot_passport(
     extra_obs: Option<&Value>,
 ) -> Result<Value> {
     let prod = normalize_product(product)?;
-    let sl = normalize_slot(slot)?;
+    let sl = normalize_slot_for_product(prod, slot)?;
     let doc = load_doc(store);
     let mut obs = collect_live_observation(store, None, None);
     if let Some(extra) = extra_obs {
@@ -955,7 +996,7 @@ pub fn verify_quiet_switch_slot_passport_gate(
     target_slot: &str,
 ) -> Result<()> {
     let prod = normalize_product(product)?;
-    let slot_id = normalize_slot(target_slot)?;
+    let slot_id = normalize_slot_for_product(prod, target_slot)?;
     let doc = load_doc(store);
     let Some(passport) = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled) else {
         return Ok(());

@@ -611,6 +611,72 @@ struct SlotPassportCheckResponse: Codable, Equatable {
     var observation: LiveSlotObservationModel? = nil
 }
 
+struct AntigravityAccountItem: Codable, Identifiable, Equatable {
+    let id: String
+    let index: Int
+    let email: String
+    var name: String? = nil
+    var notes: String? = nil
+    let plan_type: String
+    let current: Bool
+    let unified_oauth: Bool
+    let missing_desktop_scope: Bool
+    var project_id: String? = nil
+    var is_gcp_tos: Bool? = nil
+    let device_id_short: String
+    let source: String
+    let created_at: Int64
+    var last_switched_at: Int64? = nil
+    var slot_passport: SlotPassportModel? = nil
+}
+
+struct AntigravityClientInfo: Codable, Identifiable, Equatable {
+    var id: String { client }
+    let client: String
+    let label: String
+    let installed: Bool
+    let resolved_path: String
+    let default_path: String
+    let is_custom_path: Bool
+    var version: String? = nil
+    let initialized: Bool
+    let running: Bool
+    let running_pids: [UInt32]
+}
+
+struct AntigravityUnassignedInfo: Codable, Equatable {
+    let email: String
+    let unified_oauth: Bool
+    let source: String
+}
+
+struct AntigravityCockpitImportInfo: Codable, Equatable {
+    let available: Bool
+    let count: Int
+    var path: String? = nil
+}
+
+struct AntigravityAccountState: Codable, Equatable {
+    let schema: Int
+    let product: String
+    var current: String? = nil
+    let accounts: [AntigravityAccountItem]
+    var active_unassigned: AntigravityUnassignedInfo? = nil
+    let clients: [AntigravityClientInfo]
+    let cockpit_import: AntigravityCockpitImportInfo
+
+    var activeAccount: AntigravityAccountItem? {
+        if let cur = current, let found = accounts.first(where: { $0.id == cur }) {
+            return found
+        }
+        return accounts.first(where: \.current)
+    }
+
+    func clientInfo(_ kind: String) -> AntigravityClientInfo? {
+        clients.first(where: { $0.client == kind })
+    }
+}
+
 struct SwitcherAccountSlot: Decodable, Identifiable {
     let id: String
     let stored, current: Bool
@@ -1163,6 +1229,11 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var chatGPTAccounts: SwitcherAccountState?
     @Published private(set) var chatGPTAccountsError: String?
     @Published private(set) var switchingChatGPTSlot: String?
+    @Published private(set) var antigravityAccounts: AntigravityAccountState?
+    @Published private(set) var antigravityAccountsError: String?
+    @Published var antigravityFeedback: String = ""
+    @Published private(set) var switchingAntigravityAccountID: String?
+    private var antigravityAccountRevision = 0
     @Published private(set) var launchingBrowserSlot: String?
     private var chatGPTAccountRevision = 0
     @Published private(set) var manualAccounts: [MonitoredProduct: DesktopAccountCapture] = [:]
@@ -3595,6 +3666,294 @@ final class SwitcherStore: ObservableObject {
     func refreshChatGPTAccounts() async {
         guard loaded, !busy, switchingChatGPTSlot == nil, !isFixture else { return }
         await readChatGPTAccounts()
+    }
+
+    func refreshAntigravityAccounts() async {
+        guard !isFixture, switchingAntigravityAccountID == nil else { return }
+        await readAntigravityAccounts()
+    }
+
+    func readAntigravityAccounts() async {
+        antigravityAccountRevision += 1
+        let revision = antigravityAccountRevision
+        do {
+            let data = try await Task.detached {
+                try SwitcherCommandRunner.run(["account", "status", "--product", "antigravity"])
+            }.value
+            guard !Task.isCancelled, revision == antigravityAccountRevision else { return }
+            consumeAntigravityAccounts(try JSONSerialization.jsonObject(with: data))
+        } catch {
+            guard !Task.isCancelled, revision == antigravityAccountRevision else { return }
+            antigravityAccountsError = error.localizedDescription
+        }
+    }
+
+    func consumeAntigravityAccounts(_ value: Any?) {
+        guard let object = value as? [String: Any] else { return }
+        if object["product"] as? String == "antigravity",
+           let data = try? JSONSerialization.data(withJSONObject: object),
+           let state = try? JSONDecoder().decode(AntigravityAccountState.self, from: data) {
+            antigravityAccounts = state
+            antigravityAccountsError = nil
+        } else if let err = object["error"] as? String {
+            antigravityAccountsError = err
+        }
+    }
+
+    func saveCurrentAntigravityAccount() async -> Result<String, Error> {
+        do {
+            let data = try await accountCommand(["account", "save", "--product", "antigravity", "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            let msg = (raw["message"] as? String) ?? "已保存本机当前登录的 Antigravity 账号。"
+            antigravityFeedback = msg
+            return .success(msg)
+        } catch {
+            antigravityFeedback = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
+    func importAntigravityFromCockpit() async -> Result<String, Error> {
+        do {
+            let data = try await accountCommand(["account", "import", "--product", "antigravity", "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            let msg = (raw["message"] as? String) ?? "已从 Cockpit Tools 导入 Antigravity 账号库。"
+            antigravityFeedback = msg
+            return .success(msg)
+        } catch {
+            antigravityFeedback = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
+    func importAntigravityTokenJSON(rawJSON: String, email: String?, notes: String?) async -> Result<String, Error> {
+        do {
+            var payload: [String: Any] = ["raw_token_json": rawJSON]
+            if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                payload["email"] = email
+            }
+            if let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                payload["notes"] = notes
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(
+                ["account", "save", "new", "--product", "antigravity", "--apply"],
+                input: body
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            let msg = (raw["message"] as? String) ?? "已导入 Antigravity 账号。"
+            antigravityFeedback = msg
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func updateAntigravityAccountNotes(accountID: String, notes: String) async -> Result<String, Error> {
+        do {
+            let payload: [String: Any] = [
+                "metadata_only": true,
+                "notes": notes
+            ]
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(
+                ["account", "save", accountID, "--product", "antigravity", "--apply"],
+                input: body
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            let msg = "已更新账号备注。"
+            antigravityFeedback = msg
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func saveAntigravityClientPath(client: String, path: String?) async -> Result<String, Error> {
+        do {
+            let key = client == "cli" ? "antigravity_cli" : client
+            let pathsMap: [String: Any] = [key: path ?? ""]
+            let payload: [String: Any] = [
+                "only_paths": true,
+                "client_paths": pathsMap
+            ]
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(
+                ["account", "save", "--product", "antigravity", "--apply"],
+                input: body
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            return .success("已更新客户端启动路径。")
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func unbindAntigravityAccount(accountID: String) async -> Result<String, Error> {
+        do {
+            let data = try await accountCommand(["account", "unbind", accountID, "--product", "antigravity", "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            let msg = (raw["message"] as? String) ?? "已移除该 Antigravity 账号。"
+            antigravityFeedback = msg
+            return .success(msg)
+        } catch {
+            antigravityFeedback = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
+    func switchOrLaunchAntigravity(
+        accountID: String,
+        client: String,
+        launch: Bool,
+        hotReload: Bool,
+        isolatedCLI: Bool,
+        copyOnly: Bool,
+        workingDir: String?,
+        terminal: String?,
+        customCommand: String?,
+        clientPath: String?
+    ) async -> Result<(message: String, copiedCommand: String?), Error> {
+        guard switchingAntigravityAccountID == nil else {
+            return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: "正在执行另一项 Antigravity 切号操作，请稍候。"]))
+        }
+        switchingAntigravityAccountID = accountID
+        defer { switchingAntigravityAccountID = nil }
+        do {
+            var args = ["account", "switch", accountID, "--product", "antigravity", "--client", client, "--apply"]
+            if !launch && !copyOnly {
+                args.append("--no-launch")
+            }
+            if hotReload {
+                args.append("--hot-reload")
+            }
+            if isolatedCLI {
+                args.append("--isolated-cli")
+            }
+            if copyOnly {
+                args.append("--copy-only")
+            }
+            var payload: [String: Any] = ["hot_reload": hotReload]
+            if let wd = workingDir?.trimmingCharacters(in: .whitespacesAndNewlines), !wd.isEmpty {
+                payload["working_dir"] = wd
+            }
+            if let term = terminal?.trimmingCharacters(in: .whitespacesAndNewlines), !term.isEmpty {
+                payload["terminal"] = term
+            }
+            if let cmd = customCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                payload["custom_command"] = cmd
+            }
+            if let cp = clientPath?.trimmingCharacters(in: .whitespacesAndNewlines), !cp.isEmpty {
+                payload["client_path"] = cp
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(args, input: body)
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            consumeAntigravityAccounts(raw)
+            let msg = (raw["message"] as? String) ?? "已完成 Antigravity 切号操作。"
+            let copied = raw["copied_command"] as? String
+            antigravityFeedback = msg
+            return .success((msg, copied))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func checkAntigravityHealth() async -> ProductHealthReport? {
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["account", "check", "--product", "antigravity"])
+            }.value
+            return try JSONDecoder().decode(ProductHealthReport.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func bindAntigravityPassport(
+        accountID: String,
+        ipPolicy: String,
+        ipIntelReport: IpIntelReport? = nil,
+        liveObservation: LiveSlotObservationModel? = nil
+    ) async -> Result<String, Error> {
+        do {
+            var payload: [String: Any] = ["ip_policy": ipPolicy]
+            let liveIP = liveObservation?.egress_ip ?? currentEnvironment?.egress_reference?.ip
+            if let r = ipIntelReport, r.isComplete, (liveIP == nil || r.ip == liveIP) {
+                if let city = r.city?.trimmingCharacters(in: .whitespacesAndNewlines), !city.isEmpty {
+                    payload["bound_city"] = city
+                }
+                if let region = r.region?.trimmingCharacters(in: .whitespacesAndNewlines), !region.isEmpty {
+                    payload["bound_region"] = region
+                }
+                if let asn = r.asn { payload["bound_asn"] = "AS\(asn)" }
+                if let isp = r.company_name ?? r.asOrganization, !isp.isEmpty { payload["bound_isp"] = isp }
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(
+                ["account", "bind-env", accountID, "--product", "antigravity", "--apply"],
+                input: body
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已保存 Antigravity 账号专属环境护照。"
+            antigravityFeedback = msg
+            await readAntigravityAccounts()
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func unbindAntigravityPassport(accountID: String) async -> Result<String, Error> {
+        do {
+            let data = try await accountCommand(
+                ["account", "unbind-env", accountID, "--product", "antigravity", "--apply"]
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已解除该 Antigravity 账号专属环境护照。"
+            antigravityFeedback = msg
+            await readAntigravityAccounts()
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func checkAntigravityPassport(accountID: String) async -> SlotPassportCheckResponse? {
+        let envGeo = currentEnvironment?.display_facts?.online?.geo
+        let envIP = currentEnvironment?.egress_reference?.ip ?? envGeo?.ip
+        do {
+            var extra: [String: Any] = [:]
+            if let ip = envIP, !ip.isEmpty { extra["ip"] = ip }
+            if let cc = currentEnvironment?.egress_reference?.country ?? envGeo?.country, !cc.isEmpty {
+                extra["country"] = cc
+            }
+            let body = extra.isEmpty ? nil : try? JSONSerialization.data(withJSONObject: extra)
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(
+                    ["account", "check-slot", accountID, "--product", "antigravity"],
+                    input: body
+                )
+            }.value
+            return try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
+        } catch {
+            return nil
+        }
     }
 
     private func readChatGPTAccounts() async {

@@ -215,8 +215,8 @@ struct StatusBarPopoverView: View {
 
     @State private var hoveredEgressRow = false
     @State private var hoveredProduct: MonitoredProduct?
+    @State private var hoveredAntigravity = false
     @State private var showInlineUpdateNote = false
-    @State private var launchingProduct: MonitoredProduct?
 
     init(
         store: MonitorStore,
@@ -796,13 +796,14 @@ struct StatusBarPopoverView: View {
         return store.live ? "心跳正常 \(stamp)" : "待核对 \(stamp)"
     }
 
-    // MARK: - 3. Direct Claude & ChatGPT/Codex Engineer Rows
+    // MARK: - 3. Read-Only 3-Platform Status Summary Rows (Click to Open Accounts / Topology — Zero Launch Buttons!)
 
     private var productsDeck: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(MonitoredProduct.allCases) { product in
                 productCardRow(product)
             }
+            antigravityCardRow
         }
     }
 
@@ -838,33 +839,6 @@ struct StatusBarPopoverView: View {
         return store.snapshot.map { target.hasRunningDesktop(in: $0.processes) } ?? false
     }
 
-    private func triggerQuickProductAction(_ product: MonitoredProduct) {
-        let target = GraphLaunchTarget(product: product)
-        let procs = store.snapshot?.processes.filter { $0.product == product } ?? []
-        if isDesktopRunning(product) || !procs.isEmpty {
-            onOpenProduct(product)
-            return
-        }
-        guard launchingProduct == nil, !switcher.busy, !store.processControl.busy else { return }
-        if target.capabilityBlockReason(store: switcher) == nil,
-           store.unmanagedPids(for: product).isEmpty,
-           switcher.canFastPathControlledLaunch(product: product, targetSlot: nil, monitor: store) {
-            Task { @MainActor in
-                launchingProduct = product
-                defer { launchingProduct = nil }
-                switcher.dismissMessage()
-                await switcher.perform(target.arguments)
-                if switcher.failure {
-                    onOpenProductAccounts(product)
-                } else {
-                    store.refresh(manual: true)
-                }
-            }
-        } else {
-            onOpenProductAccounts(product)
-        }
-    }
-
     private func productCardRow(_ product: MonitoredProduct) -> some View {
         let processes = store.snapshot?.processes.filter { $0.product == product } ?? []
         let count = processes.count
@@ -872,80 +846,55 @@ struct StatusBarPopoverView: View {
         let status = productStatus(count: count, channel: channel)
         let slotTag = activeSlotTag(for: product)
         let running = isDesktopRunning(product) || count > 0
-        let isLaunching = launchingProduct == product
         let isHovered = hoveredProduct == product
-        let actionTint = running ? p.blue : (product == .claude ? p.mint : p.blue)
 
-        return HStack(spacing: 8) {
-            Button {
+        return Button {
+            if running {
                 onOpenProduct(product)
-            } label: {
-                HStack(spacing: 8) {
-                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 17)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(product.title)
-                                .font(WatchTypography.captionStrong)
-                                .foregroundStyle(p.text)
-                                .lineLimit(1)
-                            if let slotTag {
-                                Text(tr(slotTag))
-                                    .font(WatchTypography.monoMicro)
-                                    .foregroundStyle(slotTag == "待归槽" ? p.amber : p.blue)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        (slotTag == "待归槽" ? p.amber : p.blue).opacity(0.12),
-                                        in: RoundedRectangle(cornerRadius: 4)
-                                    )
-                            }
-                        }
-                        HStack(spacing: 4.5) {
-                            Circle().fill(status.color).frame(width: 5, height: 5)
-                            Text(tr(status.label))
+            } else {
+                onOpenProductAccounts(product)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 17)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(product.title)
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if let slotTag {
+                            Text(tr(slotTag))
                                 .font(WatchTypography.monoMicro)
-                                .foregroundStyle(status.color)
-                                .lineLimit(1)
+                                .foregroundStyle(slotTag == "待归槽" ? p.amber : p.blue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (slotTag == "待归槽" ? p.amber : p.blue).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 4)
+                                )
                         }
                     }
-                    Spacer(minLength: 4)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(tr(running ? "查看该应用实时连接拓扑与受控进程" : "打开账号与四槽隔离管理"))
-
-            Button {
-                triggerQuickProductAction(product)
-            } label: {
-                HStack(spacing: 4) {
-                    if isLaunching {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: running ? "point.3.connected.trianglepath.dotted" : "play.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
+                    HStack(spacing: 4.5) {
+                        Circle().fill(status.color).frame(width: 5, height: 5)
+                        Text(tr(status.label))
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(status.color)
+                            .lineLimit(1)
                     }
-                    Text(tr(isLaunching ? "启动中" : (running ? "连接" : "启动")))
-                        .font(WatchTypography.smallStrong)
-                        .lineLimit(1)
                 }
-                .foregroundStyle(actionTint)
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 5)
+                Spacer(minLength: 4)
+                Text(tr(running ? "查看连接" : "前往账号页"))
+                    .font(WatchTypography.monoMicro)
+                    .foregroundStyle(p.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(p.tertiary)
             }
-            .buttonStyle(
-                PopoverCardButtonStyle(
-                    p: p,
-                    cornerRadius: 6,
-                    baseFill: actionTint.opacity(0.12),
-                    hoverFill: actionTint.opacity(0.22),
-                    baseStroke: actionTint.opacity(0.32),
-                    hoverStroke: actionTint.opacity(0.55)
-                )
-            )
-            .disabled(isLaunching || switcher.busy)
-            .help(tr(running ? "查看实时连接与进程拓扑" : "环境就绪时免弹窗受控直通启动，否则打开四槽与预检页"))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help(tr(running ? "查看该应用实时连接拓扑与受控进程" : "前往「账号与切号」启动或切换账号"))
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .background(isHovered ? p.elevated : p.surface, in: RoundedRectangle(cornerRadius: 8))
@@ -960,6 +909,84 @@ struct StatusBarPopoverView: View {
                 hoveredProduct = nil
             }
         }
+    }
+
+    private var antigravityCardRow: some View {
+        let agy = switcher.antigravityAccounts
+        let activeAcct = agy?.activeAccount
+        let count = agy?.accounts.count ?? 0
+        let tagText: String? = {
+            if let activeAcct {
+                return "#\(activeAcct.index)"
+            }
+            if agy?.active_unassigned != nil {
+                return "待存号"
+            }
+            return count > 0 ? "\(count) 号" : nil
+        }()
+        let subtitle: (text: String, color: Color) = {
+            if let activeAcct {
+                return (activeAcct.email, p.mint)
+            }
+            if let un = agy?.active_unassigned {
+                return (un.email, p.amber)
+            }
+            return ("点击前往管理切号", p.secondary)
+        }()
+
+        return Button {
+            UserDefaults.standard.set("antigravity", forKey: "accountsWorkspacePlatformTab")
+            onOpenPage(.switcher)
+        } label: {
+            HStack(spacing: 8) {
+                AntigravityBrandMark(size: 21)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text("Antigravity")
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if let tagText {
+                            Text(tr(tagText))
+                                .font(WatchTypography.monoMicro)
+                                .foregroundStyle(tagText == "待存号" ? p.amber : p.blue)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (tagText == "待存号" ? p.amber : p.blue).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 4)
+                                )
+                        }
+                    }
+                    HStack(spacing: 4.5) {
+                        Circle().fill(subtitle.color).frame(width: 5, height: 5)
+                        Text(tr(subtitle.text))
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(subtitle.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 4)
+                Text(tr("前往账号页"))
+                    .font(WatchTypography.monoMicro)
+                    .foregroundStyle(p.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(p.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tr("前往「账号与切号」管理 Antigravity / Antigravity IDE / agy CLI"))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(hoveredAntigravity ? p.elevated : p.surface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(hoveredAntigravity ? p.borderStrong : p.border, lineWidth: 1)
+        )
+        .onHover { hoveredAntigravity = $0 }
     }
 
     private func productStatus(count: Int, channel: FamilyChannelMonitorState?) -> (label: String, color: Color) {

@@ -36,7 +36,7 @@ enum Page: String, CaseIterable {
         switch value {
         case "总控与环境取证", "总控台", "环境状态", "环境与网络诊断", "网络全景诊断", "AI 连通检测", "Claude AI 检测", "GPT / Codex 检测", "泄漏检测", "DNS 泄漏检测", "WebRTC 泄漏检测", "IP 评分", "监控概览", "安全启动与账号":
             return .environment
-        case "账号与四槽隔离", "账号与四槽", "启动与账号":
+        case "账号与切号", "账号与四槽隔离", "账号与四槽", "启动与账号":
             return .switcher
         case "隧道与节点", "VPN 与路由", "VPN 与节点":
             return .vpn
@@ -59,7 +59,7 @@ enum Page: String, CaseIterable {
     var sidebarTitle: String {
         switch self {
         case .environment: return "总控台"
-        case .switcher: return "账号与四槽"
+        case .switcher: return "账号与切号"
         case .vpn: return "VPN 与路由"
         case .protection: return "策略与设置"
         case .network: return "连接与事件"
@@ -91,7 +91,7 @@ enum Page: String, CaseIterable {
     var caption: String {
         switch self {
         case .environment: return "统一核验当前生效通道的出口归属、IP 纯净度、AI 端点连通及系统时区对齐。"
-        case .switcher: return "受控启动 Claude 与 ChatGPT / Codex，管理本地 A–D 四槽硬隔离资料。"
+        case .switcher: return "统一管理 Claude、ChatGPT / Codex 与 Antigravity 的账号隔离、设备指纹与三段式安全切号。"
         case .vpn: return "切换复用本机外部 VPN 或独立内置 sing-box 隧道，管理多节点订阅与实时测速。"
         case .protection: return "统一管理后台守护、Seatbelt 受控网关、启动前门禁与运行中断流策略。"
         case .network: return "实时观测受控链路拓扑、活跃 TCP/UDP 连接、进程树与关键事件时间线。"

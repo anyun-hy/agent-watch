@@ -211,11 +211,22 @@ struct CockpitAccountWorkspaceView: View {
     }
 
     var body: some View {
-        switch activeTab {
-        case .claude:
-            claudePanel
-        case .chatgpt:
-            chatGPTPanel
+        VStack(alignment: .leading, spacing: 11) {
+            AccountsPlatformSwitcherBar(store: store, monitor: monitor, p: p)
+
+            switch activeTab {
+            case .claude:
+                claudePanel
+            case .chatgpt:
+                chatGPTPanel
+            case .antigravity:
+                AntigravityAccountPanel(
+                    store: store,
+                    monitor: monitor,
+                    p: p,
+                    onFinishedSwitch: onFinishedSwitch
+                )
+            }
         }
     }
 
@@ -318,6 +329,8 @@ struct UnifiedProductAccountCard: View {
             return product == .claude
         case .chatgpt:
             return product == .openAI
+        case .antigravity:
+            return false
         }
     }
 
@@ -834,7 +847,9 @@ struct UnifiedProductAccountCard: View {
     private var engineerHeaderBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                AccountsPlatformSwitcherBar(store: store, monitor: monitor, p: p)
+                if !embeddedInWorkspace {
+                    AccountsPlatformSwitcherBar(store: store, monitor: monitor, p: p)
+                }
 
                 ProductVersionInlinePill(
                     product: product,
@@ -845,6 +860,8 @@ struct UnifiedProductAccountCard: View {
                     p: p,
                     onConfirmPrune: onConfirmPrune
                 )
+
+                Badge(text: statusBadge.text, color: statusBadge.color)
 
                 Spacer(minLength: 6)
 

@@ -230,6 +230,16 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             agent_watch_runtime::accounts::chatgpt::identity::read(&storage, runtime::runner()?.as_ref()).map(Some),
         ("account", Some("identity")) if request.value("product").unwrap_or("claude") == "claude" =>
             AccountStore::new(storage, ReadOnlyAccounts).read_identity().map(Some),
+        ("account", Some("save")) if request.value("product") == Some("antigravity") => {
+            request.require_apply()?;
+            let input = optional_bounded_input(65536);
+            agent_watch_runtime::accounts::antigravity::save_or_update(
+                &storage,
+                request.target.as_deref(),
+                input.as_ref(),
+            )
+            .map(Some)
+        }
         ("account", Some("save")) if request.value("product") == Some("chatgpt") => {
             use agent_watch_runtime::accounts::chatgpt;
             request.require_apply()?;
@@ -247,6 +257,14 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             AccountStore::new(storage, ReadOnlyAccounts)
                 .save_current(request.target.as_deref().unwrap_or(""), &input).map(Some)
         }
+        ("account", Some("unbind")) if request.value("product") == Some("antigravity") => {
+            request.require_apply()?;
+            agent_watch_runtime::accounts::antigravity::unbind_account(
+                &storage,
+                request.target.as_deref().unwrap_or(""),
+            )
+            .map(Some)
+        }
         ("account", Some("unbind")) if request.value("product") == Some("chatgpt") => {
             use agent_watch_runtime::accounts::chatgpt;
             request.require_apply()?;
@@ -260,6 +278,9 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 .unbind_slot(slot)
                 .map(Some)
         }
+        ("account", Some("status")) if request.value("product") == Some("antigravity") => {
+            agent_watch_runtime::accounts::antigravity::status(&storage).map(Some)
+        }
         ("account", Some("status")) if request.value("product") == Some("chatgpt") =>
             agent_watch_runtime::accounts::chatgpt::status_with_login(&storage, runtime::runner()?.as_ref()).map(Some),
         ("account", Some("status")) => Ok(Some(
@@ -267,6 +288,9 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 .status()?
                 .value(),
         )),
+        ("account", Some("check")) if request.value("product") == Some("antigravity") => {
+            agent_watch_runtime::accounts::antigravity::check_health(&storage).map(Some)
+        }
         ("account", Some("check")) => {
             let product = request.value("product").unwrap_or("claude");
             agent_watch_runtime::accounts::chatgpt_bundle::check_product_health(

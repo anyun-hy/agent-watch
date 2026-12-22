@@ -6,6 +6,7 @@ import SwiftUI
 enum AccountsWorkspacePlatformTab: String, CaseIterable, Identifiable {
     case claude = "claude"
     case chatgpt = "chatgpt"
+    case antigravity = "antigravity"
 
     var id: String { rawValue }
 
@@ -13,6 +14,8 @@ enum AccountsWorkspacePlatformTab: String, CaseIterable, Identifiable {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "chatgpt", "gpt", "openai":
             return .chatgpt
+        case "antigravity", "agy":
+            return .antigravity
         default:
             return .claude
         }
@@ -31,56 +34,94 @@ struct AccountsPlatformSwitcherBar: View {
         AccountsWorkspacePlatformTab.resolved(rawTab)
     }
 
-    private func slotPill(for product: MonitoredProduct) -> (text: String, color: Color) {
+    private func slotMetaAndBadge(for product: MonitoredProduct) -> (meta: String, badgeText: String, badgeColor: Color) {
         let state = product == .claude ? store.accounts : store.chatGPTAccounts
+        let storedCount = state?.accounts.filter { $0.stored == true || $0.saved == true || $0.current }.count ?? 0
+        let countText = "\(storedCount) / 4 槽"
         if product == .claude, state?.legacy_conflict != nil {
-            return ("待同步", p.amber)
+            return ("跨工具切换 · 待同步", "待同步", p.amber)
         }
-        if state?.active_unassigned != nil {
-            return ("待归槽", p.amber)
+        if let unassigned = state?.active_unassigned {
+            return (unassigned.account_label ?? "新号待归槽", "待归槽", p.amber)
         }
         if let slot = state?.effectiveCurrentSlot {
-            if state?.accounts.first(where: { $0.id == slot })?.login_state == "token_expired" {
-                return ("需重登 · \(slot)", p.amber)
+            let slotObj = state?.accounts.first(where: { $0.id == slot })
+            let label = slotObj?.account_label ?? "已绑定"
+            if slotObj?.login_state == "token_expired" {
+                return ("槽位 \(slot) · 需重登", "需重登", p.amber)
             }
-            let target = GraphLaunchTarget(product: product)
-            let running: Bool = {
-                if let pres = monitor?.desktopPresence, target.hasRunningDesktop(in: pres) { return true }
-                if let procs = monitor?.snapshot?.processes, target.hasRunningDesktop(in: procs) { return true }
-                return false
-            }()
-            return (running ? "运行中 · \(slot)" : "槽位 \(slot)", p.mint)
+            return ("槽位 \(slot) · \(label)", countText, p.mint)
         }
-        if state?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
-            return ("待存槽", p.blue)
+        if let unarch = state?.accounts.first(where: { $0.profile_state == "active_unarchived" }) {
+            return (unarch.account_label ?? "本机已登录 · 待存槽", "待存槽", p.blue)
         }
-        return ("待命", p.secondary)
+        return ("A–D 四槽待命", countText, p.secondary)
+    }
+
+    private var antigravityMetaAndBadge: (meta: String, badgeText: String, badgeColor: Color) {
+        let state = store.antigravityAccounts
+        let count = state?.accounts.count ?? 0
+        if let active = state?.activeAccount {
+            return ("#\(active.index) · \(active.email)", "\(count) 个账号", p.blue)
+        }
+        if let un = state?.active_unassigned {
+            return ("待存号 · \(un.email)", "待归档", p.amber)
+        }
+        if let importInfo = state?.cockpit_import, importInfo.available, count == 0 {
+            return ("可导入 Cockpit \(importInfo.count) 个账号", "待导入", p.blue)
+        }
+        return (count > 0 ? "已存档 \(count) 个账号" : "支持不限数量 Google 账号", "\(count) 个账号", p.secondary)
     }
 
     var body: some View {
-        HStack(spacing: 3) {
-            platformTabButton(
+        let claudeInfo = slotMetaAndBadge(for: .claude)
+        let codexInfo = slotMetaAndBadge(for: .openAI)
+        let agyInfo = antigravityMetaAndBadge
+
+        HStack(spacing: 8) {
+            platformRailCard(
                 tab: .claude,
-                brand: .claude,
                 title: "Claude",
-                badge: slotPill(for: .claude)
-            )
-            platformTabButton(
+                meta: claudeInfo.meta,
+                badgeText: claudeInfo.badgeText,
+                badgeColor: claudeInfo.badgeColor
+            ) {
+                BrandLogo(brand: .claude, size: 18)
+            }
+
+            platformRailCard(
                 tab: .chatgpt,
-                brand: .chatgpt,
                 title: "ChatGPT / Codex",
-                badge: slotPill(for: .openAI)
-            )
+                meta: codexInfo.meta,
+                badgeText: codexInfo.badgeText,
+                badgeColor: codexInfo.badgeColor
+            ) {
+                BrandLogo(brand: .chatgpt, size: 18)
+            }
+
+            platformRailCard(
+                tab: .antigravity,
+                title: "Antigravity",
+                meta: agyInfo.meta,
+                badgeText: agyInfo.badgeText,
+                badgeColor: agyInfo.badgeColor
+            ) {
+                AntigravityBrandMark(size: 22)
+            }
         }
-        .padding(3)
-        .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+        .padding(5)
+        .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.7), lineWidth: 1))
         .task(id: activation) {
             await store.refreshChatGPTAccounts()
+            await store.refreshAntigravityAccounts()
         }
         .onChange(of: store.loaded) { _, isLoaded in
             if isLoaded {
-                Task { await store.refreshChatGPTAccounts() }
+                Task {
+                    await store.refreshChatGPTAccounts()
+                    await store.refreshAntigravityAccounts()
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -88,11 +129,13 @@ struct AccountsPlatformSwitcherBar: View {
         }
     }
 
-    private func platformTabButton(
+    private func platformRailCard<Icon: View>(
         tab: AccountsWorkspacePlatformTab,
-        brand: ServiceBrand,
         title: String,
-        badge: (text: String, color: Color)
+        meta: String,
+        badgeText: String,
+        badgeColor: Color,
+        @ViewBuilder icon: () -> Icon
     ) -> some View {
         let selected = activeTab == tab
         return Button {
@@ -100,27 +143,38 @@ struct AccountsPlatformSwitcherBar: View {
                 rawTab = tab.rawValue
             }
         } label: {
-            HStack(spacing: 6) {
-                BrandLogo(brand: brand, size: 14)
-                Text(tr(title))
-                    .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
-                    .foregroundStyle(selected ? p.text : p.secondary)
-                    .lineLimit(1)
-                Text(tr(badge.text))
+            HStack(spacing: 9) {
+                icon()
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(tr(title))
+                        .font(WatchTypography.bodyStrong)
+                        .foregroundStyle(selected ? p.text : p.secondary)
+                        .lineLimit(1)
+                    Text(tr(meta))
+                        .font(WatchTypography.monoMicro)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                Text(tr(badgeText))
                     .font(WatchTypography.monoMicro.weight(.semibold))
-                    .foregroundStyle(badge.color)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(badge.color.opacity(selected ? 0.14 : 0.08), in: Capsule())
+                    .foregroundStyle(badgeColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(badgeColor.opacity(selected ? 0.14 : 0.08), in: Capsule())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(selected ? p.border.opacity(0.75) : Color.clear, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(selected ? p.borderStrong.opacity(0.85) : Color.clear, lineWidth: 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
     }

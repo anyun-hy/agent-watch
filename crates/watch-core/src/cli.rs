@@ -127,8 +127,11 @@ impl Request {
                     "no-launch",
                     "allow-overwrite",
                     "sync-legacy",
+                    "hot-reload",
+                    "isolated-cli",
+                    "copy-only",
                 ],
-                &["product"],
+                &["product", "client"],
             ),
             "repair" | "fix" => (&[], &["apply"], &["plan-id", "allow-country"]),
             "set-region" => (
@@ -255,24 +258,76 @@ impl Request {
         if command == "account" {
             let action = request.action.as_deref();
             let product = request.value("product").unwrap_or("claude");
-            match (product, action) {
-                ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
-                ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "reconcile" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
-                _ => return Err(invalid()),
-            }
-            if let Some(target) = positionals.first() {
-                if !["A", "B", "C", "D"].contains(&target.as_str()) {
+            if product == "antigravity" {
+                if !matches!(
+                    action,
+                    Some(
+                        "status"
+                            | "save"
+                            | "unbind"
+                            | "switch"
+                            | "check"
+                            | "bind-env"
+                            | "unbind-env"
+                            | "check-slot"
+                            | "import"
+                    )
+                ) {
                     return Err(invalid());
                 }
-                request.target = Some(target.clone());
-                positionals.remove(0);
-            }
-            if (matches!(action, Some("save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
-                || (matches!(action, Some("identity" | "current" | "check" | "prune-cli" | "sync-legacy")) && request.target.is_some())
-                || (request.value("product") == Some("chatgpt")
-                    && matches!(action, Some("status" | "switch"))
-                    && (action == Some("switch")) != request.target.is_some()) {
-                return Err(invalid());
+                if let Some(client) = request.value("client") {
+                    if !matches!(client, "antigravity" | "antigravity_ide" | "cli") {
+                        return Err(invalid());
+                    }
+                }
+                if let Some(target) = positionals.first() {
+                    let ok = !target.is_empty()
+                        && target.len() <= 128
+                        && target.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+                        });
+                    if !ok {
+                        return Err(invalid());
+                    }
+                    request.target = Some(target.clone());
+                    positionals.remove(0);
+                }
+                if (matches!(
+                    action,
+                    Some("unbind" | "switch" | "bind-env" | "unbind-env" | "check-slot")
+                ) && request.target.is_none())
+                    || (matches!(action, Some("status" | "check" | "import"))
+                        && request.target.is_some())
+                {
+                    return Err(invalid());
+                }
+            } else {
+                if request.value("client").is_some()
+                    || request.flag("hot-reload")
+                    || request.flag("isolated-cli")
+                    || request.flag("copy-only")
+                {
+                    return Err(invalid());
+                }
+                match (product, action) {
+                    ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
+                    ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "reconcile" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
+                    _ => return Err(invalid()),
+                }
+                if let Some(target) = positionals.first() {
+                    if !["A", "B", "C", "D"].contains(&target.as_str()) {
+                        return Err(invalid());
+                    }
+                    request.target = Some(target.clone());
+                    positionals.remove(0);
+                }
+                if (matches!(action, Some("save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
+                    || (matches!(action, Some("identity" | "current" | "check" | "prune-cli" | "sync-legacy")) && request.target.is_some())
+                    || (request.value("product") == Some("chatgpt")
+                        && matches!(action, Some("status" | "switch"))
+                        && (action == Some("switch")) != request.target.is_some()) {
+                    return Err(invalid());
+                }
             }
         }
         if command == "coffee" {
@@ -425,6 +480,9 @@ impl Request {
             value["target"] = json!(self.target);
             if let Some(product) = self.value("product") {
                 value["product"] = json!(product);
+            }
+            if let Some(client) = self.value("client") {
+                value["client"] = json!(client);
             }
         }
         if let Some(id) = &self.receipt_id {
