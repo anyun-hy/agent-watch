@@ -1574,13 +1574,7 @@ private struct CockpitSlotCard: View {
                 Spacer(minLength: 4)
 
                 if let plan = slot.plan_type, !plan.isEmpty {
-                    Text(plan)
-                        .font(WatchTypography.monoSmall.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.border.opacity(0.85), lineWidth: 1))
+                    PlanTierBadge(text: plan, p: p)
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
@@ -1633,7 +1627,11 @@ private struct CockpitSlotCard: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
-            .background(p.elevated.opacity(0.48), in: RoundedRectangle(cornerRadius: 7))
+            .background(p.elevated.opacity(p.dark ? 0.72 : 0.88), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(p.border.opacity(0.65), lineWidth: 0.8)
+            )
 
             // Layer 3: Crisp Horizontal Action Bar + `⋯` Overflow Menu
             HStack(alignment: .center, spacing: 6) {
@@ -1642,21 +1640,25 @@ private struct CockpitSlotCard: View {
                 overflowMenu
             }
         }
-        .padding(11)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             hasAccountIdentity ? p.surface : p.background.opacity(0.55),
-            in: RoundedRectangle(cornerRadius: 10)
+            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
         )
         .overlay {
             if hasAccountIdentity {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isCurrentActive ? p.borderStrong : p.border, lineWidth: isCurrentActive ? 1.25 : 1)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(
+                        isCurrentActive ? p.blue.opacity(p.dark ? 0.85 : 0.72) : p.border,
+                        lineWidth: isCurrentActive ? 1.5 : 1
+                    )
             } else {
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .stroke(p.border.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             }
         }
+        .shadow(color: .black.opacity(hasAccountIdentity ? (p.dark ? 0.14 : 0.025) : 0), radius: 5, x: 0, y: 1.5)
     }
 
     @ViewBuilder

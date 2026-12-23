@@ -389,12 +389,12 @@ struct MonitorView: View {
             HStack(spacing: 8) {
                 Image(systemName: page.symbol)
                     .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? p.text : p.secondary)
+                    .foregroundStyle(selected ? p.blue : p.secondary)
                     .frame(width: 17, height: 17)
                     .accessibilityHidden(true)
                 Text(tr(page.sidebarTitle))
                     .font(selected ? WatchTypography.bodyStrong : WatchTypography.body)
-                    .foregroundStyle(p.text)
+                    .foregroundStyle(selected ? p.blue : p.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.88)
                 Spacer(minLength: 4)
@@ -403,21 +403,22 @@ struct MonitorView: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(pill.alertTint ?? (selected ? p.text : p.secondary))
+                    .foregroundStyle(pill.alertTint ?? (selected ? p.blue : p.tertiary))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(
-                        (pill.alertTint.map { $0.opacity(0.10) } ?? p.surface),
+                        pill.alertTint.map { $0.opacity(p.dark ? 0.16 : 0.10) }
+                            ?? (selected ? p.blue.opacity(p.dark ? 0.20 : 0.10) : p.text.opacity(p.dark ? 0.06 : 0.045)),
                         in: Capsule()
                     )
                     .overlay(
                         Capsule()
-                            .strokeBorder(pill.alertTint.map { $0.opacity(0.38) } ?? p.border, lineWidth: 0.9)
+                            .strokeBorder(pill.alertTint.map { $0.opacity(0.28) } ?? .clear, lineWidth: 0.8)
                     )
             }
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-            .background(selected ? p.active : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 33, alignment: .leading)
+            .background(selected ? p.active : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -444,7 +445,7 @@ struct MonitorView: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(.white.opacity(0.28), lineWidth: 0.9)
                         )
-                        .shadow(color: p.accentGradientStart.opacity(p.dark ? 0.35 : 0.22), radius: 4, x: 0, y: 2)
+                        .shadow(color: p.accentGradientStart.opacity(p.dark ? 0.30 : 0.18), radius: 4, x: 0, y: 2)
                     AnyunApexMark(size: 17, color: .white, ribbonColor: .white.opacity(0.95))
                 }
                 VStack(alignment: .leading, spacing: 1.5) {
