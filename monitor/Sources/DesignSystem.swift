@@ -49,10 +49,10 @@ enum WatchThemePreset: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var previewSwatches: (canvas: UInt32, accent: UInt32, secondaryAccent: UInt32) {
         switch self {
-        case .daylight: return (0xF5F7FC, 0x2F66EE, 0x16A34A)
-        case .ocean: return (0xF0F7FA, 0x0284C7, 0x0D9488)
-        case .warmPaper: return (0xFBF8F3, 0xD4683A, 0x16A34A)
-        case .graphite: return (0xF3F4F8, 0x4F46E5, 0x16A34A)
+        case .daylight: return (0xF6F8FB, 0x375FB0, 0x08795E)
+        case .ocean: return (0xEFF7FA, 0x0284C7, 0x0D9488)
+        case .warmPaper: return (0xFAF7F2, 0xC85A32, 0x1F7A5C)
+        case .graphite: return (0xF4F5F7, 0x3B5CCC, 0x18794E)
         }
     }
 }
@@ -219,160 +219,170 @@ struct Palette: Equatable {
 
     var background: Color {
         switch theme {
-        case .daylight: return color(0x0E121B, 0xF5F7FC)
-        case .ocean: return color(0x0A141E, 0xF0F7FA)
-        case .warmPaper: return color(0x151311, 0xFBF8F3)
-        case .graphite: return color(0x101217, 0xF3F4F8)
+        case .daylight: return color(0x26323F, 0xF6F8FB)
+        case .ocean: return color(0x09131C, 0xF0F6F9)
+        case .warmPaper: return color(0x151311, 0xFAF7F2)
+        case .graphite: return color(0x111214, 0xF4F5F7)
         }
     }
 
     var sidebar: Color {
         switch theme {
-        case .daylight: return color(0x131722, 0xECEFF6)
-        case .ocean: return color(0x0E1A26, 0xE6F0F5)
-        case .warmPaper: return color(0x1A1714, 0xF2EEE7)
-        case .graphite: return color(0x14171D, 0xE9ECF2)
+        case .daylight: return color(0x2B3744, 0xEDF1F6)
+        case .ocean: return color(0x0D1823, 0xE5EFF4)
+        case .warmPaper: return color(0x1A1714, 0xF1EDE6)
+        case .graphite: return color(0x151619, 0xECEEF1)
         }
     }
 
     var surface: Color {
         switch theme {
-        case .daylight: return color(0x171C28, 0xFFFFFF)
-        case .ocean: return color(0x132230, 0xFFFFFF)
-        case .warmPaper: return color(0x211E1A, 0xFFFFFF)
-        case .graphite: return color(0x1A1E26, 0xFFFFFF)
+        case .daylight: return color(0x334150, 0xFFFFFF)
+        case .ocean: return color(0x111F2C, 0xFFFFFF)
+        case .warmPaper: return color(0x201D19, 0xFFFFFF)
+        case .graphite: return color(0x181A1E, 0xFAFBFD)
         }
     }
 
     var elevated: Color {
         switch theme {
-        case .daylight: return color(0x1E2534, 0xF4F6FB)
-        case .ocean: return color(0x182B3D, 0xEDF4F8)
-        case .warmPaper: return color(0x2A2621, 0xF6F2EC)
-        case .graphite: return color(0x212630, 0xEEF0F5)
+        case .daylight: return color(0x3A4959, 0xF1F4F8)
+        case .ocean: return color(0x17293A, 0xEBF3F7)
+        case .warmPaper: return color(0x292520, 0xF4F0E8)
+        case .graphite: return color(0x202328, 0xEFF1F4)
         }
     }
 
     var hover: Color {
         switch theme {
-        case .daylight: return color(0x242D40, 0xE8EEF9)
-        case .ocean: return color(0x1F364B, 0xE1EEF5)
-        case .warmPaper: return color(0x342E28, 0xEDE7DD)
-        case .graphite: return color(0x292F3B, 0xE5E8F0)
+        case .daylight: return color(0x415264, 0xE8EEF5)
+        case .ocean: return color(0x1E3347, 0xDFECF2)
+        case .warmPaper: return color(0x322D27, 0xEBE5DA)
+        case .graphite: return color(0x262A31, 0xE7EAEF)
         }
     }
 
     var active: Color {
         switch theme {
-        case .daylight: return color(0x1F3259, 0xDCE7FE)
-        case .ocean: return color(0x173B52, 0xD5ECFA)
-        case .warmPaper: return color(0x422F25, 0xF7E4DA)
-        case .graphite: return color(0x282E4F, 0xE0E3FA)
+        case .daylight: return color(0x495B6F, 0xE0E7F1)
+        case .ocean: return color(0x233D54, 0xD2E6F0)
+        case .warmPaper: return color(0x3B342C, 0xE4DDD0)
+        case .graphite: return color(0x2B2F37, 0xE1E5EC)
         }
     }
 
     var graphBackground: Color {
         switch theme {
-        case .daylight: return color(0x111520, 0xF8FAFD)
-        case .ocean: return color(0x0D1924, 0xF5FAFC)
-        case .warmPaper: return color(0x181512, 0xFDFBF7)
-        case .graphite: return color(0x13161C, 0xF7F8FB)
+        case .daylight: return color(0x2A3745, 0xFAFBFE)
+        case .ocean: return color(0x0C1722, 0xF4F9FB)
+        case .warmPaper: return color(0x181512, 0xFCFBF8)
+        case .graphite: return color(0x14161A, 0xF6F7F9)
         }
     }
 
     var border: Color {
         switch theme {
-        case .daylight: return color(0x262F42, 0xE2E7F0)
-        case .ocean: return color(0x21374B, 0xD9E6EE)
-        case .warmPaper: return color(0x342F29, 0xE9E3D8)
-        case .graphite: return color(0x282E3A, 0xE2E5ED)
+        case .daylight: return color(0x58687A, 0xD9E0E8)
+        case .ocean: return color(0x203548, 0xD7E5EC)
+        case .warmPaper: return color(0x332E28, 0xE6E0D5)
+        case .graphite: return color(0x282B32, 0xE1E4E8)
         }
     }
 
     var borderStrong: Color {
         switch theme {
-        case .daylight: return color(0x38445E, 0xC9D4E6)
-        case .ocean: return color(0x2F4D67, 0xBDD3E0)
-        case .warmPaper: return color(0x484038, 0xD3CABC)
-        case .graphite: return color(0x394152, 0xC8CDD9)
+        case .daylight: return color(0x6D7E91, 0xC2CDD9)
+        case .ocean: return color(0x2E4B63, 0xBBD1DC)
+        case .warmPaper: return color(0x463F37, 0xCFC7B8)
+        case .graphite: return color(0x363A44, 0xCBD0D8)
         }
     }
 
     var text: Color {
         switch theme {
-        case .daylight: return color(0xEDF2F9, 0x1E293B)
-        case .ocean: return color(0xEDF5F9, 0x132A3A)
-        case .warmPaper: return color(0xF3EFE9, 0x292524)
-        case .graphite: return color(0xEEF0F5, 0x1F2430)
+        case .daylight: return color(0xE7EDF3, 0x27313B)
+        case .ocean: return color(0xECF4F8, 0x0F1D2A)
+        case .warmPaper: return color(0xF2EDE6, 0x1C1917)
+        case .graphite: return color(0xECEEF2, 0x181A1F)
         }
     }
 
     var secondary: Color {
         switch theme {
-        case .daylight: return color(0x94A3B8, 0x64748B)
-        case .ocean: return color(0x8FAAC0, 0x526D82)
-        case .warmPaper: return color(0xABA296, 0x70665B)
-        case .graphite: return color(0x99A0B3, 0x646B7D)
+        case .daylight: return color(0xC0CAD5, 0x59636D)
+        case .ocean: return color(0x8CA8BD, 0x4A6378)
+        case .warmPaper: return color(0xA69E93, 0x635B51)
+        case .graphite: return color(0x949AA6, 0x5C626E)
         }
     }
 
     var tertiary: Color {
         switch theme {
-        case .daylight: return color(0x64748B, 0x94A3B8)
-        case .ocean: return color(0x607E95, 0x839BAD)
-        case .warmPaper: return color(0x7D7469, 0x9A9083)
-        case .graphite: return color(0x6C7385, 0x8F96A8)
+        case .daylight: return color(0x8FA0B2, 0x7E8894)
+        case .ocean: return color(0x5E7A90, 0x7A93A6)
+        case .warmPaper: return color(0x787066, 0x91887C)
+        case .graphite: return color(0x686E7A, 0x8A909C)
         }
     }
 
     var mint: Color {
         switch theme {
-        case .daylight: return color(0x34D399, 0x16A34A)
+        case .daylight: return color(0x7BE0C3, 0x08795E)
         case .ocean: return color(0x2DD4BF, 0x0D9488)
-        case .warmPaper: return color(0x34D399, 0x16A34A)
-        case .graphite: return color(0x34D399, 0x16A34A)
+        case .warmPaper: return color(0x34D399, 0x1F7A5C)
+        case .graphite: return color(0x30A46C, 0x18794E)
         }
     }
 
     var blue: Color {
         switch theme {
-        case .daylight: return color(0x60A5FA, 0x2F66EE)
+        case .daylight: return color(0xA8C8FF, 0x375FB0)
         case .ocean: return color(0x38BDF8, 0x0284C7)
-        case .warmPaper: return color(0xF0916B, 0xD4683A)
-        case .graphite: return color(0x818CF8, 0x4F46E5)
+        case .warmPaper: return color(0xE6845E, 0xC85A32)
+        case .graphite: return color(0x6E8EF5, 0x3B5CCC)
         }
     }
 
-    var amber: Color { color(0xFBBF24, 0xD97706) }
+    var amber: Color {
+        switch theme {
+        case .daylight: return color(0xF2CA86, 0x8C5908)
+        case .graphite: return color(0xE5A000, 0xAD5700)
+        default: return color(0xF59E0B, 0xB45309)
+        }
+    }
 
-    var amberFill: Color { color(0xF59E0B, 0xF59E0B) }
-
-    var red: Color { color(0xF87171, 0xEF4444) }
+    var red: Color {
+        switch theme {
+        case .daylight: return color(0xF5ABB4, 0xB33445)
+        case .graphite: return color(0xE5484D, 0xC52828)
+        default: return color(0xF87171, 0xDC2626)
+        }
+    }
 
     var accentBadgeFill: Color {
         switch theme {
-        case .daylight: return color(0x2F66EE, 0x0E7AD9)
+        case .daylight: return color(0x415264, 0x27313B)
         case .ocean: return color(0x0284C7, 0x0284C7)
-        case .warmPaper: return color(0xD4683A, 0xCC5E31)
-        case .graphite: return color(0x6366F1, 0x4F46E5)
+        case .warmPaper: return color(0xC85A32, 0xC2562D)
+        case .graphite: return color(0x2A2E37, 0x1F232B)
         }
     }
 
     var accentGradientStart: Color {
         switch theme {
-        case .daylight: return Self.hex(0x0EA5E9)
-        case .ocean: return Self.hex(0x06B6D4)
-        case .warmPaper: return Self.hex(0xF59E0B)
-        case .graphite: return Self.hex(0x6366F1)
+        case .daylight: return Self.hex(0x375FB0)
+        case .ocean: return Self.hex(0x0284C7)
+        case .warmPaper: return Self.hex(0xD96B43)
+        case .graphite: return Self.hex(0x4C5C78)
         }
     }
 
     var accentGradientEnd: Color {
         switch theme {
-        case .daylight: return Self.hex(0x2F66EE)
-        case .ocean: return Self.hex(0x0284C7)
-        case .warmPaper: return Self.hex(0xD4683A)
-        case .graphite: return Self.hex(0x4338CA)
+        case .daylight: return Self.hex(0x08795E)
+        case .ocean: return Self.hex(0x0D9488)
+        case .warmPaper: return Self.hex(0xB44A25)
+        case .graphite: return Self.hex(0x2A3242)
         }
     }
 
@@ -404,12 +414,12 @@ struct Surface<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(p.border.opacity(p.dark ? 0.90 : 0.95), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(p.border.opacity(p.dark ? 0.92 : 0.85), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(p.dark ? 0.18 : 0.025), radius: 6, x: 0, y: 2)
+            .shadow(color: .black.opacity(p.dark ? 0.16 : 0.032), radius: 5, x: 0, y: 1.5)
     }
 }
 
@@ -421,50 +431,19 @@ struct Badge: View {
         HStack(spacing: 4.5) {
             Circle().fill(color).frame(width: 5, height: 5)
             Text(tr(text))
-                .font(WatchTypography.small.weight(.semibold))
+                .font(WatchTypography.small.weight(.medium))
                 .monospacedDigit()
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .foregroundStyle(color)
-        .background(color.opacity(0.10), in: Capsule())
+        .background(color.opacity(0.075), in: RoundedRectangle(cornerRadius: 5))
         .overlay(
-            Capsule()
-                .strokeBorder(color.opacity(0.22), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(color.opacity(0.19), lineWidth: 0.8)
         )
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// Semantic pill badge for account subscription tiers (PRO, ULTRA, MAX, STARTER, FREE).
-struct PlanTierBadge: View {
-    let text: String
-    let p: Palette
-
-    var body: some View {
-        let upper = text.uppercased()
-        let (fg, bg, stroke): (Color, Color, Color) = {
-            if upper.contains("ULTRA") || upper.contains("MAX") || upper.contains("ENTERPRISE") {
-                return (Palette.hex(0x2B1600), p.amberFill, .clear)
-            }
-            if upper.contains("PRO") || upper.contains("PLUS") || upper.contains("TEAM") {
-                return (.white, p.accentBadgeFill, .clear)
-            }
-            if upper.contains("STARTER") || upper.contains("FREE") || upper.contains("LIMIT") {
-                return (p.red, p.red.opacity(p.dark ? 0.16 : 0.10), p.red.opacity(p.dark ? 0.34 : 0.24))
-            }
-            return (p.secondary, p.elevated, p.border)
-        }()
-        Text(text)
-            .font(WatchTypography.monoMicro.weight(.bold))
-            .tracking(0.2)
-            .lineLimit(1)
-            .padding(.horizontal, 7.5)
-            .padding(.vertical, 2.5)
-            .foregroundStyle(fg)
-            .background(bg, in: Capsule())
-            .overlay(Capsule().strokeBorder(stroke, lineWidth: 0.8))
     }
 }
 
