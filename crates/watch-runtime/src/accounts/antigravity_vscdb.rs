@@ -478,6 +478,7 @@ pub fn inject_vscdb_account_atomic(
     account: &AntigravityStoredAccount,
     effective_expiry_timestamp: i64,
     service_machine_id: &str,
+    now_secs: i64,
 ) -> Result<VscdbBackup> {
     let existed_before = db_path.is_file();
     if let Some(parent) = db_path.parent() {
@@ -502,12 +503,17 @@ pub fn inject_vscdb_account_atomic(
         .unwrap_or_default();
     let mut cleaned_topic = remove_unified_topic_entry(&prev_topic, "oauthTokenInfoSentinelKey");
     cleaned_topic = remove_unified_topic_entry(&cleaned_topic, "authStateWithContextSentinelKey");
+    let id_token_for_db = if account.unified_oauth {
+        None
+    } else {
+        super::antigravity::fresh_id_token_for_write(account.id_token.as_deref(), now_secs)
+    };
     let oauth_info = create_oauth_info_with_metadata(
         &account.access_token,
         &account.refresh_token,
         effective_expiry_timestamp,
         account.is_gcp_tos,
-        account.id_token.as_deref(),
+        id_token_for_db,
     );
     cleaned_topic.extend(create_unified_topic_entry(
         "oauthTokenInfoSentinelKey",
@@ -532,8 +538,12 @@ pub fn inject_vscdb_account_atomic(
         sql_text(&oauth_topic_b64)
     ));
     if !same_email {
-        // Keep `USER_STATUS_KEY` untouched so Language Server dynamically syncs full tier/credits/models,
-        // and clear `AUTH_SYNC_KEY` when switching across accounts.
+        // Drop stale previous-account userStatus & authSync so Language Server
+        // never displays or binds the previous account across switches.
+        sql.push_str(&format!(
+            "DELETE FROM ItemTable WHERE key = {};\n",
+            sql_text(USER_STATUS_KEY)
+        ));
         sql.push_str(&format!(
             "DELETE FROM ItemTable WHERE key = {};\n",
             sql_text(AUTH_SYNC_KEY)

@@ -11,6 +11,7 @@ use uuid::Uuid;
 pub mod desktop_groups;
 const CHANNEL_PROCESSES_KEY: &str = "channel_processes_v1";
 pub(crate) const PREARMED_LAUNCH_AT_KEY: &str = "prearmed_launch_at";
+pub(crate) const PREARMED_LAUNCH_TTL: f64 = 15.0;
 
 pub struct SessionStore {
     pub storage: StateStore,
@@ -232,7 +233,7 @@ impl SessionStore {
                                 if processes.is_empty()
                                     && now.is_finite()
                                     && prearmed_at.is_finite()
-                                    && (now - prearmed_at) > 15.0
+                                    && (now - prearmed_at) > PREARMED_LAUNCH_TTL
                                 {
                                     false
                                 } else {

@@ -866,6 +866,63 @@ mod logging_tests {
     }
 
     #[test]
+    fn prearmed_launch_session_survives_first_managed_process_until_ttl_and_rejects_unmanaged() {
+        let now = 1_800_000_000.0;
+        let root = std::env::temp_dir().join(format!("cw-sup-prearm-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let storage = StateStore::new(Paths::new(root).unwrap());
+        let mut supervisor =
+            ChannelSupervisor::new_with_config(storage.clone(), Config::default_for_new_install(), None, None, None)
+                .unwrap();
+        let proc_token =
+            BoundProcessToken::with_system_identity(9200, 501, 900, 1, ProcessRole::DesktopMain)
+                .with_audit_token([501, 501, 20, 501, 20, 9200, 0, 22]);
+        let prearmed: session::Session = serde_json::from_value(json!({
+            "schema": 1,
+            "state": "active",
+            "session_id": "prearm-agy",
+            "baseline": {"ip": "1.1.1.1", "country": "JP", "observed_at": now, "source": "fixture"},
+            "context_id": "ctx-prearm",
+            crate::session_store::PREARMED_LAUNCH_AT_KEY: now,
+        }))
+        .unwrap();
+        storage
+            .atomic_json(&storage.paths.session_for("antigravity"), &json!(prearmed))
+            .unwrap();
+        supervisor.tracks.get_mut("antigravity").unwrap().processes = vec![proc_token.clone()];
+
+        // Managed process within TTL keeps the prearmed Active session so first packets pass.
+        assert_eq!(
+            supervisor
+                .load_channel_session("antigravity", now + 2.0)
+                .unwrap()
+                .map(|s| s.session_id),
+            Some("prearm-agy".to_string())
+        );
+
+        // Purely unmanaged external process must never borrow a prearmed session.
+        supervisor
+            .unmanaged_member_pids
+            .insert("antigravity".into(), [9200].into_iter().collect());
+        assert!(supervisor
+            .load_channel_session("antigravity", now + 2.0)
+            .unwrap()
+            .is_none());
+
+        // Expired prearm must never be reused even for a managed process.
+        supervisor.unmanaged_member_pids.remove("antigravity");
+        assert!(supervisor
+            .load_channel_session(
+                "antigravity",
+                now + crate::session_store::PREARMED_LAUNCH_TTL + 1.0,
+            )
+            .unwrap()
+            .is_none());
+
+        let _ = fs::remove_dir_all(supervisor.storage.paths.home);
+    }
+
+    #[test]
     fn transient_inventory_incomplete_restores_permitted_without_audit_while_masked_revocation_requires_audit() {
         let now = 1_800_000_000.0;
         let (mut supervisor, proc_token, active_session, _) =
@@ -3035,6 +3092,26 @@ impl ChannelSupervisor {
             } else if !track.processes.is_empty() && !session.desktop_members()?.iter().any(|d|
                 track.processes.iter().any(|p| p.pid == d.pid && p.start_seconds == d.start_seconds
                     && p.start_microseconds == d.start_microseconds)) {
+                let prearmed_for_managed = session.state == Phase::Active
+                    && session.launcher.is_none()
+                    && session
+                        .extra
+                        .get(crate::session_store::PREARMED_LAUNCH_AT_KEY)
+                        .and_then(Value::as_f64)
+                        .is_some_and(|at| {
+                            now.is_finite()
+                                && at.is_finite()
+                                && (0.0..=crate::session_store::PREARMED_LAUNCH_TTL)
+                                    .contains(&(now - at))
+                        })
+                    && track.processes.iter().any(|p| {
+                        self.unmanaged_member_pids
+                            .get(family)
+                            .is_none_or(|unmanaged| !unmanaged.contains(&p.pid))
+                    });
+                if prearmed_for_managed {
+                    return Ok(current);
+                }
                 // A previous desktop's session is not a newly discovered CLI's
                 // permission; establish its own current identity and evidence.
                 return Ok(None);

@@ -2024,10 +2024,38 @@ pub struct AntigravitySwitchOptions {
     pub client_path_override: Option<String>,
 }
 
+pub(crate) fn fresh_id_token_for_write(id_token: Option<&str>, now_secs: i64) -> Option<&str> {
+    let trimmed = id_token.map(str::trim).filter(|s| !s.is_empty())?;
+    let claims = decode_jwt_claims(trimmed)?;
+    if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
+        if exp <= now_secs + 60 {
+            return None;
+        }
+    }
+    Some(trimmed)
+}
+
+fn strip_app_storage_onboarding_keys(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut doc: Value = serde_json::from_slice(raw).ok()?;
+    let obj = doc.as_object_mut()?;
+    let mut changed = false;
+    for key in [
+        "agy.onboarding.lastLoginUsername",
+        "agy.onboarding.lastLoginIsGcpTos",
+    ] {
+        changed |= obj.remove(key).is_some();
+    }
+    changed.then(|| serde_json::to_vec_pretty(&doc).ok()).flatten()
+}
+
+/// Serializes the system credential JSON matching Cockpit Tools v1.6.6 / Antigravity 2.43.0:
+/// - `unified` omits `id_token` and `token.scope` (589-byte shape).
+/// - `personal` omits `token.scope` and only keeps an unexpired `id_token` (1490-byte shape).
 fn build_system_credential_json(
     account: &AntigravityStoredAccount,
     unified: bool,
     effective_expiry_timestamp: i64,
+    now_secs: i64,
 ) -> String {
     let mut payload = json!({
         "token": {
@@ -2039,18 +2067,10 @@ fn build_system_credential_json(
         "auth_method": "consumer",
         "id_token_email": account.email.trim(),
     });
-    if let Some(ref idt) = account.id_token {
-        if !idt.trim().is_empty() {
-            payload["id_token"] = json!(idt.trim());
-        }
-    }
-    if let Some(ref sc) = account.granted_scopes {
-        if !sc.trim().is_empty() {
-            payload["token"]["scope"] = json!(sc.trim());
-        }
-    }
     if unified {
         payload["unified"] = json!(true);
+    } else if let Some(idt) = fresh_id_token_for_write(account.id_token.as_deref(), now_secs) {
+        payload["id_token"] = json!(idt);
     }
     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
 }
@@ -2270,7 +2290,7 @@ fn publish_shared_credentials_atomic(
         &account.access_token,
         now_secs,
     );
-    let payload = build_system_credential_json(account, unified, effective_expiry);
+    let payload = build_system_credential_json(account, unified, effective_expiry, now_secs);
 
     // Step A: Update IDE `state.vscdb` and (when present) Desktop `state.vscdb`
     let mut vscdb_backups: Vec<VscdbBackup> = Vec::new();
@@ -2281,6 +2301,7 @@ fn publish_shared_credentials_atomic(
             account,
             effective_expiry,
             &account.fingerprint.service_machine_id,
+            now_secs,
         )?;
         vscdb_backups.push(vb);
     }
@@ -2291,6 +2312,7 @@ fn publish_shared_credentials_atomic(
             account,
             effective_expiry,
             &account.fingerprint.service_machine_id,
+            now_secs,
         ) {
             Ok(vb) => vscdb_backups.push(vb),
             Err(err) => {
@@ -2300,29 +2322,40 @@ fn publish_shared_credentials_atomic(
         }
     }
 
-    // Step B: Stage atomic `~/.gemini/*` + `credential-user-scope` file updates
+    // Step B: Stage atomic `~/.gemini/*`, `credential-user-scope`, and `app_storage.json`
+    // updates, removing the opposite mode's stale files so unified/personal never collide.
     let mut file_ops: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
     let scope_file = desktop_profile_dir(home).join("credential-user-scope");
     if scope_file.is_file() {
         file_ops.push((scope_file, None));
     }
+    let app_storage = desktop_profile_dir(home).join("app_storage.json");
+    if let Ok(raw) = fs::read(&app_storage) {
+        if let Some(cleaned) = strip_app_storage_onboarding_keys(&raw) {
+            file_ops.push((app_storage, Some(cleaned)));
+        }
+    }
     let (desktop_cred_path, cli_cred_path) = if unified {
-        let dp = gemini.join(DESKTOP_UNIFIED_FILE);
         let cp = cli_dir.join(CLI_UNIFIED_TOKEN_FILE);
-        file_ops.push((dp.clone(), Some(payload.as_bytes().to_vec())));
+        file_ops.push((gemini.join(DESKTOP_UNIFIED_FILE), None));
+        file_ops.push((gemini.join(DESKTOP_FALLBACK_FILE), None));
+        file_ops.push((cli_dir.join(CLI_TOKEN_FILE), None));
         file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), Some(Vec::new())));
+        file_ops.push((gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER), None));
         file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
         file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), Some(Vec::new())));
-        (dp, cp)
+        (None, cp)
     } else {
         let dp = gemini.join(DESKTOP_FALLBACK_FILE);
         let cp = cli_dir.join(CLI_TOKEN_FILE);
         file_ops.push((dp.clone(), Some(payload.as_bytes().to_vec())));
+        file_ops.push((gemini.join(DESKTOP_UNIFIED_FILE), None));
         file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), None));
         file_ops.push((gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER), None));
         file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
+        file_ops.push((cli_dir.join(CLI_UNIFIED_TOKEN_FILE), None));
         file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), None));
-        (dp, cp)
+        (Some(dp), cp)
     };
 
     let files_backup = match FileChangesBackup::apply(file_ops) {
@@ -2333,12 +2366,34 @@ fn publish_shared_credentials_atomic(
         }
     };
 
-    // Step C: Update macOS Keychain (`service="gemini"`), unless forced file-only or keyring-unavailable marker is present
+    // Step C: Update macOS Keychain (`service="gemini"`) and remove the opposite mode's entry,
+    // snapshotting both entries beforehand so any failure rolls Keychain back cleanly.
     let skip_keychain = should_skip_keychain_storage(home);
-    let kc_user = if unified {
-        KEYCHAIN_UNIFIED_USER
+    let (kc_user, opposite_kc_user) = if unified {
+        (KEYCHAIN_UNIFIED_USER, KEYCHAIN_LEGACY_USER)
     } else {
-        KEYCHAIN_LEGACY_USER
+        (KEYCHAIN_LEGACY_USER, KEYCHAIN_UNIFIED_USER)
+    };
+    let prev_active_kc = (!skip_keychain).then(|| read_keychain_secret_explicit(kc_user)).flatten();
+    let prev_opposite_kc = (!skip_keychain)
+        .then(|| read_keychain_secret_explicit(opposite_kc_user))
+        .flatten();
+    let restore_keychain = || {
+        if skip_keychain {
+            return;
+        }
+        match prev_active_kc.as_deref() {
+            Some(old) => {
+                let _ = write_keychain_secret_explicit(kc_user, old);
+            }
+            None => delete_keychain_secret_explicit(kc_user),
+        }
+        match prev_opposite_kc.as_deref() {
+            Some(old) => {
+                let _ = write_keychain_secret_explicit(opposite_kc_user, old);
+            }
+            None => delete_keychain_secret_explicit(opposite_kc_user),
+        }
     };
     if !skip_keychain {
         if let Err(err) = write_keychain_secret_explicit(kc_user, &payload) {
@@ -2346,16 +2401,19 @@ fn publish_shared_credentials_atomic(
             rollback_vscdb_backups(&vscdb_backups);
             return Err(err);
         }
+        delete_keychain_secret_explicit(opposite_kc_user);
     }
 
     // Step D: Post-write readback verification across disk credential files & Keychain
     let readback_check = (|| -> Result<()> {
-        verify_written_credential_file(
-            &desktop_cred_path,
-            &account.refresh_token,
-            "desktop_readback",
-            now_secs,
-        )?;
+        if let Some(ref dp) = desktop_cred_path {
+            verify_written_credential_file(
+                dp,
+                &account.refresh_token,
+                "desktop_readback",
+                now_secs,
+            )?;
+        }
         verify_written_credential_file(
             &cli_cred_path,
             &account.refresh_token,
@@ -2386,6 +2444,7 @@ fn publish_shared_credentials_atomic(
         Ok(())
     })();
     if let Err(err) = readback_check {
+        restore_keychain();
         files_backup.rollback();
         rollback_vscdb_backups(&vscdb_backups);
         return Err(err);
@@ -2461,7 +2520,7 @@ fn prepare_isolated_cli_profile(
         &account.access_token,
         now_secs,
     );
-    let payload = build_system_credential_json(account, unified, effective_expiry);
+    let payload = build_system_credential_json(account, unified, effective_expiry, now_secs);
     let (active_name, inactive_name) = if unified {
         (CLI_UNIFIED_TOKEN_FILE, CLI_TOKEN_FILE)
     } else {

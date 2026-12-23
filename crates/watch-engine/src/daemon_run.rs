@@ -3235,7 +3235,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                                     || families_changed
                                     || proactive_renewal_due;
                                 if should_probe {
-                                    let probe_families: Vec<&str> = if active_set.is_empty() {
+                                    let probe_families: Vec<&str> = if active_set.is_empty() || proactive_renewal_due {
                                         families.clone()
                                     } else {
                                         families.iter().copied().filter(|f| active_set.contains(*f)).collect()
