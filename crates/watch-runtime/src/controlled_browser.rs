@@ -908,6 +908,8 @@ where
         .unwrap_or_else(|_| browser.executable.clone())
         .to_string_lossy()
         .into_owned();
+    let deny_ports =
+        crate::desktop_native::configured_local_proxy_deny_ports(storage, &config, &ctx.gateway_endpoint);
     let req = ControlledLaunchRequest {
         entry_id,
         target: spec.rep_target,
@@ -958,11 +960,15 @@ where
     if !config.timezone.trim().is_empty() {
         command.env("TZ", config.timezone.trim());
     }
-    let mut child = match command
+    command
         .arg("--launch-json")
         .arg(&req_json)
         .arg("--registration-socket")
-        .arg(&ctx.registration_socket)
+        .arg(&ctx.registration_socket);
+    for port in &deny_ports {
+        command.arg("--deny-port").arg(port.to_string());
+    }
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

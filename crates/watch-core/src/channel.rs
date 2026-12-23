@@ -277,6 +277,38 @@ impl ControlledPathEvidence {
     }
 }
 
+/// Marker carried by egress placeholders emitted when one controlled-path probe
+/// round could not complete. A placeholder never carries an IP/country and never
+/// grants permission; the supervisor may only use it to decide whether still-valid
+/// controlled evidence is kept for one more round.
+pub const TRANSIENT_PROBE_FAILURE_KEY: &str = "transient_probe_failure";
+
+/// The single producer format for a transient controlled-path probe failure.
+pub fn transient_probe_failure_egress(family: Option<&str>, code: &str, observed_at: f64) -> Value {
+    let mut value = serde_json::json!({
+        "state": "unknown",
+        "error": code,
+        "code": code,
+        "via_controlled_path": false,
+        "observed_at": observed_at,
+    });
+    value[TRANSIENT_PROBE_FAILURE_KEY] = Value::Bool(true);
+    if let Some(family) = family {
+        value["family"] = Value::String(family.to_owned());
+    }
+    value
+}
+
+/// True only for an explicitly marked probe-failure placeholder. Any payload that
+/// carries an observed exit (`ip` / `country`) or claims the controlled path is
+/// real evidence and must be judged as such.
+pub fn is_transient_probe_failure(value: &Value) -> bool {
+    value.get(TRANSIENT_PROBE_FAILURE_KEY).and_then(Value::as_bool) == Some(true)
+        && value.get("ip").is_none()
+        && value.get("country").is_none()
+        && value.get("via_controlled_path").and_then(Value::as_bool) != Some(true)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundProcessToken {
     pub pid: u32,
@@ -1171,6 +1203,22 @@ pub struct ProcessDispositionReceipt {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn transient_probe_failure_marker_only_matches_explicit_evidence_free_placeholders() {
+        let placeholder = transient_probe_failure_egress(Some("openai"), "controlled_probe_failed", 10.0);
+        assert!(is_transient_probe_failure(&placeholder));
+        assert_eq!(placeholder["family"], "openai");
+        assert!(ControlledPathEvidence::parse(&placeholder).is_none());
+        assert!(is_transient_probe_failure(&transient_probe_failure_egress(None, "x", 1.0)));
+        assert!(!is_transient_probe_failure(&json!({"state":"unknown","code":"legacy"})));
+        let mut with_exit = placeholder.clone();
+        with_exit["ip"] = json!("1.1.1.1");
+        assert!(!is_transient_probe_failure(&with_exit));
+        let mut claims_path = placeholder;
+        claims_path["via_controlled_path"] = json!(true);
+        assert!(!is_transient_probe_failure(&claims_path));
+    }
 
     fn policy(v: &str) -> PolicyVersion {
         PolicyVersion {

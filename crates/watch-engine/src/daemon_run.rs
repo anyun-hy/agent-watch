@@ -3242,11 +3242,13 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                                     };
                                     let (mut egress, mut local_guard) = match &round {
                                         Ok(round) => runtime.sample_guard_environment(&enforcer, &probe_families, round),
-                                        Err(error) => (probe_families.iter().map(|family| ((*family).to_owned(), json!({"state":"unknown","code":error.code}))).collect(),
+                                        Err(error) => (probe_families.iter().map(|family| ((*family).to_owned(),
+                                            agent_watch_core::channel::transient_probe_failure_egress(Some(family), &error.code, native::now()))).collect(),
                                             json!({"proxy":"unknown","tun":"unknown","code":error.code})),
                                     };
                                     if round.as_ref().is_ok_and(|round| !collector_rounds.unchanged(round, &runtime.storage.paths.watch().join("runtime/watch-engine"), Some(collector_owner_pid))) {
-                                        egress = probe_families.iter().map(|family| ((*family).to_owned(), json!({"state":"unknown","code":"process_observation_changed"}))).collect();
+                                        egress = probe_families.iter().map(|family| ((*family).to_owned(),
+                                            agent_watch_core::channel::transient_probe_failure_egress(Some(family), "process_observation_changed", native::now()))).collect();
                                         local_guard = json!({"proxy":"unknown","tun":"unknown","code":"process_observation_changed","process_observed_at":observed_at});
                                     }
                                     let observed_at = observed_at.min(local_guard["environment_observed_at"].as_f64().unwrap_or(observed_at));

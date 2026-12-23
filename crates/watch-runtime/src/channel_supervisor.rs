@@ -95,6 +95,13 @@ pub fn async_audit_retry_delay(failures: u32) -> f64 {
     }
 }
 pub const MAX_PERSISTED_EVENTS: usize = 64;
+/// Consecutive transient controlled-path probe failures tolerated while the
+/// previous controlled evidence is still valid; the next one revokes.
+pub const MAX_TOLERATED_TRANSIENT_EGRESS_FAILURES: u32 = 1;
+/// After a tolerated probe failure, request a fresh controlled-path probe this
+/// soon (subject to the authority loop's existing request cooldown) instead of
+/// waiting for the regular `2/3 * GUARD_EGRESS_TTL` renewal.
+pub const TRANSIENT_EGRESS_REPROBE_DELAY_SECONDS: f64 = 2.0;
 
 #[cfg(test)]
 mod logging_tests {
@@ -660,6 +667,278 @@ mod logging_tests {
             "invalid_session", "non-contention failures must remain visible");
     }
 
+    fn active_openai_supervisor_for_v4_tests(
+        now: f64,
+    ) -> (ChannelSupervisor, BoundProcessToken, session::Session, Value) {
+        use agent_watch_core::vpn::{ObservationConsistency, ObservedField, UpstreamProtocol};
+        let root = std::env::temp_dir().join(format!("cw-sup-v4-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let storage = StateStore::new(Paths::new(root).unwrap());
+        let enforcer = Arc::new(crate::channel_enforcer::LocalTunnelEnforcer::new("v4-fixture"));
+        enforcer.set_local_proxy_ready(true, now).unwrap();
+        enforcer.configure_seatbelt_backend(true, now).unwrap();
+        let mut config = Config::default_for_new_install();
+        config.proxy_url = "http://127.0.0.1:7890".into();
+        config.vpn_expectation = Some(VpnExpectation {
+            configured: true,
+            proxy_mode: "tag".into(),
+            proxy_url: "http://127.0.0.1:7890".into(),
+            proxy_group: "GLOBAL".into(),
+            running_mode: Some("global".into()),
+            require_tun: Some(true),
+            require_system_proxy: None,
+            expected_node: Some("JP-Node".into()),
+            expected_chain: vec![],
+            expected_rules_digest: None,
+        });
+        let mut supervisor = ChannelSupervisor::new_with_config(
+            storage.clone(),
+            config,
+            None,
+            Some(enforcer),
+            None,
+        )
+        .unwrap();
+        let policy_version = supervisor.saved_policy_version().clone();
+        let vpn_epoch = VpnEpoch::new("vpn-obs-v4", 1);
+        let obs = VpnObservation {
+            source: "tag".into(),
+            source_instance: Some("pid:100:1:0".into()),
+            source_revision: Some("sel:v4".into()),
+            upstream_endpoint: Some("http://127.0.0.1:7890".into()),
+            upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+            running_mode: ObservedField::Known("global".into()),
+            tun_enabled: ObservedField::Known(true),
+            system_proxy_enabled: ObservedField::Known(false),
+            selected_group: ObservedField::Known("GLOBAL".into()),
+            selected_node: ObservedField::Known("JP-Node".into()),
+            proxy_chain: ObservedField::Known(vec!["GLOBAL".into(), "JP-Node".into()]),
+            rules_digest: ObservedField::Unknown("controller_rules_not_sampled".into()),
+            sample_started_at: now,
+            observed_at: now,
+            valid_until: now + 60.0,
+            consistency: ObservationConsistency::BoundaryVerified,
+            source_error: None,
+            sample_seq: 1,
+            epoch: vpn_epoch.clone(),
+        };
+        supervisor
+            .handle_event(SupervisionEvent::VpnObservationUpdated {
+                observation: obs,
+                observed_at: now,
+            })
+            .unwrap();
+        let proc_token =
+            BoundProcessToken::with_system_identity(8100, 501, 900, 1, ProcessRole::DesktopMain)
+                .with_audit_token([501, 501, 20, 501, 20, 8100, 0, 11]);
+        let active_session: session::Session = serde_json::from_value(json!({
+            "schema": 1,
+            "state": "active",
+            "session_id": "v4-openai-session",
+            "baseline": {"ip": "1.1.1.1", "country": "JP", "observed_at": now, "source": "fixture"},
+            "context_id": "ctx-v4",
+            "channel_processes_v1": [proc_token.clone()],
+        }))
+        .unwrap();
+        storage
+            .atomic_json(&storage.paths.session_for("openai"), &json!(active_session))
+            .unwrap();
+        let valid_egress = json!({
+            "ip": "1.1.1.1",
+            "country": "JP",
+            "observed_at": now,
+            "family": "openai",
+            "upstream_endpoint": "http://127.0.0.1:7890",
+            "policy_version": policy_version,
+            "context_id": "ctx-v4",
+            "via_controlled_path": true,
+            "backend": "seatbelt",
+            "vpn_epoch": vpn_epoch,
+        });
+        // Feed valid controlled egress before binding processes so the active
+        // session on disk is never locked for missing evidence during setup.
+        supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: json!({"families": {"openai": valid_egress.clone()}}),
+                local_guard: json!({"proxy": "ok", "tun": "ok"}),
+                observed_at: now,
+            })
+            .unwrap();
+        let snap = supervisor
+            .handle_event(SupervisionEvent::ProcessInventoryUpdated {
+                family: "openai".into(),
+                desktops: vec![(
+                    Desktop {
+                        pid: 8100,
+                        start_seconds: 900,
+                        start_microseconds: 1,
+                    },
+                    true,
+                    "fixture".into(),
+                )],
+                processes: vec![proc_token.clone()],
+                observed_at: now,
+            })
+            .unwrap();
+        assert_eq!(snap.families["openai"].permit_state, ChannelPermitState::Permitted);
+        (supervisor, proc_token, active_session, valid_egress)
+    }
+
+    #[test]
+    fn single_transient_egress_unknown_preserves_valid_evidence_but_second_revokes() {
+        use agent_watch_core::channel::transient_probe_failure_egress;
+        let now = 1_800_000_000.0;
+        let (mut supervisor, _, _, mut valid_egress) = active_openai_supervisor_for_v4_tests(now);
+        let unknown_probe =
+            transient_probe_failure_egress(Some("openai"), "controlled_probe_failed", now + 1.0);
+        let after_first = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: json!({"families": {"openai": unknown_probe}}),
+                local_guard: json!({"proxy": "ok", "tun": "ok"}),
+                observed_at: now + 1.0,
+            })
+            .unwrap();
+        assert_eq!(after_first.families["openai"].permit_state, ChannelPermitState::Permitted);
+        assert_eq!(supervisor.tracks["openai"].consecutive_egress_unknown, 1);
+        assert_eq!(supervisor.tracks["openai"].transient_egress_failure_at, Some(now + 1.0));
+        assert!(
+            supervisor
+                .next_proactive_egress_renewal_at()
+                .is_some_and(|due| due <= now + 1.0 + TRANSIENT_EGRESS_REPROBE_DELAY_SECONDS),
+            "a tolerated failure must request a prompt re-probe instead of the regular renewal"
+        );
+
+        // A valid sample resets the transient streak and the re-probe request.
+        valid_egress["observed_at"] = json!(now + 2.0);
+        let after_valid = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: json!({"families": {"openai": valid_egress}}),
+                local_guard: json!({"proxy": "ok", "tun": "ok"}),
+                observed_at: now + 2.0,
+            })
+            .unwrap();
+        assert_eq!(after_valid.families["openai"].permit_state, ChannelPermitState::Permitted);
+        assert_eq!(supervisor.tracks["openai"].consecutive_egress_unknown, 0);
+        assert!(supervisor.tracks["openai"].transient_egress_failure_at.is_none());
+
+        // Combined single `process_observation_changed` round also stays Permitted.
+        let proc_changed_egress =
+            transient_probe_failure_egress(Some("openai"), "process_observation_changed", now + 3.0);
+        let proc_changed_guard = json!({"proxy": "unknown", "tun": "unknown", "code": "process_observation_changed"});
+        let after_combined = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: json!({"families": {"openai": proc_changed_egress.clone()}}),
+                local_guard: proc_changed_guard,
+                observed_at: now + 3.0,
+            })
+            .unwrap();
+        assert_eq!(after_combined.families["openai"].permit_state, ChannelPermitState::Permitted);
+        assert_eq!(supervisor.tracks["openai"].consecutive_egress_unknown, 1);
+
+        // The next consecutive placeholder exceeds the budget and fails closed.
+        let after_second = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: json!({"families": {"openai": proc_changed_egress}}),
+                local_guard: json!({"proxy": "ok", "tun": "ok"}),
+                observed_at: now + 4.0,
+            })
+            .unwrap();
+        assert_eq!(after_second.families["openai"].permit_state, ChannelPermitState::Revoked);
+        assert_eq!(after_second.families["openai"].reason_code, "evidence_not_from_controlled_path");
+        let _ = fs::remove_dir_all(supervisor.storage.paths.home);
+    }
+
+    #[test]
+    fn unmarked_unknown_egress_is_never_tolerated() {
+        let now = 1_800_000_000.0;
+        let (mut supervisor, _, _, _) = active_openai_supervisor_for_v4_tests(now);
+        let snap = supervisor
+            .handle_event(SupervisionEvent::EnvironmentUpdated {
+                egress: json!({"families": {"openai": {"state": "unknown", "code": "legacy_placeholder"}}}),
+                local_guard: json!({"proxy": "ok", "tun": "ok"}),
+                observed_at: now + 1.0,
+            })
+            .unwrap();
+        assert_eq!(snap.families["openai"].permit_state, ChannelPermitState::Revoked);
+        assert_eq!(snap.families["openai"].reason_code, "evidence_not_from_controlled_path");
+        assert_eq!(supervisor.tracks["openai"].consecutive_egress_unknown, 0);
+        let _ = fs::remove_dir_all(supervisor.storage.paths.home);
+    }
+
+    #[test]
+    fn transient_inventory_incomplete_restores_permitted_without_audit_while_masked_revocation_requires_audit() {
+        let now = 1_800_000_000.0;
+        let (mut supervisor, proc_token, active_session, _) =
+            active_openai_supervisor_for_v4_tests(now);
+        let desktops = vec![(
+            Desktop {
+                pid: 8100,
+                start_seconds: 900,
+                start_microseconds: 1,
+            },
+            true,
+            "fixture".into(),
+        )];
+
+        // Pure inventory jitter from Permitted -> Revoked -> Permitted restores directly.
+        let revoked = supervisor
+            .handle_event(SupervisionEvent::ProcessInventoryUnavailable {
+                family: "openai".into(),
+                observed_at: now + 1.0,
+            })
+            .unwrap();
+        assert_eq!(revoked.families["openai"].permit_state, ChannelPermitState::Revoked);
+        assert_eq!(revoked.families["openai"].reason_code, "channel_inventory_incomplete");
+        assert!(supervisor.tracks["openai"].revoked_only_by_inventory);
+
+        let restored = supervisor
+            .handle_event(SupervisionEvent::ProcessInventoryUpdated {
+                family: "openai".into(),
+                desktops: desktops.clone(),
+                processes: vec![proc_token.clone()],
+                observed_at: now + 1.5,
+            })
+            .unwrap();
+        assert_eq!(restored.families["openai"].permit_state, ChannelPermitState::Permitted);
+        assert_eq!(restored.families["openai"].reason_code, "active");
+        assert!(!supervisor.tracks["openai"].revoked_only_by_inventory);
+
+        // An inventory blip during an earlier non-inventory revocation must NOT mask it.
+        supervisor
+            .issue_family_command(
+                "openai",
+                Some(&active_session),
+                ChannelPermitState::Revoked,
+                "egress_evidence_expired",
+                now + 2.0,
+            )
+            .unwrap();
+        assert!(!supervisor.tracks["openai"].revoked_only_by_inventory);
+        let masked = supervisor
+            .handle_event(SupervisionEvent::ProcessInventoryUnavailable {
+                family: "openai".into(),
+                observed_at: now + 2.1,
+            })
+            .unwrap();
+        assert_eq!(masked.families["openai"].reason_code, "channel_inventory_incomplete");
+        assert!(!supervisor.tracks["openai"].revoked_only_by_inventory);
+
+        let after_inventory = supervisor
+            .handle_event(SupervisionEvent::ProcessInventoryUpdated {
+                family: "openai".into(),
+                desktops,
+                processes: vec![proc_token],
+                observed_at: now + 2.5,
+            })
+            .unwrap();
+        assert_eq!(after_inventory.families["openai"].permit_state, ChannelPermitState::Revoked);
+        assert_eq!(
+            after_inventory.families["openai"].reason_code,
+            "awaiting_recovery_verification"
+        );
+        let _ = fs::remove_dir_all(supervisor.storage.paths.home);
+    }
+
     #[test]
     fn recovery_session_transaction_rejects_busy_changed_risk_and_failed_persistence() {
         let now = 1_800_000_000.0;
@@ -980,6 +1259,11 @@ struct FamilyRuntimeTrack {
     audit_retry_not_before: Option<f64>,
     audit_last_failure_code: Option<String>,
     consecutive_local_guard_unknown: u32,
+    consecutive_egress_unknown: u32,
+    /// When the first tolerated probe failure of the current streak was seen;
+    /// drives a prompt re-probe instead of waiting for the regular renewal.
+    transient_egress_failure_at: Option<f64>,
+    revoked_only_by_inventory: bool,
 }
 const MAX_PROCESS_BATCH_RECORDS: usize = 8;
 
@@ -1011,6 +1295,9 @@ impl FamilyRuntimeTrack {
             audit_retry_not_before: None,
             audit_last_failure_code: None,
             consecutive_local_guard_unknown: 0,
+            consecutive_egress_unknown: 0,
+            transient_egress_failure_at: None,
+            revoked_only_by_inventory: false,
         }
     }
 
@@ -1024,6 +1311,11 @@ impl FamilyRuntimeTrack {
             return true;
         }
         changed
+    }
+
+    fn clear_transient_egress_failures(&mut self) {
+        self.consecutive_egress_unknown = 0;
+        self.transient_egress_failure_at = None;
     }
 
     fn cancel_audit(&mut self) {
@@ -1828,6 +2120,7 @@ impl ChannelSupervisor {
                 if let Some(track) = self.tracks.get_mut(&family) {
                     track.permit_generation = track.permit_generation.saturating_add(1);
                     track.latest_receipt = None;
+                    track.revoked_only_by_inventory = false;
                     track.end_process_authority();
                     track.policy_sync_state = PolicySyncState::PendingApply;
                 }
@@ -2212,6 +2505,10 @@ impl ChannelSupervisor {
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     if let Some(track) = self.tracks.get_mut(&family) {
+                        if epoch_changed || obs_node_changed {
+                            track.clear_transient_egress_failures();
+                            track.revoked_only_by_inventory = false;
+                        }
                         if epoch_changed {
                             track.cancel_audit();
                             track.audit_retry_count = 0;
@@ -2239,7 +2536,11 @@ impl ChannelSupervisor {
                 for family in family_ids {
                     if let Some(track) = self.tracks.get_mut(&family) {
                         track.cancel_audit();
-                        if newly_unavailable { track.evidence_invalidated_at = Some(now); }
+                        if newly_unavailable {
+                            track.clear_transient_egress_failures();
+                            track.revoked_only_by_inventory = false;
+                            track.evidence_invalidated_at = Some(now);
+                        }
                     }
                     self.evaluate_family(&family, now)?;
                 }
@@ -2259,6 +2560,8 @@ impl ChannelSupervisor {
                         track.audit_retry_not_before = None;
                         track.audit_last_failure_code = None;
                         track.consecutive_local_guard_unknown = 0;
+                        track.clear_transient_egress_failures();
+                        track.revoked_only_by_inventory = false;
                         if let Some(permit) = track.current_permit.as_mut() {
                             permit.state = ChannelPermitState::Revoked;
                             permit.reason_code = "network_context_changed".into();
@@ -2276,21 +2579,6 @@ impl ChannelSupervisor {
                 local_guard,
                 ..
             } => {
-                let measured_family = egress["family"].as_str().unwrap_or("*");
-                if measured_family == "*" {
-                    self.sync_live_egress_from_raw(&egress, None, now);
-                }
-                if let Some(families) = egress["families"].as_object() {
-                    for (family, evidence) in families {
-                        if PolicyCatalog::family(family).is_some() {
-                            self.latest_egress.insert(family.clone(), evidence.clone());
-                        }
-                    }
-                } else if measured_family == "*" {
-                    for family in self.tracks.keys() { self.latest_egress.insert(family.clone(), egress.clone()); }
-                } else {
-                    self.latest_egress.insert(measured_family.to_string(), egress);
-                }
                 let tun_required_by_guard = if self.config.effective_vpn_source_mode()
                     == agent_watch_core::vpn_profile::VpnSourceMode::Managed
                 {
@@ -2305,6 +2593,53 @@ impl ChannelSupervisor {
                     && (!tun_required_by_guard || local_guard["tun"] == "ok");
                 let local_guard_fail = local_guard["proxy"] == "fail"
                     || (tun_required_by_guard && local_guard["tun"] == "fail");
+                let local_guard_ctx = local_guard["context_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let vpn_matched_now = self
+                    .compute_vpn_match(now)
+                    .is_none_or(|vm| vm.is_matched());
+                let measured_family = egress["family"].as_str().unwrap_or("*").to_owned();
+                if measured_family == "*" {
+                    self.sync_live_egress_from_raw(&egress, None, now);
+                }
+                if let Some(families) = egress["families"].as_object() {
+                    for (family, evidence) in families {
+                        if PolicyCatalog::family(family).is_some() {
+                            self.update_family_egress(
+                                family,
+                                evidence.clone(),
+                                local_guard_fail,
+                                vpn_matched_now,
+                                local_guard_ctx.as_deref(),
+                                now,
+                            );
+                        }
+                    }
+                } else if measured_family == "*" {
+                    let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
+                    for family in family_ids {
+                        self.update_family_egress(
+                            &family,
+                            egress.clone(),
+                            local_guard_fail,
+                            vpn_matched_now,
+                            local_guard_ctx.as_deref(),
+                            now,
+                        );
+                    }
+                } else {
+                    self.update_family_egress(
+                        &measured_family,
+                        egress,
+                        local_guard_fail,
+                        vpn_matched_now,
+                        local_guard_ctx.as_deref(),
+                        now,
+                    );
+                }
                 self.latest_local_guard = local_guard;
                 self.latest_local_guard_at = Some(source_at);
                 self.latest_environment_at = Some(source_at);
@@ -2462,6 +2797,7 @@ impl ChannelSupervisor {
                             track.audit_retry_count = 0;
                             track.audit_retry_not_before = None;
                             track.audit_last_failure_code = None;
+                            track.revoked_only_by_inventory = false;
                         }
                     }
                     self.evaluate_family(&family, now)?;
@@ -2545,6 +2881,145 @@ impl ChannelSupervisor {
             self.publish(&snap);
         }
         Ok(snap)
+    }
+
+    fn update_family_egress(
+        &mut self,
+        family: &str,
+        evidence: Value,
+        local_guard_fail: bool,
+        vpn_matched_now: bool,
+        local_guard_ctx: Option<&str>,
+        now: f64,
+    ) {
+        let is_transient = agent_watch_core::channel::is_transient_probe_failure(&evidence);
+        let can_tolerate = is_transient
+            && self.should_tolerate_transient_probe_failure(
+                family,
+                local_guard_fail,
+                vpn_matched_now,
+                local_guard_ctx,
+                now,
+            );
+        let inner_code = || {
+            evidence
+                .get("error")
+                .or_else(|| evidence.get("code"))
+                .and_then(Value::as_str)
+                .filter(|code| !code.trim().is_empty())
+                .unwrap_or("controlled_probe_failed")
+        };
+        if can_tolerate {
+            let streak = self.tracks.get_mut(family).map_or(0, |track| {
+                track.consecutive_egress_unknown = track.consecutive_egress_unknown.saturating_add(1);
+                track.transient_egress_failure_at.get_or_insert(now);
+                track.consecutive_egress_unknown
+            });
+            if streak <= MAX_TOLERATED_TRANSIENT_EGRESS_FAILURES {
+                if let Some(logger) = &self.diagnostics {
+                    let code = inner_code();
+                    let mut diagnostic =
+                        self.diagnostic(Some(family), "egress_probe_transient_unknown");
+                    diagnostic.state = Some("forwarding".into());
+                    diagnostic.reason_code = Some(code.to_string());
+                    diagnostic.failure = Some(
+                        crate::channel_diagnostics::DiagnosticFailure::from_error(
+                            &CoreError::new(
+                                code,
+                                "受控出口单次采样未确认，保留有效证据并尽快复核",
+                            ),
+                        ),
+                    );
+                    logger.record(diagnostic, now);
+                }
+                return;
+            }
+        }
+        let currently_permitted = self
+            .tracks
+            .get(family)
+            .and_then(|t| t.current_permit.as_ref())
+            .is_some_and(|p| p.state == ChannelPermitState::Permitted);
+        if currently_permitted && evidence.get("state").and_then(Value::as_str) == Some("unknown") {
+            if let Some(logger) = &self.diagnostics {
+                let code = inner_code();
+                let message = if can_tolerate {
+                    "受控出口连续采样未确认，撤回许可并进入复核"
+                } else if is_transient {
+                    "受控出口采样未确认且不满足容错条件，撤回许可并进入复核"
+                } else {
+                    "受控出口采样异常（非瞬时），立即撤回许可并进入复核"
+                };
+                let mut diagnostic = self.diagnostic(Some(family), "egress_probe_not_tolerated");
+                diagnostic.state = Some("revoked".into());
+                diagnostic.reason_code = Some(code.to_string());
+                diagnostic.failure = Some(
+                    crate::channel_diagnostics::DiagnosticFailure::from_error(&CoreError::new(
+                        code, message,
+                    )),
+                );
+                logger.record(diagnostic, now);
+            }
+        }
+        if let Some(track) = self.tracks.get_mut(family) {
+            track.clear_transient_egress_failures();
+        }
+        self.latest_egress.insert(family.to_string(), evidence);
+    }
+
+    /// A probe-failure placeholder may keep the previous evidence only while the
+    /// channel is already forwarding on still-valid controlled evidence for the
+    /// same session context, policy, upstream and VPN epoch.
+    fn should_tolerate_transient_probe_failure(
+        &self,
+        family: &str,
+        local_guard_fail: bool,
+        vpn_matched_now: bool,
+        local_guard_ctx: Option<&str>,
+        now: f64,
+    ) -> bool {
+        let currently_permitted = self
+            .tracks
+            .get(family)
+            .and_then(|t| t.current_permit.as_ref())
+            .is_some_and(|p| p.state == ChannelPermitState::Permitted);
+        if !currently_permitted || local_guard_fail || !vpn_matched_now {
+            return false;
+        }
+        let Some(spec) = PolicyCatalog::family(family) else {
+            return false;
+        };
+        // Same session view as `evaluate_family`, including process binding.
+        let active_session_ctx = self
+            .load_channel_session(spec.id, now)
+            .ok()
+            .flatten()
+            .filter(|s| s.state == Phase::Active)
+            .map(|s| s.context_id)
+            .filter(|ctx| !ctx.is_empty());
+        if matches!(
+            (active_session_ctx.as_deref(), local_guard_ctx),
+            (Some(session_ctx), Some(guard_ctx)) if session_ctx != guard_ctx
+        ) {
+            return false;
+        }
+        let expected_ctx = active_session_ctx.as_deref().or(local_guard_ctx);
+        let expected_vpn_epoch = self.latest_vpn_observation.as_ref().map(|o| &o.epoch);
+        self.latest_egress.get(family).is_some_and(|existing| {
+            Egress::fresh(existing, now, session::GUARD_EGRESS_TTL).is_some()
+                && ControlledPathEvidence::parse(existing).is_some_and(|ev| {
+                    ev.matches_path_with_vpn(
+                        family,
+                        &self.upstream_endpoint,
+                        &self.saved_policy_version,
+                        expected_ctx,
+                        expected_vpn_epoch,
+                        now,
+                        session::GUARD_EGRESS_TTL,
+                    )
+                    .is_ok()
+                })
+        })
     }
 
     fn load_channel_session(&self, family: &'static str, now: f64) -> Result<Option<session::Session>> {
@@ -3210,9 +3685,29 @@ impl ChannelSupervisor {
                 .and_then(|t| t.current_permit.as_ref())
                 .is_some_and(|p| p.state == ChannelPermitState::Revoked);
             if s.state == Phase::Active && !s.group_rechecking() {
-                // If previously revoked, do NOT automatically transition back to
-                // Permitted without fresh post-revocation recovery verification!
-                if was_revoked {
+                let current_vpn_epoch = self.latest_vpn_observation.as_ref().map(|o| &o.epoch);
+                let expected_ctx = (!s.context_id.is_empty()).then_some(s.context_id.as_str());
+                let expected_ip = (!s.baseline.ip.is_empty()).then_some(s.baseline.ip.as_str());
+                let can_restore_from_inventory_jitter = was_revoked
+                    && self.tracks.get(family).is_some_and(|t| {
+                        t.revoked_only_by_inventory
+                            && t.current_permit.as_ref().is_some_and(|p| {
+                                p.reason_code == "channel_inventory_incomplete"
+                                    && p.session_id.as_deref() == Some(s.session_id.as_str())
+                                    && p.policy_version == self.saved_policy_version
+                                    && p.context_id.as_deref() == expected_ctx
+                                    && p.baseline_ip.as_deref() == expected_ip
+                                    && p.vpn_epoch.as_ref() == current_vpn_epoch
+                            })
+                    })
+                    && local_guard_ok
+                    && evidence_valid
+                    && path_matches_err.is_none();
+                // If previously revoked (other than a transient inventory glitch while
+                // the session, policy, VPN epoch, and controlled evidence stayed intact),
+                // do NOT automatically transition back to Permitted without fresh
+                // post-revocation recovery verification!
+                if was_revoked && !can_restore_from_inventory_jitter {
                     self.request_async_audit_if_needed(family, Some(s.session_id.clone()), audit_context_id.clone(), now);
                     (
                         ChannelPermitState::Revoked,
@@ -3530,6 +4025,9 @@ impl ChannelSupervisor {
             }
         }
         if Egress::fresh(&egress, now, session::GUARD_EGRESS_TTL).is_some() {
+            if let Some(track) = self.tracks.get_mut(family) {
+                track.clear_transient_egress_failures();
+            }
             self.latest_egress.insert(family.to_string(), egress.clone());
             self.sync_live_egress_from_raw(&egress, Some(&audit), now);
         }
@@ -3959,6 +4457,18 @@ impl ChannelSupervisor {
                 track.revoked_at = Some(now);
                 track.evidence_invalidated_at = Some(now);
             }
+            if effective_desired_state == ChannelPermitState::Revoked
+                && effective_reason == "channel_inventory_incomplete"
+            {
+                let was_permitted = track
+                    .current_permit
+                    .as_ref()
+                    .is_some_and(|p| p.state == ChannelPermitState::Permitted);
+                track.revoked_only_by_inventory =
+                    !session_changed && (was_permitted || track.revoked_only_by_inventory);
+            } else {
+                track.revoked_only_by_inventory = false;
+            }
             track.session_id = session_id.clone();
             track.command_seq = track.command_seq.saturating_add(1);
             (track.permit_generation, track.command_seq)
@@ -4103,7 +4613,11 @@ impl ChannelSupervisor {
                 .and_then(|raw| raw.get("observed_at").and_then(Value::as_f64))
                 .filter(|at| at.is_finite() && *at > 0.0)
                 .map(|at| at + lead_interval);
-            if let Some(at) = due {
+            let reprobe = track
+                .transient_egress_failure_at
+                .filter(|at| at.is_finite() && *at > 0.0)
+                .map(|at| at + TRANSIENT_EGRESS_REPROBE_DELAY_SECONDS);
+            for at in [due, reprobe].into_iter().flatten() {
                 earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
             }
         }

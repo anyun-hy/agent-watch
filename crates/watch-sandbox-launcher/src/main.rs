@@ -95,6 +95,28 @@ fn target_app_unix_socket_dirs(req: &ControlledLaunchRequest) -> Vec<String> {
 
 const BYPASS_SHIM_TOOLS: [&str; 4] = ["open", "osascript", "docker", "open-browser"];
 
+/// Loopback hosts kept off the proxy path so local app bridges (e.g. Antigravity's
+/// `language_server` Hub UI, OAuth loopback callbacks, local MCP loopback sockets)
+/// stay direct. Seatbelt still denies the well-known local proxy ports plus every
+/// configured proxy port passed via `--deny-port`.
+const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
+const LOOPBACK_BYPASS_PLACEHOLDER: &str = "__WATCH_LOOPBACK_BYPASS_LIST__";
+
+/// `NO_PROXY` form consumed by Node / curl style clients.
+fn loopback_no_proxy() -> String {
+    LOOPBACK_HOSTS.join(",")
+}
+
+/// Chromium `--proxy-bypass-list` form (IPv6 literals bracketed). Never use
+/// `<-loopback>`: it REMOVES Chromium's implicit loopback bypass.
+fn chromium_loopback_bypass_list() -> String {
+    LOOPBACK_HOSTS
+        .iter()
+        .map(|host| if host.contains(':') { format!("[{host}]") } else { (*host).to_owned() })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> String {
     let allow_oauth_browser = matches!(tool, "open" | "open-browser");
     let mut script = String::from("#!/bin/sh\nset -u\n");
@@ -102,7 +124,7 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
     script.push_str(&format!("DEFAULT_GW_PORT='{fallback_gw_port}'\n"));
     if allow_oauth_browser {
         script.push_str(
-            r#"if [ "$#" -eq 1 ]; then
+            &r#"if [ "$#" -eq 1 ]; then
   URL="$1"
   case "$URL" in
     *[[:cntrl:][:space:]\"\\]*)
@@ -160,7 +182,7 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
               --disable-quic \
               --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
               --proxy-server="$PROXY_SERVER" \
-              --proxy-bypass-list="<-loopback>" \
+              --proxy-bypass-list="__WATCH_LOOPBACK_BYPASS_LIST__" \
               --user-data-dir="$OAUTH_PROFILE_DIR" \
               "$URL" >/dev/null 2>&1 </dev/null &
             exit 0
@@ -170,7 +192,8 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
       ;;
   esac
 fi
-"#,
+"#
+            .replace(LOOPBACK_BYPASS_PLACEHOLDER, &chromium_loopback_bypass_list()),
         );
     }
     script.push_str(
@@ -487,20 +510,18 @@ fn main() -> ExitCode {
     if let Some(ref cwd) = req.cwd {
         cmd.current_dir(cwd);
     }
-    // Preserve direct loopback IPC (`127.0.0.1`, `localhost`, `::1`) for local app bridges
-    // (e.g. Antigravity's local `language_server` Hub UI & `hostBridgeServer`, OAuth loopback
-    // callbacks, and local MCP stdio/loopback sockets). Kernel Seatbelt (`network_policy.rs`)
-    // already hard-denies `localhost:<vpn_proxy_port>` (`7890`, `7891`, `7897`, `9090`, `1080`,
-    // etc.), so loopback proxy bypass cannot reach any external VPN listener directly.
-    const LOOPBACK_NO_PROXY: &str = "127.0.0.1,localhost,::1";
+    // Preserve direct loopback IPC (see `LOOPBACK_HOSTS`). Kernel Seatbelt
+    // (`network_policy.rs`) denies the well-known local proxy ports plus every configured
+    // proxy port passed via `--deny-port`, so loopback bypass cannot reach a VPN listener.
+    let loopback_no_proxy = loopback_no_proxy();
     cmd.env("HTTP_PROXY", &proxy_url)
         .env("HTTPS_PROXY", &proxy_url)
         .env("ALL_PROXY", &proxy_url)
         .env("http_proxy", &proxy_url)
         .env("https_proxy", &proxy_url)
         .env("all_proxy", &proxy_url)
-        .env("NO_PROXY", LOOPBACK_NO_PROXY)
-        .env("no_proxy", LOOPBACK_NO_PROXY);
+        .env("NO_PROXY", &loopback_no_proxy)
+        .env("no_proxy", &loopback_no_proxy);
     if let Some(ref shim_dir) = staged_shim_dir {
         let existing_path = std::env::var_os("PATH").unwrap_or_default();
         let mut path_entries = vec![shim_dir.clone()];
@@ -513,7 +534,7 @@ fn main() -> ExitCode {
 
     if req.proxy_adaptation == ProxyAdaptationKind::EnvAndElectronSwitches {
         cmd.arg(format!("--proxy-server={proxy_url}"));
-        cmd.arg("--proxy-bypass-list=<-loopback>");
+        cmd.arg(format!("--proxy-bypass-list={}", chromium_loopback_bypass_list()));
     }
     if req.desktop_sandbox_compat_no_sandbox {
         cmd.arg("--no-sandbox");
@@ -551,6 +572,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_bypass_forms_share_one_host_list_and_never_remove_implicit_loopback() {
+        assert_eq!(loopback_no_proxy(), "127.0.0.1,localhost,::1");
+        assert_eq!(chromium_loopback_bypass_list(), "127.0.0.1;localhost;[::1]");
+        for tool in BYPASS_SHIM_TOOLS {
+            let script = render_bypass_shim_script(tool, 501, 18888);
+            assert!(!script.contains(LOOPBACK_BYPASS_PLACEHOLDER), "{tool}");
+            assert!(!script.contains("<-loopback>"), "{tool}");
+        }
+    }
 
     #[test]
     fn nono_seatbelt_profile_allows_only_gateway_port_and_denies_direct_and_vpn_ports() {
@@ -654,6 +686,11 @@ mod tests {
             logged.contains("--proxy-server=http://127.0.0.1:18888"),
             "{logged}"
         );
+        assert!(
+            logged.contains("--proxy-bypass-list=127.0.0.1;localhost;[::1]"),
+            "{logged}"
+        );
+        assert!(!logged.contains("<-loopback>"), "{logged}");
         assert!(
             logged.contains("--user-data-dir=/tmp/io.darwin.webcache-999991-oauth"),
             "{logged}"

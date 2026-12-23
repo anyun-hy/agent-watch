@@ -153,8 +153,51 @@ pub fn can_preserve_verified_inventory_on_transient_round(
     preserve_verified_inventory_on_transient_round(round, provider, previous).is_some()
 }
 
+/// Builds an unknown-egress placeholder for a failed guard probe.
+/// `audit_context_changed` proves the environment, config, listener, or
+/// identity changed during sampling, so it must never be marked transient.
 fn unknown_guard_egress(family: &str, code: &str) -> Value {
-    serde_json::json!({"state":"unknown","family":family,"error":code,"via_controlled_path":false,"observed_at":native::now()})
+    if code == "audit_context_changed" {
+        return serde_json::json!({
+            "state": "unknown",
+            "family": family,
+            "error": code,
+            "code": code,
+            "via_controlled_path": false,
+            "observed_at": native::now(),
+        });
+    }
+    agent_watch_core::channel::transient_probe_failure_egress(Some(family), code, native::now())
+}
+
+/// Local proxy / VPN listener ports a sandboxed target must never reach directly,
+/// derived from the saved configuration and the built-in VPN runtime. The launcher
+/// additionally applies its fixed well-known port list; this covers custom ports.
+/// The gateway port itself is excluded because the launcher rejects denying it.
+pub(crate) fn configured_local_proxy_deny_ports(
+    storage: &StateStore,
+    config: &agent_watch_core::config::Config,
+    gateway_endpoint: &str,
+) -> Vec<u16> {
+    let gateway_port = gateway_endpoint
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .map(|addr| addr.port());
+    let managed_endpoint = crate::managed_vpn::read_runtime_state(storage).upstream_endpoint;
+    let mut ports: Vec<u16> = [
+        Some(config.proxy_url.as_str()),
+        config.vpn_expectation.as_ref().map(|e| e.proxy_url.as_str()),
+        managed_endpoint.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(agent_watch_core::vpn::normalize_loopback_http_endpoint)
+    .filter_map(|endpoint| url::Url::parse(&endpoint).ok().and_then(|u| u.port()))
+    .filter(|port| *port != 0 && Some(*port) != gateway_port)
+    .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
 }
 
 fn with_controlled_path_evidence(
@@ -733,12 +776,19 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 false,
                 &selected.home,
             );
-        let block_external_bypasses = (crate::config_store::ConfigStore {
-            storage: cli_store,
+        let cli_config = (crate::config_store::ConfigStore {
+            storage: cli_store.clone(),
         })
         .load()
-        .map(|cfg| cfg.block_external_bypasses)
-        .unwrap_or(true);
+        .ok();
+        let block_external_bypasses = cli_config
+            .as_ref()
+            .map(|cfg| cfg.block_external_bypasses)
+            .unwrap_or(true);
+        let deny_ports = cli_config
+            .as_ref()
+            .map(|cfg| configured_local_proxy_deny_ports(&cli_store, cfg, gateway_endpoint))
+            .unwrap_or_default();
         let req = agent_watch_core::controlled_launch::ControlledLaunchRequest {
             entry_id: crate::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(
                 self.target,
@@ -775,6 +825,9 @@ impl<R: ReadRunner> NativeDesktop<R> {
             .arg(&req_json)
             .arg("--registration-socket")
             .arg(registration_socket);
+        for port in &deny_ports {
+            command = command.arg("--deny-port").arg(port.to_string());
+        }
         for (key, _) in std::env::vars_os() {
             use agent_watch_core::controlled_launch::{loader_startup_input, script_startup_input};
             if key.to_str().is_some_and(|k| loader_startup_input(k) || (script.is_some() && script_startup_input(k))) {
@@ -1010,18 +1063,27 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 )
             })
             .unwrap_or_default();
-        let block_external_bypasses = home
+        let launch_store = home
             .as_deref()
             .and_then(|h| crate::storage::Paths::new(h).ok())
-            .and_then(|paths| {
-                (crate::config_store::ConfigStore {
-                    storage: StateStore::new(paths),
-                })
-                .load()
-                .ok()
+            .map(StateStore::new);
+        let launch_config = launch_store.as_ref().and_then(|store| {
+            (crate::config_store::ConfigStore {
+                storage: store.clone(),
             })
+            .load()
+            .ok()
+        });
+        let block_external_bypasses = launch_config
+            .as_ref()
             .map(|cfg| cfg.block_external_bypasses)
             .unwrap_or(true);
+        let deny_ports = match (launch_store.as_ref(), launch_config.as_ref()) {
+            (Some(store), Some(cfg)) => {
+                configured_local_proxy_deny_ports(store, cfg, gateway_endpoint)
+            }
+            _ => Vec::new(),
+        };
         let req = agent_watch_core::controlled_launch::ControlledLaunchRequest {
             entry_id: spec.entry_bundle_id.clone(),
             target: spec.target,
@@ -1071,10 +1133,15 @@ impl<R: ReadRunner> NativeDesktop<R> {
         // `/dev/null` (closing the `FD_CLOEXEC` pipe write-end upon `exec()`), so the Electron/Node
         // target never inherits an `AgentWatch/logs` FD blocked by Seatbelt `fstat(2)` (`EPERM`)
         // and never hits `EPIPE` on later stderr writes.
-        let mut child = command.arg("--launch-json")
+        command
+            .arg("--launch-json")
             .arg(&req_json)
             .arg("--registration-socket")
-            .arg(registration_socket)
+            .arg(registration_socket);
+        for port in &deny_ports {
+            command.arg("--deny-port").arg(port.to_string());
+        }
+        let mut child = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1663,6 +1730,65 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
 
 
 
+}
+
+#[cfg(test)]
+mod deny_port_contracts {
+    use super::*;
+
+    #[test]
+    fn configured_proxy_ports_become_launcher_deny_ports_without_the_gateway() {
+        let home = std::env::temp_dir().join(format!("cw-deny-ports-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        let store = StateStore::new(crate::storage::Paths::new(&home).unwrap());
+        let mut config = agent_watch_core::config::Config::default_for_new_install();
+        config.proxy_url = "http://127.0.0.1:7899".into();
+        config.vpn_expectation = Some(agent_watch_core::vpn::VpnExpectation {
+            configured: true,
+            proxy_mode: "tag".into(),
+            proxy_url: "http://127.0.0.1:10809".into(),
+            proxy_group: String::new(),
+            running_mode: None,
+            require_tun: None,
+            require_system_proxy: None,
+            expected_node: None,
+            expected_chain: vec![],
+            expected_rules_digest: None,
+        });
+        assert_eq!(
+            configured_local_proxy_deny_ports(&store, &config, "127.0.0.1:1023"),
+            vec![7899, 10809]
+        );
+        config.proxy_url = "http://127.0.0.1:1023".into();
+        assert_eq!(
+            configured_local_proxy_deny_ports(&store, &config, "127.0.0.1:1023"),
+            vec![10809],
+            "the gateway port must never be denied"
+        );
+        config.proxy_url = "socks5://10.0.0.2:7890".into();
+        config.vpn_expectation = None;
+        assert!(configured_local_proxy_deny_ports(&store, &config, "127.0.0.1:1023").is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod guard_egress_contracts {
+    use super::*;
+
+    #[test]
+    fn audit_context_changed_is_never_marked_transient() {
+        let changed = unknown_guard_egress("openai", "audit_context_changed");
+        assert!(!agent_watch_core::channel::is_transient_probe_failure(&changed));
+        assert_eq!(changed["state"], "unknown");
+        assert_eq!(changed["family"], "openai");
+        assert_eq!(changed["code"], "audit_context_changed");
+        assert_eq!(changed["error"], "audit_context_changed");
+        assert_eq!(changed["via_controlled_path"], false);
+
+        let transient = unknown_guard_egress("openai", "controlled_probe_failed");
+        assert!(agent_watch_core::channel::is_transient_probe_failure(&transient));
+    }
 }
 
 #[cfg(test)]
