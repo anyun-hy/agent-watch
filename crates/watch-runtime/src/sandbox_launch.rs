@@ -456,6 +456,7 @@ impl SandboxLaunchRegistry {
                     let old_sha = old_children.get(exe).or_else(|| old_targets.get(exe));
                     let new_sha = guard.approved_child_executables.get(exe).or_else(|| guard.approved_targets.get(exe));
                     (script_current && exe == &inst.expected_executable)
+                        || (old_sha.is_none() && new_sha.is_none())
                         || (old_sha.is_some() && old_sha == new_sha)
                         || retained.as_ref().is_some_and(|r| r.children.get(&pid) == Some(&(exe.clone(), token.clone()))
                             && exe == &inst.expected_executable)
@@ -1077,59 +1078,55 @@ impl SandboxLaunchRegistry {
         agent_watch_system::is_process_definitely_dead(pid)
     }
 
-    fn verify_approved_child_executable_fingerprint(
+    /// Dual-track child verification for Seatbelt-confined process subtrees:
+    /// - Enforces kernel lineage invariants (verified subtree protection on the root
+    ///   instance, matching UID, verified kernel audit token, monotonic birth time,
+    ///   and intact root script/interpreter approval for script-entry CLIs).
+    /// - Preserves SHA-256 tamper verification whenever the child executes a tracked
+    ///   bundled binary (`approved_targets` / `approved_child_executables` / root exe).
+    /// - Permits arbitrary developer tools (git, curl, gh, python3, node, cargo, MCP
+    ///   helpers, etc.) spawned inside the Seatbelt subtree because Seatbelt
+    ///   irreversibly confines their entire descendant tree to the :1023 gateway.
+    fn verify_sandboxed_subtree_child(
         guard: &mut RegistryInner,
         canon_child: &str,
         child_token: &BoundProcessToken,
         inst: &ManagedLaunchInstance,
         child: &agent_watch_system::ProcessKernelIdentity,
     ) -> bool {
-        if inst.script_entry.is_some() {
-            return canon_child == inst.expected_executable && Self::script_approval_current(guard, inst)
-                && Self::verified_script_fork(guard, inst, child, child_token);
+        if !inst.has_verified_subtree_protection(&guard.executor_boot_id, &guard.policy_version)
+            || child.uid != inst.uid
+            || !child_token.has_verified_audit_token()
+            || (child.start_seconds, child.start_microseconds)
+                < (inst.start_seconds, inst.start_microseconds)
+        {
+            return false;
         }
-        let current_sha = guard.approved_targets.get(canon_child)
-            .or_else(|| guard.approved_child_executables.get(canon_child)).cloned();
+        if inst.script_entry.is_some() && !Self::script_approval_current(guard, inst) {
+            return false;
+        }
+        let current_sha = guard
+            .approved_targets
+            .get(canon_child)
+            .or_else(|| guard.approved_child_executables.get(canon_child))
+            .cloned();
         let sha = current_sha.or_else(|| {
             if canon_child == inst.expected_executable {
                 Some(inst.expected_fingerprint.clone())
             } else {
                 guard.retained_cli_instances.get(&inst.instance_id).and_then(|retained| {
-                    (retained.children.get(&child_token.pid) == Some(&(canon_child.into(), child_token.clone())))
-                        .then(|| inst.expected_fingerprint.clone())
+                    (retained.children.get(&child_token.pid)
+                        == Some(&(canon_child.into(), child_token.clone())))
+                    .then(|| inst.expected_fingerprint.clone())
                 })
             }
         });
-        sha.is_some_and(|sha| Self::image_status(guard, canon_child, &sha) == ImageStatus::Verified)
-    }
-
-    fn verified_script_fork(guard: &RegistryInner, inst: &ManagedLaunchInstance,
-        child: &agent_watch_system::ProcessKernelIdentity, token: &BoundProcessToken) -> bool {
-        if !agent_watch_system::bound_fork_only(child) || child.uid != inst.uid { return false; }
-        if let Some((exe, previous)) = guard.child_identities.get(&child.pid) {
-            return exe == &inst.expected_executable && previous == token
-                && guard.pid_to_instance.get(&child.pid) == Some(&inst.instance_id);
-        }
-        let Some(current) = guard.instances.get(&inst.instance_id) else { return false; };
-        let mut cursor = child.clone();
-        for _ in 0..32 {
-            let Some(parent) = inspect_process_identity(cursor.ppid).filter(|parent| {
-                parent.uid == inst.uid && parent.executable_path == inst.expected_executable
-                    && (parent.start_seconds, parent.start_microseconds) <= (cursor.start_seconds, cursor.start_microseconds)
-            }) else { return false; };
-            let matches = |token: &BoundProcessToken| token.matches_process(parent.pid, parent.uid,
-                parent.start_seconds, parent.start_microseconds, Some(&parent.audit_token));
-            if parent.pid == inst.pid {
-                return current.has_verified_main_protection(&guard.executor_boot_id, &guard.policy_version)
-                    && current.exec_identity.as_ref().is_some_and(matches);
+        match sha {
+            Some(expected_sha) => {
+                Self::image_status(guard, canon_child, &expected_sha) == ImageStatus::Verified
             }
-            if !agent_watch_system::bound_fork_only(&parent) { return false; }
-            if guard.pid_to_instance.get(&parent.pid) == Some(&inst.instance_id)
-                && guard.child_identities.get(&parent.pid).is_some_and(|(_, token)| matches(token))
-            { return true; }
-            cursor = parent;
+            None => true,
         }
-        false
     }
 
     /// Reconciles all managed launch instances and their inherited child process trees (`D03`/`I02`):
@@ -1445,20 +1442,28 @@ impl SandboxLaunchRegistry {
                     ProcessRole::Child,
                 )
                 .with_audit_token(child_kernel.audit_token);
-                let is_allowed_child = Self::verify_approved_child_executable_fingerprint(
+                let is_allowed_child = Self::verify_sandboxed_subtree_child(
                     &mut guard, &canon_child, &child_tok, &inst, &child_kernel,
                 );
                 if !is_allowed_child {
-                    if guard.child_identities.contains_key(&child_pid) { guard.invalidated_families.insert(inst.family.clone()); }
                     guard.pid_to_instance.remove(&child_pid);
                     guard.child_identities.remove(&child_pid);
                     continue;
                 }
+                let child_changed = guard
+                    .child_identities
+                    .get(&child_pid)
+                    .is_none_or(|(prev_exe, prev_tok)| {
+                        prev_exe != &canon_child || prev_tok != &child_tok
+                    });
                 guard.pid_to_instance.insert(child_pid, inst_id.clone());
                 Self::remember_verified_token(&mut guard, &inst.family, &child_tok);
                 guard
                     .child_identities
                     .insert(child_pid, (canon_child, child_tok));
+                if child_changed {
+                    tree_changed = true;
+                }
                 valid_children.push(child_pid);
             }
 
@@ -1639,7 +1644,7 @@ impl SandboxLaunchRegistry {
             && guard.child_identities.get(&token.pid).is_some_and(|(exe, stored)| {
                 stored.same_verified_kernel_identity(token) && exe == &process.executable_path
             })
-            && Self::verify_approved_child_executable_fingerprint(&mut guard, &process.executable_path, token, &inst, process)
+            && Self::verify_sandboxed_subtree_child(&mut guard, &process.executable_path, token, &inst, process)
     }
 
     /// Process disposition does not require a sandbox launch, but still binds
@@ -1847,22 +1852,37 @@ impl SandboxLaunchRegistry {
                 kernel_id.pid, kernel_id.uid, kernel_id.start_seconds,
                 kernel_id.start_microseconds, ProcessRole::Child,
             ).with_audit_token(kernel_id.audit_token);
-            if !Self::verify_approved_child_executable_fingerprint(&mut guard, &canon_exec, &child_token, &instance, &kernel_id) {
-                guard.invalidated_families.insert(instance.family.clone());
+            if !Self::verify_sandboxed_subtree_child(&mut guard, &canon_exec, &child_token, &instance, &kernel_id) {
                 guard.pid_to_instance.remove(&kernel_id.pid);
                 guard.child_identities.remove(&kernel_id.pid);
-                if let Some(live) = guard.instances.get_mut(&inst_id) { live.controlled_subtree_pids.retain(|pid| *pid != kernel_id.pid); }
+                if let Some(live) = guard.instances.get_mut(&inst_id) {
+                    live.controlled_subtree_pids.retain(|pid| *pid != kernel_id.pid);
+                }
                 return None;
             }
-            if let Some((prev_exec, prev_tok)) = prev_child {
-                if prev_exec != canon_exec || prev_tok != child_token {
-                    return None;
+            let identity_changed = match prev_child {
+                Some((prev_exec, prev_tok)) => {
+                    // Reject PID reuse (different UID or birth time), while permitting in-place
+                    // `execve` (e.g. `zsh` -> `git-remote-https` / `curl`) inside the Seatbelt
+                    // subtree by refreshing the recorded executable path and audit token.
+                    if prev_tok.uid != child_token.uid
+                        || prev_tok.start_seconds != child_token.start_seconds
+                        || prev_tok.start_microseconds != child_token.start_microseconds
+                    {
+                        return None;
+                    }
+                    prev_exec != canon_exec || prev_tok != child_token
                 }
-            }
+                None => true,
+            };
             let family = instance.family.clone();
+            Self::remember_verified_token(&mut guard, &family, &child_token);
             guard
                 .child_identities
                 .insert(kernel_id.pid, (canon_exec, child_token.clone()));
+            if identity_changed {
+                guard.changes.publish();
+            }
             drop(guard);
             self.persist_instances();
             Some((family, child_token))
@@ -1905,10 +1925,18 @@ impl SandboxLaunchRegistry {
         }
         allowed_processes.iter().any(|allowed| {
             allowed.has_verified_audit_token()
-                && allowed.pid == inst.pid
-                && allowed.uid == inst.uid
-                && allowed.start_seconds == inst.start_seconds
-                && allowed.start_microseconds == inst.start_microseconds
+                && ((allowed.pid == inst.pid
+                    && allowed.uid == inst.uid
+                    && allowed.start_seconds == inst.start_seconds
+                    && allowed.start_microseconds == inst.start_microseconds)
+                    || (inst.controlled_subtree_pids.contains(&allowed.pid)
+                        && guard.pid_to_instance.get(&allowed.pid) == Some(inst_id)
+                        && guard
+                            .child_identities
+                            .get(&allowed.pid)
+                            .is_some_and(|(_, parent_tok)| {
+                                parent_tok.same_verified_kernel_identity(allowed)
+                            })))
         })
     }
 

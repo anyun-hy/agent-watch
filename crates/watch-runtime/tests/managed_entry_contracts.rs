@@ -365,14 +365,16 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
         .parse()
         .unwrap();
 
-    // Also spawn a child running an UNAPPROVED executable (`/usr/bin/tail -f /dev/null`) and verify R3.1 rejects it!
-    let mut unapproved_child = FixtureChild(Command::new("/usr/bin/tail")
+    // Also spawn a non-bundled tool child (`/usr/bin/tail -f /dev/null`) inside the
+    // Seatbelt-confined subtree and verify it is admitted by kernel lineage while an
+    // out-of-tree process remains classified as RunningUnprotected.
+    let mut in_tree_tool_child = FixtureChild(Command::new("/usr/bin/tail")
         .args(["-f", "/dev/null"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn unapproved child"));
-    let unapproved_child_pid = unapproved_child.0.id();
+        .expect("spawn in-tree tool child"));
+    let in_tree_tool_pid = in_tree_tool_child.0.id();
 
     // Reconcile live kernel process trees and snapshot real running processes
     registry.reconcile_process_trees(1_700_000_201.0);
@@ -385,13 +387,11 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
         "real forked child PID {real_child_pid} with approved SHA-256 must be registered in managed instance controlled_subtree_pids"
     );
     assert!(
-        !managed[0]
+        managed[0]
             .controlled_subtree_pids
-            .contains(&unapproved_child_pid),
-        "unapproved child executable PID {unapproved_child_pid} must NOT be registered in controlled_subtree_pids"
+            .contains(&in_tree_tool_pid),
+        "in-tree non-bundled tool child PID {in_tree_tool_pid} inherits Seatbelt and must be registered in controlled_subtree_pids"
     );
-    let _ = unapproved_child.0.kill();
-    let _ = unapproved_child.0.wait();
 
     let live_procs = snapshot_running_processes().expect("live processes");
     let live_child_snap = live_procs
@@ -401,6 +401,16 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
     assert_eq!(
         classify_process_protection_state(live_child_snap, &managed, boot_id, &pv),
         ManagedInstanceState::ExecVerified
+    );
+
+    let live_tool_snap = live_procs
+        .iter()
+        .find(|p| p.pid == in_tree_tool_pid)
+        .expect("find in-tree tool child in kernel process table");
+    assert_eq!(
+        classify_process_protection_state(live_tool_snap, &managed, boot_id, &pv),
+        ManagedInstanceState::ExecVerified,
+        "in-tree tool child inherits Seatbelt and must be classified as ExecVerified"
     );
 
     let live_out_of_tree_snap = live_procs
@@ -413,9 +423,11 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
         "out-of-tree process (ppid != managed tree) must be classified as RunningUnprotected"
     );
 
-    // Clean up real child and verify `reconcile_process_trees` prunes exited child
+    // Clean up real children and verify `reconcile_process_trees` prunes exited children
     let _ = real_child.0.kill();
     let _ = real_child.0.wait();
+    let _ = in_tree_tool_child.0.kill();
+    let _ = in_tree_tool_child.0.wait();
     unsafe {
         libc::kill(out_of_tree_pid as i32, libc::SIGKILL);
     }
@@ -425,6 +437,12 @@ fn d03_and_d04_direct_child_inherits_protection_while_out_of_tree_launchd_proces
             .controlled_subtree_pids
             .contains(&real_child_pid),
         "exited child PID must be pruned from controlled_subtree_pids"
+    );
+    assert!(
+        !registry.instances()[0]
+            .controlled_subtree_pids
+            .contains(&in_tree_tool_pid),
+        "exited in-tree tool PID must be pruned from controlled_subtree_pids"
     );
 
     stop.store(true, Ordering::Release);

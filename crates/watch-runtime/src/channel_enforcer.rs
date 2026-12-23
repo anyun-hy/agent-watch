@@ -2719,7 +2719,14 @@ impl LocalTunnelEnforcer {
                     .is_some_and(|verify| verify(family, &cmd.allowed_processes, process));
                 if verified_child {
                     if let Some(ref mut live_cmd) = state.command {
-                        if live_cmd.allowed_processes.len() < 2048 {
+                        if let Some(existing) = live_cmd.allowed_processes.iter_mut().find(|tok| {
+                            tok.pid == process.pid
+                                && tok.uid == process.uid
+                                && tok.start_seconds == process.start_seconds
+                                && tok.start_microseconds == process.start_microseconds
+                        }) {
+                            *existing = process.clone();
+                        } else if live_cmd.allowed_processes.len() < 2048 {
                             live_cmd.allowed_processes.push(process.clone());
                         }
                         cmd = live_cmd.clone();

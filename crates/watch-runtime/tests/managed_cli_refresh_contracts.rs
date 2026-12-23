@@ -694,7 +694,7 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
     let live = fixture.tokens();
     assert!(live.iter().any(|t| t.pid == main.identity.pid), "main must match the loaded interpreter and exact approved script: {:?}", fixture.registry.instances());
     assert!(live.iter().any(|t| t.pid == forked), "fork-only instance descendant must be verified");
-    assert!(!live.iter().any(|t| t.pid == execed));
+    assert!(live.iter().any(|t| t.pid == execed), "sandboxed child exec'd inside the subtree inherits Seatbelt and must be verified");
     fixture.activate();
     // Capture the registry evidence from this inventory before invalidating the
     // script source. Revocation cannot reconstruct the old set of bound members.
@@ -706,14 +706,14 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
         backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
         configured_entries: vec![request.entry_id.clone()],
         protected_pids,
-        unprotected_pids: vec![execed],
+        unprotected_pids: vec![],
         uncovered_boundaries: vec!["direct_launch_outside_controlled_entry".into()],
         server_identity_verified: report.gateway_server_identity_verified,
         gateway_endpoint_protection_verified: report.gateway_endpoint_protection_verified,
         gateway_endpoint_protection_method: report.gateway_endpoint_protection_method,
     };
     fixture.supervisor.as_mut().unwrap().set_family_coverage_scope("claude", Some(scope.clone()), fixture.now);
-    main.command("OTHER_DENIED", "OTHER_DENIED");
+    main.command("OTHER_ALLOWED", "OTHER_ALLOWED");
     let mut independent = Command::new(&node).arg(fixture.root.join("other.cjs"))
         .arg(fixture.gateway.port().to_string()).arg(fixture.upstream.port().to_string())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
@@ -770,7 +770,7 @@ fn v3_node_esm_discovery_sandbox_gateway_fork_and_current_source_cutoff() {
     assert!(inspect_process_identity(forked).is_some_and(|p| p.ppid != owned_fork.0.ppid
         && p.start_seconds == owned_fork.0.start_seconds && p.audit_token == owned_fork.0.audit_token));
     export_case("script-gateway-wire.json", json!({"now":native::now(),"supported_form":combo.launcher_format,
-        "source_id":combo.source_id,"ready":ready,"main_pid":main.identity.pid,"fork_pid":forked,"exec_rejected_pid":execed,
+        "source_id":combo.source_id,"ready":ready,"main_pid":main.identity.pid,"fork_pid":forked,"exec_allowed_pid":execed,
         "tunnels_ended":3,"reconnect_denials":3,"cutoff_ms":cutoff_ms,"orphan_verified_before_cutoff":orphan_pid,"same_process_samples":samples,
         "same_process_window_s":start.elapsed().as_secs_f64(),"orphan_response":true,
         "ordinary_control":true,"snapshot":cutoff}));

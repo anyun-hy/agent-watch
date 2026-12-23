@@ -77,8 +77,8 @@ for await (const line of readline.createInterface({ input:process.stdin })) {
         differentChild = spawn(process.execPath, [different,gateway,upstream], { stdio:["pipe","pipe","inherit"] });
         const [data] = await once(differentChild.stdout, "data");
         console.log(data.toString().trim());
-    } else if (line === "OTHER_DENIED") {
-        differentChild.stdin.write("check\n");
+    } else if (line === "OTHER_DENIED" || line === "OTHER_ALLOWED") {
+        differentChild.stdin.write(line === "OTHER_ALLOWED" ? "check-allowed\n" : "check\n");
         const [data] = await once(differentChild.stdout, "data");
         console.log(data.toString().trim());
         differentChild.stdin.end();
