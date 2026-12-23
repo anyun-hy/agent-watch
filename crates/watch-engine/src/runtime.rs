@@ -34,7 +34,7 @@ pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
         ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
-            | ("account", Some("switch" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "bind-env" | "unbind-env" | "recover"))
+            | ("account", Some("switch" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "bind-env" | "unbind-env" | "recover" | "oauth-login"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
     ) || matches!(
@@ -696,6 +696,63 @@ pub(crate) fn native_desktop_for_request<R: agent_watch_runtime::commands::ReadR
 pub fn managed_entry_bundle_id(target: agent_watch_core::processes::LaunchTarget) -> &'static str {
     agent_watch_runtime::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(target)
 }
+fn check_antigravity_egress_gate(storage_for_gate: &StateStore) -> Result<()> {
+    let cfg = ConfigStore {
+        storage: storage_for_gate.clone(),
+    }
+    .load()
+    .unwrap_or_default();
+    if !cfg.enabled {
+        return Ok(());
+    }
+    let frame = agent_watch_runtime::channel_policy_status::read_frame(storage_for_gate);
+    let last_detect = storage_for_gate
+        .read_json(
+            &storage_for_gate
+                .paths
+                .base()
+                .join("last-environment-detection.json"),
+            Value::Null,
+        )
+        .unwrap_or(Value::Null);
+    let live_country = frame
+        .pointer("/live_egress/country")
+        .or_else(|| last_detect.pointer("/egress_reference/country"))
+        .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| s.len() == 2);
+    if live_country.as_deref() == Some("CN") {
+        return Err(CoreError::new(
+            "egress_cn_blocked",
+            "当前出口位于中国大陆 (CN)，环境门禁已拦截切号与启动；请先连接海外纯净节点。",
+        ));
+    }
+    if let Some(ref cc) = live_country {
+        let expected_cc = cfg.country.trim().to_ascii_uppercase();
+        if expected_cc.len() == 2 && &expected_cc != cc {
+            return Err(CoreError::new(
+                "egress_country_mismatch",
+                &format!(
+                    "当前出口国家/地区 ({cc}) 与环境基准 ({expected_cc}) 不一致；请先在总控台核准当前出口或切换对应节点。"
+                ),
+            ));
+        }
+    }
+    if let Some(rows) = last_detect.get("rows").and_then(Value::as_array) {
+        if rows.iter().any(|r| {
+            r.get("id").and_then(Value::as_str) == Some("dns")
+                && r.get("state").and_then(Value::as_str) == Some("fail")
+        }) {
+            return Err(CoreError::new(
+                "dns_leak_blocked",
+                "检测到 DNS 泄漏项未通过，已拦截切号与启动；请先在总控台修复 DNS 防漏。",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<OperationOutcome>> {
     use agent_watch_runtime::{
         account_native::AccountRuntimeHost, audit_store::AuditSystem, controlled::Controller,
@@ -742,7 +799,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     let account_action = request.command == "account"
         && matches!(
             request.action.as_deref(),
-            Some("switch" | "reconcile" | "sync-legacy" | "reset-cli" | "recover" | "import")
+            Some("switch" | "reconcile" | "sync-legacy" | "reset-cli" | "recover" | "import" | "oauth-login")
         );
     let confirm_baseline = request.command == "environment" && request.flag("confirm-baseline");
     if !account_action
@@ -1223,6 +1280,53 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         )?;
         return Ok(Some(OperationOutcome::Receipt(receipt)));
     }
+    if account_action
+        && request.action.as_deref() == Some("oauth-login")
+        && request.value("product") == Some("antigravity")
+    {
+        use agent_watch_runtime::accounts::antigravity_oauth::{
+            run_interactive_oauth_login, OAuthLoginMode,
+        };
+        let slot = request.target.as_deref().unwrap_or("");
+        let mode = OAuthLoginMode::parse(request.value("mode"))?;
+        let network = host.network.clone();
+        let storage_for_gate = storage.clone();
+        let mut stdout = std::io::stdout();
+        let res = run_interactive_oauth_login(
+            &storage,
+            &mut host,
+            &network,
+            slot,
+            mode,
+            || check_antigravity_egress_gate(&storage_for_gate),
+            &mut stdout,
+        );
+        return Ok(Some(OperationOutcome::CliExit(match res {
+            Ok(()) => agent_watch_runtime::controlled::CliOutcome {
+                exit_code: 0,
+                diagnostic: None,
+            },
+            Err(err) => {
+                use std::io::Write;
+                let lang = std::env::var("CW_UI_LANG")
+                    .ok()
+                    .map(|v| agent_watch_core::i18n::UiLanguage::from_tag(&v))
+                    .unwrap_or(agent_watch_core::i18n::UiLanguage::ZhHans);
+                let localized = agent_watch_core::i18n::localize_str(&err.message, lang);
+                let line = json!({
+                    "event": "error",
+                    "code": err.code,
+                    "message": localized,
+                });
+                let _ = writeln!(stdout, "{line}");
+                let _ = stdout.flush();
+                agent_watch_runtime::controlled::CliOutcome {
+                    exit_code: 4,
+                    diagnostic: None,
+                }
+            }
+        })));
+    }
     let authority = if request.flag("apply") || request.command == "guard-tick" {
         Authority::ExplicitPermit
     } else {
@@ -1288,61 +1392,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             };
             let storage_for_gate = storage.clone();
             let res = antigravity::switch_account(&storage, &opts, move || {
-                let cfg = ConfigStore {
-                    storage: storage_for_gate.clone(),
-                }
-                .load()
-                .unwrap_or_default();
-                if !cfg.enabled {
-                    return Ok(());
-                }
-                let frame =
-                    agent_watch_runtime::channel_policy_status::read_frame(&storage_for_gate);
-                let last_detect = storage_for_gate
-                    .read_json(
-                        &storage_for_gate
-                            .paths
-                            .base()
-                            .join("last-environment-detection.json"),
-                        Value::Null,
-                    )
-                    .unwrap_or(Value::Null);
-                let live_country = frame
-                    .pointer("/live_egress/country")
-                    .or_else(|| last_detect.pointer("/egress_reference/country"))
-                    .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
-                    .and_then(Value::as_str)
-                    .map(|s| s.trim().to_ascii_uppercase())
-                    .filter(|s| s.len() == 2);
-                if live_country.as_deref() == Some("CN") {
-                    return Err(CoreError::new(
-                        "egress_cn_blocked",
-                        "当前出口位于中国大陆 (CN)，环境门禁已拦截切号与启动；请先连接海外纯净节点。",
-                    ));
-                }
-                if let Some(ref cc) = live_country {
-                    let expected_cc = cfg.country.trim().to_ascii_uppercase();
-                    if expected_cc.len() == 2 && &expected_cc != cc {
-                        return Err(CoreError::new(
-                            "egress_country_mismatch",
-                            &format!(
-                                "当前出口国家/地区 ({cc}) 与环境基准 ({expected_cc}) 不一致；请先在总控台核准当前出口或切换对应节点。"
-                            ),
-                        ));
-                    }
-                }
-                if let Some(rows) = last_detect.get("rows").and_then(Value::as_array) {
-                    if rows.iter().any(|r| {
-                        r.get("id").and_then(Value::as_str) == Some("dns")
-                            && r.get("state").and_then(Value::as_str) == Some("fail")
-                    }) {
-                        return Err(CoreError::new(
-                            "dns_leak_blocked",
-                            "检测到 DNS 泄漏项未通过，已拦截切号与启动；请先在总控台修复 DNS 防漏。",
-                        ));
-                    }
-                }
-                Ok(())
+                check_antigravity_egress_gate(&storage_for_gate)
             },
             |client_kind, resolved_exe_path| {
                 let target = match client_kind {

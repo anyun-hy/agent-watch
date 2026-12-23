@@ -22,6 +22,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod antigravity;
+pub mod antigravity_oauth;
 pub mod antigravity_vscdb;
 pub mod chatgpt;
 pub mod chatgpt_bundle;

@@ -28,6 +28,7 @@ struct AntigravityAccountPanel: View {
     @State private var confirmUnbindSlot: AntigravitySlotCardItem?
     @State private var unbindingSlotID: String?
     @State private var noteEditSlot: AntigravitySlotCardItem?
+    @State private var oauthLoginSlot: AntigravitySlotCardItem?
     @State private var showTokenImportSheet = false
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
@@ -256,6 +257,12 @@ struct AntigravityAccountPanel: View {
                             onOpenTokenImport: {
                                 showTokenImportSheet = true
                             },
+                            onStartOAuthLogin: { slotItem in
+                                Task {
+                                    await ensureAccountSettingsReady(store)
+                                    oauthLoginSlot = slotItem
+                                }
+                            },
                             onLaunchBrowser: { targetSlot in
                                 Task {
                                     await ensureAccountSettingsReady(store)
@@ -340,6 +347,15 @@ struct AntigravityAccountPanel: View {
                 store: store,
                 p: p,
                 onClose: { noteEditSlot = nil }
+            )
+            .watchDisplayEnvironment()
+        }
+        .sheet(item: $oauthLoginSlot) { slotItem in
+            AntigravityOAuthSheet(
+                slot: slotItem,
+                store: store,
+                p: p,
+                onClose: { oauthLoginSlot = nil }
             )
             .watchDisplayEnvironment()
         }
@@ -905,6 +921,7 @@ private struct AntigravitySlotCard: View {
     let onSaveActiveToCurrent: () -> Void
     let onLaunchIsolatedContainerCLI: (String, Bool) -> Void
     let onOpenTokenImport: () -> Void
+    let onStartOAuthLogin: (AntigravitySlotCardItem) -> Void
     let onLaunchBrowser: (String) -> Void
     let onEditNotes: (AntigravitySlotCardItem) -> Void
     let onEditPassport: (String) -> Void
@@ -1264,6 +1281,22 @@ private struct AntigravitySlotCard: View {
             .help(tr("后台原子替换槽位 \(slot.slot) 登录凭据、state.vscdb、agy 令牌与独立设备指纹（不重启桌面端）"))
         } else {
             Button {
+                onStartOAuthLogin(slot)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.badge.key")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(tr("授权登录"))
+                        .font(WatchTypography.captionStrong)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(p.blue)
+            .controlSize(.small)
+            .disabled(isBusy)
+            .help(tr("通过受控网关启动隔离 agy 登录并在本槽位 Seatbelt 隔离浏览器打开 Google 授权页"))
+
+            Button {
                 onSwitchAndLaunchClient(slot.slot, .desktop, true)
             } label: {
                 HStack(spacing: 4) {
@@ -1335,6 +1368,12 @@ private struct AntigravitySlotCard: View {
                 } label: {
                     Label(tr("复制本槽独立容器 agy 启动命令"), systemImage: "doc.on.clipboard")
                 }
+            }
+
+            Button {
+                onStartOAuthLogin(slot)
+            } label: {
+                Label(tr(slot.stored ? "重新授权（隔离浏览器）" : "授权登录（隔离浏览器）"), systemImage: "person.badge.key")
             }
 
             Button {

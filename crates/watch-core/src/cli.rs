@@ -120,6 +120,7 @@ impl Request {
                     "recover",
                     "import",
                     "prune-cli",
+                    "oauth-login",
                 ],
                 &[
                     "apply",
@@ -131,7 +132,7 @@ impl Request {
                     "isolated-cli",
                     "copy-only",
                 ],
-                &["product", "client"],
+                &["product", "client", "mode"],
             ),
             "repair" | "fix" => (&[], &["apply"], &["plan-id", "allow-country"]),
             "set-region" => (

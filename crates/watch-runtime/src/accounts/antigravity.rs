@@ -57,8 +57,8 @@ const DESKTOP_UNIFIED_FILE: &str = "jetski-standalone-oauth-token-unified";
 const DESKTOP_UNIFIED_SESSION_MARKER: &str = "antigravity-unified-session";
 const DESKTOP_FILE_UNIFIED_SESSION_MARKER: &str = "jetski-standalone-oauth-token-unified-session";
 
-const CLI_TOKEN_FILE: &str = "antigravity-oauth-token";
-const CLI_UNIFIED_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
+pub(super) const CLI_TOKEN_FILE: &str = "antigravity-oauth-token";
+pub(super) const CLI_UNIFIED_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
 const CLI_UNIFIED_SESSION_FILE: &str = "antigravity-oauth-token-unified-session";
 
 const PERSONAL_OAUTH_CLIENT_ID: &str =
@@ -66,7 +66,7 @@ const PERSONAL_OAUTH_CLIENT_ID: &str =
 const CLOUD_OAUTH_CLIENT_ID: &str =
     "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com";
 const DESKTOP_AICODE_SCOPE: &str = "https://www.googleapis.com/auth/aicode";
-const UNIFIED_FLEXIBLE_SCOPE: &str = "https://www.googleapis.com/auth/flexible-api";
+pub(super) const UNIFIED_FLEXIBLE_SCOPE: &str = "https://www.googleapis.com/auth/flexible-api";
 
 const ISOLATED_CLI_UNSET_VARS: &[&str] = &[
     "GEMINI_API_KEY",
@@ -433,7 +433,7 @@ fn format_rfc3339_utc(unix_secs: i64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.000000Z")
 }
 
-fn parse_rfc3339_approx(raw: &str, fallback: i64) -> i64 {
+pub(super) fn parse_rfc3339_approx(raw: &str, fallback: i64) -> i64 {
     let trimmed = raw.trim();
     if trimmed.len() < 19 {
         return fallback;
@@ -1003,6 +1003,175 @@ fn collect_running_client_pids() -> (Vec<u32>, Vec<u32>, Vec<u32>) {
     (desktop_pids, ide_pids, cli_pids)
 }
 
+pub(super) fn resolve_cli_binary(home: &Path, overrides: &AntigravityClientPaths) -> PathBuf {
+    let default_cli = home.join(".local/bin/agy");
+    if let Some(custom) = overrides
+        .antigravity_cli
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return PathBuf::from(custom);
+    }
+    for cand in [
+        default_cli.clone(),
+        home.join(".gemini/bin/agy"),
+        PathBuf::from("/opt/homebrew/bin/agy"),
+        PathBuf::from("/usr/local/bin/agy"),
+        PathBuf::from("/Applications/Antigravity IDE.app/Contents/Resources/app/bin/agy"),
+        PathBuf::from("/Applications/Antigravity.app/Contents/Resources/app/bin/agy"),
+    ] {
+        if cand.is_file() {
+            return cand;
+        }
+    }
+    default_cli
+}
+
+pub(super) fn resolve_cli_binary_for_store(store: &StateStore) -> Option<PathBuf> {
+    let doc = load_vault(store);
+    let cand = resolve_cli_binary(&store.paths.home, &doc.client_paths);
+    cand.is_file().then_some(cand)
+}
+
+pub(super) struct AntigravityOAuthTokenResult {
+    pub email: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expiry_timestamp: i64,
+    pub id_token: Option<String>,
+    pub granted_scopes: Option<String>,
+    pub unified_oauth: bool,
+}
+
+pub(super) fn expected_email_for_slot(store: &StateStore, slot: &str) -> Result<Option<String>> {
+    let norm = slot.trim().to_ascii_uppercase();
+    if slot_letter_to_index(&norm).is_none() || norm.len() > 2 {
+        return Err(agy_err(
+            "invalid_slot",
+            "Antigravity 授权槽位参数须为有效大写字母槽位（A–Z）",
+        ));
+    }
+    let doc = load_vault(store);
+    Ok(find_account_index_by_slot_or_id(&doc.accounts, &norm)
+        .map(|idx| doc.accounts[idx].email.clone()))
+}
+
+pub(super) fn store_oauth_result(
+    store: &StateStore,
+    slot: &str,
+    result: AntigravityOAuthTokenResult,
+) -> Result<Value> {
+    let norm = slot.trim().to_ascii_uppercase();
+    if slot_letter_to_index(&norm).is_none() || norm.len() > 2 {
+        return Err(agy_err(
+            "invalid_slot",
+            "Antigravity 授权槽位参数须为有效大写字母槽位（A–Z）",
+        ));
+    }
+    let _op = store.lock("operation", None)?;
+    let now_secs = native::now() as i64;
+    let home = &store.paths.home;
+    let mut doc = load_vault(store);
+
+    let (saved_account, is_active_slot) =
+        if let Some(idx) = find_account_index_by_slot_or_id(&doc.accounts, &norm) {
+            let existing = &mut doc.accounts[idx];
+            if !existing.email.trim().eq_ignore_ascii_case(result.email.trim()) {
+                return Err(agy_err(
+                    "oauth_account_mismatch",
+                    &format!(
+                        "授权账号与槽位 {norm} 原存档邮箱不一致，未覆盖原存档；请在对应槽位重新授权。"
+                    ),
+                ));
+            }
+            existing.access_token = result.access_token;
+            existing.refresh_token = result.refresh_token;
+            existing.expiry_timestamp = result.expiry_timestamp;
+            if result.id_token.is_some() {
+                existing.id_token = result.id_token;
+            }
+            if result.granted_scopes.is_some() {
+                existing.granted_scopes = result.granted_scopes;
+            }
+            existing.unified_oauth = result.unified_oauth;
+            existing.updated_at = now_secs;
+            let active = doc.current_account_id.as_deref() == Some(existing.id.as_str());
+            (existing.clone(), active)
+        } else {
+            if let Some(other) = doc
+                .accounts
+                .iter()
+                .find(|a| a.email.trim().eq_ignore_ascii_case(result.email.trim()))
+            {
+                return Err(agy_err(
+                    "oauth_account_exists_in_other_slot",
+                    &format!(
+                        "该账号已存档于槽位 {}，请在槽位 {} 点击「重新授权」。",
+                        other.slot, other.slot
+                    ),
+                ));
+            }
+            let acct = AntigravityStoredAccount {
+                id: Uuid::new_v4().to_string(),
+                slot: norm.clone(),
+                email: result.email,
+                name: None,
+                notes: None,
+                plan_type: None,
+                access_token: result.access_token,
+                refresh_token: result.refresh_token,
+                expiry_timestamp: result.expiry_timestamp,
+                id_token: result.id_token,
+                granted_scopes: result.granted_scopes,
+                project_id: None,
+                is_gcp_tos: None,
+                unified_oauth: result.unified_oauth,
+                fingerprint: AntigravityDeviceFingerprint::fresh(),
+                source: "oauth_login".into(),
+                created_at: now_secs,
+                last_switched_at: None,
+                updated_at: now_secs,
+            };
+            if doc
+                .pending_fresh_slot
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&norm))
+            {
+                doc.pending_fresh_slot = None;
+                doc.pending_fresh_fingerprint = None;
+            }
+            doc.accounts.push(acct.clone());
+            (acct, false)
+        };
+
+    // Persist encrypted vault first so a transient Desktop SQLite lock never discards a valid token.
+    save_vault(store, &doc)?;
+    let (live_synced, live_sync_warning) = if is_active_slot {
+        match publish_shared_credentials_atomic(
+            home,
+            &saved_account,
+            AntigravityClientKind::Desktop,
+            now_secs,
+        ) {
+            Ok(()) => (true, None),
+            Err(err) => (false, Some(err.message)),
+        }
+    } else {
+        (false, None)
+    };
+    let latest_status = status(store)?;
+    Ok(json!({
+        "slot": norm,
+        "email": saved_account.email,
+        "unified_oauth": saved_account.unified_oauth,
+        "is_active_slot": is_active_slot,
+        "live_synced": live_synced,
+        "live_sync_warning": live_sync_warning,
+        "account_status": latest_status,
+    }))
+}
+
 pub fn detect_all_clients(
     home: &Path,
     overrides: &AntigravityClientPaths,
@@ -1070,21 +1239,7 @@ pub fn detect_all_clients(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let resolved_cli = custom_cli.map(PathBuf::from).unwrap_or_else(|| {
-        for cand in [
-            default_cli.clone(),
-            home.join(".gemini/bin/agy"),
-            PathBuf::from("/opt/homebrew/bin/agy"),
-            PathBuf::from("/usr/local/bin/agy"),
-            PathBuf::from("/Applications/Antigravity IDE.app/Contents/Resources/app/bin/agy"),
-            PathBuf::from("/Applications/Antigravity.app/Contents/Resources/app/bin/agy"),
-        ] {
-            if cand.is_file() {
-                return cand;
-            }
-        }
-        default_cli.clone()
-    });
+    let resolved_cli = resolve_cli_binary(home, overrides);
     let cli_installed = resolved_cli.is_file();
 
     vec![
@@ -2766,7 +2921,7 @@ fn build_cli_shell_command(
         let home_q = shell_single_quote(&iso_home.to_string_lossy());
         let gemini_q = shell_single_quote(&iso_home.join(".gemini").to_string_lossy());
         parts.push(format!(
-            "{unset_clause} HOME={home_q} USERPROFILE={home_q} GEMINI_HOME={gemini_q} FORCE_PROFILE_TOKEN=1 exec {invoke_cmd}"
+            "{unset_clause} HOME={home_q} USERPROFILE={home_q} GEMINI_HOME={gemini_q} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 exec {invoke_cmd}"
         ));
     } else {
         parts.push(invoke_cmd);

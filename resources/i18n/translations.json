@@ -33636,6 +33636,132 @@
       "en": "Dark",
       "ja": "ダーク",
       "ko": "다크"
+    },
+    "授权登录": {
+      "zh-Hant": "授權登入",
+      "en": "Authorize Sign-In",
+      "ja": "認証してログイン",
+      "ko": "인증 로그인"
+    },
+    "通过受控网关启动隔离 agy 登录并在本槽位 Seatbelt 隔离浏览器打开 Google 授权页": {
+      "zh-Hant": "透過受控閘道啟動隔離 agy 登入並在本槽位 Seatbelt 隔離瀏覽器開啟 Google 授權頁",
+      "en": "Start isolated agy sign-in via the controlled gateway and open Google authorization in this slot's Seatbelt-isolated browser",
+      "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証ページを開きます",
+      "ko": "제어 게이트웨이를 통해 격리된 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증 페이지를 엽니다"
+    },
+    "授权登录进程已退出，请重试。": {
+      "zh-Hant": "授權登入行程已結束，請重試。",
+      "en": "The authorization login process exited unexpectedly. Please retry.",
+      "ja": "認証ログインプロセスが終了しました。再試行してください。",
+      "ko": "인증 로그인 프로세스가 종료되었습니다. 다시 시도해 주세요."
+    },
+    "无法启动授权登录进程。": {
+      "zh-Hant": "無法啟動授權登入行程。",
+      "en": "Failed to launch the authorization login process.",
+      "ja": "認証ログインプロセスを起動できません。",
+      "ko": "인증 로그인 프로세스를 시작할 수 없습니다."
+    },
+    "授权会话连接已断开，请重新开始。": {
+      "zh-Hant": "授權會話連線已中斷，請重新開始。",
+      "en": "The authorization session connection closed. Please start again.",
+      "ja": "認証セッションの接続が切断されました。最初からやり直してください。",
+      "ko": "인증 세션 연결이 끊어졌습니다. 다시 시작해 주세요."
+    },
+    "授权码编码失败，请重试。": {
+      "zh-Hant": "授權碼編碼失敗，請重試。",
+      "en": "Failed to encode the authorization code. Please retry.",
+      "ja": "認証コードのエンコードに失敗しました。再試行してください。",
+      "ko": "인증 코드 인코딩에 실패했습니다. 다시 시도해 주세요."
+    },
+    "隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。": {
+      "zh-Hant": "隔離瀏覽器已在執行；請點擊「複製連結」並貼到隔離瀏覽器網址列完成授權。",
+      "en": "The isolated browser is already running. Click \"Copy Link\" and paste it into its address bar to authorize.",
+      "ja": "隔離ブラウザは既に起動中です。「リンクをコピー」をクリックし、アドレスバーに貼り付けて認証してください。",
+      "ko": "격리 브라우저가 이미 실행 중입니다. '링크 복사'를 클릭하고 주소창에 붙여넣어 인증하세요."
+    },
+    "已通过受控网关拉起本槽位隔离浏览器。": {
+      "zh-Hant": "已透過受控閘道拉起本槽位隔離瀏覽器。",
+      "en": "Launched this slot's isolated browser through the controlled gateway.",
+      "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。",
+      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다."
+    },
+    "未能自动拉起隔离浏览器，请手动复制上方链接并在隔离浏览器中打开。": {
+      "zh-Hant": "未能自動拉起隔離瀏覽器，請手動複製上方連結並在隔離瀏覽器中開啟。",
+      "en": "Could not open the isolated browser automatically. Copy the link above and open it in the isolated browser manually.",
+      "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーして隔離ブラウザで開いてください。",
+      "ko": "격리 브라우저를 자동으로 열지 못했습니다. 위 링크를 복사해 격리 브라우저에서 직접 여세요."
+    },
+    "授权登录未完成，请重试。": {
+      "zh-Hant": "授權登入未完成，請重試。",
+      "en": "Authorization login did not complete. Please retry.",
+      "ja": "認証ログインが完了しませんでした。再試行してください。",
+      "ko": "인증 로그인이 완료되지 않았습니다. 다시 시도해 주세요."
+    },
+    "经受控网关启动隔离 agy 登录，并自动在本槽位 Seatbelt 隔离浏览器打开 Google 授权页。": {
+      "zh-Hant": "經受控閘道啟動隔離 agy 登入，並自動在本槽位 Seatbelt 隔離瀏覽器開啟 Google 授權頁。",
+      "en": "Launch isolated agy login via the controlled gateway and automatically open Google sign-in in this slot's Seatbelt-isolated browser.",
+      "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証を自動で開きます。",
+      "ko": "제어 게이트웨이를 통해 격리 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증을 자동으로 엽니다."
+    },
+    "登录模式": {
+      "zh-Hant": "登入模式",
+      "en": "Login Mode",
+      "ja": "ログインモード",
+      "ko": "로그인 모드"
+    },
+    "统一模式 (unified)": {
+      "zh-Hant": "統一模式 (unified)",
+      "en": "Unified (unified)",
+      "ja": "統合モード (unified)",
+      "ko": "통합 모드 (unified)"
+    },
+    "传统模式 (legacy)": {
+      "zh-Hant": "傳統模式 (legacy)",
+      "en": "Legacy (legacy)",
+      "ja": "従来モード (legacy)",
+      "ko": "기존 모드 (legacy)"
+    },
+    "提交授权码": {
+      "zh-Hant": "提交授權碼",
+      "en": "Submit Code",
+      "ja": "認証コードを送信",
+      "ko": "인증 코드 제출"
+    },
+    "正在核验环境门禁、检查 agy 版本并获取 Google 授权链接…": {
+      "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並取得 Google 授權連結…",
+      "en": "Verifying environment gates, checking agy version, and fetching Google authorization URL…",
+      "ja": "環境ゲートを検証し、agy バージョンを確認して Google 認証リンクを取得中…",
+      "ko": "환경 게이트를 확인하고 agy 버전 점검 및 Google 인증 링크를 가져오는 중…"
+    },
+    "授权链接": {
+      "zh-Hant": "授權連結",
+      "en": "Authorization Link",
+      "ja": "認証リンク",
+      "ko": "인증 링크"
+    },
+    "打开隔离浏览器": {
+      "zh-Hant": "開啟隔離瀏覽器",
+      "en": "Open Isolated Browser",
+      "ja": "隔離ブラウザを開く",
+      "ko": "격리 브라우저 열기"
+    },
+    "授权码或回调 URL": {
+      "zh-Hant": "授權碼或回調 URL",
+      "en": "Authorization Code or Callback URL",
+      "ja": "認証コードまたはコールバック URL",
+      "ko": "인증 코드 또는 콜백 URL"
+    },
+    "在隔离浏览器完成 Google 登录后，粘贴授权码或完整回调链接": {
+      "zh-Hant": "在隔離瀏覽器完成 Google 登入後，貼上授權碼或完整回調連結",
+      "en": "After signing in with Google in the isolated browser, paste the code or full callback URL",
+      "ja": "隔離ブラウザで Google ログインを完了したら、認証コードまたはコールバック URL を貼り付けてください",
+      "ko": "격리 브라우저에서 Google 로그인을 마친 뒤 인증 코드 또는 전체 콜백 URL을 붙여넣으세요"
+    },
+    "正在通过受控网关换取令牌、校验邮箱并加密入槽…": {
+      "zh-Hant": "正在透過受控閘道換取權杖、校驗信箱並加密入槽…",
+      "en": "Exchanging token via the controlled gateway, verifying email, and encrypting into the slot…",
+      "ja": "制御ゲートウェイ経由でトークンを交換し、メールを検証してスロットへ暗号化保存中…",
+      "ko": "제어 게이트웨이로 토큰을 교환하고 이메일을 검증한 뒤 슬롯에 암호화 저장 중…"
     }
   },
   "templates": [
@@ -40940,6 +41066,30 @@
       "en": "(Open {0}, clear allowed entries, and set to Block)",
       "ja": "（{0} を開いて許可設定を消去し、ブロックに設定）",
       "ko": "({0}을(를) 열어 허용 항목을 지우고 차단으로 설정)",
+      "swift_interp": true
+    },
+    {
+      "zh": "已授权 {0} 并同步至槽位 {1} 与本机桌面端/CLI 凭据。",
+      "zh-Hant": "已授權 {0} 並同步至槽位 {1} 與本機桌面端/CLI 憑證。",
+      "en": "Authorized {0} and synced to slot {1} plus local Desktop/CLI credentials.",
+      "ja": "{0} を認証し、スロット {1} とローカルのデスクトップ/CLI 認証情報へ同期しました。",
+      "ko": "{0} 인증 완료 및 슬롯 {1}과 로컬 데스크톱/CLI 자격 증명에 동기화했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "已加密授权并存入槽位 {0}（{1}）。",
+      "zh-Hant": "已加密授權並存入槽位 {0}（{1}）。",
+      "en": "Authorized and encrypted into slot {0} ({1}).",
+      "ja": "認証し、スロット {0}（{1}）へ暗号化保存しました。",
+      "ko": "인증 완료 후 슬롯 {0}({1})에 암호화 저장했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "仅接受校验邮箱：{0}（防止误登覆盖原槽位）",
+      "zh-Hant": "僅接受校驗信箱：{0}（防止誤登覆蓋原槽位）",
+      "en": "Accepts verified email only: {0} (prevents overwriting the existing slot)",
+      "ja": "検証メール一致のみ許可：{0}（誤ログインによる上書きを防止）",
+      "ko": "검증된 이메일만 허용: {0} (잘못된 로그인으로 기존 슬롯 덮어쓰기 방지)",
       "swift_interp": true
     }
   ]
