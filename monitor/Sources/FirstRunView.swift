@@ -24,7 +24,7 @@ struct FirstRunView: View {
     @ObservedObject var initialization: FirstRunInitialization
     @ObservedObject private var switcher: SwitcherStore
     @ObservedObject private var leakChecks: LeakCheckStore
-    @AppStorage("darkAppearance") private var dark = false
+    @ObservedObject private var themePrefs = WatchThemePreferences.shared
     @State private var showingApproval: InitializationApproval?
     @State private var showingReport = false
     @State private var showingPolicyDetails = false
@@ -40,7 +40,7 @@ struct FirstRunView: View {
         self.store = store; self.initialization = initialization; self.switcher = store.switcher
         self.leakChecks = store.leakChecks
     }
-    private var p: Palette { Palette(dark: dark) }
+    private var p: Palette { themePrefs.palette }
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -143,7 +143,7 @@ struct FirstRunView: View {
         }
         .foregroundStyle(p.text).background(p.background)
         .font(WatchTypography.body)
-        .preferredColorScheme(dark ? .dark : .light)
+        .preferredColorScheme(themePrefs.preferredColorScheme)
         .frame(minWidth: 900, minHeight: 660)
         .navigationTitle("Agent Watch · 首次初始化")
         .onChange(of: initialization.approval?.id) {

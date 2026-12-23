@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum WatchTypography {
@@ -20,35 +21,374 @@ enum WatchTypography {
     static var monoMicro: Font { custom(11, weight: .medium, design: .monospaced) }
 }
 
-struct Palette {
-    let dark: Bool
-    // Low-glare neutral Graphite / Obsidian Zinc tokens with a single restrained
-    // slate-indigo interactive accent and muted semantic dots for long-session clarity.
-    var background: Color { color(0x111214, 0xF4F5F7) }
-    var sidebar: Color { color(0x151619, 0xECEEF1) }
-    var surface: Color { color(0x181A1E, 0xFAFBFD) }
-    var elevated: Color { color(0x202328, 0xEFF1F4) }
-    var hover: Color { color(0x262A31, 0xE7EAEF) }
-    var active: Color { color(0x2B2F37, 0xE1E5EC) }
-    var graphBackground: Color { color(0x14161A, 0xF6F7F9) }
-    var border: Color { color(0x282B32, 0xE1E4E8) }
-    var borderStrong: Color { color(0x363A44, 0xCBD0D8) }
-    var text: Color { color(0xECEEF2, 0x181A1F) }
-    var secondary: Color { color(0x949AA6, 0x5C626E) }
-    var tertiary: Color { color(0x686E7A, 0x8A909C) }
-    var mint: Color { color(0x30A46C, 0x18794E) }
-    var blue: Color { color(0x6E8EF5, 0x3B5CCC) }
-    var amber: Color { color(0xE5A000, 0xAD5700) }
-    var red: Color { color(0xE5484D, 0xC52828) }
-    var accentBadgeFill: Color { color(0x2A2E37, 0x1F232B) }
+enum WatchThemePreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case daylight = "daylight"
+    case ocean = "ocean"
+    case warmPaper = "warm"
+    case graphite = "graphite"
 
-    func color(_ night: UInt32, _ day: UInt32) -> Color {
-        let value = dark ? night : day
-        return Color(
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .daylight: return "纯净极昼"
+        case .ocean: return "深海青岚"
+        case .warmPaper: return "温润宣纸"
+        case .graphite: return "钛金石墨"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .daylight: return "冰白高透 · 皇家蓝"
+        case .ocean: return "清透青雾 · 护航青蓝"
+        case .warmPaper: return "暖米护眼 · 赤陶松石"
+        case .graphite: return "精密银灰 · 极客靛紫"
+        }
+    }
+
+    var previewSwatches: (canvas: UInt32, accent: UInt32, secondaryAccent: UInt32) {
+        switch self {
+        case .daylight: return (0xF6F8FC, 0x2563EB, 0x059669)
+        case .ocean: return (0xEFF7FA, 0x0284C7, 0x0D9488)
+        case .warmPaper: return (0xFAF7F2, 0xC85A32, 0x1F7A5C)
+        case .graphite: return (0xF2F3F7, 0x4F46E5, 0x059669)
+        }
+    }
+}
+
+enum WatchAppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统外观"
+        case .light: return "浅色模式"
+        case .dark: return "深色模式"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .system: return "自动"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon.stars"
+        }
+    }
+}
+
+final class WatchThemePreferences: ObservableObject, @unchecked Sendable {
+    static let themeKey = "watch.ui.themePreset"
+    static let appearanceModeKey = "watch.ui.appearanceMode"
+    static let legacyDarkKey = "darkAppearance"
+
+    static let shared = WatchThemePreferences()
+
+    @Published var theme: WatchThemePreset {
+        didSet {
+            guard oldValue != theme else { return }
+            UserDefaults.standard.set(theme.rawValue, forKey: Self.themeKey)
+        }
+    }
+
+    @Published var appearanceMode: WatchAppearanceMode {
+        didSet {
+            guard oldValue != appearanceMode else { return }
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
+            refreshSystemDarkFlag()
+            syncLegacyDarkKey()
+            applyToNSApp()
+        }
+    }
+
+    @Published private(set) var systemIsDark: Bool
+
+    private var distributedAppearanceObserver: NSObjectProtocol?
+
+    private init() {
+        let savedTheme = UserDefaults.standard.string(forKey: Self.themeKey)
+            .flatMap(WatchThemePreset.init(rawValue:)) ?? .daylight
+        let savedMode: WatchAppearanceMode = {
+            if let raw = UserDefaults.standard.string(forKey: Self.appearanceModeKey),
+               let parsed = WatchAppearanceMode(rawValue: raw) {
+                return parsed
+            }
+            if let legacyDark = UserDefaults.standard.object(forKey: Self.legacyDarkKey) as? Bool {
+                return legacyDark ? .dark : .light
+            }
+            return .light
+        }()
+        let sysDark = Self.detectSystemDarkAppearance()
+        self.theme = savedTheme
+        self.appearanceMode = savedMode
+        self.systemIsDark = sysDark
+        syncLegacyDarkKey()
+        distributedAppearanceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.refreshSystemDarkFlag()
+            self.syncLegacyDarkKey()
+        }
+    }
+
+    deinit {
+        if let distributedAppearanceObserver {
+            DistributedNotificationCenter.default().removeObserver(distributedAppearanceObserver)
+        }
+    }
+
+    private static func detectSystemDarkAppearance() -> Bool {
+        if let style = CFPreferencesCopyValue(
+            "AppleInterfaceStyle" as CFString,
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost
+        ) as? String {
+            return style.caseInsensitiveCompare("Dark") == .orderedSame
+        }
+        return false
+    }
+
+    private func refreshSystemDarkFlag() {
+        let detected = Self.detectSystemDarkAppearance()
+        if systemIsDark != detected {
+            systemIsDark = detected
+        }
+    }
+
+    private func syncLegacyDarkKey() {
+        UserDefaults.standard.set(effectiveDark, forKey: Self.legacyDarkKey)
+    }
+
+    var effectiveDark: Bool {
+        switch appearanceMode {
+        case .system: return systemIsDark
+        case .light: return false
+        case .dark: return true
+        }
+    }
+
+    var preferredColorScheme: ColorScheme {
+        effectiveDark ? .dark : .light
+    }
+
+    var palette: Palette {
+        Palette(dark: effectiveDark, theme: theme)
+    }
+
+    func cycleAppearanceMode() {
+        switch appearanceMode {
+        case .light: appearanceMode = .dark
+        case .dark: appearanceMode = .system
+        case .system: appearanceMode = .light
+        }
+    }
+
+    func applyToNSApp() {
+        DispatchQueue.main.async { [appearanceMode] in
+            switch appearanceMode {
+            case .system:
+                NSApp?.appearance = nil
+            case .light:
+                NSApp?.appearance = NSAppearance(named: .aqua)
+            case .dark:
+                NSApp?.appearance = NSAppearance(named: .darkAqua)
+            }
+        }
+    }
+}
+
+struct Palette: Equatable {
+    let dark: Bool
+    var theme: WatchThemePreset = .daylight
+
+    var background: Color {
+        switch theme {
+        case .daylight: return color(0x0D1017, 0xF6F8FC)
+        case .ocean: return color(0x09131C, 0xF0F6F9)
+        case .warmPaper: return color(0x151311, 0xFAF7F2)
+        case .graphite: return color(0x101115, 0xF2F3F7)
+        }
+    }
+
+    var sidebar: Color {
+        switch theme {
+        case .daylight: return color(0x11151E, 0xEDF1F7)
+        case .ocean: return color(0x0D1823, 0xE5EFF4)
+        case .warmPaper: return color(0x1A1714, 0xF1EDE6)
+        case .graphite: return color(0x14161B, 0xE8EBF0)
+        }
+    }
+
+    var surface: Color {
+        switch theme {
+        case .daylight: return color(0x151A24, 0xFFFFFF)
+        case .ocean: return color(0x111F2C, 0xFFFFFF)
+        case .warmPaper: return color(0x201D19, 0xFFFFFF)
+        case .graphite: return color(0x181B22, 0xFFFFFF)
+        }
+    }
+
+    var elevated: Color {
+        switch theme {
+        case .daylight: return color(0x1C2230, 0xF1F4FA)
+        case .ocean: return color(0x17293A, 0xEBF3F7)
+        case .warmPaper: return color(0x292520, 0xF4F0E8)
+        case .graphite: return color(0x20242D, 0xECEEF3)
+        }
+    }
+
+    var hover: Color {
+        switch theme {
+        case .daylight: return color(0x232A3B, 0xE7ECF6)
+        case .ocean: return color(0x1E3347, 0xDFECF2)
+        case .warmPaper: return color(0x322D27, 0xEBE5DA)
+        case .graphite: return color(0x272C37, 0xE3E6EE)
+        }
+    }
+
+    var active: Color {
+        switch theme {
+        case .daylight: return color(0x283248, 0xDCE5F5)
+        case .ocean: return color(0x233D54, 0xD2E6F0)
+        case .warmPaper: return color(0x3B342C, 0xE4DDD0)
+        case .graphite: return color(0x2E3442, 0xDADEE9)
+        }
+    }
+
+    var graphBackground: Color {
+        switch theme {
+        case .daylight: return color(0x10141D, 0xF8FAFD)
+        case .ocean: return color(0x0C1722, 0xF4F9FB)
+        case .warmPaper: return color(0x181512, 0xFCFBF8)
+        case .graphite: return color(0x13151A, 0xF6F7FA)
+        }
+    }
+
+    var border: Color {
+        switch theme {
+        case .daylight: return color(0x252D3D, 0xE1E6F0)
+        case .ocean: return color(0x203548, 0xD7E5EC)
+        case .warmPaper: return color(0x332E28, 0xE6E0D5)
+        case .graphite: return color(0x272B35, 0xDFE2EA)
+        }
+    }
+
+    var borderStrong: Color {
+        switch theme {
+        case .daylight: return color(0x354056, 0xC7D0E0)
+        case .ocean: return color(0x2E4B63, 0xBBD1DC)
+        case .warmPaper: return color(0x463F37, 0xCFC7B8)
+        case .graphite: return color(0x373D4B, 0xC6CBD8)
+        }
+    }
+
+    var text: Color {
+        switch theme {
+        case .daylight: return color(0xEEF2F8, 0x111827)
+        case .ocean: return color(0xECF4F8, 0x0F1D2A)
+        case .warmPaper: return color(0xF2EDE6, 0x1C1917)
+        case .graphite: return color(0xECEEF3, 0x14161D)
+        }
+    }
+
+    var secondary: Color {
+        switch theme {
+        case .daylight: return color(0x94A0B8, 0x526077)
+        case .ocean: return color(0x8CA8BD, 0x4A6378)
+        case .warmPaper: return color(0xA69E93, 0x635B51)
+        case .graphite: return color(0x969CAE, 0x585E6E)
+        }
+    }
+
+    var tertiary: Color {
+        switch theme {
+        case .daylight: return color(0x647087, 0x8492A8)
+        case .ocean: return color(0x5E7A90, 0x7A93A6)
+        case .warmPaper: return color(0x787066, 0x91887C)
+        case .graphite: return color(0x686E7E, 0x878D9D)
+        }
+    }
+
+    var mint: Color {
+        switch theme {
+        case .daylight: return color(0x10B981, 0x059669)
+        case .ocean: return color(0x2DD4BF, 0x0D9488)
+        case .warmPaper: return color(0x34D399, 0x1F7A5C)
+        case .graphite: return color(0x34D399, 0x059669)
+        }
+    }
+
+    var blue: Color {
+        switch theme {
+        case .daylight: return color(0x5B8DEF, 0x2563EB)
+        case .ocean: return color(0x38BDF8, 0x0284C7)
+        case .warmPaper: return color(0xE6845E, 0xC85A32)
+        case .graphite: return color(0x818CF8, 0x4F46E5)
+        }
+    }
+
+    var amber: Color {
+        switch theme {
+        case .warmPaper: return color(0xF59E0B, 0xB45309)
+        default: return color(0xF59E0B, 0xB45309)
+        }
+    }
+
+    var red: Color { color(0xF87171, 0xDC2626) }
+
+    var accentBadgeFill: Color {
+        switch theme {
+        case .daylight: return color(0x2563EB, 0x2563EB)
+        case .ocean: return color(0x0284C7, 0x0284C7)
+        case .warmPaper: return color(0xC85A32, 0xC2562D)
+        case .graphite: return color(0x4F46E5, 0x4F46E5)
+        }
+    }
+
+    var accentGradientStart: Color {
+        switch theme {
+        case .daylight: return Self.hex(0x2563EB)
+        case .ocean: return Self.hex(0x0284C7)
+        case .warmPaper: return Self.hex(0xD96B43)
+        case .graphite: return Self.hex(0x6366F1)
+        }
+    }
+
+    var accentGradientEnd: Color {
+        switch theme {
+        case .daylight: return Self.hex(0x0EA5E9)
+        case .ocean: return Self.hex(0x0D9488)
+        case .warmPaper: return Self.hex(0xB44A25)
+        case .graphite: return Self.hex(0x4338CA)
+        }
+    }
+
+    static func hex(_ value: UInt32) -> Color {
+        Color(
             red: Double((value >> 16) & 255) / 255,
             green: Double((value >> 8) & 255) / 255,
             blue: Double(value & 255) / 255
         )
+    }
+
+    func color(_ night: UInt32, _ day: UInt32) -> Color {
+        Self.hex(dark ? night : day)
     }
 }
 
@@ -67,11 +407,12 @@ struct Surface<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay(
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(p.border.opacity(0.9), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(p.border.opacity(p.dark ? 0.92 : 0.85), lineWidth: 1)
             )
+            .shadow(color: .black.opacity(p.dark ? 0.16 : 0.032), radius: 5, x: 0, y: 1.5)
     }
 }
 

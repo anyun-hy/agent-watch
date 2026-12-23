@@ -6,10 +6,10 @@ struct MonitorView: View {
     @ObservedObject var store: MonitorStore
     @ObservedObject private var switcher: SwitcherStore
     @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
+    @ObservedObject private var themePrefs = WatchThemePreferences.shared
     let startMonitoring: Bool
     let restoresNavigation: Bool
     let refreshAction: (() -> Void)?
-    @AppStorage("darkAppearance") private var dark = false
     @AppStorage("selectedPage") private var savedPage = Page.environment.rawValue
     @FocusState private var focusedPage: Page?
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
@@ -40,7 +40,7 @@ struct MonitorView: View {
         return short.isEmpty ? "" : "v\(short)"
     }
 
-    private var p: Palette { Palette(dark: dark) }
+    private var p: Palette { themePrefs.palette }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
@@ -239,12 +239,7 @@ struct MonitorView: View {
         }
         .foregroundStyle(p.text)
         .font(WatchTypography.body)
-        .preferredColorScheme(dark ? .dark : .light)
-        .onChange(of: dark) { _, value in
-            // Keep window chrome, sheets and alerts in step with the palette;
-            // preferredColorScheme alone leaves them on the system appearance.
-            NSApp.appearance = NSAppearance(named: value ? .darkAqua : .aqua)
-        }
+        .preferredColorScheme(themePrefs.preferredColorScheme)
         .frame(minWidth: 1000, minHeight: 680)
         .background(MainWindowLayoutNormalizer())
         .onAppear {
@@ -436,14 +431,21 @@ struct MonitorView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(p.accentBadgeFill)
-                        .frame(width: 28, height: 28)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(p.borderStrong.opacity(0.55), lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [p.accentGradientStart, p.accentGradientEnd],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         )
-                    AnyunApexMark(size: 15.5, color: .white, ribbonColor: .white.opacity(0.88))
+                        .frame(width: 29, height: 29)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(.white.opacity(0.28), lineWidth: 0.9)
+                        )
+                        .shadow(color: p.accentGradientStart.opacity(p.dark ? 0.35 : 0.22), radius: 4, x: 0, y: 2)
+                    AnyunApexMark(size: 17, color: .white, ribbonColor: .white.opacity(0.95))
                 }
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text("Agent Watch")
@@ -485,7 +487,7 @@ struct MonitorView: View {
                 store.page = pages[next]
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
                 Divider()
                 HStack(spacing: 6) {
                     Circle().fill(store.live ? p.mint : p.amber).frame(width: 6, height: 6)
@@ -500,6 +502,7 @@ struct MonitorView: View {
                         .font(WatchTypography.monoMicro)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 4)
                     Button {
                         if switcher.updateStatus?.isAvailable == true {
@@ -519,6 +522,7 @@ struct MonitorView: View {
                             Text(tr(store.checkingForUpdate ? "检查中…"
                                  : switcher.updateStatus?.isAvailable == true ? "有新版本" : "检查更新"))
                                 .font(WatchTypography.small)
+                                .lineLimit(1)
                         }
                         .foregroundStyle(switcher.updateStatus?.isAvailable == true ? p.blue : p.text)
                     }
@@ -559,21 +563,64 @@ struct MonitorView: View {
                     .fixedSize()
                     .help(tr("切换界面显示语言（实时生效）"))
 
-                    Spacer(minLength: 4)
+                    Menu {
+                        Section(tr("主题配色")) {
+                            ForEach(WatchThemePreset.allCases) { preset in
+                                Button {
+                                    themePrefs.theme = preset
+                                } label: {
+                                    Label(
+                                        "\(tr(preset.title)) · \(tr(preset.subtitle))",
+                                        systemImage: themePrefs.theme == preset ? "checkmark" : "paintpalette"
+                                    )
+                                }
+                            }
+                        }
+                        Divider()
+                        Section(tr("明暗外观")) {
+                            ForEach(WatchAppearanceMode.allCases) { mode in
+                                Button {
+                                    themePrefs.appearanceMode = mode
+                                } label: {
+                                    Label(
+                                        tr(mode.title),
+                                        systemImage: themePrefs.appearanceMode == mode ? "checkmark" : mode.symbol
+                                    )
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "paintpalette")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(p.blue)
+                            Text(tr(themePrefs.theme.title))
+                                .font(WatchTypography.small)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(p.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help(tr("切换主题配色与明暗外观"))
 
-                    Button { dark.toggle() } label: {
-                        Image(systemName: dark ? "sun.max" : "moon")
-                            .font(.system(size: 12.5))
+                    Spacer(minLength: 2)
+
+                    Button { themePrefs.cycleAppearanceMode() } label: {
+                        Image(systemName: themePrefs.appearanceMode.symbol)
+                            .font(.system(size: 12))
                             .foregroundStyle(p.secondary)
-                            .frame(width: 22, height: 20)
+                            .frame(width: 20, height: 20)
                     }
                     .buttonStyle(.borderless)
-                    .help(tr("切换浅色与深色外观"))
+                    .help(tr(themePrefs.appearanceMode.title))
                     .accessibilityLabel(tr("切换外观"))
                 }
             }
             .padding(.horizontal, 14)
+            .padding(.top, 4)
             .padding(.bottom, 12)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .background(p.sidebar)
     }
@@ -695,8 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// A fresh install starts light; a stored choice still wins. Setting the
     /// application appearance keeps the window chrome in step with the palette.
     private func applyAppearance() {
-        let dark = UserDefaults.standard.object(forKey: "darkAppearance") as? Bool ?? false
-        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        WatchThemePreferences.shared.applyToNSApp()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),

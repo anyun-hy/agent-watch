@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Pure vector emblem for Anyun · Agent Watch (Concept A: "Cloud-Apex A"):
-/// A sharp geometric 'A' peak crossed by a flowing cloud-tunnel ribbon.
+/// Pure vector emblem for Agent Watch ("Prism Shield & AI Core"):
+/// A symmetric faceted Seatbelt security shield housing a 4-point AI sentinel star.
 struct AnyunApexMark: View {
     var size: CGFloat = 18
     var color: Color = .primary
@@ -19,53 +19,50 @@ struct AnyunApexMark: View {
                 CGPoint(x: ox + x * scale, y: oy + y * scale)
             }
 
-            // 1. Geometric 'A' dual-wing peak
-            var apex = Path()
-            apex.move(to: pt(32.0, 8.5))
-            apex.addLine(to: pt(11.5, 53.5))
-            apex.addLine(to: pt(21.2, 53.5))
-            apex.addLine(to: pt(32.0, 28.0))
-            apex.addLine(to: pt(42.8, 53.5))
-            apex.addLine(to: pt(52.5, 53.5))
-            apex.closeSubpath()
-            context.fill(apex, with: .color(color))
-
-            // 2. Subtle breathing cutout behind the cloud ribbon so the crossing stays crisp at 14-18pt
-            var ribbon = Path()
-            ribbon.move(to: pt(9.5, 40.0))
-            ribbon.addCurve(
-                to: pt(33.0, 38.4),
-                control1: pt(17.5, 34.0),
-                control2: pt(25.5, 34.5)
+            // 1. Symmetric Seatbelt shield silhouette
+            var shield = Path()
+            shield.move(to: pt(32.0, 6.0))
+            shield.addCurve(
+                to: pt(53.5, 14.5),
+                control1: pt(39.0, 9.8),
+                control2: pt(46.8, 12.6)
             )
-            ribbon.addCurve(
-                to: pt(54.5, 34.0),
-                control1: pt(40.5, 42.2),
-                control2: pt(48.0, 40.5)
+            shield.addCurve(
+                to: pt(32.0, 58.0),
+                control1: pt(53.5, 36.5),
+                control2: pt(45.2, 50.2)
             )
-
-            var cutoutContext = context
-            cutoutContext.blendMode = .destinationOut
-            cutoutContext.stroke(
-                ribbon,
-                with: .color(.black),
-                style: StrokeStyle(lineWidth: 8.4 * scale, lineCap: .round)
+            shield.addCurve(
+                to: pt(10.5, 14.5),
+                control1: pt(18.8, 50.2),
+                control2: pt(10.5, 36.5)
             )
+            shield.addCurve(
+                to: pt(32.0, 6.0),
+                control1: pt(17.2, 12.6),
+                control2: pt(25.0, 9.8)
+            )
+            shield.closeSubpath()
 
-            // Apex core spark cutout
-            let dotRadius = 2.7 * scale
-            let dotCenter = pt(32.0, 19.5)
-            let dotRect = CGRect(x: dotCenter.x - dotRadius, y: dotCenter.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
-            cutoutContext.fill(Path(ellipseIn: dotRect), with: .color(.black))
-
-            // 3. Cloud-tunnel ribbon stroke
+            // Outer shield stroke + subtle translucent shield fill
+            context.fill(shield, with: .color(color.opacity(0.16)))
             context.stroke(
-                ribbon,
-                with: .color(ribbonColor ?? color),
-                style: StrokeStyle(lineWidth: 5.0 * scale, lineCap: .round)
+                shield,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: 4.4 * scale, lineCap: .round, lineJoin: .round)
             )
+
+            // 2. Central 4-point AI sentinel star prism
+            let starColor = ribbonColor ?? color
+            var star = Path()
+            star.move(to: pt(32.0, 17.5))
+            star.addQuadCurve(to: pt(45.5, 31.0), control: pt(34.6, 28.4))
+            star.addQuadCurve(to: pt(32.0, 44.5), control: pt(34.6, 33.6))
+            star.addQuadCurve(to: pt(18.5, 31.0), control: pt(29.4, 33.6))
+            star.addQuadCurve(to: pt(32.0, 17.5), control: pt(29.4, 28.4))
+            star.closeSubpath()
+            context.fill(star, with: .color(starColor))
         }
-        .compositingGroup()
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
@@ -198,7 +195,7 @@ struct StatusBarPopoverView: View {
     @ObservedObject var initialization: FirstRunInitialization
     @ObservedObject var popoverState: StatusBarPopoverState
     @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
-    @AppStorage("darkAppearance") private var dark = false
+    @ObservedObject private var themePrefs = WatchThemePreferences.shared
     @Environment(\.openWindow) private var openWindow
 
     let onOpenPage: (Page) -> Void
@@ -251,7 +248,7 @@ struct StatusBarPopoverView: View {
         self.onRegisterOpenWindow = onRegisterOpenWindow
     }
 
-    private var p: Palette { Palette(dark: dark) }
+    private var p: Palette { themePrefs.palette }
 
     private var appVersionLabel: String {
         let info = Bundle.main.infoDictionary
@@ -427,7 +424,7 @@ struct StatusBarPopoverView: View {
         .font(WatchTypography.caption)
         .environment(\.locale, displayPrefs.activeLocale)
         .environment(\.watchLanguageRevision, displayPrefs.revision)
-        .preferredColorScheme(dark ? .dark : .light)
+        .preferredColorScheme(themePrefs.preferredColorScheme)
         .onAppear {
             let openMain = openWindow
             onRegisterOpenWindow? {

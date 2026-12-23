@@ -33522,6 +33522,120 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
+    },
+    "主题配色": {
+      "zh-Hant": "主題配色",
+      "en": "Color Theme",
+      "ja": "カラーテーマ",
+      "ko": "컬러 테마"
+    },
+    "明暗外观": {
+      "zh-Hant": "明暗外觀",
+      "en": "Appearance",
+      "ja": "外観モード",
+      "ko": "화면 모드"
+    },
+    "切换主题配色与明暗外观": {
+      "zh-Hant": "切換主題配色與明暗外觀",
+      "en": "Switch color theme and light/dark appearance",
+      "ja": "カラーテーマと外観モードを切り替え",
+      "ko": "컬러 테마 및 라이트/다크 모드 전환"
+    },
+    "00 · 界面外观与主题配色": {
+      "zh-Hant": "00 · 介面外觀與主題配色",
+      "en": "00 · Appearance & Color Themes",
+      "ja": "00 · 外観とカラーテーマ",
+      "ko": "00 · 화면 스타일 및 컬러 테마"
+    },
+    "点击任意主题色卡实时切换全局配色、明暗外观与界面语言": {
+      "zh-Hant": "點擊任意主題色卡即時切換全域配色、明暗外觀與介面語言",
+      "en": "Click any theme swatch to switch global palette, light/dark mode, and UI language live",
+      "ja": "テーマカードをクリックして配色・外観モード・表示言語を即時切り替え",
+      "ko": "테마 카드를 클릭하여 전체 배색, 라이트/다크 모드 및 언어를 즉시 전환"
+    },
+    "纯净极昼": {
+      "zh-Hant": "純淨極晝",
+      "en": "Pure Daylight",
+      "ja": "ピュアデイライト",
+      "ko": "퓨어 데이라이트"
+    },
+    "冰白高透 · 皇家蓝": {
+      "zh-Hant": "冰白高透 · 皇家藍",
+      "en": "Crisp Ice White · Royal Blue",
+      "ja": "アイスホワイト · ロイヤルブルー",
+      "ko": "아이스 화이트 · 로열 블루"
+    },
+    "深海青岚": {
+      "zh-Hant": "深海青嵐",
+      "en": "Ocean Shield",
+      "ja": "オーシャンシールド",
+      "ko": "오션 실드"
+    },
+    "清透青雾 · 护航青蓝": {
+      "zh-Hant": "清透青霧 · 護航青藍",
+      "en": "Aqua Mist · Ocean Cyan",
+      "ja": "アクアミスト · オーシャンシアン",
+      "ko": "아쿠아 미스트 · 오션 시안"
+    },
+    "温润宣纸": {
+      "zh-Hant": "溫潤宣紙",
+      "en": "Warm Paper",
+      "ja": "ウォームペーパー",
+      "ko": "웜 페이퍼"
+    },
+    "暖米护眼 · 赤陶松石": {
+      "zh-Hant": "暖米護眼 · 赤陶松石",
+      "en": "Warm Ivory · Terracotta & Pine",
+      "ja": "ウォームアイボリー · テラコッタ",
+      "ko": "웜 아이보리 · 테라코타"
+    },
+    "钛金石墨": {
+      "zh-Hant": "鈦金石墨",
+      "en": "Graphite Pro",
+      "ja": "グラファイト Pro",
+      "ko": "그래파이트 Pro"
+    },
+    "精密银灰 · 极客靛紫": {
+      "zh-Hant": "精密銀灰 · 極客靛紫",
+      "en": "Precision Silver · Indigo",
+      "ja": "プレシジョンシルバー · インディゴ",
+      "ko": "프레시전 실버 · 인디고"
+    },
+    "跟随系统外观": {
+      "zh-Hant": "跟隨系統外觀",
+      "en": "Follow System Appearance",
+      "ja": "システムの外観に合わせる",
+      "ko": "시스템 화면 모드 따르기"
+    },
+    "浅色模式": {
+      "zh-Hant": "淺色模式",
+      "en": "Light Mode",
+      "ja": "ライトモード",
+      "ko": "라이트 모드"
+    },
+    "深色模式": {
+      "zh-Hant": "深色模式",
+      "en": "Dark Mode",
+      "ja": "ダークモード",
+      "ko": "다크 모드"
+    },
+    "自动": {
+      "zh-Hant": "自動",
+      "en": "Auto",
+      "ja": "自動",
+      "ko": "자동"
+    },
+    "浅色": {
+      "zh-Hant": "淺色",
+      "en": "Light",
+      "ja": "ライト",
+      "ko": "라이트"
+    },
+    "深色": {
+      "zh-Hant": "深色",
+      "en": "Dark",
+      "ja": "ダーク",
+      "ko": "다크"
     }
   },
   "templates": [

@@ -1925,6 +1925,143 @@ struct SwitcherPage: View {
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
     }
 
+    @ObservedObject private var themePrefs = WatchThemePreferences.shared
+    @ObservedObject private var displayPrefs = WatchDisplayPreferences.shared
+
+    private var appearanceAndThemePanel: some View {
+        let effLang = displayPrefs.effectiveLanguage
+        let themeColumns = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10),
+        ]
+        return Surface(p) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(tr("00 · 界面外观与主题配色"))
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(p.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
+                    Text(tr("点击任意主题色卡实时切换全局配色、明暗外观与界面语言"))
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        ForEach(WatchAppearanceMode.allCases) { mode in
+                            let selected = themePrefs.appearanceMode == mode
+                            Button {
+                                themePrefs.appearanceMode = mode
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode.symbol)
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text(tr(mode.shortTitle))
+                                        .font(selected ? WatchTypography.smallStrong : WatchTypography.small)
+                                }
+                                .foregroundStyle(selected ? p.text : p.secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(selected ? p.surface : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(selected ? p.border : .clear, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2.5)
+                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
+
+                    Menu {
+                        ForEach(WatchLanguage.allCases) { lang in
+                            Button {
+                                displayPrefs.language = lang
+                            } label: {
+                                Label(
+                                    lang.menuTitle(currentEffective: effLang),
+                                    systemImage: displayPrefs.language == lang ? "checkmark" : "globe"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text(displayPrefs.selectorBadgeLabel)
+                                .font(WatchTypography.smallStrong)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                LazyVGrid(columns: themeColumns, spacing: 10) {
+                    ForEach(WatchThemePreset.allCases) { preset in
+                        let selected = themePrefs.theme == preset
+                        let swatch = preset.previewSwatches
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                themePrefs.theme = preset
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack(spacing: 6) {
+                                    HStack(spacing: -4) {
+                                        Circle()
+                                            .fill(Palette.hex(swatch.canvas))
+                                            .frame(width: 15, height: 15)
+                                            .overlay(Circle().strokeBorder(.black.opacity(0.14), lineWidth: 0.8))
+                                        Circle()
+                                            .fill(Palette.hex(swatch.accent))
+                                            .frame(width: 15, height: 15)
+                                            .overlay(Circle().strokeBorder(.white.opacity(0.75), lineWidth: 1))
+                                        Circle()
+                                            .fill(Palette.hex(swatch.secondaryAccent))
+                                            .frame(width: 15, height: 15)
+                                            .overlay(Circle().strokeBorder(.white.opacity(0.75), lineWidth: 1))
+                                    }
+                                    Spacer(minLength: 4)
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(p.blue)
+                                    }
+                                }
+                                Text(tr(preset.title))
+                                    .font(WatchTypography.bodyStrong)
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                Text(tr(preset.subtitle))
+                                    .font(WatchTypography.small)
+                                    .foregroundStyle(p.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(selected ? p.active.opacity(p.dark ? 0.55 : 0.45) : p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(selected ? p.blue : p.border, lineWidth: selected ? 1.5 : 1)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
     private var protectionContent: some View {
         Group {
             if !store.backgroundError.isEmpty {
@@ -1934,6 +2071,7 @@ struct SwitcherPage: View {
                 InlineNotice(title: "当前保护风险", detail: facts.risks?.compactMap { $0.reason ?? $0.id }.joined(separator: "\n") ?? "后端已报告当前风险。",
                              symbol: "exclamationmark.shield", tint: p.red, p: p)
             }
+            appearanceAndThemePanel
             globalInfrastructurePanel
             protectionPolicyPanel
             Surface(p) {

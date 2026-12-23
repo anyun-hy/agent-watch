@@ -73,9 +73,32 @@ enum WatchLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
         return computed
     }
 
+    private static func globalSystemPreferredLanguages() -> [String] {
+        // Read macOS global system AppleLanguages directly (NSGlobalDomain / -g),
+        // bypassing any stale app-domain UserDefaults "AppleLanguages" override or
+        // in-process Foundation startup cache.
+        if let anyHost = CFPreferencesCopyValue(
+            "AppleLanguages" as CFString,
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesAnyHost
+        ) as? [String], !anyHost.isEmpty {
+            return anyHost
+        }
+        if let currentHost = CFPreferencesCopyValue(
+            "AppleLanguages" as CFString,
+            kCFPreferencesAnyApplication,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesCurrentHost
+        ) as? [String], !currentHost.isEmpty {
+            return currentHost
+        }
+        return Locale.preferredLanguages
+    }
+
     private static func computeSystemLanguage() -> WatchLanguage {
-        for pref in Locale.preferredLanguages {
-            let lower = pref.lowercased()
+        for pref in globalSystemPreferredLanguages() {
+            let lower = pref.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
                 return .zhHant
             }
@@ -92,7 +115,7 @@ enum WatchLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
                 return .en
             }
         }
-        return .zhHans
+        return .en
     }
 }
 
@@ -131,13 +154,17 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
     @Published var language: WatchLanguage {
         didSet {
             guard oldValue != language else { return }
+            let freshSys = (language == .system) ? WatchLanguage.refreshSystemLanguageCache() : nil
             stateLock.lock()
             cachedLanguage = language
+            if let freshSys {
+                cachedSystemEffective = freshSys
+            }
             let eff = (language == .system) ? cachedSystemEffective : language
             effectiveLanguageRawByte = Self.rawByte(for: eff)
             stateLock.unlock()
             UserDefaults.standard.set(language.rawValue, forKey: Self.languageKey)
-            Self.applyAppleLanguagesOverride(for: language)
+            Self.clearLegacyAppAppleLanguagesOverride()
             revision &+= 1
         }
     }
@@ -145,6 +172,7 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
     @Published private(set) var revision: UInt64 = 0
 
     private init() {
+        Self.clearLegacyAppAppleLanguagesOverride()
         let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
             .flatMap(WatchLanguage.init(rawValue:)) ?? .system
         let sysLang = WatchLanguage.refreshSystemLanguageCache()
@@ -153,7 +181,6 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
         let eff = (savedLang == .system) ? sysLang : savedLang
         self.effectiveLanguageRawByte = Self.rawByte(for: eff)
         self.language = savedLang
-        Self.applyAppleLanguagesOverride(for: savedLang)
         self.localeChangeToken = NotificationCenter.default.addObserver(
             forName: NSLocale.currentLocaleDidChangeNotification,
             object: nil,
@@ -182,17 +209,15 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
     }
 
     static func syncLaunchLanguageDefaults() {
-        let savedLang = UserDefaults.standard.string(forKey: Self.languageKey)
-            .flatMap(WatchLanguage.init(rawValue:)) ?? .system
-        applyAppleLanguagesOverride(for: savedLang)
+        clearLegacyAppAppleLanguagesOverride()
+        _ = WatchLanguage.refreshSystemLanguageCache()
     }
 
-    private static func applyAppleLanguagesOverride(for setting: WatchLanguage) {
-        if setting == .system {
+    private static func clearLegacyAppAppleLanguagesOverride() {
+        if UserDefaults.standard.object(forKey: "AppleLanguages") != nil {
             UserDefaults.standard.removeObject(forKey: "AppleLanguages")
-        } else {
-            UserDefaults.standard.set([setting.localeIdentifier], forKey: "AppleLanguages")
         }
+        CFPreferencesSetAppValue("AppleLanguages" as CFString, nil, kCFPreferencesCurrentApplication)
     }
 
     var currentLanguageSetting: WatchLanguage {

@@ -328,6 +328,7 @@ fn spawn_detached_staged_install(
             .map_err(|_| CoreError::new("update_handoff_failed", "无法定位更新执行引擎"))?
     };
     let mut cmd = Command::new(exe);
+    cmd.env_remove("CW_UI_LANG");
     cmd.args([
         "--home",
         paths
