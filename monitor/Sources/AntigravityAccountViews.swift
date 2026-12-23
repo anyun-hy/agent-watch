@@ -678,33 +678,30 @@ struct AntigravityAccountPanel: View {
         defer { fastLaunching = false }
         store.dismissMessage()
 
-        // Stage 2: Swap credentials & device fingerprint BEFORE launching target client
-        if let slot {
-            let switchRes = await store.switchOrLaunchAntigravity(
-                accountID: slot,
-                client: client.rawValue,
-                launch: false,
-                hotReload: false,
-                isolatedCLI: false,
-                copyOnly: false,
-                workingDir: nil,
-                terminal: nil,
-                customCommand: nil,
-                clientPath: nil
-            )
-            if case .failure(let err) = switchRes {
-                let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? err.localizedDescription
-                    : store.message
-                fastLaunchError = errMsg
-                localNotice = errMsg
-                launchRequest = req
-                return
-            }
-        }
-
-        // Stage 3: Launch inside Seatbelt :1023 controlled gateway
         if client == .cli {
+            if let slot {
+                let switchRes = await store.switchOrLaunchAntigravity(
+                    accountID: slot,
+                    client: client.rawValue,
+                    launch: false,
+                    hotReload: false,
+                    isolatedCLI: false,
+                    copyOnly: false,
+                    workingDir: nil,
+                    terminal: nil,
+                    customCommand: nil,
+                    clientPath: nil
+                )
+                if case .failure(let err) = switchRes {
+                    let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? err.localizedDescription
+                        : store.message
+                    fastLaunchError = errMsg
+                    localNotice = errMsg
+                    launchRequest = req
+                    return
+                }
+            }
             await store.perform(["checkdetail", "--online", "--require-ready", "--target", "antigravity-cli"], refresh: false)
             if store.failure {
                 let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -724,12 +721,39 @@ struct AntigravityAccountPanel: View {
                 localNotice = err.localizedDescription
                 launchRequest = req
             }
-        } else {
-            switch await store.launchControlledAntigravityDesktopClient(client.rawValue) {
-            case .success:
+        } else if let slot {
+            // Single atomic transaction: Stage 1 gates -> quit running client & orphan Hubs ->
+            // swap & readback-verify credentials -> Stage 3 launch inside Seatbelt :1023
+            let res = await store.switchOrLaunchAntigravity(
+                accountID: slot,
+                client: client.rawValue,
+                launch: true,
+                hotReload: false,
+                isolatedCLI: false,
+                copyOnly: false,
+                workingDir: nil,
+                terminal: nil,
+                customCommand: nil,
+                clientPath: nil
+            )
+            switch res {
+            case .success(let out):
+                localNotice = out.message
                 await store.refreshBackground()
                 monitor?.refresh(manual: true)
-                if slot != nil { onFinishedSwitch?() }
+                onFinishedSwitch?()
+            case .failure(let err):
+                let errMsg = err.localizedDescription
+                fastLaunchError = errMsg
+                localNotice = errMsg
+                launchRequest = req
+            }
+        } else {
+            switch await store.launchControlledAntigravityDesktopClient(client.rawValue) {
+            case .success(let okMsg):
+                localNotice = okMsg
+                await store.refreshBackground()
+                monitor?.refresh(manual: true)
             case .failure(let err):
                 let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? err.localizedDescription

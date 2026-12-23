@@ -2582,26 +2582,26 @@ struct MandatoryLaunchPreflightSheet: View {
             }
 
         case .antigravity(let client, let slot, _):
-            if let slot {
-                let switchRes = await store.switchOrLaunchAntigravity(
-                    accountID: slot,
-                    client: client.rawValue,
-                    launch: false,
-                    hotReload: false,
-                    isolatedCLI: false,
-                    copyOnly: false,
-                    workingDir: nil,
-                    terminal: nil,
-                    customCommand: nil,
-                    clientPath: nil
-                )
-                if case .failure(let err) = switchRes {
-                    actionError = err.localizedDescription
-                    executing = false
-                    return
-                }
-            }
             if client == .cli {
+                if let slot {
+                    let switchRes = await store.switchOrLaunchAntigravity(
+                        accountID: slot,
+                        client: client.rawValue,
+                        launch: false,
+                        hotReload: false,
+                        isolatedCLI: false,
+                        copyOnly: false,
+                        workingDir: nil,
+                        terminal: nil,
+                        customCommand: nil,
+                        clientPath: nil
+                    )
+                    if case .failure(let err) = switchRes {
+                        actionError = err.localizedDescription
+                        executing = false
+                        return
+                    }
+                }
                 await store.perform(["checkdetail", "--online", "--require-ready", "--target", "antigravity-cli"], refresh: false)
                 if store.failure {
                     actionError = store.auditOperationMessage.isEmpty ? store.message : store.auditOperationMessage
@@ -2610,6 +2610,29 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
                 switch store.launchControlledCLIInTerminal(.antigravity, preferredTerminal: preferredTerminal) {
                 case .success:
+                    monitor?.refresh(manual: true)
+                    executing = false
+                    onCompleted()
+                case .failure(let err):
+                    actionError = err.localizedDescription
+                    executing = false
+                }
+            } else if let slot {
+                let res = await store.switchOrLaunchAntigravity(
+                    accountID: slot,
+                    client: client.rawValue,
+                    launch: true,
+                    hotReload: false,
+                    isolatedCLI: false,
+                    copyOnly: false,
+                    workingDir: nil,
+                    terminal: nil,
+                    customCommand: nil,
+                    clientPath: nil
+                )
+                switch res {
+                case .success:
+                    await store.refreshBackground()
                     monitor?.refresh(manual: true)
                     executing = false
                     onCompleted()

@@ -924,10 +924,11 @@ pub fn stage_cli_entry_shim(
     let (cli_name, target_flag) = match target {
         LaunchTarget::ClaudeCli => ("claude", "claude-cli"),
         LaunchTarget::CodexCli => ("codex", "codex-cli"),
+        LaunchTarget::AntigravityCli => ("agy", "antigravity-cli"),
         _ => {
             return Err(CoreError::new(
                 "invalid_cli_shim_target",
-                "CLI 受控入口仅支持 claude-cli 或 codex-cli",
+                "CLI 受控入口仅支持 claude-cli、codex-cli 或 antigravity-cli",
             ))
         }
     };
@@ -990,7 +991,11 @@ pub fn stage_deliverable_entries(
     }
 
     let mut cli_shims = Vec::new();
-    for cli_target in [LaunchTarget::ClaudeCli, LaunchTarget::CodexCli] {
+    for cli_target in [
+        LaunchTarget::ClaudeCli,
+        LaunchTarget::CodexCli,
+        LaunchTarget::AntigravityCli,
+    ] {
         let shim = stage_cli_entry_shim(&bin_dir, cli_target, watch_engine_bin)?;
         cli_shims.push(shim.to_string_lossy().into_owned());
     }

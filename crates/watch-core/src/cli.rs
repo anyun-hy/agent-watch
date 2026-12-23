@@ -374,9 +374,17 @@ impl Request {
             return Err(invalid());
         }
         if command == "browser-launch" {
-            if !matches!(request.value("product"), Some("claude" | "chatgpt"))
-                || !matches!(request.value("slot"), Some("A" | "B" | "C" | "D"))
-            {
+            let valid_slot = match request.value("product") {
+                Some("claude" | "chatgpt") => {
+                    matches!(request.value("slot"), Some("A" | "B" | "C" | "D"))
+                }
+                Some("antigravity") => request.value("slot").is_some_and(|s| {
+                    let t = s.trim();
+                    (1..=2).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphabetic())
+                }),
+                _ => false,
+            };
+            if !valid_slot {
                 return Err(invalid());
             }
             if let Some(raw_url) = request.value("url") {

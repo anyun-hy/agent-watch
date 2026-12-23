@@ -1025,7 +1025,7 @@ app.run()
     .expect("stage deliverable entries");
     assert_eq!(deliverables.desktop_bundles.len(), 1);
     assert!(Path::new(&deliverables.desktop_bundles[0]).is_dir());
-    assert_eq!(deliverables.cli_shims.len(), 2);
+    assert_eq!(deliverables.cli_shims.len(), 3);
     assert!(store
         .paths
         .watch()

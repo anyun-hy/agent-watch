@@ -176,7 +176,10 @@ pub struct ApprovedCliSource {
 impl ApprovedCliSource {
     fn key(&self) -> String { format!("{:?}:{}", self.target, self.entry_path) }
     fn valid(&self, targets: &BTreeMap<String, String>) -> bool {
-        matches!(self.target, LaunchTarget::ClaudeCli | LaunchTarget::CodexCli)
+        matches!(
+            self.target,
+            LaunchTarget::ClaudeCli | LaunchTarget::CodexCli | LaunchTarget::AntigravityCli
+        )
             && Path::new(&self.entry_path).is_absolute()
             && targets.get(&self.executable) == Some(&self.fingerprint)
             && std::fs::canonicalize(&self.entry_path).ok().as_deref() == Some(Path::new(&self.executable))

@@ -79,7 +79,7 @@ fn open_profile<R: ReadRunner>(store: &StateStore, runner: &R, pid: u32) -> Resu
         ReadCommand::LsofFiles { pids: vec![pid] },
         &[],
         Duration::from_secs(2),
-        1024 * 1024,
+        4 * 1024 * 1024,
     )?;
     Ok((output.status == 0)
         .then(|| output.text().ok())

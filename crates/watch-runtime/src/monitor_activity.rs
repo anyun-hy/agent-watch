@@ -15,7 +15,7 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(3);
-const LIMIT: usize = 512 * 1024;
+const LIMIT: usize = 4 * 1024 * 1024;
 
 /// A read may exit cleanly and still write to stderr: `lsof` notes unrelated
 /// filesystems it cannot stat (`WARNING: can't stat() apfs …`), `nettop` notes

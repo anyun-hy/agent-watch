@@ -138,12 +138,6 @@ pub fn create_string_value_payload(value: &str) -> Vec<u8> {
     encode_string_field(3, value)
 }
 
-pub fn create_minimal_user_status_payload(email: &str) -> Vec<u8> {
-    let mut out = encode_string_field(3, email);
-    out.extend(encode_string_field(7, email));
-    out
-}
-
 fn unified_topic_entry_key_and_row(entry: &[u8]) -> (Option<&str>, Option<&[u8]>) {
     let mut offset = 0;
     let mut key = None;
@@ -482,12 +476,13 @@ const MANAGED_VSCDB_KEYS: &[&str] = &[
 pub fn inject_vscdb_account_atomic(
     db_path: &Path,
     account: &AntigravityStoredAccount,
+    effective_expiry_timestamp: i64,
     service_machine_id: &str,
 ) -> Result<VscdbBackup> {
     let existed_before = db_path.is_file();
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|_| vscdb_err("vscdb_dir_failed", "创建 Antigravity IDE 状态目录失败"))?;
+            .map_err(|_| vscdb_err("vscdb_dir_failed", "创建 Antigravity 状态目录失败"))?;
     }
     let existing = if existed_before {
         read_vscdb_items(db_path, MANAGED_VSCDB_KEYS)?
@@ -510,7 +505,7 @@ pub fn inject_vscdb_account_atomic(
     let oauth_info = create_oauth_info_with_metadata(
         &account.access_token,
         &account.refresh_token,
-        account.expiry_timestamp,
+        effective_expiry_timestamp,
         account.is_gcp_tos,
         account.id_token.as_deref(),
     );
@@ -536,15 +531,9 @@ pub fn inject_vscdb_account_atomic(
         sql_text(UNIFIED_OAUTH_KEY),
         sql_text(&oauth_topic_b64)
     ));
-    if !same_email && !account.email.trim().is_empty() {
-        let user_payload = create_minimal_user_status_payload(account.email.trim());
-        let user_topic = create_unified_topic_entry("userStatusSentinelKey", &user_payload);
-        let user_b64 = STANDARD.encode(&user_topic);
-        sql.push_str(&format!(
-            "INSERT OR REPLACE INTO ItemTable (key, value) VALUES ({}, {});\n",
-            sql_text(USER_STATUS_KEY),
-            sql_text(&user_b64)
-        ));
+    if !same_email {
+        // Keep `USER_STATUS_KEY` untouched so Language Server dynamically syncs full tier/credits/models,
+        // and clear `AUTH_SYNC_KEY` when switching across accounts.
         sql.push_str(&format!(
             "DELETE FROM ItemTable WHERE key = {};\n",
             sql_text(AUTH_SYNC_KEY)

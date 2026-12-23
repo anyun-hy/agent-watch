@@ -230,10 +230,10 @@ pub(crate) fn dispatch(request: &Request, storage: StateStore) -> Result<Value> 
                 "官方图标自动接管仅适用于桌面端 AI 应用",
             ));
         }
-        let family = if target == LaunchTarget::ClaudeDesktop {
-            "claude"
-        } else {
-            "openai"
+        let family = match target {
+            LaunchTarget::ClaudeDesktop => "claude",
+            LaunchTarget::AntigravityDesktop | LaunchTarget::AntigravityIde => "antigravity",
+            _ => "openai",
         };
         let config_store = agent_watch_runtime::config_store::ConfigStore {
             storage: storage.clone(),
@@ -252,10 +252,13 @@ pub(crate) fn dispatch(request: &Request, storage: StateStore) -> Result<Value> 
             config_store.set_auto_adopt_desktop(family, enabled)?;
             let mut removed_path = String::new();
             let mut was_present = false;
-            let targets_to_clean: &[LaunchTarget] = if family == "claude" {
-                &[LaunchTarget::ClaudeDesktop]
-            } else {
-                &[LaunchTarget::ChatgptDesktop, LaunchTarget::CodexDesktop]
+            let targets_to_clean: &[LaunchTarget] = match family {
+                "claude" => &[LaunchTarget::ClaudeDesktop],
+                "antigravity" => &[
+                    LaunchTarget::AntigravityDesktop,
+                    LaunchTarget::AntigravityIde,
+                ],
+                _ => &[LaunchTarget::ChatgptDesktop, LaunchTarget::CodexDesktop],
             };
             for legacy_target in targets_to_clean {
                 if let Ok(deact) = manager.deactivate(*legacy_target) {

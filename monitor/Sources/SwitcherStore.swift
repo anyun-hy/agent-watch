@@ -4195,8 +4195,12 @@ final class SwitcherStore: ObservableObject {
             let msg = (raw["message"] as? String) ?? "已完成 Antigravity 切号操作。"
             let copied = raw["copied_command"] as? String
             antigravityFeedback = msg
+            accountFeedback[.antigravity] = msg
             return .success((msg, copied))
         } catch {
+            let errMsg = error.localizedDescription
+            antigravityFeedback = errMsg
+            accountFeedback[.antigravity] = errMsg
             return .failure(error)
         }
     }

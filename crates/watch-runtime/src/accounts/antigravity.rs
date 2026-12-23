@@ -43,8 +43,8 @@ use super::antigravity_vscdb::{
     clear_vscdb_account_atomic, count_cockpit_importable_accounts,
     extract_email_from_user_status_b64, extract_oauth_info_from_topic_b64,
     inject_vscdb_account_atomic, locate_cockpit_root, normalize_antigravity_tier_badge,
-    read_cockpit_accounts_readonly, read_vscdb_items, restore_vscdb_backup, SERVICE_MACHINE_ID_KEY,
-    UNIFIED_OAUTH_KEY, USER_STATUS_KEY,
+    read_cockpit_accounts_readonly, read_vscdb_items, restore_vscdb_backup, VscdbBackup,
+    SERVICE_MACHINE_ID_KEY, UNIFIED_OAUTH_KEY, USER_STATUS_KEY,
 };
 
 const ANTIGRAVITY_VAULT_KEY: &str = "antigravity:vault-v1";
@@ -467,7 +467,63 @@ fn parse_rfc3339_approx(raw: &str, fallback: i64) -> i64 {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    days * 86_400 + hour * 3600 + min * 60 + sec
+    let base_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+
+    // Parse optional fractional seconds (`.123456`) and RFC3339 timezone offset (`Z`, `+09:00`, `-0500`)
+    // written by Go `time.Time` in `language_server` / `agy`.
+    let mut rest = &trimmed[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &after_dot[digits..];
+    }
+    let rest = rest.trim();
+    let offset_secs = if rest.is_empty() || rest.eq_ignore_ascii_case("z") {
+        0
+    } else if let Some(tz) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('-')) {
+        let sign = if rest.starts_with('-') { -1i64 } else { 1i64 };
+        let (hh_str, mm_str) = if let Some((h, m)) = tz.split_once(':') {
+            (h, m)
+        } else if tz.len() >= 4 {
+            (&tz[0..2], &tz[2..4])
+        } else if tz.len() == 2 {
+            (tz, "00")
+        } else {
+            return fallback;
+        };
+        let (Ok(tz_h), Ok(tz_m)) = (
+            hh_str[..hh_str.len().min(2)].parse::<i64>(),
+            mm_str[..mm_str.len().min(2)].parse::<i64>(),
+        ) else {
+            return fallback;
+        };
+        if !(0..=23).contains(&tz_h) || !(0..=59).contains(&tz_m) {
+            return fallback;
+        }
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        0
+    };
+    base_secs - offset_secs
+}
+
+/// Normalizes OAuth `expiry_timestamp` before serializing to Go (`agy` / `language_server`)
+/// and Protobuf (`state.vscdb`). Google OAuth access tokens live at most ~3600s; if the stored
+/// timestamp is expired, missing, or previously skewed >70m into the future by local-offset
+/// parsing, emit `now_secs - 60` (non-zero, since Go `oauth2` treats `Expiry.IsZero()` as
+/// never-expiring) so Go `oauth2.ReuseTokenSource` immediately refreshes via `refresh_token`.
+fn effective_oauth_expiry_for_write(
+    stored_expiry: i64,
+    access_token: &str,
+    now_secs: i64,
+) -> i64 {
+    if access_token.trim().is_empty()
+        || stored_expiry <= now_secs + 120
+        || stored_expiry > now_secs + 4200
+    {
+        (now_secs - 60).max(1)
+    } else {
+        stored_expiry
+    }
 }
 
 // MARK: - Silent Read-Only Live Credential Observation (Zero Keychain Calls)
@@ -574,6 +630,52 @@ fn ide_vscdb_path(home: &Path) -> PathBuf {
     ide_profile_dir(home).join("User/globalStorage/state.vscdb")
 }
 
+fn desktop_vscdb_path(home: &Path) -> PathBuf {
+    desktop_profile_dir(home).join("User/globalStorage/state.vscdb")
+}
+
+fn should_skip_keychain_storage(home: &Path) -> bool {
+    let env_forced = std::env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+        .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
+    let keyring_unavailable = desktop_profile_dir(home)
+        .join("cache/antigravity-keyring-unavailable")
+        .is_file();
+    env_forced || keyring_unavailable
+}
+
+fn read_vscdb_observation(
+    vscdb: &Path,
+    source_label: &'static str,
+    now_secs: i64,
+) -> Option<LiveAntigravityObservation> {
+    if !vscdb.is_file() {
+        return None;
+    }
+    read_vscdb_items(vscdb, &[UNIFIED_OAUTH_KEY, USER_STATUS_KEY])
+        .ok()
+        .and_then(|items| {
+            let oauth_b64 = std::str::from_utf8(items.get(UNIFIED_OAUTH_KEY)?).ok()?;
+            let info = extract_oauth_info_from_topic_b64(oauth_b64)?;
+            let status_email = items
+                .get(USER_STATUS_KEY)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(extract_email_from_user_status_b64);
+            let email = verified_email_from_jwt(info.id_token.as_deref()).or(status_email);
+            let unified_oauth = detect_unified_oauth(info.id_token.as_deref(), None, None);
+            Some(LiveAntigravityObservation {
+                email,
+                access_token: info.access_token.unwrap_or_default(),
+                refresh_token: info.refresh_token?,
+                expiry_timestamp: info.expiry_timestamp.unwrap_or(now_secs + 3600),
+                id_token: info.id_token,
+                granted_scopes: None,
+                unified_oauth,
+                is_gcp_tos: info.is_gcp_tos,
+                source_label,
+            })
+        })
+}
+
 fn observe_live_antigravity_readonly(home: &Path, now_secs: i64) -> Option<LiveAntigravityObservation> {
     let gemini = home.join(".gemini");
     let unified_selected = gemini.join(DESKTOP_UNIFIED_SESSION_MARKER).exists()
@@ -606,34 +708,10 @@ fn observe_live_antigravity_readonly(home: &Path, now_secs: i64) -> Option<LiveA
         }
     }
 
-    let vscdb = ide_vscdb_path(home);
-    let ide_obs = if vscdb.is_file() {
-        read_vscdb_items(&vscdb, &[UNIFIED_OAUTH_KEY, USER_STATUS_KEY])
-            .ok()
-            .and_then(|items| {
-                let oauth_b64 = std::str::from_utf8(items.get(UNIFIED_OAUTH_KEY)?).ok()?;
-                let info = extract_oauth_info_from_topic_b64(oauth_b64)?;
-                let status_email = items
-                    .get(USER_STATUS_KEY)
-                    .and_then(|b| std::str::from_utf8(b).ok())
-                    .and_then(extract_email_from_user_status_b64);
-                let email = verified_email_from_jwt(info.id_token.as_deref()).or(status_email);
-                let unified_oauth = detect_unified_oauth(info.id_token.as_deref(), None, None);
-                Some(LiveAntigravityObservation {
-                    email,
-                    access_token: info.access_token.unwrap_or_default(),
-                    refresh_token: info.refresh_token?,
-                    expiry_timestamp: info.expiry_timestamp.unwrap_or(now_secs + 3600),
-                    id_token: info.id_token,
-                    granted_scopes: None,
-                    unified_oauth,
-                    is_gcp_tos: info.is_gcp_tos,
-                    source_label: "ide_state_vscdb",
-                })
-            })
-    } else {
-        None
-    };
+    let ide_obs = read_vscdb_observation(&ide_vscdb_path(home), "ide_state_vscdb", now_secs)
+        .or_else(|| {
+            read_vscdb_observation(&desktop_vscdb_path(home), "desktop_state_vscdb", now_secs)
+        });
 
     match (file_obs, ide_obs) {
         (Some(mut f), Some(ide)) => {
@@ -690,9 +768,10 @@ fn clear_shared_credentials_for_fresh_login(
 ) -> Result<()> {
     let gemini = home.join(".gemini");
     let cli_dir = gemini.join("antigravity-cli");
-    let vscdb_path = ide_vscdb_path(home);
-    if vscdb_path.is_file() {
-        clear_vscdb_account_atomic(&vscdb_path, &fresh_fp.service_machine_id)?;
+    for vscdb_path in [ide_vscdb_path(home), desktop_vscdb_path(home)] {
+        if vscdb_path.is_file() {
+            clear_vscdb_account_atomic(&vscdb_path, &fresh_fp.service_machine_id)?;
+        }
     }
     for path in [
         desktop_profile_dir(home).join("credential-user-scope"),
@@ -706,9 +785,7 @@ fn clear_shared_credentials_for_fresh_login(
     ] {
         let _ = fs::remove_file(path);
     }
-    let force_file_only = std::env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-        .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
-    if !force_file_only {
+    if !should_skip_keychain_storage(home) {
         delete_keychain_secret_explicit(KEYCHAIN_UNIFIED_USER);
         delete_keychain_secret_explicit(KEYCHAIN_LEGACY_USER);
     }
@@ -1091,6 +1168,12 @@ fn auto_write_back_if_needed(
         if !obs.access_token.is_empty() && acct.access_token != obs.access_token {
             acct.access_token = obs.access_token.clone();
             acct.expiry_timestamp = obs.expiry_timestamp;
+            dirty = true;
+        } else if acct.expiry_timestamp > now_secs + 4200 && obs.expiry_timestamp <= now_secs + 4200 {
+            acct.expiry_timestamp = obs.expiry_timestamp;
+            dirty = true;
+        } else if acct.expiry_timestamp > now_secs + 4200 {
+            acct.expiry_timestamp = now_secs - 60;
             dirty = true;
         }
         if acct.id_token.is_none() && obs.id_token.is_some() {
@@ -1941,13 +2024,17 @@ pub struct AntigravitySwitchOptions {
     pub client_path_override: Option<String>,
 }
 
-fn build_system_credential_json(account: &AntigravityStoredAccount, unified: bool) -> String {
+fn build_system_credential_json(
+    account: &AntigravityStoredAccount,
+    unified: bool,
+    effective_expiry_timestamp: i64,
+) -> String {
     let mut payload = json!({
         "token": {
             "access_token": account.access_token,
             "token_type": "Bearer",
             "refresh_token": account.refresh_token,
-            "expiry": format_rfc3339_utc(account.expiry_timestamp),
+            "expiry": format_rfc3339_utc(effective_expiry_timestamp),
         },
         "auth_method": "consumer",
         "id_token_email": account.email.trim(),
@@ -2064,29 +2151,154 @@ fn write_profile_telemetry_fingerprint(
     }
 }
 
+fn rollback_vscdb_backups(backups: &[VscdbBackup]) {
+    for vb in backups.iter().rev() {
+        restore_vscdb_backup(vb);
+    }
+}
+
+fn verify_written_credential_file(
+    path: &Path,
+    expected_refresh_token: &str,
+    label: &'static str,
+    now_secs: i64,
+) -> Result<()> {
+    let raw = fs::read_to_string(path).map_err(|_| {
+        agy_err(
+            "credential_readback_failed",
+            &format!("切号写后读回凭据文件失败：{}", path.display()),
+        )
+    })?;
+    let obs = parse_credential_json_str(&raw, label, now_secs).ok_or_else(|| {
+        agy_err(
+            "credential_readback_invalid",
+            &format!("切号写后读回凭据格式校验未通过：{}", path.display()),
+        )
+    })?;
+    if obs.refresh_token != expected_refresh_token {
+        return Err(agy_err(
+            "credential_readback_mismatch",
+            "切号写后读回发现凭据被后台残留进程改写，已安全回滚并拦截；请重试切号",
+        ));
+    }
+    Ok(())
+}
+
+/// Opportunistically adopts a fresher non-expired `access_token` from read-only
+/// `~/.antigravity_cockpit` if the same account was recently refreshed there.
+fn sync_fresher_cockpit_token_if_available(
+    home: &Path,
+    target_account: &mut AntigravityStoredAccount,
+    doc: &mut AntigravityVaultDoc,
+    now_secs: i64,
+) -> bool {
+    let Ok(cockpit_accounts) = read_cockpit_accounts_readonly(home, now_secs) else {
+        return false;
+    };
+    let Some(ck) = cockpit_accounts.into_iter().find(|c| {
+        !c.refresh_token.trim().is_empty()
+            && (c.id == target_account.id
+                || c.refresh_token == target_account.refresh_token
+                || c.email.eq_ignore_ascii_case(&target_account.email))
+    }) else {
+        return false;
+    };
+    let ck_is_fresh = !ck.access_token.trim().is_empty()
+        && ck.expiry_timestamp > now_secs + 180
+        && ck.expiry_timestamp <= now_secs + 4200;
+    let target_needs_refresh = target_account.access_token.trim().is_empty()
+        || target_account.expiry_timestamp <= now_secs + 180
+        || target_account.expiry_timestamp > now_secs + 4200
+        || ck.expiry_timestamp > target_account.expiry_timestamp;
+    if !(ck_is_fresh && target_needs_refresh) {
+        return false;
+    }
+
+    target_account.access_token = ck.access_token;
+    target_account.refresh_token = ck.refresh_token;
+    target_account.expiry_timestamp = ck.expiry_timestamp;
+    if ck.id_token.is_some() {
+        target_account.id_token = ck.id_token;
+    }
+    if ck.granted_scopes.is_some() {
+        target_account.granted_scopes = ck.granted_scopes;
+    }
+    if ck.plan_type.is_some() {
+        target_account.plan_type = ck.plan_type;
+    }
+    target_account.unified_oauth = detect_unified_oauth(
+        target_account.id_token.as_deref(),
+        target_account.granted_scopes.as_deref(),
+        if target_account.unified_oauth || ck.unified_oauth {
+            Some("unified")
+        } else {
+            None
+        },
+    );
+    target_account.updated_at = now_secs;
+
+    if let Some(vault_acct) = doc.accounts.iter_mut().find(|a| a.id == target_account.id) {
+        vault_acct.access_token = target_account.access_token.clone();
+        vault_acct.refresh_token = target_account.refresh_token.clone();
+        vault_acct.expiry_timestamp = target_account.expiry_timestamp;
+        if target_account.id_token.is_some() {
+            vault_acct.id_token = target_account.id_token.clone();
+        }
+        if target_account.granted_scopes.is_some() {
+            vault_acct.granted_scopes = target_account.granted_scopes.clone();
+        }
+        if target_account.plan_type.is_some() {
+            vault_acct.plan_type = target_account.plan_type.clone();
+        }
+        vault_acct.unified_oauth = target_account.unified_oauth;
+        vault_acct.updated_at = now_secs;
+    }
+    true
+}
+
 fn publish_shared_credentials_atomic(
     home: &Path,
     account: &AntigravityStoredAccount,
     target_client: AntigravityClientKind,
+    now_secs: i64,
 ) -> Result<()> {
     let gemini = home.join(".gemini");
     let cli_dir = gemini.join("antigravity-cli");
     let unified = account.unified_oauth;
-    let payload = build_system_credential_json(account, unified);
+    let effective_expiry = effective_oauth_expiry_for_write(
+        account.expiry_timestamp,
+        &account.access_token,
+        now_secs,
+    );
+    let payload = build_system_credential_json(account, unified, effective_expiry);
 
-    // Step A: Update IDE `state.vscdb` (always kept in sync when IDE profile exists or when target is IDE)
-    let vscdb_path = ide_vscdb_path(home);
-    let should_write_vscdb =
-        target_client == AntigravityClientKind::Ide || vscdb_path.is_file();
-    let vscdb_backup = if should_write_vscdb {
-        Some(inject_vscdb_account_atomic(
-            &vscdb_path,
+    // Step A: Update IDE `state.vscdb` and (when present) Desktop `state.vscdb`
+    let mut vscdb_backups: Vec<VscdbBackup> = Vec::new();
+    let ide_db = ide_vscdb_path(home);
+    if target_client == AntigravityClientKind::Ide || ide_db.is_file() {
+        let vb = inject_vscdb_account_atomic(
+            &ide_db,
             account,
+            effective_expiry,
             &account.fingerprint.service_machine_id,
-        )?)
-    } else {
-        None
-    };
+        )?;
+        vscdb_backups.push(vb);
+    }
+    let desktop_db = desktop_vscdb_path(home);
+    if desktop_db.is_file() {
+        match inject_vscdb_account_atomic(
+            &desktop_db,
+            account,
+            effective_expiry,
+            &account.fingerprint.service_machine_id,
+        ) {
+            Ok(vb) => vscdb_backups.push(vb),
+            Err(err) => {
+                rollback_vscdb_backups(&vscdb_backups);
+                return Err(err);
+            }
+        }
+    }
 
     // Step B: Stage atomic `~/.gemini/*` + `credential-user-scope` file updates
     let mut file_ops: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
@@ -2094,60 +2306,92 @@ fn publish_shared_credentials_atomic(
     if scope_file.is_file() {
         file_ops.push((scope_file, None));
     }
-    if unified {
-        file_ops.push((
-            gemini.join(DESKTOP_UNIFIED_FILE),
-            Some(payload.as_bytes().to_vec()),
-        ));
+    let (desktop_cred_path, cli_cred_path) = if unified {
+        let dp = gemini.join(DESKTOP_UNIFIED_FILE);
+        let cp = cli_dir.join(CLI_UNIFIED_TOKEN_FILE);
+        file_ops.push((dp.clone(), Some(payload.as_bytes().to_vec())));
         file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), Some(Vec::new())));
-        file_ops.push((
-            cli_dir.join(CLI_UNIFIED_TOKEN_FILE),
-            Some(payload.as_bytes().to_vec()),
-        ));
+        file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
         file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), Some(Vec::new())));
+        (dp, cp)
     } else {
-        file_ops.push((
-            gemini.join(DESKTOP_FALLBACK_FILE),
-            Some(payload.as_bytes().to_vec()),
-        ));
+        let dp = gemini.join(DESKTOP_FALLBACK_FILE);
+        let cp = cli_dir.join(CLI_TOKEN_FILE);
+        file_ops.push((dp.clone(), Some(payload.as_bytes().to_vec())));
         file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), None));
         file_ops.push((gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER), None));
-        file_ops.push((
-            cli_dir.join(CLI_TOKEN_FILE),
-            Some(payload.as_bytes().to_vec()),
-        ));
+        file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
         file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), None));
-    }
+        (dp, cp)
+    };
 
     let files_backup = match FileChangesBackup::apply(file_ops) {
         Ok(b) => b,
         Err(e) => {
-            if let Some(ref vb) = vscdb_backup {
-                restore_vscdb_backup(vb);
-            }
+            rollback_vscdb_backups(&vscdb_backups);
             return Err(e);
         }
     };
 
-    // Step C: Update macOS Keychain (`service="gemini"`), unless forced file-only mode is set
-    let force_file_only = std::env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-        .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
-    if !force_file_only {
-        let kc_user = if unified {
-            KEYCHAIN_UNIFIED_USER
-        } else {
-            KEYCHAIN_LEGACY_USER
-        };
+    // Step C: Update macOS Keychain (`service="gemini"`), unless forced file-only or keyring-unavailable marker is present
+    let skip_keychain = should_skip_keychain_storage(home);
+    let kc_user = if unified {
+        KEYCHAIN_UNIFIED_USER
+    } else {
+        KEYCHAIN_LEGACY_USER
+    };
+    if !skip_keychain {
         if let Err(err) = write_keychain_secret_explicit(kc_user, &payload) {
             files_backup.rollback();
-            if let Some(ref vb) = vscdb_backup {
-                restore_vscdb_backup(vb);
-            }
+            rollback_vscdb_backups(&vscdb_backups);
             return Err(err);
         }
     }
 
-    // Step D: Write isolated telemetry machine IDs to profile directories
+    // Step D: Post-write readback verification across disk credential files & Keychain
+    let readback_check = (|| -> Result<()> {
+        verify_written_credential_file(
+            &desktop_cred_path,
+            &account.refresh_token,
+            "desktop_readback",
+            now_secs,
+        )?;
+        verify_written_credential_file(
+            &cli_cred_path,
+            &account.refresh_token,
+            "cli_readback",
+            now_secs,
+        )?;
+        if !skip_keychain {
+            let kc_raw = read_keychain_secret_explicit(kc_user).ok_or_else(|| {
+                agy_err(
+                    "keychain_readback_failed",
+                    "切号写后读回 macOS 钥匙串 gemini 凭据为空",
+                )
+            })?;
+            let kc_obs = parse_credential_json_str(&kc_raw, "keychain_readback", now_secs)
+                .ok_or_else(|| {
+                    agy_err(
+                        "keychain_readback_invalid",
+                        "切号写后读回 macOS 钥匙串 gemini 凭据解析失败",
+                    )
+                })?;
+            if kc_obs.refresh_token != account.refresh_token {
+                return Err(agy_err(
+                    "keychain_readback_mismatch",
+                    "切号写后读回发现钥匙串凭据不一致，已安全回滚；请确认无后台残留进程后重试",
+                ));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = readback_check {
+        files_backup.rollback();
+        rollback_vscdb_backups(&vscdb_backups);
+        return Err(err);
+    }
+
+    // Step E: Write isolated telemetry machine IDs to profile directories
     if target_client == AntigravityClientKind::Ide || ide_profile_dir(home).is_dir() {
         write_profile_telemetry_fingerprint(&ide_profile_dir(home), &account.fingerprint);
     }
@@ -2198,6 +2442,7 @@ fn ensure_private_0700_dir_no_symlink(path: &Path) -> Result<()> {
 fn prepare_isolated_cli_profile(
     store: &StateStore,
     account: &AntigravityStoredAccount,
+    now_secs: i64,
 ) -> Result<PathBuf> {
     let base_container = encrypted_vault::container_root(store);
     store.private_dir(&base_container)?;
@@ -2211,7 +2456,12 @@ fn prepare_isolated_cli_profile(
     }
 
     let unified = account.unified_oauth;
-    let payload = build_system_credential_json(account, unified);
+    let effective_expiry = effective_oauth_expiry_for_write(
+        account.expiry_timestamp,
+        &account.access_token,
+        now_secs,
+    );
+    let payload = build_system_credential_json(account, unified, effective_expiry);
     let (active_name, inactive_name) = if unified {
         (CLI_UNIFIED_TOKEN_FILE, CLI_TOKEN_FILE)
     } else {
@@ -2296,91 +2546,119 @@ fn graceful_quit_target_client(kind: AntigravityClientKind, pids: &[u32]) -> Res
     Ok(())
 }
 
-/// Reloads only the background Hub service (`agy --hub` for IDE or
-/// `language_server --standalone --subclient_type hub` for Desktop) owned by the
-/// currently running client process tree so the window stays open!
-fn try_hot_reload_client_hub(kind: AntigravityClientKind, root_pids: &[u32]) -> bool {
-    if root_pids.is_empty() {
-        return false;
-    }
+/// Discovers running background Antigravity Hub processes (`agy --hub` and
+/// `language_server --standalone ... --subclient_type hub`) owned by the current UID,
+/// including orphaned/reparented (`ppid == 1`) Hubs left behind after closing the desktop window.
+fn collect_antigravity_hub_pids(filter: Option<AntigravityClientKind>) -> Vec<u32> {
+    let my_pid = std::process::id();
+    let current_uid = Command::new("/usr/bin/id")
+        .arg("-u")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+
     let Ok(out) = Command::new("/bin/ps")
-        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .args(["-axww", "-o", "uid=,pid=,command="])
         .output()
     else {
-        return false;
+        return Vec::new();
     };
     if !out.status.success() {
-        return false;
+        return Vec::new();
     }
-    #[derive(Clone)]
-    struct ProcRow {
-        pid: u32,
-        ppid: u32,
-        cmd: String,
-    }
-    let mut rows = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(p_s), Some(pp_s)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let (Ok(pid), Ok(ppid)) = (p_s.parse::<u32>(), pp_s.parse::<u32>()) else {
-            continue;
-        };
-        let cmd = parts.collect::<Vec<_>>().join(" ");
-        rows.push(ProcRow { pid, ppid, cmd });
-    }
-
-    let is_descendant_of_roots = |start_pid: u32| -> bool {
-        let mut cur = start_pid;
-        for _ in 0..10 {
-            let Some(row) = rows.iter().find(|r| r.pid == cur) else {
-                return false;
-            };
-            if root_pids.contains(&row.ppid) {
-                return true;
-            }
-            if row.ppid <= 1 {
-                return false;
-            }
-            cur = row.ppid;
-        }
-        false
-    };
 
     let mut hub_pids = Vec::new();
-    for row in &rows {
-        let lower = row.cmd.to_ascii_lowercase();
-        if !lower.contains("--app_data_dir") || !lower.contains("antigravity") {
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(uid_s), Some(pid_s)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(uid), Ok(pid)) = (uid_s.parse::<u32>(), pid_s.parse::<u32>()) else {
+            continue;
+        };
+        if pid <= 1 || pid == my_pid {
             continue;
         }
-        let matches_hub = match kind {
-            AntigravityClientKind::Ide => {
-                lower.contains("agy") && lower.contains("--hub") && lower.contains("--hub-port")
+        if let Some(expected_uid) = current_uid {
+            if uid != expected_uid {
+                continue;
             }
-            AntigravityClientKind::Desktop => {
-                lower.contains("language_server")
-                    && lower.contains("--standalone")
-                    && lower.contains("hub")
-                    && !lower.contains("--persistent_mode")
-                    && !lower.contains("--headless")
-            }
-            AntigravityClientKind::Cli => false,
+        }
+        let lower = parts.collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+        if !lower.contains("antigravity") {
+            continue;
+        }
+        let is_agy_hub = lower.contains("agy")
+            && lower.contains("--hub")
+            && (lower.contains("--app_data_dir") || lower.contains("--hub-port"));
+        let is_desktop_ls_hub = lower.contains("language_server")
+            && lower.contains("--standalone")
+            && lower.contains("hub")
+            && !lower.contains("--persistent_mode")
+            && !lower.contains("--headless");
+
+        let matched = match filter {
+            None => is_agy_hub || is_desktop_ls_hub,
+            Some(AntigravityClientKind::Ide) => is_agy_hub,
+            Some(AntigravityClientKind::Desktop) => is_desktop_ls_hub,
+            Some(AntigravityClientKind::Cli) => false,
         };
-        if matches_hub && is_descendant_of_roots(row.pid) {
-            hub_pids.push(row.pid);
+        if matched {
+            hub_pids.push(pid);
         }
     }
+    hub_pids.sort_unstable();
+    hub_pids.dedup();
+    hub_pids
+}
 
+/// Sends `SIGTERM` to matching Antigravity Hub processes and optionally waits for exit
+/// so orphaned Hubs cannot overwrite freshly written OAuth tokens in `~/.gemini/*` or Keychain.
+fn stop_antigravity_hubs(filter: Option<AntigravityClientKind>, wait_timeout: Duration) -> usize {
+    let hub_pids = collect_antigravity_hub_pids(filter);
     if hub_pids.is_empty() {
-        return false;
+        return 0;
     }
-    for pid in &hub_pids {
+    for &pid in &hub_pids {
         let _ = Command::new("/bin/kill")
             .args(["-TERM", &pid.to_string()])
             .output();
     }
-    true
+    if !wait_timeout.is_zero() {
+        let started = Instant::now();
+        while started.elapsed() < wait_timeout {
+            if hub_pids.iter().all(|&p| !pid_is_alive(p)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    hub_pids.len()
+}
+
+fn record_antigravity_switch_audit_event(
+    store: &StateStore,
+    client: AntigravityClientKind,
+    slot: &str,
+    launch: bool,
+    status: &str,
+    code: Option<&str>,
+) {
+    let action = if launch { "switch_and_launch" } else { "switch" };
+    let _ = crate::events::EventStore::new(store.clone()).append(
+        "account-switch",
+        crate::events::EventFields {
+            operation: Some(client.as_str().into()),
+            family: Some("antigravity".into()),
+            account: (!slot.trim().is_empty()).then(|| slot.trim().to_ascii_uppercase()),
+            action: Some(action.into()),
+            status: Some(status.into()),
+            code: code.map(str::to_owned),
+            ..Default::default()
+        },
+        native::now(),
+    );
 }
 
 fn shell_single_quote(s: &str) -> String {
@@ -2651,17 +2929,39 @@ pub fn switch_account(
             ) {
                 graceful_quit_target_client(opts.client, &client_status.running_pids)?;
             }
+            let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
+            if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
+                let _ = stop_antigravity_hubs(None, Duration::from_millis(2000));
+            } else if matches!(
+                opts.client,
+                AntigravityClientKind::Desktop | AntigravityClientKind::Ide
+            ) {
+                let _ = stop_antigravity_hubs(Some(opts.client), Duration::from_millis(1500));
+            }
             let fresh_fp = AntigravityDeviceFingerprint::fresh();
             clear_shared_credentials_for_fresh_login(home, &fresh_fp)?;
             doc.current_account_id = None;
             doc.pending_fresh_slot = Some(upper_slot.clone());
             doc.pending_fresh_fingerprint = Some(fresh_fp);
             save_vault(store, &doc)?;
+            drop(_op);
 
             if opts.launch {
                 match opts.client {
                     AntigravityClientKind::Desktop | AntigravityClientKind::Ide => {
-                        let _ = controlled_desktop_launcher(opts.client, &client_status.resolved_path)?;
+                        if let Err(err) =
+                            controlled_desktop_launcher(opts.client, &client_status.resolved_path)
+                        {
+                            record_antigravity_switch_audit_event(
+                                store,
+                                opts.client,
+                                &upper_slot,
+                                true,
+                                "failed",
+                                Some(&err.code),
+                            );
+                            return Err(err);
+                        }
                     }
                     AntigravityClientKind::Cli => {
                         let cmd_str = build_cli_shell_command(
@@ -2674,6 +2974,14 @@ pub fn switch_account(
                     }
                 }
             }
+            record_antigravity_switch_audit_event(
+                store,
+                opts.client,
+                &upper_slot,
+                opts.launch,
+                "ok",
+                None,
+            );
             let mut st = status(store)?;
             st["launched"] = json!(opts.launch);
             st["fresh_slot"] = json!(upper_slot);
@@ -2686,13 +2994,17 @@ pub fn switch_account(
         }
     }
 
-    let target_account = found_idx
+    let mut target_account = found_idx
         .map(|i| doc.accounts[i].clone())
         .ok_or_else(|| agy_err("account_not_found", "未找到目标 Antigravity 槽位账号"))?;
 
+    let _ = sync_fresher_cockpit_token_if_available(home, &mut target_account, &mut doc, now_secs);
+
     // ==================== STAGE 2: 再替换登录信息与独立指纹 ====================
     if opts.client == AntigravityClientKind::Cli && opts.isolated_cli {
-        let iso_home = prepare_isolated_cli_profile(store, &target_account)?;
+        let iso_home = prepare_isolated_cli_profile(store, &target_account, now_secs)?;
+        save_vault(store, &doc)?;
+        drop(_op);
         let cmd_str = build_cli_shell_command(
             Path::new(&client_status.resolved_path),
             &work_dir,
@@ -2702,6 +3014,14 @@ pub fn switch_account(
         // ==================== STAGE 3 (Isolated CLI): 最后打开独立容器终端 ====================
         let opened_term =
             open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref())?;
+        record_antigravity_switch_audit_event(
+            store,
+            opts.client,
+            &target_account.slot,
+            true,
+            "ok",
+            None,
+        );
         let mut st = status(store)?;
         st["launched"] = json!(true);
         st["isolated_cli"] = json!(true);
@@ -2725,7 +3045,36 @@ pub fn switch_account(
         graceful_quit_target_client(opts.client, &client_status.running_pids)?;
     }
 
-    publish_shared_credentials_atomic(home, &target_account, opts.client)?;
+    // Clean up orphaned background Hub processes (`agy --hub` / `language_server ... hub`) BEFORE
+    // publishing new credentials whenever no Desktop/IDE window is open (or for the target client
+    // that was just quit), preventing background Hubs from writing stale tokens back over ours.
+    let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
+    let hubs_cleaned_before = if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
+        stop_antigravity_hubs(None, Duration::from_millis(2000))
+    } else if opts.launch
+        && matches!(
+            opts.client,
+            AntigravityClientKind::Desktop | AntigravityClientKind::Ide
+        )
+    {
+        stop_antigravity_hubs(Some(opts.client), Duration::from_millis(1500))
+    } else {
+        0
+    };
+
+    if let Err(err) =
+        publish_shared_credentials_atomic(home, &target_account, opts.client, now_secs)
+    {
+        record_antigravity_switch_audit_event(
+            store,
+            opts.client,
+            &target_account.slot,
+            opts.launch,
+            "failed",
+            Some(&err.code),
+        );
+        return Err(err);
+    }
 
     if let Some(acct_mut) = doc
         .accounts
@@ -2739,6 +3088,7 @@ pub fn switch_account(
     doc.pending_fresh_slot = None;
     doc.pending_fresh_fingerprint = None;
     save_vault(store, &doc)?;
+    drop(_op);
 
     // ==================== STAGE 3: 最后按所选客户端启动 / 热重载 / 复制命令 ====================
     if opts.client == AntigravityClientKind::Cli && opts.copy_only {
@@ -2746,6 +3096,14 @@ pub fn switch_account(
             Path::new(&client_status.resolved_path),
             &work_dir,
             opts.custom_command.as_deref(),
+            None,
+        );
+        record_antigravity_switch_audit_event(
+            store,
+            opts.client,
+            &target_account.slot,
+            false,
+            "ok",
             None,
         );
         let mut st = status(store)?;
@@ -2760,15 +3118,34 @@ pub fn switch_account(
     }
 
     if !opts.launch {
-        let reloaded = opts.hot_reload
+        let reloaded = if opts.hot_reload
             && matches!(
                 opts.client,
                 AntigravityClientKind::Ide | AntigravityClientKind::Desktop
             )
-            && try_hot_reload_client_hub(opts.client, &client_status.running_pids);
+            && !client_status.running_pids.is_empty()
+        {
+            let filter = if opts.client == AntigravityClientKind::Desktop && live_ide_pids.is_empty() {
+                None
+            } else {
+                Some(opts.client)
+            };
+            stop_antigravity_hubs(filter, Duration::from_millis(500)) > 0
+        } else {
+            false
+        };
+        record_antigravity_switch_audit_event(
+            store,
+            opts.client,
+            &target_account.slot,
+            false,
+            "ok",
+            None,
+        );
         let mut st = status(store)?;
         st["launched"] = json!(false);
         st["hot_reloaded"] = json!(reloaded);
+        st["hubs_cleaned"] = json!(hubs_cleaned_before);
         st["client"] = json!(opts.client.as_str());
         st["message"] = json!(if reloaded {
             format!(
@@ -2789,9 +3166,31 @@ pub fn switch_account(
     match opts.client {
         AntigravityClientKind::Desktop | AntigravityClientKind::Ide => {
             let launch_receipt =
-                controlled_desktop_launcher(opts.client, &client_status.resolved_path)?;
+                match controlled_desktop_launcher(opts.client, &client_status.resolved_path) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        record_antigravity_switch_audit_event(
+                            store,
+                            opts.client,
+                            &target_account.slot,
+                            true,
+                            "failed",
+                            Some(&err.code),
+                        );
+                        return Err(err);
+                    }
+                };
+            record_antigravity_switch_audit_event(
+                store,
+                opts.client,
+                &target_account.slot,
+                true,
+                "ok",
+                None,
+            );
             let mut st = status(store)?;
             st["launched"] = json!(true);
+            st["hubs_cleaned"] = json!(hubs_cleaned_before);
             st["client"] = json!(opts.client.as_str());
             st["launch_receipt"] = launch_receipt;
             st["message"] = json!(format!(
@@ -2810,9 +3209,31 @@ pub fn switch_account(
                 None,
             );
             let opened_term =
-                open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref())?;
+                match open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref()) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        record_antigravity_switch_audit_event(
+                            store,
+                            opts.client,
+                            &target_account.slot,
+                            true,
+                            "failed",
+                            Some(&err.code),
+                        );
+                        return Err(err);
+                    }
+                };
+            record_antigravity_switch_audit_event(
+                store,
+                opts.client,
+                &target_account.slot,
+                true,
+                "ok",
+                None,
+            );
             let mut st = status(store)?;
             st["launched"] = json!(true);
+            st["hubs_cleaned"] = json!(hubs_cleaned_before);
             st["client"] = json!("cli");
             st["terminal"] = json!(opened_term);
             st["message"] = json!(format!(

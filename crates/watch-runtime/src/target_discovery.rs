@@ -2339,8 +2339,11 @@ impl DiscoveryHandle {
             LaunchTarget::ClaudeDesktop,
             LaunchTarget::CodexDesktop,
             LaunchTarget::ChatgptDesktop,
+            LaunchTarget::AntigravityDesktop,
+            LaunchTarget::AntigravityIde,
             LaunchTarget::ClaudeCli,
             LaunchTarget::CodexCli,
+            LaunchTarget::AntigravityCli,
         ] {
             let record = match snapshot.select(target, None) {
                 Ok(r) => r,
@@ -2789,6 +2792,8 @@ fn make_spec(
             LaunchTarget::ClaudeDesktop
                 | LaunchTarget::CodexDesktop
                 | LaunchTarget::ChatgptDesktop
+                | LaunchTarget::AntigravityDesktop
+                | LaunchTarget::AntigravityIde
         ) {
             ProxyAdaptationKind::EnvAndElectronSwitches
         } else {
