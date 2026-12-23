@@ -95,12 +95,39 @@ struct AntigravityAccountPanel: View {
         return state?.clients.contains(where: \.running) == true
     }
 
-    private var hasUnmanagedRunningProcess: Bool {
-        cockpitHasUnmanagedProcesses(product: .antigravity, store: store, monitor: monitor)
+    private func isClientUnmanaged(kindPrefix: String, isRunning: Bool) -> Bool {
+        guard isRunning else { return false }
+        let matching = (monitor?.snapshot?.processes ?? []).filter { $0.kind.hasPrefix(kindPrefix) }
+        if !matching.isEmpty {
+            return matching.contains {
+                $0.protection?.state == "unprotected" || $0.protection?.reason_code == "external_unmanaged_process"
+            }
+        }
+        if let channel = monitor?.channelState(for: .antigravity) {
+            if channel.managedMemberCount > 0 && !channel.hasUnmanagedMembers {
+                return false
+            }
+            if channel.reason_code == "unmanaged_existing_processes" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private var isDesktopUnmanaged: Bool {
+        isClientUnmanaged(kindPrefix: "antigravity-desktop", isRunning: isAntigravityAppRunning)
+    }
+
+    private var isIdeUnmanaged: Bool {
+        isClientUnmanaged(kindPrefix: "antigravity-ide", isRunning: isAntigravityIDERunning)
+    }
+
+    private var isAnyDesktopUnmanaged: Bool {
+        isDesktopUnmanaged || isIdeUnmanaged
     }
 
     private var isControlledDesktopRunning: Bool {
-        isAnyDesktopRunning && !hasUnmanagedRunningProcess
+        (isAntigravityAppRunning && !isDesktopUnmanaged) || (isAntigravityIDERunning && !isIdeUnmanaged)
     }
 
     private var statusBadge: (text: String, color: Color) {
@@ -116,7 +143,7 @@ struct AntigravityAccountPanel: View {
         if let sw = switchingSlotID ?? store.switchingAntigravityAccountID {
             return ("正在切换至槽位 \(sw)…", p.blue)
         }
-        if isAnyDesktopRunning && hasUnmanagedRunningProcess {
+        if isAnyDesktopUnmanaged {
             return ("⚠ 未受控运行中", p.amber)
         }
         if state?.active_unassigned != nil {
@@ -171,7 +198,8 @@ struct AntigravityAccountPanel: View {
                             hasUnassignedLiveAccount: state?.active_unassigned != nil,
                             isAntigravityAppRunning: isAntigravityAppRunning,
                             isAntigravityIDERunning: isAntigravityIDERunning,
-                            hasUnmanagedRunningProcess: hasUnmanagedRunningProcess,
+                            isDesktopUnmanaged: isDesktopUnmanaged,
+                            isIdeUnmanaged: isIdeUnmanaged,
                             isBusy: isCardBusy,
                             isLaunchBusy: store.busy || fastLaunching || quittingProcesses || (monitor?.processControl.busy == true),
                             isSwitchingThisSlot: switchingSlotID == item.slot || store.switchingAntigravityAccountID == item.slot,
@@ -181,10 +209,8 @@ struct AntigravityAccountPanel: View {
                             p: p,
                             onLaunchActiveClient: { client in
                                 let req = CockpitLaunchRequest.antigravity(client: client, slot: nil, isFreshLogin: false)
-                                let targetRunningUnmanaged = hasUnmanagedRunningProcess && (
-                                    (client == .desktop && isAntigravityAppRunning)
-                                    || (client == .ide && isAntigravityIDERunning)
-                                )
+                                let targetRunningUnmanaged = (client == .desktop && isDesktopUnmanaged)
+                                    || (client == .ide && isIdeUnmanaged)
                                 if targetRunningUnmanaged {
                                     Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: client.rawValue) }
                                 } else {
@@ -193,8 +219,10 @@ struct AntigravityAccountPanel: View {
                             },
                             onSwitchAndLaunchClient: { targetSlot, client, isFresh in
                                 let req = CockpitLaunchRequest.antigravity(client: client, slot: targetSlot, isFreshLogin: isFresh)
-                                if hasUnmanagedRunningProcess && isAnyDesktopRunning {
-                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: nil) }
+                                let targetRunningUnmanaged = (client == .desktop && isDesktopUnmanaged)
+                                    || (client == .ide && isIdeUnmanaged)
+                                if targetRunningUnmanaged {
+                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: client.rawValue) }
                                 } else {
                                     triggerLaunchRequest(req)
                                 }
@@ -217,6 +245,7 @@ struct AntigravityAccountPanel: View {
                                     )
                                     switchingSlotID = nil
                                     if case .success = res {
+                                        monitor?.refresh(manual: true)
                                         onFinishedSwitch?()
                                     }
                                 }
@@ -310,6 +339,7 @@ struct AntigravityAccountPanel: View {
                 onCompleted: {
                     fastLaunchError = nil
                     launchRequest = nil
+                    monitor?.refresh(manual: true)
                     if case .antigravity(_, let s, _) = req, s != nil {
                         onFinishedSwitch?()
                     }
@@ -355,7 +385,11 @@ struct AntigravityAccountPanel: View {
                 slot: slotItem,
                 store: store,
                 p: p,
-                onClose: { oauthLoginSlot = nil }
+                onClose: {
+                    oauthLoginSlot = nil
+                    monitor?.refresh(manual: true)
+                    Task { await store.refreshAntigravityAccounts() }
+                }
             )
             .watchDisplayEnvironment()
         }
@@ -663,7 +697,17 @@ struct AntigravityAccountPanel: View {
                 }
                 return state?.activeSlotLetter
             }()
-            if !hasUnmanagedRunningProcess,
+            let targetUnmanaged: Bool = {
+                if case .antigravity(let client, _, _) = req {
+                    switch client {
+                    case .desktop: return isDesktopUnmanaged
+                    case .ide: return isIdeUnmanaged
+                    case .cli: return false
+                    }
+                }
+                return isAnyDesktopUnmanaged
+            }()
+            if !targetUnmanaged,
                store.canFastPathControlledLaunch(product: .antigravity, targetSlot: targetSlot, monitor: monitor) {
                 await executeFastPathLaunch(req)
             } else {
@@ -907,7 +951,8 @@ private struct AntigravitySlotCard: View {
     let hasUnassignedLiveAccount: Bool
     let isAntigravityAppRunning: Bool
     let isAntigravityIDERunning: Bool
-    let hasUnmanagedRunningProcess: Bool
+    let isDesktopUnmanaged: Bool
+    let isIdeUnmanaged: Bool
     let isBusy: Bool
     let isLaunchBusy: Bool
     let isSwitchingThisSlot: Bool
@@ -940,7 +985,8 @@ private struct AntigravitySlotCard: View {
     }
 
     private var isControlledAnyDesktopRunning: Bool {
-        (isAntigravityAppRunning || isAntigravityIDERunning) && !hasUnmanagedRunningProcess
+        let anyUnmanaged = isDesktopUnmanaged || isIdeUnmanaged
+        return !anyUnmanaged && (isAntigravityAppRunning || isAntigravityIDERunning)
     }
 
     private var slotStatusTag: (text: String, color: Color) {
@@ -1072,14 +1118,25 @@ private struct AntigravitySlotCard: View {
                         .font(WatchTypography.monoSmall)
                         .foregroundStyle(cliInfo.color)
 
-                    if slot.missing_desktop_scope {
-                        Text(tr("· ⚠缺桌面授权"))
-                            .font(WatchTypography.small.weight(.semibold))
+                    if slot.stored && (!slot.unified_oauth || slot.missing_desktop_scope) {
+                        Spacer(minLength: 4)
+                        Button {
+                            onStartOAuthLogin(slot)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: slot.missing_desktop_scope ? "exclamationmark.triangle.fill" : "person.badge.key")
+                                    .font(.system(size: 9.5))
+                                Text(tr("升级统一授权"))
+                                    .font(WatchTypography.small.weight(.semibold))
+                            }
                             .foregroundStyle(p.amber)
-                            .help(tr("该存档缺少新版 Antigravity 桌面端所需的 Google OAuth 作用域；若启动后未登录，请在启动后重新完成一次 Google 授权即可自动更新"))
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(isBusy)
+                        .help(tr("旧版个人令牌会在 Antigravity 2.43.0 运行 3 分钟后被强制下线；点击在隔离浏览器中升级为 Unified OAuth 统一授权"))
+                    } else {
+                        Spacer(minLength: 0)
                     }
-
-                    Spacer(minLength: 0)
                 }
 
                 passportRow
@@ -1177,8 +1234,8 @@ private struct AntigravitySlotCard: View {
     @ViewBuilder
     private var slotPrimaryActions: some View {
         if isCurrentActive {
-            let desktopUnmanaged = isAntigravityAppRunning && hasUnmanagedRunningProcess
-            let desktopControlled = isAntigravityAppRunning && !hasUnmanagedRunningProcess
+            let desktopUnmanaged = isAntigravityAppRunning && isDesktopUnmanaged
+            let desktopControlled = isAntigravityAppRunning && !isDesktopUnmanaged
             Button {
                 onLaunchActiveClient(.desktop)
             } label: {
@@ -1203,8 +1260,8 @@ private struct AntigravitySlotCard: View {
             .disabled(desktopControlled || isLaunchBusy)
             .help(tr("先核验出口与环境门禁，再在 Seatbelt 受控网关 (:1023) 中启动 Antigravity 桌面端"))
 
-            let ideUnmanaged = isAntigravityIDERunning && hasUnmanagedRunningProcess
-            let ideControlled = isAntigravityIDERunning && !hasUnmanagedRunningProcess
+            let ideUnmanaged = isAntigravityIDERunning && isIdeUnmanaged
+            let ideControlled = isAntigravityIDERunning && !isIdeUnmanaged
             Button {
                 onLaunchActiveClient(.ide)
             } label: {

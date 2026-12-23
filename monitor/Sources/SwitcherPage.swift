@@ -1978,17 +1978,37 @@ struct SwitcherPage: View {
                     .padding(2.5)
                     .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
 
-                    Menu {
-                        ForEach(WatchLanguage.allCases) { lang in
+                    HStack(spacing: 4) {
+                        ForEach(WatchFontScale.allCases) { scale in
+                            let selected = themePrefs.fontScale == scale
                             Button {
-                                displayPrefs.language = lang
+                                themePrefs.fontScale = scale
                             } label: {
-                                Label(
-                                    lang.menuTitle(currentEffective: effLang),
-                                    systemImage: displayPrefs.language == lang ? "checkmark" : "globe"
-                                )
+                                Text(tr(scale.shortTitle))
+                                    .font(selected ? WatchTypography.smallStrong : WatchTypography.small)
+                                    .foregroundStyle(selected ? p.text : p.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(selected ? p.surface : .clear, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .strokeBorder(selected ? p.border : .clear, lineWidth: 1)
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2.5)
+                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
+
+                    Menu {
+                        Picker(tr("界面语言"), selection: $displayPrefs.language) {
+                            ForEach(WatchLanguage.allCases) { lang in
+                                Text(lang.menuTitle(currentEffective: effLang)).tag(lang)
                             }
                         }
+                        .labelsHidden()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "globe")

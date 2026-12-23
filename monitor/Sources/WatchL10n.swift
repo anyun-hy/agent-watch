@@ -497,6 +497,7 @@ extension EnvironmentValues {
 
 private struct WatchDisplayEnvironmentModifier: ViewModifier {
     @ObservedObject private var prefs = WatchDisplayPreferences.shared
+    @ObservedObject private var themePrefs = WatchThemePreferences.shared
     let resetIdentity: Bool
 
     @ViewBuilder
@@ -504,8 +505,9 @@ private struct WatchDisplayEnvironmentModifier: ViewModifier {
         let base = content
             .environment(\.locale, prefs.activeLocale)
             .environment(\.watchLanguageRevision, prefs.revision)
+            .preferredColorScheme(themePrefs.preferredColorScheme)
         if resetIdentity {
-            base.id(prefs.revision)
+            base.id("\(prefs.revision)-\(themePrefs.fontScale.rawValue)")
         } else {
             base
         }

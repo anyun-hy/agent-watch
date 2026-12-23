@@ -175,6 +175,12 @@
       "ja": "0 高リスク",
       "ko": "0 고위험"
     },
+    "00 · 界面外观与主题配色": {
+      "zh-Hant": "00 · 介面外觀與主題配色",
+      "en": "00 · Appearance & Color Themes",
+      "ja": "00 · 外観とカラーテーマ",
+      "ko": "00 · 화면 스타일 및 컬러 테마"
+    },
     "01 · 公用底座": {
       "zh-Hant": "01 · 公用底座",
       "en": "01 · Shared Foundation",
@@ -834,6 +840,12 @@
       "en": "Anycast",
       "ja": "Anycast エニーキャスト",
       "ko": "Anycast 애니캐스트"
+    },
+    "Apple 原生分组 · 柔和系统蓝": {
+      "zh-Hant": "Apple 原生分組 · 柔和系統藍",
+      "en": "Apple HIG Grouped · Soft System Blue",
+      "ja": "Apple HIG グループ階層 · ソフトブルー",
+      "ko": "Apple HIG 그룹 계층 · 소프트 시스템 블루"
     },
     "Asia/Tokyo（本轮出口）": {
       "zh-Hant": "Asia/Tokyo（本輪出口）",
@@ -2569,6 +2581,12 @@
       "ja": "JSON オブジェクト形式が無効です",
       "ko": "유효하지 않은 JSON 객체 형식"
     },
+    "Linear 纯中性 · 低对比疲劳": {
+      "zh-Hant": "Linear 純中性 · 低對比疲勞",
+      "en": "Linear Neutral Steel · Low Eye Strain",
+      "ja": "Linear ニュートラル · 低疲労グレー",
+      "ko": "Linear 뉴트럴 스틸 · 저피로 그레이"
+    },
     "MCP 工具": {
       "zh-Hant": "MCP 工具",
       "en": "MCP Tool",
@@ -2659,6 +2677,12 @@
       "ja": "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] サンドボックス外のバイパス要求を拒否しました ($TOOL)：制御ゲートウェイを経由しないため実ネットワーク露出のリスクがあります（拒否の維持を推奨）。\" >&2\nexit 1\n",
       "ko": "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] 샌드박스 외부 우회 요청 거부됨 ($TOOL): 제어 게이트웨이를 벗어나 실제 네트워크가 노출될 위험이 있습니다(거부 유지 권장).\" >&2\nexit 1\n"
     },
+    "Primer 清透 · Nord 低眩光": {
+      "zh-Hant": "Primer 清透 · Nord 低眩光",
+      "en": "GitHub Primer Light · Nord Polar Dark",
+      "ja": "Primer ライト · Nord 低グレアダーク",
+      "ko": "Primer 라이트 · Nord 저눈부심 다크"
+    },
     "RIPE NCC Routinator 验证 ROA 签名通过": {
       "zh-Hant": "RIPE NCC Routinator 驗證 ROA 簽章通過",
       "en": "ROA signature verified via RIPE NCC Routinator",
@@ -2748,6 +2772,12 @@
       "en": "ReceiptStore; shares DNS leak receipt with Environment & Network and pre-launch checks; governed by receipt timestamp",
       "ja": "ReceiptStore；環境とネットワーク診断・起動チェックと DNS リーク記録を共有（記録のサンプル時刻基準）",
       "ko": "ReceiptStore; 환경 및 네트워크 진단·실행 검증과 DNS 누출 영수증을 공유하며 샘플 시각 기준"
+    },
+    "Rosé Pine 柔米 · 零蓝光护眼": {
+      "zh-Hant": "Rosé Pine 柔米 · 零藍光護眼",
+      "en": "Rosé Pine Dawn · Low-Glare Eye Care",
+      "ja": "Rosé Pine クリーム · ブルーライト軽減",
+      "ko": "Rosé Pine 크림 · 눈 보호 웜톤"
     },
     "STUN 回包不是有效公网单播地址": {
       "zh-Hant": "STUN 回包不是有效公網單播地址",
@@ -5005,6 +5035,12 @@
       "ja": "メインプロセス集合が上限超過または身元無効です",
       "ko": "주 프로세스 집합이 한도를 초과했거나 신원이 유효하지 않음"
     },
+    "主题配色": {
+      "zh-Hant": "主題配色",
+      "en": "Color Theme",
+      "ja": "カラーテーマ",
+      "ko": "컬러 테마"
+    },
     "乌克兰": {
       "zh-Hant": "烏克蘭",
       "en": "Ukraine",
@@ -5952,6 +5988,12 @@
       "en": "Invalid session set re-verification marker",
       "ja": "セッション集合の再確認マーカーが無効です",
       "ko": "유효하지 않은 세션 집합 재확인 마커"
+    },
+    "传统模式 (legacy)": {
+      "zh-Hant": "傳統模式 (legacy)",
+      "en": "Legacy (legacy)",
+      "ja": "従来モード (legacy)",
+      "ko": "기존 모드 (legacy)"
     },
     "传输层路径或主机名无效": {
       "zh-Hant": "傳輸層路徑或主機名無效",
@@ -7405,6 +7447,12 @@
       "ja": "アーカイブデータの書き込みに失敗しました",
       "ko": "아카이브 데이터 쓰기 실패"
     },
+    "冰白高透 · 皇家蓝": {
+      "zh-Hant": "冰白高透 · 皇家藍",
+      "en": "Crisp Ice White · Royal Blue",
+      "ja": "アイスホワイト · ロイヤルブルー",
+      "ko": "아이스 화이트 · 로열 블루"
+    },
     "冲绳 (Okinawa)": {
       "zh-Hant": "沖繩 (Okinawa)",
       "en": "Okinawa",
@@ -7800,6 +7848,18 @@
       "en": "Switching…",
       "ja": "切替中…",
       "ko": "전환 중…"
+    },
+    "切换主题配色、明暗外观与界面字号": {
+      "zh-Hant": "切換主題配色、明暗外觀與介面字級",
+      "en": "Switch color theme, appearance mode, and font size",
+      "ja": "カラーテーマ・外観モード・文字サイズを切り替え",
+      "ko": "색상 테마, 화면 모드 및 글꼴 크기 전환"
+    },
+    "切换主题配色与明暗外观": {
+      "zh-Hant": "切換主題配色與明暗外觀",
+      "en": "Switch color theme and light/dark appearance",
+      "ja": "カラーテーマと外観モードを切り替え",
+      "ko": "컬러 테마 및 라이트/다크 모드 전환"
     },
     "切换到 ": {
       "zh-Hant": "切換到 ",
@@ -8383,11 +8443,23 @@
       "ja": "手順・状態・取得時刻・PID・照合結果を含みます（IP・ノード・アカウント・認証情報は含みません）。",
       "ko": "단계, 상태, 샘플 시각, PID 및 검증 결과를 포함하며 IP, 노드, 계정 및 자격 증명은 제외됩니다."
     },
+    "北境冰蓝": {
+      "zh-Hant": "北境冰藍",
+      "en": "Nordic Frost",
+      "ja": "ノルディック・フロスト",
+      "ko": "노르딕 프로스트"
+    },
     "区": {
       "zh-Hant": "區",
       "en": " Ward",
       "ja": "区",
       "ko": "구"
+    },
+    "升级统一授权": {
+      "zh-Hant": "升級統一授權",
+      "en": "Upgrade to Unified Auth",
+      "ja": "統合認証にアップグレード",
+      "ko": "통합 인증으로 업그레이드"
     },
     "华沙 (Warsaw)": {
       "zh-Hant": "華沙 (Warsaw)",
@@ -11557,6 +11629,12 @@
       "ja": "接続グラフでこのサービスを表示",
       "ko": "연결 그래프에서 이 서비스 보기"
     },
+    "在隔离浏览器完成 Google 登录后，粘贴授权码或完整回调链接": {
+      "zh-Hant": "在隔離瀏覽器完成 Google 登入後，貼上授權碼或完整回調連結",
+      "en": "After signing in with Google in the isolated browser, paste the code or full callback URL",
+      "ja": "隔離ブラウザで Google ログインを完了したら、認証コードまたはコールバック URL を貼り付けてください",
+      "ko": "격리 브라우저에서 Google 로그인을 마친 뒤 인증 코드 또는 전체 콜백 URL을 붙여넣으세요"
+    },
     "地区、时区与系统语言": {
       "zh-Hant": "地區、時區與系統語言",
       "en": "Region, Timezone & System Language",
@@ -12072,6 +12150,12 @@
       "en": "Multi-Source Risk & Abuse Score",
       "ja": "多ソースリスク・悪用率評価",
       "ko": "다중 소스 위험 및 남용률 평가"
+    },
+    "大号": {
+      "zh-Hant": "大號",
+      "en": "Large",
+      "ja": "大きめ",
+      "ko": "크게"
     },
     "大阪 (Kansai)": {
       "zh-Hant": "大阪 (Kansai)",
@@ -14821,6 +14905,12 @@
       "ja": "合格",
       "ko": "통과"
     },
+    "已通过受控网关拉起本槽位隔离浏览器。": {
+      "zh-Hant": "已透過受控閘道拉起本槽位隔離瀏覽器。",
+      "en": "Launched this slot's isolated browser through the controlled gateway.",
+      "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。",
+      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다."
+    },
     "已重新确认原有代理上下文和后台采样。": {
       "zh-Hant": "已重新確認原有代理上下文和後台採樣。",
       "en": "Reconfirmed existing proxy context and background sampling.",
@@ -17113,6 +17203,12 @@
       "ja": "通知設定を開く",
       "ko": "알림 설정 열기"
     },
+    "打开隔离浏览器": {
+      "zh-Hant": "開啟隔離瀏覽器",
+      "en": "Open Isolated Browser",
+      "ja": "隔離ブラウザを開く",
+      "ko": "격리 브라우저 열기"
+    },
     "托管 app-server 入口": {
       "zh-Hant": "托管 app-server 入口",
       "en": "Managed app-server entry",
@@ -17214,6 +17310,18 @@
       "en": "Technical & Anomaly Indicators",
       "ja": "技術および異常挙動指標",
       "ko": "기술 및 이상 징후 지표"
+    },
+    "护眼大号 (15pt)": {
+      "zh-Hant": "護眼大號 (15pt)",
+      "en": "Eye-Care Large (15pt)",
+      "ja": "目に優しい大文字 (15pt)",
+      "ko": "눈 보호 큰 글씨 (15pt)"
+    },
+    "护眼暖纸": {
+      "zh-Hant": "護眼暖紙",
+      "en": "Warm Paper",
+      "ja": "ウォームペーパー",
+      "ko": "웜 페이퍼"
     },
     "报文校验": {
       "zh-Hant": "報文驗證",
@@ -17503,17 +17611,59 @@
       "ja": "認可セッション監視中",
       "ko": "승인된 세션 모니터링 중"
     },
+    "授权会话连接已断开，请重新开始。": {
+      "zh-Hant": "授權會話連線已中斷，請重新開始。",
+      "en": "The authorization session connection closed. Please start again.",
+      "ja": "認証セッションの接続が切断されました。最初からやり直してください。",
+      "ko": "인증 세션 연결이 끊어졌습니다. 다시 시작해 주세요."
+    },
     "授权状态以 macOS 实际回读为准；密码仅在系统窗口输入": {
       "zh-Hant": "授權狀態以 macOS 實際回讀為準；密碼僅在系統窗口輸入",
       "en": "Authorization status is read directly from macOS; passwords are entered only in system prompts",
       "ja": "権限状態は macOS からの実読取値に基づきます。パスワードはシステムダイアログでのみ入力します",
       "ko": "권한 상태는 macOS 실제 조회 값을 기준으로 하며 비밀번호는 시스템 창에서만 입력합니다"
     },
+    "授权登录": {
+      "zh-Hant": "授權登入",
+      "en": "Authorize Sign-In",
+      "ja": "認証してログイン",
+      "ko": "인증 로그인"
+    },
+    "授权登录未完成，请重试。": {
+      "zh-Hant": "授權登入未完成，請重試。",
+      "en": "Authorization login did not complete. Please retry.",
+      "ja": "認証ログインが完了しませんでした。再試行してください。",
+      "ko": "인증 로그인이 완료되지 않았습니다. 다시 시도해 주세요."
+    },
+    "授权登录进程已退出，请重试。": {
+      "zh-Hant": "授權登入行程已結束，請重試。",
+      "en": "The authorization login process exited unexpectedly. Please retry.",
+      "ja": "認証ログインプロセスが終了しました。再試行してください。",
+      "ko": "인증 로그인 프로세스가 종료되었습니다. 다시 시도해 주세요."
+    },
+    "授权码或回调 URL": {
+      "zh-Hant": "授權碼或回調 URL",
+      "en": "Authorization Code or Callback URL",
+      "ja": "認証コードまたはコールバック URL",
+      "ko": "인증 코드 또는 콜백 URL"
+    },
+    "授权码编码失败，请重试。": {
+      "zh-Hant": "授權碼編碼失敗，請重試。",
+      "en": "Failed to encode the authorization code. Please retry.",
+      "ja": "認証コードのエンコードに失敗しました。再試行してください。",
+      "ko": "인증 코드 인코딩에 실패했습니다. 다시 시도해 주세요."
+    },
     "授权辅助功能": {
       "zh-Hant": "授權輔助功能",
       "en": "Grant Accessibility Permission",
       "ja": "アクセシビリティを許可",
       "ko": "손쉬운 사용 권한 허용"
+    },
+    "授权链接": {
+      "zh-Hant": "授權連結",
+      "en": "Authorization Link",
+      "ja": "認証リンク",
+      "ko": "인증 링크"
     },
     "授权预览已过期或环境改变，请重新检查并确认。": {
       "zh-Hant": "授權預覽已過期或環境改變，請重新檢查並確認。",
@@ -17742,6 +17892,12 @@
       "en": "Commit archive ownership missing",
       "ja": "コミットアーカイブの所有権情報が欠落しています",
       "ko": "커밋 아카이브 소유권 정보 누락됨"
+    },
+    "提交授权码": {
+      "zh-Hant": "提交授權碼",
+      "en": "Submit Code",
+      "ja": "認証コードを送信",
+      "ko": "인증 코드 제출"
     },
     "提交资料目录缺失或已被替换": {
       "zh-Hant": "提交資料目錄缺失或已被替換",
@@ -18409,6 +18565,12 @@
       "ja": "内蔵 VPN コアプロセスを起動できません",
       "ko": "내장 VPN 코어 프로세스를 시작할 수 없음"
     },
+    "无法启动授权登录进程。": {
+      "zh-Hant": "無法啟動授權登入行程。",
+      "en": "Failed to launch the authorization login process.",
+      "ja": "認証ログインプロセスを起動できません。",
+      "ko": "인증 로그인 프로세스를 시작할 수 없습니다."
+    },
     "无法启动独立更新安装进程": {
       "zh-Hant": "無法啓動獨立更新安裝程序",
       "en": "Failed to start standalone update installer process",
@@ -18991,6 +19153,12 @@
       "ja": "旧 Net.Coffee インターフェースは廃止されました。watch-engine ip-intel を使用してください",
       "ko": "구버전 Net.Coffee 인터페이스는 종료되었습니다. watch-engine ip-intel을 사용하세요"
     },
+    "旧版个人令牌会在 Antigravity 2.43.0 运行 3 分钟后被强制下线；点击在隔离浏览器中升级为 Unified OAuth 统一授权": {
+      "zh-Hant": "舊版個人權杖會在 Antigravity 2.43.0 執行 3 分鐘後被強制登出；點擊在隔離瀏覽器中升級為 Unified OAuth 統一授權",
+      "en": "Legacy personal tokens are forcibly signed out after 3 minutes in Antigravity 2.43.0; click to upgrade to Unified OAuth in the isolated browser",
+      "ja": "旧版パーソナルトークンは Antigravity 2.43.0 で3分後に強制ログアウトされます。クリックして隔離ブラウザで Unified OAuth にアップグレード",
+      "ko": "구버전 개인 토큰은 Antigravity 2.43.0에서 3분 후 강제 로그아웃됩니다. 클릭하여 격리 브라우저에서 Unified OAuth로 업그레이드하세요"
+    },
     "旧版后台": {
       "zh-Hant": "舊版後台",
       "en": "Legacy Daemon",
@@ -19171,6 +19339,12 @@
       "ja": "時刻確認待ち",
       "ko": "시간 확인 대기"
     },
+    "明暗外观": {
+      "zh-Hant": "明暗外觀",
+      "en": "Appearance",
+      "ja": "外観モード",
+      "ko": "화면 모드"
+    },
     "是": {
       "zh-Hant": "是",
       "en": "Yes",
@@ -19344,6 +19518,12 @@
       "en": "Temporarily unable to read Event Log",
       "ja": "イベント履歴を一時的に読み取れません",
       "ko": "이벤트 기록을 일시적으로 읽을 수 없음"
+    },
+    "暖米护眼 · 赤陶松石": {
+      "zh-Hant": "暖米護眼 · 赤陶松石",
+      "en": "Warm Ivory · Terracotta & Pine",
+      "ja": "ウォームアイボリー · テラコッタ",
+      "ko": "웜 아이보리 · 테라코타"
     },
     "更多槽位操作：受控 agy CLI、隔离浏览器、备注、专属环境护照、导出隔离摘要或解绑槽位": {
       "zh-Hant": "更多槽位操作：受控 agy CLI、隔離瀏覽器、備註、專屬環境護照、匯出隔離摘要或解綁槽位",
@@ -20827,6 +21007,12 @@
       "ja": "一意なローカル DNS 待受設定を確認できませんでした",
       "ko": "고유한 로컬 DNS 리스닝 설정을 확인하지 못함"
     },
+    "未能自动拉起隔离浏览器，请手动复制上方链接并在隔离浏览器中打开。": {
+      "zh-Hant": "未能自動拉起隔離瀏覽器，請手動複製上方連結並在隔離瀏覽器中開啟。",
+      "en": "Could not open the isolated browser automatically. Copy the link above and open it in the isolated browser manually.",
+      "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーして隔離ブラウザで開いてください。",
+      "ko": "격리 브라우저를 자동으로 열지 못했습니다. 위 링크를 복사해 격리 브라우저에서 직접 여세요."
+    },
     "未能识别有效的节点配置；支持 Clash YAML 节点片段、vless/vmess/trojan/ss/hy2 链接、Base64 订阅或 JSON 节点清单": {
       "zh-Hant": "未能識別有效的節點設定；支持 Clash YAML 節點片段、vless/vmess/trojan/ss/hy2 連結、Base64 訂閱或 JSON 節點清單",
       "en": "No valid node configuration recognized; supports Clash YAML node snippets, vless/vmess/trojan/ss/hy2 links, Base64 subscriptions, or JSON node lists",
@@ -22075,6 +22261,12 @@
       "ja": "極めてクリーン",
       "ko": "매우 청정"
     },
+    "极简钢灰": {
+      "zh-Hant": "極簡鋼灰",
+      "en": "Linear Steel",
+      "ja": "リニアスチール",
+      "ko": "리니어 스틸"
+    },
     "极高危": {
       "zh-Hant": "極高危",
       "en": "Critical Risk",
@@ -22338,6 +22530,12 @@
       "en": "Standard Security Update Package",
       "ja": "標準セキュリティ更新パッケージ",
       "ko": "표준 보안 업그레이드 패키지"
+    },
+    "标准舒适 (14pt · 推荐)": {
+      "zh-Hant": "標準舒適 (14pt · 推薦)",
+      "en": "Comfort Default (14pt · Recommended)",
+      "ja": "快適標準 (14pt · 推奨)",
+      "ko": "표준 편안함 (14pt · 권장)"
     },
     "标准陆基单播": {
       "zh-Hant": "標準陸基單播",
@@ -23725,6 +23923,12 @@
       "ja": "独立内蔵 VPN のリモート疎通を検証中",
       "ko": "독립 내장 VPN 원격 연결성 검증 중"
     },
+    "正在核验环境门禁、检查 agy 版本并获取 Google 授权链接…": {
+      "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並取得 Google 授權連結…",
+      "en": "Verifying environment gates, checking agy version, and fetching Google authorization URL…",
+      "ja": "環境ゲートを検証し、agy バージョンを確認して Google 認証リンクを取得中…",
+      "ko": "환경 게이트를 확인하고 agy 버전 점검 및 Google 인증 링크를 가져오는 중…"
+    },
     "正在检查": {
       "zh-Hant": "正在檢查",
       "en": "Checking",
@@ -23982,6 +24186,12 @@
       "en": "Probing AI platform endpoints and edge protocol stacks concurrently via controlled proxy.",
       "ja": "制御プロキシ経由で各 AI プラットフォームのエンドポイントとエッジプロトコルスタックへ並行リクエストしています。",
       "ko": "제어된 프록시를 통해 각 AI 플랫폼 엔드포인트와 엣지 프로토콜 스택을 동시 요청 중입니다."
+    },
+    "正在通过受控网关换取令牌、校验邮箱并加密入槽…": {
+      "zh-Hant": "正在透過受控閘道換取權杖、校驗信箱並加密入槽…",
+      "en": "Exchanging token via the controlled gateway, verifying email, and encrypting into the slot…",
+      "ja": "制御ゲートウェイ経由でトークンを交換し、メールを検証してスロットへ暗号化保存中…",
+      "ko": "제어 게이트웨이로 토큰을 교환하고 이메일을 검증한 뒤 슬롯에 암호화 저장 중…"
     },
     "正在通过纯 Rust 权威情报链评估本轮公网出口 IP 的纯净度、原生性与历史滥用率。": {
       "zh-Hant": "正在通過純 Rust 權威情報鏈評估本輪公網出口 IP 的純淨度、原生性與歷史濫用率。",
@@ -24499,10 +24709,22 @@
       "ja": "通信量リセット",
       "ko": "트래픽 초기화"
     },
+    "浅色": {
+      "zh-Hant": "淺色",
+      "en": "Light",
+      "ja": "ライト",
+      "ko": "라이트"
+    },
     "浅色外观": {
       "zh-Hant": "淺色外觀",
       "en": "Light Appearance",
       "ja": "ライト外観",
+      "ko": "라이트 모드"
+    },
+    "浅色模式": {
+      "zh-Hant": "淺色模式",
+      "en": "Light Mode",
+      "ja": "ライトモード",
       "ko": "라이트 모드"
     },
     "测试通知请求已处理；不代表通知中心已允许显示": {
@@ -24565,10 +24787,28 @@
       "ja": "中国本土の帰属または登録事業体が関与しています",
       "ko": "중국 본토 귀속 또는 등록 주체 관련"
     },
+    "深海青岚": {
+      "zh-Hant": "深海青嵐",
+      "en": "Ocean Shield",
+      "ja": "オーシャンシールド",
+      "ko": "오션 실드"
+    },
+    "深色": {
+      "zh-Hant": "深色",
+      "en": "Dark",
+      "ja": "ダーク",
+      "ko": "다크"
+    },
     "深色外观": {
       "zh-Hant": "深色外觀",
       "en": "Dark Appearance",
       "ja": "ダーク外観",
+      "ko": "다크 모드"
+    },
+    "深色模式": {
+      "zh-Hant": "深色模式",
+      "en": "Dark Mode",
+      "ja": "ダークモード",
       "ko": "다크 모드"
     },
     "混合代理监听 127.0.0.1:PORT": {
@@ -24655,6 +24895,12 @@
       "ja": "アカウント保管庫の削除には --confirm-data-removal の明示指定が必要です",
       "ko": "계정 보관함 정리에는 --confirm-data-removal을 명시적으로 지정해야 합니다"
     },
+    "清透青雾 · 护航青蓝": {
+      "zh-Hant": "清透青霧 · 護航青藍",
+      "en": "Aqua Mist · Ocean Cyan",
+      "ja": "アクアミスト · オーシャンシアン",
+      "ko": "아쿠아 미스트 · 오션 시안"
+    },
     "清除搜索": {
       "zh-Hant": "清除搜索",
       "en": "Clear Search",
@@ -24678,6 +24924,12 @@
       "en": "Vancouver (Vancouver)",
       "ja": "バンクーバー (Vancouver)",
       "ko": "밴쿠버 (Vancouver)"
+    },
+    "温润宣纸": {
+      "zh-Hant": "溫潤宣紙",
+      "en": "Warm Paper",
+      "ja": "ウォームペーパー",
+      "ko": "웜 페이퍼"
     },
     "源 AS": {
       "zh-Hant": "源 AS",
@@ -24750,6 +25002,12 @@
       "en": "Click any AS node to highlight related paths and view full WHOIS registration address; line thickness = path share.",
       "ja": "任意の AS ノードをクリックすると関連経路を強調表示し、WHOIS 登録住所の全文を確認できます（線の太さ = 経路比率）。",
       "ko": "임의의 AS 노드를 클릭하면 연관 경로를 강조하고 전체 WHOIS 등록 주소를 표시합니다. 선 굵기 = 경로 비중."
+    },
+    "点击任意主题色卡实时切换全局配色、明暗外观与界面语言": {
+      "zh-Hant": "點擊任意主題色卡即時切換全域配色、明暗外觀與介面語言",
+      "en": "Click any theme swatch to switch global palette, light/dark mode, and UI language live",
+      "ja": "テーマカードをクリックして配色・外観モード・表示言語を即時切り替え",
+      "ko": "테마 카드를 클릭하여 전체 배색, 라이트/다크 모드 및 언어를 즉시 전환"
     },
     "点击任意分组展开各项详情": {
       "zh-Hant": "點擊任意分組展開各項詳情",
@@ -25507,11 +25765,23 @@
       "ja": "画面同期を一時停止中",
       "ko": "화면 동기화 일시 중지됨"
     },
+    "界面字号": {
+      "zh-Hant": "介面字級",
+      "en": "Font Size",
+      "ja": "文字サイズ",
+      "ko": "글꼴 크기"
+    },
     "界面样本已过期": {
       "zh-Hant": "界面樣本已過期",
       "en": "UI sample expired",
       "ja": "画面サンプルの有効期限切れ",
       "ko": "화면 샘플 만료됨"
+    },
+    "界面语言": {
+      "zh-Hant": "介面語言",
+      "en": "Interface Language",
+      "ja": "表示言語",
+      "ko": "인터페이스 언어"
     },
     "登入": {
       "zh-Hant": "登入",
@@ -25536,6 +25806,12 @@
       "en": "Strongly recommended when signing in to a new account",
       "ja": "新規アカウントログイン時に強く推奨",
       "ko": "새 계정 로그인 시 강력 권장"
+    },
+    "登录模式": {
+      "zh-Hant": "登入模式",
+      "en": "Login Mode",
+      "ja": "ログインモード",
+      "ko": "로그인 모드"
     },
     "登录状态未核实": {
       "zh-Hant": "登入狀態未覈實",
@@ -26761,6 +27037,12 @@
       "ja": "ipapi.is API キーを貼り付け（ローカルに 0600 権限で保存、ログには一切記録されません）",
       "ko": "ipapi.is API 키 붙여넣기 (로컬 0600 권한으로 저장, 로그에 절대 기록되지 않음)"
     },
+    "精密银灰 · 极客靛紫": {
+      "zh-Hant": "精密銀灰 · 極客靛紫",
+      "en": "Precision Silver · Indigo",
+      "ja": "プレシジョンシルバー · インディゴ",
+      "ko": "프레시전 실버 · 인디고"
+    },
     "系统 AppleLanguages": {
       "zh-Hant": "系統 AppleLanguages",
       "en": "System AppleLanguages",
@@ -27331,6 +27613,18 @@
       "ja": "システムエラー",
       "ko": "시스템 오류"
     },
+    "紧凑": {
+      "zh-Hant": "緊湊",
+      "en": "Compact",
+      "ja": "標準小",
+      "ko": "작게"
+    },
+    "紧凑字号 (13pt)": {
+      "zh-Hant": "緊湊字級 (13pt)",
+      "en": "Compact (13pt)",
+      "ja": "コンパクト (13pt)",
+      "ko": "작게 (13pt)"
+    },
     "纯 Rust 可解释评分明细（满分 100 基准逐项核算）": {
       "zh-Hant": "純 Rust 可解釋評分明細（滿分 100 基準逐項覈算）",
       "en": "Pure Rust Explainable Score Breakdown (itemized from 100-point baseline)",
@@ -27348,6 +27642,12 @@
       "en": "Pure TUN tunnel egress probe incomplete",
       "ja": "純 TUN トンネル出口プローブ未完了",
       "ko": "순수 TUN 터널 출구 탐지 미완료"
+    },
+    "纯净极昼": {
+      "zh-Hant": "純淨極晝",
+      "en": "Pure Daylight",
+      "ja": "ピュアデイライト",
+      "ko": "퓨어 데이라이트"
     },
     "纯净良好": {
       "zh-Hant": "純淨良好",
@@ -27414,6 +27714,12 @@
       "en": "Launch Controlled Codex CLI in Terminal…",
       "ja": "ターミナルで制御下の Codex CLI を起動…",
       "ko": "터미널에서 제어된 Codex CLI 실행…"
+    },
+    "经受控网关启动隔离 agy 登录，并自动在本槽位 Seatbelt 隔离浏览器打开 Google 授权页。": {
+      "zh-Hant": "經受控閘道啟動隔離 agy 登入，並自動在本槽位 Seatbelt 隔離瀏覽器開啟 Google 授權頁。",
+      "en": "Launch isolated agy login via the controlled gateway and automatically open Google sign-in in this slot's Seatbelt-isolated browser.",
+      "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証を自動で開きます。",
+      "ko": "제어 게이트웨이를 통해 격리 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증을 자동으로 엽니다."
     },
     "经宿主机外部 VPN 链式中继（Dialer-Proxy · 仅纯海外裸家宽使用）": {
       "zh-Hant": "經主機外部 VPN 鏈式中繼（Dialer-Proxy · 僅純海外裸家寬使用）",
@@ -27498,6 +27804,12 @@
       "en": "Verify egress geo-attribution, IP cleanliness, AI endpoint reachability, and system time zone alignment for the active channel.",
       "ja": "現在有効なチャネルの出口帰属、IP クリーン度、AI エンドポイント疎通、およびシステムタイムゾーンの整合を一括検証します。",
       "ko": "현재 활성 채널의 출구 귀속, IP 청정도, AI 엔드포인트 연결성 및 시스템 시간대 정렬을 통합 검증합니다."
+    },
+    "统一模式 (unified)": {
+      "zh-Hant": "統一模式 (unified)",
+      "en": "Unified (unified)",
+      "ja": "統合モード (unified)",
+      "ko": "통합 모드 (unified)"
     },
     "统一白名单凭据包切号：自动回写旋转令牌，A–D 四槽独立设备标识与会话硬隔离。": {
       "zh-Hant": "統一白名單憑據包切號：自動回寫旋轉權杖，A–D 四槽獨立裝置標識與會話硬隔離。",
@@ -28285,6 +28597,12 @@
       "ja": "スクリプトプロセスの身元が未検証のため、エントリーを有効化しませんでした",
       "ko": "스크립트 프로세스 신원이 아직 검증되지 않아 진입점을 활성화하지 않았습니다"
     },
+    "自动": {
+      "zh-Hant": "自動",
+      "en": "Auto",
+      "ja": "自動",
+      "ko": "자동"
+    },
     "自动保护原槽位凭证，生成独立设备标识并通过安全预检打开空白登录窗口": {
       "zh-Hant": "自動保護原槽位憑證，生成獨立設備標識並通過安全預檢打開空白登入窗口",
       "en": "Automatically protect original Slot credentials, generate an isolated device ID, and open a clean sign-in window after preflight checks",
@@ -28495,6 +28813,12 @@
       "ja": "自律システム番号 (ASN)",
       "ko": "자율 시스템 번호 (ASN)"
     },
+    "舒适": {
+      "zh-Hant": "舒適",
+      "en": "Comfort",
+      "ja": "快適",
+      "ko": "편안함"
+    },
     "良好 · 注意环境一致": {
       "zh-Hant": "良好 · 注意環境一致",
       "en": "Good · Keep Environment Consistent",
@@ -28686,6 +29010,12 @@
       "en": "English preferred; evaluated separately from country",
       "ja": "英語優先（国とは別に判定）",
       "ko": "영어 선호; 국가와 별도로 판정"
+    },
+    "苹果柔光": {
+      "zh-Hant": "蘋果柔光",
+      "en": "Apple Soft",
+      "ja": "Apple ソフト",
+      "ko": "Apple 소프트"
     },
     "草稿待保存": {
       "zh-Hant": "草稿待儲存",
@@ -30139,6 +30469,12 @@
       "ja": "現在の出口に合わせて自動設定（推奨）",
       "ko": "현재 출구에 맞춰 자동 설정 (권장)"
     },
+    "跟随系统外观": {
+      "zh-Hant": "跟隨系統外觀",
+      "en": "Follow System Appearance",
+      "ja": "システムの外観に合わせる",
+      "ko": "시스템 화면 모드 따르기"
+    },
     "跨国广播 IP": {
       "zh-Hant": "跨國廣播 IP",
       "en": "Geo-Broadcast IP",
@@ -31453,6 +31789,12 @@
       "ja": "1 回の macOS 管理者承認でローカル Seatbelt ゲートウェイ（io.local.watchpanel.gateway）とシステム補助コンポーネントをインストール・固定します",
       "ko": "한 번의 macOS 관리자 승인으로 로컬 Seatbelt 게이트웨이(io.local.watchpanel.gateway)와 시스템 보조 구성 요소를 설치 및 고정합니다"
     },
+    "通过受控网关启动隔离 agy 登录并在本槽位 Seatbelt 隔离浏览器打开 Google 授权页": {
+      "zh-Hant": "透過受控閘道啟動隔離 agy 登入並在本槽位 Seatbelt 隔離瀏覽器開啟 Google 授權頁",
+      "en": "Start isolated agy sign-in via the controlled gateway and open Google authorization in this slot's Seatbelt-isolated browser",
+      "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証ページを開きます",
+      "ko": "제어 게이트웨이를 통해 격리된 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증 페이지를 엽니다"
+    },
     "通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验": {
       "zh-Hant": "通過固定 RSA-2048 發佈公鑰完成離線清單與整包 SHA-256 簽章核驗",
       "en": "Verified offline manifest and package SHA-256 signature with pinned RSA-2048 release public key",
@@ -32269,6 +32611,12 @@
       "ja": "終了を再試行（事後記録）",
       "ko": "종료 재시도 (사후 기록)"
     },
+    "钛金石墨": {
+      "zh-Hant": "鈦金石墨",
+      "en": "Graphite Pro",
+      "ja": "グラファイト Pro",
+      "ko": "그래파이트 Pro"
+    },
     "链式借道 · 前置未就绪": {
       "zh-Hant": "鏈式借道 · 前置未就緒",
       "en": "Chained Relay · Upstream Not Ready",
@@ -32472,6 +32820,12 @@
       "en": "Isolated simulation: HTTP response received; account status unverified.",
       "ja": "分離シミュレーション：HTTP 応答を受信しましたが、アカウント状態は未検証です。",
       "ko": "격리 시뮬레이션: HTTP 응답을 수신했으나 계정 상태는 검증되지 않았습니다."
+    },
+    "隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。": {
+      "zh-Hant": "隔離瀏覽器已在執行；請點擊「複製連結」並貼到隔離瀏覽器網址列完成授權。",
+      "en": "The isolated browser is already running. Click \"Copy Link\" and paste it into its address bar to authorize.",
+      "ja": "隔離ブラウザは既に起動中です。「リンクをコピー」をクリックし、アドレスバーに貼り付けて認証してください。",
+      "ko": "격리 브라우저가 이미 실행 중입니다. '링크 복사'를 클릭하고 주소창에 붙여넣어 인증하세요."
     },
     "隔离的 ChatGPT 桌面账号": {
       "zh-Hant": "隔離的 ChatGPT 桌面帳號",
@@ -33522,246 +33876,6 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
-    },
-    "主题配色": {
-      "zh-Hant": "主題配色",
-      "en": "Color Theme",
-      "ja": "カラーテーマ",
-      "ko": "컬러 테마"
-    },
-    "明暗外观": {
-      "zh-Hant": "明暗外觀",
-      "en": "Appearance",
-      "ja": "外観モード",
-      "ko": "화면 모드"
-    },
-    "切换主题配色与明暗外观": {
-      "zh-Hant": "切換主題配色與明暗外觀",
-      "en": "Switch color theme and light/dark appearance",
-      "ja": "カラーテーマと外観モードを切り替え",
-      "ko": "컬러 테마 및 라이트/다크 모드 전환"
-    },
-    "00 · 界面外观与主题配色": {
-      "zh-Hant": "00 · 介面外觀與主題配色",
-      "en": "00 · Appearance & Color Themes",
-      "ja": "00 · 外観とカラーテーマ",
-      "ko": "00 · 화면 스타일 및 컬러 테마"
-    },
-    "点击任意主题色卡实时切换全局配色、明暗外观与界面语言": {
-      "zh-Hant": "點擊任意主題色卡即時切換全域配色、明暗外觀與介面語言",
-      "en": "Click any theme swatch to switch global palette, light/dark mode, and UI language live",
-      "ja": "テーマカードをクリックして配色・外観モード・表示言語を即時切り替え",
-      "ko": "테마 카드를 클릭하여 전체 배색, 라이트/다크 모드 및 언어를 즉시 전환"
-    },
-    "纯净极昼": {
-      "zh-Hant": "純淨極晝",
-      "en": "Pure Daylight",
-      "ja": "ピュアデイライト",
-      "ko": "퓨어 데이라이트"
-    },
-    "冰白高透 · 皇家蓝": {
-      "zh-Hant": "冰白高透 · 皇家藍",
-      "en": "Crisp Ice White · Royal Blue",
-      "ja": "アイスホワイト · ロイヤルブルー",
-      "ko": "아이스 화이트 · 로열 블루"
-    },
-    "深海青岚": {
-      "zh-Hant": "深海青嵐",
-      "en": "Ocean Shield",
-      "ja": "オーシャンシールド",
-      "ko": "오션 실드"
-    },
-    "清透青雾 · 护航青蓝": {
-      "zh-Hant": "清透青霧 · 護航青藍",
-      "en": "Aqua Mist · Ocean Cyan",
-      "ja": "アクアミスト · オーシャンシアン",
-      "ko": "아쿠아 미스트 · 오션 시안"
-    },
-    "温润宣纸": {
-      "zh-Hant": "溫潤宣紙",
-      "en": "Warm Paper",
-      "ja": "ウォームペーパー",
-      "ko": "웜 페이퍼"
-    },
-    "暖米护眼 · 赤陶松石": {
-      "zh-Hant": "暖米護眼 · 赤陶松石",
-      "en": "Warm Ivory · Terracotta & Pine",
-      "ja": "ウォームアイボリー · テラコッタ",
-      "ko": "웜 아이보리 · 테라코타"
-    },
-    "钛金石墨": {
-      "zh-Hant": "鈦金石墨",
-      "en": "Graphite Pro",
-      "ja": "グラファイト Pro",
-      "ko": "그래파이트 Pro"
-    },
-    "精密银灰 · 极客靛紫": {
-      "zh-Hant": "精密銀灰 · 極客靛紫",
-      "en": "Precision Silver · Indigo",
-      "ja": "プレシジョンシルバー · インディゴ",
-      "ko": "프레시전 실버 · 인디고"
-    },
-    "跟随系统外观": {
-      "zh-Hant": "跟隨系統外觀",
-      "en": "Follow System Appearance",
-      "ja": "システムの外観に合わせる",
-      "ko": "시스템 화면 모드 따르기"
-    },
-    "浅色模式": {
-      "zh-Hant": "淺色模式",
-      "en": "Light Mode",
-      "ja": "ライトモード",
-      "ko": "라이트 모드"
-    },
-    "深色模式": {
-      "zh-Hant": "深色模式",
-      "en": "Dark Mode",
-      "ja": "ダークモード",
-      "ko": "다크 모드"
-    },
-    "自动": {
-      "zh-Hant": "自動",
-      "en": "Auto",
-      "ja": "自動",
-      "ko": "자동"
-    },
-    "浅色": {
-      "zh-Hant": "淺色",
-      "en": "Light",
-      "ja": "ライト",
-      "ko": "라이트"
-    },
-    "深色": {
-      "zh-Hant": "深色",
-      "en": "Dark",
-      "ja": "ダーク",
-      "ko": "다크"
-    },
-    "授权登录": {
-      "zh-Hant": "授權登入",
-      "en": "Authorize Sign-In",
-      "ja": "認証してログイン",
-      "ko": "인증 로그인"
-    },
-    "通过受控网关启动隔离 agy 登录并在本槽位 Seatbelt 隔离浏览器打开 Google 授权页": {
-      "zh-Hant": "透過受控閘道啟動隔離 agy 登入並在本槽位 Seatbelt 隔離瀏覽器開啟 Google 授權頁",
-      "en": "Start isolated agy sign-in via the controlled gateway and open Google authorization in this slot's Seatbelt-isolated browser",
-      "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証ページを開きます",
-      "ko": "제어 게이트웨이를 통해 격리된 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증 페이지를 엽니다"
-    },
-    "授权登录进程已退出，请重试。": {
-      "zh-Hant": "授權登入行程已結束，請重試。",
-      "en": "The authorization login process exited unexpectedly. Please retry.",
-      "ja": "認証ログインプロセスが終了しました。再試行してください。",
-      "ko": "인증 로그인 프로세스가 종료되었습니다. 다시 시도해 주세요."
-    },
-    "无法启动授权登录进程。": {
-      "zh-Hant": "無法啟動授權登入行程。",
-      "en": "Failed to launch the authorization login process.",
-      "ja": "認証ログインプロセスを起動できません。",
-      "ko": "인증 로그인 프로세스를 시작할 수 없습니다."
-    },
-    "授权会话连接已断开，请重新开始。": {
-      "zh-Hant": "授權會話連線已中斷，請重新開始。",
-      "en": "The authorization session connection closed. Please start again.",
-      "ja": "認証セッションの接続が切断されました。最初からやり直してください。",
-      "ko": "인증 세션 연결이 끊어졌습니다. 다시 시작해 주세요."
-    },
-    "授权码编码失败，请重试。": {
-      "zh-Hant": "授權碼編碼失敗，請重試。",
-      "en": "Failed to encode the authorization code. Please retry.",
-      "ja": "認証コードのエンコードに失敗しました。再試行してください。",
-      "ko": "인증 코드 인코딩에 실패했습니다. 다시 시도해 주세요."
-    },
-    "隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。": {
-      "zh-Hant": "隔離瀏覽器已在執行；請點擊「複製連結」並貼到隔離瀏覽器網址列完成授權。",
-      "en": "The isolated browser is already running. Click \"Copy Link\" and paste it into its address bar to authorize.",
-      "ja": "隔離ブラウザは既に起動中です。「リンクをコピー」をクリックし、アドレスバーに貼り付けて認証してください。",
-      "ko": "격리 브라우저가 이미 실행 중입니다. '링크 복사'를 클릭하고 주소창에 붙여넣어 인증하세요."
-    },
-    "已通过受控网关拉起本槽位隔离浏览器。": {
-      "zh-Hant": "已透過受控閘道拉起本槽位隔離瀏覽器。",
-      "en": "Launched this slot's isolated browser through the controlled gateway.",
-      "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。",
-      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다."
-    },
-    "未能自动拉起隔离浏览器，请手动复制上方链接并在隔离浏览器中打开。": {
-      "zh-Hant": "未能自動拉起隔離瀏覽器，請手動複製上方連結並在隔離瀏覽器中開啟。",
-      "en": "Could not open the isolated browser automatically. Copy the link above and open it in the isolated browser manually.",
-      "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーして隔離ブラウザで開いてください。",
-      "ko": "격리 브라우저를 자동으로 열지 못했습니다. 위 링크를 복사해 격리 브라우저에서 직접 여세요."
-    },
-    "授权登录未完成，请重试。": {
-      "zh-Hant": "授權登入未完成，請重試。",
-      "en": "Authorization login did not complete. Please retry.",
-      "ja": "認証ログインが完了しませんでした。再試行してください。",
-      "ko": "인증 로그인이 완료되지 않았습니다. 다시 시도해 주세요."
-    },
-    "经受控网关启动隔离 agy 登录，并自动在本槽位 Seatbelt 隔离浏览器打开 Google 授权页。": {
-      "zh-Hant": "經受控閘道啟動隔離 agy 登入，並自動在本槽位 Seatbelt 隔離瀏覽器開啟 Google 授權頁。",
-      "en": "Launch isolated agy login via the controlled gateway and automatically open Google sign-in in this slot's Seatbelt-isolated browser.",
-      "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証を自動で開きます。",
-      "ko": "제어 게이트웨이를 통해 격리 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증을 자동으로 엽니다."
-    },
-    "登录模式": {
-      "zh-Hant": "登入模式",
-      "en": "Login Mode",
-      "ja": "ログインモード",
-      "ko": "로그인 모드"
-    },
-    "统一模式 (unified)": {
-      "zh-Hant": "統一模式 (unified)",
-      "en": "Unified (unified)",
-      "ja": "統合モード (unified)",
-      "ko": "통합 모드 (unified)"
-    },
-    "传统模式 (legacy)": {
-      "zh-Hant": "傳統模式 (legacy)",
-      "en": "Legacy (legacy)",
-      "ja": "従来モード (legacy)",
-      "ko": "기존 모드 (legacy)"
-    },
-    "提交授权码": {
-      "zh-Hant": "提交授權碼",
-      "en": "Submit Code",
-      "ja": "認証コードを送信",
-      "ko": "인증 코드 제출"
-    },
-    "正在核验环境门禁、检查 agy 版本并获取 Google 授权链接…": {
-      "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並取得 Google 授權連結…",
-      "en": "Verifying environment gates, checking agy version, and fetching Google authorization URL…",
-      "ja": "環境ゲートを検証し、agy バージョンを確認して Google 認証リンクを取得中…",
-      "ko": "환경 게이트를 확인하고 agy 버전 점검 및 Google 인증 링크를 가져오는 중…"
-    },
-    "授权链接": {
-      "zh-Hant": "授權連結",
-      "en": "Authorization Link",
-      "ja": "認証リンク",
-      "ko": "인증 링크"
-    },
-    "打开隔离浏览器": {
-      "zh-Hant": "開啟隔離瀏覽器",
-      "en": "Open Isolated Browser",
-      "ja": "隔離ブラウザを開く",
-      "ko": "격리 브라우저 열기"
-    },
-    "授权码或回调 URL": {
-      "zh-Hant": "授權碼或回調 URL",
-      "en": "Authorization Code or Callback URL",
-      "ja": "認証コードまたはコールバック URL",
-      "ko": "인증 코드 또는 콜백 URL"
-    },
-    "在隔离浏览器完成 Google 登录后，粘贴授权码或完整回调链接": {
-      "zh-Hant": "在隔離瀏覽器完成 Google 登入後，貼上授權碼或完整回調連結",
-      "en": "After signing in with Google in the isolated browser, paste the code or full callback URL",
-      "ja": "隔離ブラウザで Google ログインを完了したら、認証コードまたはコールバック URL を貼り付けてください",
-      "ko": "격리 브라우저에서 Google 로그인을 마친 뒤 인증 코드 또는 전체 콜백 URL을 붙여넣으세요"
-    },
-    "正在通过受控网关换取令牌、校验邮箱并加密入槽…": {
-      "zh-Hant": "正在透過受控閘道換取權杖、校驗信箱並加密入槽…",
-      "en": "Exchanging token via the controlled gateway, verifying email, and encrypting into the slot…",
-      "ja": "制御ゲートウェイ経由でトークンを交換し、メールを検証してスロットへ暗号化保存中…",
-      "ko": "제어 게이트웨이로 토큰을 교환하고 이메일을 검증한 뒤 슬롯에 암호화 저장 중…"
     }
   },
   "templates": [

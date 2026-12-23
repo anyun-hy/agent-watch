@@ -416,9 +416,9 @@ struct StatusBarPopoverView: View {
             Divider().overlay(p.border.opacity(0.75))
             footerSection
         }
-        .id(displayPrefs.revision)
+        .id("\(displayPrefs.revision)-\(themePrefs.fontScale.rawValue)")
         .padding(12)
-        .frame(width: 366)
+        .frame(width: 382)
         .background(p.background)
         .foregroundStyle(p.text)
         .font(WatchTypography.caption)

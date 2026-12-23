@@ -445,7 +445,8 @@ struct AntigravityOAuthSheet: View {
         .background(p.background)
         .foregroundStyle(p.text)
         .onAppear {
-            controller.mode = slot.stored ? (slot.unified_oauth ? "unified" : "legacy") : "unified"
+            // Always default to unified OAuth because Antigravity 2.43.0 forcibly signs out legacy personal tokens.
+            controller.mode = "unified"
             controller.start(slot: slot.slot, store: store)
         }
         .onDisappear {

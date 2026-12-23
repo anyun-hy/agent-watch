@@ -663,6 +663,7 @@
 "Antigravity 辅助进程" = "Antigravity 輔助行程";
 "Antigravity 运行中" = "Antigravity 執行中";
 "Anycast 任播" = "Anycast 任播";
+"Apple 原生分组 · 柔和系统蓝" = "Apple 原生分組 · 柔和系統藍";
 "Asia/Tokyo（本轮出口）" = "Asia/Tokyo（本輪出口）";
 "AuditStore.local；与环境页共用代理、TUN及规则判定" = "AuditStore.local；與環境頁共用代理、TUN及規則判定";
 "A–%@ 槽位待命" = "A–%@ 槽位待命";
@@ -1031,6 +1032,7 @@
 "Invalid Length（宣告掩码超出 ROA 上限）" = "Invalid Length（宣告掩碼超出 ROA 上限）";
 "Invalid（自治系统起源签名不匹配）" = "Invalid（自治系統起源簽章不匹配）";
 "JSON 对象格式无效" = "JSON 對象格式無效";
+"Linear 纯中性 · 低对比疲劳" = "Linear 純中性 · 低對比疲勞";
 "MCP 工具" = "MCP 工具";
 "MCP 工具组件" = "MCP 工具元件";
 "MCP 工具通信" = "MCP 工具通信";
@@ -1082,6 +1084,7 @@
 "PID / 进程角色" = "PID / 行程角色";
 "PID 待确认" = "PID 待確認";
 "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] 已拒绝沙箱外旁路请求 ($TOOL)：该操作脱离受控网关，存在暴露真实网络风险（建议保持拒绝）。\" >&2\nexit 1\n" = "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] 已拒絕沙箱外旁路請求 ($TOOL)：該操作脫離受控閘道，存在暴露真實網路風險（建議保持拒絕）。\" >&2\nexit 1\n";
+"Primer 清透 · Nord 低眩光" = "Primer 清透 · Nord 低眩光";
 "QUIC/UDP 已封死 · %@ 活动流" = "QUIC/UDP 已封死 · %@ 活動流";
 "QUIC/UDP 已封死 · %lld 活动流" = "QUIC/UDP 已封死 · %lld 活動流";
 "QUIC/UDP 已封死 · %llu 活动流" = "QUIC/UDP 已封死 · %llu 活動流";
@@ -1115,6 +1118,7 @@
 "Reality short-id 必须为不超过 16 位的十六进制字符串" = "Reality short-id 必須為不超過 16 位的十六進制字符串";
 "Reality 节点必须提供 SNI / servername" = "Reality 節點必須提供 SNI / servername";
 "ReceiptStore；与环境页、启动校验共用DNS泄漏回执；以回执采样时间为准" = "ReceiptStore；與環境頁、啓動驗證共用DNS洩漏回執；以回執採樣時間為準";
+"Rosé Pine 柔米 · 零蓝光护眼" = "Rosé Pine 柔米 · 零藍光護眼";
 "STUN 公网候选 %@ 个 · 含本机双栈路由核对" = "STUN 公網候選 %@ 個 · 含本機雙棧路由核對";
 "STUN 公网候选 %lld 个 · 含本机双栈路由核对" = "STUN 公網候選 %lld 個 · 含本機雙棧路由核對";
 "STUN 公网候选 %llu 个 · 含本机双栈路由核对" = "STUN 公網候選 %llu 個 · 含本機雙棧路由核對";
@@ -2381,6 +2385,7 @@
 "切换 VPN 与节点" = "切換 VPN 與節點";
 "切换 watch-vpn-core (sing-box) 出站路径：物理网卡直出 vs 宿主机前置代理链式中继" = "切換 watch-vpn-core (sing-box) 出站路徑：實體網卡直出 vs 宿主機前置代理鏈式中繼";
 "切换中…" = "切換中…";
+"切换主题配色、明暗外观与界面字号" = "切換主題配色、明暗外觀與介面字級";
 "切换主题配色与明暗外观" = "切換主題配色與明暗外觀";
 "切换到 " = "切換到 ";
 "切换到 %@" = "切換到 %@";
@@ -2501,7 +2506,9 @@
 "加载守护后台 LaunchAgent 失败" = "載入守護背景 LaunchAgent 失敗";
 "加载更早记录" = "加載更早記錄";
 "包含步骤、状态、采样时间、PID 与核对结果；不含 IP、节点、账号或凭据。" = "包含步驟、狀態、採樣時間、PID 與核對結果；不含 IP、節點、帳號或憑據。";
+"北境冰蓝" = "北境冰藍";
 "区" = "區";
+"升级统一授权" = "升級統一授權";
 "华沙 (Warsaw)" = "華沙 (Warsaw)";
 "协议栈 (protocol)" = "協定堆疊 (protocol)";
 "单 IP 恶意滥用记录" = "單 IP 惡意濫用記錄";
@@ -3373,6 +3380,7 @@
 "多源地理库返回不同国家（%lld），常见于刚迁移宣告的广播段或任播节点" = "多源地理庫返回不同國家（%lld），常見於剛遷移宣告的廣播段或任播節點";
 "多源地理库返回不同国家（%llu），常见于刚迁移宣告的广播段或任播节点" = "多源地理庫返回不同國家（%llu），常見於剛遷移宣告的廣播段或任播節點";
 "多源风控与滥用率评估" = "多源風控與濫用率評估";
+"大号" = "大號";
 "大阪 (Kansai)" = "大阪 (Kansai)";
 "大马" = "大馬";
 "失败" = "失敗";
@@ -5021,6 +5029,8 @@
 "找不到 Rust 权威 IP 情报引擎组件（watch-engine）。" = "找不到 Rust 權威 IP 情報引擎組件（watch-engine）。";
 "找不到 Rust 权威路由引擎组件（watch-engine）。" = "找不到 Rust 權威路由引擎組件（watch-engine）。";
 "技术与异常行为指标" = "技術與異常行為指標";
+"护眼大号 (15pt)" = "護眼大號 (15pt)";
+"护眼暖纸" = "護眼暖紙";
 "报文校验" = "報文驗證";
 "报文校验失败" = "報文驗證失敗";
 "拉取并预览订阅" = "拉取並預覽訂閱";
@@ -5458,6 +5468,7 @@
 "旧应用身份不匹配，未执行删除" = "舊應用身份不匹配，未執行刪除";
 "旧恢复路径不属于此次事务" = "舊恢復路徑不屬於此次事務";
 "旧版 Net.Coffee 接口已退役，请使用 watch-engine ip-intel" = "舊版 Net.Coffee 接口已退役，請使用 watch-engine ip-intel";
+"旧版个人令牌会在 Antigravity 2.43.0 运行 3 分钟后被强制下线；点击在隔离浏览器中升级为 Unified OAuth 统一授权" = "舊版個人權杖會在 Antigravity 2.43.0 執行 3 分鐘後被強制登出；點擊在隔離瀏覽器中升級為 Unified OAuth 統一授權";
 "旧版后台" = "舊版後台";
 "旧版存档：" = "舊版存檔：";
 "旧用户任务状态不可读取" = "舊用戶任務狀態不可讀取";
@@ -6129,6 +6140,7 @@
 "极佳 · 畅通无感" = "極佳 · 暢通無感";
 "极佳 · 稳定直通" = "極佳 · 穩定直通";
 "极度纯净" = "極度純淨";
+"极简钢灰" = "極簡鋼灰";
 "极高危" = "極高危";
 "构建包未声明后台类型，请重新构建界面。" = "構建包未聲明後台類型，請重新構建界面。";
 "构建号必须为正整数" = "構建號必須為正整數";
@@ -6179,6 +6191,7 @@
 "查询未完成" = "查詢未完成";
 "标准命令入口" = "標準命令入口";
 "标准安全升级包" = "標準安全升級包";
+"标准舒适 (14pt · 推荐)" = "標準舒適 (14pt · 推薦)";
 "标准陆基单播" = "標準陸基單播";
 "标记类型" = "標記類型";
 "校验归档条目内容失败" = "校驗歸檔條目內容失敗";
@@ -7054,7 +7067,9 @@
 "由 Claude 当前账号菜单识别，与 A/B 本地资料槽无关。" = "由 Claude 當前帳號選單識別，與 A/B 本地資料槽無關。";
 "电信" = "電信";
 "界面同步已暂停" = "界面同步已暫停";
+"界面字号" = "介面字級";
 "界面样本已过期" = "界面樣本已過期";
+"界面语言" = "介面語言";
 "登入" = "登入";
 "登录" = "登入";
 "登录新号" = "登入新號";
@@ -7420,6 +7435,8 @@
 "系统错误 %@" = "系統錯誤 %@";
 "系统错误 %lld" = "系統錯誤 %lld";
 "系统错误 %llu" = "系統錯誤 %llu";
+"紧凑" = "緊湊";
+"紧凑字号 (13pt)" = "緊湊字級 (13pt)";
 "纯 Rust 可解释评分明细（满分 100 基准逐项核算）" = "純 Rust 可解釋評分明細（滿分 100 基準逐項覈算）";
 "纯 Rust 并发核验：api.ipapi.is + RIPEstat RPKI + DoH 逆向 PTR + AI 全端点边缘协议栈 + 双权威 DNS / STUN 防泄漏。" = "純 Rust 併發核驗：api.ipapi.is + RIPEstat RPKI + DoH 逆向 PTR + AI 全端點邊緣協議棧 + 雙權威 DNS / STUN 防洩漏。";
 "纯 TUN 隧道出口探测未完成" = "純 TUN 隧道出口探測未完成";
@@ -7685,6 +7702,7 @@
 "自带 VPN 服务已同步，共获取 %llu 个节点" = "自帶 VPN 服務已同步，共獲取 %llu 個節點";
 "自检发现异常" = "自檢發現異常";
 "自治系统编号 (ASN)" = "自治系統編號 (ASN)";
+"舒适" = "舒適";
 "良好 · 注意环境一致" = "良好 · 注意環境一致";
 "节点" = "節點";
 "节点 ID 格式无效" = "節點 ID 格式無效";
@@ -7728,6 +7746,7 @@
 "英國" = "英國";
 "英文偏好" = "英文偏好";
 "英文偏好；与国家分开判断" = "英文偏好；與國家分開判斷";
+"苹果柔光" = "蘋果柔光";
 "草稿待保存" = "草稿待儲存";
 "荷兰" = "荷蘭";
 "荷蘭" = "荷蘭";

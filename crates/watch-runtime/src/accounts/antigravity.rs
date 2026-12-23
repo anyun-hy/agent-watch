@@ -207,16 +207,21 @@ pub struct AntigravityStoredAccount {
 }
 
 impl AntigravityStoredAccount {
-    /// Matches `cockpit-tools` `AntigravityLaunchDialog.tsx:66-69`:
-    /// Returns `true` ONLY when `granted_scopes` is known and lacks both `aicode` and `flexible-api`.
+    /// Returns `false` for Unified OAuth accounts (which carry `flexible-api` / `agy login`
+    /// credentials accepted by Antigravity 2.43.0+). For legacy personal accounts, returns
+    /// `true` when `granted_scopes` is missing or lacks both `aicode` and `flexible-api`,
+    /// because Antigravity 2.43.0 forcibly signs out those tokens after 3 minutes.
     pub fn missing_desktop_oauth_scope(&self) -> bool {
+        if self.unified_oauth {
+            return false;
+        }
         let Some(raw) = self
             .granted_scopes
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
-            return false;
+            return true;
         };
         let lower = raw.to_ascii_lowercase();
         !lower
@@ -382,12 +387,103 @@ pub fn verified_email_from_jwt(id_token: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn explicit_jwt_client_mode(id_token: Option<&str>) -> Option<bool> {
+    let claims = decode_jwt_claims(id_token?)?;
+    let client_id = claims
+        .get("azp")
+        .and_then(Value::as_str)
+        .or_else(|| claims.get("aud").and_then(Value::as_str));
+    if client_id == Some(CLOUD_OAUTH_CLIENT_ID) {
+        Some(true)
+    } else if client_id == Some(PERSONAL_OAUTH_CLIENT_ID) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn is_authoritative_oauth_mode_source(source_label: &str) -> bool {
+    matches!(
+        source_label,
+        "gemini_unified_file"
+            | "cli_unified_file"
+            | "gemini_personal_file"
+            | "cli_personal_file"
+            | "keychain_unified"
+            | "keychain_personal"
+    )
+}
+
+/// Keeps `unified_oauth`, `id_token`, and `granted_scopes` consistent across OAuth login,
+/// silent live write-back, local save, manual JSON import, and one-time Cockpit migration.
+/// When upgrading to Unified OAuth, stale personal `id_token` values are cleared and
+/// `UNIFIED_FLEXIBLE_SCOPE` is populated when no explicit scope string was returned.
+fn sync_oauth_mode_fields(
+    acct: &mut AntigravityStoredAccount,
+    new_unified: bool,
+    new_id_token: Option<String>,
+    new_granted_scopes: Option<String>,
+) -> bool {
+    let mut dirty = false;
+    let was_unified = acct.unified_oauth;
+    if acct.unified_oauth != new_unified {
+        acct.unified_oauth = new_unified;
+        dirty = true;
+    }
+    if new_unified {
+        let keep_id_token = new_id_token.filter(|idt| explicit_jwt_client_mode(Some(idt)) != Some(false));
+        if let Some(idt) = keep_id_token {
+            if acct.id_token.as_deref() != Some(idt.as_str()) {
+                acct.id_token = Some(idt);
+                dirty = true;
+            }
+        } else if acct.id_token.take().is_some() {
+            dirty = true;
+        }
+        if let Some(sc) = new_granted_scopes {
+            if acct.granted_scopes.as_deref() != Some(sc.as_str()) {
+                acct.granted_scopes = Some(sc);
+                dirty = true;
+            }
+        } else if !was_unified || acct.granted_scopes.is_none() {
+            let unified_scope = UNIFIED_FLEXIBLE_SCOPE.to_owned();
+            if acct.granted_scopes.as_deref() != Some(unified_scope.as_str()) {
+                acct.granted_scopes = Some(unified_scope);
+                dirty = true;
+            }
+        }
+    } else {
+        if let Some(idt) = new_id_token {
+            if acct.id_token.as_deref() != Some(idt.as_str()) {
+                acct.id_token = Some(idt);
+                dirty = true;
+            }
+        } else if was_unified && acct.id_token.take().is_some() {
+            dirty = true;
+        }
+        if let Some(sc) = new_granted_scopes {
+            if acct.granted_scopes.as_deref() != Some(sc.as_str()) {
+                acct.granted_scopes = Some(sc);
+                dirty = true;
+            }
+        } else if was_unified && acct.granted_scopes.take().is_some() {
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 pub fn detect_unified_oauth(
     id_token: Option<&str>,
     scopes: Option<&str>,
     oauth_mode: Option<&str>,
 ) -> bool {
-    if oauth_mode.is_some_and(|m| m.trim().eq_ignore_ascii_case("unified")) {
+    if oauth_mode.is_some_and(|m| {
+        let trimmed = m.trim();
+        trimmed.eq_ignore_ascii_case("unified")
+            || trimmed.to_ascii_lowercase().contains("unified")
+            || trimmed == CLOUD_OAUTH_CLIENT_ID
+    }) {
         return true;
     }
     if scopes.is_some_and(|sc| {
@@ -396,17 +492,8 @@ pub fn detect_unified_oauth(
     }) {
         return true;
     }
-    if let Some(claims) = id_token.and_then(decode_jwt_claims) {
-        let client_id = claims
-            .get("azp")
-            .and_then(Value::as_str)
-            .or_else(|| claims.get("aud").and_then(Value::as_str));
-        if client_id == Some(CLOUD_OAUTH_CLIENT_ID) {
-            return true;
-        }
-        if client_id == Some(PERSONAL_OAUTH_CLIENT_ID) {
-            return false;
-        }
+    if let Some(mode) = explicit_jwt_client_mode(id_token) {
+        return mode;
     }
     false
 }
@@ -601,9 +688,23 @@ fn parse_credential_json_str(
         .map(str::to_owned);
     let jwt_email = verified_email_from_jwt(id_token.as_deref());
     let email = jwt_email.or(meta_email);
-    let explicit_unified = val.get("unified").and_then(Value::as_bool) == Some(true);
+    let source_is_unified = matches!(
+        source_label,
+        "gemini_unified_file" | "cli_unified_file" | "keychain_unified"
+    );
+    let explicit_unified = val.get("unified").and_then(Value::as_bool) == Some(true)
+        || tok.get("unified").and_then(Value::as_bool) == Some(true)
+        || source_is_unified;
+    let mode_hint = tok
+        .get("oauth_mode")
+        .or_else(|| val.get("oauth_mode"))
+        .or_else(|| tok.get("oauth_client_key"))
+        .or_else(|| val.get("oauth_client_key"))
+        .and_then(Value::as_str);
     let unified_oauth = explicit_unified
-        || detect_unified_oauth(id_token.as_deref(), granted_scopes.as_deref(), None);
+        || detect_unified_oauth(id_token.as_deref(), granted_scopes.as_deref(), mode_hint);
+    let granted_scopes =
+        granted_scopes.or_else(|| unified_oauth.then(|| UNIFIED_FLEXIBLE_SCOPE.to_owned()));
 
     Some(LiveAntigravityObservation {
         email,
@@ -679,7 +780,11 @@ fn read_vscdb_observation(
 fn observe_live_antigravity_readonly(home: &Path, now_secs: i64) -> Option<LiveAntigravityObservation> {
     let gemini = home.join(".gemini");
     let unified_selected = gemini.join(DESKTOP_UNIFIED_SESSION_MARKER).exists()
-        || gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER).exists();
+        || gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER).exists()
+        || gemini
+            .join("antigravity-cli")
+            .join(CLI_UNIFIED_SESSION_FILE)
+            .exists();
 
     let mut candidate_files: Vec<(PathBuf, &'static str)> = Vec::new();
     if unified_selected {
@@ -1088,13 +1193,12 @@ pub(super) fn store_oauth_result(
             existing.access_token = result.access_token;
             existing.refresh_token = result.refresh_token;
             existing.expiry_timestamp = result.expiry_timestamp;
-            if result.id_token.is_some() {
-                existing.id_token = result.id_token;
-            }
-            if result.granted_scopes.is_some() {
-                existing.granted_scopes = result.granted_scopes;
-            }
-            existing.unified_oauth = result.unified_oauth;
+            let _ = sync_oauth_mode_fields(
+                existing,
+                result.unified_oauth,
+                result.id_token,
+                result.granted_scopes,
+            );
             existing.updated_at = now_secs;
             let active = doc.current_account_id.as_deref() == Some(existing.id.as_str());
             (existing.clone(), active)
@@ -1331,12 +1435,21 @@ fn auto_write_back_if_needed(
             acct.expiry_timestamp = now_secs - 60;
             dirty = true;
         }
-        if acct.id_token.is_none() && obs.id_token.is_some() {
-            acct.id_token = obs.id_token.clone();
-            dirty = true;
-        }
-        if acct.granted_scopes.is_none() && obs.granted_scopes.is_some() {
-            acct.granted_scopes = obs.granted_scopes.clone();
+        let effective_unified = if obs.unified_oauth {
+            true
+        } else if is_authoritative_oauth_mode_source(obs.source_label) {
+            false
+        } else if let Some(jwt_mode) = explicit_jwt_client_mode(obs.id_token.as_deref()) {
+            jwt_mode
+        } else {
+            acct.unified_oauth
+        };
+        if sync_oauth_mode_fields(
+            acct,
+            effective_unified,
+            obs.id_token.clone(),
+            obs.granted_scopes.clone(),
+        ) {
             dirty = true;
         }
         if dirty {
@@ -1818,16 +1931,15 @@ pub fn save_or_update(
         acct.access_token = obs.access_token;
         acct.refresh_token = obs.refresh_token;
         acct.expiry_timestamp = obs.expiry_timestamp;
-        if obs.id_token.is_some() {
-            acct.id_token = obs.id_token;
-        }
-        if obs.granted_scopes.is_some() {
-            acct.granted_scopes = obs.granted_scopes;
-        }
         if obs.is_gcp_tos.is_some() {
             acct.is_gcp_tos = obs.is_gcp_tos;
         }
-        acct.unified_oauth = obs.unified_oauth;
+        let _ = sync_oauth_mode_fields(
+            acct,
+            obs.unified_oauth,
+            obs.id_token,
+            obs.granted_scopes,
+        );
         acct.updated_at = now_secs;
         (acct.id.clone(), acct.slot.clone())
     } else {
@@ -1969,11 +2081,17 @@ fn import_pasted_token_payload(
             .get("expiry_timestamp")
             .and_then(Value::as_i64)
             .unwrap_or(now_secs + 3600);
-        let unified = detect_unified_oauth(
-            id_tok.as_deref(),
-            scopes.as_deref(),
-            tok.get("oauth_mode").and_then(Value::as_str),
-        );
+        let explicit_unified = item.get("unified").and_then(Value::as_bool) == Some(true)
+            || tok.get("unified").and_then(Value::as_bool) == Some(true);
+        let mode_hint = tok
+            .get("oauth_mode")
+            .or_else(|| item.get("oauth_mode"))
+            .or_else(|| tok.get("oauth_client_key"))
+            .or_else(|| item.get("oauth_client_key"))
+            .and_then(Value::as_str);
+        let unified = explicit_unified
+            || detect_unified_oauth(id_tok.as_deref(), scopes.as_deref(), mode_hint);
+        let scopes = scopes.or_else(|| unified.then(|| UNIFIED_FLEXIBLE_SCOPE.to_owned()));
         let plan_type = item
             .pointer("/quota/subscription_tier")
             .or_else(|| item.get("plan_type"))
@@ -1997,19 +2115,13 @@ fn import_pasted_token_payload(
                 existing.access_token = access;
                 existing.expiry_timestamp = expiry;
             }
-            if id_tok.is_some() {
-                existing.id_token = id_tok;
-            }
-            if scopes.is_some() {
-                existing.granted_scopes = scopes;
-            }
             if plan_type.is_some() {
                 existing.plan_type = plan_type;
             }
             if notes.is_some() {
                 existing.notes = notes;
             }
-            existing.unified_oauth = unified;
+            let _ = sync_oauth_mode_fields(existing, unified, id_tok, scopes);
             existing.updated_at = now_secs;
         } else {
             let slot = preferred_first_slot
@@ -2098,12 +2210,6 @@ pub fn import_from_cockpit(store: &StateStore, apply: bool) -> Result<Value> {
                 existing.access_token = item.access_token;
                 existing.expiry_timestamp = item.expiry_timestamp;
             }
-            if item.id_token.is_some() {
-                existing.id_token = item.id_token;
-            }
-            if item.granted_scopes.is_some() {
-                existing.granted_scopes = item.granted_scopes;
-            }
             if item.plan_type.is_some() {
                 existing.plan_type = item.plan_type;
             }
@@ -2116,7 +2222,12 @@ pub fn import_from_cockpit(store: &StateStore, apply: bool) -> Result<Value> {
             if item.is_gcp_tos.is_some() {
                 existing.is_gcp_tos = item.is_gcp_tos;
             }
-            existing.unified_oauth = item.unified_oauth;
+            let _ = sync_oauth_mode_fields(
+                existing,
+                item.unified_oauth,
+                item.id_token,
+                item.granted_scopes,
+            );
             existing.updated_at = now_secs;
             updated += 1;
         } else {
@@ -2357,78 +2468,6 @@ fn verify_written_credential_file(
         ));
     }
     Ok(())
-}
-
-/// Opportunistically adopts a fresher non-expired `access_token` from read-only
-/// `~/.antigravity_cockpit` if the same account was recently refreshed there.
-fn sync_fresher_cockpit_token_if_available(
-    home: &Path,
-    target_account: &mut AntigravityStoredAccount,
-    doc: &mut AntigravityVaultDoc,
-    now_secs: i64,
-) -> bool {
-    let Ok(cockpit_accounts) = read_cockpit_accounts_readonly(home, now_secs) else {
-        return false;
-    };
-    let Some(ck) = cockpit_accounts.into_iter().find(|c| {
-        !c.refresh_token.trim().is_empty()
-            && (c.id == target_account.id
-                || c.refresh_token == target_account.refresh_token
-                || c.email.eq_ignore_ascii_case(&target_account.email))
-    }) else {
-        return false;
-    };
-    let ck_is_fresh = !ck.access_token.trim().is_empty()
-        && ck.expiry_timestamp > now_secs + 180
-        && ck.expiry_timestamp <= now_secs + 4200;
-    let target_needs_refresh = target_account.access_token.trim().is_empty()
-        || target_account.expiry_timestamp <= now_secs + 180
-        || target_account.expiry_timestamp > now_secs + 4200
-        || ck.expiry_timestamp > target_account.expiry_timestamp;
-    if !(ck_is_fresh && target_needs_refresh) {
-        return false;
-    }
-
-    target_account.access_token = ck.access_token;
-    target_account.refresh_token = ck.refresh_token;
-    target_account.expiry_timestamp = ck.expiry_timestamp;
-    if ck.id_token.is_some() {
-        target_account.id_token = ck.id_token;
-    }
-    if ck.granted_scopes.is_some() {
-        target_account.granted_scopes = ck.granted_scopes;
-    }
-    if ck.plan_type.is_some() {
-        target_account.plan_type = ck.plan_type;
-    }
-    target_account.unified_oauth = detect_unified_oauth(
-        target_account.id_token.as_deref(),
-        target_account.granted_scopes.as_deref(),
-        if target_account.unified_oauth || ck.unified_oauth {
-            Some("unified")
-        } else {
-            None
-        },
-    );
-    target_account.updated_at = now_secs;
-
-    if let Some(vault_acct) = doc.accounts.iter_mut().find(|a| a.id == target_account.id) {
-        vault_acct.access_token = target_account.access_token.clone();
-        vault_acct.refresh_token = target_account.refresh_token.clone();
-        vault_acct.expiry_timestamp = target_account.expiry_timestamp;
-        if target_account.id_token.is_some() {
-            vault_acct.id_token = target_account.id_token.clone();
-        }
-        if target_account.granted_scopes.is_some() {
-            vault_acct.granted_scopes = target_account.granted_scopes.clone();
-        }
-        if target_account.plan_type.is_some() {
-            vault_acct.plan_type = target_account.plan_type.clone();
-        }
-        vault_acct.unified_oauth = target_account.unified_oauth;
-        vault_acct.updated_at = now_secs;
-    }
-    true
 }
 
 fn publish_shared_credentials_atomic(
@@ -3208,11 +3247,9 @@ pub fn switch_account(
         }
     }
 
-    let mut target_account = found_idx
+    let target_account = found_idx
         .map(|i| doc.accounts[i].clone())
         .ok_or_else(|| agy_err("account_not_found", "未找到目标 Antigravity 槽位账号"))?;
-
-    let _ = sync_fresher_cockpit_token_if_available(home, &mut target_account, &mut doc, now_secs);
 
     // ==================== STAGE 2: 再替换登录信息与独立指纹 ====================
     if opts.client == AntigravityClientKind::Cli && opts.isolated_cli {

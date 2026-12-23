@@ -15,7 +15,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::antigravity::{AntigravityDeviceFingerprint, AntigravityStoredAccount};
+use super::antigravity::{
+    AntigravityDeviceFingerprint, AntigravityStoredAccount, UNIFIED_FLEXIBLE_SCOPE,
+};
 
 pub const AUTH_SYNC_KEY: &str =
     r#"secret://{"extensionId":"google.google-antigravity","key":"antigravity.authSync"}"#;
@@ -1018,11 +1020,22 @@ fn parse_cockpit_account_value(
         .get("is_gcp_tos")
         .or_else(|| val.pointer("/quota/is_gcp_tos"))
         .and_then(Value::as_bool);
-    let unified_oauth = super::antigravity::detect_unified_oauth(
-        id_token.as_deref(),
-        granted_scopes.as_deref(),
-        token.get("oauth_mode").and_then(Value::as_str),
-    );
+    let explicit_unified = val.get("unified").and_then(Value::as_bool) == Some(true)
+        || token.get("unified").and_then(Value::as_bool) == Some(true);
+    let mode_hint = token
+        .get("oauth_mode")
+        .or_else(|| val.get("oauth_mode"))
+        .or_else(|| token.get("oauth_client_key"))
+        .or_else(|| val.get("oauth_client_key"))
+        .and_then(Value::as_str);
+    let unified_oauth = explicit_unified
+        || super::antigravity::detect_unified_oauth(
+            id_token.as_deref(),
+            granted_scopes.as_deref(),
+            mode_hint,
+        );
+    let granted_scopes =
+        granted_scopes.or_else(|| unified_oauth.then(|| UNIFIED_FLEXIBLE_SCOPE.to_owned()));
     let created_at = val
         .get("created_at")
         .and_then(Value::as_i64)

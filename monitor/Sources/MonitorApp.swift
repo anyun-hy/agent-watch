@@ -220,7 +220,7 @@ struct MonitorView: View {
                     .padding(.horizontal, 22)
                     .padding(.top, 16)
                     .padding(.bottom, 20)
-                    .id(displayPrefs.revision)
+                    .id("\(displayPrefs.revision)-\(themePrefs.fontScale.rawValue)")
                 }
                 footer
             }
@@ -388,9 +388,9 @@ struct MonitorView: View {
         return Button { store.page = page } label: {
             HStack(spacing: 8) {
                 Image(systemName: page.symbol)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? p.text : p.secondary)
-                    .frame(width: 17, height: 17)
+                    .frame(width: 18, height: 18)
                     .accessibilityHidden(true)
                 Text(tr(page.sidebarTitle))
                     .font(selected ? WatchTypography.bodyStrong : WatchTypography.body)
@@ -416,7 +416,7 @@ struct MonitorView: View {
                     )
             }
             .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
             .background(selected ? p.active : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -539,20 +539,16 @@ struct MonitorView: View {
                 }
                 HStack(spacing: 6) {
                     Menu {
-                        ForEach(WatchLanguage.allCases) { lang in
-                            Button {
-                                displayPrefs.language = lang
-                            } label: {
-                                Label(
-                                    lang.menuTitle(currentEffective: effLang),
-                                    systemImage: displayPrefs.language == lang ? "checkmark" : "globe"
-                                )
+                        Picker(tr("界面语言"), selection: $displayPrefs.language) {
+                            ForEach(WatchLanguage.allCases) { lang in
+                                Text(lang.menuTitle(currentEffective: effLang)).tag(lang)
                             }
                         }
+                        .labelsHidden()
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "globe")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                             Text(displayPrefs.selectorBadgeLabel)
                                 .font(WatchTypography.small)
                                 .lineLimit(1)
@@ -565,34 +561,36 @@ struct MonitorView: View {
 
                     Menu {
                         Section(tr("主题配色")) {
-                            ForEach(WatchThemePreset.allCases) { preset in
-                                Button {
-                                    themePrefs.theme = preset
-                                } label: {
-                                    Label(
-                                        "\(tr(preset.title)) · \(tr(preset.subtitle))",
-                                        systemImage: themePrefs.theme == preset ? "checkmark" : "paintpalette"
-                                    )
+                            Picker(tr("主题配色"), selection: $themePrefs.theme) {
+                                ForEach(WatchThemePreset.allCases) { preset in
+                                    Text("\(tr(preset.title)) · \(tr(preset.subtitle))")
+                                        .tag(preset)
                                 }
                             }
+                            .labelsHidden()
                         }
                         Divider()
                         Section(tr("明暗外观")) {
-                            ForEach(WatchAppearanceMode.allCases) { mode in
-                                Button {
-                                    themePrefs.appearanceMode = mode
-                                } label: {
-                                    Label(
-                                        tr(mode.title),
-                                        systemImage: themePrefs.appearanceMode == mode ? "checkmark" : mode.symbol
-                                    )
+                            Picker(tr("明暗外观"), selection: $themePrefs.appearanceMode) {
+                                ForEach(WatchAppearanceMode.allCases) { mode in
+                                    Text(tr(mode.title)).tag(mode)
                                 }
                             }
+                            .labelsHidden()
+                        }
+                        Divider()
+                        Section(tr("界面字号")) {
+                            Picker(tr("界面字号"), selection: $themePrefs.fontScale) {
+                                ForEach(WatchFontScale.allCases) { scale in
+                                    Text(tr(scale.menuTitle)).tag(scale)
+                                }
+                            }
+                            .labelsHidden()
                         }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "paintpalette")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(p.blue)
                             Text(tr(themePrefs.theme.title))
                                 .font(WatchTypography.small)
@@ -602,7 +600,7 @@ struct MonitorView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help(tr("切换主题配色与明暗外观"))
+                    .help(tr("切换主题配色、明暗外观与界面字号"))
 
                     Spacer(minLength: 2)
 
