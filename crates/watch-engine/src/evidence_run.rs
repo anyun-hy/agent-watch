@@ -63,11 +63,80 @@ fn evidence_error_code(code: &str) -> &str {
         | "revalidation_unavailable"
         | "preflight_blocked"
         | "egress_changed"
+        | "evidence_egress_unavailable"
         | "risk_evidence_unavailable"
         | "desktop_inventory_incomplete" => code,
         _ => "evidence_refresh_failed",
     }
 }
+impl NativeEvidence {
+    fn resolve_probe_proxy(
+        &self,
+        config: Option<&Config>,
+        local: Option<&Value>,
+    ) -> Result<(Option<String>, Option<std::net::SocketAddr>, bool)> {
+        let is_managed = local.is_some_and(|loc| {
+            loc["mode"] == agent_watch_runtime::managed_vpn::MANAGED_VPN_SOURCE
+        }) || config.is_some_and(|c| {
+            c.effective_vpn_source_mode()
+                == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+        });
+        if is_managed {
+            let managed_ep = local
+                .and_then(|loc| loc.get("verified_proxy_url"))
+                .and_then(Value::as_str)
+                .filter(|u| agent_watch_core::config::valid_loopback_proxy(u))
+                .map(str::to_owned)
+                .or_else(|| {
+                    agent_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage)
+                });
+            let managed_addr = managed_ep
+                .as_deref()
+                .and_then(|ep| {
+                    ep.trim()
+                        .trim_start_matches("http://")
+                        .trim_start_matches("https://")
+                        .parse::<std::net::SocketAddr>()
+                        .ok()
+                })
+                .filter(|a| a.ip().is_loopback());
+            if managed_addr.is_none() {
+                return Err(CoreError::new(
+                    "evidence_context_unconfirmed",
+                    "独立内置 VPN 隧道尚未就绪；为避免错测本机外部网络，已暂停本轮检测",
+                ));
+            }
+            return Ok((managed_ep, managed_addr, true));
+        }
+
+        let probe_loopback_reachable = |raw: &str| -> Option<String> {
+            let trimmed = raw.trim();
+            if !agent_watch_core::config::valid_loopback_proxy(trimmed) {
+                return None;
+            }
+            let addr = trimmed
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .parse::<std::net::SocketAddr>()
+                .ok()?;
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(60))
+                .ok()
+                .map(|_| trimmed.to_owned())
+        };
+
+        let external_proxy = local
+            .and_then(|loc| loc.get("verified_proxy_url"))
+            .and_then(Value::as_str)
+            .filter(|u| agent_watch_core::config::valid_loopback_proxy(u))
+            .map(str::to_owned)
+            .or_else(|| config.and_then(|c| probe_loopback_reachable(&c.proxy_url)))
+            .or_else(|| {
+                probe_loopback_reachable(agent_watch_runtime::network_client::default_proxy_url())
+            });
+        Ok((external_proxy, None, false))
+    }
+}
+
 impl EvidenceSystem for NativeEvidence {
     fn now(&self) -> f64 {
         native::now()
@@ -75,10 +144,17 @@ impl EvidenceSystem for NativeEvidence {
     fn local(&mut self, config: &Config) -> Result<Value> {
         let mut local = AuditSystem::local(&self.host, config)?;
         if local["evidence_network_bound"] == true {
-            let managed_ep = (local["mode"] == agent_watch_runtime::managed_vpn::MANAGED_VPN_SOURCE)
-                .then(|| local["verified_proxy_url"].as_str())
-                .flatten();
-            let egress = self.host.network.fast_egress_via(managed_ep);
+            let (probe_proxy, _, _) = self.resolve_probe_proxy(Some(config), Some(&local))?;
+            let egress = if let Some(ref proxy) = probe_proxy {
+                self.host.network.fast_egress_via(Some(proxy.as_str()))
+            } else if local["tun"] == "ok" {
+                self.host.network.fast_egress_overseas_direct()
+            } else {
+                return Err(CoreError::new(
+                    "evidence_context_unconfirmed",
+                    "外部代理与 TUN 均未确认就绪；已拒绝绕过代理裸测宿主机直连出口",
+                ));
+            };
             let ip = egress.data.as_ref().and_then(|v| v["ip"].as_str())
                 .ok_or_else(|| CoreError::new("evidence_egress_unavailable", "出口采样未完成；已通过检测记录保留"))?;
             local["evidence_egress_ip"] = Value::String(ip.into());
@@ -117,65 +193,19 @@ impl EvidenceSystem for NativeEvidence {
         }
         .load()
         .ok();
-        let is_managed = cfg.as_ref().is_some_and(|c| {
-            c.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
-        });
-        let managed_ep = if is_managed {
-            agent_watch_runtime::managed_vpn::active_upstream_endpoint(&self.host.storage)
-        } else {
-            None
-        };
-        let managed_addr = managed_ep
-            .as_deref()
-            .and_then(|ep| {
-                ep.trim()
-                    .trim_start_matches("http://")
-                    .trim_start_matches("https://")
-                    .parse::<std::net::SocketAddr>()
-                    .ok()
-            })
-            .filter(|a| a.ip().is_loopback());
-        if is_managed && managed_addr.is_none() {
-            return Err(CoreError::new(
-                "evidence_context_unconfirmed",
-                "独立内置 VPN 隧道尚未就绪；为避免错测本机外部网络，已暂停本轮检测",
-            ));
-        }
-        let external_proxy = if !is_managed {
-            let from_local = cfg
-                .as_ref()
-                .and_then(|c| AuditSystem::local(&self.host, c).ok())
-                .and_then(|loc| {
-                    loc.get("verified_proxy_url")
-                        .and_then(Value::as_str)
-                        .filter(|u| agent_watch_core::config::valid_loopback_proxy(u))
-                        .map(str::to_owned)
-                });
-            from_local.or_else(|| {
-                cfg.as_ref()
-                    .map(|c| c.proxy_url.trim())
-                    .filter(|u| {
-                        agent_watch_core::config::valid_loopback_proxy(u)
-                            && u.trim_start_matches("http://")
-                                .trim_start_matches("https://")
-                                .parse::<std::net::SocketAddr>()
-                                .ok()
-                                .is_some_and(|addr| {
-                                    std::net::TcpStream::connect_timeout(
-                                        &addr,
-                                        Duration::from_millis(60),
-                                    )
-                                    .is_ok()
-                                })
-                    })
-                    .map(str::to_owned)
-            })
-        } else {
-            None
-        };
-        let proxy_override = managed_ep
-            .or(external_proxy)
-            .or_else(|| Some(agent_watch_runtime::network_client::default_proxy_url().into()));
+        let local_sample = cfg
+            .as_ref()
+            .and_then(|c| AuditSystem::local(&self.host, c).ok());
+        let (resolved_proxy, managed_addr, _) =
+            self.resolve_probe_proxy(cfg.as_ref(), local_sample.as_ref())?;
+        let proxy_override = resolved_proxy
+            .or_else(|| {
+                if local_sample.as_ref().is_some_and(|loc| loc["tun"] == "ok") {
+                    None
+                } else {
+                    Some(agent_watch_runtime::network_client::default_proxy_url().into())
+                }
+            });
         let probe_network = self.host.network.with_proxy(proxy_override);
         Ok(match kind {
             ProbeKind::Dns => agent_watch_runtime::native_leak_probes::collect_dns_for_mode(

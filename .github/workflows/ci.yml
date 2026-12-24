@@ -22,7 +22,7 @@ jobs:
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
     steps:
-      - name: Skip duplicate macOS-26 job when HEAD carries a release tag
+      - name: Skip duplicate macOS job when HEAD carries a release tag
         id: gate
         shell: bash
         env:
@@ -37,17 +37,17 @@ jobs:
           fi
           sleep 3
           if git ls-remote --tags "$REPO_URL" 'refs/tags/v*.*.*' | awk '{print $1}' | grep -Fxq "$HEAD_SHA"; then
-            echo "Commit $HEAD_SHA is already covered by a v*.*.* Release macOS Build; skipping duplicate macOS-26 runner allocation."
+            echo "Commit $HEAD_SHA is already covered by a v*.*.* Release macOS Build; skipping duplicate macOS runner allocation."
             echo "should_run=false" >> "$GITHUB_OUTPUT"
           else
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           fi
 
   verify-macos:
-    name: Static Typecheck & Core Contract Tests (macOS 26)
+    name: Static Typecheck & Core Contract Tests (macOS 15+)
     needs: check-release-tag
     if: needs.check-release-tag.outputs.should_run == 'true'
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

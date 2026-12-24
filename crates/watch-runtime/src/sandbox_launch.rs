@@ -212,6 +212,12 @@ fn combo_aliases_match(combo: &ApprovedScriptCombo) -> bool {
         && std::fs::canonicalize(&combo.interpreter_entry_path).ok().as_deref() == Some(Path::new(&combo.interpreter_path))
 }
 
+/// Maximum interval between steady-state `managed-launch-instances.json` writes
+/// while active sandboxed instances exist. Stays well below
+/// `MAX_ENFORCEMENT_RECEIPT_AGE` (60.0s) so downstream freshness checks remain
+/// valid without rewriting the file on every sampling tick or TCP connection.
+const PERSIST_HEARTBEAT_INTERVAL: f64 = 15.0;
+
 struct RegistryInner {
     changes: agent_watch_system::network_events::LocalNotifications,
     executor_boot_id: String,
@@ -242,6 +248,8 @@ struct RegistryInner {
     script_instances: BTreeMap<String, ScriptInstanceApproval>,
     used_nonces: BTreeMap<String, f64>,
     endpoint_protection: Option<agent_watch_system::launchd_gateway::GatewayEndpointProtection>,
+    instances_dirty: bool,
+    last_persisted_at: Option<f64>,
 }
 
 /// Manages helper registration (`I01`), post-exec target identity promotion,
@@ -301,6 +309,8 @@ impl SandboxLaunchRegistry {
                 script_instances: BTreeMap::new(),
                 used_nonces: BTreeMap::new(),
                 endpoint_protection: None,
+                instances_dirty: false,
+                last_persisted_at: None,
             })),
             storage,
         }
@@ -466,6 +476,7 @@ impl SandboxLaunchRegistry {
                     guard.pid_to_instance.remove(&pid);
                     guard.child_identities.remove(&pid);
                     guard.invalidated_families.insert(inst.family.clone());
+                    guard.instances_dirty = true;
                 }
             }
         }
@@ -520,6 +531,7 @@ impl SandboxLaunchRegistry {
                 guard.pid_to_instance.remove(&pid);
                 guard.child_identities.remove(&pid);
             }
+            guard.instances_dirty = true;
         }
         guard.retained_cli_instances.remove(id);
         guard.script_instances.remove(id);
@@ -1061,6 +1073,7 @@ impl SandboxLaunchRegistry {
                 guard.image_verifications.insert(interpreter, ImageStatus::Verified);
             }
         }
+        guard.instances_dirty = true;
         guard.changes.publish();
         drop(guard);
         self.persist_instances();
@@ -1359,7 +1372,9 @@ impl SandboxLaunchRegistry {
                 // Main PID has exited or was reused; remove main PID mapping immediately
                 guard.pid_to_instance.remove(&inst.pid);
                 if let Some(m) = guard.instances.get_mut(&inst_id) {
-                    m.exec_identity = None;
+                    if m.exec_identity.take().is_some() {
+                        guard.instances_dirty = true;
+                    }
                 }
             }
 
@@ -1446,8 +1461,11 @@ impl SandboxLaunchRegistry {
                     &mut guard, &canon_child, &child_tok, &inst, &child_kernel,
                 );
                 if !is_allowed_child {
-                    guard.pid_to_instance.remove(&child_pid);
-                    guard.child_identities.remove(&child_pid);
+                    let removed = guard.pid_to_instance.remove(&child_pid).is_some()
+                        | guard.child_identities.remove(&child_pid).is_some();
+                    if removed {
+                        guard.instances_dirty = true;
+                    }
                     continue;
                 }
                 let child_changed = guard
@@ -1492,10 +1510,15 @@ impl SandboxLaunchRegistry {
             !matches!(inst.state, ManagedInstanceState::Exited | ManagedInstanceState::Failed)).map(|inst| inst.instance_id.clone()).collect();
         guard.retained_cli_instances.retain(|id, _| live_ids.contains(id));
         guard.instance_sources.retain(|id, _| live_ids.contains(id));
+        let before_vis = guard.visibility_tokens.len();
         guard.visibility_tokens.retain(|_, token| token.audit_token.as_ref().is_some_and(|audit|
             agent_watch_system::process_audit_token_matches(token.pid, token.uid, token.start_seconds, token.start_microseconds, audit)));
+        if guard.visibility_tokens.len() != before_vis {
+            guard.instances_dirty = true;
+        }
         Self::rebuild_image_approvals(&mut guard);
         if tree_changed {
+            guard.instances_dirty = true;
             guard.changes.publish();
         }
         let out: Vec<ManagedLaunchInstance> = guard.instances.values().cloned().collect();
@@ -1834,6 +1857,7 @@ impl SandboxLaunchRegistry {
             let family = inst.family.clone();
             guard.instances.insert(inst_id.clone(), inst);
             if promoted_main {
+                guard.instances_dirty = true;
                 guard.changes.publish();
             }
             drop(guard);
@@ -1858,6 +1882,7 @@ impl SandboxLaunchRegistry {
                 if let Some(live) = guard.instances.get_mut(&inst_id) {
                     live.controlled_subtree_pids.retain(|pid| *pid != kernel_id.pid);
                 }
+                guard.instances_dirty = true;
                 return None;
             }
             let identity_changed = match prev_child {
@@ -1881,6 +1906,7 @@ impl SandboxLaunchRegistry {
                 .child_identities
                 .insert(kernel_id.pid, (canon_exec, child_token.clone()));
             if identity_changed {
+                guard.instances_dirty = true;
                 guard.changes.publish();
             }
             drop(guard);
@@ -1990,6 +2016,18 @@ impl SandboxLaunchRegistry {
             return;
         };
         if let Ok(mut guard) = self.inner.lock() {
+            let has_live_instances = guard.instances.values().any(|inst| {
+                !matches!(inst.state, ManagedInstanceState::Exited | ManagedInstanceState::Failed)
+            });
+            let observed_at = crate::native::now();
+            let heartbeat_due = has_live_instances
+                && guard.last_persisted_at.is_none_or(|last| {
+                    let elapsed = observed_at - last;
+                    !(0.0..PERSIST_HEARTBEAT_INTERVAL).contains(&elapsed)
+                });
+            if !guard.instances_dirty && !heartbeat_due {
+                return;
+            }
             let mut current = Vec::new();
             for (id, instance) in &guard.instances {
                 if let Some(token) = instance.exec_identity.as_ref().filter(|token| token.has_verified_audit_token()) {
@@ -2005,7 +2043,6 @@ impl SandboxLaunchRegistry {
             guard.visibility_tokens.extend(current);
             // Projection rechecks the digest against the current kernel lifetime.
             // Do not rescan every process from this per-connection persistence path.
-            let observed_at = crate::native::now();
             let list: Vec<_> = guard.instances.iter().map(|(id, instance)| {
                 let mut row = json!(instance);
                 let members: Vec<_> = guard.visibility_tokens.range((id.clone(), 0)..=(id.clone(), u32::MAX)).map(|((_, pid), token)| {
@@ -2026,10 +2063,16 @@ impl SandboxLaunchRegistry {
                 if !members.is_empty() { row["process_visibility"] = json!({"observed_at":observed_at,"members":members}); }
                 row
             }).collect();
-            let _ = store.atomic_json(
-                &store.paths.watch().join("state/managed-launch-instances.json"),
-                &json!(list),
-            );
+            if store
+                .atomic_json(
+                    &store.paths.watch().join("state/managed-launch-instances.json"),
+                    &json!(list),
+                )
+                .is_ok()
+            {
+                guard.last_persisted_at = Some(observed_at);
+                guard.instances_dirty = false;
+            }
         }
     }
 }

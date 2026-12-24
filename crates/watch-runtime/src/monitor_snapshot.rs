@@ -486,6 +486,9 @@ pub(crate) fn present_event(e: Event) -> Value {
             };
             summary.push(format!("处置：{action_label}"));
         }
+        if !audit.mismatch_fields.is_empty() {
+            summary.push(format!("差异字段：{}", audit.mismatch_fields.join(", ")));
+        }
     }
     if let Some(block_sum) = &fields.gateway_block_summary {
         summary.push(format!(

@@ -98,6 +98,8 @@ pub struct VpnAuditRecord {
     pub current_country: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mismatch_fields: Vec<String>,
 }
 
 fn valid_display_node_name(value: &str) -> bool {
@@ -114,6 +116,15 @@ fn valid_display_node_name(value: &str) -> bool {
 
 fn valid_country_code(value: &str) -> bool {
     value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+fn valid_mismatch_field_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && !value.contains("://")
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'=' | b'>' | b'(' | b')')
+        })
 }
 
 impl VpnAuditRecord {
@@ -164,6 +175,14 @@ impl VpnAuditRecord {
             )
         }) {
             return Err(invalid("VPN 门禁动作字段无效"));
+        }
+        if self.mismatch_fields.len() > 12
+            || self
+                .mismatch_fields
+                .iter()
+                .any(|f| !valid_mismatch_field_label(f))
+        {
+            return Err(invalid("VPN 差异字段摘要格式无效"));
         }
         Ok(())
     }
@@ -1157,6 +1176,7 @@ mod vpn_audit_tests {
                         previous_country: Some("JP".into()),
                         current_country: Some("US".into()),
                         gate_action: Some("revoked_preserve_process".into()),
+                        mismatch_fields: vec!["expected_node".into()],
                     }),
                     ..Default::default()
                 },

@@ -6,7 +6,7 @@
 
 *基于 Rust 业务核心与原生 SwiftUI 构建，为 **Claude**、**ChatGPT** 与 **Codex**（桌面端及 CLI）提供代理断流保护、出口 IP 一致性校验、DNS/WebRTC 防漏监测与多账号安全切换。*
 
-[![Platform](https://img.shields.io/badge/macOS-26.0%2B%20(Apple%20Silicon)-111827?logo=apple&logoColor=white)](https://github.com/anyun-hy/agent-watch/releases/latest)
+[![Platform](https://img.shields.io/badge/macOS-15.0%2B%20(Apple%20Silicon)-111827?logo=apple&logoColor=white)](https://github.com/anyun-hy/agent-watch/releases/latest)
 [![Stack](https://img.shields.io/badge/Core-Rust%20%2B%20SwiftUI-EA580C?logo=rust&logoColor=white)](#架构概览)
 [![Latest Release](https://img.shields.io/github/v/release/anyun-hy/agent-watch?label=Release&color=2563EB)](https://github.com/anyun-hy/agent-watch/releases/latest)
 [![License](https://img.shields.io/badge/License-Apache_2.0-16A34A)](LICENSE)
@@ -34,7 +34,7 @@ AI 桌面端与命令行工具常常在代理抖动时悄悄回退直连、绕�
 
 ## 系统要求
 
-- **操作系统**：macOS 26.0 及以上
+- **操作系统**：macOS 15.0 及以上
 - **芯片架构**：Apple Silicon（`arm64`）
 - **本地代理**：运行中的本地环回代理（如 TAG、HTTP/HTTPS 或 SOCKS5 代理）
 - **运行依赖**：内置完整原生 Rust 引擎与 SwiftUI 应用，**无需预装 Python**

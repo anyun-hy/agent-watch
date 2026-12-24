@@ -34,6 +34,12 @@ pub const NON_POLICY_REASONS: &[&str] = &[
     "unmanaged_existing_processes", "process_observation_changed",
     "process_observation_stale", "evidence_vpn_epoch_mismatch",
     "recovery_verification_failed", "async_audit_retry_wait",
+    "async_audit_timeout", "async_audit_failed", "controlled_probe_failed",
+    "evidence_not_from_controlled_path", "evidence_egress_unavailable",
+    "evidence_refresh_failed", "audit_vpn_epoch_changed", "audit_policy_changed",
+    "audit_target_changed", "audit_cleanup_pending",
+    "diagnostic_channel_upstream_unhealthy", "diagnostic_path_changed",
+    "recovery_vpn_epoch_mismatch", "recovery_audit_blocked", "session_locked",
     "audit_context_changed", "channel_inventory_incomplete",
     "sleep_wake_reverify_required", "enforcement_receipt_expired",
     "enforcement_receipt_failed",
@@ -80,6 +86,15 @@ mod tests {
             "vpn_mode_switching",
             "managed_vpn_verifying",
             "managed_vpn_connectivity_failed",
+            "async_audit_timeout",
+            "async_audit_failed",
+            "controlled_probe_failed",
+            "evidence_not_from_controlled_path",
+            "evidence_egress_unavailable",
+            "evidence_refresh_failed",
+            "audit_vpn_epoch_changed",
+            "recovery_vpn_epoch_mismatch",
+            "recovery_audit_blocked",
         ] {
             assert_eq!(reason(Some(value)), value);
         }

@@ -1131,6 +1131,163 @@ mod logging_tests {
         let json = serde_json::to_string(&rows).unwrap();
         assert!(!json.contains("secret") && !json.contains("password="));
     }
+
+    #[test]
+    fn vpn_mismatch_preserves_protected_sandbox_processes_and_records_mismatch_fields() {
+        use agent_watch_core::vpn::{
+            ObservationConsistency, ObservedField, UpstreamProtocol,
+        };
+        let now = 1_800_000_000.0;
+        let (mut supervisor, _enforcer) = blocked_supervisor(now);
+        let mut cfg = supervisor.config().clone();
+        cfg.vpn_expectation = Some(VpnExpectation {
+            configured: true,
+            proxy_mode: "tag".into(),
+            proxy_url: "http://127.0.0.1:7890".into(),
+            proxy_group: "GLOBAL".into(),
+            running_mode: Some("rule".into()),
+            require_tun: Some(true),
+            expected_node: Some("🇯🇵 日本家宽 11丨3x JP".into()),
+            ..Default::default()
+        });
+        supervisor
+            .handle_event(SupervisionEvent::PolicyUpdated {
+                config: cfg,
+                observed_at: now,
+            })
+            .unwrap();
+
+        let self_id = agent_watch_system::inspect_process_identity(std::process::id()).unwrap();
+        let protected_tok = BoundProcessToken::with_system_identity(
+            self_id.pid,
+            self_id.uid,
+            self_id.start_seconds,
+            self_id.start_microseconds,
+            ProcessRole::DesktopMain,
+        )
+        .with_audit_token(self_id.audit_token);
+        let bare_tok = BoundProcessToken::with_system_identity(
+            999_991,
+            self_id.uid,
+            self_id.start_seconds,
+            self_id.start_microseconds,
+            ProcessRole::DesktopMain,
+        )
+        .with_audit_token([501, 501, 20, 501, 20, 999_991, 0, 9]);
+
+        let active_session: session::Session = serde_json::from_value(json!({
+            "schema": 1,
+            "state": "active",
+            "session_id": "protected-session-1",
+            "baseline": {"ip": "106.178.146.167", "country": "JP", "observed_at": now, "source": "fixture"},
+            "context_id": "ctx-1",
+            "channel_processes_v1": [protected_tok],
+        }))
+        .unwrap();
+        supervisor
+            .storage
+            .atomic_json(
+                &supervisor.storage.paths.session_for("antigravity"),
+                &json!(active_session),
+            )
+            .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (disp_tx, disp_rx) = mpsc::channel();
+        let (dispatcher, _disp_worker) =
+            crate::process_disposition::ProcessDispositionDispatcher::start(
+                supervisor.storage.clone(),
+                stop.clone(),
+                disp_tx,
+            )
+            .unwrap();
+        let registry = Arc::new(crate::sandbox_launch::SandboxLaunchRegistry::new(
+            "receipt-fixture",
+            supervisor.saved_policy_version().clone(),
+            agent_watch_system::SandboxPeerVerifier {
+                expected_uid: self_id.uid,
+                expected_helper_executable: "/fixture/helper".into(),
+                expected_helper_sha256: "a".repeat(64),
+                expected_helper_cdhash: "b".repeat(40),
+            },
+            Some(supervisor.storage.clone()),
+        ));
+        supervisor.register_executor_handshake("receipt-fixture", now);
+        supervisor.install_process_disposition_dispatcher(dispatcher);
+        supervisor.set_process_disposition_registry(registry);
+        supervisor.latest_environment_at = Some(now);
+
+        let scope = BackendCoverageScope {
+            backend: NetworkBackendKind::Seatbelt,
+            configured_entries: vec!["antigravity".into()],
+            protected_pids: vec![self_id.pid],
+            unprotected_pids: vec![999_991],
+            uncovered_boundaries: vec!["unmanaged_existing_processes".into()],
+            server_identity_verified: true,
+            gateway_endpoint_protection_verified: true,
+            gateway_endpoint_protection_method: Some("fixture".into()),
+        };
+        supervisor.set_family_coverage_scope("antigravity", Some(scope), now);
+        supervisor
+            .handle_event(SupervisionEvent::ProcessInventoryUpdated {
+                family: "antigravity".into(),
+                desktops: vec![],
+                processes: vec![protected_tok.clone(), bare_tok],
+                observed_at: now,
+            })
+            .unwrap();
+
+        let mismatched_obs = VpnObservation {
+            source: "tag".into(),
+            source_instance: Some("tag-inst-1".into()),
+            source_revision: Some("rev-1".into()),
+            upstream_endpoint: Some("http://127.0.0.1:7890".into()),
+            upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+            running_mode: ObservedField::Known("rule".into()),
+            tun_enabled: ObservedField::Known(false),
+            system_proxy_enabled: ObservedField::Known(true),
+            selected_group: ObservedField::Known("GLOBAL".into()),
+            selected_node: ObservedField::Known("🇯🇵 日本家宽 11丨3x JP".into()),
+            proxy_chain: ObservedField::Known(vec!["🇯🇵 日本家宽 11丨3x JP".into()]),
+            rules_digest: ObservedField::Unknown("unused".into()),
+            sample_started_at: now,
+            observed_at: now,
+            valid_until: now + 60.0,
+            consistency: ObservationConsistency::RevisionVerified,
+            source_error: None,
+            sample_seq: 1,
+            epoch: VpnEpoch::new("obs-boot-1", 1),
+        };
+        let snap = supervisor
+            .handle_event(SupervisionEvent::VpnObservationUpdated {
+                observation: mismatched_obs,
+                observed_at: now + 0.1,
+            })
+            .unwrap();
+        stop.store(true, Ordering::Release);
+
+        let ag = &snap.families["antigravity"];
+        assert_eq!(ag.permit_state, ChannelPermitState::Revoked);
+        assert_eq!(ag.reason_code, "vpn_expectation_mismatched");
+        assert!(
+            ag.process_preserved && ag.process_execution_state.is_none(),
+            "Seatbelt-protected session process must never be targeted on vpn_expectation_mismatched"
+        );
+        assert!(disp_rx.try_recv().is_err());
+
+        let vpn_events: Vec<_> = EventStore::new(supervisor.storage.clone())
+            .history()
+            .unwrap()
+            .events
+            .into_iter()
+            .filter(|e| e.category == "vpn-transition")
+            .collect();
+        let last_audit = vpn_events.last().and_then(|e| e.fields.vpn_audit.as_ref()).unwrap();
+        assert_eq!(
+            last_audit.mismatch_fields,
+            vec!["require_tun(true->false)".to_string()]
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1991,6 +2148,36 @@ impl ChannelSupervisor {
             None => (None, None),
         };
 
+        let mismatch_fields: Vec<String> = match current_match.as_ref() {
+            Some(VpnMatch::Mismatched { differences }) => differences
+                .iter()
+                .take(12)
+                .map(|d| {
+                    let safe_token = |s: &str| {
+                        !s.is_empty()
+                            && s.len() <= 24
+                            && s.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    };
+                    if matches!(
+                        d.field.as_str(),
+                        "require_tun"
+                            | "require_system_proxy"
+                            | "running_mode"
+                            | "upstream_protocol"
+                            | "proxy_mode"
+                    ) && safe_token(&d.expected)
+                        && safe_token(&d.observed)
+                    {
+                        format!("{}({}->{})", d.field, d.expected, d.observed)
+                    } else {
+                        d.field.clone()
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
         let audit = crate::events::VpnAuditRecord {
             transition: transition.into(),
             vpn_mode: Some(mode_str.into()),
@@ -2002,6 +2189,7 @@ impl ChannelSupervisor {
             previous_country: prev_cc,
             current_country: curr_cc,
             gate_action,
+            mismatch_fields,
         };
         let fields = crate::events::EventFields {
             operation: Some("channel_supervisor".into()),
@@ -2211,10 +2399,32 @@ impl ChannelSupervisor {
 
     fn update_process_intent(&mut self, family: &str, session: Option<&session::Session>, risk: Option<&str>,
         evidence_deadline: f64, may_reset_episode: bool, now: f64) {
+        self.update_process_intent_with_scope(
+            family,
+            session,
+            risk,
+            evidence_deadline,
+            may_reset_episode,
+            false,
+            now,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_process_intent_with_scope(&mut self, family: &str, session: Option<&session::Session>, risk: Option<&str>,
+        evidence_deadline: f64, may_reset_episode: bool, unprotected_only: bool, now: f64) {
         use crate::process_disposition::{
             ProcessDispositionJob, ProcessIntentFence, INTENT_TTL, MAX_TARGETS, RECEIPT_TTL,
             RESULT_COMPLETION_GRACE,
         };
+        let unprotected_scope = unprotected_only.then(|| {
+            self.coverage_scopes.get(family).map(|scope| {
+                (
+                    scope.protected_pids.iter().copied().collect::<std::collections::BTreeSet<u32>>(),
+                    scope.unprotected_pids.iter().copied().collect::<std::collections::BTreeSet<u32>>(),
+                )
+            })
+        });
         let Some(track) = self.tracks.get_mut(family) else { return; };
         let (Some(session), Some(risk)) = (session, risk) else {
             track.end_process_authority();
@@ -2225,7 +2435,11 @@ impl ChannelSupervisor {
         let (Some(dispatcher), Some(registry), Some(executor), Some(permit)) = (
             self.process_dispatcher.as_ref(), self.process_registry.as_ref(), self.expected_executor_boot_id.as_ref(), track.current_permit.as_ref(),
         ) else { return; };
-        let action = self.config.close_action(risk, provider);
+        let action = if unprotected_only && risk == "vpn_expectation_mismatched" {
+            self.config.close_action("egress_ip_changed", provider)
+        } else {
+            self.config.close_action(risk, provider)
+        };
         if !self.config.enabled || !self.config.guard_enabled || self.config_blocking_reason.is_some()
             || !matches!(action.as_str(), "close" | "force")
             || permit.state != ChannelPermitState::Revoked || permit.session_id.as_deref() != Some(session.session_id.as_str())
@@ -2270,10 +2484,23 @@ impl ChannelSupervisor {
         } else { token.role == agent_watch_core::processes::ProcessRole::Child }, token.pid));
         for token in targets {
             if !token.has_verified_audit_token() || target_executables.contains_key(&token.pid) { continue; }
+            if let Some(ref maybe_scope) = unprotected_scope {
+                let Some((ref protected_pids, ref unprotected_pids)) = maybe_scope else {
+                    continue;
+                };
+                if protected_pids.contains(&token.pid)
+                    || !unprotected_pids.contains(&token.pid)
+                    || verified.iter().any(|candidate| candidate.same_verified_kernel_identity(token))
+                {
+                    continue;
+                }
+            }
             let Some(actual) = agent_watch_system::inspect_process_identity(token.pid) else { continue; };
             if !token.matches_process(actual.pid, actual.uid, actual.start_seconds, actual.start_microseconds, Some(&actual.audit_token)) { continue; }
             if let Some(instance) = registry.disposition_instance_id(family, token) {
-                if !verified.iter().any(|candidate| candidate.same_verified_kernel_identity(token)) {
+                if unprotected_only
+                    || !verified.iter().any(|candidate| candidate.same_verified_kernel_identity(token))
+                {
                     continue;
                 }
                 target_instances.insert(token.pid, instance);
@@ -3309,18 +3536,20 @@ impl ChannelSupervisor {
                         .is_some_and(|scope| {
                             !scope.unprotected_pids.is_empty()
                                 && self.tracks.get(family).is_some_and(|t| {
-                                    t.processes
-                                        .iter()
-                                        .any(|p| scope.unprotected_pids.contains(&p.pid))
+                                    t.processes.iter().any(|p| {
+                                        scope.unprotected_pids.contains(&p.pid)
+                                            && !scope.protected_pids.contains(&p.pid)
+                                    })
                                 })
                         });
                     if has_unprotected_member {
-                        self.update_process_intent(
+                        self.update_process_intent_with_scope(
                             family,
                             session.as_ref(),
-                            Some("egress_ip_changed"),
+                            Some(&code),
                             now + crate::process_disposition::INTENT_TTL,
                             false,
+                            true,
                             now,
                         );
                     }
@@ -3816,7 +4045,15 @@ impl ChannelSupervisor {
                     (ChannelPermitState::Permitted, code)
                 } else {
                     self.request_async_audit_if_needed(family, Some(s.session_id.clone()), audit_context_id.clone(), now);
-                    (ChannelPermitState::Revoked, code)
+                    if self
+                        .tracks
+                        .get(family)
+                        .is_some_and(|t| t.audit_retry_count >= MAX_ASYNC_AUDIT_RETRIES)
+                    {
+                        (ChannelPermitState::Revoked, "async_audit_retry_wait".into())
+                    } else {
+                        (ChannelPermitState::Revoked, code)
+                    }
                 }
             } else {
                 self.request_async_audit_if_needed(family, Some(s.session_id.clone()), audit_context_id.clone(), now);
