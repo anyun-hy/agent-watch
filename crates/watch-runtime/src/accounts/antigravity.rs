@@ -2850,11 +2850,26 @@ fn collect_antigravity_hub_pids(filter: Option<AntigravityClientKind>) -> Vec<u3
             && lower.contains("hub")
             && !lower.contains("--persistent_mode")
             && !lower.contains("--headless");
+        let is_desktop_sidecar_helper = lower
+            .contains("antigravity.app/contents/frameworks/antigravity helper")
+            && lower.contains("--import=")
+            && lower.contains("sidecar");
+        let is_ide_sidecar_helper = lower
+            .contains("antigravity ide.app/contents/frameworks/antigravity ide helper")
+            && lower.contains("--import=")
+            && lower.contains("sidecar");
 
         let matched = match filter {
-            None => is_agy_hub || is_desktop_ls_hub,
-            Some(AntigravityClientKind::Ide) => is_agy_hub,
-            Some(AntigravityClientKind::Desktop) => is_desktop_ls_hub,
+            None => {
+                is_agy_hub
+                    || is_desktop_ls_hub
+                    || is_desktop_sidecar_helper
+                    || is_ide_sidecar_helper
+            }
+            Some(AntigravityClientKind::Ide) => is_agy_hub || is_ide_sidecar_helper,
+            Some(AntigravityClientKind::Desktop) => {
+                is_desktop_ls_hub || is_desktop_sidecar_helper
+            }
             Some(AntigravityClientKind::Cli) => false,
         };
         if matched {
@@ -2882,9 +2897,26 @@ fn stop_antigravity_hubs(filter: Option<AntigravityClientKind>, wait_timeout: Du
         let started = Instant::now();
         while started.elapsed() < wait_timeout {
             if hub_pids.iter().all(|&p| !pid_is_alive(p)) {
-                break;
+                return hub_pids.len();
             }
             thread::sleep(Duration::from_millis(100));
+        }
+        // Orphaned headless Hub/sidecar helpers occasionally ignore SIGTERM after an
+        // in-place Squirrel.Mac update; finish with SIGKILL so they cannot keep
+        // `channel_inventory_incomplete` latched or overwrite refreshed tokens.
+        for &pid in &hub_pids {
+            if pid_is_alive(pid) {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .output();
+            }
+        }
+        let kill_started = Instant::now();
+        while kill_started.elapsed() < Duration::from_millis(600) {
+            if hub_pids.iter().all(|&p| !pid_is_alive(p)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(60));
         }
     }
     hub_pids.len()

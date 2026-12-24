@@ -15,17 +15,30 @@ use super::antigravity::{
     AntigravityOAuthTokenResult, CLI_TOKEN_FILE, CLI_UNIFIED_TOKEN_FILE, UNIFIED_FLEXIBLE_SCOPE,
 };
 use crate::{
-    audit_store::AuditSystem,
+    audit_store::{AuditOptions, AuditStore, AuditSystem},
     commands::ReadRunner,
-    controlled_browser,
+    config_store::ConfigStore,
+    controlled_browser::{self, SeatbeltLaunchContext},
+    desktop_native,
     macos::{Macos, Mutator},
+    managed_entry::DesktopManagedEntrySpec,
     native,
     network_client::{NetworkClient, Transport},
-    sandbox_launch,
+    receipt_store::ReceiptStore,
+    region_catalog::load_system_catalog,
     services::ServiceSystem,
+    session_store::SessionStore,
+    slot_passport_store::verify_launch_slot_passport_gate,
     storage::StateStore,
 };
-use agent_watch_core::error::{CoreError, Result};
+use agent_watch_core::{
+    channel::BoundProcessToken,
+    controlled_launch::{loader_startup_input, ControlledLaunchRequest, ProxyAdaptationKind},
+    error::{CoreError, Result},
+    processes::{LaunchTarget, ProcessRole},
+    session,
+};
+use agent_watch_system::{inspect_process_identity, sha256_file_hex};
 use serde_json::{json, Value};
 use std::{
     fs::{self, DirBuilder},
@@ -255,38 +268,60 @@ fn verify_agy_version(binary: &Path) -> Result<()> {
     Ok(())
 }
 
-fn resolve_verified_gateway_proxy_url(storage: &StateStore) -> Result<String> {
-    let rt = sandbox_launch::read_runtime_state(storage)?;
-    if rt.is_null() || rt["sandbox_ready"] != Value::Bool(true) {
-        return Err(CoreError::new(
-            "seatbelt_daemon_unavailable",
-            "Seatbelt 监管后台尚未就绪，拒绝脱离受控网关发起 Google 授权",
-        ));
-    }
-    let endpoint = rt["gateway_endpoint"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            CoreError::new(
-                "seatbelt_gateway_unavailable",
-                "Seatbelt 受控网关地址未就绪，请先确认后台守护运行正常",
-            )
-        })?;
-    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-        Ok(endpoint.to_string())
-    } else {
-        Ok(format!("http://{endpoint}"))
-    }
-}
-
-fn build_isolated_agy_command(
-    binary: &Path,
+fn build_sandboxed_agy_command(
+    storage: &StateStore,
+    ctx: &SeatbeltLaunchContext,
+    block_external_bypasses: bool,
+    deny_ports: &[u16],
+    canon_binary: &Path,
+    binary_sha: &str,
+    norm_slot: &str,
     temp_home: &Path,
-    proxy_url: &str,
     mode: OAuthLoginMode,
-) -> Command {
-    let mut cmd = Command::new(binary);
+    args: &[&str],
+) -> Result<Command> {
+    let extra_deny_read_write_paths =
+        DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
+            LaunchTarget::AntigravityCli,
+            false,
+            &storage.paths.home,
+            Some(norm_slot),
+        );
+    let req = ControlledLaunchRequest {
+        entry_id: DesktopManagedEntrySpec::entry_bundle_id_for(LaunchTarget::AntigravityCli)
+            .to_string(),
+        target: LaunchTarget::AntigravityCli,
+        target_executable: canon_binary.to_string_lossy().into_owned(),
+        target_fingerprint: binary_sha.to_string(),
+        args: args.iter().map(|s| (*s).to_string()).collect(),
+        cwd: Some(temp_home.to_string_lossy().into_owned()),
+        proxy_adaptation: ProxyAdaptationKind::EnvOnly,
+        gateway_endpoint: ctx.gateway_endpoint.clone(),
+        policy_version: ctx.policy_version.clone(),
+        vpn_epoch: ctx.vpn_epoch.clone(),
+        launch_nonce: format!("agy-oauth-nonce-{}", Uuid::new_v4()),
+        executor_boot_id: ctx.executor_boot_id.clone(),
+        script_entry: None,
+        script_fingerprint: None,
+        interpreter: None,
+        interpreter_fingerprint: None,
+        script_source: None,
+        desktop_sandbox_compat_no_sandbox: false,
+        extra_deny_read_write_paths,
+        block_external_bypasses,
+        allow_loopback_oauth_callback: true,
+        isolated_browser_profile_dir: None,
+    };
+    req.validate()?;
+    let req_json = serde_json::to_string(&req)
+        .map_err(|_| CoreError::new("serialize_launch_request_failed", "序列化 agy 授权启动请求失败"))?;
+
+    let mut cmd = Command::new(&ctx.launcher_bin);
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(loader_startup_input) {
+            cmd.env_remove(key);
+        }
+    }
     cmd.current_dir(temp_home)
         .env("HOME", temp_home)
         .env("USERPROFILE", temp_home)
@@ -298,21 +333,254 @@ fn build_isolated_agy_command(
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("NO_BROWSER", "1")
         .env("AGY_UNIFIED_LOGIN", mode.env_value())
-        .env("HTTP_PROXY", proxy_url)
-        .env("HTTPS_PROXY", proxy_url)
-        .env("ALL_PROXY", proxy_url)
-        .env("http_proxy", proxy_url)
-        .env("https_proxy", proxy_url)
-        .env("all_proxy", proxy_url)
-        .env("NO_PROXY", "localhost,127.0.0.1,::1")
-        .env("no_proxy", "localhost,127.0.0.1,::1")
         .env_remove("GEMINI_API_KEY")
         .env_remove("GOOGLE_API_KEY")
         .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
         .env_remove("AGY_ADC_AUTH")
         .env_remove("GOOGLE_GEMINI_BASE_URL")
-        .env_remove("CLOUD_CODE_URL");
-    cmd
+        .env_remove("CLOUD_CODE_URL")
+        .arg("--launch-json")
+        .arg(&req_json)
+        .arg("--registration-socket")
+        .arg(&ctx.registration_socket);
+    for port in deny_ports {
+        cmd.arg("--deny-port").arg(port.to_string());
+    }
+    Ok(cmd)
+}
+
+fn confirm_exec_and_bind_agy_session(
+    storage: &StateStore,
+    receipts: &ReceiptStore,
+    audit: &Value,
+    egress: &Value,
+    child: &mut Child,
+    canon_binary: &Path,
+    prearmed_sid: Option<&str>,
+    now: f64,
+    wait_window: Duration,
+) -> Result<Option<BoundProcessToken>> {
+    let canon_expected = canon_binary.to_string_lossy();
+    let deadline = Instant::now() + wait_window;
+    let pid = child.id();
+    let mut verified_tok = None;
+    while Instant::now() < deadline {
+        if let Some(live) = inspect_process_identity(pid) {
+            let canon_live = fs::canonicalize(&live.executable_path)
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| live.executable_path.clone());
+            if canon_live == canon_expected.as_ref() {
+                verified_tok = Some(
+                    BoundProcessToken::with_system_identity(
+                        live.pid,
+                        live.uid,
+                        live.start_seconds,
+                        live.start_microseconds,
+                        ProcessRole::Cli,
+                    )
+                    .with_audit_token(live.audit_token),
+                );
+                break;
+            }
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    if let Some(tok) = verified_tok {
+        controlled_browser::bind_or_begin_browser_session(
+            storage,
+            "antigravity",
+            receipts,
+            audit,
+            egress,
+            std::slice::from_ref(&tok),
+            now,
+        )?;
+        native::notify_channel_update();
+        Ok(Some(tok))
+    } else if let Some(sid) = prearmed_sid {
+        SessionStore::for_family(storage.clone(), "antigravity").cancel_prearmed_launch(sid, now);
+        native::notify_channel_update();
+        Ok(None)
+    } else {
+        Ok(None)
+    }
+}
+
+fn collect_agy_oauth_launch_evidence<R, T, P>(
+    storage: &StateStore,
+    host: &mut Macos<R, T, P>,
+    network: &NetworkClient<T>,
+    norm_slot: &str,
+) -> Result<(Value, Value, f64)>
+where
+    R: ReadRunner,
+    T: Transport,
+    P: Mutator,
+    Macos<R, T, P>: AuditSystem + ServiceSystem,
+{
+    if !ServiceSystem::backend_healthy(host) {
+        return Err(CoreError::new(
+            "backend_unhealthy",
+            "采集后台未有效运行，拒绝启动隔离 agy 授权会话",
+        ));
+    }
+    let config = (ConfigStore {
+        storage: storage.clone(),
+    })
+    .load()?;
+    let audit = AuditStore::new(storage.clone()).collect_target(
+        host,
+        &load_system_catalog(),
+        LaunchTarget::AntigravityCli,
+        AuditOptions {
+            online: true,
+            persist: true,
+            launch: true,
+        },
+    )?;
+    let now = AuditSystem::now(host);
+    let egress = controlled_browser::sample_launch_egress(
+        storage,
+        network,
+        &config,
+        &audit,
+        "antigravity",
+        now,
+    );
+    let receipts = ReceiptStore {
+        storage: storage.clone(),
+    };
+    let risk = receipts.session_risk(
+        audit["context_id"].as_str().unwrap_or(""),
+        egress["ip"].as_str(),
+        now,
+    );
+    session::verify_launch(&audit, &egress, &risk, now, LaunchTarget::AntigravityCli)?;
+    verify_launch_slot_passport_gate(
+        storage,
+        LaunchTarget::AntigravityCli,
+        Some(norm_slot),
+        &audit,
+        &egress,
+    )?;
+    Ok((audit, egress, now))
+}
+
+fn run_sandboxed_agy_status_bounded<R, T, P>(
+    storage: &StateStore,
+    host: &mut Macos<R, T, P>,
+    network: &NetworkClient<T>,
+    ctx: &SeatbeltLaunchContext,
+    block_external_bypasses: bool,
+    deny_ports: &[u16],
+    canon_binary: &Path,
+    binary_sha: &str,
+    norm_slot: &str,
+    temp_home: &Path,
+    mode: OAuthLoginMode,
+    cached_audit: &Value,
+    cached_egress: &Value,
+    evidence_at: f64,
+) -> Result<(bool, Vec<u8>, Vec<u8>)>
+where
+    R: ReadRunner,
+    T: Transport,
+    P: Mutator,
+    Macos<R, T, P>: AuditSystem + ServiceSystem,
+{
+    let now = AuditSystem::now(host);
+    let (audit, egress) = if now - evidence_at > 30.0 {
+        let (a, e, _) = collect_agy_oauth_launch_evidence(storage, host, network, norm_slot)?;
+        (a, e)
+    } else {
+        (cached_audit.clone(), cached_egress.clone())
+    };
+    let receipts = ReceiptStore {
+        storage: storage.clone(),
+    };
+    let sessions = SessionStore::for_family(storage.clone(), "antigravity");
+    let prearmed_sid = sessions
+        .prearm_launch_verified(&receipts, &audit, &egress, now)
+        .ok()
+        .flatten();
+    if prearmed_sid.is_some() {
+        native::notify_channel_update();
+    }
+
+    let mut cmd = build_sandboxed_agy_command(
+        storage,
+        ctx,
+        block_external_bypasses,
+        deny_ports,
+        canon_binary,
+        binary_sha,
+        norm_slot,
+        temp_home,
+        mode,
+        &["login", "--status"],
+    )?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            if let Some(ref sid) = prearmed_sid {
+                sessions.cancel_prearmed_launch(sid, now);
+                native::notify_channel_update();
+            }
+            return Err(CoreError::new("agy_spawn_failed", "启动受控 agy login --status 失败"));
+        }
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_handle = thread::spawn(move || read_bounded_sync(stdout));
+    let err_handle = thread::spawn(move || read_bounded_sync(stderr));
+
+    // Bind exec'd `agy` token immediately while avoiding blocking fast local exits.
+    let _ = confirm_exec_and_bind_agy_session(
+        storage,
+        &receipts,
+        &audit,
+        &egress,
+        &mut child,
+        canon_binary,
+        prearmed_sid.as_deref(),
+        now,
+        Duration::from_millis(1200),
+    );
+
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err(CoreError::new("agy_timeout", "agy login --status 执行超时"));
+                }
+                thread::sleep(Duration::from_millis(35));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return Err(CoreError::new("agy_wait_failed", "等待 agy login --status 退出失败"));
+            }
+        }
+    };
+    let out = out_handle.join().unwrap_or_default();
+    let err = err_handle.join().unwrap_or_default();
+    Ok((status.success(), out, err))
 }
 
 fn extract_auth_url(output: &str) -> Option<String> {
@@ -581,18 +849,82 @@ where
         )
     })?;
     verify_agy_version(&binary)?;
-    let proxy_url = resolve_verified_gateway_proxy_url(storage)?;
-    let temp_home = IsolatedTempHome::create()?;
+    let canon_binary = fs::canonicalize(&binary).map_err(|_| {
+        CoreError::new("agy_cli_missing", "无法解析官方 agy CLI 实际路径")
+    })?;
+    let binary_sha = sha256_file_hex(&canon_binary).ok_or_else(|| {
+        CoreError::new("agy_fingerprint_failed", "无法读取 agy CLI 文件指纹")
+    })?;
+    let config = (ConfigStore {
+        storage: storage.clone(),
+    })
+    .load()?;
+    let ctx = controlled_browser::resolve_seatbelt_context(storage, &config)?;
+    let deny_ports =
+        desktop_native::configured_local_proxy_deny_ports(storage, &config, &ctx.gateway_endpoint);
+    let (audit, egress, evidence_at) =
+        collect_agy_oauth_launch_evidence(storage, host, network, &norm_slot)?;
+    let receipts = ReceiptStore {
+        storage: storage.clone(),
+    };
+    let sessions = SessionStore::for_family(storage.clone(), "antigravity");
+    let prearmed_sid = sessions
+        .prearm_launch_verified(&receipts, &audit, &egress, evidence_at)
+        .ok()
+        .flatten();
+    if prearmed_sid.is_some() {
+        native::notify_channel_update();
+    }
 
-    let mut cmd = build_isolated_agy_command(&binary, &temp_home.path, &proxy_url, mode);
-    cmd.args(["login", "--no-browser"])
-        .stdin(Stdio::piped())
+    let temp_home = match IsolatedTempHome::create() {
+        Ok(dir) => dir,
+        Err(err) => {
+            if let Some(ref sid) = prearmed_sid {
+                sessions.cancel_prearmed_launch(sid, evidence_at);
+                native::notify_channel_update();
+            }
+            return Err(err);
+        }
+    };
+
+    let mut cmd = match build_sandboxed_agy_command(
+        storage,
+        &ctx,
+        config.block_external_bypasses,
+        &deny_ports,
+        &canon_binary,
+        &binary_sha,
+        &norm_slot,
+        &temp_home.path,
+        mode,
+        &["login", "--no-browser"],
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            if let Some(ref sid) = prearmed_sid {
+                sessions.cancel_prearmed_launch(sid, evidence_at);
+                native::notify_channel_update();
+            }
+            return Err(err);
+        }
+    };
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|_| CoreError::new("agy_spawn_failed", "启动 agy login --no-browser 失败"))?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            if let Some(ref sid) = prearmed_sid {
+                sessions.cancel_prearmed_launch(sid, evidence_at);
+                native::notify_channel_update();
+            }
+            return Err(CoreError::new(
+                "agy_spawn_failed",
+                "无法通过 watch-sandbox-launcher 启动受控 agy login --no-browser",
+            ));
+        }
+    };
     let stdout = child
         .stdout
         .take()
@@ -630,6 +962,43 @@ where
         child: Some(child),
         _temp_home: Some(temp_home),
     };
+
+    // Confirm `watch-sandbox-launcher` applied Seatbelt, registered with the daemon,
+    // and exec'd into `canon_binary`, then bind the live `BoundProcessToken` into the
+    // `antigravity` channel session BEFORE token exchange runs over `:1023`.
+    let bound_agy = {
+        let child_ref = managed
+            .child
+            .as_mut()
+            .ok_or_else(|| CoreError::new("agy_spawn_failed", "受控 agy 进程已提前退出"))?;
+        confirm_exec_and_bind_agy_session(
+            storage,
+            &receipts,
+            &audit,
+            &egress,
+            child_ref,
+            &canon_binary,
+            prearmed_sid.as_deref(),
+            evidence_at,
+            Duration::from_secs(3),
+        )?
+    };
+    if bound_agy.is_none() {
+        managed.kill_and_wait();
+        let _ = out_reader.join();
+        let err_bytes = err_reader.join().unwrap_or_default();
+        let err_text = String::from_utf8_lossy(&err_bytes);
+        let trimmed = err_text.trim();
+        let suffix = if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!(": {trimmed}")
+        };
+        return Err(CoreError::new(
+            "sandbox_launch_rejected",
+            &format!("未能确认受控 agy 登录进程完成 Seatbelt 沙箱启动与登记{suffix}"),
+        ));
+    }
 
     // Phase 1: Extract Google OAuth URL from stdout (bounded 15s)
     let mut url_buf = Vec::new();
@@ -839,10 +1208,22 @@ where
         ));
     }
 
-    let mut status_cmd = build_isolated_agy_command(&binary, temp_home_path, &proxy_url, mode);
-    status_cmd.args(["login", "--status"]);
-    let (status_ok, status_stdout, status_stderr) =
-        run_command_bounded(status_cmd, STATUS_TIMEOUT)?;
+    let (status_ok, status_stdout, status_stderr) = run_sandboxed_agy_status_bounded(
+        storage,
+        host,
+        network,
+        &ctx,
+        config.block_external_bypasses,
+        &deny_ports,
+        &canon_binary,
+        &binary_sha,
+        &norm_slot,
+        temp_home_path,
+        mode,
+        &audit,
+        &egress,
+        evidence_at,
+    )?;
     if !status_ok {
         let combined = format!(
             "{}\n{}",

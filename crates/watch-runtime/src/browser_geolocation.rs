@@ -231,6 +231,122 @@ fn summarize_labels(labels: &[String]) -> String {
     }
 }
 
+/// Daemon-safe geolocation posture inspection that checks ONLY Agent Watch-owned
+/// isolated Chromium profile containers (`~/.cache/io.darwin.webcache/*`) plus
+/// system-level MDM browser policies, intentionally avoiding personal browser
+/// App Data directories (`~/Library/Application Support/Google/Chrome`, etc.)
+/// that macOS 15 TCC denies to background LaunchAgents.
+pub fn inspect_controlled_browser_geolocation(home: &Path, policy_overrides: Option<&Value>) -> Value {
+    let mut checked_count: usize = 0;
+    let mut unclosed_profiles: Vec<String> = Vec::new();
+    let mut ai_allowed_profiles: Vec<String> = Vec::new();
+    let mut first_failing_url: Option<&'static str> = None;
+
+    for candidate in CHROMIUM_BROWSERS {
+        let policy_setting = policy_overrides
+            .and_then(|m| m.get(candidate.bundle_id))
+            .and_then(setting_as_int);
+        if policy_setting == Some(1) {
+            checked_count += 1;
+            unclosed_profiles.push(format!("{} (系统策略全局允许)", candidate.app_name));
+            if first_failing_url.is_none() {
+                first_failing_url = Some(candidate.settings_url);
+            }
+        }
+    }
+
+    let webcache_root = home.join(".cache/io.darwin.webcache");
+    for ns in ["claude", "openai", "antigravity"] {
+        let ns_dir = webcache_root.join(ns);
+        let Ok(entries) = fs::read_dir(&ns_dir) else {
+            continue;
+        };
+        let mut slot_dirs: Vec<PathBuf> = entries
+            .take(32)
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                fs::symlink_metadata(p)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            })
+            .collect();
+        slot_dirs.sort();
+        for slot_dir in slot_dirs {
+            let slot_name = slot_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("slot");
+            let profiles = discover_active_chromium_profiles(&slot_dir);
+            for profile_id in profiles {
+                let prefs_path = slot_dir.join(&profile_id).join("Preferences");
+                let Some(prefs) = read_bounded_json(&prefs_path) else {
+                    continue;
+                };
+                checked_count += 1;
+                let label = format!("受控隔离浏览器 ({ns}/{slot_name}/{profile_id})");
+                if let Some(exceptions) = prefs
+                    .pointer("/profile/content_settings/exceptions/geolocation")
+                    .and_then(Value::as_object)
+                {
+                    if exceptions.iter().any(|(pattern, entry)| {
+                        pattern_matches_ai_domain(pattern)
+                            && entry.get("setting").and_then(setting_as_int) == Some(1)
+                    }) {
+                        ai_allowed_profiles.push(label.clone());
+                    }
+                }
+                let default_geo = prefs
+                    .pointer("/profile/default_content_setting_values/geolocation")
+                    .and_then(setting_as_int);
+                if default_geo != Some(2) {
+                    unclosed_profiles.push(label);
+                }
+            }
+        }
+    }
+
+    let (state, current, detail) = if !ai_allowed_profiles.is_empty() {
+        let summary = summarize_labels(&ai_allowed_profiles);
+        (
+            "fail",
+            format!("{} 项高危放行", ai_allowed_profiles.len()),
+            format!("检测到受控隔离容器 {summary} 已放行 AI 站点定位权限；重新启动隔离浏览器将自动强制锁死"),
+        )
+    } else if !unclosed_profiles.is_empty() {
+        let summary = summarize_labels(&unclosed_profiles);
+        (
+            "fail",
+            format!("{} 个配置未关闭", unclosed_profiles.len()),
+            format!("检测到 {summary} 尚未关闭网站定位权限（受控隔离浏览器重启后会自动强制锁死）"),
+        )
+    } else if checked_count > 0 {
+        (
+            "ok",
+            format!("已受控锁死（{checked_count} 个容器）"),
+            format!(
+                "已核验 {checked_count} 个受控隔离浏览器配置均已禁用定位（后台守护不扫描个人浏览器目录，避免触发 macOS 应用数据隐私拦截）"
+            ),
+        )
+    } else {
+        (
+            "ok",
+            "已受控锁死".to_string(),
+            "受控隔离浏览器启动时自动强制锁死定位；后台守护不扫描个人浏览器目录，避免触发 macOS 应用数据隐私拦截"
+                .to_string(),
+        )
+    };
+
+    json!({
+        "state": state,
+        "current": current,
+        "detail": detail,
+        "checked_count": checked_count,
+        "unclosed_profiles": unclosed_profiles,
+        "ai_allowed_profiles": ai_allowed_profiles,
+        "settings_url": first_failing_url,
+    })
+}
+
 /// Read-only audit of installed host browsers' geolocation permission settings.
 pub fn inspect_host_browser_geolocation(home: &Path, policy_overrides: Option<&Value>) -> Value {
     let roots = application_roots_for_home(home);
@@ -645,6 +761,32 @@ mod tests {
         let res5 = inspect_host_browser_geolocation(&home, None);
         assert_eq!(res5["state"], "ok");
         assert_eq!(res5["checked_count"], 2);
+
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn controlled_browser_inspector_ignores_personal_app_data_and_checks_isolated_slots() {
+        let home = std::env::temp_dir().join(format!("cw-ctrl-geo-{}", Uuid::new_v4()));
+        // Personal browser profile with open geolocation must NOT be scanned by daemon check.
+        let personal_chrome = home.join("Library/Application Support/Google/Chrome/Default");
+        fs::create_dir_all(&personal_chrome).unwrap();
+        fs::write(personal_chrome.join("Preferences"), b"{\"profile\":{}}").unwrap();
+
+        let res_empty = inspect_controlled_browser_geolocation(&home, None);
+        assert_eq!(res_empty["state"], "ok");
+        assert_eq!(res_empty["checked_count"], 0);
+
+        let slot_dir = home.join(".cache/io.darwin.webcache/antigravity/slot-deadbeef");
+        enforce_chromium_profile_geolocation_disabled(&slot_dir).unwrap();
+        let res_hardened = inspect_controlled_browser_geolocation(&home, None);
+        assert_eq!(res_hardened["state"], "ok");
+        assert_eq!(res_hardened["checked_count"], 1);
+
+        fs::write(slot_dir.join("Default/Preferences"), b"{\"profile\":{}}").unwrap();
+        let res_open = inspect_controlled_browser_geolocation(&home, None);
+        assert_eq!(res_open["state"], "fail");
+        assert_eq!(res_open["checked_count"], 1);
 
         let _ = fs::remove_dir_all(home);
     }

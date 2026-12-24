@@ -124,8 +124,46 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
     script.push_str(&format!("DEFAULT_GW_PORT='{fallback_gw_port}'\n"));
     if allow_oauth_browser {
         script.push_str(
-            &r#"if [ "$#" -eq 1 ]; then
-  URL="$1"
+            &r#"URL=""
+DISALLOWED_FLAG=0
+EXPECT_URL=0
+END_OPTS=0
+for ARG in "$@"; do
+  if [ "$END_OPTS" -eq 1 ] || [ "$EXPECT_URL" -eq 1 ]; then
+    if [ -n "$URL" ]; then
+      DISALLOWED_FLAG=1
+      break
+    fi
+    URL="$ARG"
+    EXPECT_URL=0
+    continue
+  fi
+  case "$ARG" in
+    --)
+      END_OPTS=1
+      ;;
+    -u|--url)
+      EXPECT_URL=1
+      ;;
+    -g|-n|-W|-j|-F|--background|--new|--wait-apps)
+      ;;
+    -*)
+      DISALLOWED_FLAG=1
+      break
+      ;;
+    *)
+      if [ -n "$URL" ]; then
+        DISALLOWED_FLAG=1
+        break
+      fi
+      URL="$ARG"
+      ;;
+  esac
+done
+if [ "$EXPECT_URL" -eq 1 ]; then
+  DISALLOWED_FLAG=1
+fi
+if [ "$DISALLOWED_FLAG" -eq 0 ] && [ -n "$URL" ]; then
   case "$URL" in
     *[[:cntrl:][:space:]\"\\]*)
       ;;
@@ -142,7 +180,7 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
       esac
       HOST="$(printf '%s' "$HOST" | /usr/bin/tr '[:upper:]' '[:lower:]')"
       case "$HOST" in
-        claude.ai|console.anthropic.com|platform.claude.com|chatgpt.com|auth.openai.com|platform.openai.com|accounts.google.com)
+        claude.ai|console.anthropic.com|platform.claude.com|chatgpt.com|auth.openai.com|platform.openai.com|accounts.google.com|antigravity.google)
           BROWSER_BIN=""
           case "${HOME:-}" in
             /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
@@ -175,6 +213,17 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
             OAUTH_PROFILE_DIR="/tmp/io.darwin.webcache-${SHIM_UID}-oauth"
             /bin/mkdir -m 0700 -p "$OAUTH_PROFILE_DIR" 2>/dev/null || true
             PROXY_SERVER="${HTTPS_PROXY:-${HTTP_PROXY:-http://127.0.0.1:${DEFAULT_GW_PORT}}}"
+            SYNC_GW_PORT="$DEFAULT_GW_PORT"
+            case "$PROXY_SERVER" in
+              http://127.0.0.1:*|https://127.0.0.1:*)
+                CAND_PORT="${PROXY_SERVER##*:}"
+                CAND_PORT="${CAND_PORT%%/*}"
+                case "$CAND_PORT" in
+                  ''|*[!0-9]*) ;;
+                  *) SYNC_GW_PORT="$CAND_PORT" ;;
+                esac
+                ;;
+            esac
             "$BROWSER_BIN" \
               --no-sandbox \
               --no-first-run \
@@ -185,6 +234,23 @@ fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> Str
               --proxy-bypass-list="__WATCH_LOOPBACK_BYPASS_LIST__" \
               --user-data-dir="$OAUTH_PROFILE_DIR" \
               "$URL" >/dev/null 2>&1 </dev/null &
+            BROWSER_PID=$!
+            # Trigger one harmless on-demand gateway attribution lookup while this shim
+            # is still alive and holds `BROWSER_PID` as a live descendant, so
+            # `SandboxLaunchRegistry::reconcile_process_trees` binds the Chromium root
+            # before the shim exits and the browser is reparented to launchd (PID 1).
+            _SYNC_TRIES=0
+            while [ "$_SYNC_TRIES" -lt 4 ]; do
+              if /bin/kill -0 "$BROWSER_PID" 2>/dev/null; then
+                break
+              fi
+              /bin/sleep 0.02
+              _SYNC_TRIES=$((_SYNC_TRIES + 1))
+            done
+            if /bin/kill -0 "$BROWSER_PID" 2>/dev/null; then
+              /bin/sleep 0.05
+              printf 'WATCH_SYNC\r\n\r\n' | /usr/bin/nc -w 1 127.0.0.1 "$SYNC_GW_PORT" >/dev/null 2>&1 || true
+            fi
             exit 0
           fi
           ;;
@@ -217,41 +283,113 @@ exit 1
     script
 }
 
+fn ensure_private_owned_dir_0700(dir: &Path, uid: u32, label: &str) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!("{label} directory path is not a regular directory"));
+            }
+            if meta.uid() != uid {
+                return Err(format!("{label} directory is not owned by effective uid"));
+            }
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod {label} dir failed: {e}"))?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            if let Err(create_err) = builder.create(dir) {
+                if create_err.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(format!("create {label} dir failed: {create_err}"));
+                }
+                let meta = fs::symlink_metadata(dir)
+                    .map_err(|e| format!("stat {label} dir failed: {e}"))?;
+                if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+                    return Err(format!("{label} directory failed ownership/type check after race"));
+                }
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| format!("chmod {label} dir failed: {e}"))?;
+            }
+        }
+        Err(err) => return Err(format!("stat {label} dir failed: {err}")),
+    }
+    Ok(())
+}
+
+/// Renders a zsh startup wrapper that delegates to the user's real rc file
+/// (from `_WATCHSHIM_ORIG_ZDOTDIR` or `$HOME`) and then re-pins the shim
+/// directory ahead of `/usr/bin` (defeating `/etc/zprofile`'s `path_helper`
+/// reordering used by Electron login-shell loaders like Antigravity's
+/// `loadLoginShellEnv`) while locking gateway proxy env vars and `BROWSER`.
+fn render_zdot_wrapper(rc_name: &str) -> String {
+    format!(
+        r#"_ws_orig="${{_WATCHSHIM_ORIG_ZDOTDIR:-${{HOME:-}}}}"
+_ws_zdot="${{_WATCHSHIM_DIR:-}}/zdot"
+if [ -n "$_ws_orig" ] && [ "$_ws_orig" != "$_ws_zdot" ] && [ -r "$_ws_orig/{rc_name}" ]; then
+  builtin source "$_ws_orig/{rc_name}"
+fi
+if [ -n "${{_WATCHSHIM_DIR:-}}" ]; then
+  _ws_new="$_WATCHSHIM_DIR"
+  _ws_old="${{PATH:-/usr/bin:/bin:/usr/sbin:/sbin}}"
+  while [ -n "$_ws_old" ]; do
+    _ws_part="${{_ws_old%%:*}}"
+    if [ -n "$_ws_part" ] && [ "$_ws_part" != "$_WATCHSHIM_DIR" ]; then
+      _ws_new="${{_ws_new}}:${{_ws_part}}"
+    fi
+    if [ "$_ws_old" = "$_ws_part" ]; then
+      break
+    fi
+    _ws_old="${{_ws_old#*:}}"
+  done
+  export PATH="$_ws_new"
+  export BROWSER="${{_WATCHSHIM_BROWSER:-${{_WATCHSHIM_DIR}}/open-browser}}"
+  unset _ws_new _ws_old _ws_part
+fi
+if [ -n "${{_WATCHSHIM_PROXY:-}}" ]; then
+  export HTTP_PROXY="$_WATCHSHIM_PROXY" HTTPS_PROXY="$_WATCHSHIM_PROXY" ALL_PROXY="$_WATCHSHIM_PROXY"
+  export http_proxy="$_WATCHSHIM_PROXY" https_proxy="$_WATCHSHIM_PROXY" all_proxy="$_WATCHSHIM_PROXY"
+fi
+if [ -n "${{_WATCHSHIM_NO_PROXY:-}}" ]; then
+  export NO_PROXY="$_WATCHSHIM_NO_PROXY" no_proxy="$_WATCHSHIM_NO_PROXY"
+fi
+unset _ws_orig _ws_zdot
+"#
+    )
+}
+
+fn stage_zdot_wrappers(shim_dir: &Path, uid: u32) -> Result<PathBuf, String> {
+    let zdot_dir = shim_dir.join("zdot");
+    ensure_private_owned_dir_0700(&zdot_dir, uid, "zdot")?;
+    let pid = std::process::id();
+    for rc_name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
+        let content = render_zdot_wrapper(rc_name);
+        let tmp_path = zdot_dir.join(format!("{rc_name}.tmp-{pid}"));
+        let final_path = zdot_dir.join(rc_name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|e| format!("open zdot temp {rc_name} failed: {e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("write zdot temp {rc_name} failed: {e}"))?;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod zdot temp {rc_name} failed: {e}"))?;
+        drop(file);
+        fs::rename(&tmp_path, &final_path)
+            .map_err(|e| format!("rename zdot {rc_name} failed: {e}"))?;
+    }
+    Ok(zdot_dir)
+}
+
 fn stage_bypass_warning_shims_in_root(
     base_tmp: &Path,
     uid: u32,
     gw_port: u16,
 ) -> Result<PathBuf, String> {
     let shim_dir = base_tmp.join(format!("io.darwin.watchshim-{uid}"));
-    match fs::symlink_metadata(&shim_dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("shim directory path is not a regular directory".into());
-            }
-            if meta.uid() != uid {
-                return Err("shim directory is not owned by effective uid".into());
-            }
-            fs::set_permissions(&shim_dir, fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("chmod shim dir failed: {e}"))?;
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
-            builder.mode(0o700);
-            if let Err(create_err) = builder.create(&shim_dir) {
-                if create_err.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(format!("create shim dir failed: {create_err}"));
-                }
-                let meta = fs::symlink_metadata(&shim_dir)
-                    .map_err(|e| format!("stat shim dir failed: {e}"))?;
-                if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
-                    return Err("shim directory failed ownership/type check after race".into());
-                }
-                fs::set_permissions(&shim_dir, fs::Permissions::from_mode(0o700))
-                    .map_err(|e| format!("chmod shim dir failed: {e}"))?;
-            }
-        }
-        Err(err) => return Err(format!("stat shim dir failed: {err}")),
-    }
+    ensure_private_owned_dir_0700(&shim_dir, uid, "shim")?;
 
     let pid = std::process::id();
     for tool in BYPASS_SHIM_TOOLS {
@@ -273,6 +411,7 @@ fn stage_bypass_warning_shims_in_root(
         fs::rename(&tmp_path, &final_path)
             .map_err(|e| format!("rename shim {tool} failed: {e}"))?;
     }
+    let _ = stage_zdot_wrappers(&shim_dir, uid)?;
     Ok(shim_dir)
 }
 
@@ -529,7 +668,22 @@ fn main() -> ExitCode {
         if let Ok(joined) = std::env::join_paths(path_entries) {
             cmd.env("PATH", joined);
         }
-        cmd.env("BROWSER", shim_dir.join("open-browser"));
+        let browser_shim = shim_dir.join("open-browser");
+        let zdot_dir = shim_dir.join("zdot");
+        cmd.env("BROWSER", &browser_shim)
+            .env("_WATCHSHIM_DIR", shim_dir)
+            .env("_WATCHSHIM_PROXY", &proxy_url)
+            .env("_WATCHSHIM_NO_PROXY", &loopback_no_proxy)
+            .env("_WATCHSHIM_BROWSER", &browser_shim)
+            .env("ZDOTDIR", &zdot_dir);
+        match std::env::var_os("ZDOTDIR") {
+            Some(prev) if !prev.is_empty() && Path::new(&prev) != zdot_dir => {
+                cmd.env("_WATCHSHIM_ORIG_ZDOTDIR", prev);
+            }
+            _ => {
+                cmd.env_remove("_WATCHSHIM_ORIG_ZDOTDIR");
+            }
+        }
     }
 
     if req.proxy_adaptation == ProxyAdaptationKind::EnvAndElectronSwitches {
@@ -696,6 +850,31 @@ mod tests {
             "{logged}"
         );
         assert!(logged.contains(oauth_url), "{logged}");
+
+        // 3. `open` shim also accepts `-g` / `-u` / `--` flags and `antigravity.google`
+        // while still rejecting bypass flags (`-a`, `-b`).
+        let agy_url = "https://accounts.google.com/o/oauth2/auth?client_id=test";
+        let flag_out = Command::new(shim_dir.join("open"))
+            .args(["-g", "-u", agy_url])
+            .env("HOME", &fake_home)
+            .env("UID", "999991")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        assert!(flag_out.status.success(), "open -g -u oauth URL failed");
+        let bypass_flag_out = Command::new(shim_dir.join("open"))
+            .args(["-a", "Safari", agy_url])
+            .env("HOME", &fake_home)
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .output()
+            .unwrap();
+        assert!(!bypass_flag_out.status.success(), "open -a Safari must stay blocked");
+        for rc_name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
+            let rc_path = shim_dir.join("zdot").join(rc_name);
+            assert!(rc_path.is_file(), "missing zdot wrapper {rc_name}");
+            let mode = fs::symlink_metadata(&rc_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{rc_name} must be 0600");
+        }
 
         let _ = fs::remove_dir_all("/tmp/io.darwin.webcache-999991-oauth");
         let _ = fs::remove_dir_all(&scratch);

@@ -208,7 +208,11 @@ struct AntigravityAccountPanel: View {
                             isLaunchingBrowserThisSlot: store.isLaunchingBrowser(.antigravity, slot: item.slot),
                             p: p,
                             onLaunchActiveClient: { client in
-                                let req = CockpitLaunchRequest.antigravity(client: client, slot: nil, isFreshLogin: false)
+                                // Re-sync the active slot's archived credentials, device fingerprint,
+                                // and clean stale residual files/orphan sidecars on every launch unless
+                                // an unassigned fresh login is pending capture.
+                                let syncSlot: String? = (state?.active_unassigned == nil) ? state?.activeSlotLetter : nil
+                                let req = CockpitLaunchRequest.antigravity(client: client, slot: syncSlot, isFreshLogin: false)
                                 let targetRunningUnmanaged = (client == .desktop && isDesktopUnmanaged)
                                     || (client == .ide && isIdeUnmanaged)
                                 if targetRunningUnmanaged {

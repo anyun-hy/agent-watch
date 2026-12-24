@@ -363,13 +363,13 @@ pub fn cleanup_stale_chromium_singleton_locks(profile_dir: &Path) {
     }
 }
 
-struct SeatbeltLaunchContext {
-    launcher_bin: PathBuf,
-    registration_socket: PathBuf,
-    gateway_endpoint: String,
-    executor_boot_id: String,
-    policy_version: PolicyVersion,
-    vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
+pub(crate) struct SeatbeltLaunchContext {
+    pub(crate) launcher_bin: PathBuf,
+    pub(crate) registration_socket: PathBuf,
+    pub(crate) gateway_endpoint: String,
+    pub(crate) executor_boot_id: String,
+    pub(crate) policy_version: PolicyVersion,
+    pub(crate) vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
 }
 
 fn resolve_sandbox_launcher_binary(storage: &StateStore) -> Result<PathBuf> {
@@ -400,7 +400,10 @@ fn resolve_sandbox_launcher_binary(storage: &StateStore) -> Result<PathBuf> {
     ))
 }
 
-fn resolve_seatbelt_context(storage: &StateStore, config: &Config) -> Result<SeatbeltLaunchContext> {
+pub(crate) fn resolve_seatbelt_context(
+    storage: &StateStore,
+    config: &Config,
+) -> Result<SeatbeltLaunchContext> {
     if config.requires_backend_migration_setup() || !config.effective_network_backend().is_sandbox()
     {
         return Err(CoreError::new(
@@ -465,7 +468,7 @@ fn resolve_seatbelt_context(storage: &StateStore, config: &Config) -> Result<Sea
     })
 }
 
-fn sample_launch_egress<T: Transport>(
+pub(crate) fn sample_launch_egress<T: Transport>(
     storage: &StateStore,
     network: &NetworkClient<T>,
     config: &Config,
@@ -642,7 +645,7 @@ fn collect_browser_tree_tokens(
     Some(tokens)
 }
 
-fn bind_or_begin_browser_session(
+pub(crate) fn bind_or_begin_browser_session(
     storage: &StateStore,
     family: &'static str,
     receipts: &ReceiptStore,
