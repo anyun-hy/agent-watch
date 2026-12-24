@@ -62,7 +62,19 @@ pub fn supervision_inventory(round: &crate::sampler::ProcessRound, provider: Pro
             token.start_seconds, token.start_microseconds, &target.identity.executable) {
             Some(audit) => Some(audit),
             None if agent_watch_system::is_process_definitely_dead(token.pid) => continue,
-            None => return Err(CoreError::new("channel_identity_unavailable", "未取得当前进程的原始系统身份，通道保持阻断")),
+            None => match agent_watch_system::unlinked_process_audit_token(
+                token.pid,
+                token.uid,
+                token.start_seconds,
+                token.start_microseconds,
+                &target.identity.executable,
+            ) {
+                // Keep unlinked ShipIt/update orphans accounted as unmanaged members
+                // (never granted gateway permits) so they do not wedge the family in
+                // `channel_inventory_incomplete` and block cleanup.
+                Some(audit) => Some(audit),
+                None => return Err(CoreError::new("channel_identity_unavailable", "未取得当前进程的原始系统身份，通道保持阻断")),
+            },
         };
         if target.kind.desktop() {
             desktops.push((Desktop { pid:token.pid, start_seconds:token.start_seconds, start_microseconds:token.start_microseconds },

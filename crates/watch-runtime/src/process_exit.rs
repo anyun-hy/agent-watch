@@ -161,7 +161,15 @@ fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protect
     let mut targets = Vec::new();
     for pid in selected {
         let expected = round.identities.get(&pid).ok_or_else(|| CoreError::new("process_identity_unavailable", "进程身份缺失"))?;
-        let Some(process) = inspect(pid) else {
+        let Some(process) = inspect(pid).or_else(|| {
+            agent_watch_system::inspect_unlinked_process_identity(
+                pid,
+                expected.uid,
+                expected.start_seconds,
+                expected.start_microseconds,
+                &expected.executable,
+            )
+        }) else {
             if agent_watch_system::is_process_definitely_dead(pid) { continue; }
             return Err(CoreError::new("process_identity_unavailable", "无法绑定当前进程身份"));
         };

@@ -192,10 +192,23 @@ fn send_bound_signal(expected: &ProcessKernelIdentity, signal: i32) -> BoundSign
         return BoundSignalResult::IdentityChanged;
     }
     if bound_lifetime_exited(expected) { return BoundSignalResult::AlreadyExited; }
-    let same = inspect_process_identity(expected.pid).is_some_and(|actual|
-        actual.uid == expected.uid && actual.start_seconds == expected.start_seconds
-        && actual.start_microseconds == expected.start_microseconds
-        && actual.audit_token == expected.audit_token && actual.executable_path == expected.executable_path);
+    let same = inspect_process_identity(expected.pid)
+        .or_else(|| {
+            inspect_unlinked_process_identity(
+                expected.pid,
+                expected.uid,
+                expected.start_seconds,
+                expected.start_microseconds,
+                &expected.executable_path,
+            )
+        })
+        .is_some_and(|actual| {
+            actual.uid == expected.uid
+                && actual.start_seconds == expected.start_seconds
+                && actual.start_microseconds == expected.start_microseconds
+                && actual.audit_token == expected.audit_token
+                && actual.executable_path == expected.executable_path
+        });
     if !same { return BoundSignalResult::IdentityChanged; }
     if unsafe { libc::kill(expected.pid as i32, signal) } == 0 {
         BoundSignalResult::Sent
@@ -336,6 +349,55 @@ pub fn process_lifetime_audit_digest_matches(pid: u32, uid: u32, seconds: u64, m
     }
     #[cfg(not(target_os = "macos"))]
     { let _ = (pid, uid, seconds, micros, digest); false }
+}
+
+/// Returns the kernel audit token ONLY for an already-unlinked `.app/Contents/`
+/// process (e.g. an orphan left behind after a Squirrel.Mac/ShipIt in-place update)
+/// whose `proc_pidpath_audittoken` fails strictly with `ENOENT`, verified by
+/// matching `PROC_PIDTBSDINFO` birth time, `KERN_PROCARGS2` exec path, and stable
+/// `audit_token_t`.
+///
+/// SECURITY BOUNDARY: Never use this token to grant gateway forwarding permits or
+/// treat the process as verified; it exists solely for fail-closed inventory
+/// accounting and safe termination of orphaned unlinked app-bundle processes.
+pub fn unlinked_process_audit_token(
+    pid: u32,
+    uid: u32,
+    seconds: u64,
+    micros: u32,
+    expected_executable: &str,
+) -> Option<[u32; 8]> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::inspect_unlinked_app_process(pid, uid, seconds, micros, expected_executable)
+            .map(|id| id.audit_token)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, uid, seconds, micros, expected_executable);
+        None
+    }
+}
+
+/// Returns a bound `ProcessKernelIdentity` ONLY for an already-unlinked
+/// `.app/Contents/` process whose disk path was removed (`ENOENT`), strictly for
+/// fail-closed inventory accounting and safe termination (never for gateway permits).
+pub fn inspect_unlinked_process_identity(
+    pid: u32,
+    uid: u32,
+    seconds: u64,
+    micros: u32,
+    expected_executable: &str,
+) -> Option<ProcessKernelIdentity> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::inspect_unlinked_app_process(pid, uid, seconds, micros, expected_executable)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, uid, seconds, micros, expected_executable);
+        None
+    }
 }
 
 pub fn inspect_process_identity(pid: u32) -> Option<ProcessKernelIdentity> {
@@ -805,6 +867,131 @@ mod macos {
             }
         }
     }
+    fn kernel_exec_path(pid: u32) -> Option<String> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
+        let mut size: usize = 0;
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as u32,
+                ptr::null_mut(),
+                &mut size,
+                ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || size <= 4
+            || size > 1_048_576
+        {
+            return None;
+        }
+        let mut bytes = vec![0u8; size];
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as u32,
+                bytes.as_mut_ptr().cast(),
+                &mut size,
+                ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || size <= 4
+        {
+            return None;
+        }
+        let mut end = 4usize;
+        while end < size && bytes[end] != 0 {
+            end += 1;
+        }
+        if end <= 4 {
+            return None;
+        }
+        let path = std::str::from_utf8(&bytes[4..end]).ok()?;
+        if !path.starts_with('/') || path.chars().any(char::is_control) {
+            return None;
+        }
+        Some(path.to_owned())
+    }
+
+    pub fn inspect_unlinked_app_process(
+        pid: u32,
+        uid: u32,
+        seconds: u64,
+        micros: u32,
+        expected_executable: &str,
+    ) -> Option<super::ProcessKernelIdentity> {
+        if pid <= 1
+            || pid > i32::MAX as u32
+            || uid == 0
+            || !expected_executable.starts_with('/')
+            || !expected_executable.contains(".app/Contents/")
+        {
+            return None;
+        }
+        let before = raw_process_token(pid)?;
+        if before[1] != uid || before[5] != pid {
+            return None;
+        }
+        unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of_val(&info) as i32;
+            if libc::proc_pidinfo(
+                pid as i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            ) != size
+                || info.pbi_status == 5 /* SZOMB */
+                || info.pbi_uid != uid
+                || info.pbi_start_tvsec != seconds
+                || info.pbi_start_tvusec != u64::from(micros)
+            {
+                return None;
+            }
+            // Only fall back when the kernel confirms the image path is gone (ENOENT),
+            // never on EPERM or a readable path mismatch.
+            let mut path = [0i8; 4096];
+            let mut token = before;
+            *libc::__error() = 0;
+            if proc_pidpath_audittoken(&mut token, path.as_mut_ptr().cast(), path.len() as u32) > 0
+                || *libc::__error() != libc::ENOENT
+            {
+                return None;
+            }
+            let exec_path = kernel_exec_path(pid)?;
+            if exec_path != expected_executable {
+                return None;
+            }
+            let mut recheck: libc::proc_bsdinfo = std::mem::zeroed();
+            if libc::proc_pidinfo(
+                pid as i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut recheck as *mut libc::proc_bsdinfo).cast(),
+                size,
+            ) != size
+                || recheck.pbi_status == 5 /* SZOMB */
+                || recheck.pbi_uid != uid
+                || recheck.pbi_start_tvsec != seconds
+                || recheck.pbi_start_tvusec != u64::from(micros)
+                || raw_process_token(pid)? != before
+            {
+                return None;
+            }
+            Some(super::ProcessKernelIdentity {
+                pid,
+                ppid: info.pbi_ppid,
+                uid: info.pbi_uid,
+                start_seconds: info.pbi_start_tvsec,
+                start_microseconds: info.pbi_start_tvusec as u32,
+                executable_path: exec_path,
+                audit_token: before,
+            })
+        }
+    }
+
     pub fn inspect_process(pid: u32) -> Option<super::ProcessKernelIdentity> {
         let before = raw_process_token(pid)?;
         unsafe {

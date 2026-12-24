@@ -208,13 +208,13 @@ private func arguments(_ input: Request) throws -> [String: Any] {
     var rows = [[String: Any]]()
     for target in input.targets {
         if DispatchTime.now().uptimeNanoseconds > deadline { rows.append(["pid": target.pid, "state": "unknown", "code": "arguments_deadline"]); break }
-        guard let before = currentIdentity(target.pid), before.sameProcess(target) else {
+        guard let before = currentIdentity(target.pid, allowUnlinkedExecPath: true), before.sameProcess(target) else {
             rows.append(["pid": target.pid, "state": "unknown", "code": exited(target.pid) ? "process_exited" : "identity_changed"]); continue
         }
         do {
             let (args, truncated) = try argumentPrefix(target.pid)
             let cwd = currentDirectory(target.pid) ?? ""
-            guard let after = currentIdentity(target.pid), before.sameProcess(after) else { throw ObservationFailure(code: "identity_changed") }
+            guard let after = currentIdentity(target.pid, allowUnlinkedExecPath: true), before.sameProcess(after) else { throw ObservationFailure(code: "identity_changed") }
             rows.append(["pid": target.pid, "identity": try encoded(after), "arguments": args,
                 "truncated": truncated, "cwd": cwd, "state": "ok"])
         } catch {
@@ -346,7 +346,7 @@ private func sockets(_ input: Request) throws -> [String: Any] {
     var rows = [[String: Any]]()
     for target in input.targets {
         if DispatchTime.now().uptimeNanoseconds > deadline { rows.append(["pid": target.pid, "state": "unknown", "code": "socket_deadline"]); break }
-        guard let before = currentIdentity(target.pid) else {
+        guard let before = currentIdentity(target.pid, allowUnlinkedExecPath: true) else {
             rows.append(["pid": target.pid, "state": "unknown", "code": exited(target.pid) ? "process_exited" : "identity_unavailable"]); continue
         }
         guard before.sameProcess(target) else {
@@ -377,7 +377,7 @@ private func sockets(_ input: Request) throws -> [String: Any] {
         #if OBSERVER_TESTING
         observerBeforeSocketRecheck?(target.pid)
         #endif
-        guard let after = currentIdentity(target.pid) else {
+        guard let after = currentIdentity(target.pid, allowUnlinkedExecPath: true) else {
             rows.append(["pid": target.pid, "state": "unknown", "code": exited(target.pid) ? "process_exited" : "identity_unavailable"]); continue
         }
         guard before.sameProcess(after) else {
