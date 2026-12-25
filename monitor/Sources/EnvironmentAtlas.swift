@@ -502,7 +502,7 @@ private struct AtlasRegionPlate: View {
                         .foregroundStyle(p.text)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(p.surface.opacity(p.dark ? 0.84 : 0.92), in: Capsule())
                         .overlay(Capsule().strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
                     Spacer(minLength: 0)
                 }
@@ -525,7 +525,7 @@ private struct AtlasRegionPlate: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(p.surface.opacity(p.dark ? 0.84 : 0.92), in: Capsule())
                     .overlay(Capsule().strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
                 }
             }

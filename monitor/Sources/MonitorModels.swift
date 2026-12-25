@@ -4,7 +4,7 @@ import CryptoKit
 struct Health: Decodable, Sendable {
     let state, mode: String
     let pid: Int?
-    let heartbeatAge: Double?
+    var heartbeatAge: Double?
     let started, detail, alerts: String
 }
 
@@ -271,7 +271,7 @@ enum MonitoredProduct: String, CaseIterable, Identifiable, Sendable, Hashable {
     }
 }
 
-struct Event: Decodable, Identifiable, Sendable {
+struct Event: Decodable, Equatable, Identifiable, Sendable {
     let id, timestamp: String
     let epoch: Double?
     let severity, category, title, detail: String
@@ -279,7 +279,7 @@ struct Event: Decodable, Identifiable, Sendable {
     var explanation: String? = nil
 }
 
-struct Flow: Decodable, Identifiable, Sendable {
+struct Flow: Decodable, Equatable, Identifiable, Sendable {
     let id: String
     let pid: Int
     let host, peer, local, transport, association, policy, reason: String
@@ -1011,7 +1011,7 @@ struct TargetDiscoveryStatusModel: Decodable, Equatable, Sendable {
 
 struct MonitorSnapshot: Decodable, Sendable {
     let capturedAt: Double
-    let health: Health
+    var health: Health
     let installed, autoStart, keepAlive, hasBaseline: Bool
     let stderrBytes: Int
     let processes: [WatchedProcess]

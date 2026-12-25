@@ -758,10 +758,13 @@ struct StatusBarPopoverView: View {
                         .foregroundStyle(p.secondary)
                     Text("·")
                         .foregroundStyle(p.tertiary)
-                    Text(tr(heartbeatSummaryText))
-                        .font(WatchTypography.monoMicro)
-                        .monospacedDigit()
-                        .foregroundStyle(store.live ? p.secondary : p.amber)
+                    HeartbeatSummaryLabel(
+                        sampleClock: store.sampleClock,
+                        hasError: store.error != nil,
+                        fallbackCapturedAt: store.snapshot?.capturedAt,
+                        live: store.live,
+                        color: store.live ? p.secondary : p.amber
+                    )
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
@@ -785,12 +788,27 @@ struct StatusBarPopoverView: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
     }
 
-    private var heartbeatSummaryText: String {
-        if store.error != nil { return "同步异常" }
-        if !store.automatic { return "监听暂停" }
-        guard let snapshot = store.snapshot else { return "等待首次采样" }
-        let stamp = timeText(snapshot.capturedAt)
-        return store.live ? "心跳正常 \(stamp)" : "待核对 \(stamp)"
+    private struct HeartbeatSummaryLabel: View {
+        @ObservedObject var sampleClock: MonitorSampleClock
+        let hasError: Bool
+        let fallbackCapturedAt: Double?
+        let live: Bool
+        let color: Color
+
+        var body: some View {
+            let text: String = {
+                if hasError { return "同步异常" }
+                guard let capturedAt = sampleClock.snapshotCapturedAt ?? fallbackCapturedAt else {
+                    return "等待首次采样"
+                }
+                let stamp = timeText(capturedAt)
+                return live ? "心跳正常 \(stamp)" : "待核对 \(stamp)"
+            }()
+            Text(tr(text))
+                .font(WatchTypography.monoMicro)
+                .monospacedDigit()
+                .foregroundStyle(color)
+        }
     }
 
     // MARK: - 3. Read-Only 3-Platform Status Summary Rows (Click to Open Accounts / Topology — Zero Launch Buttons!)

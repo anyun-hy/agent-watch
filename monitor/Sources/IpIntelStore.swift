@@ -496,7 +496,9 @@ final class IpIntelStore: ObservableObject {
         guard let parsed = LeakIPAddress(rawIP), parsed.isPublic else { return }
         let ip = parsed.canonical
         let changed = (ip != currentExitIP)
-        currentExitIP = ip
+        if changed {
+            currentExitIP = ip
+        }
         if customQueryIP == ip {
             customQueryIP = nil
         }

@@ -134,7 +134,6 @@ private final class UIReviewSession: ObservableObject {
         store.error = scenario == .failed ? "隔离模拟：本轮读取失败，没有进行真实采集。" : nil
         store.now = Date(timeIntervalSince1970: graphClock)
         store.snapshot = UIReviewFixtures.continuitySnapshot(scenario, at: graphClock)
-        store.automatic = scenario != .paused
         store.page = .network
         store.synchronizeNetworkSelection()
     }

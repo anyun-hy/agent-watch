@@ -229,9 +229,7 @@ struct MonitorView: View {
         .navigationSplitViewStyle(.balanced)
         .navigationTitle("Agent Watch")
         .monitorRefreshToolbar(
-            automatic: $store.automatic,
-            refreshing: store.refreshing || store.switcher.readingEnvironment,
-            p: p
+            refreshing: store.refreshing || store.switcher.readingEnvironment
         ) {
             triggerUnifiedRefresh()
         }
@@ -489,7 +487,7 @@ struct MonitorView: View {
                 Divider()
                 HStack(spacing: 6) {
                     Circle().fill(store.live ? p.mint : p.amber).frame(width: 6, height: 6)
-                    Text(tr(store.live ? (store.automatic ? "守护心跳正常" : "上次心跳正常") : store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对"))
+                    Text(tr(store.live ? "守护心跳正常" : store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
@@ -645,9 +643,6 @@ struct MonitorView: View {
             if store.error != nil {
                 Text("·").foregroundStyle(p.border)
                 Label(tr("本次同步未完成"), systemImage: "exclamationmark.triangle").foregroundStyle(p.amber)
-            } else if !store.automatic {
-                Text("·").foregroundStyle(p.border)
-                Label(tr("自动监听已暂停（后台守护照常运行）"), systemImage: "pause.circle")
             }
             Spacer()
             pageSampleTime.monospacedDigit()
@@ -670,10 +665,25 @@ struct MonitorView: View {
             SampleTimestamp(source: store.switcher, label: "守护状态") { $0.background?.observed_at }
         case .network:
             let display = store.graphDisplay(for: store.networkSelection.product)
-            Text(display.sample.map { tr(display.isHistorical ? "历史连接采样 " : "实时连接采样 ") + timeText($0.observedAt) } ?? tr("等待连接采样"))
+            NetworkSampleTimestamp(
+                sampleClock: store.sampleClock,
+                fallbackObservedAt: display.sample?.observedAt,
+                historical: display.isHistorical
+            )
         case .events:
-            Text(store.snapshot.map { tr("后台快照 ") + timeText($0.capturedAt) } ?? tr("等待后台快照"))
+            SampleTimestamp(source: store.sampleClock, label: "后台快照") { $0.snapshotCapturedAt }
         }
+    }
+}
+
+private struct NetworkSampleTimestamp: View {
+    @ObservedObject var sampleClock: MonitorSampleClock
+    let fallbackObservedAt: Double?
+    let historical: Bool
+
+    var body: some View {
+        let stamp = historical ? fallbackObservedAt : (sampleClock.proxyObservedAt ?? fallbackObservedAt)
+        Text(stamp.map { tr(historical ? "历史连接采样 " : "实时连接采样 ") + timeText($0) } ?? tr("等待连接采样"))
     }
 }
 
@@ -696,10 +706,24 @@ private struct SampleTimestamp<Source: ObservableObject>: View {
     }
 }
 
+private enum WatchTimeFormatters {
+    static let timeOnly: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    static let dateTime: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        return formatter
+    }()
+}
+
 func timeText(_ epoch: Double, date: Bool = false) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
-    formatter.dateFormat = date ? "MM-dd HH:mm:ss" : "HH:mm:ss"
+    let formatter = date ? WatchTimeFormatters.dateTime : WatchTimeFormatters.timeOnly
     return formatter.string(from: Date(timeIntervalSince1970: epoch))
 }
 

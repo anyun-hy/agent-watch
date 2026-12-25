@@ -4,9 +4,25 @@ import UserNotifications
 import AppKit
 
 @MainActor
+final class MonitorSampleClock: ObservableObject {
+    @Published var snapshotCapturedAt: Double?
+    @Published var proxyObservedAt: Double?
+
+    func update(capturedAt: Double?, proxyObservedAt: Double?) {
+        if self.snapshotCapturedAt != capturedAt {
+            self.snapshotCapturedAt = capturedAt
+        }
+        if self.proxyObservedAt != proxyObservedAt {
+            self.proxyObservedAt = proxyObservedAt
+        }
+    }
+}
+
+@MainActor
 final class MonitorStore: ObservableObject {
     private let connectionEvidenceUpdated = PassthroughSubject<Void, Never>()
     let historyUpdated = PassthroughSubject<Void, Never>()
+    let sampleClock = MonitorSampleClock()
     let leakChecks: LeakCheckStore
     let aiChecks: AIProbeStore
     let ipIntel: IpIntelStore
@@ -16,18 +32,17 @@ final class MonitorStore: ObservableObject {
     let switcher: SwitcherStore
     /// First-run owns diagnostic/mutation sequencing; publication events request readback.
     @Published private(set) var initializing = false
-    @Published var snapshot: MonitorSnapshot?
-    @Published var error: String?
-    @Published var refreshing = false
-    @Published var automatic = true {
+    @Published var snapshot: MonitorSnapshot? {
         didSet {
-            if automatic && !oldValue && started {
-                refreshBackgroundIfNeeded(at: Date(), force: true)
-                refresh()
-                historyUpdated.send()
+            latestRawSnapshot = snapshot
+            sampleClock.update(capturedAt: snapshot?.capturedAt, proxyObservedAt: snapshot?.proxy?.observedAt)
+            if snapshot == nil {
+                lastSnapshotClock = .distantPast
             }
         }
     }
+    @Published var error: String?
+    @Published var refreshing = false
     @Published private(set) var notificationAccess = WatchNotificationAccess.unknown
     /// Native desktop presence is a display fact, not protection evidence.
     @Published private(set) var desktopPresence: WorkspaceDesktopPresence?
@@ -86,6 +101,13 @@ final class MonitorStore: ObservableObject {
     private var notificationRequestGeneration = 0
     private var lastObservedLiveExitIP: String?
     private var lastObservedLiveVpnMode: String?
+    private var latestRawSnapshot: MonitorSnapshot?
+    private var latestChannelStore = ChannelMonitorSubscriptionStore()
+    private var lastSnapshotClock: Date = .distantPast
+
+    private var effectiveSnapshot: MonitorSnapshot? { latestRawSnapshot ?? snapshot }
+    private var effectiveNow: Date { max(now, lastSnapshotClock) }
+    var evaluationNow: Date { effectiveNow }
     init(leakChecks: LeakCheckStore? = nil, aiChecks: AIProbeStore? = nil, switcher: SwitcherStore? = nil) {
         self.leakChecks = leakChecks ?? LeakCheckStore()
         self.aiChecks = aiChecks ?? AIProbeStore()
@@ -103,7 +125,8 @@ final class MonitorStore: ObservableObject {
                 ])
             } else {
                 await self.switcher.reloadSavedConfig()
-                self.channelSubscription.markReconnected()
+                self.latestChannelStore.markReconnected()
+                self.channelSubscription = self.latestChannelStore
                 self.refresh(manual: true)
             }
         }
@@ -119,7 +142,7 @@ final class MonitorStore: ObservableObject {
             .sink { [weak self] _, readingEnvironment in
                 guard let self else { return }
                 self.drainPendingBackgroundRead()
-                if !readingEnvironment && self.started && self.automatic && !self.initializing {
+                if !readingEnvironment && self.started && !self.initializing {
                     self.refreshEnvironmentIfNeeded()
                 }
             }
@@ -151,7 +174,8 @@ final class MonitorStore: ObservableObject {
         }
         self.switcher.onConfigUpdated = { [weak self] in
             guard let self else { return }
-            self.channelSubscription.markReconnected()
+            self.latestChannelStore.markReconnected()
+            self.channelSubscription = self.latestChannelStore
             self.refresh(manual: true)
         }
         self.aiChecks.contextProvider = bindingContext
@@ -220,12 +244,10 @@ final class MonitorStore: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     self.advanceClock(at: Date())
-                    if self.automatic || self.initializing {
-                        self.refreshBackgroundIfNeeded(at: Date(), force: true)
-                        self.refresh()
-                        self.historyUpdated.send()
-                    }
-                    if self.automatic && !self.initializing {
+                    self.refreshBackgroundIfNeeded(at: Date(), force: true)
+                    self.refresh()
+                    self.historyUpdated.send()
+                    if !self.initializing {
                         self.environmentRefreshScheduler.requestRefresh()
                         self.refreshEnvironmentIfNeeded()
                         self.ipIntel.refreshIfStaleOnWake()
@@ -243,7 +265,7 @@ final class MonitorStore: ObservableObject {
                     guard let self else { return }
                     NSTimeZone.resetSystemTimeZone()
                     self.advanceClock(at: Date())
-                    if self.automatic && !self.initializing {
+                    if !self.initializing {
                         self.environmentRefreshScheduler.requestRefresh()
                         self.refreshEnvironmentIfNeeded()
                         self.refresh()
@@ -258,7 +280,7 @@ final class MonitorStore: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     self.advanceClock(at: Date())
-                    if self.automatic && !self.initializing {
+                    if !self.initializing {
                         self.environmentRefreshScheduler.requestRefresh()
                         self.refreshEnvironmentIfNeeded()
                         self.refresh()
@@ -306,7 +328,7 @@ final class MonitorStore: ObservableObject {
     private func observePublications() {
         guard publications == nil && !switcher.isFixture else { return }
         let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AgentWatch")
-        let observer = MonitorPublicationObserver(root: root) { [weak self] changes in self?.publicationsDidChange(changes) }
+        let observer = MonitorPublicationObserver(root: root, debounceInterval: 0.15) { [weak self] changes in self?.publicationsDidChange(changes) }
         if observer.start() { publications = observer }
     }
     func refreshNotificationAccess() async {
@@ -562,17 +584,17 @@ final class MonitorStore: ObservableObject {
         guard started else { return }
         let time = Date().timeIntervalSince1970
         var deadlines = leakChecks.evidenceDeadlines
-        if automatic && !initializing, let due = environmentRefreshScheduler.nextCheck {
+        if !initializing, let due = environmentRefreshScheduler.nextCheck {
             deadlines.append(due.timeIntervalSince1970)
         }
         if let last = diagnosticContext.lastVerifiedAt {
             deadlines.append(last.timeIntervalSince1970 + DiagnosticContextTracker.grace)
         }
-        if let value = snapshot {
+        if let value = effectiveSnapshot {
             if let age = value.health.heartbeatAge { deadlines.append(value.capturedAt + 30 - age) }
             deadlines.append(value.capturedAt + MonitorSnapshotTiming.snapshotMaximumAge)
             if let proxy = value.proxy { deadlines.append(proxy.observedAt + MonitorSnapshotTiming.proxyMaximumAge) }
-            if let egress = channelSubscription.liveEgress ?? value.channelSupervision?.live_egress,
+            if let egress = latestChannelStore.liveEgress ?? value.channelSupervision?.live_egress,
                egress.observed_at.isFinite {
                 deadlines.append(egress.observed_at + MonitorSnapshotTiming.liveEgressMaximumAge)
             }
@@ -597,9 +619,12 @@ final class MonitorStore: ObservableObject {
             guard let self else { return }
             let date = Date()
             self.observePublications()
+            if let raw = self.latestRawSnapshot, self.snapshot?.capturedAt != raw.capturedAt {
+                self.snapshot = raw
+                self.channelSubscription = self.latestChannelStore
+            }
             self.advanceClock(at: date)
-            guard self.automatic || self.initializing else { return }
-            let expired = self.snapshot.flatMap { value in
+            let expired = self.effectiveSnapshot.flatMap { value in
                 value.health.state == "running" && value.capturedAt + MonitorSnapshotTiming.snapshotMaximumAge <= date.timeIntervalSince1970
                     ? value.capturedAt : nil
             }
@@ -611,7 +636,7 @@ final class MonitorStore: ObservableObject {
                 self.refreshBackgroundIfNeeded(at: date)
             }
             self.refreshServerReference()
-            if self.automatic, self.environmentRefreshScheduler.nextCheck.map({ $0 <= date }) == true {
+            if !self.initializing, self.environmentRefreshScheduler.nextCheck.map({ $0 <= date }) == true {
                 self.refreshEnvironmentIfNeeded()
             }
         }
@@ -627,7 +652,7 @@ final class MonitorStore: ObservableObject {
     }
 
     private func resumeForegroundRefreshIfNeeded() {
-        guard started, (automatic || initializing), isForegroundUIVisible else { return }
+        guard started, isForegroundUIVisible else { return }
         let hadThrottledSnapshot = (snapshotThrottleRetry != nil)
             || Date().timeIntervalSince(lastSnapshotRead) >= 2.5
         snapshotThrottleRetry?.cancel()
@@ -663,16 +688,13 @@ final class MonitorStore: ObservableObject {
         let retry = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.snapshotThrottleRetry = nil
-            if self.automatic || self.initializing {
-                self.refresh()
-            }
+            self.refresh()
         }
         snapshotThrottleRetry = retry
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: retry)
     }
 
     func publicationsDidChange(_ changes: MonitorPublications, at date: Date = Date()) {
-        guard automatic || initializing else { return }
         if changes.contains(.service) { refreshBackgroundIfNeeded(at: date) }
         if changes.contains(.snapshot) { requestAutomaticSnapshotRefresh(at: date) }
         if changes.contains(.history) {
@@ -686,12 +708,10 @@ final class MonitorStore: ObservableObject {
     }
 
     func handleChannelUpdate() {
-        if automatic || initializing {
-            requestAutomaticSnapshotRefresh()
-            if switcher.policySyncPendingApply && !switcher.isFixture && !switcher.busy {
-                Task { @MainActor [weak self] in
-                    await self?.switcher.reloadSavedConfig()
-                }
+        requestAutomaticSnapshotRefresh()
+        if switcher.policySyncPendingApply && !switcher.isFixture && !switcher.busy {
+            Task { @MainActor [weak self] in
+                await self?.switcher.reloadSavedConfig()
             }
         }
     }
@@ -732,45 +752,73 @@ final class MonitorStore: ObservableObject {
                 acceptSnapshot(value, receivedAt: completedAt)
             case .failure(let message):
                 if case .rustCandidate? = BundledBackendVariant.current() { LeakDiagnosticTrace.shared.schedule(kind: "all", event: "snapshot_failed") }
-                error = message
-                channelSubscription.markReconnected()
+                if error != message { error = message }
+                latestChannelStore.markReconnected()
+                channelSubscription = latestChannelStore
                 advanceClock(at: completedAt)
             }
             synchronizeNetworkSelection()
             let followUp = refreshGate.complete()
             if refreshing != refreshGate.manualVisible { refreshing = refreshGate.manualVisible }
-            if followUp && (refreshGate.manualVisible || automatic || initializing) { refresh(manual: refreshGate.manualVisible) }
+            if followUp { refresh(manual: refreshGate.manualVisible) }
         }
     }
     func acceptSnapshot(_ value: MonitorSnapshot, receivedAt: Date) {
         // First-run and normal observation share this publication path.
         // Backend capture time remains authoritative; rereads cannot renew it.
         let hadLiveEgress = (liveEgress != nil)
+        let previousSnapshot = effectiveSnapshot
+        let previousLive = evaluateLive(
+            snapshot: previousSnapshot,
+            at: max(now.timeIntervalSince1970, previousSnapshot?.capturedAt ?? 0),
+            errorPresent: error != nil
+        )
         let snapshotClock = max(receivedAt, Date(timeIntervalSince1970: value.capturedAt))
-        let clockChanged = snapshot == nil || abs(snapshotClock.timeIntervalSince(now)) >= 1.0
-        if clockChanged {
-            now = snapshotClock
+        let hadError = error != nil
+        if hadError {
+            error = nil
         }
-        let evaluationNow = clockChanged ? now : snapshotClock
-        error = nil
+        let clockChanged = snapshot == nil || abs(snapshotClock.timeIntervalSince(now)) >= 1.0
+        let evaluationNow = clockChanged ? snapshotClock : now
         if MonitorSnapshotTiming.isCurrent(capturedAt: value.capturedAt, now: evaluationNow.timeIntervalSince1970) {
             lastAcceptedFreshSnapshotAt = value.capturedAt
         } else {
             lastAcceptedFreshSnapshotAt = nil
         }
         let transition = observeDiagnosticContext(from: value, at: receivedAt)
-        snapshot = value
+        latestRawSnapshot = value
+        lastSnapshotClock = snapshotClock
+        sampleClock.update(capturedAt: value.capturedAt, proxyObservedAt: value.proxy?.observedAt)
         if let channel = value.channelSupervision {
-            channelSubscription.applySnapshot(channel)
+            latestChannelStore.applySnapshot(channel)
             switcher.syncPolicyStateFromChannel(channel)
         } else {
-            channelSubscription.markReconnected()
+            latestChannelStore.markReconnected()
         }
-        // The UI observes authoritative receipts; it never reissues permits.
-        // Re-evaluate only after both the tracker and snapshot describe this
-        // observation. Otherwise a recovered sampler can leave a fresh
-        // receipt marked incomplete until an unrelated later clock tick.
-        advanceClock(at: snapshotClock, force: clockChanged || transition != .stable)
+        let currentLive = live
+        let evalTime = effectiveNow.timeIntervalSince1970
+        let shouldPublishUI: Bool = {
+            if initializing || hadError || transition != .stable || previousLive != currentLive {
+                return true
+            }
+            guard let published = snapshot else { return true }
+            return Self.hasMeaningfulSnapshotChange(from: published, to: value, at: evalTime)
+        }()
+        if shouldPublishUI {
+            if clockChanged {
+                now = snapshotClock
+            }
+            snapshot = value
+            channelSubscription = latestChannelStore
+            // The UI observes authoritative receipts; it never reissues permits.
+            // Re-evaluate only after both the tracker and snapshot describe this
+            // observation. Otherwise a recovered sampler can leave a fresh
+            // receipt marked incomplete until an unrelated later clock tick.
+            advanceClock(at: snapshotClock, force: clockChanged || transition != .stable)
+        } else {
+            connectionEvidenceUpdated.send()
+            scheduleEvidenceExpiry()
+        }
         var liveExitChanged = false
         var liveModeChanged = false
         if let currentLive = liveEgress {
@@ -794,7 +842,7 @@ final class MonitorStore: ObservableObject {
                         aiChecks.start(.all)
                     }
                 }
-                if automatic, (liveExitChanged || liveModeChanged) {
+                if liveExitChanged || liveModeChanged {
                     switcher.invalidateCurrentEnvironmentRequest()
                 }
                 if transition != .changed,
@@ -820,22 +868,20 @@ final class MonitorStore: ObservableObject {
             if confirmedLiveDrop {
                 lastObservedLiveExitIP = nil
                 lastObservedLiveVpnMode = nil
-                if automatic {
-                    switcher.invalidateCurrentEnvironmentRequest()
-                }
+                switcher.invalidateCurrentEnvironmentRequest()
             }
         }
-        if automatic && transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
+        if transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
         if !initializing && !switcher.isFixture {
-            if automatic && (transition == .changed || liveExitChanged) && currentDiagnosticContext() != nil {
+            if (transition == .changed || liveExitChanged) && currentDiagnosticContext() != nil {
                 leakChecks.forceRefresh(.dns)
                 leakChecks.forceRefresh(.webrtc)
-            } else if automatic && currentDiagnosticContext() != nil {
+            } else if currentDiagnosticContext() != nil {
                 leakChecks.autoLoadIfNeeded(.dns)
                 leakChecks.autoLoadIfNeeded(.webrtc)
             }
         }
-        if automatic && !initializing {
+        if !initializing {
             refreshEnvironmentIfNeeded()
         }
     }
@@ -853,9 +899,9 @@ final class MonitorStore: ObservableObject {
         _ = await iterator.next()  // also returns immediately on task cancellation
     }
     func channelState(for product: MonitoredProduct) -> FamilyChannelMonitorState? {
-        return channelSubscription.effectiveState(
+        return latestChannelStore.effectiveState(
             for: product.familyID,
-            now: now.timeIntervalSince1970,
+            now: effectiveNow.timeIntervalSince1970,
             live: live
         )
     }
@@ -867,21 +913,30 @@ final class MonitorStore: ObservableObject {
         return state.isUnmanagedProcess(process)
     }
     func processEvidenceText(_ process: WatchedProcess) -> String {
-        "发现依据：\(process.discoveryExplanation)\n" + process.protectionExplanation(
-            state: channelState(for: process.product), executorBootId: snapshot?.channelSupervision?.executor_boot_id,
-            now: now.timeIntervalSince1970, live: live)
+        let resolved = effectiveSnapshot?.processes.first(where: {
+            $0.id == process.id
+                && $0.pid == process.pid
+                && $0.startSeconds == process.startSeconds
+                && $0.startMicroseconds == process.startMicroseconds
+        }) ?? process
+        return "发现依据：\(resolved.discoveryExplanation)\n" + resolved.protectionExplanation(
+            state: channelState(for: resolved.product),
+            executorBootId: effectiveSnapshot?.channelSupervision?.executor_boot_id,
+            now: effectiveNow.timeIntervalSince1970,
+            live: live
+        )
     }
     var vpnSupervision: VpnSupervisionSnapshotModel? {
         guard live else { return nil }
-        return snapshot?.vpnSupervision
+        return effectiveSnapshot?.vpnSupervision
     }
     var liveEgress: LiveEgressModel? {
         guard live,
-              let candidate = channelSubscription.liveEgress ?? snapshot?.channelSupervision?.live_egress else {
+              let candidate = latestChannelStore.liveEgress ?? effectiveSnapshot?.channelSupervision?.live_egress else {
             return nil
         }
         let ip = candidate.ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        let age = now.timeIntervalSince1970 - candidate.observed_at
+        let age = effectiveNow.timeIntervalSince1970 - candidate.observed_at
         guard !ip.isEmpty,
               candidate.observed_at.isFinite,
               age >= -5,
@@ -915,14 +970,14 @@ final class MonitorStore: ObservableObject {
         vpnSupervision?.differences ?? []
     }
     var vpnUnknownOrStaleReasons: [String] {
-        guard let sup = snapshot?.vpnSupervision else {
+        guard let sup = effectiveSnapshot?.vpnSupervision else {
             return live ? ["vpn_supervision_unavailable"] : ["monitor_snapshot_stale_or_offline"]
         }
         return sup.unknownOrStaleReasons
     }
     func isConfirmedFlowBlocked(for product: MonitoredProduct) -> Bool {
         guard let state = channelState(for: product) else { return false }
-        return state.isConfirmedFlowBlocked(at: now.timeIntervalSince1970)
+        return state.isConfirmedFlowBlocked(at: effectiveNow.timeIntervalSince1970)
     }
     private func refreshBackgroundIfNeeded(at date: Date, force: Bool = false) {
         pendingBackgroundRead = true
@@ -948,14 +1003,13 @@ final class MonitorStore: ObservableObject {
     }
     private func drainPendingBackgroundRead() {
         guard pendingBackgroundRead else { return }
-        guard automatic || initializing else { pendingBackgroundRead = false; return }
         refreshBackgroundIfNeeded(at: Date())
     }
     private var isVpnHandshakeTransitioning: Bool {
         if managedVpn.busy && !managedVpn.batchProbing && managedVpn.probingNodeIDs.isEmpty {
             return true
         }
-        let reasons = snapshot?.vpnSupervision?.unknownOrStaleReasons ?? []
+        let reasons = effectiveSnapshot?.vpnSupervision?.unknownOrStaleReasons ?? []
         return reasons.contains("managed_vpn_starting")
             || reasons.contains("managed_vpn_verifying")
             || reasons.contains("vpn_mode_switching")
@@ -971,7 +1025,7 @@ final class MonitorStore: ObservableObject {
             context: usableContext,
             now: Date(),
             switcherBusy: busy,
-            observedAt: snapshot?.proxy.map { Date(timeIntervalSince1970: $0.observedAt) }
+            observedAt: effectiveSnapshot?.proxy.map { Date(timeIntervalSince1970: $0.observedAt) }
         ) else {
             if usableContext == nil, !didLogScheduleContextMissing, case .rustCandidate? = BundledBackendVariant.current() {
                 didLogScheduleContextMissing = true
@@ -1017,7 +1071,7 @@ final class MonitorStore: ObservableObject {
             return epoch
         }
         for family in ["claude", "openai"] {
-            if let state = snapshot?.channelSupervision?.families[family], let epoch = state.vpn_epoch {
+            if let state = effectiveSnapshot?.channelSupervision?.families[family], let epoch = state.vpn_epoch {
                 return "\(epoch.observer_boot_id):\(epoch.change_generation)"
             }
         }
@@ -1038,7 +1092,7 @@ final class MonitorStore: ObservableObject {
     private var isConfirmedExternalDirectUnproxied: Bool {
         guard live, managedVpn.mode != .managed, liveEgress == nil else { return false }
         guard retainedDiagnosticContext() == nil else { return false }
-        guard let snap = snapshot else { return false }
+        guard let snap = effectiveSnapshot else { return false }
         if let rawProxy = snap.proxy {
             return rawProxy.entryState == "unavailable"
         }
@@ -1083,10 +1137,10 @@ final class MonitorStore: ObservableObject {
     /// A short sampler gap can retain its predecessor for an in-flight probe,
     /// but cannot create a new green environment receipt.
     private func currentDiagnosticContext() -> String? {
-        context(from: freshProxy(in: snapshot, at: now)) ?? managedRuntimeFallbackContext()
+        context(from: freshProxy(in: effectiveSnapshot, at: effectiveNow)) ?? managedRuntimeFallbackContext()
     }
     var initializationContext: String? {
-        context(from: freshInitializationProxy(in: snapshot, at: now)) ?? managedRuntimeFallbackContext()
+        context(from: freshInitializationProxy(in: effectiveSnapshot, at: effectiveNow)) ?? managedRuntimeFallbackContext()
     }
     private func freshInitializationProxy(in snapshot: MonitorSnapshot?, at date: Date) -> ProxySnapshot? {
         guard error == nil, let snapshot, snapshot.proxyError == nil,
@@ -1123,7 +1177,7 @@ final class MonitorStore: ObservableObject {
         return currentDiagnosticContext() ?? diagnosticContext.retained(at: now)
     }
     private var hasExplicitProxyFailure: Bool {
-        guard let value = freshRawProxy(in: snapshot, at: now) else { return false }
+        guard let value = freshRawProxy(in: effectiveSnapshot, at: effectiveNow) else { return false }
         return value.entryState == "mismatch" || value.apiState == "mismatch" || value.selectionChanged
     }
     private func freshRawProxy(in snapshot: MonitorSnapshot?, at date: Date) -> ProxySnapshot? {
@@ -1151,7 +1205,7 @@ final class MonitorStore: ObservableObject {
     }
     func synchronizeNetworkSelection() {
         var selection = networkSelection
-        selection.reconcile(proxy: proxy, processes: snapshot?.processes ?? [],
+        selection.reconcile(proxy: proxy, processes: effectiveSnapshot?.processes ?? [],
                             fresh: proxyFresh && proxy?.connectionObservationIsComplete == true)
         if selection != networkSelection { networkSelection = selection }
         rememberGraphPath()
@@ -1167,28 +1221,28 @@ final class MonitorStore: ObservableObject {
             return (live.ip, live.observed_at)
         }
         guard let background = switcher.background,
-              0 <= now.timeIntervalSince1970 - background.observed_at,
-              now.timeIntervalSince1970 - background.observed_at <= 30,
+              0 <= effectiveNow.timeIntervalSince1970 - background.observed_at,
+              effectiveNow.timeIntervalSince1970 - background.observed_at <= 30,
               let reference = background.session_guard?.current,
               let at = reference.observed_at ?? reference.checked_at,
-              0 <= now.timeIntervalSince1970 - at, now.timeIntervalSince1970 - at <= 30,
+              0 <= effectiveNow.timeIntervalSince1970 - at, effectiveNow.timeIntervalSince1970 - at <= 30,
               let ip = reference.ip, !ip.isEmpty else { return (nil, nil) }
         return (ip, at)
     }
     private func rememberGraphPath() {
-        graphContinuity.observe(snapshot: snapshot, selection: networkSelection, now: now.timeIntervalSince1970,
-            error: error, automatic: automatic, claudeEgressIP: graphEgress.ip,
+        graphContinuity.observe(snapshot: effectiveSnapshot, selection: networkSelection, now: effectiveNow.timeIntervalSince1970,
+            error: error, automatic: true, claudeEgressIP: graphEgress.ip,
             egressObservedAt: graphEgress.time, blockedProducts: Set(MonitoredProduct.allCases.filter { isConfirmedFlowBlocked(for: $0) }),
             references: serverReferences)
     }
     func graphDisplay(for product: MonitoredProduct) -> GraphDisplayState {
-        graphContinuity.display(product: product, snapshot: snapshot, selection: networkSelection,
-            now: now.timeIntervalSince1970, error: error, automatic: automatic,
+        graphContinuity.display(product: product, snapshot: effectiveSnapshot, selection: networkSelection,
+            now: effectiveNow.timeIntervalSince1970, error: error, automatic: true,
             claudeEgressIP: graphEgress.ip, egressObservedAt: graphEgress.time, safetyBlocked: isConfirmedFlowBlocked(for: product))
     }
     func reference(for flow: Flow?) -> ServerReference? {
         guard let request = ServerReferenceRequest(flow: flow), let value = serverReferences[request.key],
-              value.applies(to: request, now: now.timeIntervalSince1970) else { return nil }
+              value.applies(to: request, now: effectiveNow.timeIntervalSince1970) else { return nil }
         return value
     }
     func acceptServerReference(_ result: ServerReference?, for request: ServerReferenceRequest, at date: Date) {
@@ -1206,7 +1260,7 @@ final class MonitorStore: ObservableObject {
         rememberGraphPath()
     }
     private func refreshServerReference() {
-        guard referenceQueriesEnabled, automatic, page == .network, !referenceQueryRunning,
+        guard referenceQueriesEnabled, page == .network, !referenceQueryRunning,
               graphDisplay(for: networkSelection.product).phase == .live,
               let selectedID = networkSelection.selectedFlowID(for: networkSelection.product),
               let flow = proxy?.flows.first(where: { $0.id == selectedID }),
@@ -1220,29 +1274,32 @@ final class MonitorStore: ObservableObject {
     }
     var proxy: ProxySnapshot? {
         guard live else { return nil }
-        return freshProxy(in: snapshot, at: now)
+        return freshProxy(in: effectiveSnapshot, at: effectiveNow)
     }
     var proxyError: String? {
         if let error { return error }
-        if let message = snapshot?.proxyError { return message }
-        if let value = snapshot?.proxy, now.timeIntervalSince1970 - value.observedAt > 30 {
+        if let message = effectiveSnapshot?.proxyError { return message }
+        if let value = effectiveSnapshot?.proxy, effectiveNow.timeIntervalSince1970 - value.observedAt > 30 {
             return "网络样本已过期，等待后台更新"
         }
         return nil
     }
-    var live: Bool {
-        guard let s = snapshot else { return false }
-        let elapsed = now.timeIntervalSince1970 - s.capturedAt
-        return error == nil && s.health.state == "running" && MonitorSnapshotTiming.isCurrent(capturedAt: s.capturedAt, now: now.timeIntervalSince1970)
+    private func evaluateLive(snapshot s: MonitorSnapshot?, at timestamp: Double, errorPresent: Bool) -> Bool {
+        guard let s else { return false }
+        let elapsed = timestamp - s.capturedAt
+        return !errorPresent && s.health.state == "running" && MonitorSnapshotTiming.isCurrent(capturedAt: s.capturedAt, now: timestamp)
             && (s.health.heartbeatAge ?? 99) + elapsed <= 30
+    }
+    var live: Bool {
+        evaluateLive(snapshot: effectiveSnapshot, at: effectiveNow.timeIntervalSince1970, errorPresent: error != nil)
     }
     var proxyFresh: Bool {
         proxy != nil
     }
     var heroTitle: String {
-        guard snapshot != nil else { return error == nil ? "正在连接监控" : "暂时无法读取" }
+        guard effectiveSnapshot != nil else { return error == nil ? "正在连接监控" : "暂时无法读取" }
         guard live else { return "监控状态待检查" }
-        switch snapshot?.health.mode {
+        switch effectiveSnapshot?.health.mode {
         case "ACTIVE": return "授权会话监控中"
         case "GUARD": return "后台警戒中"
         default: return "运行模式待确认"
@@ -1265,6 +1322,218 @@ final class MonitorStore: ObservableObject {
         if p.flows.contains(where: { $0.policy == "mismatch" }) { return "发现差异" }
         if p.flows.allSatisfy({ $0.association == "correlated" && $0.policy == "match" }) { return "样本匹配" }
         return "部分待确认"
+    }
+
+    private static func hasMeaningfulSnapshotChange(from old: MonitorSnapshot, to new: MonitorSnapshot, at evalTime: Double) -> Bool {
+        if old.health.state != new.health.state
+            || old.health.mode != new.health.mode
+            || old.health.pid != new.health.pid
+            || old.health.started != new.health.started
+            || old.health.detail != new.health.detail
+            || old.health.alerts != new.health.alerts {
+            return true
+        }
+        if old.installed != new.installed
+            || old.autoStart != new.autoStart
+            || old.keepAlive != new.keepAlive
+            || old.hasBaseline != new.hasBaseline
+            || old.stderrBytes != new.stderrBytes
+            || old.logPath != new.logPath
+            || old.backendVersion != new.backendVersion
+            || old.monitoredApps != new.monitoredApps
+            || old.proxyError != new.proxyError
+            || old.eventError != new.eventError
+            || old.targetDiscovery != new.targetDiscovery {
+            return true
+        }
+        if !processesEqual(old.processes, new.processes, at: evalTime) { return true }
+        if old.events != new.events { return true }
+        if !proxyEqual(old.proxy, new.proxy) { return true }
+        if !vpnSupervisionEqual(old.vpnSupervision, new.vpnSupervision) { return true }
+        if !channelSupervisionEqual(old.channelSupervision, new.channelSupervision, at: evalTime) { return true }
+        return false
+    }
+
+    private static func validityMatches(_ lhs: Double?, _ rhs: Double?, at now: Double) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            let aValid = a.isFinite && a > now
+            let bValid = b.isFinite && b > now
+            return aValid == bValid
+        default: return false
+        }
+    }
+
+    private static func processesEqual(_ lhs: [WatchedProcess], _ rhs: [WatchedProcess], at evalTime: Double) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.id != b.id || a.pid != b.pid || a.started != b.started || a.kind != b.kind
+                || a.authorized != b.authorized || a.runtimeRole != b.runtimeRole
+                || a.serviceName != b.serviceName || a.roleEvidence != b.roleEvidence
+                || a.uid != b.uid || a.startSeconds != b.startSeconds
+                || a.startMicroseconds != b.startMicroseconds || a.matchReason != b.matchReason
+                || a.matchRootReason != b.matchRootReason || a.matchParent != b.matchParent
+                || a.matchRoot != b.matchRoot {
+                return false
+            }
+            if !protectionEqual(a.protection, b.protection, at: evalTime) { return false }
+        }
+        return true
+    }
+
+    private static func protectionEqual(_ lhs: ProcessProtectionModel?, _ rhs: ProcessProtectionModel?, at evalTime: Double) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            return a.state == b.state
+                && a.reason_code == b.reason_code
+                && a.producer_boot_id == b.producer_boot_id
+                && a.executor_boot_id == b.executor_boot_id
+                && a.policy_version == b.policy_version
+                && validityMatches(a.valid_until, b.valid_until, at: evalTime)
+                && a.audit_identity_digest == b.audit_identity_digest
+                && a.command_seq == b.command_seq
+                && a.permit_generation == b.permit_generation
+                && a.vpn_epoch == b.vpn_epoch
+        default: return false
+        }
+    }
+
+    private static func proxyEqual(_ lhs: ProxySnapshot?, _ rhs: ProxySnapshot?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            return a.entryState == b.entryState
+                && a.entryReason == b.entryReason
+                && a.entrySource == b.entrySource
+                && a.endpoint == b.endpoint
+                && a.listenerPID == b.listenerPID
+                && a.listenerPath == b.listenerPath
+                && a.apiState == b.apiState
+                && a.apiReason == b.apiReason
+                && a.mode == b.mode
+                && a.coversProxy == b.coversProxy
+                && a.expectedGroup == b.expectedGroup
+                && a.expectedNode == b.expectedNode
+                && a.selectedNode == b.selectedNode
+                && a.globalNode == b.globalNode
+                && a.pinned == b.pinned
+                && a.selectionChanged == b.selectionChanged
+                && a.listenerStarted == b.listenerStarted
+                && a.flows == b.flows
+                && observationEqual(a.connectionObservation, b.connectionObservation)
+        default: return false
+        }
+    }
+
+    private static func observationEqual(_ lhs: ConnectionObservation?, _ rhs: ConnectionObservation?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            return a.schema == b.schema
+                && a.complete == b.complete
+                && a.collectorState == b.collectorState
+                && a.targetCount == b.targetCount
+                && a.parsedCount == b.parsedCount
+                && a.acceptedCount == b.acceptedCount
+                && a.correlatedCount == b.correlatedCount
+                && a.unconfirmedCount == b.unconfirmedCount
+                && a.dropped == b.dropped
+                && a.detail == b.detail
+                && a.uiFilteredCount == b.uiFilteredCount
+                && a.uiDropped == b.uiDropped
+        default: return false
+        }
+    }
+
+    private static func vpnSupervisionEqual(_ lhs: VpnSupervisionSnapshotModel?, _ rhs: VpnSupervisionSnapshotModel?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            return a.network_backend == b.network_backend
+                && a.requires_migration == b.requires_migration
+                && a.expectation == b.expectation
+                && a.unavailable_reason == b.unavailable_reason
+                && a.vpn_match == b.vpn_match
+        default: return false
+        }
+    }
+
+    private static func liveEgressEqual(_ lhs: LiveEgressModel?, _ rhs: LiveEgressModel?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            return a.ip == b.ip
+                && a.country == b.country
+                && a.city == b.city
+                && a.asn == b.asn
+                && a.is_hosting == b.is_hosting
+                && a.vpn_mode == b.vpn_mode
+                && a.selected_node == b.selected_node
+                && a.proxy_chain == b.proxy_chain
+                && a.context_id == b.context_id
+                && a.vpn_epoch_id == b.vpn_epoch_id
+        default: return false
+        }
+    }
+
+    private static func channelSupervisionEqual(_ lhs: ChannelMonitorSnapshot?, _ rhs: ChannelMonitorSnapshot?, at evalTime: Double) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case (let a?, let b?):
+            guard a.producer_boot_id == b.producer_boot_id,
+                  a.saved_policy_version == b.saved_policy_version,
+                  a.executor_boot_id == b.executor_boot_id,
+                  liveEgressEqual(a.live_egress, b.live_egress),
+                  a.families.count == b.families.count else {
+                return false
+            }
+            for (key, famA) in a.families {
+                guard let famB = b.families[key], familyStateEqual(famA, famB, at: evalTime) else {
+                    return false
+                }
+            }
+            return true
+        default: return false
+        }
+    }
+
+    private static func familyStateEqual(_ a: FamilyChannelMonitorState, _ b: FamilyChannelMonitorState, at evalTime: Double) -> Bool {
+        return a.producer_boot_id == b.producer_boot_id
+            && a.family == b.family
+            && a.session_id == b.session_id
+            && a.saved_policy_version == b.saved_policy_version
+            && a.applied_policy_version == b.applied_policy_version
+            && a.policy_sync_state == b.policy_sync_state
+            && a.policy_sync_label_zh == b.policy_sync_label_zh
+            && a.permit_generation == b.permit_generation
+            && a.command_seq == b.command_seq
+            && a.permit_state == b.permit_state
+            && a.display_state == b.display_state
+            && a.display_label_zh == b.display_label_zh
+            && a.reason_code == b.reason_code
+            && a.process_preserved == b.process_preserved
+            && a.process_execution_state == b.process_execution_state
+            && a.process_disposition_action == b.process_disposition_action
+            && a.process_disposition_receipt == b.process_disposition_receipt
+            && a.previous_process_disposition_receipts == b.previous_process_disposition_receipts
+            && a.active_member_pids == b.active_member_pids
+            && a.active_members == b.active_members
+            && a.local_proxy_ready == b.local_proxy_ready
+            && a.system_extension_active == b.system_extension_active
+            && a.active_flows_count == b.active_flows_count
+            && a.terminated_flows_count == b.terminated_flows_count
+            && a.blocked_new_connections == b.blocked_new_connections
+            && a.local_proxy_port == b.local_proxy_port
+            && validityMatches(a.valid_until, b.valid_until, at: evalTime)
+            && validityMatches(a.blocked_evidence_valid_until, b.blocked_evidence_valid_until, at: evalTime)
+            && a.backend == b.backend
+            && a.vpn_epoch == b.vpn_epoch
+            && a.coverage_scope == b.coverage_scope
+            && a.unmanaged_member_pids == b.unmanaged_member_pids
+            && a.sandbox_ready == b.sandbox_ready
+            && a.vpn_match == b.vpn_match
     }
 }
 

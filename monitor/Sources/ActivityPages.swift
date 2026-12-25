@@ -9,6 +9,19 @@ enum RuntimeMonitorSubtab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct SnapshotSampleStamp: View {
+    @ObservedObject var sampleClock: MonitorSampleClock
+    let color: Color
+
+    var body: some View {
+        if let capturedAt = sampleClock.snapshotCapturedAt {
+            Text(tr("采样 \(timeText(capturedAt))"))
+                .font(WatchTypography.monoSmall)
+                .foregroundStyle(color)
+        }
+    }
+}
+
 struct RuntimeConnectionsAndEventsPage: View {
     @ObservedObject var store: MonitorStore
     let p: Palette
@@ -298,11 +311,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.text)
                     Spacer()
-                    if let snap = store.snapshot {
-                        Text(tr("采样 \(timeText(snap.capturedAt))"))
-                            .font(WatchTypography.monoSmall)
-                            .foregroundStyle(p.secondary)
-                    }
+                    SnapshotSampleStamp(sampleClock: store.sampleClock, color: p.secondary)
                 }
                 Text(tr("Seatbelt 受控网关 (127.0.0.1:\(seatbeltPort)) 与上游分流底座保持常亮待命；点击上方「受控启动」或从「启动与账号」拉起应用后，此处将实时列出 TCP/UDP 流与内核 audit_token 进程树。"))
                     .font(WatchTypography.monoSmall)
@@ -795,7 +804,7 @@ struct EventTimelinePage: View {
             await loadHistory(reset: true)
             for await _ in updates {
                 guard !Task.isCancelled else { return }
-                if store.automatic && !showingOlder && !loading { await loadHistory(reset: true) }
+                if !showingOlder && !loading { await loadHistory(reset: true) }
             }
         }
         .sheet(isPresented: $showOperationLog) {

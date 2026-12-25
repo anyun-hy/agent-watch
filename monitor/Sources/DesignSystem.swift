@@ -466,7 +466,6 @@ struct Surface<Content: View>: View {
                 RoundedRectangle(cornerRadius: 10)
                     .strokeBorder(p.border.opacity(p.dark ? 0.92 : 0.85), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(p.dark ? 0.16 : 0.032), radius: 5, x: 0, y: 1.5)
     }
 }
 
@@ -825,27 +824,6 @@ struct EmptyState: View {
     }
 }
 
-/// Compact controls share a fixed icon slot so the spinner never shifts the label.
-struct AutomaticRefreshControl: View {
-    @Binding var automatic: Bool
-    let p: Palette
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(tr("自动检测与刷新"))
-                .font(WatchTypography.small)
-                .foregroundStyle(p.secondary)
-            Toggle(tr("自动检测环境并刷新后台数据"), isOn: $automatic)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-        }
-        .fixedSize()
-        .padding(.horizontal, 4)
-        .help(tr("自动更新环境、DNS、WebRTC 与后台数据；关闭后后台守护仍继续运行。"))
-    }
-}
-
 struct RefreshActionLabel: View {
     let title: String
     let loading: Bool
@@ -913,16 +891,10 @@ struct EnvironmentDetectionControl: View {
 #if compiler(>=6.2)
 @available(macOS 26.0, *)
 private struct MonitorRefreshToolbar26: ToolbarContent {
-    @Binding var automatic: Bool
     let refreshing: Bool
-    let p: Palette
     let action: () -> Void
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .automatic) {
-            AutomaticRefreshControl(automatic: $automatic, p: p)
-        }.sharedBackgroundVisibility(.hidden)
-        ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) {
             BackgroundRefreshControl(refreshing: refreshing, action: action)
                 .keyboardShortcut("r", modifiers: .command)
@@ -933,15 +905,10 @@ private struct MonitorRefreshToolbar26: ToolbarContent {
 #endif
 
 private struct MonitorRefreshToolbarCompat: ToolbarContent {
-    @Binding var automatic: Bool
     let refreshing: Bool
-    let p: Palette
     let action: () -> Void
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .automatic) {
-            AutomaticRefreshControl(automatic: $automatic, p: p)
-        }
         ToolbarItem(placement: .primaryAction) {
             BackgroundRefreshControl(refreshing: refreshing, action: action)
                 .keyboardShortcut("r", modifiers: .command)
@@ -953,27 +920,21 @@ private struct MonitorRefreshToolbarCompat: ToolbarContent {
 extension View {
     @ViewBuilder
     func monitorRefreshToolbar(
-        automatic: Binding<Bool>,
         refreshing: Bool,
-        p: Palette,
         action: @escaping () -> Void
     ) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             self.toolbar {
                 MonitorRefreshToolbar26(
-                    automatic: automatic,
                     refreshing: refreshing,
-                    p: p,
                     action: action
                 )
             }
         } else {
             self.toolbar {
                 MonitorRefreshToolbarCompat(
-                    automatic: automatic,
                     refreshing: refreshing,
-                    p: p,
                     action: action
                 )
             }
@@ -981,9 +942,7 @@ extension View {
         #else
         self.toolbar {
             MonitorRefreshToolbarCompat(
-                automatic: automatic,
                 refreshing: refreshing,
-                p: p,
                 action: action
             )
         }

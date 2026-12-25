@@ -39,33 +39,28 @@ enum SnapshotRunner {
         }
     }
 
-    private struct ProducerIdentity {
+    private struct ProducerIdentity: Decodable {
         let pid: UInt32
         let uid: UInt32
         let startSeconds: UInt64
         let startMicroseconds: UInt32
         let executable: String
 
-        init?(raw: [String: Any]) {
-            guard let pid = SnapshotRunner.uint32Value(raw["pid"]),
-                  let uid = SnapshotRunner.uint32Value(raw["uid"]),
-                  let startSeconds = SnapshotRunner.uint64Value(raw["start_seconds"]),
-                  let startMicroseconds = SnapshotRunner.uint32Value(raw["start_microseconds"]),
-                  let executable = raw["executable"] as? String,
-                  pid > 1,
-                  pid <= UInt32(Int32.max),
-                  startSeconds > 0,
-                  startMicroseconds < 1_000_000,
-                  executable.hasPrefix("/"),
-                  executable.utf8.count <= 16_384,
-                  !executable.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
-                return nil
-            }
-            self.pid = pid
-            self.uid = uid
-            self.startSeconds = startSeconds
-            self.startMicroseconds = startMicroseconds
-            self.executable = executable
+        enum CodingKeys: String, CodingKey {
+            case pid, uid
+            case startSeconds = "start_seconds"
+            case startMicroseconds = "start_microseconds"
+            case executable
+        }
+
+        var isValid: Bool {
+            pid > 1
+                && pid <= UInt32(Int32.max)
+                && startSeconds > 0
+                && startMicroseconds < 1_000_000
+                && executable.hasPrefix("/")
+                && executable.utf8.count <= 16_384
+                && !executable.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         }
 
         var matchesRunningProcess: Bool {
@@ -83,24 +78,96 @@ enum SnapshotRunner {
         }
     }
 
+    private struct LiveProducerIdentity: Decodable {
+        let pid: UInt32
+        let uid: UInt32
+        let startSeconds: UInt64
+        let startMicroseconds: UInt32
+        let executablePath: String
+
+        enum CodingKeys: String, CodingKey {
+            case pid, uid
+            case startSeconds = "start_seconds"
+            case startMicroseconds = "start_microseconds"
+            case executablePath = "executable_path"
+        }
+
+        func matches(_ producer: ProducerIdentity) -> Bool {
+            pid == producer.pid
+                && uid == producer.uid
+                && startSeconds == producer.startSeconds
+                && startMicroseconds == producer.startMicroseconds
+                && executablePath == producer.executable
+        }
+    }
+
+    private struct SnapshotEnvelope: Decodable {
+        let producer: ProducerIdentity
+        let snapshot: MonitorSnapshot
+
+        enum CodingKeys: String, CodingKey {
+            case schema, producer, snapshot
+        }
+
+        private enum EnvelopeError: Error {
+            case invalidHeader
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            guard try container.decode(Int.self, forKey: .schema) == 1 else {
+                throw EnvelopeError.invalidHeader
+            }
+            let producer = try container.decode(ProducerIdentity.self, forKey: .producer)
+            guard producer.isValid, producer.uid == getuid(), producer.matchesRunningProcess else {
+                throw EnvelopeError.invalidHeader
+            }
+            self.producer = producer
+            self.snapshot = try container.decode(MonitorSnapshot.self, forKey: .snapshot)
+        }
+    }
+
+    private struct ManagedVpnRuntimeEnvelope: Decodable {
+        let mode: String?
+        let updatedAt: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case mode
+            case updatedAt = "updated_at"
+        }
+    }
+
+    private struct LiveChannelFrameEnvelope: Decodable {
+        let producerIdentity: LiveProducerIdentity
+        let channel: ChannelMonitorSnapshot
+        let vpnSupervision: VpnSupervisionSnapshotModel?
+
+        enum CodingKeys: String, CodingKey {
+            case producerIdentity = "producer_identity"
+            case vpnSupervision = "vpn_supervision"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            producerIdentity = try container.decode(LiveProducerIdentity.self, forKey: .producerIdentity)
+            vpnSupervision = try container.decodeIfPresent(VpnSupervisionSnapshotModel.self, forKey: .vpnSupervision)
+            channel = try ChannelMonitorSnapshot(from: decoder)
+        }
+    }
+
     static func tryReadDirectSnapshot(now: Double = Date().timeIntervalSince1970) -> MonitorSnapshot? {
         guard now.isFinite else { return nil }
         let watchRoot = resolveWatchRoot()
         let snapshotURL = watchRoot.appendingPathComponent("state/runtime-snapshot.json")
+        let decoder = JSONDecoder()
         guard let bytes = readRegularFileBounded(at: snapshotURL, maxBytes: maxSnapshotBytes),
-              let top = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
-              intValue(top["schema"]) == 1,
-              let producerRaw = top["producer"] as? [String: Any],
-              let producer = ProducerIdentity(raw: producerRaw),
-              producer.uid == getuid(),
-              producer.matchesRunningProcess,
-              var snapshotObj = top["snapshot"] as? [String: Any],
-              let capturedAt = doubleValue(snapshotObj["capturedAt"]),
-              capturedAt.isFinite else {
+              let envelope = try? decoder.decode(SnapshotEnvelope.self, from: bytes),
+              envelope.snapshot.capturedAt.isFinite else {
             return nil
         }
 
-        let elapsed = now - capturedAt
+        var snapshot = envelope.snapshot
+        let elapsed = now - snapshot.capturedAt
         guard (-2.0...30.0).contains(elapsed) else {
             return nil
         }
@@ -111,88 +178,78 @@ enum SnapshotRunner {
         // was updated more recently than snapshot.proxy.observedAt.
         let managedRuntimeURL = watchRoot.appendingPathComponent("state/managed-vpn-runtime.json")
         if let runtimeBytes = readRegularFileBounded(at: managedRuntimeURL, maxBytes: 256 * 1024),
-           let runtimeObj = (try? JSONSerialization.jsonObject(with: runtimeBytes)) as? [String: Any],
-           (runtimeObj["mode"] as? String) == "managed",
-           let runtimeUpdatedAt = doubleValue(runtimeObj["updated_at"]) {
-            let proxyObj = snapshotObj["proxy"] as? [String: Any]
-            let snapEntrySource = proxyObj?["entrySource"] as? String
-            let snapObservedAt = doubleValue(proxyObj?["observedAt"]) ?? 0
+           let runtime = try? decoder.decode(ManagedVpnRuntimeEnvelope.self, from: runtimeBytes),
+           runtime.mode == "managed",
+           let runtimeUpdatedAt = runtime.updatedAt {
+            let snapEntrySource = snapshot.proxy?.entrySource
+            let snapObservedAt = snapshot.proxy?.observedAt ?? 0
             if snapEntrySource != "managed-vpn" || runtimeUpdatedAt > snapObservedAt {
                 return nil
             }
         }
 
-        let heartbeatAge = max(0.0, elapsed)
-        if var healthObj = snapshotObj["health"] as? [String: Any] {
-            healthObj["heartbeatAge"] = heartbeatAge
-            snapshotObj["health"] = healthObj
-        } else {
-            return nil
-        }
+        snapshot.health.heartbeatAge = max(0.0, elapsed)
 
-        mergeLiveChannelSupervision(
+        guard mergeLiveChannelSupervision(
             watchRoot: watchRoot,
-            producer: producer,
+            producer: envelope.producer,
             now: now,
-            snapshotObj: &snapshotObj
-        )
-        snapshotObj.removeValue(forKey: "channelEvents")
-
-        guard JSONSerialization.isValidJSONObject(snapshotObj),
-              let normalized = try? JSONSerialization.data(withJSONObject: snapshotObj) else {
+            decoder: decoder,
+            snapshot: &snapshot
+        ) else {
             return nil
         }
-        return try? JSONDecoder().decode(MonitorSnapshot.self, from: normalized)
+        return snapshot
     }
 
     private static func mergeLiveChannelSupervision(
         watchRoot: URL,
         producer: ProducerIdentity,
         now: Double,
-        snapshotObj: inout [String: Any]
-    ) {
+        decoder: JSONDecoder,
+        snapshot: inout MonitorSnapshot
+    ) -> Bool {
         let frameURL = watchRoot.appendingPathComponent("state/channel-supervision.json")
-        guard let bytes = readRegularFileBounded(at: frameURL, maxBytes: maxSnapshotBytes),
-              var liveFrame = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
-              let liveId = liveFrame["producer_identity"] as? [String: Any],
-              uint32Value(liveId["pid"]) == producer.pid,
-              uint32Value(liveId["uid"]) == producer.uid,
-              uint64Value(liveId["start_seconds"]) == producer.startSeconds,
-              uint32Value(liveId["start_microseconds"]) == producer.startMicroseconds,
-              (liveId["executable_path"] as? String) == producer.executable,
-              let liveAt = doubleValue(liveFrame["captured_at"]),
-              liveAt.isFinite,
-              (-2.0...30.0).contains(now - liveAt) else {
-            return
+        guard let bytes = readRegularFileBounded(at: frameURL, maxBytes: maxSnapshotBytes) else {
+            var info = stat()
+            return lstat(frameURL.path, &info) != 0 && errno == ENOENT
+        }
+        guard let liveFrame = try? decoder.decode(LiveChannelFrameEnvelope.self, from: bytes) else {
+            return false
+        }
+        guard liveFrame.producerIdentity.matches(producer),
+              liveFrame.channel.captured_at.isFinite,
+              (-2.0...30.0).contains(now - liveFrame.channel.captured_at) else {
+            return true
         }
 
-        let snapSup = snapshotObj["channelSupervision"] as? [String: Any]
-        let snapBoot = (snapSup?["producer_boot_id"] as? String) ?? ""
-        let liveBoot = (liveFrame["producer_boot_id"] as? String) ?? ""
-        let snapSeq = uint64Value(snapSup?["snapshot_seq"]) ?? 0
-        let liveSeq = uint64Value(liveFrame["snapshot_seq"]) ?? 0
-        let snapAt = doubleValue(snapSup?["captured_at"]) ?? 0.0
+        let snapSup = snapshot.channelSupervision
+        let snapBoot = snapSup?.producer_boot_id ?? ""
+        let liveBoot = liveFrame.channel.producer_boot_id
+        let snapSeq = snapSup?.snapshot_seq ?? 0
+        let liveSeq = liveFrame.channel.snapshot_seq
+        let snapAt = snapSup?.captured_at ?? 0.0
+        let liveAt = liveFrame.channel.captured_at
 
         let liveEgressChanged: Bool = {
-            guard let liveEgress = liveFrame["live_egress"] as? [String: Any] else {
+            guard let liveEgress = liveFrame.channel.live_egress else {
                 return false
             }
-            guard let snapEgress = snapSup?["live_egress"] as? [String: Any] else {
+            guard let snapEgress = snapSup?.live_egress else {
                 return true
             }
-            return !NSDictionary(dictionary: liveEgress).isEqual(to: snapEgress)
+            return liveEgress != snapEgress
         }()
 
         let fresher = snapSup == nil
             || liveBoot != snapBoot
             || liveSeq > snapSeq
             || (liveSeq == snapSeq && (liveAt > snapAt || liveEgressChanged))
-        guard fresher else { return }
+        guard fresher else { return true }
 
-        liveFrame.removeValue(forKey: "events")
-        let vpnSupervision = liveFrame.removeValue(forKey: "vpn_supervision") ?? NSNull()
-        snapshotObj["channelSupervision"] = liveFrame
-        snapshotObj["vpnSupervision"] = vpnSupervision
+        snapshot.channelSupervision = liveFrame.channel
+        snapshot.vpnSupervision = liveFrame.vpnSupervision
+        return true
     }
 
     private static func resolveWatchRoot() -> URL {
@@ -250,38 +307,5 @@ enum SnapshotRunner {
         guard ok, totalRead <= maxBytes else { return nil }
         buffer.count = totalRead
         return buffer
-    }
-
-    private static func intValue(_ any: Any?) -> Int? {
-        if let n = any as? Int { return n }
-        if let n = any as? NSNumber { return n.intValue }
-        return nil
-    }
-
-    private static func uint32Value(_ any: Any?) -> UInt32? {
-        if let n = any as? UInt32 { return n }
-        if let n = any as? Int, n >= 0, n <= Int(UInt32.max) { return UInt32(n) }
-        if let n = any as? NSNumber {
-            let v = n.int64Value
-            if v >= 0 && v <= Int64(UInt32.max) { return UInt32(v) }
-        }
-        return nil
-    }
-
-    private static func uint64Value(_ any: Any?) -> UInt64? {
-        if let n = any as? UInt64 { return n }
-        if let n = any as? Int, n >= 0 { return UInt64(n) }
-        if let n = any as? NSNumber {
-            let v = n.int64Value
-            if v >= 0 { return UInt64(v) }
-            return n.uint64Value
-        }
-        return nil
-    }
-
-    private static func doubleValue(_ any: Any?) -> Double? {
-        if let d = any as? Double { return d }
-        if let n = any as? NSNumber { return n.doubleValue }
-        return nil
     }
 }

@@ -279,14 +279,14 @@ struct ConnectionGraphView: View {
         return serverTarget.title
     }
     private var shouldAnimate: Bool {
-        display.canAnimate && !reduceMotion && !isGatewayBlocked
+        store.page == .network && display.canAnimate && !reduceMotion && !isGatewayBlocked
     }
     private var serverTarget: ServerTargetPresentation {
         ServerTargetPresentation(
             product: selectedProduct,
             flow: graph.flow,
             reference: display.isHistorical ? sample?.reference : store.reference(for: graph.flow),
-            now: display.isHistorical ? (sample?.referenceCapturedAt ?? sample?.observedAt ?? 0) : store.now.timeIntervalSince1970,
+            now: display.isHistorical ? (sample?.referenceCapturedAt ?? sample?.observedAt ?? 0) : store.evaluationNow.timeIntervalSince1970,
             historical: display.isHistorical
         )
     }
@@ -312,7 +312,7 @@ struct ConnectionGraphView: View {
         }
         if selectedProduct == .claude,
            let ev = store.switcher.sessionDisplayEvidence,
-           !ev.isStale(at: store.now.timeIntervalSince1970),
+           !ev.isStale(at: store.evaluationNow.timeIntervalSince1970),
            ev.session.phase == "locked" {
             return true
         }
@@ -1064,7 +1064,7 @@ struct ConnectionGraphView: View {
             c1: CGPoint(x: c1Right + bend1, y: topY),
             c2: CGPoint(x: c2Left - bend1, y: midY),
             tone: cliTone,
-            animated: codeGraph != nil && shouldAnimate,
+            animated: codeGraph?.flow != nil && shouldAnimate,
             showsArrow: cliTone != .idleDashed
         )
 
@@ -1076,7 +1076,7 @@ struct ConnectionGraphView: View {
             c1: CGPoint(x: c1Right + bend1, y: botY),
             c2: CGPoint(x: c2Left - bend1, y: midY),
             tone: desktopTone,
-            animated: desktopGraph != nil && shouldAnimate,
+            animated: desktopGraph?.flow != nil && shouldAnimate,
             showsArrow: desktopTone != .idleDashed
         )
 
@@ -1088,7 +1088,7 @@ struct ConnectionGraphView: View {
                 c1: CGPoint(x: c1Right + bend1, y: 115),
                 c2: CGPoint(x: c2Left - bend1, y: midY),
                 tone: mgTone,
-                animated: managedGraph != nil && shouldAnimate,
+                animated: managedGraph?.flow != nil && shouldAnimate,
                 showsArrow: mgTone != .idleDashed
             )
         }
@@ -1732,37 +1732,14 @@ private struct FlowRibbon: View {
     private var shouldAnimate: Bool { animate && isSolidLit && appActive && windowVisible }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 4.0, paused: !shouldAnimate)) { context in
-            let progress = shouldAnimate
-                ? CGFloat((context.date.timeIntervalSinceReferenceDate * 0.24).truncatingRemainder(dividingBy: 1))
-                : 0
-            ZStack(alignment: .topLeading) {
-                if tone == .cutoffRed {
-                    path.stroke(tint.opacity(dark ? 0.20 : 0.14), style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                    path.stroke(tint.opacity(0.88), style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [5, 4]))
-                } else if isSolidLit {
-                    path.stroke(tint.opacity(dark ? 0.14 : 0.10), style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                    path.stroke(
-                        tint.opacity(shouldAnimate ? (dark ? 0.42 : 0.46) : (dark ? 0.78 : 0.85)),
-                        style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
-                    )
-                    if shouldAnimate {
-                        movingMarks(progress: progress)
-                    }
-                } else {
-                    path.stroke(
-                        secondary.opacity(dark ? 0.34 : 0.40),
-                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 5])
-                    )
+        Group {
+            if shouldAnimate {
+                TimelineView(.animation(minimumInterval: 1.0 / 4.0, paused: false)) { context in
+                    let progress = CGFloat((context.date.timeIntervalSinceReferenceDate * 0.24).truncatingRemainder(dividingBy: 1))
+                    ribbonContent(progress: progress)
                 }
-                if showsArrow {
-                    let angle = atan2(end.y - control.y, end.x - control.x) * 180 / .pi
-                    Image(systemName: tone == .cutoffRed ? "xmark" : "chevron.right")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle((isSolidLit || tone == .cutoffRed) ? tint : secondary.opacity(0.55))
-                        .rotationEffect(.degrees(tone == .cutoffRed ? 0 : angle))
-                        .position(end)
-                }
+            } else {
+                ribbonContent(progress: 0)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -1775,6 +1752,37 @@ private struct FlowRibbon: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
             windowVisible = Self.hasVisibleWindow()
+        }
+    }
+
+    private func ribbonContent(progress: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            if tone == .cutoffRed {
+                path.stroke(tint.opacity(dark ? 0.20 : 0.14), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                path.stroke(tint.opacity(0.88), style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [5, 4]))
+            } else if isSolidLit {
+                path.stroke(tint.opacity(dark ? 0.14 : 0.10), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                path.stroke(
+                    tint.opacity(shouldAnimate ? (dark ? 0.42 : 0.46) : (dark ? 0.78 : 0.85)),
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                )
+                if shouldAnimate {
+                    movingMarks(progress: progress)
+                }
+            } else {
+                path.stroke(
+                    secondary.opacity(dark ? 0.34 : 0.40),
+                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 5])
+                )
+            }
+            if showsArrow {
+                let angle = atan2(end.y - control.y, end.x - control.x) * 180 / .pi
+                Image(systemName: tone == .cutoffRed ? "xmark" : "chevron.right")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle((isSolidLit || tone == .cutoffRed) ? tint : secondary.opacity(0.55))
+                    .rotationEffect(.degrees(tone == .cutoffRed ? 0 : angle))
+                    .position(end)
+            }
         }
     }
 

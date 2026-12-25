@@ -43,13 +43,19 @@ final class MonitorPublicationObserver {
     private let root: URL
     private let files: [String: MonitorPublications]
     private let directories: [URL]
+    private let debounceInterval: TimeInterval
     private let onChange: (MonitorPublications) -> Void
+    private let queue = DispatchQueue(label: "io.local.watchpanel.publication-observer", qos: .utility)
     private var watches: [URL: Watch] = [:]
+    private var pendingPublications: MonitorPublications = []
+    private var flushWorkItem: DispatchWorkItem?
 
     init(root: URL, files: [String: MonitorPublications] = MonitorPublications.files,
+         debounceInterval: TimeInterval = 0,
          onChange: @escaping (MonitorPublications) -> Void) {
         self.root = root
         self.files = files
+        self.debounceInterval = max(0, debounceInterval)
         var parents = Set([root.deletingLastPathComponent(), root])
         for name in files.keys {
             var directory = root
@@ -63,8 +69,10 @@ final class MonitorPublicationObserver {
     }
 
     func start() -> Bool {
-        reconcile()
-        return watches[root.deletingLastPathComponent()] != nil
+        queue.sync {
+            reconcile()
+            return watches[root.deletingLastPathComponent()] != nil
+        }
     }
 
     private func reconcile(_ hint: MonitorPublications = []) {
@@ -79,7 +87,30 @@ final class MonitorPublicationObserver {
                 changed.formUnion(publication)
             }
         }
-        if !changed.isEmpty { onChange(changed) }
+        if !changed.isEmpty { scheduleDelivery(changed) }
+    }
+
+    private func scheduleDelivery(_ changed: MonitorPublications) {
+        if debounceInterval <= 0 {
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange(changed)
+            }
+            return
+        }
+        pendingPublications.formUnion(changed)
+        guard flushWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.flushWorkItem = nil
+            let batch = self.pendingPublications
+            self.pendingPublications = []
+            guard !batch.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.onChange(batch)
+            }
+        }
+        flushWorkItem = work
+        queue.asyncAfter(deadline: .now() + debounceInterval, execute: work)
     }
 
     private func bind(_ url: URL, publication: MonitorPublications) -> Bool {
@@ -99,7 +130,7 @@ final class MonitorPublicationObserver {
         guard fd >= 0 else { return old != nil }
         guard fstat(fd, &info) == 0 else { close(fd); return old != nil }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-            eventMask: [.write, .delete, .rename, .revoke], queue: .main)
+            eventMask: [.write, .delete, .rename, .revoke], queue: queue)
         watches[url] = Watch(device: info.st_dev, inode: info.st_ino, contents: Contents(info), source: source)
         source.setCancelHandler { close(fd) }
         source.setRegistrationHandler { [weak self] in self?.reconcile() }
@@ -111,5 +142,8 @@ final class MonitorPublicationObserver {
         return true
     }
 
-    deinit { for watch in watches.values { watch.source.cancel() } }
+    deinit {
+        flushWorkItem?.cancel()
+        for watch in watches.values { watch.source.cancel() }
+    }
 }

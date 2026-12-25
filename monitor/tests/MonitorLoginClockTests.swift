@@ -9,10 +9,9 @@ struct MonitorLoginClockTests {
             guard value else { fputs("FAIL: \\(message)\\n", stderr); exit(1) }
         }
         let monitor = MonitorStore()
-        monitor.automatic = false
         let tick = Date(timeIntervalSince1970: 1_792_900_000)
         monitor.advanceClock(at: tick)
-        expect(monitor.switcher.loginClock == tick, "disabled automatic refresh still advances login freshness clock")
+        expect(monitor.switcher.loginClock == tick, "clock event advances login freshness clock")
         monitor.advanceClock(at: tick.addingTimeInterval(2))
         expect(monitor.switcher.loginClock == tick.addingTimeInterval(2), "each clock event advances login clock without AX work")
         let denied = WatchNotificationAccess.classify(.denied, alert: .disabled, style: .none)
