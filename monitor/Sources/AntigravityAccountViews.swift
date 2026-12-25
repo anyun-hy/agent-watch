@@ -1152,15 +1152,15 @@ private struct AntigravitySlotCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            hasAccountIdentity ? p.surface : p.background.opacity(0.55),
+            hasAccountIdentity ? p.surface : p.elevated.opacity(0.65),
             in: RoundedRectangle(cornerRadius: 13, style: .continuous)
         )
         .overlay {
             if hasAccountIdentity {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(
-                        isCurrentActive ? p.blue.opacity(0.65) : p.border.opacity(p.dark ? 0.85 : 0.45),
-                        lineWidth: isCurrentActive ? 1.25 : 0.5
+                        isCurrentActive ? p.blue.opacity(0.65) : p.border,
+                        lineWidth: isCurrentActive ? 1.25 : 0.6
                     )
             } else {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)

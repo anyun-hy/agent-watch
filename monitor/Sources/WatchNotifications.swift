@@ -4,6 +4,7 @@ import UserNotifications
 
 extension Notification.Name {
     static let watchNotificationPermissionChanged = Notification.Name("watchNotificationPermissionChanged")
+    static let watchPageDidSwitch = Notification.Name("watchPageDidSwitch")
 }
 
 /// System permission is separate from the Watch notification-mode setting.

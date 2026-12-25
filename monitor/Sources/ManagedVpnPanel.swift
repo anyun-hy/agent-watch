@@ -110,10 +110,8 @@ struct VpnNodesPage: View {
                     managedWorkspace
                 }
             }
-            .id(workspaceTab)
-            .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
+            .animation(nil, value: workspaceTab)
         }
-        .animation(WatchMotion.content(reduceMotion: reduceMotion), value: workspaceTab)
         .padding(.top, 16)
         .onAppear {
             if !didInitializeTab {
@@ -215,7 +213,11 @@ struct VpnNodesPage: View {
             modeTabPill(mode: .managed, title: "独立内置 VPN 隧道")
         }
         .padding(3)
-        .background(p.controlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(p.elevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(p.border, lineWidth: 0.6)
+        )
     }
 
     @ViewBuilder

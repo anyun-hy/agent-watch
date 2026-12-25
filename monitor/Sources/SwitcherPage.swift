@@ -32,7 +32,15 @@ struct SwitcherPage: View {
     @Namespace private var policyTabNamespace
     @AppStorage("returnToOverviewAfterSwitch") private var returnToOverviewAfterSwitch = true
     @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
-    @AppStorage("accountsWorkspacePlatformTab") private var accountsPlatformTab = "claude"
+    @State private var heroContainerWidth: CGFloat = 1000
+
+    private var compactHeroStack: Bool {
+        heroContainerWidth > 1 && heroContainerWidth < 882
+    }
+
+    private var sideBySideInstancesMaxWidth: CGFloat {
+        min(560, max(420, floor((heroContainerWidth - 12) * 0.5)))
+    }
     @State private var showEnvironmentAdjustment = false
     @State private var showSettings = false
     @State private var policyProduct: MonitoredProduct = .claude
@@ -147,8 +155,19 @@ struct SwitcherPage: View {
                 }
             }
             .onChange(of: store.busy) { _, busy in
-                if !busy, store.hasUnsavedSettings, !store.failure {
+                if section == .protection, !busy, store.hasUnsavedSettings, !store.failure {
                     schedulePolicyAutoSave(immediate: true)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .watchPageDidSwitch)) { note in
+                guard section == .protection, (note.object as? Page) != .protection else { return }
+                autoSaveTask?.cancel()
+                autoSaveTask = nil
+                if store.hasUnsavedSettings && !store.busy {
+                    Task {
+                        await store.save()
+                        await store.refreshBackground()
+                    }
                 }
             }
             .onDisappear {
@@ -614,35 +633,45 @@ struct SwitcherPage: View {
                     let checks = AtlasCheckGroups(rows: result.rows, historical: historical)
                     let resolvedCC = exitGeoCountryCode(result)
                     VStack(alignment: .leading, spacing: 10) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .top, spacing: 12) {
-                                EnvironmentAtlasPlate(result: result, p: p, historical: historical,
-                                                      previousObserved: store.previousEnvironment?.observed_at,
-                                                      compact: true,
-                                                      geoCountryCode: resolvedCC,
-                                                      geoCoordinate: exitGeoCoordinate(result),
-                                                      geoCity: exitGeoCity(result),
-                                                      ispSummary: exitIspSummary(result),
-                                                      nativeBadge: exitNativeBadge(result),
-                                                      liveEgress: monitor?.liveEgress,
-                                                      syncingEnvironment: store.readingEnvironment,
-                                                      leakChecks: leakChecks)
-                                    .frame(minWidth: 450, maxWidth: .infinity)
-                                controlledInstancesDeck.frame(minWidth: 420, maxWidth: 560)
+                        Group {
+                            if compactHeroStack {
+                                VStack(spacing: 12) {
+                                    EnvironmentAtlasPlate(result: result, p: p, historical: historical,
+                                                          previousObserved: store.previousEnvironment?.observed_at,
+                                                          compact: true,
+                                                          geoCountryCode: resolvedCC,
+                                                          geoCoordinate: exitGeoCoordinate(result),
+                                                          geoCity: exitGeoCity(result),
+                                                          ispSummary: exitIspSummary(result),
+                                                          nativeBadge: exitNativeBadge(result),
+                                                          liveEgress: monitor?.liveEgress,
+                                                          syncingEnvironment: store.readingEnvironment,
+                                                          leakChecks: leakChecks)
+                                    controlledInstancesDeck
+                                }
+                            } else {
+                                HStack(alignment: .top, spacing: 12) {
+                                    EnvironmentAtlasPlate(result: result, p: p, historical: historical,
+                                                          previousObserved: store.previousEnvironment?.observed_at,
+                                                          compact: true,
+                                                          geoCountryCode: resolvedCC,
+                                                          geoCoordinate: exitGeoCoordinate(result),
+                                                          geoCity: exitGeoCity(result),
+                                                          ispSummary: exitIspSummary(result),
+                                                          nativeBadge: exitNativeBadge(result),
+                                                          liveEgress: monitor?.liveEgress,
+                                                          syncingEnvironment: store.readingEnvironment,
+                                                          leakChecks: leakChecks)
+                                        .frame(maxWidth: .infinity)
+                                    controlledInstancesDeck.frame(maxWidth: sideBySideInstancesMaxWidth)
+                                }
                             }
-                            VStack(spacing: 12) {
-                                EnvironmentAtlasPlate(result: result, p: p, historical: historical,
-                                                      previousObserved: store.previousEnvironment?.observed_at,
-                                                      compact: true,
-                                                      geoCountryCode: resolvedCC,
-                                                      geoCoordinate: exitGeoCoordinate(result),
-                                                      geoCity: exitGeoCity(result),
-                                                      ispSummary: exitIspSummary(result),
-                                                      nativeBadge: exitNativeBadge(result),
-                                                      liveEgress: monitor?.liveEgress,
-                                                      syncingEnvironment: store.readingEnvironment,
-                                                      leakChecks: leakChecks)
-                                controlledInstancesDeck
+                        }
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.width
+                        } action: { width in
+                            if width > 1, abs(heroContainerWidth - width) >= 0.5 {
+                                heroContainerWidth = width
                             }
                         }
                         if historical && monitor?.liveEgress == nil {
@@ -664,16 +693,26 @@ struct SwitcherPage: View {
                     }
                 }
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 12) {
-                        coldStartEgressPlate
-                            .frame(minWidth: 450, maxWidth: .infinity)
-                        controlledInstancesDeck
-                            .frame(minWidth: 420, maxWidth: 560)
+                Group {
+                    if compactHeroStack {
+                        VStack(spacing: 12) {
+                            coldStartEgressPlate
+                            controlledInstancesDeck
+                        }
+                    } else {
+                        HStack(alignment: .top, spacing: 12) {
+                            coldStartEgressPlate
+                                .frame(maxWidth: .infinity)
+                            controlledInstancesDeck
+                                .frame(maxWidth: sideBySideInstancesMaxWidth)
+                        }
                     }
-                    VStack(spacing: 12) {
-                        coldStartEgressPlate
-                        controlledInstancesDeck
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { width in
+                    if width > 1, abs(heroContainerWidth - width) >= 0.5 {
+                        heroContainerWidth = width
                     }
                 }
             }
@@ -1111,7 +1150,7 @@ struct SwitcherPage: View {
         }()
 
         return Button {
-            accountsPlatformTab = product.workspaceTabRawValue
+            UserDefaults.standard.set(product.workspaceTabRawValue, forKey: "accountsWorkspacePlatformTab")
             navigate(.accounts)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -2311,6 +2350,11 @@ struct EnvironmentCheckTile: View {
                 updateHover()
             }
             .popover(isPresented: popoverBinding, arrowEdge: .trailing) { popoverDetails }
+            .onReceive(NotificationCenter.default.publisher(for: .watchPageDidSwitch)) { _ in
+                if presentation.isPresented || previewTask != nil || closeTask != nil {
+                    dismiss()
+                }
+            }
             .onExitCommand(perform: dismiss)
             .onDisappear(perform: dismiss)
     }

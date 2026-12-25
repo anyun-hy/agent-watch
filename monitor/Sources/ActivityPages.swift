@@ -133,10 +133,8 @@ struct RuntimeConnectionsAndEventsPage: View {
                             proxyParametersWorkbench
                         }
                     }
-                    .id(activeSubtab)
-                    .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
+                    .animation(nil, value: activeSubtab)
                 }
-                .animation(WatchMotion.content(reduceMotion: reduceMotion), value: activeSubtab)
             }
         }
         .onChange(of: initialSubtab) { _, newValue in

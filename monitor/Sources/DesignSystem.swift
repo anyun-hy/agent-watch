@@ -171,8 +171,8 @@ final class WatchThemePreferences: ObservableObject, @unchecked Sendable {
 struct Palette: Equatable {
     let dark: Bool
 
-    /// Clean grouped page canvas (`#F2F2F7` light / `#131316` dark).
-    var background: Color { color(0x131316, 0xF2F2F7) }
+    /// Pure unified page canvas (`#FFFFFF` light / `#131316` dark) contrasting cleanly against the vibrancy sidebar.
+    var background: Color { color(0x131316, 0xFFFFFF) }
 
     /// Translucent sidebar fallback (live sidebar uses native macOS vibrancy/glass).
     var sidebar: Color { dark ? Color(red: 0.149, green: 0.149, blue: 0.169, opacity: 0.78) : Color(red: 0.988, green: 0.988, blue: 0.996, opacity: 0.78) }
@@ -180,8 +180,8 @@ struct Palette: Equatable {
     /// Pure solid content cards (`#FFFFFF` light / `#1D1D20` dark).
     var surface: Color { color(0x1D1D20, 0xFFFFFF) }
 
-    /// Whisper-light nested fill for inner strips/table headers (visibly distinct from outer ground).
-    var elevated: Color { color(0x25262B, 0xF6F7FA) }
+    /// Cool-neutral nested fill (`#F5F6FA` light / `#25262B` dark) for inner sub-rows, tracks, and table headers.
+    var elevated: Color { color(0x25262B, 0xF5F6FA) }
 
     /// Low-alpha control track / hover / input fill.
     var controlFill: Color {
@@ -202,15 +202,15 @@ struct Palette: Equatable {
     /// Unified solid surface for the topology card (eliminates muddy blue-grey tint slab).
     var graphBackground: Color { surface }
 
-    /// Hairline separator (`0.5pt`, low alpha).
+    /// Crisp slate hairline (`0.5pt - 0.6pt`, low alpha).
     var border: Color {
         dark ? Color.white.opacity(0.11)
-             : Color(red: 60/255, green: 60/255, blue: 67/255, opacity: 0.12)
+             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.105)
     }
 
     var borderStrong: Color {
         dark ? Color.white.opacity(0.20)
-             : Color(red: 60/255, green: 60/255, blue: 67/255, opacity: 0.22)
+             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.20)
     }
 
     var text: Color { color(0xF5F5F7, 0x1D1D1F) }
@@ -263,19 +263,22 @@ struct Surface<Content: View>: View {
 }
 
 extension View {
-    /// Unified Apple grouped-content card elevation: pure opaque surface, continuous corners,
-    /// soft dual ambient shadow, and zero 1pt grey borders (with a subtle 0.5pt rim in Dark Mode).
+    /// Unified Apple macOS card surface on pure white / dark canvas: opaque surface, continuous corners,
+    /// crisp `0.6pt` hairline outline, and subtle ambient lift shadow.
     func watchCardSurface(_ p: Palette, cornerRadius: CGFloat = 16) -> some View {
         self
             .background(p.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
-                if p.dark {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
-                }
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        p.dark
+                            ? Color.white.opacity(0.085)
+                            : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.105),
+                        lineWidth: 0.6
+                    )
             }
-            .shadow(color: Color.black.opacity(p.dark ? 0.36 : 0.045), radius: 1.5, x: 0, y: 1)
-            .shadow(color: Color.black.opacity(p.dark ? 0.24 : 0.045), radius: 11, x: 0, y: 4)
+            .shadow(color: Color.black.opacity(p.dark ? 0.36 : 0.032), radius: 1.5, x: 0, y: 1)
+            .shadow(color: Color.black.opacity(p.dark ? 0.24 : 0.040), radius: 9, x: 0, y: 3)
     }
 }
 

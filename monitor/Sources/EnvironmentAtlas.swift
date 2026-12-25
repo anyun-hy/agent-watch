@@ -22,6 +22,7 @@ struct EnvironmentAtlasPlate: View {
 
     @State private var ipCopied = false
     @State private var ipMasked = false
+    @State private var stackMapVertically = false
 
     private var egress: EnvironmentCheckRow? { result.rows.first { $0.id == "egress" } }
     private var ipHistoryRow: EnvironmentCheckRow? { result.rows.first { $0.id == "ip_history" } }
@@ -175,28 +176,39 @@ struct EnvironmentAtlasPlate: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
-                    exitPlate.frame(minWidth: compact ? 260 : 280, maxWidth: .infinity)
-                    AtlasRegionPlate(
-                        code: countryCode,
-                        city: effectiveCity,
-                        coordinate: geoCoordinate,
-                        historical: historical && activeLiveEgress == nil,
-                        p: p
-                    )
-                    .frame(width: compact ? 250 : 300)
+            Group {
+                if stackMapVertically {
+                    VStack(spacing: 0) {
+                        exitPlate
+                        AtlasRegionPlate(
+                            code: countryCode,
+                            city: effectiveCity,
+                            coordinate: geoCoordinate,
+                            historical: historical && activeLiveEgress == nil,
+                            p: p
+                        )
+                        .frame(height: 170)
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        exitPlate.frame(maxWidth: .infinity)
+                        AtlasRegionPlate(
+                            code: countryCode,
+                            city: effectiveCity,
+                            coordinate: geoCoordinate,
+                            historical: historical && activeLiveEgress == nil,
+                            p: p
+                        )
+                        .frame(maxWidth: compact ? 250 : 300)
+                    }
                 }
-                VStack(spacing: 0) {
-                    exitPlate
-                    AtlasRegionPlate(
-                        code: countryCode,
-                        city: effectiveCity,
-                        coordinate: geoCoordinate,
-                        historical: historical && activeLiveEgress == nil,
-                        p: p
-                    )
-                    .frame(height: 170)
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                let width = proxy.size.width
+                return width > 1 && width < (compact ? 510 : 580)
+            } action: { shouldStack in
+                if stackMapVertically != shouldStack {
+                    stackMapVertically = shouldStack
                 }
             }
             Divider()

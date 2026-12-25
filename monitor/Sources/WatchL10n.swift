@@ -211,6 +211,9 @@ final class WatchDisplayPreferences: ObservableObject, @unchecked Sendable {
     static func syncLaunchLanguageDefaults() {
         clearLegacyAppAppleLanguagesOverride()
         _ = WatchLanguage.refreshSystemLanguageCache()
+        DispatchQueue.global(qos: .utility).async {
+            WatchL10n.prewarm()
+        }
     }
 
     private static func clearLegacyAppAppleLanguagesOverride() {
@@ -277,15 +280,8 @@ enum WatchL10n {
     private static var dynamicCacheCurrent: [String: String] = [:]
     private static var dynamicCachePrevious: [String: String] = [:]
     private static var dynamicCacheLang: WatchLanguage = .zhHans
-    private static let reverseLock = NSLock()
-    private static var cachedReverseToZhHans: [String: String]?
 
-    private static func reverseCanonicalZhHans(_ raw: String) -> String? {
-        reverseLock.lock()
-        if let map = cachedReverseToZhHans {
-            reverseLock.unlock()
-            return map[raw]
-        }
+    private static let reverseToZhHans: [String: String] = {
         var map: [String: String] = [:]
         map.reserveCapacity(GeneratedL10nCatalog.enExact.count * 3)
         for dict in [
@@ -300,9 +296,17 @@ enum WatchL10n {
                 }
             }
         }
-        cachedReverseToZhHans = map
-        reverseLock.unlock()
-        return map[raw]
+        return map
+    }()
+
+    static func prewarm() {
+        GeneratedL10nCatalog.prewarm()
+        _ = reverseToZhHans.count
+    }
+
+    @inline(__always)
+    private static func reverseCanonicalZhHans(_ raw: String) -> String? {
+        reverseToZhHans[raw]
     }
 
     private static let zhHantTermPairs: [(String, String)] = [
@@ -363,34 +367,79 @@ enum WatchL10n {
         return mutable as String
     }
 
+    static func resolve(_ key: WatchL10nKey, to targetLang: WatchLanguage? = nil) -> String {
+        let lang = targetLang ?? WatchDisplayPreferences.shared.effectiveLanguage
+        switch key.payload {
+        case .preformattedZh(let zh):
+            return lang == .zhHans ? zh : translate(zh, to: lang)
+        case .literal(let lit):
+            guard !lit.isEmpty else { return lit }
+            if lang == .zhHans { return lit }
+            if let hit = GeneratedL10nCatalog.exact(lit, lang: lang) {
+                return hit
+            }
+            return translate(lit, to: lang)
+        case .interpolated(let templateKey, let fallbackZh, let args):
+            if lang == .zhHans { return fallbackZh }
+            if let tpl = GeneratedL10nCatalog.template(templateKey, lang: lang) {
+                let translatedArgs = args.map { arg in
+                    (!arg.isEmpty && containsCJK(arg)) ? translate(arg, to: lang) : arg
+                }
+                return GeneratedL10nCatalog.substitutePlaceholders(tpl, args: translatedArgs)
+            }
+            return translate(fallbackZh, to: lang)
+        }
+    }
+
     static func translate(_ raw: String, to targetLang: WatchLanguage? = nil) -> String {
         guard !raw.isEmpty else { return raw }
         let lang = targetLang ?? WatchDisplayPreferences.shared.effectiveLanguage
-        if lang == .zhHans {
-            if let canonical = reverseCanonicalZhHans(raw) {
-                return canonical
-            }
-            return raw
-        }
-        let sourceKey: String
-        if containsCJK(raw) {
-            sourceKey = reverseCanonicalZhHans(raw) ?? raw
-        } else if let canonical = reverseCanonicalZhHans(raw) {
-            sourceKey = canonical
-        } else {
+        let (hasCJK, hasLetters) = classifyText(raw)
+
+        // Pure digits, IPs, ports, timestamps, and punctuation never require translation in any locale.
+        if !hasCJK && !hasLetters {
             return raw
         }
 
+        if lang == .zhHans {
+            if hasCJK { return raw }
+            return reverseCanonicalZhHans(raw) ?? raw
+        }
+
+        // 1. Lock-free O(1) direct exact catalog lookup before touching any lock or reverse table.
+        if hasCJK, let exactHit = GeneratedL10nCatalog.exact(raw, lang: lang) {
+            return exactHit
+        }
+
+        // 2. Non-CJK text (English tokens, hostnames, or pre-localized strings from another locale):
+        // resolve completely lock-free via static reverse table before touching dynamic cache lock.
+        let sourceKey: String
+        if hasCJK {
+            sourceKey = raw
+        } else {
+            if lang == .en {
+                return raw
+            }
+            guard let canonical = reverseCanonicalZhHans(raw) else {
+                return raw
+            }
+            if let exactHit = GeneratedL10nCatalog.exact(canonical, lang: lang) {
+                return exactHit
+            }
+            sourceKey = canonical
+        }
+
+        // 3. Direct O(1) dynamic cache lookup for CJK composite / template strings.
         cacheLock.lock()
         if dynamicCacheLang != lang {
             dynamicCacheCurrent.removeAll(keepingCapacity: true)
             dynamicCachePrevious.removeAll(keepingCapacity: true)
             dynamicCacheLang = lang
-        } else if let cached = dynamicCacheCurrent[sourceKey] {
+        } else if let cached = dynamicCacheCurrent[raw] {
             cacheLock.unlock()
             return cached
-        } else if let older = dynamicCachePrevious[sourceKey] {
-            dynamicCacheCurrent[sourceKey] = older
+        } else if let older = dynamicCachePrevious[raw] {
+            dynamicCacheCurrent[raw] = older
             cacheLock.unlock()
             return older
         }
@@ -404,15 +453,35 @@ enum WatchL10n {
                 dynamicCachePrevious = dynamicCacheCurrent
                 dynamicCacheCurrent.removeAll(keepingCapacity: true)
             }
-            dynamicCacheCurrent[sourceKey] = resolved
+            dynamicCacheCurrent[raw] = resolved
         }
         cacheLock.unlock()
         return resolved
     }
 
-    private static func containsCJK(_ s: String) -> Bool {
+    @inline(__always)
+    fileprivate static func classifyText(_ s: String) -> (hasCJK: Bool, hasLetters: Bool) {
+        var hasCJK = false
+        var hasLetters = false
         for scalar in s.unicodeScalars {
-            if (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value) {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) || (0xF900...0xFAFF).contains(v) {
+                hasCJK = true
+                if hasLetters { break }
+            } else if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v)
+                || (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v)
+                || (v >= 0xC0 && scalar.properties.isAlphabetic) {
+                hasLetters = true
+                if hasCJK { break }
+            }
+        }
+        return (hasCJK, hasLetters)
+    }
+
+    fileprivate static func containsCJK(_ s: String) -> Bool {
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) || (0xF900...0xFAFF).contains(v) {
                 return true
             }
         }
@@ -425,29 +494,20 @@ enum WatchL10n {
             return exact
         }
 
-        // 2. Bundle .lproj lookup if available
-        if let bundle = WatchDisplayPreferences.shared.localizedBundle(for: lang) {
-            let sentinel = "\u{0007}__NOT_FOUND__\u{0007}"
-            let hit = bundle.localizedString(forKey: raw, value: sentinel, table: nil)
-            if hit != sentinel && hit != raw {
-                return hit
-            }
-        }
-
-        // 3. Compiled regex template patterns (recursively translating captured arguments)
+        // 2. Zero-regex first/last-scalar indexed literal template slicing
         if let patterned = GeneratedL10nCatalog.matchTemplate(raw, lang: lang, recurse: { sub in
-            sub == raw ? sub : translate(sub, to: lang)
+            (sub == raw || !containsCJK(sub)) ? sub : translate(sub, to: lang)
         }) {
             return patterned
         }
 
-        // 4. Multi-line / composite separator fallback (`\n`, ` · `, `　`, `；`, `：`)
+        // 3. Multi-line / composite separator fallback (`\n`, ` · `, `　`, `；`, `：`)
         for sep in ["\n", " · ", "　", "；"] {
             if raw.contains(sep) {
                 let parts = raw.components(separatedBy: sep)
                 if parts.count > 1 {
                     let mapped = parts.map { part in
-                        part.isEmpty ? part : translate(part, to: lang)
+                        (part.isEmpty || !containsCJK(part)) ? part : translate(part, to: lang)
                     }
                     let joined = mapped.joined(separator: sep)
                     if joined != raw {
@@ -461,12 +521,21 @@ enum WatchL10n {
             let lhs = String(raw[..<colonRange.lowerBound])
             let rhs = String(raw[colonRange.upperBound...])
             if !lhs.isEmpty && !rhs.isEmpty {
-                let tl = translate(lhs, to: lang)
-                let trhs = translate(rhs, to: lang)
+                let tl = containsCJK(lhs) ? translate(lhs, to: lang) : lhs
+                let trhs = containsCJK(rhs) ? translate(rhs, to: lang) : rhs
                 if tl != lhs || trhs != rhs {
                     let outColon = (lang == .en || lang == .ko) ? ": " : "："
                     return tl + outColon + trhs
                 }
+            }
+        }
+
+        // 4. Bundle .lproj lookup if available
+        if let bundle = WatchDisplayPreferences.shared.localizedBundle(for: lang) {
+            let sentinel = "\u{0007}__NOT_FOUND__\u{0007}"
+            let hit = bundle.localizedString(forKey: raw, value: sentinel, table: nil)
+            if hit != sentinel && hit != raw {
+                return hit
             }
         }
 
@@ -479,6 +548,91 @@ enum WatchL10n {
     }
 }
 
+struct WatchL10nKey: ExpressibleByStringLiteral, ExpressibleByStringInterpolation {
+    fileprivate enum Payload {
+        case literal(String)
+        case preformattedZh(String)
+        case interpolated(templateKey: String, fallbackZh: String, args: [String])
+    }
+
+    fileprivate let payload: Payload
+
+    init(stringLiteral value: String) {
+        self.payload = .literal(value)
+    }
+
+    init(stringInterpolation: StringInterpolation) {
+        if stringInterpolation.args.isEmpty {
+            self.payload = .literal(stringInterpolation.fallbackZh)
+        } else if stringInterpolation.isZhHansFastPath {
+            self.payload = .preformattedZh(stringInterpolation.fallbackZh)
+        } else {
+            self.payload = .interpolated(
+                templateKey: stringInterpolation.templateKey,
+                fallbackZh: stringInterpolation.fallbackZh,
+                args: stringInterpolation.args
+            )
+        }
+    }
+
+    struct StringInterpolation: StringInterpolationProtocol {
+        fileprivate let isZhHansFastPath: Bool
+        fileprivate var templateKey: String = ""
+        fileprivate var fallbackZh: String = ""
+        fileprivate var args: [String] = []
+
+        init(literalCapacity: Int, interpolationCount: Int) {
+            let isZh = WatchDisplayPreferences.shared.effectiveLanguage == .zhHans
+            self.isZhHansFastPath = isZh
+            let cap = max(0, literalCapacity) + max(0, interpolationCount) * 8
+            self.fallbackZh.reserveCapacity(cap)
+            if !isZh && interpolationCount > 0 {
+                self.templateKey.reserveCapacity(max(0, literalCapacity) + interpolationCount * 3)
+                self.args.reserveCapacity(interpolationCount)
+            }
+        }
+
+        mutating func appendLiteral(_ literal: String) {
+            fallbackZh.append(literal)
+            if !isZhHansFastPath {
+                templateKey.append(literal)
+            }
+        }
+
+        mutating func appendInterpolation(_ value: String) {
+            recordArg(value)
+        }
+
+        mutating func appendInterpolation(_ value: Substring) {
+            recordArg(String(value))
+        }
+
+        mutating func appendInterpolation<T: CustomStringConvertible>(_ value: T) {
+            recordArg(value.description)
+        }
+
+        @_disfavoredOverload
+        mutating func appendInterpolation<T>(_ value: T) {
+            recordArg(String(describing: value))
+        }
+
+        private mutating func recordArg(_ str: String) {
+            fallbackZh.append(str)
+            if !isZhHansFastPath {
+                let idx = args.count
+                templateKey.append("{\(idx)}")
+                args.append(str)
+            }
+        }
+    }
+}
+
+@inline(__always)
+func tr(_ key: WatchL10nKey) -> String {
+    WatchL10n.resolve(key)
+}
+
+@_disfavoredOverload
 @inline(__always)
 func tr(_ text: String) -> String {
     WatchL10n.translate(text)

@@ -174,10 +174,8 @@ struct NetworkPanoramaPage: View {
                     leakForensicsModule
                 }
             }
-            .id(store.panoramaFocus)
-            .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
+            .animation(nil, value: store.panoramaFocus)
         }
-        .animation(WatchMotion.content(reduceMotion: reduceMotion), value: store.panoramaFocus)
     }
 
     private var focusAndLookupRow: some View {

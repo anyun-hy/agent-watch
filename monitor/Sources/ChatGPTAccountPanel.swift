@@ -114,7 +114,11 @@ struct AccountsPlatformSwitcherBar: View {
             }
         }
         .padding(5)
-        .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(p.elevated, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(p.border, lineWidth: 0.6)
+        )
         .task(id: activation) {
             if store.chatGPTAccounts != nil && store.antigravityAccounts != nil {
                 try? await Task.sleep(nanoseconds: 200_000_000)
@@ -188,12 +192,20 @@ struct AccountsPlatformSwitcherBar: View {
                     if !reduceMotion {
                         RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .fill(p.surface)
-                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.075), radius: 2.5, x: 0, y: 1)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .strokeBorder(p.border.opacity(0.8), lineWidth: 0.5)
+                            )
+                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.06), radius: 2.5, x: 0, y: 1)
                             .matchedGeometryEffect(id: "accountsPlatformRailThumb", in: platformRailNamespace)
                     } else {
                         RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .fill(p.surface)
-                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.075), radius: 2.5, x: 0, y: 1)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .strokeBorder(p.border.opacity(0.8), lineWidth: 0.5)
+                            )
+                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.06), radius: 2.5, x: 0, y: 1)
                     }
                 }
             }

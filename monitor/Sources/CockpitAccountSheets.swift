@@ -275,7 +275,6 @@ struct CockpitAccountWorkspaceView: View {
     var onOpenAntigravityProtectionSettings: (() -> Void)? = nil
     var onFinishedSwitch: (() -> Void)? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("accountsWorkspacePlatformTab") private var rawTab = "claude"
 
     private var activeTab: AccountsWorkspacePlatformTab {
@@ -283,37 +282,41 @@ struct CockpitAccountWorkspaceView: View {
     }
 
     var body: some View {
+        let currentTab = activeTab
         VStack(alignment: .leading, spacing: 11) {
             AccountsPlatformSwitcherBar(store: store, monitor: monitor, p: p)
 
             Group {
-                switch activeTab {
-                case .claude:
-                    claudePanel
-                case .chatgpt:
-                    chatGPTPanel
-                case .antigravity:
-                    AntigravityAccountPanel(
-                        store: store,
-                        monitor: monitor,
-                        presence: presence,
-                        managedEntryControl: managedEntryControl,
-                        p: p,
-                        onOpenProtectionSettings: {
-                            if let onOpenAntigravityProtectionSettings {
-                                onOpenAntigravityProtectionSettings()
-                            } else {
-                                onOpenProtectionSettings?(.antigravity)
-                            }
-                        },
-                        onFinishedSwitch: onFinishedSwitch
-                    )
-                }
+                platformPanel(for: currentTab)
             }
-            .id(activeTab)
-            .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
+            .animation(nil, value: currentTab)
         }
-        .animation(WatchMotion.content(reduceMotion: reduceMotion), value: activeTab)
+    }
+
+    @ViewBuilder
+    private func platformPanel(for tab: AccountsWorkspacePlatformTab) -> some View {
+        switch tab {
+        case .claude:
+            claudePanel
+        case .chatgpt:
+            chatGPTPanel
+        case .antigravity:
+            AntigravityAccountPanel(
+                store: store,
+                monitor: monitor,
+                presence: presence,
+                managedEntryControl: managedEntryControl,
+                p: p,
+                onOpenProtectionSettings: {
+                    if let onOpenAntigravityProtectionSettings {
+                        onOpenAntigravityProtectionSettings()
+                    } else {
+                        onOpenProtectionSettings?(.antigravity)
+                    }
+                },
+                onFinishedSwitch: onFinishedSwitch
+            )
+        }
     }
 
     private var claudePanel: some View {
@@ -1644,15 +1647,15 @@ private struct CockpitSlotCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            hasAccountIdentity ? p.surface : p.background.opacity(0.55),
+            hasAccountIdentity ? p.surface : p.elevated.opacity(0.65),
             in: RoundedRectangle(cornerRadius: 13, style: .continuous)
         )
         .overlay {
             if hasAccountIdentity {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(
-                        isCurrentActive ? p.blue.opacity(0.65) : p.border.opacity(p.dark ? 0.85 : 0.45),
-                        lineWidth: isCurrentActive ? 1.25 : 0.5
+                        isCurrentActive ? p.blue.opacity(0.65) : p.border,
+                        lineWidth: isCurrentActive ? 1.25 : 0.6
                     )
             } else {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)

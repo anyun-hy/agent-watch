@@ -12,10 +12,16 @@ struct MonitorView: View {
     let refreshAction: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var sidebarNamespace
-    @AppStorage("selectedPage") private var savedPage = Page.environment.rawValue
+    @State private var mountedDeckPages: Set<Page> = [.environment]
     @FocusState private var focusedPage: Page?
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var confirmRecoveryAction: GlobalRecoveryKind?
+
+    private static let deckPages: [Page] = [.environment, .switcher, .vpn, .protection, .network]
+
+    private func canonicalDeckPage(for page: Page) -> Page {
+        page == .events ? .network : page
+    }
 
     private enum GlobalRecoveryKind: Identifiable {
         case setup, update, account
@@ -183,48 +189,28 @@ struct MonitorView: View {
                         .padding(.horizontal, 18).padding(.top, 8)
                 }
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if !store.page.isManualCheck {
-                            pageHeader
-                        }
-                        switch store.page {
-                        case .environment:
-                            taskPage(.environment)
-                        case .switcher:
-                            taskPage(.accounts)
-                        case .vpn:
-                            VpnNodesPage(
-                                store: store.managedVpn,
-                                switcher: store.switcher,
-                                p: p,
-                                channelState: store.channelState(for:),
-                                vpnSupervision: store.vpnSupervision,
-                                openEnvironmentSettings: {
-                                    store.panoramaFocus = .all
-                                    selectPage(.environment)
-                                }
-                            )
-                        case .protection:
-                            taskPage(.protection)
-                        case .network:
-                            RuntimeConnectionsAndEventsPage(store: store, p: p, initialSubtab: .flowsAndProcesses)
-                                .id("runtime-flows")
-                        case .events:
-                            RuntimeConnectionsAndEventsPage(store: store, p: p, initialSubtab: .events)
-                                .id("runtime-events")
+                let activeSlot = canonicalDeckPage(for: store.page)
+                ZStack(alignment: .topLeading) {
+                    ForEach(Self.deckPages, id: \.self) { slot in
+                        if mountedDeckPages.contains(slot) || slot == activeSlot {
+                            let isActive = slot == activeSlot
+                            ScrollView {
+                                deckPageContent(for: slot)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 22)
+                                    .padding(.top, 16)
+                                    .padding(.bottom, 20)
+                            }
+                            .watchScrollEdgeEffect()
+                            .opacity(isActive ? 1 : 0)
+                            .allowsHitTesting(isActive)
+                            .accessibilityHidden(!isActive)
+                            .zIndex(isActive ? 1 : 0)
                         }
                     }
-                    .id(store.page)
-                    .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 22)
-                    .padding(.top, 16)
-                    .padding(.bottom, 20)
                 }
                 .id(displayPrefs.revision)
-                .animation(WatchMotion.content(reduceMotion: reduceMotion), value: store.page)
-                .watchScrollEdgeEffect()
+                .animation(nil, value: activeSlot)
                 footer
             }
             .background(p.background)
@@ -242,7 +228,14 @@ struct MonitorView: View {
         .frame(minWidth: 1000, minHeight: 680)
         .background(MainWindowLayoutNormalizer())
         .onAppear {
-            if restoresNavigation { store.page = Page.restored(savedPage) }
+            if restoresNavigation {
+                let raw = UserDefaults.standard.string(forKey: "selectedPage") ?? Page.environment.rawValue
+                let initial = Page.restored(raw)
+                if store.page != initial {
+                    store.page = initial
+                }
+            }
+            mountedDeckPages.insert(canonicalDeckPage(for: store.page))
             if startMonitoring { store.start() }
             Task { await store.refreshNotificationAccess() }
         }
@@ -253,7 +246,22 @@ struct MonitorView: View {
         .onReceive(NotificationCenter.default.publisher(for: .watchNotificationPermissionChanged)) { _ in
             Task { await store.refreshNotificationAccess() }
         }
-        .onChange(of: store.page) { _, page in if restoresNavigation { savedPage = page.rawValue } }
+        .onChange(of: store.page) { _, page in
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            NotificationCenter.default.post(name: .watchPageDidSwitch, object: page)
+            let slot = canonicalDeckPage(for: page)
+            let alreadyMounted = mountedDeckPages.contains(slot)
+            if !alreadyMounted {
+                mountedDeckPages.insert(slot)
+            } else {
+                refreshMountedPageOnReentry(page)
+            }
+            if restoresNavigation {
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
+                }
+            }
+        }
         .sheet(isPresented: $store.showUpdateSheet) {
             AppUpdateCenterSheet(store: store, p: p)
                 .watchDisplayEnvironment()
@@ -309,6 +317,60 @@ struct MonitorView: View {
                     await switcher.refreshBackground(maximumAge: 0)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func deckPageContent(for slot: Page) -> some View {
+        switch slot {
+        case .environment:
+            taskPage(.environment)
+        case .switcher:
+            taskPage(.accounts)
+        case .vpn:
+            VpnNodesPage(
+                store: store.managedVpn,
+                switcher: store.switcher,
+                p: p,
+                channelState: store.channelState(for:),
+                vpnSupervision: store.vpnSupervision,
+                openEnvironmentSettings: {
+                    store.panoramaFocus = .all
+                    selectPage(.environment)
+                }
+            )
+        case .protection:
+            taskPage(.protection)
+        case .network, .events:
+            VStack(alignment: .leading, spacing: 14) {
+                pageHeader
+                RuntimeConnectionsAndEventsPage(
+                    store: store,
+                    p: p,
+                    initialSubtab: store.page == .events ? .events : .flowsAndProcesses
+                )
+            }
+        }
+    }
+
+    private func refreshMountedPageOnReentry(_ page: Page) {
+        switch page {
+        case .vpn:
+            guard !switcher.isFixture else { return }
+            Task { @MainActor in
+                await store.managedVpn.refreshIfNeeded(maxAge: 5.0, yieldForTransition: true)
+            }
+        case .switcher:
+            guard !switcher.isFixture else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                await switcher.refreshChatGPTAccounts(maxAge: 8.0)
+                await switcher.refreshAntigravityAccounts(maxAge: 8.0)
+            }
+        case .network, .events:
+            store.synchronizeNetworkSelection()
+        case .environment, .protection:
+            break
         }
     }
 
@@ -648,7 +710,7 @@ struct MonitorView: View {
         .foregroundStyle(p.secondary)
         .padding(.horizontal, 18)
         .frame(height: 28)
-        .background(p.surface.opacity(p.dark ? 0.65 : 0.72))
+        .background(p.background)
         .overlay(alignment: .top) { Rectangle().fill(p.border).frame(height: 0.5) }
     }
 
