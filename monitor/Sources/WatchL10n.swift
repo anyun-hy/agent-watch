@@ -507,7 +507,7 @@ private struct WatchDisplayEnvironmentModifier: ViewModifier {
             .environment(\.watchLanguageRevision, prefs.revision)
             .preferredColorScheme(themePrefs.preferredColorScheme)
         if resetIdentity {
-            base.id("\(prefs.revision)-\(themePrefs.fontScale.rawValue)")
+            base.id(prefs.revision)
         } else {
             base
         }

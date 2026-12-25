@@ -850,7 +850,7 @@ struct AntigravityAccountState: Codable, Equatable {
     }
 }
 
-struct SwitcherAccountSlot: Decodable, Identifiable {
+struct SwitcherAccountSlot: Decodable, Identifiable, Equatable {
     let id: String
     let stored, current: Bool
     var saved: Bool? = nil
@@ -899,7 +899,7 @@ struct ProductHealthReport: Decodable, Equatable {
     var slot_audit_summary: String? = nil
     var slot_audits: [SlotProfileAuditEntry]? = nil
 }
-struct SwitcherAccountState: Decodable {
+struct SwitcherAccountState: Decodable, Equatable {
     struct LegacyConflict: Decodable, Equatable {
         let code: String
         let message: String
@@ -3982,13 +3982,26 @@ final class SwitcherStore: ObservableObject {
         return .success(okMsg)
     }
 
-    func refreshChatGPTAccounts() async {
+    private var lastChatGPTAccountsReadAt: Date? = nil
+    private var lastAntigravityAccountsReadAt: Date? = nil
+
+    func refreshChatGPTAccounts(maxAge: TimeInterval = 0) async {
         guard loaded, !busy, switchingChatGPTSlot == nil, !isFixture else { return }
+        if maxAge > 0, chatGPTAccounts != nil,
+           let last = lastChatGPTAccountsReadAt,
+           Date().timeIntervalSince(last) < maxAge {
+            return
+        }
         await readChatGPTAccounts()
     }
 
-    func refreshAntigravityAccounts() async {
+    func refreshAntigravityAccounts(maxAge: TimeInterval = 0) async {
         guard !isFixture, switchingAntigravityAccountID == nil else { return }
+        if maxAge > 0, antigravityAccounts != nil,
+           let last = lastAntigravityAccountsReadAt,
+           Date().timeIntervalSince(last) < maxAge {
+            return
+        }
         await readAntigravityAccounts()
     }
 
@@ -4022,10 +4035,17 @@ final class SwitcherStore: ObservableObject {
         if object["product"] as? String == "antigravity",
            let data = try? JSONSerialization.data(withJSONObject: object),
            let state = try? JSONDecoder().decode(AntigravityAccountState.self, from: data) {
-            antigravityAccounts = state
-            antigravityAccountsError = nil
+            lastAntigravityAccountsReadAt = Date()
+            if antigravityAccounts != state {
+                antigravityAccounts = state
+            }
+            if antigravityAccountsError != nil {
+                antigravityAccountsError = nil
+            }
         } else if let err = object["error"] as? String {
-            antigravityAccountsError = err
+            if antigravityAccountsError != err {
+                antigravityAccountsError = err
+            }
         }
     }
 
@@ -4317,13 +4337,19 @@ final class SwitcherStore: ObservableObject {
                     state.accounts[index].login_state = previous.accounts[index].login_state
                 }
             }
-            chatGPTAccounts = state
-            chatGPTAccountsError = nil
-            if let version = state.app_version, !version.isEmpty { chatgptVersion = version }
-            if let build = state.build_version, !build.isEmpty { chatgptBuild = build }
+            lastChatGPTAccountsReadAt = Date()
+            if chatGPTAccounts != state {
+                chatGPTAccounts = state
+            }
+            if chatGPTAccountsError != nil {
+                chatGPTAccountsError = nil
+            }
+            if let version = state.app_version, !version.isEmpty, chatgptVersion != version { chatgptVersion = version }
+            if let build = state.build_version, !build.isEmpty, chatgptBuild != build { chatgptBuild = build }
         } else {
-            chatGPTAccounts = nil
-            chatGPTAccountsError = object?["error"] as? String
+            if chatGPTAccounts != nil { chatGPTAccounts = nil }
+            let nextErr = object?["error"] as? String
+            if chatGPTAccountsError != nextErr { chatGPTAccountsError = nextErr }
         }
     }
 

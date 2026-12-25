@@ -318,6 +318,7 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var messageIsWarning = false
     @Published private(set) var errorMessage: String?
     private var messageClearTask: Task<Void, Never>?
+    private var lastRefreshedAt: Date? = nil
     var onConfigurationPersisted: (() async -> Void)?
 
     init(isFixture: Bool = false) {
@@ -365,15 +366,36 @@ final class ManagedVpnStore: ObservableObject {
     var builtinNodes: [ManagedVpnNode] { nodes.filter(\.isBuiltinService) }
     var customNodes: [ManagedVpnNode] { nodes.filter { !$0.isBuiltinService } }
 
+    func refreshIfNeeded(maxAge: TimeInterval = 5.0, yieldForTransition: Bool = true) async {
+        guard !isFixture else { return }
+        if let last = lastRefreshedAt, Date().timeIntervalSince(last) < maxAge {
+            return
+        }
+        if yieldForTransition && lastRefreshedAt != nil {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            if let last = lastRefreshedAt, Date().timeIntervalSince(last) < maxAge {
+                return
+            }
+        }
+        await refresh()
+    }
+
     func refresh() async {
         guard !isFixture else { return }
         do {
             let data = try await runCommand(["vpn", "status"])
             let decoded = try JSONDecoder().decode(ManagedVpnStatusPayload.self, from: data)
+            lastRefreshedAt = Date()
             applyStatus(decoded)
-            errorMessage = nil
+            if errorMessage != nil {
+                errorMessage = nil
+            }
         } catch {
-            errorMessage = extractErrorMessage(error)
+            let nextErr = extractErrorMessage(error)
+            if errorMessage != nextErr {
+                errorMessage = nextErr
+            }
         }
     }
 
@@ -761,17 +783,28 @@ final class ManagedVpnStore: ObservableObject {
     }
 
     func applyStatus(_ payload: ManagedVpnStatusPayload) {
-        mode = ManagedVpnMode(rawValue: payload.mode) ?? .external
-        relayViaHostVpn = payload.managed_config?.relay_via_host_vpn ?? false
-        activePhysicalInterface = payload.runtime.outbound_interface ?? payload.active_physical_interface
-        activeHostRelay = payload.runtime.host_relay_target ?? payload.active_host_relay
-        runtime = payload.runtime
-        core = payload.core
-        service = payload.service
-        subscriptions = payload.subscriptions ?? []
-        selectedNode = payload.selected_node
-        nodes = payload.nodes
-        externalController = payload.external_controller
+        let nextMode = ManagedVpnMode(rawValue: payload.mode) ?? .external
+        if mode != nextMode { mode = nextMode }
+
+        let nextRelay = payload.managed_config?.relay_via_host_vpn ?? false
+        if relayViaHostVpn != nextRelay { relayViaHostVpn = nextRelay }
+
+        let nextPhys = payload.runtime.outbound_interface ?? payload.active_physical_interface
+        if activePhysicalInterface != nextPhys { activePhysicalInterface = nextPhys }
+
+        let nextHostRelay = payload.runtime.host_relay_target ?? payload.active_host_relay
+        if activeHostRelay != nextHostRelay { activeHostRelay = nextHostRelay }
+
+        if runtime != payload.runtime { runtime = payload.runtime }
+        if core != payload.core { core = payload.core }
+        if service != payload.service { service = payload.service }
+
+        let nextSubs = payload.subscriptions ?? []
+        if subscriptions != nextSubs { subscriptions = nextSubs }
+
+        if selectedNode != payload.selected_node { selectedNode = payload.selected_node }
+        if nodes != payload.nodes { nodes = payload.nodes }
+        if externalController != payload.external_controller { externalController = payload.external_controller }
     }
 
     private func runCommand(_ args: [String], input: Data? = nil) async throws -> Data {

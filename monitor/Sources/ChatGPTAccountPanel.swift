@@ -27,6 +27,8 @@ struct AccountsPlatformSwitcherBar: View {
     var monitor: MonitorStore? = nil
     let p: Palette
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var platformRailNamespace
     @AppStorage("accountsWorkspacePlatformTab") private var rawTab = "claude"
     @State private var activation = 0
 
@@ -112,11 +114,15 @@ struct AccountsPlatformSwitcherBar: View {
             }
         }
         .padding(5)
-        .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.7), lineWidth: 1))
+        .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .task(id: activation) {
-            await store.refreshChatGPTAccounts()
-            await store.refreshAntigravityAccounts()
+            if store.chatGPTAccounts != nil && store.antigravityAccounts != nil {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            await store.refreshChatGPTAccounts(maxAge: 8.0)
+            guard !Task.isCancelled else { return }
+            await store.refreshAntigravityAccounts(maxAge: 8.0)
         }
         .onChange(of: store.loaded) { _, isLoaded in
             if isLoaded {
@@ -141,7 +147,12 @@ struct AccountsPlatformSwitcherBar: View {
     ) -> some View {
         let selected = activeTab == tab
         return Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
+            guard activeTab != tab else { return }
+            if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                withAnimation(anim) {
+                    rawTab = tab.rawValue
+                }
+            } else {
                 rawTab = tab.rawValue
             }
         } label: {
@@ -161,6 +172,7 @@ struct AccountsPlatformSwitcherBar: View {
                 Spacer(minLength: 4)
                 Text(tr(badgeText))
                     .font(WatchTypography.monoMicro.weight(.semibold))
+                    .contentTransition(.numericText())
                     .foregroundStyle(badgeColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -171,14 +183,23 @@ struct AccountsPlatformSwitcherBar: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(selected ? p.borderStrong.opacity(0.85) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .background {
+                if selected {
+                    if !reduceMotion {
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(p.surface)
+                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.075), radius: 2.5, x: 0, y: 1)
+                            .matchedGeometryEffect(id: "accountsPlatformRailThumb", in: platformRailNamespace)
+                    } else {
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(p.surface)
+                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.075), radius: 2.5, x: 0, y: 1)
+                    }
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
     }
 }
 
@@ -280,10 +301,10 @@ struct ProductVersionInlinePill: View {
             .background((needsAttention ? p.amber : p.elevated).opacity(needsAttention ? 0.12 : 0.75), in: RoundedRectangle(cornerRadius: 6))
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder((needsAttention ? p.amber : p.border).opacity(needsAttention ? 0.45 : 0.55), lineWidth: 1)
+                    .strokeBorder((needsAttention ? p.amber : p.border).opacity(0.5), lineWidth: needsAttention ? 0.9 : 0.5)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(needsAttention
               ? tr("检测到多版本副本或可清理的旧版 CLI，点击查看详情并清理")
               : tr("点击查看客户端与 CLI 详细版本与安装路径"))

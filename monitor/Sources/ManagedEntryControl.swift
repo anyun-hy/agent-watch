@@ -5,7 +5,7 @@ import Combine
 final class ManagedEntryControl: ObservableObject {
     typealias Command = @Sendable ([String], TimeInterval) async throws -> Data
 
-    struct Report: Decodable {
+    struct Report: Decodable, Equatable {
         let target: String
         let entry_generated: Bool
         let activation_configured: Bool
@@ -13,7 +13,7 @@ final class ManagedEntryControl: ObservableObject {
         let entry_path: String
     }
 
-    struct State {
+    struct State: Equatable {
         var report: Report?
         var candidateSources: [String] = []
         var busy = false
@@ -43,6 +43,7 @@ final class ManagedEntryControl: ObservableObject {
 
     @Published private var states: [MonitoredProduct: State] = [:]
     private var latest: [MonitoredProduct: UUID] = [:]
+    private var lastRefreshedAt: [MonitoredProduct: Date] = [:]
     private var writing: Set<MonitoredProduct> = []
     private var fixtureEnabled: Set<MonitoredProduct> = []
     let isFixture: Bool
@@ -72,11 +73,16 @@ final class ManagedEntryControl: ObservableObject {
         }
     }
 
-    private func begin(_ product: MonitoredProduct) -> UUID {
+    private func begin(_ product: MonitoredProduct, markBusy: Bool = true) -> UUID {
         let id = UUID()
         latest[product] = id
         let previous = state(for: product)
-        states[product] = State(report: previous.report, candidateSources: previous.candidateSources, busy: true, errorMessage: nil)
+        if markBusy {
+            let next = State(report: previous.report, candidateSources: previous.candidateSources, busy: true, errorMessage: nil)
+            if states[product] != next {
+                states[product] = next
+            }
+        }
         return id
     }
 
@@ -103,19 +109,38 @@ final class ManagedEntryControl: ObservableObject {
         return reply
     }
 
-    func refresh(for product: MonitoredProduct) async {
+    func refresh(for product: MonitoredProduct, force: Bool = false) async {
         guard !Task.isCancelled, !writing.contains(product) else { return }
-        let id = begin(product)
+        let hasCachedReport = states[product]?.report != nil
+        if !force, hasCachedReport,
+           let last = lastRefreshedAt[product],
+           Date().timeIntervalSince(last) < 15.0 {
+            return
+        }
+        if !force && hasCachedReport {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, !writing.contains(product) else { return }
+            if let last = lastRefreshedAt[product], Date().timeIntervalSince(last) < 15.0 {
+                return
+            }
+        }
+        let id = begin(product, markBusy: !hasCachedReport)
         do {
             let state = try await readStatus(for: product)
             try Task.checkCancellation()
             guard latest[product] == id else { return }
-            states[product] = state
+            lastRefreshedAt[product] = Date()
+            if states[product] != state {
+                states[product] = state
+            }
         } catch {
             guard latest[product] == id else { return }
             let previous = state(for: product)
-            states[product] = State(report: previous.report, candidateSources: previous.candidateSources,
-                                    busy: false, errorMessage: Task.isCancelled ? nil : error.localizedDescription)
+            let next = State(report: previous.report, candidateSources: previous.candidateSources,
+                             busy: false, errorMessage: Task.isCancelled ? nil : error.localizedDescription)
+            if states[product] != next {
+                states[product] = next
+            }
         }
     }
 
@@ -146,6 +171,7 @@ final class ManagedEntryControl: ObservableObject {
                 throw InvalidReply("当前应用的入口状态与请求不符，请重新读取。")
             }
             states[product] = state
+            lastRefreshedAt[product] = Date()
             await onConfigurationPersisted?()
             return true
         } catch {

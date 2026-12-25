@@ -199,7 +199,7 @@ struct FirstRunView: View {
             AnyunApexMark(size: 34, color: initialization.allPassed ? p.mint : p.blue, ribbonColor: p.mint)
                 .frame(width: 56, height: 56)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 12) {
                     Text(tr("首次初始化检查")).font(WatchTypography.pageTitle)
@@ -290,7 +290,7 @@ struct FirstRunView: View {
             }
             .padding(14)
             .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.5))
         }
     }
 

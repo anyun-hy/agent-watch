@@ -68,8 +68,8 @@ struct ManagedEntryReadonlyStrip: View {
             Spacer(minLength: 8)
             PageLink(title: hasUnmanagedRunning ? "核对并重新同步入口" : "前往保护与设置", p: p, action: onOpenProtection)
         }
-        .padding(.horizontal, 14).padding(.vertical, 6)
-        .background(p.elevated.opacity(0.24))
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(p.surface)
         .task(id: product) { await control.refresh(for: product) }
     }
 }
@@ -173,7 +173,7 @@ struct ManagedEntryPanel: View {
         .padding(.vertical, 8)
         .background(p.amber.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.amber.opacity(0.3), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.5))
         .padding(.horizontal, 23)
         .padding(.vertical, 4)
     }
@@ -724,19 +724,7 @@ struct ConnectionGraphView: View {
                 .id(selectedProduct)
             }
         }
-        .background {
-            ZStack {
-                p.graphBackground
-                RadialGradient(
-                    colors: [p.blue.opacity(p.dark ? 0.07 : 0.03), .clear],
-                    center: .init(x: 0.55, y: 0.45),
-                    startRadius: 10,
-                    endRadius: 340
-                )
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.8), lineWidth: 1))
+        .watchCardSurface(p, cornerRadius: 16)
         .onAppear {
             store.synchronizeNetworkSelection()
             if let mapped = GraphNodeID.fromFilterKey(selectedFilterNode) {
@@ -771,7 +759,7 @@ struct ConnectionGraphView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .controlSize(.small)
-                .frame(width: 316)
+                .frame(width: 288)
                 .onChange(of: selectedProduct) {
                     store.synchronizeNetworkSelection()
                     if selectedNode == .managed && selectedProduct != .openAI {
@@ -839,13 +827,12 @@ struct ConnectionGraphView: View {
                         Text(tr(topologyGraphCollapsed ? "展开拓扑" : "收起拓扑"))
                             .font(WatchTypography.small.weight(.medium))
                     }
-                    .padding(.horizontal, 9)
-                    .frame(height: 28)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
                     .foregroundStyle(p.text)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                    .background(p.controlFill, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .help(tr(topologyGraphCollapsed ? "展开 2D 实时连接拓扑图" : "收起拓扑画布为单行摘要"))
             }
         }
@@ -914,10 +901,10 @@ struct ConnectionGraphView: View {
         let canvasHeight: CGFloat = hasManaged ? 218 : 174
         return GeometryReader { outer in
             let available = outer.size.width
-            if available < 720 {
+            if available < 760 {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    topologyScene(width: 780, height: canvasHeight)
-                        .frame(width: 780, height: canvasHeight)
+                    topologyScene(width: 820, height: canvasHeight)
+                        .frame(width: 820, height: canvasHeight)
                 }
             } else {
                 topologyScene(width: available, height: canvasHeight)
@@ -929,8 +916,8 @@ struct ConnectionGraphView: View {
 
     @ViewBuilder
     private func topologyScene(width: CGFloat, height: CGFloat) -> some View {
-        let colGap: CGFloat = max(28, min(46, (width - 680) / 3 + 28))
-        let cardW = max(148, min(208, (width - 24 - colGap * 3) / 4))
+        let colGap: CGFloat = max(22, min(42, (width - 720) / 3 + 22))
+        let cardW = max(164, min(220, (width - 24 - colGap * 3) / 4))
         let col1X = 12 + cardW / 2
         let col2X = col1X + cardW + colGap
         let col3X = col2X + cardW + colGap
@@ -941,27 +928,27 @@ struct ConnectionGraphView: View {
         let localBoundary = (col3X + cardW / 2 + col4X - cardW / 2) / 2
 
         ZStack(alignment: .topLeading) {
-            // Subtle Dual Zone Backdrops (Local Mac vs Remote Exit/Target)
-            RoundedRectangle(cornerRadius: 10)
-                .fill(p.blue.opacity(p.dark ? 0.035 : 0.022))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+            // Subtle Dual Zone Backdrops (whisper-light luminous wash, zero muddy nested boxes)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(p.dark ? p.blue.opacity(0.06) : Color(red: 0.949, green: 0.965, blue: 0.988).opacity(0.76))
                 .frame(width: localBoundary - 4, height: height)
 
-            RoundedRectangle(cornerRadius: 10)
-                .fill(p.surface.opacity(p.dark ? 0.30 : 0.45))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(p.dark ? Color.white.opacity(0.04) : p.elevated.opacity(0.74))
                 .frame(width: width - localBoundary - 4, height: height)
                 .offset(x: localBoundary + 4, y: 0)
 
             HStack(spacing: 5) {
-                LucideGraphIcon(name: "laptop").frame(width: 11, height: 11)
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 11, weight: .medium))
                 Text(tr("本机 Mac · 受控沙箱与分流底座")).font(WatchTypography.small)
             }
             .foregroundStyle(p.secondary)
             .offset(x: 10, y: 5)
 
             HStack(spacing: 5) {
-                LucideGraphIcon(name: "globe").frame(width: 11, height: 11)
+                Image(systemName: "globe")
+                    .font(.system(size: 11, weight: .medium))
                 Text(tr("远端出口与 AI 目标集群")).font(WatchTypography.small)
             }
             .foregroundStyle(p.secondary)
@@ -1052,29 +1039,31 @@ struct ConnectionGraphView: View {
         let c3Left = col3X - cardW / 2
         let c3Right = col3X + cardW / 2
         let c4Left = col4X - cardW / 2
-        let bend1 = max(14, (c2Left - c1Right) * 0.5)
+        let bend1 = max(16, (c2Left - c1Right) * 0.56)
         let bend2 = max(12, (c3Left - c2Right) * 0.5)
-        let bend3 = max(14, (c4Left - c3Right) * 0.5)
+        let bend3 = max(15, (c4Left - c3Right) * 0.54)
+        let gwUpperY = midY - 6
+        let gwLowerY = midY + 6
 
-        // Edge 1a: CLI -> Seatbelt Gateway
+        // Edge 1a: CLI -> Seatbelt Gateway (separated upper port prevents sharp wishbone pinch)
         let cliTone = sourceEdgeTone(process: codeProcess, sourceGraph: codeGraph)
         connectorRibbon(
             from: CGPoint(x: c1Right, y: topY),
-            to: CGPoint(x: c2Left, y: midY),
+            to: CGPoint(x: c2Left, y: gwUpperY),
             c1: CGPoint(x: c1Right + bend1, y: topY),
-            c2: CGPoint(x: c2Left - bend1, y: midY),
+            c2: CGPoint(x: c2Left - bend1, y: gwUpperY),
             tone: cliTone,
             animated: codeGraph?.flow != nil && shouldAnimate,
             showsArrow: cliTone != .idleDashed
         )
 
-        // Edge 1b: Desktop -> Seatbelt Gateway
+        // Edge 1b: Desktop -> Seatbelt Gateway (separated lower port)
         let desktopTone = sourceEdgeTone(process: desktopProcess, sourceGraph: desktopGraph)
         connectorRibbon(
             from: CGPoint(x: c1Right, y: botY),
-            to: CGPoint(x: c2Left, y: midY),
+            to: CGPoint(x: c2Left, y: gwLowerY),
             c1: CGPoint(x: c1Right + bend1, y: botY),
-            c2: CGPoint(x: c2Left - bend1, y: midY),
+            c2: CGPoint(x: c2Left - bend1, y: gwLowerY),
             tone: desktopTone,
             animated: desktopGraph?.flow != nil && shouldAnimate,
             showsArrow: desktopTone != .idleDashed
@@ -1227,10 +1216,10 @@ struct ConnectionGraphView: View {
                         let desktopBrand: ServiceBrand = (selectedProduct == .antigravity && primaryProcess?.kind.hasPrefix("antigravity-ide") == true)
                             ? .antigravityIDE
                             : selectedProduct.brand
-                        BrandLogo(brand: desktopBrand, size: 14)
+                        BrandLogo(brand: desktopBrand, size: 15)
                     } else {
                         LucideGraphIcon(name: symbol)
-                            .frame(width: 13, height: 13)
+                            .frame(width: 13.5, height: 13.5)
                             .foregroundStyle(toneColor(tone))
                     }
                     Text(tr(title))
@@ -1256,7 +1245,7 @@ struct ConnectionGraphView: View {
             .opacity(tone == .idleDashed ? 0.86 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看 \(title) 取证并筛选下方列表"))
     }
 
@@ -1264,9 +1253,9 @@ struct ConnectionGraphView: View {
         let tone = gatewayTone
         return Button { handleNodeTap(.gateway) } label: {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
+                HStack(spacing: 5.5) {
                     Image(systemName: isGatewayBlocked ? "nosign" : "shield.lefthalf.filled.badge.checkmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(toneColor(tone))
                     Text(tr(gatewayNodeTitle))
                         .font(WatchTypography.captionStrong)
@@ -1291,7 +1280,7 @@ struct ConnectionGraphView: View {
             .background(nodeCardBackground(id: .gateway, tone: tone))
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看 Seatbelt 受控网关取证并筛选经网关连接"))
     }
 
@@ -1299,9 +1288,9 @@ struct ConnectionGraphView: View {
         let tone = proxyTone
         return Button { handleNodeTap(.tag) } label: {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
+                HStack(spacing: 5.5) {
                     LucideGraphIcon(name: "network")
-                        .frame(width: 13, height: 13)
+                        .frame(width: 13.5, height: 13.5)
                         .foregroundStyle(toneColor(tone))
                     Text(tr(proxyHubTitle))
                         .font(WatchTypography.captionStrong)
@@ -1329,7 +1318,7 @@ struct ConnectionGraphView: View {
             .opacity(tone == .idleDashed ? 0.86 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看分流代理/隧道取证并筛选代理链路"))
     }
 
@@ -1339,9 +1328,9 @@ struct ConnectionGraphView: View {
         let nodeText = resolvedNodeName.isEmpty ? "节点待确认" : resolvedNodeName
         return Button { handleNodeTap(.node) } label: {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
+                HStack(spacing: 5.5) {
                     LucideGraphIcon(name: "server")
-                        .frame(width: 13, height: 13)
+                        .frame(width: 13.5, height: 13.5)
                         .foregroundStyle(toneColor(tone))
                     Text(tr(title))
                         .font(WatchTypography.captionStrong)
@@ -1368,7 +1357,7 @@ struct ConnectionGraphView: View {
             .opacity(tone == .idleDashed ? 0.86 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看落地节点与公网出口 IP/ASN 取证"))
     }
 
@@ -1431,7 +1420,7 @@ struct ConnectionGraphView: View {
             .opacity(tone == .idleDashed ? 0.86 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看目标服务器会话端点与 DNS/实测 IP 取证"))
     }
 
@@ -1452,14 +1441,15 @@ struct ConnectionGraphView: View {
             HStack(spacing: 6) {
                 Image(systemName: "scope")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(p.blue)
+                    .foregroundStyle(p.secondary)
                 Text(tr("节点取证："))
                     .font(WatchTypography.small.weight(.semibold))
                     .foregroundStyle(p.text)
                 Text(forensicsSummaryText)
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .textSelection(.enabled)
             }
             Spacer(minLength: 8)
@@ -1473,9 +1463,8 @@ struct ConnectionGraphView: View {
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(p.elevated.opacity(p.dark ? 0.52 : 0.68), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.55), lineWidth: 1))
+        .padding(.vertical, 7.5)
+        .background(p.elevated.opacity(p.dark ? 0.55 : 0.85), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var clearFilterPill: some View {
@@ -1493,10 +1482,9 @@ struct ConnectionGraphView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .foregroundStyle(p.blue)
-            .background(p.blue.opacity(0.12), in: Capsule())
-            .overlay(Capsule().strokeBorder(p.blue.opacity(0.35), lineWidth: 1))
+            .background(p.blue.opacity(0.11), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
     }
 
     private var forensicsSummaryText: String {
@@ -1600,39 +1588,45 @@ struct ConnectionGraphView: View {
     private func nodeCardBackground(id: GraphNodeID, tone: TopologyVisualTone) -> some View {
         let isActiveFilter = selectedFilterNode == id.filterKey
         let isInspected = selectedNode == id
+        let isAlertTone = (tone == .warningAmber || tone == .cutoffRed)
         let borderColor: Color = {
             if isActiveFilter { return p.blue }
             switch tone {
-            case .litConfirmed: return p.mint.opacity(isInspected ? 0.95 : 0.72)
-            case .standbyBlue: return p.blue.opacity(isInspected ? 0.9 : 0.65)
-            case .historicalBlue: return p.blue.opacity(0.6)
-            case .warningAmber: return p.amber.opacity(0.88)
-            case .cutoffRed: return p.red.opacity(0.92)
-            case .idleDashed: return isInspected ? p.blue.opacity(0.65) : p.border.opacity(0.85)
+            case .warningAmber: return p.amber.opacity(0.55)
+            case .cutoffRed: return p.red.opacity(0.60)
+            case .litConfirmed:
+                return isInspected ? p.blue.opacity(0.45) : p.mint.opacity(p.dark ? 0.34 : 0.24)
+            case .standbyBlue, .historicalBlue:
+                return isInspected ? p.blue.opacity(0.45) : p.blue.opacity(0.22)
+            case .idleDashed:
+                return isInspected ? p.blue.opacity(0.45) : p.borderStrong.opacity(0.65)
             }
         }()
-        let lineWidth: CGFloat = isActiveFilter ? 1.8 : (tone == .idleDashed ? 1.1 : 1.4)
+        let lineWidth: CGFloat = isActiveFilter ? 1.5 : (isAlertTone ? 1.1 : (tone == .idleDashed ? 0.8 : 0.75))
+        let fillTint: Color = {
+            if isActiveFilter { return p.dark ? p.blue.opacity(0.14) : p.surface }
+            if tone == .cutoffRed { return p.dark ? p.red.opacity(0.10) : p.surface }
+            if tone == .warningAmber { return p.dark ? p.amber.opacity(0.09) : p.surface }
+            return p.dark ? p.elevated : p.surface
+        }()
 
-        RoundedRectangle(cornerRadius: 9)
-            .fill(
-                LinearGradient(
-                    colors: [
-                        isActiveFilter ? p.blue.opacity(p.dark ? 0.16 : 0.08) : p.surface,
-                        p.surface.opacity(tone == .idleDashed ? 0.68 : 0.92),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+            .fill(fillTint.opacity(tone == .idleDashed && !isActiveFilter ? 0.64 : 1.0))
             .overlay {
                 if tone == .idleDashed && !isActiveFilter {
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(borderColor, style: StrokeStyle(lineWidth: lineWidth, dash: [5, 4]))
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(borderColor, style: StrokeStyle(lineWidth: lineWidth, dash: [4, 4]))
                 } else {
-                    RoundedRectangle(cornerRadius: 9)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(borderColor, lineWidth: lineWidth)
                 }
             }
+            .shadow(
+                color: tone == .idleDashed ? .clear : Color.black.opacity(p.dark ? 0.32 : 0.04),
+                radius: 4,
+                x: 0,
+                y: 2
+            )
     }
 
     private func connectorRibbon(
@@ -1761,18 +1755,18 @@ private struct FlowRibbon: View {
                 path.stroke(tint.opacity(dark ? 0.20 : 0.14), style: StrokeStyle(lineWidth: 5, lineCap: .round))
                 path.stroke(tint.opacity(0.88), style: StrokeStyle(lineWidth: 1.9, lineCap: .round, dash: [5, 4]))
             } else if isSolidLit {
-                path.stroke(tint.opacity(dark ? 0.14 : 0.10), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                path.stroke(tint.opacity(dark ? 0.16 : 0.13), style: StrokeStyle(lineWidth: 7, lineCap: .round))
                 path.stroke(
-                    tint.opacity(shouldAnimate ? (dark ? 0.42 : 0.46) : (dark ? 0.78 : 0.85)),
-                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                    tint.opacity(shouldAnimate ? (dark ? 0.58 : 0.66) : (dark ? 0.82 : 0.88)),
+                    style: StrokeStyle(lineWidth: 2.05, lineCap: .round)
                 )
                 if shouldAnimate {
                     movingMarks(progress: progress)
                 }
             } else {
                 path.stroke(
-                    secondary.opacity(dark ? 0.34 : 0.40),
-                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [4, 5])
+                    secondary.opacity(dark ? 0.38 : 0.48),
+                    style: StrokeStyle(lineWidth: 1.45, lineCap: .round, dash: [4, 5])
                 )
             }
             if showsArrow {
@@ -1820,11 +1814,25 @@ private struct LucideGraphIcon: View {
         }
         return result
     }()
+
+    private var fallbackSymbol: String {
+        switch name {
+        case "square-terminal": return "terminal"
+        case "monitor": return "desktopcomputer"
+        case "router": return "wifi.router"
+        case "network": return "point.3.connected.trianglepath.dotted"
+        case "server": return "server.rack"
+        case "cloud": return "cloud"
+        case "laptop": return "laptopcomputer"
+        default: return "globe"
+        }
+    }
+
     var body: some View {
         if let image = Self.images[name] {
             Image(nsImage: image).renderingMode(.template).resizable().scaledToFit()
         } else {
-            Image(systemName: "questionmark.square.dashed").resizable().scaledToFit()
+            Image(systemName: fallbackSymbol).resizable().scaledToFit()
         }
     }
 }

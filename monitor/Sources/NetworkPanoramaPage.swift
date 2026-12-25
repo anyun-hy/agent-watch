@@ -14,6 +14,8 @@ struct NetworkPanoramaPage: View {
     var embedded: Bool = false
     var systemMatrixContent: (() -> AnyView)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var focusTabNamespace
     @State private var rawEvidenceExpanded = false
     @State private var localInterfacesExpanded = false
     @State private var txtFallbackExpanded = false
@@ -155,22 +157,27 @@ struct NetworkPanoramaPage: View {
                 focusAndLookupRow
             }
 
-            switch store.panoramaFocus {
-            case .all:
-                if let systemMatrixContent {
-                    systemMatrixContent()
+            VStack(alignment: .leading, spacing: 10) {
+                switch store.panoramaFocus {
+                case .all:
+                    if let systemMatrixContent {
+                        systemMatrixContent()
+                    }
+                case .ipIntel:
+                    ipIntelligenceModule
+                    auditReceiptFooter
+                case .bgpTopology:
+                    BgpTopologyView(store: store, ipIntel: ipIntel, p: p)
+                case .aiEndpoints:
+                    aiEndpointsModule
+                case .leaks:
+                    leakForensicsModule
                 }
-            case .ipIntel:
-                ipIntelligenceModule
-                auditReceiptFooter
-            case .bgpTopology:
-                BgpTopologyView(store: store, ipIntel: ipIntel, p: p)
-            case .aiEndpoints:
-                aiEndpointsModule
-            case .leaks:
-                leakForensicsModule
             }
+            .id(store.panoramaFocus)
+            .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
         }
+        .animation(WatchMotion.content(reduceMotion: reduceMotion), value: store.panoramaFocus)
     }
 
     private var focusAndLookupRow: some View {
@@ -222,7 +229,12 @@ struct NetworkPanoramaPage: View {
             ForEach(PanoramaFocusSection.allCases) { sec in
                 let selected = store.panoramaFocus == sec
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    guard store.panoramaFocus != sec else { return }
+                    if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                        withAnimation(anim) {
+                            store.panoramaFocus = sec
+                        }
+                    } else {
                         store.panoramaFocus = sec
                     }
                 } label: {
@@ -231,14 +243,23 @@ struct NetworkPanoramaPage: View {
                         .foregroundStyle(selected ? p.text : p.secondary)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 5)
-                        .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7)
-                                .strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
-                        )
+                        .background {
+                            if selected {
+                                if !reduceMotion {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(p.surface)
+                                        .shadow(color: Color.black.opacity(p.dark ? 0.28 : 0.08), radius: 2, x: 0, y: 1)
+                                        .matchedGeometryEffect(id: "panoramaFocusThumb", in: focusTabNamespace)
+                                } else {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(p.surface)
+                                        .shadow(color: Color.black.opacity(p.dark ? 0.28 : 0.08), radius: 2, x: 0, y: 1)
+                                }
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
             }
         }
         .padding(3)
@@ -342,11 +363,11 @@ struct NetworkPanoramaPage: View {
                                     .background(selected ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 7)
-                                            .strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
+                                            .strokeBorder(selected ? p.border.opacity(0.65) : Color.clear, lineWidth: 0.5)
                                     )
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(WatchPressButtonStyle())
                         }
                     }
                     .padding(3)
@@ -547,7 +568,7 @@ struct NetworkPanoramaPage: View {
         }
         .padding(14)
         .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(0.32), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 0.5))
     }
 
     // MARK: - 4-Card Executive Summary KPI Strip
@@ -614,7 +635,7 @@ struct NetworkPanoramaPage: View {
                     selected: store.panoramaFocus == .ipIntel
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WatchPressButtonStyle())
 
             Button {
                 withAnimation(.easeInOut(duration: 0.14)) {
@@ -650,7 +671,7 @@ struct NetworkPanoramaPage: View {
                     selected: store.panoramaFocus == .aiEndpoints
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WatchPressButtonStyle())
 
             Button {
                 withAnimation(.easeInOut(duration: 0.14)) {
@@ -671,7 +692,7 @@ struct NetworkPanoramaPage: View {
                     selected: store.panoramaFocus == .leaks
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WatchPressButtonStyle())
 
             Button {
                 withAnimation(.easeInOut(duration: 0.14)) {
@@ -692,7 +713,7 @@ struct NetworkPanoramaPage: View {
                     selected: store.panoramaFocus == .leaks
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WatchPressButtonStyle())
         }
     }
 
@@ -747,17 +768,16 @@ struct NetworkPanoramaPage: View {
         }
         .padding(13)
         .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-        .background(
-            selected ? p.active : p.surface,
-            in: RoundedRectangle(cornerRadius: 11)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(
-                    selected ? p.blue : (passed ? p.border : tint.opacity(0.38)),
-                    lineWidth: selected ? 1.5 : 1
-                )
-        )
+        .watchCardSurface(p, cornerRadius: 14)
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(p.blue, lineWidth: 1.5)
+            } else if !passed {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(tint.opacity(0.34), lineWidth: 0.75)
+            }
+        }
     }
 
     // MARK: - Module 01: Pure-Rust Authoritative IP Intelligence
@@ -784,9 +804,9 @@ struct NetworkPanoramaPage: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
                             .background((ipIntel.ipapiKeyMasked != nil ? p.mint : p.elevated).opacity(0.12), in: Capsule())
-                            .overlay(Capsule().strokeBorder((ipIntel.ipapiKeyMasked != nil ? p.mint : p.border).opacity(0.35), lineWidth: 0.8))
+                            .overlay(Capsule().strokeBorder((ipIntel.ipapiKeyMasked != nil ? p.mint : p.border).opacity(0.3), lineWidth: 0.5))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(WatchPressButtonStyle())
                         .help(tr("配置可选的 ipapi.is 免费 API Key（1000 次/天完整滥用率画像，本机 0600 私密存储）"))
 
                         if ipIntel.isRunning {
@@ -978,7 +998,7 @@ struct NetworkPanoramaPage: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(tint.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 0.5))
         }
     }
 
@@ -1694,7 +1714,7 @@ struct NetworkPanoramaPage: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(p.mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.mint.opacity(0.28), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.mint.opacity(0.26), lineWidth: 0.5))
                 } else if let ecsNote {
                     let isGood = ecsNote.contains("Fake-IP") || ecsNote.contains("未检测到")
                     HStack(spacing: 6) {

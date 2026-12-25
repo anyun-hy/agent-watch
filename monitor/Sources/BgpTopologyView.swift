@@ -306,7 +306,7 @@ struct BgpTopologyView: View {
                     )
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .disabled(ipIntel.bgpRunning)
             }
         }
@@ -398,12 +398,12 @@ struct BgpTopologyView: View {
             .background(fillColor, in: RoundedRectangle(cornerRadius: 9))
             .overlay(
                 RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(borderColor, lineWidth: isSelected ? 2.0 : 1.25)
+                    .strokeBorder(borderColor, lineWidth: isSelected ? 1.8 : 0.75)
             )
             .opacity(dimmed ? 0.42 : 1.0)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .anchorPreference(key: BgpNodeFramePreferenceKey.self, value: .bounds) { [key: $0] }
     }
 
@@ -652,7 +652,7 @@ struct BgpTopologyView: View {
                         )
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                 }
             }
         }

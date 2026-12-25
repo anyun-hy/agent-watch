@@ -84,7 +84,7 @@ struct AnyunBrandBadge: View {
             .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 4.5))
             .overlay(
                 RoundedRectangle(cornerRadius: 4.5)
-                    .strokeBorder(tint.opacity(0.35), lineWidth: 0.8)
+                    .strokeBorder(tint.opacity(0.3), lineWidth: 0.5)
             )
     }
 }
@@ -174,7 +174,7 @@ private struct PopoverPillButtonStyle: ButtonStyle {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .strokeBorder(isHovered ? activeStroke : Color.clear, lineWidth: 0.9)
+                        .strokeBorder(isHovered ? activeStroke : Color.clear, lineWidth: 0.5)
                 )
                 .contentShape(Rectangle())
                 .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
@@ -416,7 +416,7 @@ struct StatusBarPopoverView: View {
             Divider().overlay(p.border.opacity(0.75))
             footerSection
         }
-        .id("\(displayPrefs.revision)-\(themePrefs.fontScale.rawValue)")
+        .id(displayPrefs.revision)
         .padding(12)
         .frame(width: 382)
         .background(p.background)
@@ -578,7 +578,7 @@ struct StatusBarPopoverView: View {
         }
         .padding(10)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
     }
 
     // MARK: - 2. Compact 1-Card Live Egress + Active Tunnel + Heartbeat Summary
@@ -658,7 +658,7 @@ struct StatusBarPopoverView: View {
                     .padding(.vertical, 3.5)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .help(tr("查看出口 IP 深度画像与环境取证"))
 
                 if let ip = currentIP, !ip.isEmpty {
@@ -785,7 +785,7 @@ struct StatusBarPopoverView: View {
         }
         .padding(7)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
     }
 
     private struct HeartbeatSummaryLabel: View {
@@ -899,7 +899,7 @@ struct StatusBarPopoverView: View {
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 4)
-                                        .strokeBorder(isPendingSlot ? p.amber.opacity(0.24) : p.border, lineWidth: 0.7)
+                                        .strokeBorder(isPendingSlot ? p.amber.opacity(0.24) : p.border.opacity(0.55), lineWidth: 0.5)
                                 )
                         }
                     }
@@ -921,14 +921,14 @@ struct StatusBarPopoverView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr(running ? "查看该应用实时连接拓扑与受控进程" : "前往「账号与切号」启动或切换账号"))
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .background(isHovered ? p.elevated : p.surface, in: RoundedRectangle(cornerRadius: 8))
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(isHovered ? p.borderStrong : p.border, lineWidth: 1)
+                .strokeBorder(isHovered ? p.borderStrong : p.border.opacity(0.55), lineWidth: 0.5)
         )
         .onHover { hovering in
             if hovering {

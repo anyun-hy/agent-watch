@@ -94,8 +94,11 @@ struct InspectorStatus: View {
             Spacer(minLength: 0)
             InspectorIcon(name: style.verdictSymbol(verdict.state), color: color, size: 18)
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.36)))
+            .watchCardSurface(p, cornerRadius: 15)
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(color.opacity(0.28), lineWidth: 0.5)
+            )
     }
 }
 
@@ -118,7 +121,7 @@ struct InspectorPanel<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         content.frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(p.border.opacity(0.65)))
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .watchCardSurface(p, cornerRadius: 15)
     }
 }

@@ -469,7 +469,7 @@ struct AntigravityOAuthSheet: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
         case .awaitingCode:
             VStack(alignment: .leading, spacing: 10) {
                 if let browserMsg = controller.browserStatusMessage, !browserMsg.isEmpty {
@@ -500,7 +500,7 @@ struct AntigravityOAuthSheet: View {
                             .padding(.vertical, 6)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(p.elevated, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.border, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
 
                         Button(tr(controller.copiedURL ? "已复制" : "复制链接")) {
                             controller.copyAuthURL()
@@ -536,7 +536,7 @@ struct AntigravityOAuthSheet: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
         case .completed(let summary, let warning):
             VStack(alignment: .leading, spacing: 8) {
                 InlineNotice(

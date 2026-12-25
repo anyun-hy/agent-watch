@@ -27,6 +27,8 @@ struct RuntimeConnectionsAndEventsPage: View {
     let p: Palette
     var initialSubtab: RuntimeMonitorSubtab = .flowsAndProcesses
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var subtabNamespace
     @State private var activeSubtab: RuntimeMonitorSubtab
     @State private var activeNodeFilter: String? = nil
     @State private var quickFilterQuery = ""
@@ -116,20 +118,25 @@ struct RuntimeConnectionsAndEventsPage: View {
 
                     Divider().opacity(0.65)
 
-                    switch activeSubtab {
-                    case .flowsAndProcesses:
-                        flowsAndProcessesWorkbench
-                    case .events:
-                        EventTimelinePage(
-                            store: store,
-                            p: p,
-                            nodeFilter: activeNodeFilter,
-                            embedded: true
-                        )
-                    case .proxyParams:
-                        proxyParametersWorkbench
+                    Group {
+                        switch activeSubtab {
+                        case .flowsAndProcesses:
+                            flowsAndProcessesWorkbench
+                        case .events:
+                            EventTimelinePage(
+                                store: store,
+                                p: p,
+                                nodeFilter: activeNodeFilter,
+                                embedded: true
+                            )
+                        case .proxyParams:
+                            proxyParametersWorkbench
+                        }
                     }
+                    .id(activeSubtab)
+                    .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
                 }
+                .animation(WatchMotion.content(reduceMotion: reduceMotion), value: activeSubtab)
             }
         }
         .onChange(of: initialSubtab) { _, newValue in
@@ -159,7 +166,7 @@ struct RuntimeConnectionsAndEventsPage: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.mint.opacity(0.35), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.mint.opacity(0.3), lineWidth: 0.5))
     }
 
     private var workbenchHeaderBar: some View {
@@ -169,7 +176,12 @@ struct RuntimeConnectionsAndEventsPage: View {
                 ForEach(RuntimeMonitorSubtab.allCases) { tab in
                     let isSelected = activeSubtab == tab
                     Button {
-                        activeSubtab = tab
+                        guard activeSubtab != tab else { return }
+                        if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                            withAnimation(anim) { activeSubtab = tab }
+                        } else {
+                            activeSubtab = tab
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Text(tr(tab.rawValue))
@@ -177,6 +189,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                             if tab == .flowsAndProcesses {
                                 Text(flowsTabBadgeText)
                                     .font(WatchTypography.monoSmall)
+                                    .contentTransition(.numericText())
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(
@@ -185,25 +198,29 @@ struct RuntimeConnectionsAndEventsPage: View {
                                     )
                             }
                         }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 5)
                         .foregroundStyle(isSelected ? p.text : p.secondary)
-                        .background(
-                            isSelected ? p.surface : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .overlay {
+                        .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(p.border.opacity(0.75), lineWidth: 0.8)
+                                if !reduceMotion {
+                                    Capsule()
+                                        .fill(p.surface)
+                                        .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.09), radius: 2, x: 0, y: 1)
+                                        .matchedGeometryEffect(id: "workbenchSubtabThumb", in: subtabNamespace)
+                                } else {
+                                    Capsule()
+                                        .fill(p.surface)
+                                        .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.09), radius: 2, x: 0, y: 1)
+                                }
                             }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                 }
             }
-            .padding(3)
-            .background(p.elevated.opacity(p.dark ? 0.65 : 0.85), in: RoundedRectangle(cornerRadius: 8))
+            .padding(2.5)
+            .background(p.controlFill, in: Capsule())
 
             if let filterKey = activeNodeFilter {
                 Button {
@@ -222,9 +239,9 @@ struct RuntimeConnectionsAndEventsPage: View {
                     .padding(.vertical, 4)
                     .foregroundStyle(p.blue)
                     .background(p.blue.opacity(0.12), in: Capsule())
-                    .overlay(Capsule().strokeBorder(p.blue.opacity(0.35), lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(p.blue.opacity(0.3), lineWidth: 0.5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .help(tr("点击清除拓扑节点联动筛选"))
             }
 
@@ -244,13 +261,12 @@ struct RuntimeConnectionsAndEventsPage: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(p.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(WatchPressButtonStyle())
                     }
                 }
-                .padding(.horizontal, 9)
-                .frame(width: 196, height: 28)
-                .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                .padding(.horizontal, 10)
+                .frame(width: 204, height: 28)
+                .background(p.controlFill, in: Capsule())
             }
 
             Button {
@@ -262,13 +278,12 @@ struct RuntimeConnectionsAndEventsPage: View {
                     Text(tr("当前复盘"))
                         .font(WatchTypography.small.weight(.medium))
                 }
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 10)
                 .frame(height: 28)
                 .foregroundStyle(p.text)
-                .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                .background(p.controlFill, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WatchPressButtonStyle())
             .help(tr("汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告"))
 
             Button {
@@ -280,13 +295,12 @@ struct RuntimeConnectionsAndEventsPage: View {
                     Text(tr(exportingDiagnostics ? "正在导出…" : "导出诊断包"))
                         .font(WatchTypography.small.weight(.medium))
                 }
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 10)
                 .frame(height: 28)
                 .foregroundStyle(p.text)
-                .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                .background(p.controlFill, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WatchPressButtonStyle())
             .disabled(exportingDiagnostics)
             .help(tr("导出经过脱敏筛选的本地运行与状态诊断包"))
         }
@@ -322,7 +336,7 @@ struct RuntimeConnectionsAndEventsPage: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.elevated.opacity(p.dark ? 0.34 : 0.55), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
         } else {
             VStack(alignment: .leading, spacing: 14) {
                 ConnectionInventoryView(
@@ -374,7 +388,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                 }
                 .padding(10)
                 .background(p.elevated.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.55), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.45), lineWidth: 0.5))
             }
 
             if let proxy = store.proxy ?? display.currentProxy {
@@ -396,7 +410,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                 }
                 .padding(10)
                 .background(p.elevated.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.55), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.45), lineWidth: 0.5))
             } else {
                 Text(tr(store.proxyError ?? "等待有效的后台代理快照。"))
                     .font(WatchTypography.monoSmall)
@@ -439,7 +453,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                 Button { diagnosticExportResult = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
             }
         }
     }
@@ -599,7 +613,7 @@ struct ProcessActivityPage: View {
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
                 }
             } else {
                 Text(tr(store.error ?? "等待首次进程采样。"))
@@ -860,7 +874,7 @@ struct EventTimelinePage: View {
                         .foregroundStyle(p.blue)
                         .background(p.blue.opacity(onlyNodeMatched ? 0.16 : 0.08), in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                     .help(tr("仅显示与 \(TopologyNodeFilterMatcher.label(for: nf, product: selectedProduct)) 关联的事件"))
                 }
                 if hasHistoryBackend && hasLoaded {
@@ -1028,12 +1042,12 @@ struct EventTimelinePage: View {
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(p.secondary)
-                    }.buttonStyle(.plain).accessibilityLabel(tr("清除搜索"))
+                    }.buttonStyle(WatchPressButtonStyle()).accessibilityLabel(tr("清除搜索"))
                 }
             }
             .padding(.horizontal, 9).frame(height: 28).frame(maxWidth: 320)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.8), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
 
             Spacer(minLength: 8)
             if hasHistoryBackend {
@@ -1172,7 +1186,7 @@ struct EventTimelinePage: View {
                 }
                 Button { diagnosticExportResult = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(p.secondary)
-                }.buttonStyle(.plain).accessibilityLabel(tr("关闭提示"))
+                }.buttonStyle(WatchPressButtonStyle()).accessibilityLabel(tr("关闭提示"))
             }
         }
     }

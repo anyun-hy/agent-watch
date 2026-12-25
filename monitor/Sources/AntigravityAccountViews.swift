@@ -554,7 +554,7 @@ struct AntigravityAccountPanel: View {
                             .font(.system(size: 10))
                             .foregroundStyle(p.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -628,7 +628,7 @@ struct AntigravityAccountPanel: View {
             }
             .padding(11)
             .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.5))
         }
     }
 
@@ -680,12 +680,12 @@ struct AntigravityAccountPanel: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(p.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .help(tr("隐藏此导入提示"))
             }
             .padding(10)
             .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.blue.opacity(0.28), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.blue.opacity(0.24), lineWidth: 0.5))
         }
     }
 
@@ -889,9 +889,9 @@ private struct AntigravityVersionInlinePill: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
             .background(p.elevated.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.border.opacity(0.55), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看 Antigravity、Antigravity IDE 与 agy CLI 的安装路径与运行状态"))
         .popover(isPresented: $showPopover, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
@@ -1050,18 +1050,11 @@ private struct AntigravitySlotCard: View {
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: slot.slot)
                     .font(WatchTypography.mono.weight(.bold))
-                    .foregroundStyle(isCurrentActive ? Color.white : (hasAccountIdentity ? p.text : p.secondary))
+                    .foregroundStyle(isCurrentActive ? p.onAccent : (hasAccountIdentity ? p.text : p.secondary))
                     .frame(width: 25, height: 25)
                     .background(
                         isCurrentActive ? p.accentBadgeFill : (hasAccountIdentity ? p.elevated : p.elevated.opacity(0.6)),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(
-                                isCurrentActive ? p.borderStrong.opacity(0.45) : (hasAccountIdentity ? p.borderStrong : p.border.opacity(0.65)),
-                                lineWidth: 1
-                            )
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
 
                 Text(displayAccountIdentity)
@@ -1090,7 +1083,7 @@ private struct AntigravitySlotCard: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.border.opacity(0.85), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
@@ -1156,21 +1149,30 @@ private struct AntigravitySlotCard: View {
                 overflowMenu
             }
         }
-        .padding(11)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             hasAccountIdentity ? p.surface : p.background.opacity(0.55),
-            in: RoundedRectangle(cornerRadius: 10)
+            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
         )
         .overlay {
             if hasAccountIdentity {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isCurrentActive ? p.borderStrong : p.border, lineWidth: isCurrentActive ? 1.25 : 1)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(
+                        isCurrentActive ? p.blue.opacity(0.65) : p.border.opacity(p.dark ? 0.85 : 0.45),
+                        lineWidth: isCurrentActive ? 1.25 : 0.5
+                    )
             } else {
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(p.border.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(p.borderStrong.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, dash: [5, 4]))
             }
         }
+        .shadow(
+            color: hasAccountIdentity ? Color.black.opacity(p.dark ? 0.28 : 0.04) : .clear,
+            radius: 6,
+            x: 0,
+            y: 2
+        )
     }
 
     @ViewBuilder
@@ -1540,7 +1542,7 @@ struct AntigravityTokenImportSheet: View {
             TextEditor(text: $rawJSON)
                 .font(WatchTypography.monoSmall)
                 .frame(height: 150)
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
 
             HStack(spacing: 10) {
                 TextField(tr("邮箱（仅粘贴裸 1// Token 时必填）"), text: $fallbackEmail)

@@ -1,3 +1,4 @@
+import AppKit
 import CoreLocation
 import MapKit
 import SwiftUI
@@ -201,9 +202,8 @@ struct EnvironmentAtlasPlate: View {
             Divider()
             plot
         }
-        .background(p.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.border))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .watchCardSurface(p, cornerRadius: 16)
     }
 
     private var localizedLocationLine: String {
@@ -268,7 +268,7 @@ struct EnvironmentAtlasPlate: View {
                         .padding(.vertical, 4)
                         .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                     .help(tr("复制当前出口公网 IP"))
 
                     Button {
@@ -281,7 +281,7 @@ struct EnvironmentAtlasPlate: View {
                             .padding(.vertical, 4)
                             .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                     .help(ipMasked ? "显示完整公网 IP" : "截图打码隐藏后段 IP")
 
                     Spacer(minLength: 0)
@@ -326,7 +326,7 @@ struct EnvironmentAtlasPlate: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
                 }
             }
             Divider().padding(.vertical, compact ? 1 : 2)
@@ -462,6 +462,8 @@ private struct AtlasRegionPlate: View {
     let coordinate: CLLocationCoordinate2D?
     let historical: Bool
     let p: Palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var countryName: String {
         code.flatMap { WatchDisplayPreferences.shared.activeLocale.localizedString(forRegionCode: $0) } ?? code ?? tr("地区未取得")
@@ -491,6 +493,12 @@ private struct AtlasRegionPlate: View {
 
     var body: some View {
         let region = resolvedRegion
+        let highContrast = colorSchemeContrast == .increased
+        let capsuleFill = (reduceTransparency || highContrast)
+            ? p.surface
+            : p.surface.opacity(p.dark ? 0.86 : 0.92)
+        let capsuleBorder = highContrast ? p.borderStrong : p.border.opacity(0.55)
+        let capsuleStroke: CGFloat = highContrast ? 1.0 : 0.5
         ZStack {
             EquatableAtlasMapCanvas(region: region, historical: historical, dark: p.dark)
                 .equatable()
@@ -502,8 +510,8 @@ private struct AtlasRegionPlate: View {
                         .foregroundStyle(p.text)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(p.surface.opacity(p.dark ? 0.84 : 0.92), in: Capsule())
-                        .overlay(Capsule().strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
+                        .background(capsuleFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(capsuleBorder, lineWidth: capsuleStroke))
                     Spacer(minLength: 0)
                 }
                 Spacer(minLength: 0)
@@ -525,15 +533,15 @@ private struct AtlasRegionPlate: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(p.surface.opacity(p.dark ? 0.84 : 0.92), in: Capsule())
-                    .overlay(Capsule().strokeBorder(p.border.opacity(0.6), lineWidth: 0.7))
+                    .background(capsuleFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(capsuleBorder, lineWidth: capsuleStroke))
                 }
             }
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .leading) {
-            Rectangle().fill(p.border.opacity(0.6)).frame(width: 1)
+            Rectangle().fill(p.border).frame(width: 0.5)
         }
     }
 
@@ -558,17 +566,49 @@ private struct AtlasRegionPlate: View {
     ]
 }
 
-/// Equatable MapKit wrapper so SwiftUI skips Metal canvas re-evaluation on every
-/// heartbeat snapshot tick when quantized coordinates, span, historical state,
-/// and color scheme have not changed.
+@MainActor
+private final class AtlasMapSnapshotCache {
+    static let shared = AtlasMapSnapshotCache()
+    private let maxEntries = 8
+    private var images: [String: NSImage] = [:]
+    private var order: [String] = []
+
+    func image(for key: String) -> NSImage? {
+        images[key]
+    }
+
+    func store(_ image: NSImage, for key: String) {
+        if images[key] != nil {
+            order.removeAll { $0 == key }
+        } else if order.count >= maxEntries, let evicted = order.first {
+            order.removeFirst()
+            images.removeValue(forKey: evicted)
+        }
+        images[key] = image
+        order.append(key)
+    }
+}
+
+/// Static cached MapKit snapshot wrapper so the non-interactive atlas preview
+/// never keeps a live VectorKit DisplayLink / Metal render loop running on the
+/// main thread.
 private struct EquatableAtlasMapCanvas: View, Equatable {
     let region: MKCoordinateRegion
     let historical: Bool
     let dark: Bool
 
+    @State private var renderedImage: NSImage?
+    @State private var renderedKey: String?
+
     private static func quantize(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         return Int((value * 1000.0).rounded())
+    }
+
+    private static func bucketDimension(_ value: CGFloat, minimum: CGFloat, maximum: CGFloat) -> Int {
+        let clamped = min(maximum, max(minimum, value.isFinite ? value : minimum))
+        let rounded = (clamped / 32.0).rounded(.up) * 32.0
+        return Int(min(maximum, max(minimum, rounded)))
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -580,11 +620,31 @@ private struct EquatableAtlasMapCanvas: View, Equatable {
             && quantize(lhs.region.span.longitudeDelta) == quantize(rhs.region.span.longitudeDelta)
     }
 
+    private func makeCacheKey(width: Int, height: Int) -> String {
+        let lat = Self.quantize(region.center.latitude)
+        let lon = Self.quantize(region.center.longitude)
+        let latSpan = Self.quantize(region.span.latitudeDelta)
+        let lonSpan = Self.quantize(region.span.longitudeDelta)
+        return "\(lat),\(lon),\(latSpan),\(lonSpan),\(dark ? "d" : "l"),\(width)x\(height)"
+    }
+
     var body: some View {
         let p = Palette(dark: dark)
-        let camera = MapCameraPosition.region(region)
-        Map(position: .constant(camera), interactionModes: []) {
-            Annotation("", coordinate: region.center) {
+        GeometryReader { proxy in
+            let bWidth = Self.bucketDimension(proxy.size.width, minimum: 192, maximum: 1024)
+            let bHeight = Self.bucketDimension(proxy.size.height, minimum: 128, maximum: 640)
+            let key = makeCacheKey(width: bWidth, height: bHeight)
+            let displayImage = (renderedKey == key ? renderedImage : nil) ?? AtlasMapSnapshotCache.shared.image(for: key)
+
+            ZStack {
+                if let displayImage {
+                    Image(nsImage: displayImage)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    p.elevated
+                }
+
                 ZStack {
                     Circle()
                         .fill((historical ? p.amber : p.mint).opacity(0.24))
@@ -593,13 +653,49 @@ private struct EquatableAtlasMapCanvas: View, Equatable {
                         .fill(historical ? p.amber : p.mint)
                         .frame(width: 11, height: 11)
                         .overlay(Circle().stroke(.white, lineWidth: 2))
-                        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
                 }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+            .task(id: key) {
+                if let cached = AtlasMapSnapshotCache.shared.image(for: key) {
+                    if renderedKey != key {
+                        renderedImage = cached
+                        renderedKey = key
+                    }
+                    return
+                }
+                await loadSnapshot(key: key, width: bWidth, height: bHeight)
+            }
         }
-        .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    @MainActor
+    private func loadSnapshot(key: String, width: Int, height: Int) async {
+        let options = MKMapSnapshotter.Options()
+        options.region = region
+        options.size = CGSize(width: width, height: height)
+        options.mapType = .mutedStandard
+        options.showsBuildings = false
+        options.pointOfInterestFilter = .excludingAll
+        options.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+
+        let snapshotter = MKMapSnapshotter(options: options)
+        let image: NSImage? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                snapshotter.start { snapshot, _ in
+                    continuation.resume(returning: snapshot?.image)
+                }
+            }
+        } onCancel: {
+            snapshotter.cancel()
+        }
+        guard !Task.isCancelled, let image else { return }
+        AtlasMapSnapshotCache.shared.store(image, for: key)
+        renderedImage = image
+        renderedKey = key
     }
 }
 

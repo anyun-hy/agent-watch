@@ -10,6 +10,8 @@ struct MonitorView: View {
     let startMonitoring: Bool
     let restoresNavigation: Bool
     let refreshAction: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var sidebarNamespace
     @AppStorage("selectedPage") private var savedPage = Page.environment.rawValue
     @FocusState private var focusedPage: Page?
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
@@ -44,7 +46,7 @@ struct MonitorView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            sidebar.navigationSplitViewColumnWidth(min: 188, ideal: 206, max: 242)
+            sidebar.navigationSplitViewColumnWidth(min: 222, ideal: 236, max: 268)
         } detail: {
             VStack(spacing: 0) {
                 if let mismatch = store.runtimeVersionMismatch {
@@ -75,9 +77,8 @@ struct MonitorView: View {
                         .controlSize(.small)
                         .disabled(store.syncingRuntime)
                     }
-                    .padding(10)
-                    .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.blue.opacity(0.25), lineWidth: 1))
+                    .padding(11)
+                    .background(p.blue.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, 18).padding(.top, 8)
                 }
 
@@ -123,9 +124,8 @@ struct MonitorView: View {
                             .disabled(switcher.busy || switcher.isFixture)
                         }
                     }
-                    .padding(10)
-                    .background(bannerTint.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(bannerTint.opacity(0.28), lineWidth: 1))
+                    .padding(11)
+                    .background(bannerTint.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, 18).padding(.top, 8)
                 }
 
@@ -172,9 +172,8 @@ struct MonitorView: View {
                                 .disabled(switcher.busy)
                         }
                     }
-                    .padding(10)
-                    .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.amber.opacity(0.28), lineWidth: 1))
+                    .padding(11)
+                    .background(p.amber.opacity(p.dark ? 0.13 : 0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, 18).padding(.top, 8)
                 }
 
@@ -203,7 +202,7 @@ struct MonitorView: View {
                                 vpnSupervision: store.vpnSupervision,
                                 openEnvironmentSettings: {
                                     store.panoramaFocus = .all
-                                    store.page = .environment
+                                    selectPage(.environment)
                                 }
                             )
                         case .protection:
@@ -216,18 +215,22 @@ struct MonitorView: View {
                                 .id("runtime-events")
                         }
                     }
+                    .id(store.page)
+                    .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 22)
                     .padding(.top, 16)
                     .padding(.bottom, 20)
-                    .id("\(displayPrefs.revision)-\(themePrefs.fontScale.rawValue)")
                 }
+                .id(displayPrefs.revision)
+                .animation(WatchMotion.content(reduceMotion: reduceMotion), value: store.page)
+                .watchScrollEdgeEffect()
                 footer
             }
             .background(p.background)
         }
         .navigationSplitViewStyle(.balanced)
-        .navigationTitle("Agent Watch")
+        .navigationTitle(tr(store.page.sidebarTitle))
         .monitorRefreshToolbar(
             refreshing: store.refreshing || store.switcher.readingEnvironment
         ) {
@@ -309,37 +312,55 @@ struct MonitorView: View {
         }
     }
 
+    private func selectPage(_ target: Page) {
+        guard store.page != target else { return }
+        if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+            withAnimation(anim) {
+                store.page = target
+            }
+        } else {
+            store.page = target
+        }
+    }
+
     private func taskPage(_ section: SwitcherSection) -> some View {
         SwitcherPage(store: store.switcher, p: p, monitor: store, desktopPresence: store.desktopPresence,
                      section: section, navigate: { target in
-            store.page = target == .environment ? .environment : target == .accounts ? .switcher : .protection
+            selectPage(target == .environment ? .environment : target == .accounts ? .switcher : .protection)
         }, openLeakCheck: { _ in
             store.panoramaFocus = .leaks
-            store.page = .environment
-        }, openNetwork: store.showConnections, openIPScore: { ip in
+            selectPage(.environment)
+        }, openNetwork: { prod in
+            if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                withAnimation(anim) {
+                    store.showConnections(prod)
+                }
+            } else {
+                store.showConnections(prod)
+            }
+        }, openIPScore: { ip in
             store.panoramaFocus = .ipIntel
             store.ipIntel.focusAndQuery(ip)
-            store.page = .environment
+            selectPage(.environment)
         }, channelState: store.channelState(for:), leakChecks: store.leakChecks,
-        ipIntel: store.ipIntel, managedEntryControl: store.managedEntryControl, finished: { store.page = .environment })
+        ipIntel: store.ipIntel, managedEntryControl: store.managedEntryControl, finished: { selectPage(.environment) })
     }
 
-    private func sidebarPill(for page: Page) -> (text: String, alertTint: Color?) {
+    private func sidebarPill(for page: Page) -> (text: String, alertTint: Color?)? {
         switch page {
         case .environment:
             if let rows = switcher.currentEnvironment?.rows, !rows.isEmpty {
                 let fails = rows.filter { $0.state == "fail" }.count
                 let warns = rows.filter { $0.state == "warn" }.count
-                if fails > 0 { return ("\(fails) 阻断", p.red) }
-                if warns > 0 { return ("\(warns) 关注", p.amber) }
-                let oks = rows.filter { $0.state == "ok" }.count
-                return ("\(max(oks, rows.count)) OK", nil)
+                if fails > 0 { return ("\(fails)", p.red) }
+                if warns > 0 { return ("\(warns)", p.amber) }
+                return nil
             }
-            return (store.liveEgress?.country.uppercased() ?? "检测", nil)
+            return nil
         case .switcher:
             if switcher.accounts?.recovery_required == true
                 || switcher.chatGPTAccounts?.recovery_required == true {
-                return ("待恢复", p.amber)
+                return ("!", p.amber)
             }
             let cSlot = (switcher.accounts?.legacy_conflict == nil && switcher.accounts?.active_unassigned == nil)
                 ? (switcher.accounts?.effectiveCurrentSlot ?? "–") : "!"
@@ -347,7 +368,8 @@ struct MonitorView: View {
                 ? (switcher.chatGPTAccounts?.effectiveCurrentSlot ?? "–") : "!"
             let aSlot = (switcher.antigravityAccounts?.active_unassigned == nil)
                 ? (switcher.antigravityAccounts?.activeSlotLetter ?? "–") : "!"
-            return ("\(cSlot)/\(gSlot)/\(aSlot)", nil)
+            let hasIssue = cSlot == "!" || gSlot == "!" || aSlot == "!"
+            return ("\(cSlot)/\(gSlot)/\(aSlot)", hasIssue ? p.amber : nil)
         case .vpn:
             if store.managedVpn.mode == .managed {
                 return ("内置", store.managedVpn.runtime?.state == "error" ? p.red : nil)
@@ -371,55 +393,57 @@ struct MonitorView: View {
             if switcher.sessionDisplay.tone == "danger" {
                 return ("已锁定", p.red)
             }
-            return ("即时保存", nil)
+            return nil
         case .network, .events:
             let flows = store.proxy?.flows.count ?? 0
-            return ("\(flows) flows", nil)
+            return flows > 0 ? ("\(flows)", nil) : nil
         }
+    }
+
+    private func sidebarIconColor(for page: Page) -> Color {
+        p.blue
     }
 
     private func navRow(_ page: Page) -> some View {
         let selected = store.page.matchesSidebarItem(page)
         let pill = sidebarPill(for: page)
-        return Button { store.page = page } label: {
+        return Button { selectPage(page) } label: {
             HStack(spacing: 8) {
                 Image(systemName: page.symbol)
                     .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? p.text : p.secondary)
+                    .foregroundStyle(selected ? p.onAccent : sidebarIconColor(for: page))
                     .frame(width: 18, height: 18)
                     .accessibilityHidden(true)
                 Text(tr(page.sidebarTitle))
                     .font(selected ? WatchTypography.bodyStrong : WatchTypography.body)
-                    .foregroundStyle(p.text)
+                    .foregroundStyle(selected ? p.onAccent : p.text)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.88)
                 Spacer(minLength: 4)
-                Text(tr(pill.text))
-                    .font(WatchTypography.monoMicro.weight(.medium))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(pill.alertTint ?? (selected ? p.text : p.secondary))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(
-                        (pill.alertTint.map { $0.opacity(0.10) } ?? p.surface),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(pill.alertTint.map { $0.opacity(0.38) } ?? p.border, lineWidth: 0.9)
-                    )
+                if let pill {
+                    Text(tr(pill.text))
+                        .font(WatchTypography.monoMicro.weight(pill.alertTint == nil ? .regular : .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(selected ? p.onAccent.opacity(0.92) : (pill.alertTint ?? p.tertiary))
+                        .padding(.horizontal, pill.alertTint == nil ? 0 : 6)
+                        .padding(.vertical, pill.alertTint == nil ? 0 : 2)
+                        .background(
+                            selected
+                                ? (pill.alertTint == nil ? Color.clear : p.onAccent.opacity(0.20))
+                                : (pill.alertTint.map { $0.opacity(0.12) } ?? Color.clear),
+                            in: Capsule()
+                        )
+                }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-            .background(selected ? p.active : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchSidebarRowStyle(selected: selected, p: p, namespace: sidebarNamespace))
         .focused($focusedPage, equals: page)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
     }
 
     private var sidebar: some View {
@@ -459,20 +483,33 @@ struct MonitorView: View {
             .padding(.top, 14)
             .padding(.bottom, 12)
 
-            List {
-                Section {
-                    ForEach(Page.primaryPages, id: \.self) { page in navRow(page) }
-                } header: {
-                    Text(tr("核心工作区")).foregroundStyle(p.tertiary)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(tr("核心工作区"))
+                            .font(WatchTypography.smallStrong)
+                            .foregroundStyle(p.tertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 2)
+                        ForEach(Page.primaryPages, id: \.self) { page in
+                            navRow(page)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(tr("工程控制与可观测"))
+                            .font(WatchTypography.smallStrong)
+                            .foregroundStyle(p.tertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.bottom, 2)
+                        ForEach(Page.monitorPages, id: \.self) { page in
+                            navRow(page)
+                        }
+                    }
                 }
-                Section {
-                    ForEach(Page.monitorPages, id: \.self) { page in navRow(page) }
-                } header: {
-                    Text(tr("工程控制与可观测")).foregroundStyle(p.tertiary)
-                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
             .onMoveCommand { direction in
                 let pages = Page.sidebarPages
                 guard direction == .up || direction == .down,
@@ -480,7 +517,7 @@ struct MonitorView: View {
                 let next = index + (direction == .down ? 1 : -1)
                 guard pages.indices.contains(next) else { return }
                 focusedPage = pages[next]
-                store.page = pages[next]
+                selectPage(pages[next])
             }
 
             VStack(alignment: .leading, spacing: 7) {
@@ -555,56 +592,17 @@ struct MonitorView: View {
                     .fixedSize()
                     .help(tr("切换界面显示语言（实时生效）"))
 
-                    Menu {
-                        Section(tr("主题配色")) {
-                            Picker(tr("主题配色"), selection: $themePrefs.theme) {
-                                ForEach(WatchThemePreset.allCases) { preset in
-                                    Text("\(tr(preset.title)) · \(tr(preset.subtitle))")
-                                        .tag(preset)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                        Divider()
-                        Section(tr("明暗外观")) {
-                            Picker(tr("明暗外观"), selection: $themePrefs.appearanceMode) {
-                                ForEach(WatchAppearanceMode.allCases) { mode in
-                                    Text(tr(mode.title)).tag(mode)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                        Divider()
-                        Section(tr("界面字号")) {
-                            Picker(tr("界面字号"), selection: $themePrefs.fontScale) {
-                                ForEach(WatchFontScale.allCases) { scale in
-                                    Text(tr(scale.menuTitle)).tag(scale)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "paintpalette")
+                    Spacer(minLength: 2)
+
+                    Button { themePrefs.cycleAppearanceMode() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: themePrefs.appearanceMode.symbol)
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(p.blue)
-                            Text(tr(themePrefs.theme.title))
+                            Text(tr(themePrefs.appearanceMode.shortTitle))
                                 .font(WatchTypography.small)
                                 .lineLimit(1)
                         }
                         .foregroundStyle(p.secondary)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help(tr("切换主题配色、明暗外观与界面字号"))
-
-                    Spacer(minLength: 2)
-
-                    Button { themePrefs.cycleAppearanceMode() } label: {
-                        Image(systemName: themePrefs.appearanceMode.symbol)
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.secondary)
-                            .frame(width: 20, height: 20)
                     }
                     .buttonStyle(.borderless)
                     .help(tr(themePrefs.appearanceMode.title))
@@ -616,7 +614,6 @@ struct MonitorView: View {
             .padding(.bottom, 12)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .background(p.sidebar)
     }
 
     private var pageHeader: some View {
@@ -651,8 +648,8 @@ struct MonitorView: View {
         .foregroundStyle(p.secondary)
         .padding(.horizontal, 18)
         .frame(height: 28)
-        .background(p.surface.opacity(0.65))
-        .overlay(alignment: .top) { Rectangle().fill(p.border.opacity(0.75)).frame(height: 1) }
+        .background(p.surface.opacity(p.dark ? 0.65 : 0.72))
+        .overlay(alignment: .top) { Rectangle().fill(p.border).frame(height: 0.5) }
     }
 
     @ViewBuilder private var pageSampleTime: some View {

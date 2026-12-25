@@ -28,6 +28,8 @@ struct SwitcherPage: View {
     var ipIntel: IpIntelStore? = nil
     var managedEntryControl: ManagedEntryControl? = nil
     let finished: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var policyTabNamespace
     @AppStorage("returnToOverviewAfterSwitch") private var returnToOverviewAfterSwitch = true
     @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
     @AppStorage("accountsWorkspacePlatformTab") private var accountsPlatformTab = "claude"
@@ -348,9 +350,9 @@ struct SwitcherPage: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(p.elevated, in: Capsule())
-                    .overlay(Capsule().strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .help(tr("汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告"))
                 if monitor == nil {
                     EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
@@ -385,9 +387,9 @@ struct SwitcherPage: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(noticeTint.opacity(0.10), in: Capsule())
-            .overlay(Capsule().strokeBorder(noticeTint.opacity(0.32), lineWidth: 1))
+            .overlay(Capsule().strokeBorder(noticeTint.opacity(0.28), lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .popover(isPresented: $showSourceNoticePopover, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -445,7 +447,7 @@ struct SwitcherPage: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(tint.opacity(0.10), in: Capsule())
-        .overlay(Capsule().strokeBorder(tint.opacity(0.28), lineWidth: 1))
+        .overlay(Capsule().strokeBorder(tint.opacity(0.24), lineWidth: 0.5))
     }
 
     private var environmentContent: some View {
@@ -718,7 +720,7 @@ struct SwitcherPage: View {
                                 .padding(.vertical, 4)
                                 .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(WatchPressButtonStyle())
 
                         Button {
                             coldStartIPMasked.toggle()
@@ -730,7 +732,7 @@ struct SwitcherPage: View {
                                 .padding(.vertical, 4)
                                 .background(p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(WatchPressButtonStyle())
                     }
                     let loc = [
                         live.country.isEmpty ? nil : "\(EnvironmentRegionCatalog.flag(for: live.country)) \(live.country)",
@@ -1177,10 +1179,10 @@ struct SwitcherPage: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .help(tr("前往「账号与切号」启动或切换 \(product.title)"))
     }
 
@@ -1610,7 +1612,12 @@ struct SwitcherPage: View {
                         ForEach(MonitoredProduct.allCases) { product in
                             let selected = policyProduct == product
                             Button {
-                                withAnimation(.easeInOut(duration: 0.15)) { policyProduct = product }
+                                guard policyProduct != product else { return }
+                                if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                                    withAnimation(anim) { policyProduct = product }
+                                } else {
+                                    policyProduct = product
+                                }
                             } label: {
                                 HStack(spacing: 6) {
                                     BrandLogo(brand: product.brand, size: 14)
@@ -1619,21 +1626,27 @@ struct SwitcherPage: View {
                                 }
                                 .foregroundStyle(selected ? p.text : p.secondary)
                                 .padding(.horizontal, 11).padding(.vertical, 5)
-                                .background(
-                                    selected ? p.surface : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 6)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .strokeBorder(selected ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
-                                )
+                                .background {
+                                    if selected {
+                                        if !reduceMotion {
+                                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                .fill(p.surface)
+                                                .shadow(color: Color.black.opacity(p.dark ? 0.28 : 0.08), radius: 2, x: 0, y: 1)
+                                                .matchedGeometryEffect(id: "policyProductThumb", in: policyTabNamespace)
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                .fill(p.surface)
+                                                .shadow(color: Color.black.opacity(p.dark ? 0.28 : 0.08), radius: 2, x: 0, y: 1)
+                                        }
+                                    }
+                                }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(WatchPressButtonStyle())
                         }
                     }
                     .padding(3)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
+                    .background(p.controlFill, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
 
                     Spacer(minLength: 8)
 
@@ -1709,7 +1722,7 @@ struct SwitcherPage: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                     .background(p.elevated.opacity(0.28), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
                 }
                 .disabled(!store.loaded)
 
@@ -1766,13 +1779,15 @@ struct SwitcherPage: View {
         .opacity(skippedInManaged ? 0.65 : 1.0)
         .padding(10)
         .background(
-            isEnabled ? p.blue.opacity(0.05) : p.elevated.opacity(0.35),
-            in: RoundedRectangle(cornerRadius: 9)
+            isEnabled ? p.blue.opacity(0.055) : p.elevated.opacity(0.65),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(isEnabled ? p.blue.opacity(0.35) : p.border.opacity(0.6), lineWidth: 1)
-        )
+        .overlay {
+            if isEnabled {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(p.blue.opacity(0.24), lineWidth: 0.5)
+            }
+        }
     }
 
     private func policyCell(_ criterion: PolicyCriterion, in policy: AIServicePolicy) -> some View {
@@ -1873,7 +1888,7 @@ struct SwitcherPage: View {
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
                 }
 
                 Divider()
@@ -1944,7 +1959,7 @@ struct SwitcherPage: View {
         .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
         .padding(10)
         .background(p.elevated.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
     }
 
     @ObservedObject private var themePrefs = WatchThemePreferences.shared
@@ -1952,154 +1967,57 @@ struct SwitcherPage: View {
 
     private var appearanceAndThemePanel: some View {
         let effLang = displayPrefs.effectiveLanguage
-        let themeColumns = [
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10),
-        ]
         return Surface(p) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    Text(tr("00 · 界面外观与主题配色"))
-                        .font(WatchTypography.small.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                    Text(tr("点击任意主题色卡实时切换全局配色、明暗外观与界面语言"))
-                        .font(WatchTypography.caption)
-                        .foregroundStyle(p.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        ForEach(WatchAppearanceMode.allCases) { mode in
-                            let selected = themePrefs.appearanceMode == mode
-                            Button {
-                                themePrefs.appearanceMode = mode
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: mode.symbol)
-                                        .font(.system(size: 11, weight: .medium))
-                                    Text(tr(mode.shortTitle))
-                                        .font(selected ? WatchTypography.smallStrong : WatchTypography.small)
-                                }
-                                .foregroundStyle(selected ? p.text : p.secondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(selected ? p.surface : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .strokeBorder(selected ? p.border : .clear, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(2.5)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
-
-                    HStack(spacing: 4) {
-                        ForEach(WatchFontScale.allCases) { scale in
-                            let selected = themePrefs.fontScale == scale
-                            Button {
-                                themePrefs.fontScale = scale
-                            } label: {
-                                Text(tr(scale.shortTitle))
-                                    .font(selected ? WatchTypography.smallStrong : WatchTypography.small)
-                                    .foregroundStyle(selected ? p.text : p.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(selected ? p.surface : .clear, in: RoundedRectangle(cornerRadius: 6))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .strokeBorder(selected ? p.border : .clear, lineWidth: 1)
-                                    )
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(2.5)
-                    .background(p.elevated, in: RoundedRectangle(cornerRadius: 8))
-
-                    Menu {
-                        Picker(tr("界面语言"), selection: $displayPrefs.language) {
-                            ForEach(WatchLanguage.allCases) { lang in
-                                Text(lang.menuTitle(currentEffective: effLang)).tag(lang)
-                            }
-                        }
-                        .labelsHidden()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "globe")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Text(displayPrefs.selectorBadgeLabel)
-                                .font(WatchTypography.smallStrong)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border, lineWidth: 1))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                }
-
-                LazyVGrid(columns: themeColumns, spacing: 10) {
-                    ForEach(WatchThemePreset.allCases) { preset in
-                        let selected = themePrefs.theme == preset
-                        let swatch = preset.previewSwatches
+            HStack(alignment: .center, spacing: 10) {
+                Text(tr("明暗外观"))
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(p.text)
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    ForEach(WatchAppearanceMode.allCases) { mode in
+                        let selected = themePrefs.appearanceMode == mode
                         Button {
-                            withAnimation(.easeInOut(duration: 0.14)) {
-                                themePrefs.theme = preset
-                            }
+                            themePrefs.appearanceMode = mode
                         } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack(spacing: 6) {
-                                    HStack(spacing: -4) {
-                                        Circle()
-                                            .fill(Palette.hex(swatch.canvas))
-                                            .frame(width: 15, height: 15)
-                                            .overlay(Circle().strokeBorder(.black.opacity(0.14), lineWidth: 0.8))
-                                        Circle()
-                                            .fill(Palette.hex(swatch.accent))
-                                            .frame(width: 15, height: 15)
-                                            .overlay(Circle().strokeBorder(.white.opacity(0.75), lineWidth: 1))
-                                        Circle()
-                                            .fill(Palette.hex(swatch.secondaryAccent))
-                                            .frame(width: 15, height: 15)
-                                            .overlay(Circle().strokeBorder(.white.opacity(0.75), lineWidth: 1))
-                                    }
-                                    Spacer(minLength: 4)
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(p.blue)
-                                    }
-                                }
-                                Text(tr(preset.title))
-                                    .font(WatchTypography.bodyStrong)
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(1)
-                                Text(tr(preset.subtitle))
-                                    .font(WatchTypography.small)
-                                    .foregroundStyle(p.secondary)
-                                    .lineLimit(1)
+                            HStack(spacing: 4) {
+                                Image(systemName: mode.symbol)
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(tr(mode.shortTitle))
+                                    .font(selected ? WatchTypography.smallStrong : WatchTypography.small)
                             }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(selected ? p.active.opacity(p.dark ? 0.55 : 0.45) : p.elevated.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(selected ? p.blue : p.border, lineWidth: selected ? 1.5 : 1)
-                            )
-                            .contentShape(Rectangle())
+                            .foregroundStyle(selected ? p.text : p.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(selected ? p.surface : .clear, in: Capsule())
+                            .shadow(color: selected ? Color.black.opacity(p.dark ? 0.3 : 0.08) : .clear, radius: 2, x: 0, y: 1)
+                            .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(WatchPressButtonStyle())
                     }
                 }
+                .padding(2.5)
+                .background(p.controlFill, in: Capsule())
+
+                Menu {
+                    Picker(tr("界面语言"), selection: $displayPrefs.language) {
+                        ForEach(WatchLanguage.allCases) { lang in
+                            Text(lang.menuTitle(currentEffective: effLang)).tag(lang)
+                        }
+                    }
+                    .labelsHidden()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(displayPrefs.selectorBadgeLabel)
+                            .font(WatchTypography.smallStrong)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(p.controlFill, in: Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
         }
     }
@@ -2553,21 +2471,21 @@ struct EnvironmentCheckTile: View {
             .background(
                 !stale && row.state == "fail"
                     ? p.red.opacity(0.06)
-                    : (!stale && row.state == "warn" ? p.amber.opacity(0.05) : p.elevated.opacity(0.42)),
-                in: RoundedRectangle(cornerRadius: 8)
+                    : (!stale && row.state == "warn" ? p.amber.opacity(0.055) : p.elevated.opacity(0.62)),
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(
-                        !stale && row.state == "fail"
-                            ? p.red.opacity(0.40)
-                            : (!stale && row.state == "warn" ? p.amber.opacity(0.32) : p.border.opacity(0.50)),
-                        lineWidth: 1
-                    )
-            )
+            .overlay {
+                if !stale && (row.state == "fail" || row.state == "warn") {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(
+                            row.state == "fail" ? p.red.opacity(0.34) : p.amber.opacity(0.30),
+                            lineWidth: 0.5
+                        )
+                }
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
     }
 
     private func dismiss() { cancelTasks(); presentation.dismiss() }
@@ -2668,16 +2586,13 @@ private struct EnvironmentModeTile: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    !stale && mode == "rule" && (rules?.missing_domains?.count ?? 0) > 0
-                        ? p.amber.opacity(0.38)
-                        : p.border.opacity(0.50),
-                    lineWidth: 1
-                )
-        )
+        .background(p.elevated.opacity(0.62), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+            if !stale && mode == "rule" && (rules?.missing_domains?.count ?? 0) > 0 {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(p.amber.opacity(0.32), lineWidth: 0.5)
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(tr("代理模式，") + status.label + "，" + status.value)
     }
@@ -2743,10 +2658,10 @@ private struct EnvironmentWebRTCTile: View {
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(status.tint.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(status.tint.opacity(0.28), lineWidth: 0.5))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .accessibilityLabel(tr("WebRTC 泄漏检测，") + status.label)
     }
 }
@@ -2905,7 +2820,7 @@ struct EnvironmentCheckDetails: View {
                     .accessibilityLabel(pinned ? "取消固定详情" : "固定详情")
                 Button(action: close) { Image(systemName: "xmark") }
                     .help(tr("关闭详情（Esc）")).accessibilityLabel(tr("关闭详情"))
-            }.buttonStyle(.plain)
+            }.buttonStyle(WatchPressButtonStyle())
             Label(tr(stale ? "历史样本 · 请重新检测" : row.statusLabel), systemImage: stale ? "clock" : row.statusSymbol)
                 .font(WatchTypography.caption).foregroundStyle(tint)
             ScrollView {
@@ -3271,7 +3186,7 @@ private struct EnvironmentSettingsSheet: View {
                         .font(.system(size: 18))
                         .foregroundStyle(p.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WatchPressButtonStyle())
                 .disabled(store.busy)
             }
 
@@ -3289,10 +3204,10 @@ private struct EnvironmentSettingsSheet: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 7)
                             .background(active ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(active ? p.border.opacity(0.85) : Color.clear, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(active ? p.border.opacity(0.65) : Color.clear, lineWidth: 0.5))
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                 }
             }
             .padding(3)
@@ -3410,7 +3325,7 @@ private struct EnvironmentSettingsSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
     }
 
     private var manualPickerCard: some View {
@@ -3459,7 +3374,7 @@ private struct EnvironmentSettingsSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
     }
 
     @ViewBuilder
@@ -3522,7 +3437,7 @@ private struct EnvironmentSettingsSheet: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.elevated.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
         }
     }
 

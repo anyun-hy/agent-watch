@@ -275,6 +275,7 @@ struct CockpitAccountWorkspaceView: View {
     var onOpenAntigravityProtectionSettings: (() -> Void)? = nil
     var onFinishedSwitch: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("accountsWorkspacePlatformTab") private var rawTab = "claude"
 
     private var activeTab: AccountsWorkspacePlatformTab {
@@ -285,29 +286,34 @@ struct CockpitAccountWorkspaceView: View {
         VStack(alignment: .leading, spacing: 11) {
             AccountsPlatformSwitcherBar(store: store, monitor: monitor, p: p)
 
-            switch activeTab {
-            case .claude:
-                claudePanel
-            case .chatgpt:
-                chatGPTPanel
-            case .antigravity:
-                AntigravityAccountPanel(
-                    store: store,
-                    monitor: monitor,
-                    presence: presence,
-                    managedEntryControl: managedEntryControl,
-                    p: p,
-                    onOpenProtectionSettings: {
-                        if let onOpenAntigravityProtectionSettings {
-                            onOpenAntigravityProtectionSettings()
-                        } else {
-                            onOpenProtectionSettings?(.antigravity)
-                        }
-                    },
-                    onFinishedSwitch: onFinishedSwitch
-                )
+            Group {
+                switch activeTab {
+                case .claude:
+                    claudePanel
+                case .chatgpt:
+                    chatGPTPanel
+                case .antigravity:
+                    AntigravityAccountPanel(
+                        store: store,
+                        monitor: monitor,
+                        presence: presence,
+                        managedEntryControl: managedEntryControl,
+                        p: p,
+                        onOpenProtectionSettings: {
+                            if let onOpenAntigravityProtectionSettings {
+                                onOpenAntigravityProtectionSettings()
+                            } else {
+                                onOpenProtectionSettings?(.antigravity)
+                            }
+                        },
+                        onFinishedSwitch: onFinishedSwitch
+                    )
+                }
             }
+            .id(activeTab)
+            .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
         }
+        .animation(WatchMotion.content(reduceMotion: reduceMotion), value: activeTab)
     }
 
     private var claudePanel: some View {
@@ -1055,7 +1061,7 @@ struct UnifiedProductAccountCard: View {
                             .font(.system(size: 10))
                             .foregroundStyle(p.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -1290,7 +1296,7 @@ struct UnifiedProductAccountCard: View {
             }
             .padding(11)
             .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.5))
         }
     }
 
@@ -1370,7 +1376,7 @@ struct UnifiedProductAccountCard: View {
             }
             .padding(10)
             .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.blue.opacity(0.28), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.blue.opacity(0.24), lineWidth: 0.5))
         }
     }
 
@@ -1392,7 +1398,7 @@ struct UnifiedProductAccountCard: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.5))
         }
     }
 }
@@ -1550,18 +1556,11 @@ private struct CockpitSlotCard: View {
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: slot.id)
                     .font(WatchTypography.mono.weight(.bold))
-                    .foregroundStyle(isCurrentActive ? Color.white : (hasAccountIdentity ? p.text : p.secondary))
+                    .foregroundStyle(isCurrentActive ? p.onAccent : (hasAccountIdentity ? p.text : p.secondary))
                     .frame(width: 25, height: 25)
                     .background(
                         isCurrentActive ? p.accentBadgeFill : (hasAccountIdentity ? p.elevated : p.elevated.opacity(0.6)),
-                        in: RoundedRectangle(cornerRadius: 6)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(
-                                isCurrentActive ? p.borderStrong.opacity(0.45) : (hasAccountIdentity ? p.borderStrong : p.border.opacity(0.65)),
-                                lineWidth: 1
-                            )
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
 
                 Text(displayAccountIdentity)
@@ -1580,7 +1579,7 @@ private struct CockpitSlotCard: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(p.border.opacity(0.85), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
@@ -1642,21 +1641,30 @@ private struct CockpitSlotCard: View {
                 overflowMenu
             }
         }
-        .padding(11)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             hasAccountIdentity ? p.surface : p.background.opacity(0.55),
-            in: RoundedRectangle(cornerRadius: 10)
+            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
         )
         .overlay {
             if hasAccountIdentity {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isCurrentActive ? p.borderStrong : p.border, lineWidth: isCurrentActive ? 1.25 : 1)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(
+                        isCurrentActive ? p.blue.opacity(0.65) : p.border.opacity(p.dark ? 0.85 : 0.45),
+                        lineWidth: isCurrentActive ? 1.25 : 0.5
+                    )
             } else {
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(p.border.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(p.borderStrong.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, dash: [5, 4]))
             }
         }
+        .shadow(
+            color: hasAccountIdentity ? Color.black.opacity(p.dark ? 0.28 : 0.04) : .clear,
+            radius: 6,
+            x: 0,
+            y: 2
+        )
     }
 
     @ViewBuilder
@@ -2241,7 +2249,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
                 .padding(9)
                 .background(p.amber.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.amber.opacity(0.42), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.amber.opacity(0.38), lineWidth: 0.5))
             }
 
             if isSessionLocked {
@@ -2272,7 +2280,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
                 .padding(10)
                 .background(p.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.red.opacity(0.38), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.red.opacity(0.34), lineWidth: 0.5))
             }
 
             Divider()
@@ -2334,7 +2342,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 .background(p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(p.border, lineWidth: 1)
+                        .strokeBorder(p.border.opacity(0.6), lineWidth: 0.5)
                 )
             }
 
@@ -2805,7 +2813,7 @@ struct MandatoryLaunchPreflightSheet: View {
         }
         .padding(10)
         .background(blocked ? p.amber.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(blocked ? p.amber.opacity(0.6) : p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(blocked ? p.amber.opacity(0.55) : p.border.opacity(0.5), lineWidth: blocked ? 0.8 : 0.5))
     }
 
     private var gateRowSandbox: some View {
@@ -2904,7 +2912,7 @@ struct MandatoryLaunchPreflightSheet: View {
         }
         .padding(10)
         .background(blocked ? p.amber.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(blocked ? p.amber.opacity(0.6) : p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(blocked ? p.amber.opacity(0.55) : p.border.opacity(0.5), lineWidth: blocked ? 0.8 : 0.5))
     }
 
     private var gateRowTunnelAndRules: some View {
@@ -3022,7 +3030,7 @@ struct MandatoryLaunchPreflightSheet: View {
         }
         .padding(10)
         .background(blocked ? p.amber.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(blocked ? p.amber.opacity(0.6) : p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(blocked ? p.amber.opacity(0.55) : p.border.opacity(0.5), lineWidth: blocked ? 0.8 : 0.5))
     }
 
     private var gateRowLeakGuard: some View {
@@ -3094,7 +3102,7 @@ struct MandatoryLaunchPreflightSheet: View {
         }
         .padding(10)
         .background(blocked ? p.amber.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(blocked ? p.amber.opacity(0.6) : p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(blocked ? p.amber.opacity(0.55) : p.border.opacity(0.5), lineWidth: blocked ? 0.8 : 0.5))
     }
 
     private var gateRowAccountAndDevice: some View {
@@ -3273,7 +3281,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
                 .padding(10)
                 .background(blocked ? p.amber.opacity(0.06) : p.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(blocked ? p.amber.opacity(0.6) : p.border.opacity(0.6), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(blocked ? p.amber.opacity(0.55) : p.border.opacity(0.5), lineWidth: blocked ? 0.8 : 0.5))
             )
         }
 
@@ -3311,7 +3319,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
                 .padding(10)
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
             )
         }
 
@@ -3364,7 +3372,7 @@ struct MandatoryLaunchPreflightSheet: View {
         }
         .padding(10)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(state == .blocked ? p.amber.opacity(0.6) : p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(state == .blocked ? p.amber.opacity(0.55) : p.border.opacity(0.5), lineWidth: state == .blocked ? 0.8 : 0.5))
     }
 }
 
@@ -3482,7 +3490,7 @@ struct ProductHealthCheckSheet: View {
                                 .padding(11)
                                 .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
                                 .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
                             }
                         }
                     }
@@ -3601,7 +3609,7 @@ struct ProductHealthCheckSheet: View {
         .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(audit.status == "fail" ? p.red.opacity(0.55) : p.border.opacity(0.65), lineWidth: 1)
+                .strokeBorder(audit.status == "fail" ? p.red.opacity(0.55) : p.border.opacity(0.55), lineWidth: audit.status == "fail" ? 0.9 : 0.5)
         )
     }
 
@@ -3693,7 +3701,7 @@ struct ProductLaunchConfigSheet: View {
             }
             .padding(12)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
 
             // 2. Controlled Terminal Launcher Picker
             HStack {
@@ -3715,7 +3723,7 @@ struct ProductLaunchConfigSheet: View {
             }
             .padding(12)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
 
             // 3. Dock Native Icon Sandbox Auto-Adopt
             if let entryControl = managedEntryControl {
@@ -3775,7 +3783,7 @@ struct ProductLaunchConfigSheet: View {
             }
             .padding(12)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
         }
         .padding(20)
         .frame(width: 610)
@@ -3936,7 +3944,7 @@ private struct DockAutoAdoptConfigRow: View {
         }
         .padding(12)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
         .task { await control.refresh(for: product) }
     }
 }
@@ -3996,7 +4004,7 @@ struct ExternalBypassProtectionRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(isBlockingEnabled ? p.border.opacity(0.6) : p.red.opacity(0.45), lineWidth: 1)
+                .strokeBorder(isBlockingEnabled ? p.border.opacity(0.5) : p.red.opacity(0.45), lineWidth: isBlockingEnabled ? 0.5 : 0.8)
         )
         .alert(tr("风险警告：强烈建议拒绝沙箱外旁路"), isPresented: $showDisableBypassAlert) {
             Button(tr("保持拒绝（推荐）"), role: .cancel) {}
@@ -4163,7 +4171,7 @@ struct SlotPassportBindSheet: View {
             }
             .padding(12)
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
 
             if let shared = sharedNodeSibling {
                 InlineNotice(
@@ -4296,9 +4304,9 @@ struct SlotPassportBindSheet: View {
             }
             .padding(10)
             .background(selected ? p.blue.opacity(0.08) : p.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? p.blue.opacity(0.55) : p.border.opacity(0.6), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(selected ? p.blue.opacity(0.65) : p.border.opacity(0.5), lineWidth: selected ? 1.0 : 0.5))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
     }
 }

@@ -229,23 +229,46 @@ struct ConnectionInventoryView: View {
         }
     }
 
+    fileprivate enum FlowTableColumns {
+        static let pid: CGFloat = 118
+        static let verification: CGFloat = 102
+        static let endpoint: CGFloat = 126
+        static let targetMin: CGFloat = 132
+        static let chain: CGFloat = 112
+        static let status: CGFloat = 64
+        static let spacing: CGFloat = 8
+        static let horizontalPadding: CGFloat = 8
+    }
+
     private var flowTable: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text(tr("PID / 进程角色")).frame(width: 155, alignment: .leading)
-                Text(tr("内核身份核验")).frame(width: 126, alignment: .leading)
-                Text(tr("接入与上游端点")).frame(width: 162, alignment: .leading)
-                Text(tr("远端目标 (SNI / Host)")).frame(maxWidth: .infinity, alignment: .leading)
-                Text(tr("分流链路")).frame(width: 175, alignment: .leading)
-                Text(tr("状态")).frame(width: 82, alignment: .trailing)
+            HStack(spacing: FlowTableColumns.spacing) {
+                Text(tr("PID / 进程角色"))
+                    .lineLimit(1)
+                    .frame(width: FlowTableColumns.pid, alignment: .leading)
+                Text(tr("内核身份核验"))
+                    .lineLimit(1)
+                    .frame(width: FlowTableColumns.verification, alignment: .leading)
+                Text(tr("接入与上游端点"))
+                    .lineLimit(1)
+                    .frame(width: FlowTableColumns.endpoint, alignment: .leading)
+                Text(tr("远端目标 (SNI / Host)"))
+                    .lineLimit(1)
+                    .frame(minWidth: FlowTableColumns.targetMin, maxWidth: .infinity, alignment: .leading)
+                Text(tr("分流链路"))
+                    .lineLimit(1)
+                    .frame(width: FlowTableColumns.chain, alignment: .leading)
+                Text(tr("状态"))
+                    .lineLimit(1)
+                    .frame(width: FlowTableColumns.status, alignment: .trailing)
             }
             .font(WatchTypography.small.weight(.semibold))
             .foregroundStyle(p.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(p.elevated.opacity(p.dark ? 0.45 : 0.6))
+            .padding(.horizontal, FlowTableColumns.horizontalPadding)
+            .padding(.vertical, 7)
+            .background(p.elevated)
 
-            Divider().opacity(0.65)
+            Rectangle().fill(p.border).frame(height: 0.5)
 
             ForEach(filteredFlows) { flow in
                 let owner = processesByPID[flow.pid]
@@ -266,8 +289,8 @@ struct ConnectionInventoryView: View {
                 )
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(p.border, lineWidth: 0.5))
     }
 
     private var purposeGroupsSection: some View {
@@ -368,14 +391,14 @@ private struct FlowRecordRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 10) {
+            HStack(spacing: ConnectionInventoryView.FlowTableColumns.spacing) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: "\(flow.pid) · \(owner?.componentName ?? "未知进程")")
                         .font(WatchTypography.monoSmall)
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                 }
-                .frame(width: 155, alignment: .leading)
+                .frame(width: ConnectionInventoryView.FlowTableColumns.pid, alignment: .leading)
 
                 HStack(spacing: 4) {
                     Circle().fill(verificationTag.color).frame(width: 5, height: 5)
@@ -384,40 +407,41 @@ private struct FlowRecordRow: View {
                         .foregroundStyle(verificationTag.color)
                         .lineLimit(1)
                 }
-                .frame(width: 126, alignment: .leading)
+                .frame(width: ConnectionInventoryView.FlowTableColumns.verification, alignment: .leading)
 
                 Text(verbatim: "\(flow.transport.uppercased()) \(flow.peer)")
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(width: 162, alignment: .leading)
+                    .frame(width: ConnectionInventoryView.FlowTableColumns.endpoint, alignment: .leading)
 
                 Text(verbatim: targetText)
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minWidth: ConnectionInventoryView.FlowTableColumns.targetMin, maxWidth: .infinity, alignment: .leading)
 
                 Text(tr(chainText))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(width: 175, alignment: .leading)
+                    .frame(width: ConnectionInventoryView.FlowTableColumns.chain, alignment: .leading)
 
                 Text(statusTag.text)
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(statusTag.color)
-                    .frame(width: 82, alignment: .trailing)
+                    .lineLimit(1)
+                    .frame(width: ConnectionInventoryView.FlowTableColumns.status, alignment: .trailing)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, ConnectionInventoryView.FlowTableColumns.horizontalPadding)
             .padding(.vertical, 6.5)
             .background(isSelected ? p.blue.opacity(p.dark ? 0.16 : 0.08) : Color.clear)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.border.opacity(0.45)).frame(height: 0.5)
         }

@@ -12,6 +12,8 @@ struct VpnNodesPage: View {
     var vpnSupervision: VpnSupervisionSnapshotModel? = nil
     var openEnvironmentSettings: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var vpnModeNamespace
     @State private var workspaceTab: ManagedVpnMode = .external
     @State private var didInitializeTab = false
     @State private var regionFilter: String = "ALL"
@@ -101,12 +103,17 @@ struct VpnNodesPage: View {
 
             regionMismatchBanner
 
-            if workspaceTab == .external {
-                externalWorkspace
-            } else {
-                managedWorkspace
+            Group {
+                if workspaceTab == .external {
+                    externalWorkspace
+                } else {
+                    managedWorkspace
+                }
             }
+            .id(workspaceTab)
+            .transition(WatchMotion.pageTransition(reduceMotion: reduceMotion))
         }
+        .animation(WatchMotion.content(reduceMotion: reduceMotion), value: workspaceTab)
         .padding(.top, 16)
         .onAppear {
             if !didInitializeTab {
@@ -115,10 +122,14 @@ struct VpnNodesPage: View {
             }
         }
         .onChange(of: store.mode) { _, newMode in
-            workspaceTab = newMode
+            if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                withAnimation(anim) { workspaceTab = newMode }
+            } else {
+                workspaceTab = newMode
+            }
         }
         .task {
-            await store.refresh()
+            await store.refreshIfNeeded(maxAge: 5.0, yieldForTransition: true)
         }
         .sheet(isPresented: $showImportSheet) {
             ManagedVpnImportSheet(store: store, p: p) { showImportSheet = false }
@@ -204,8 +215,7 @@ struct VpnNodesPage: View {
             modeTabPill(mode: .managed, title: "独立内置 VPN 隧道")
         }
         .padding(3)
-        .background(p.elevated, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.65), lineWidth: 1))
+        .background(p.controlFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     @ViewBuilder
@@ -235,7 +245,7 @@ struct VpnNodesPage: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(p.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.amber.opacity(0.32), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.amber.opacity(0.3), lineWidth: 0.5))
         }
     }
 
@@ -243,7 +253,12 @@ struct VpnNodesPage: View {
         let isViewing = workspaceTab == mode
         let isRuntimeActive = store.mode == mode
         return Button {
-            workspaceTab = mode
+            guard workspaceTab != mode else { return }
+            if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                withAnimation(anim) { workspaceTab = mode }
+            } else {
+                workspaceTab = mode
+            }
         } label: {
             HStack(spacing: 6) {
                 if isRuntimeActive {
@@ -257,14 +272,23 @@ struct VpnNodesPage: View {
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 5)
-            .background(isViewing ? p.surface : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(isViewing ? p.border.opacity(0.85) : Color.clear, lineWidth: 1)
-            )
+            .background {
+                if isViewing {
+                    if !reduceMotion {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(p.surface)
+                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.08), radius: 2, x: 0, y: 1)
+                            .matchedGeometryEffect(id: "vpnModeThumb", in: vpnModeNamespace)
+                    } else {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(p.surface)
+                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.08), radius: 2, x: 0, y: 1)
+                    }
+                }
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
     }
 
     private func activateMode(_ target: ManagedVpnMode) {
@@ -680,7 +704,7 @@ struct VpnNodesPage: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(p.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.red.opacity(0.38), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.red.opacity(0.34), lineWidth: 0.5))
                 }
 
                 // 6-Cell Monospace Telemetry Matrix (3x2)
@@ -753,7 +777,7 @@ struct VpnNodesPage: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.6), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
     }
 
     private func telemetryNodeComparisonCell(
@@ -779,9 +803,9 @@ struct VpnNodesPage: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(p.blue.opacity(0.11), in: Capsule())
-                            .overlay(Capsule().strokeBorder(p.blue.opacity(0.32), lineWidth: 1))
+                            .overlay(Capsule().strokeBorder(p.blue.opacity(0.28), lineWidth: 0.5))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(WatchPressButtonStyle())
                     .disabled(switcher.busy)
                     .help(tr("一键将当前实际节点与出口 IP 核准为最新监督基准"))
                 }
@@ -795,18 +819,17 @@ struct VpnNodesPage: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 7.5)
         .background(
-            (hasExternalNodeOrChainDrift ? p.red.opacity(0.08) : p.elevated.opacity(0.45)),
-            in: RoundedRectangle(cornerRadius: 7)
+            (hasExternalNodeOrChainDrift ? p.red.opacity(0.075) : p.elevated.opacity(0.68)),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(
-                    hasExternalNodeOrChainDrift ? p.red.opacity(0.45) : p.border.opacity(0.6),
-                    lineWidth: 1
-                )
-        )
+        .overlay {
+            if hasExternalNodeOrChainDrift {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(p.red.opacity(0.38), lineWidth: 0.5)
+            }
+        }
     }
 
     // MARK: - External Supervision Gate Pickers & Baseline Controls
@@ -1163,7 +1186,7 @@ struct VpnNodesPage: View {
         .background(p.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(p.border.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .strokeBorder(p.border.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, dash: [4, 4]))
         )
     }
 
@@ -1226,7 +1249,7 @@ struct VpnNodesPage: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(tint.opacity(0.12), in: Capsule())
-            .overlay(Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1))
+            .overlay(Capsule().strokeBorder(tint.opacity(0.3), lineWidth: 0.5))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1549,13 +1572,13 @@ struct VpnNodesPage: View {
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(p.secondary)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(WatchPressButtonStyle())
                         }
                     }
                     .padding(.horizontal, 8)
                     .frame(width: 175, height: 24)
                     .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.border.opacity(0.7), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
                 }
 
                 if filteredNodes.isEmpty {
@@ -1590,9 +1613,9 @@ struct VpnNodesPage: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(active ? p.blue.opacity(0.16) : p.elevated.opacity(0.45), in: Capsule())
-                .overlay(Capsule().strokeBorder(active ? p.blue.opacity(0.55) : p.border.opacity(0.6), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(active ? p.blue.opacity(0.5) : p.border.opacity(0.5), lineWidth: active ? 0.8 : 0.5))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WatchPressButtonStyle())
     }
 
     private func handleNodeCardTap(_ node: ManagedVpnNode) {
@@ -1717,13 +1740,13 @@ struct VpnNodesPage: View {
             }
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(cardBg, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 7.5)
+        .background(cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(cardBorder, lineWidth: isLive || isSelected ? 1.4 : 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(cardBorder, lineWidth: isLive || isSelected ? 1.15 : 0.5)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture {
             handleNodeCardTap(node)
         }
@@ -1784,7 +1807,7 @@ struct VpnNodesPage: View {
             .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
             .background(spec.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(spec.tint.opacity(0.32), lineWidth: 0.8))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(spec.tint.opacity(0.28), lineWidth: 0.5))
             .help(node.sni.map { "\(node.protocol_label) · SNI: \($0)" } ?? node.protocol_label)
     }
 
@@ -1927,7 +1950,7 @@ private struct ManagedVpnImportSheet: View {
                 .frame(height: 155)
                 .padding(6)
                 .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(p.border, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
 
             HStack(spacing: 10) {
                 Button(previewing ? (isRemoteURL ? "拉取解析中…" : "解析中…") : (isRemoteURL ? "拉取并预览订阅" : "预览解析结果")) {

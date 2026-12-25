@@ -157,7 +157,7 @@ struct AppUpdateCenterSheet: View {
                 }
                 .frame(minHeight: 110, maxHeight: 175)
                 .background(p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
             }
 
             // Live Progress / Ready-to-Restart / Preservation Notice
@@ -284,7 +284,7 @@ struct AppUpdateCenterSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(p.border, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
     }
 
     private var stageTitles: [String] {
@@ -379,7 +379,7 @@ struct AppUpdateCenterSheet: View {
         .background(cardTint.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
         .overlay(
             RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(cardTint.opacity(0.35), lineWidth: 1)
+                .strokeBorder(cardTint.opacity(0.3), lineWidth: 0.5)
         )
     }
 }
