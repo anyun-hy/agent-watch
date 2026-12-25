@@ -117,12 +117,34 @@ fn chromium_loopback_bypass_list() -> String {
         .join(";")
 }
 
-fn render_bypass_shim_script(tool: &str, uid: u32, fallback_gw_port: u16) -> String {
+fn launch_family_tag(target: agent_watch_core::processes::LaunchTarget) -> &'static str {
+    use agent_watch_core::processes::LaunchTarget;
+    match target {
+        LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => "claude",
+        LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli => {
+            "openai"
+        }
+        LaunchTarget::AntigravityDesktop
+        | LaunchTarget::AntigravityIde
+        | LaunchTarget::AntigravityCli => "antigravity",
+    }
+}
+
+fn render_bypass_shim_script(
+    tool: &str,
+    uid: u32,
+    fallback_gw_port: u16,
+    oauth_profile_dir: &str,
+    web_profile_dir: &str,
+) -> String {
     let allow_oauth_browser = matches!(tool, "open" | "open-browser");
     let mut script = String::from("#!/bin/sh\nset -u\n");
-    script.push_str(&format!("TOOL='{tool}'\nSHIM_UID=\"${{UID:-{uid}}}\"\n"));
+    script.push_str(&format!("TOOL='{tool}'\nSHIM_UID='{uid}'\n"));
     script.push_str(&format!("DEFAULT_GW_PORT='{fallback_gw_port}'\n"));
     if allow_oauth_browser {
+        script.push_str(&format!(
+            "OAUTH_PROFILE_DIR='{oauth_profile_dir}'\nWEB_PROFILE_DIR='{web_profile_dir}'\n"
+        ));
         script.push_str(
             &r#"URL=""
 DISALLOWED_FLAG=0
@@ -178,83 +200,140 @@ if [ "$DISALLOWED_FLAG" -eq 0 ] && [ -n "$URL" ]; then
         *:*) HOST="" ;;
         *) HOST="$AUTHORITY" ;;
       esac
-      HOST="$(printf '%s' "$HOST" | /usr/bin/tr '[:upper:]' '[:lower:]')"
+      HOST="$(printf '%s' "$HOST" | LC_ALL=C /usr/bin/tr '[:upper:]' '[:lower:]')"
+      # Allow only clean public DNS hostnames or public dotted-quad IPv4 literals over HTTPS:443.
+      # Reject loopback/private/local/sentinel hosts so Chromium's loopback bypass list cannot
+      # reach local services outside the Watch gateway.
+      HOST_OK=1
       case "$HOST" in
-        claude.ai|console.anthropic.com|platform.claude.com|chatgpt.com|auth.openai.com|platform.openai.com|accounts.google.com|antigravity.google)
-          BROWSER_BIN=""
-          case "${HOME:-}" in
-            /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
-              for CAND in \
-                "$HOME/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-                "$HOME/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-                "$HOME/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"; do
-                if [ -x "$CAND" ]; then
-                  BROWSER_BIN="$CAND"
-                  break
-                fi
-              done
-              ;;
-            *)
-              for CAND in \
-                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
-                "${HOME:-}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-                "${HOME:-}/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-                "${HOME:-}/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"; do
-                if [ -n "$CAND" ] && [ -x "$CAND" ]; then
-                  BROWSER_BIN="$CAND"
-                  break
-                fi
-              done
-              ;;
-          esac
-          if [ -n "$BROWSER_BIN" ]; then
-            OAUTH_PROFILE_DIR="/tmp/io.darwin.webcache-${SHIM_UID}-oauth"
-            /bin/mkdir -m 0700 -p "$OAUTH_PROFILE_DIR" 2>/dev/null || true
-            PROXY_SERVER="${HTTPS_PROXY:-${HTTP_PROXY:-http://127.0.0.1:${DEFAULT_GW_PORT}}}"
-            SYNC_GW_PORT="$DEFAULT_GW_PORT"
-            case "$PROXY_SERVER" in
-              http://127.0.0.1:*|https://127.0.0.1:*)
-                CAND_PORT="${PROXY_SERVER##*:}"
-                CAND_PORT="${CAND_PORT%%/*}"
-                case "$CAND_PORT" in
-                  ''|*[!0-9]*) ;;
-                  *) SYNC_GW_PORT="$CAND_PORT" ;;
-                esac
-                ;;
-            esac
-            "$BROWSER_BIN" \
-              --no-sandbox \
-              --no-first-run \
-              --no-default-browser-check \
-              --disable-quic \
-              --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
-              --proxy-server="$PROXY_SERVER" \
-              --proxy-bypass-list="__WATCH_LOOPBACK_BYPASS_LIST__" \
-              --user-data-dir="$OAUTH_PROFILE_DIR" \
-              "$URL" >/dev/null 2>&1 </dev/null &
-            BROWSER_PID=$!
-            # Trigger one harmless on-demand gateway attribution lookup while this shim
-            # is still alive and holds `BROWSER_PID` as a live descendant, so
-            # `SandboxLaunchRegistry::reconcile_process_trees` binds the Chromium root
-            # before the shim exits and the browser is reparented to launchd (PID 1).
-            _SYNC_TRIES=0
-            while [ "$_SYNC_TRIES" -lt 4 ]; do
-              if /bin/kill -0 "$BROWSER_PID" 2>/dev/null; then
-                break
-              fi
-              /bin/sleep 0.02
-              _SYNC_TRIES=$((_SYNC_TRIES + 1))
-            done
-            if /bin/kill -0 "$BROWSER_PID" 2>/dev/null; then
-              /bin/sleep 0.05
-              printf 'WATCH_SYNC\r\n\r\n' | /usr/bin/nc -w 1 127.0.0.1 "$SYNC_GW_PORT" >/dev/null 2>&1 || true
-            fi
-            exit 0
-          fi
+        ''|.*|*.|*..*|*[!abcdefghijklmnopqrstuvwxyz0123456789.-]*)
+          HOST_OK=0
+          ;;
+        *.*)
+          ;;
+        *)
+          HOST_OK=0
           ;;
       esac
+      if [ "${#HOST}" -gt 253 ]; then
+        HOST_OK=0
+      fi
+      case "$HOST" in
+        localhost|*.localhost|*.local|*.internal|*.home.arpa|*.lan)
+          HOST_OK=0
+          ;;
+      esac
+      if [ "$HOST_OK" -eq 1 ]; then
+        case "$HOST" in
+          *[!0-9.]*)
+            ;;
+          *)
+            # Numeric literal: require dotted-quad and reject loopback/private/link-local/CGNAT/multicast.
+            case "$HOST" in
+              [0-9]*.[0-9]*.[0-9]*.[0-9]*)
+                case "$HOST" in
+                  *.*.*.*.*) HOST_OK=0 ;;
+                  *.0[0-9]*|0.*|10.*|127.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|192.168.*|100.6[4-9].*|100.[7-9][0-9].*|100.1[0-1][0-9].*|100.12[0-7].*|22[4-9].*|23[0-9].*|24[0-9].*|25[0-5].*)
+                    HOST_OK=0
+                    ;;
+                esac
+                ;;
+              *)
+                HOST_OK=0
+                ;;
+            esac
+            ;;
+        esac
+      fi
+      if [ "$HOST_OK" -eq 1 ]; then
+        case "$HOST" in
+          claude.ai|console.anthropic.com|platform.claude.com|chatgpt.com|auth.openai.com|platform.openai.com|accounts.google.com|antigravity.google)
+            PROFILE_DIR="$OAUTH_PROFILE_DIR"
+            ;;
+          *)
+            PROFILE_DIR="$WEB_PROFILE_DIR"
+            ;;
+        esac
+        BROWSER_BIN=""
+        case "${HOME:-}" in
+          /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
+            for CAND in \
+              "$HOME/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+              "$HOME/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+              "$HOME/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"; do
+              if [ -x "$CAND" ]; then
+                BROWSER_BIN="$CAND"
+                break
+              fi
+            done
+            ;;
+          *)
+            for CAND in \
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+              "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+              "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
+              "${HOME:-}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+              "${HOME:-}/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
+              "${HOME:-}/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"; do
+              if [ -n "$CAND" ] && [ -x "$CAND" ]; then
+                BROWSER_BIN="$CAND"
+                break
+              fi
+            done
+            ;;
+        esac
+        if [ -n "$BROWSER_BIN" ]; then
+          if [ -L "$PROFILE_DIR" ] || [ ! -d "$PROFILE_DIR" ]; then
+            echo "⚠️ [Agent Watch] 受控浏览器隔离目录校验失败 ($TOOL)：已拒绝启动以防跨槽串号。" >&2
+            exit 1
+          fi
+          PROFILE_OWNER="$(/usr/bin/stat -f '%u' "$PROFILE_DIR" 2>/dev/null || printf '')"
+          if [ "$PROFILE_OWNER" != "$SHIM_UID" ]; then
+            echo "⚠️ [Agent Watch] 受控浏览器隔离目录属主不匹配 ($TOOL)：已拒绝启动。" >&2
+            exit 1
+          fi
+          PROXY_SERVER="${HTTPS_PROXY:-${HTTP_PROXY:-http://127.0.0.1:${DEFAULT_GW_PORT}}}"
+          SYNC_GW_PORT="$DEFAULT_GW_PORT"
+          case "$PROXY_SERVER" in
+            http://127.0.0.1:*|https://127.0.0.1:*)
+              CAND_PORT="${PROXY_SERVER##*:}"
+              CAND_PORT="${CAND_PORT%%/*}"
+              case "$CAND_PORT" in
+                ''|*[!0-9]*) ;;
+                *) SYNC_GW_PORT="$CAND_PORT" ;;
+              esac
+              ;;
+          esac
+          "$BROWSER_BIN" \
+            --no-sandbox \
+            --no-first-run \
+            --no-default-browser-check \
+            --disable-quic \
+            --force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+            --proxy-server="$PROXY_SERVER" \
+            --proxy-bypass-list="__WATCH_LOOPBACK_BYPASS_LIST__" \
+            --user-data-dir="$PROFILE_DIR" \
+            "$URL" >/dev/null 2>&1 </dev/null &
+          BROWSER_PID=$!
+          # Trigger one harmless on-demand gateway attribution lookup while this shim
+          # is still alive and holds `BROWSER_PID` as a live descendant, so
+          # `SandboxLaunchRegistry::reconcile_process_trees` binds the Chromium root
+          # before the shim exits and the browser is reparented to launchd (PID 1).
+          _SYNC_TRIES=0
+          while [ "$_SYNC_TRIES" -lt 4 ]; do
+            if /bin/kill -0 "$BROWSER_PID" 2>/dev/null; then
+              break
+            fi
+            /bin/sleep 0.02
+            _SYNC_TRIES=$((_SYNC_TRIES + 1))
+          done
+          if /bin/kill -0 "$BROWSER_PID" 2>/dev/null; then
+            /bin/sleep 0.05
+            printf 'WATCH_SYNC\r\n\r\n' | /usr/bin/nc -w 1 127.0.0.1 "$SYNC_GW_PORT" >/dev/null 2>&1 || true
+          fi
+          exit 0
+        fi
+      fi
       ;;
   esac
 fi
@@ -386,14 +465,34 @@ fn stage_zdot_wrappers(shim_dir: &Path, uid: u32) -> Result<PathBuf, String> {
 fn stage_bypass_warning_shims_in_root(
     base_tmp: &Path,
     uid: u32,
+    family: &str,
     gw_port: u16,
 ) -> Result<PathBuf, String> {
-    let shim_dir = base_tmp.join(format!("io.darwin.watchshim-{uid}"));
+    if family.is_empty()
+        || !family
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("invalid shim family tag".into());
+    }
+    let shim_dir = base_tmp.join(format!("io.darwin.watchshim-{uid}-{family}"));
+    let oauth_dir = base_tmp.join(format!("io.darwin.webcache-{uid}-{family}-oauth"));
+    let web_dir = base_tmp.join(format!("io.darwin.webcache-{uid}-{family}-web"));
     ensure_private_owned_dir_0700(&shim_dir, uid, "shim")?;
+    ensure_private_owned_dir_0700(&oauth_dir, uid, "oauth browser profile")?;
+    ensure_private_owned_dir_0700(&web_dir, uid, "web browser profile")?;
+    let oauth_dir_str = oauth_dir
+        .to_str()
+        .filter(|s| s.starts_with('/') && !s.contains(['\'', '\\']) && !s.chars().any(char::is_control))
+        .ok_or_else(|| "invalid oauth browser profile path".to_string())?;
+    let web_dir_str = web_dir
+        .to_str()
+        .filter(|s| s.starts_with('/') && !s.contains(['\'', '\\']) && !s.chars().any(char::is_control))
+        .ok_or_else(|| "invalid web browser profile path".to_string())?;
 
     let pid = std::process::id();
     for tool in BYPASS_SHIM_TOOLS {
-        let content = render_bypass_shim_script(tool, uid, gw_port);
+        let content = render_bypass_shim_script(tool, uid, gw_port, oauth_dir_str, web_dir_str);
         let tmp_path = shim_dir.join(format!(".{tool}.tmp-{pid}"));
         let final_path = shim_dir.join(tool);
         let mut file = fs::OpenOptions::new()
@@ -536,7 +635,11 @@ fn main() -> ExitCode {
         }
     };
 
-    let isolate_host_process_list = !req.target.cli();
+    // Only standalone isolated browsers keep `(deny process-info*)`; AI desktop apps
+    // host integrated coding terminals where non-network inspection commands like
+    // `/bin/ps` should behave the same as controlled CLIs. Network isolation stays
+    // strictly enforced by `(deny network*)`, gateway-only egress, and denied proxy ports.
+    let isolate_host_process_list = req.isolated_browser_profile_dir.is_some();
     let app_unix_socket_dirs = target_app_unix_socket_dirs(&req);
     let capabilities = match network_policy::capabilities_for_request(
         gw_addr,
@@ -557,6 +660,7 @@ fn main() -> ExitCode {
         match stage_bypass_warning_shims_in_root(
             Path::new("/tmp"),
             effective_uid(),
+            launch_family_tag(req.target),
             gw_addr.port(),
         ) {
             Ok(dir) => Some(dir),
@@ -732,7 +836,13 @@ mod tests {
         assert_eq!(loopback_no_proxy(), "127.0.0.1,localhost,::1");
         assert_eq!(chromium_loopback_bypass_list(), "127.0.0.1;localhost;[::1]");
         for tool in BYPASS_SHIM_TOOLS {
-            let script = render_bypass_shim_script(tool, 501, 18888);
+            let script = render_bypass_shim_script(
+                tool,
+                501,
+                18888,
+                "/tmp/io.darwin.webcache-501-antigravity-oauth",
+                "/tmp/io.darwin.webcache-501-antigravity-web",
+            );
             assert!(!script.contains(LOOPBACK_BYPASS_PLACEHOLDER), "{tool}");
             assert!(!script.contains("<-loopback>"), "{tool}");
         }
@@ -759,9 +869,20 @@ mod tests {
         fs::create_dir_all(&scratch).unwrap();
 
         let uid = effective_uid();
-        let shim_dir = stage_bypass_warning_shims_in_root(&scratch, uid, 18999).unwrap();
+        let shim_dir =
+            stage_bypass_warning_shims_in_root(&scratch, uid, "antigravity", 18999).unwrap();
+        let oauth_profile = scratch.join(format!("io.darwin.webcache-{uid}-antigravity-oauth"));
+        let web_profile = scratch.join(format!("io.darwin.webcache-{uid}-antigravity-web"));
         let dir_mode = fs::symlink_metadata(&shim_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
+        assert_eq!(
+            fs::symlink_metadata(&oauth_profile).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(&web_profile).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         for tool in BYPASS_SHIM_TOOLS {
             let p = shim_dir.join(tool);
             let mode = fs::symlink_metadata(&p).unwrap().permissions().mode() & 0o777;
@@ -769,7 +890,7 @@ mod tests {
         }
 
         // Mock home with an executable Google Chrome binary so `open` / `open-browser`
-        // exercises the allowed-host OAuth path deterministically offline.
+        // exercises both OAuth and general HTTPS routing deterministically offline.
         let fake_home = scratch.join("home");
         let chrome_macos =
             fake_home.join("Applications/Google Chrome.app/Contents/MacOS");
@@ -786,13 +907,24 @@ mod tests {
         .unwrap();
         fs::set_permissions(&chrome_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
-        // 1. Disallowed tools (`osascript`, `docker`) and non-allowlisted URLs exit 1 with warning.
+        // 1. Disallowed tools (`osascript`, `docker`), non-HTTPS/custom schemes, loopback/private
+        // hosts, non-443 ports, userinfo spoofing, and sentinel domains stay blocked (exit 1).
         for (tool, arg) in [
             ("osascript", "-e"),
             ("docker", "ps"),
-            ("open", "https://example.com/phish"),
             ("open", "https://claude.ai@evil.example/steal"),
             ("open-browser", "http://chatgpt.com/insecure"),
+            ("open", "file:///etc/passwd"),
+            ("open", "https://localhost/admin"),
+            ("open", "https://127.0.0.1/status"),
+            ("open", "https://127.1/status"),
+            ("open", "https://[::1]/status"),
+            ("open", "https://192.168.1.1/router"),
+            ("open", "https://192.0168.1.1/router"),
+            ("open", "https://169.254.169.254/latest/meta-data"),
+            ("open", "https://172.16.0.1/panel"),
+            ("open", "https://example.com:8443/alt"),
+            ("open", "https://watch-bypass-blocked.open.internal/test"),
         ] {
             let out = Command::new(shim_dir.join(tool))
                 .arg(arg)
@@ -804,12 +936,44 @@ mod tests {
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
                 stderr.contains(&format!("⚠️ [Agent Watch] 已拒绝沙箱外旁路请求 ({tool})")),
-                "unexpected stderr for {tool}: {stderr}"
+                "unexpected stderr for {tool} {arg}: {stderr}"
             );
         }
         assert!(!log_file.exists(), "blocked calls must never invoke browser");
 
-        // 2. Official OAuth URL on `auth.openai.com` spawns the browser inside the sandboxed env.
+        // 2. General public HTTPS URL routes through the sandboxed browser with the isolated web profile.
+        let docs_url = "https://example.com/docs?ref=agent";
+        let docs_out = Command::new(shim_dir.join("open"))
+            .arg(docs_url)
+            .env("HOME", &fake_home)
+            .env("HTTPS_PROXY", "http://127.0.0.1:18888")
+            .output()
+            .unwrap();
+        assert!(
+            docs_out.status.success(),
+            "public HTTPS URL failed: {}",
+            String::from_utf8_lossy(&docs_out.stderr)
+        );
+        for _ in 0..40 {
+            if log_file.is_file() && fs::metadata(&log_file).unwrap().len() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let docs_logged = fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(
+            docs_logged.contains(&format!("--user-data-dir={}", web_profile.display())),
+            "{docs_logged}"
+        );
+        assert!(
+            docs_logged.contains("--proxy-server=http://127.0.0.1:18888"),
+            "{docs_logged}"
+        );
+        assert!(docs_logged.contains(docs_url), "{docs_logged}");
+        let _ = fs::remove_file(&log_file);
+
+        // 3. Official OAuth URL on `auth.openai.com` spawns the browser inside the sandboxed env
+        // using the dedicated OAuth profile (separate from general web browsing cookies).
         let oauth_url = "https://auth.openai.com/authorize?client_id=test&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback";
         let ok_out = Command::new(shim_dir.join("open-browser"))
             .arg(oauth_url)
@@ -846,18 +1010,17 @@ mod tests {
         );
         assert!(!logged.contains("<-loopback>"), "{logged}");
         assert!(
-            logged.contains("--user-data-dir=/tmp/io.darwin.webcache-999991-oauth"),
+            logged.contains(&format!("--user-data-dir={}", oauth_profile.display())),
             "{logged}"
         );
         assert!(logged.contains(oauth_url), "{logged}");
 
-        // 3. `open` shim also accepts `-g` / `-u` / `--` flags and `antigravity.google`
+        // 4. `open` shim also accepts `-g` / `-u` / `--` flags and `antigravity.google`
         // while still rejecting bypass flags (`-a`, `-b`).
         let agy_url = "https://accounts.google.com/o/oauth2/auth?client_id=test";
         let flag_out = Command::new(shim_dir.join("open"))
             .args(["-g", "-u", agy_url])
             .env("HOME", &fake_home)
-            .env("UID", "999991")
             .env("HTTPS_PROXY", "http://127.0.0.1:9")
             .output()
             .unwrap();
@@ -876,7 +1039,18 @@ mod tests {
             assert_eq!(mode, 0o600, "{rc_name} must be 0600");
         }
 
-        let _ = fs::remove_dir_all("/tmp/io.darwin.webcache-999991-oauth");
+        // 5. Symlinked profile directory must fail staging closed.
+        let sym_scratch = scratch.join("symlink-test");
+        fs::create_dir_all(&sym_scratch).unwrap();
+        let victim = scratch.join("victim");
+        fs::create_dir_all(&victim).unwrap();
+        std::os::unix::fs::symlink(
+            &victim,
+            sym_scratch.join(format!("io.darwin.webcache-{uid}-claude-web")),
+        )
+        .unwrap();
+        assert!(stage_bypass_warning_shims_in_root(&sym_scratch, uid, "claude", 18999).is_err());
+
         let _ = fs::remove_dir_all(&scratch);
     }
 }

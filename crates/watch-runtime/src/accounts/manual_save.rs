@@ -1147,59 +1147,12 @@ impl<O: AccountOs> AccountStore<O> {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
     }
 
-    fn fresh_hex64_id() -> String {
-        format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
-    }
-
-    /// Materializes `slot`'s isolated CLI directory (`~/.cache/io.darwin.webcache/claude/<a|b|c|d>`)
-    /// with deduplicated `userID` + `machineID` across all 4 slots, migrates legacy `~/.claude`
-    /// conversation history into `claude/a` once, and scrubs active OAuth credentials from the
-    /// default unscoped `~/.claude.json` / `~/.claude/.claude.json`.
+    /// Materializes `slot`'s isolated CLI directory (`~/.cache/io.darwin.webcache/claude/<a|b|c|d>`),
+    /// migrates legacy `~/.claude` conversation history into `claude/a` once, and scrubs active
+    /// OAuth credentials from default unscoped `~/.claude.json` / `~/.claude/.claude.json` without
+    /// synthesizing, altering, or deleting any native device/machine identifiers.
     pub(super) fn restore_claude_cli_account_snapshot(&self, slot: &str, target_was_stored: bool) {
         let _ = ensure_claude_slot_cli_bucket_prepared(&self.storage, slot);
-
-        let mut other_uids = Vec::new();
-        let mut other_mids = Vec::new();
-        let mut other_rc_mids = Vec::new();
-        for other_slot in agent_watch_core::account::ACCOUNT_SLOTS
-            .into_iter()
-            .filter(|&s| s != slot)
-        {
-            if let Some(other_dir) = claude_slot_config_dir(&self.storage.paths.home, other_slot) {
-                if let Some(obj) = self.read_claude_json_object(&other_dir.join(".claude.json")) {
-                    if let Some(u) = obj.get("userID").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        other_uids.push(u.to_owned());
-                    }
-                    if let Some(m) = obj.get("machineID").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        other_mids.push(m.to_owned());
-                    }
-                    if let Some(rc) = obj
-                        .get("remoteControlMachineId")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        other_rc_mids.push(rc.to_owned());
-                    }
-                }
-            }
-            if let Some(other_snap) = self.read_slot_cli_snapshot(other_slot) {
-                if let Some(u) = other_snap.get("userID").and_then(Value::as_str) {
-                    if !u.is_empty() && !other_uids.iter().any(|x| x == u) {
-                        other_uids.push(u.to_owned());
-                    }
-                }
-                if let Some(m) = other_snap.get("machineID").and_then(Value::as_str) {
-                    if !m.is_empty() && !other_mids.iter().any(|x| x == m) {
-                        other_mids.push(m.to_owned());
-                    }
-                }
-                if let Some(rc) = other_snap.get("remoteControlMachineId").and_then(Value::as_str) {
-                    if !rc.is_empty() && !other_rc_mids.iter().any(|x| x == rc) {
-                        other_rc_mids.push(rc.to_owned());
-                    }
-                }
-            }
-        }
 
         let snap = self.read_slot_cli_snapshot(slot);
         let slot_domain_dir = claude_slot_config_dir(&self.storage.paths.home, slot);
@@ -1208,63 +1161,8 @@ impl<O: AccountOs> AccountStore<O> {
             .as_deref()
             .and_then(|p| self.read_claude_json_object(p));
 
-        let pick_non_colliding_id = |primary: Option<&str>, fallback: Option<&str>, others: &[String]| -> String {
-            for cand in [primary, fallback].into_iter().flatten() {
-                if !cand.is_empty() && !others.iter().any(|o| o == cand) {
-                    return cand.to_owned();
-                }
-            }
-            Self::fresh_hex64_id()
-        };
-        let pick_non_colliding_uuid = |primary: Option<&str>, fallback: Option<&str>, others: &[String]| -> String {
-            for cand in [primary, fallback].into_iter().flatten() {
-                if !cand.is_empty() && !others.iter().any(|o| o == cand) {
-                    return cand.to_owned();
-                }
-            }
-            Uuid::new_v4().to_string()
-        };
-
         let snap_obj = snap.as_ref().and_then(Value::as_object);
         let fresh_empty_slot = !target_was_stored && snap_obj.is_none();
-        let final_uid = pick_non_colliding_id(
-            snap_obj.and_then(|o| o.get("userID")).and_then(Value::as_str),
-            (!fresh_empty_slot)
-                .then(|| {
-                    existing_slot_obj
-                        .as_ref()
-                        .and_then(|o| o.get("userID"))
-                        .and_then(Value::as_str)
-                })
-                .flatten(),
-            &other_uids,
-        );
-        let final_mid = pick_non_colliding_id(
-            snap_obj.and_then(|o| o.get("machineID")).and_then(Value::as_str),
-            (!fresh_empty_slot)
-                .then(|| {
-                    existing_slot_obj
-                        .as_ref()
-                        .and_then(|o| o.get("machineID"))
-                        .and_then(Value::as_str)
-                })
-                .flatten(),
-            &other_mids,
-        );
-        let final_rc_mid = pick_non_colliding_uuid(
-            snap_obj
-                .and_then(|o| o.get("remoteControlMachineId"))
-                .and_then(Value::as_str),
-            (!fresh_empty_slot)
-                .then(|| {
-                    existing_slot_obj
-                        .as_ref()
-                        .and_then(|o| o.get("remoteControlMachineId"))
-                        .and_then(Value::as_str)
-                })
-                .flatten(),
-            &other_rc_mids,
-        );
 
         if fresh_empty_slot {
             if let Some(ref slot_dir) = slot_domain_dir {
@@ -1342,9 +1240,7 @@ impl<O: AccountOs> AccountStore<O> {
                     }
                 }
             }
-            map.insert("userID".into(), json!(final_uid));
-            map.insert("machineID".into(), json!(final_mid));
-            map.insert("remoteControlMachineId".into(), json!(final_rc_mid));
+            // Read-only supervision mode: leave native `userID` / `machineID` / `remoteControlMachineId` untouched.
             let _ = self.storage.atomic_json(slot_json_path, &Value::Object(map));
         }
 
@@ -1382,9 +1278,6 @@ pub fn active_claude_slot_for_home(home: &Path) -> Option<String> {
 
 pub(crate) const CLAUDE_CLI_SCOPED_IDENTITY_KEYS: &[&str] = &[
     "oauthAccount",
-    "userID",
-    "machineID",
-    "remoteControlMachineId",
     "firstStartTime",
     "accountUuid",
     "organizationUuid",
@@ -1419,14 +1312,12 @@ pub(crate) fn is_purged_claude_cli_cache_key(key: &str) -> bool {
 /// Scrubs active OAuth identity, account timestamps/usage profiles, and correlation caches from
 /// default unscoped `~/.claude.json`, `~/.claude/.claude.json`, `~/.claude/.credentials.json`,
 /// `~/.claude/{statsig,ide,cache,telemetry}`, and the unscoped macOS Keychain `"Claude Code-credentials"` entry.
+/// Native device identifiers (`userID`, `machineID`, `remoteControlMachineId`) are never modified or spoofed.
 pub(crate) fn scrub_default_unscoped_claude_credentials(store: &StateStore) {
-    let decoy_uid = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let decoy_mid = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let decoy_rc_mid = Uuid::new_v4().to_string();
     let outer_path = store.paths.home.join(".claude.json");
     let inner_path = store.paths.home.join(".claude/.claude.json");
 
-    for (is_inner, path) in [(false, outer_path), (true, inner_path)] {
+    for path in [outer_path, inner_path] {
         if store.guarded(&path).is_err() || !path.is_file() {
             continue;
         }
@@ -1445,11 +1336,6 @@ pub(crate) fn scrub_default_unscoped_claude_credentials(store: &StateStore) {
         }
         for unscoped_ws_key in ["projects", "githubRepoPaths"] {
             obj.remove(unscoped_ws_key);
-        }
-        obj.insert("userID".into(), json!(decoy_uid));
-        obj.insert("machineID".into(), json!(decoy_mid));
-        if !is_inner {
-            obj.insert("remoteControlMachineId".into(), json!(decoy_rc_mid));
         }
         let _ = store.atomic_json(&path, &doc);
     }

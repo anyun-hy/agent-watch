@@ -3195,6 +3195,13 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                     let collector_active = guard_active;
                     let enforcer = channel_stack.enforcer.clone();
                     install_bypass_blocked_handler(&enforcer, store.clone(), guard_alerts.clone())?;
+                    if let Ok(flow_logger) =
+                        agent_watch_runtime::gateway_flow_log::GatewayFlowLogger::start(
+                            store.clone(),
+                        )
+                    {
+                        let _ = enforcer.set_flow_logger(flow_logger);
+                    }
                     let collector = thread::Builder::new().name("watch-guard-collector".into())
                         .spawn(move || -> Result<()> {
                             let controller = Controller::new(store.clone());

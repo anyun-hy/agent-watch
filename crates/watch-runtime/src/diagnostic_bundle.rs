@@ -85,7 +85,8 @@ fn allowed(key: &str) -> bool {
         | "consistency" | "level" | "running_mode" | "tun_enabled" | "system_proxy_enabled"
         | "upstream_protocol" | "degraded" | "retry_count" | "healthy" | "desired"
         | "supported" | "protocols" | "tcp" | "udp" | "http" | "https" | "quic" | "dns"
-        | "blocked_evidence_valid_until" | "event_history" | "process_execution_state" | "process_preserved")
+        | "blocked_evidence_valid_until" | "event_history" | "process_execution_state" | "process_preserved"
+        | "role" | "bytes_up" | "bytes_down")
         || agent_watch_core::policy::PolicyCatalog::families().iter().any(|f| f.id == key)
 }
 
@@ -849,6 +850,8 @@ fn collect_with_broker(storage: &StateStore, broker: &Path) -> Value {
         "traffic-events.previous.jsonl",
         "diagnostic-events.jsonl",
         "diagnostic-events.previous.jsonl",
+        "gateway-flows.jsonl",
+        "gateway-flows.previous.jsonl",
     ] {
         sources.push(source(&base.join(name), name, true));
     }

@@ -215,6 +215,16 @@ struct SupervisedUpstream {
     flow: Arc<FlowCompletion>,
 }
 
+fn flow_role_label(role: ProcessRole) -> &'static str {
+    match role {
+        ProcessRole::DesktopMain => "desktop_main",
+        ProcessRole::DesktopHelper => "desktop_helper",
+        ProcessRole::Cli => "cli",
+        ProcessRole::Child => "child",
+        ProcessRole::Launcher => "launcher",
+    }
+}
+
 struct FlowCompletion {
     inner: Arc<Mutex<EnforcerInner>>,
     publication: Arc<Mutex<ReceiptPublication>>,
@@ -224,6 +234,12 @@ struct FlowCompletion {
     aborted: Arc<AtomicBool>,
     defer_confirm: bool,
     _slot: Arc<Slot>,
+    protocol: &'static str,
+    target: String,
+    started_at: f64,
+    started_instant: Instant,
+    bytes_up: AtomicU64,
+    bytes_down: AtomicU64,
 }
 
 impl SupervisedUpstream {
@@ -256,6 +272,9 @@ impl Read for SupervisedUpstream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         self.check_active()?;
         let count = self.stream.read(buffer)?;
+        if count != 0 {
+            self.flow.bytes_down.fetch_add(count as u64, Ordering::Relaxed);
+        }
         self.check_active()?;
         Ok(count)
     }
@@ -266,6 +285,7 @@ impl Write for SupervisedUpstream {
         self.check_active()?;
         let count = self.stream.write(buffer)?;
         if count != 0 {
+            self.flow.bytes_up.fetch_add(count as u64, Ordering::Relaxed);
             if let Ok(mut guard) = self.flow.inner.lock() {
                 if let Some(state) = guard.families.get(&self.flow.family) {
                     if let Some(cmd) = state.command.clone() {
@@ -292,7 +312,7 @@ impl Write for SupervisedUpstream {
 
 impl Drop for FlowCompletion {
     fn drop(&mut self) {
-        let receipt = if let Ok(mut guard) = self.inner.lock() {
+        let (receipt, flow_log, ended_at) = if let Ok(mut guard) = self.inner.lock() {
             // The tracked clone must also be shut down before reporting closure.
             // A normal HTTP response keeps its ingress alive for the next request;
             // revocation closes that ingress immediately in begin_revoke_locked.
@@ -303,14 +323,43 @@ impl Drop for FlowCompletion {
                     let _ = upstream.shutdown(Shutdown::Both);
                 }
             }
-            if self.defer_confirm {
+            let flow_log = guard.flow_log.clone();
+            let ended_at = guard
+                .clock
+                .as_ref()
+                .map(|clock| clock())
+                .unwrap_or(self.started_at + self.started_instant.elapsed().as_secs_f64());
+            let receipt = if self.defer_confirm {
                 None
             } else {
                 LocalTunnelEnforcer::confirm_closed_flow_locked(&mut guard, &self.family, &self.flow_id)
-            }
+            };
+            (receipt, flow_log, ended_at)
         } else {
-            None
+            (None, None, self.started_at + self.started_instant.elapsed().as_secs_f64())
         };
+        if let Some(logger) = flow_log {
+            let duration_ms = self
+                .started_instant
+                .elapsed()
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            logger.record(crate::gateway_flow_log::GatewayFlowRecord {
+                schema: 1,
+                time: ended_at,
+                flow_id: self.flow_id.clone(),
+                family: self.family.clone(),
+                pid: self.process.pid,
+                role: flow_role_label(self.process.role).into(),
+                protocol: self.protocol.into(),
+                target: self.target.clone(),
+                action: "allowed".into(),
+                reason_code: None,
+                bytes_up: self.bytes_up.load(Ordering::Relaxed),
+                bytes_down: self.bytes_down.load(Ordering::Relaxed),
+                duration_ms,
+            });
+        }
         if let Some(receipt) = receipt {
             let _ = LocalTunnelEnforcer::publish_current_receipt_shared(
                 &self.inner, &self.publication, &receipt,
@@ -492,6 +541,7 @@ struct EnforcerInner {
     on_dial_hook: Option<OnDialHook>,
     pre_dial_verifier: Option<PreDialVerifier>,
     bypass_blocked_sink: Option<BypassBlockedSink>,
+    flow_log: Option<crate::gateway_flow_log::GatewayFlowLogger>,
     transition_hold: Option<TransitionHold>,
     clock: Option<ClockFn>,
     receipt_sink: Option<ReceiptEventSink>,
@@ -594,6 +644,7 @@ impl LocalTunnelEnforcer {
                 on_dial_hook: None,
                 pre_dial_verifier: None,
                 bypass_blocked_sink: None,
+                flow_log: None,
                 transition_hold: None,
                 clock: None,
                 receipt_sink: None,
@@ -820,6 +871,12 @@ impl LocalTunnelEnforcer {
     {
         let mut guard = self.lock()?;
         guard.bypass_blocked_sink = Some(Arc::new(sink));
+        Ok(())
+    }
+
+    pub fn set_flow_logger(&self, logger: crate::gateway_flow_log::GatewayFlowLogger) -> Result<()> {
+        let mut guard = self.lock()?;
+        guard.flow_log = Some(logger);
         Ok(())
     }
 
@@ -2096,17 +2153,36 @@ impl LocalTunnelEnforcer {
                 return;
             }
             if let Some(tool) = Self::parse_bypass_blocked_tool(&target_dest) {
-                let (sink, observed_at) = match enf.lock() {
+                let (sink, flow_log, observed_at) = match enf.lock() {
                     Ok(g) => (
                         g.bypass_blocked_sink.clone(),
+                        g.flow_log.clone(),
                         g.execution_now(crate::native::now),
                     ),
-                    Err(_) => (None, crate::native::now()),
+                    Err(_) => (None, None, crate::native::now()),
                 };
                 let _ = incoming
                     .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                     .and_then(|_| incoming.flush());
                 let _ = incoming.shutdown(Shutdown::Both);
+                if let Some(logger) = flow_log {
+                    let seq = enf.next_flow_id.fetch_add(1, Ordering::Relaxed);
+                    logger.record(crate::gateway_flow_log::GatewayFlowRecord {
+                        schema: 1,
+                        time: observed_at,
+                        flow_id: format!("bypass-{family}-{seq}"),
+                        family: family.clone(),
+                        pid: proc_token.pid,
+                        role: flow_role_label(proc_token.role).into(),
+                        protocol: "connect".into(),
+                        target: format!("watch-bypass-blocked.{tool}.internal:443"),
+                        action: "denied".into(),
+                        reason_code: Some("external_bypass_blocked".into()),
+                        bytes_up: 0,
+                        bytes_down: 0,
+                        duration_ms: 0,
+                    });
+                }
                 if let Some(sink) = sink {
                     sink(BypassBlockedNotice {
                         family,
@@ -2626,9 +2702,19 @@ impl LocalTunnelEnforcer {
         handshake_override: Option<bool>, ingress: &TunnelStream, fallback: impl Fn() -> f64,
     ) -> Result<SupervisedUpstream> {
         let flow_id = format!("flow-{}-{}", family, self.next_flow_id.fetch_add(1, Ordering::Relaxed));
+        let started_instant = Instant::now();
+        let protocol = match handshake_override {
+            Some(true) => "connect",
+            Some(false) => "http",
+            None => "tcp",
+        };
         let result = self.connect_supervised_tcp_to_inner(family, process, target_destination, handshake_override, ingress, &fallback, flow_id.clone());
         if let Err(error) = &result {
+            let mut denied_flow_log = None;
+            let mut denied_at = 0.0;
             if let Ok(guard) = self.lock() {
+                denied_flow_log = guard.flow_log.clone();
+                denied_at = guard.execution_now(&fallback);
                 let suppressed = guard
                     .families
                     .get(family)
@@ -2641,14 +2727,35 @@ impl LocalTunnelEnforcer {
                         logger.record(ChannelDiagnostic {
                             component: "channel_enforcer".into(), stage: "connection_failed".into(),
                             executor_boot_id: Some(guard.boot_id.clone()), family: Some(family.into()),
-                            session_id: trace.and_then(|t| t.session_id.clone()), flow_id: Some(flow_id),
+                            session_id: trace.and_then(|t| t.session_id.clone()), flow_id: Some(flow_id.clone()),
                             policy_version: trace.map(|t| t.policy_version.clone()),
                             permit_generation: trace.map(|t| t.permit_generation), command_seq: trace.map(|t| t.command_seq),
                             pid: Some(process.pid), failure: Some(DiagnosticFailure::from_error(error)),
                             ..Default::default()
-                        }, guard.execution_now(&fallback));
+                        }, denied_at);
                     }
                 }
+            }
+            if let Some(logger) = denied_flow_log {
+                let duration_ms = started_instant
+                    .elapsed()
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64;
+                logger.record(crate::gateway_flow_log::GatewayFlowRecord {
+                    schema: 1,
+                    time: denied_at,
+                    flow_id,
+                    family: family.into(),
+                    pid: process.pid,
+                    role: flow_role_label(process.role).into(),
+                    protocol: protocol.into(),
+                    target: target_destination.to_owned(),
+                    action: "denied".into(),
+                    reason_code: Some(error.code.clone()),
+                    bytes_up: 0,
+                    bytes_down: 0,
+                    duration_ms,
+                });
             }
         }
         result
@@ -3123,6 +3230,11 @@ impl LocalTunnelEnforcer {
             );
         }
 
+        let flow_protocol = match handshake_override {
+            Some(true) => "connect",
+            Some(false) => "http",
+            None => "tcp",
+        };
         Ok(SupervisedUpstream {
             stream: upstream_stream,
             flow: Arc::new(FlowCompletion {
@@ -3130,6 +3242,12 @@ impl LocalTunnelEnforcer {
                 publication: self.receipt_publication.clone(),
                 family: family.into(), flow_id, process: process.clone(),
                 aborted, defer_confirm, _slot: flow_slot,
+                protocol: flow_protocol,
+                target: target_destination.to_owned(),
+                started_at: dial_checked_at,
+                started_instant: dial_started_at,
+                bytes_up: AtomicU64::new(0),
+                bytes_down: AtomicU64::new(0),
             }),
         })
     }

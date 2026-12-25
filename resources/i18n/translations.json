@@ -17179,6 +17179,12 @@
       "ja": "通信サンプルログを開く",
       "ko": "트래픽 샘플링 로그 열기"
     },
+    "打开网关连接流水日志": {
+      "zh-Hant": "打開閘道連線流水日誌",
+      "en": "Open Gateway Flow Log",
+      "ja": "ゲートウェイ接続ログを開く",
+      "ko": "게이트웨이 연결 로그 열기"
+    },
     "打开系统设置…": {
       "zh-Hant": "打開系統設定…",
       "en": "Open System Settings…",
@@ -33876,6 +33882,150 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
+    },
+    "当前复盘": {
+      "zh-Hant": "當前復盤",
+      "en": "Current Review",
+      "ja": "現在の振り返り",
+      "ko": "현재 점검 리뷰"
+    },
+    "汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告": {
+      "zh-Hant": "彙整當前出口、環境基線、槽位指紋與近期事件產生當前復盤報告",
+      "en": "Summarize live egress, environment baselines, slot fingerprints, and current-cycle events into a Current Review report.",
+      "ja": "現在の出口、環境ベースライン、スロット指紋、直近イベントを集計して振り返りレポートを作成します。",
+      "ko": "현재 출구, 환경 기준선, 슬롯 지문, 최근 이벤트를 집계해 현재 점검 보고서를 생성합니다."
+    },
+    "正在聚合当前出口、环境基线、槽位指纹与最近周期信号…": {
+      "zh-Hant": "正在彙整當前出口、環境基線、槽位指紋與最近週期訊號…",
+      "en": "Collecting current egress, environment baselines, slot fingerprints, and active-cycle signals…",
+      "ja": "現在の出口、環境ベースライン、スロット指紋、現行サイクル信号を集計しています…",
+      "ko": "현재 출구, 환경 기준선, 슬롯 지문 및 현재 주기 신호를 집계하는 중…"
+    },
+    "聚焦此刻实时出口、运行环境、多槽指纹与当前运行周期信号（只读采集，不回溯陈旧历史）。": {
+      "zh-Hant": "聚焦此刻即時出口、執行環境、多槽指紋與當前執行週期訊號（唯讀採集，不回溯陳舊歷史）。",
+      "en": "Focuses on live egress, runtime environment, multi-slot fingerprints, and current-cycle signals (read-only; no stale historical backfill).",
+      "ja": "現在のリアルタイム出口、実行環境、スロット指紋、現行サイクル信号に焦点を当てます（読み取り専用・過去履歴の遡及なし）。",
+      "ko": "현재 실시간 출구, 실행 환경, 멀티 슬롯 지문 및 현재 실행 주기 신호에 집중합니다(읽기 전용, 오래된 기록 역추적 없음)."
+    },
+    "脱敏分享模式（隐藏完整 IP 与邮箱）": {
+      "zh-Hant": "去識別化分享模式（隱藏完整 IP 與信箱）",
+      "en": "Redacted Sharing Mode (mask full IPs & emails)",
+      "ja": "匿名共有モード（IP とメールをマスク）",
+      "ko": "비식별 공유 모드(전체 IP 및 이메일 가리기)"
+    },
+    "导出 Markdown…": {
+      "zh-Hant": "匯出 Markdown…",
+      "en": "Export Markdown…",
+      "ja": "Markdown を書き出す…",
+      "ko": "Markdown 내보내기…"
+    },
+    "复制 Markdown 报告": {
+      "zh-Hant": "複製 Markdown 報告",
+      "en": "Copy Markdown Report",
+      "ja": "Markdown レポートをコピー",
+      "ko": "Markdown 보고서 복사"
+    },
+    "已复制 Markdown": {
+      "zh-Hant": "已複製 Markdown",
+      "en": "Markdown Copied",
+      "ja": "Markdown をコピーしました",
+      "ko": "Markdown 복사됨"
+    },
+    "重新汇总": {
+      "zh-Hant": "重新彙整",
+      "en": "Refresh Review",
+      "ja": "再集計",
+      "ko": "다시 집계"
+    },
+    "当前复盘读取失败": {
+      "zh-Hant": "當前復盤讀取失敗",
+      "en": "Failed to Load Current Review",
+      "ja": "現在の振り返りの読み込みに失敗しました",
+      "ko": "현재 점검 리뷰 불러오기 실패"
+    },
+    "外部非本机排查提醒": {
+      "zh-Hant": "外部非本機排查提醒",
+      "en": "Off-Device Factors Reminder",
+      "ja": "端末外要因の確認メモ",
+      "ko": "기기 외 요인 점검 안내"
+    },
+    "网络与防漏": {
+      "zh-Hant": "網路與防漏",
+      "en": "Network & Leak Defense",
+      "ja": "ネットワークと漏洩防止",
+      "ko": "네트워크 및 유출 방지"
+    },
+    "运行环境与隔离": {
+      "zh-Hant": "執行環境與隔離",
+      "en": "Runtime & Isolation",
+      "ja": "実行環境と分離",
+      "ko": "실행 환경 및 격리"
+    },
+    "账号与设备指纹": {
+      "zh-Hant": "帳號與裝置指紋",
+      "en": "Accounts & Fingerprints",
+      "ja": "アカウントとデバイス指紋",
+      "ko": "계정 및 기기 지문"
+    },
+    "当前事件与最新日志信号": {
+      "zh-Hant": "當前事件與最新日誌訊號",
+      "en": "Current Events & Latest Log Signals",
+      "ja": "現在のイベントと最新ログ信号",
+      "ko": "현재 이벤트 및 최신 로그 신호"
+    },
+    "高风险 · 建议先处置再继续使用": {
+      "zh-Hant": "高風險 · 建議先處置再繼續使用",
+      "en": "High Risk · Resolve before continuing",
+      "ja": "高リスク · 対処してから利用を推奨",
+      "ko": "고위험 · 조치 후 계속 사용 권장"
+    },
+    "需关注 · 存在可排查提示项": {
+      "zh-Hant": "需關注 · 存在可排查提示項",
+      "en": "Attention · Advisory items found",
+      "ja": "要確認 · 確認すべき項目があります",
+      "ko": "주의 필요 · 점검 권장 항목 있음"
+    },
+    "状态良好 · 当前四维检查通过": {
+      "zh-Hant": "狀態良好 · 當前四維檢查通過",
+      "en": "Clean · All 4 review dimensions passed",
+      "ja": "良好 · 4つの点検項目すべて合格",
+      "ko": "양호 · 4개 점검 영역 모두 통과"
+    },
+    "跨槽身份与 6 项指纹": {
+      "zh-Hant": "跨槽身分與 6 項指紋",
+      "en": "Cross-Slot Identity & 6 Fingerprints",
+      "ja": "スロット間IDと6種指紋",
+      "ko": "슬롯 간 ID 및 6종 지문"
+    },
+    "跨槽身份与原生标识观测": {
+      "zh-Hant": "跨槽身分與原生識別觀測",
+      "en": "Cross-Slot Identity & Native ID Observation",
+      "ja": "スロット間IDとネイティブ識別子の観測",
+      "ko": "슬롯 간 ID 및 네이티브 식별자 관찰"
+    },
+    "资料完整 · 原生标识未修改": {
+      "zh-Hant": "資料完整 · 原生識別未修改",
+      "en": "Complete · Native IDs untouched",
+      "ja": "データ完備 · ネイティブID未変更",
+      "ko": "자료 완전 · 네이티브 ID 미변경"
+    },
+    "A–D 四槽账号隔离与原生标识观测": {
+      "zh-Hant": "A–D 四槽帳號隔離與原生識別觀測",
+      "en": "A–D Slot Isolation & Native ID Observation",
+      "ja": "A–D スロット分離とネイティブID観測",
+      "ko": "A–D 슬롯 격리 및 네이티브 ID 관찰"
+    },
+    "原生设备标识观测（只读，未修改）": {
+      "zh-Hant": "原生裝置識別觀測（唯讀，未修改）",
+      "en": "Native Device ID Observation (read-only)",
+      "ja": "ネイティブ端末ID観測（読み取り専用・未変更）",
+      "ko": "네이티브 기기 ID 관찰(읽기 전용, 미변경)"
+    },
+    "保留原生标识": {
+      "zh-Hant": "保留原生識別",
+      "en": "Native IDs Preserved",
+      "ja": "ネイティブIDを保持",
+      "ko": "네이티브 ID 보존"
     }
   },
   "templates": [
@@ -41205,6 +41355,70 @@
       "ja": "検証メール一致のみ許可：{0}（誤ログインによる上書きを防止）",
       "ko": "검증된 이메일만 허용: {0} (잘못된 로그인으로 기존 슬롯 덮어쓰기 방지)",
       "swift_interp": true
+    },
+    {
+      "zh": "高风险 {0} 项 · 提示 {1} 项 · 通过 {2} 项 · 采样 {3}",
+      "zh-Hant": "高風險 {0} 項 · 提示 {1} 項 · 通過 {2} 項 · 採樣 {3}",
+      "en": "{0} high risk · {1} advisories · {2} passed · sampled {3}",
+      "ja": "高リスク {0} 件 · 注意 {1} 件 · 合格 {2} 件 · 取得 {3}",
+      "ko": "고위험 {0}건 · 주의 {1}건 · 통과 {2}건 · 수집 {3}",
+      "swift_interp": true
+    },
+    {
+      "zh": "账号唯一 · ant-did=#{0} · 6 类设备与 CLI 标识零碰撞",
+      "zh-Hant": "帳號唯一 · ant-did=#{0} · 6 類裝置與 CLI 識別零碰撞",
+      "en": "Unique account · ant-did=#{0} · zero collisions across 6 device & CLI IDs",
+      "ja": "一意アカウント · ant-did=#{0} · 6種の端末/CLI識別子に重複なし",
+      "ko": "고유 계정 · ant-did=#{0} · 6종 기기 및 CLI 식별자 충돌 없음",
+      "swift_interp": false
+    },
+    {
+      "zh": "已核验 {0} 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 6 类指纹 100% 独立无碰撞。",
+      "zh-Hant": "已核驗 {0} 個已用卡槽：加密膠囊無損、登入憑據完整、跨槽身分與 6 類指紋 100% 獨立無碰撞。",
+      "en": "Verified {0} occupied slot(s): capsules intact, credentials complete, and 6 device/CLI fingerprints 100% isolated.",
+      "ja": "使用中スロット {0} 件を検証：暗号化カプセル正常、資格情報完備、6種指紋が100%独立。",
+      "ko": "사용 중인 슬롯 {0}개 검증 완료: 암호화 캡슐 정상, 자격 증명 완전, 6종 지문 100% 독립.",
+      "swift_interp": false
+    },
+    {
+      "zh": "已核验 {0} 个已用卡槽：加密胶囊无损、登录凭据完整、账号唯一（监督模式保留原生标识未修改）。",
+      "zh-Hant": "已核驗 {0} 個已用卡槽：加密膠囊無損、登入憑據完整、帳號唯一（監督模式保留原生識別未修改）。",
+      "en": "Verified {0} occupied slot(s): capsules intact, credentials complete, accounts unique (supervision mode preserves native IDs untouched).",
+      "ja": "使用中スロット {0} 件を検証：カプセル正常、資格情報完備、アカウント一意（監視モードでネイティブID未変更）。",
+      "ko": "사용 중인 슬롯 {0}개 검증 완료: 캡슐 정상, 자격 증명 완전, 계정 고유(감독 모드로 네이티브 ID 미변경).",
+      "swift_interp": false
+    },
+    {
+      "zh": "已核验 {0} 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、账号唯一（监督模式保留原生标识未修改）。",
+      "zh-Hant": "已核驗 {0} 個已用卡槽：加密膠囊無損、OAuth 重新整理權杖完整、帳號唯一（監督模式保留原生識別未修改）。",
+      "en": "Verified {0} occupied slot(s): capsules intact, OAuth refresh tokens present, accounts unique (supervision mode preserves native IDs untouched).",
+      "ja": "使用中スロット {0} 件を検証：カプセル正常、OAuth更新トークンあり、アカウント一意（監視モードでネイティブID未変更）。",
+      "ko": "사용 중인 슬롯 {0}개 검증 완료: 캡슐 정상, OAuth 갱신 토큰 보유, 계정 고유(감독 모드로 네이티브 ID 미변경).",
+      "swift_interp": false
+    },
+    {
+      "zh": "账号唯一 · 监督模式保留原生标识未修改（{0}）",
+      "zh-Hant": "帳號唯一 · 監督模式保留原生識別未修改（{0}）",
+      "en": "Unique account · native IDs preserved untouched ({0})",
+      "ja": "一意アカウント · ネイティブID未変更（{0}）",
+      "ko": "고유 계정 · 네이티브 ID 미변경({0})",
+      "swift_interp": false
+    },
+    {
+      "zh": "账号唯一 · 原生 ant-did=#{0}（监督模式未修改）",
+      "zh-Hant": "帳號唯一 · 原生 ant-did=#{0}（監督模式未修改）",
+      "en": "Unique account · native ant-did=#{0} (untouched)",
+      "ja": "一意アカウント · ネイティブ ant-did=#{0}（未変更）",
+      "ko": "고유 계정 · 네이티브 ant-did=#{0}(미변경)",
+      "swift_interp": false
+    },
+    {
+      "zh": "账号唯一 · 原生 installation_id=#{0}（监督模式未修改）",
+      "zh-Hant": "帳號唯一 · 原生 installation_id=#{0}（監督模式未修改）",
+      "en": "Unique account · native installation_id=#{0} (untouched)",
+      "ja": "一意アカウント · ネイティブ installation_id=#{0}（未変更）",
+      "ko": "고유 계정 · 네이티브 installation_id=#{0}(미변경)",
+      "swift_interp": false
     }
   ]
 }

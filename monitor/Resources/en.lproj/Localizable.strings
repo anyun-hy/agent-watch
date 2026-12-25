@@ -676,6 +676,7 @@
 "A–D 四槽待命" = "Slots A–D Standby";
 "A–D 四槽设备指纹与防重硬隔离" = "Slots A–D Device Fingerprint & Anti-Collision Hard Isolation";
 "A–D 四槽设备指纹硬隔离" = "A–D 4-Slot Device Fingerprint Hard Isolation";
+"A–D 四槽账号隔离与原生标识观测" = "A–D Slot Isolation & Native ID Observation";
 "A–D 槽位待命" = "Slots A–D Standby";
 "A（默认对称桶）" = "A (default symmetric bucket)";
 "BGP 互联与宣告规模" = "BGP Peering & Announcement Scale";
@@ -1994,6 +1995,7 @@
 "保持闭锁阻断" = "Keep Fail-Closed Block";
 "保留 / Bogon 非公网地址" = "Reserved / Bogon Non-Public Address";
 "保留上次记录：" = "Keeping previous record: ";
+"保留原生标识" = "Native IDs Preserved";
 "保留已授予的辅助功能授权、账号及配置；不修改 Claude / ChatGPT / TAG 配置" = "Preserves granted Accessibility permissions, accounts, and settings; does not alter Claude / ChatGPT / TAG configs";
 "保留最近一次完整记录；较旧结果不会覆盖它。" = "Retains the most recent complete record; older results will not overwrite it.";
 "保留最近路径并停止动画；这不表示应用断线或退出登录。" = "Retains the last path and stops animation; this does not mean the app disconnected or signed out.";
@@ -2640,6 +2642,7 @@
 "原生组件清单不匹配（缺少：%lld；未支持 %lld 项：%lld）" = "Native component manifest mismatch (missing: %lld; %lld unsupported: %lld)";
 "原生组件清单无效" = "Invalid native component manifest";
 "原生组件缺失" = "Native component missing";
+"原生设备标识观测（只读，未修改）" = "Native Device ID Observation (read-only)";
 "原生运行组件不可读取" = "Native runtime component unreadable";
 "原生运行组件自检未通过" = "Native runtime component self-check failed";
 "原生运行组件身份不匹配" = "Native runtime component identity mismatch";
@@ -3309,6 +3312,7 @@
 "处置：%llu" = "Action: %llu";
 "复制" = "Copy";
 "复制 IP 地址" = "Copy IP Address";
+"复制 Markdown 报告" = "Copy Markdown Report";
 "复制体检摘要" = "Copy Health Check Summary";
 "复制原生运行组件并注册后台采集任务（io.local.watchpanel.agent）" = "Copy native runtime components & register collector job (io.local.watchpanel.agent)";
 "复制定位设置地址" = "Copy Location Settings URL";
@@ -3367,6 +3371,7 @@
 "外部客户端未就绪" = "External Client Not Ready";
 "外部未进沙箱" = "External (Unsandboxed)";
 "外部直接启动 · 未纳入沙箱" = "Launched Externally · Unsandboxed";
+"外部非本机排查提醒" = "Off-Device Factors Reminder";
 "多个 Claude 主进程，无法确认当前账号窗口。" = "Multiple primary Claude processes found; cannot determine active account window.";
 "多个运行中的代理候选" = "Multiple Running Proxy Candidates";
 "多伦多 (America/Toronto)" = "Toronto (America/Toronto)";
@@ -3627,6 +3632,7 @@
 "导入空槽 %llu（分配独立设备指纹）" = "Import into empty Slot %llu (assign isolated Device Fingerprint)";
 "导入订阅或单节点并点击节点启用独立内置隧道后，无需安装外部 Clash / TAG 即可直接完成首次初始化。" = "Import a subscription or single node and click a node to enable the standalone built-in tunnel—complete initial setup without installing external Clash / TAG.";
 "导入资料" = "Import Profiles";
+"导出 Markdown…" = "Export Markdown…";
 "导出临时文件不可写" = "Export temporary file is not writable";
 "导出复制本槽脱敏隔离摘要" = "Copy Redacted Isolation Summary for This Slot";
 "导出完整诊断包…" = "Export Full Diagnostic Bundle…";
@@ -3956,6 +3962,7 @@
 "已在槽位 %lld 专属隔离容器与 Seatbelt 受控网关中启动 %lld（PID %@）。" = "Launched %2$lld (PID %3$@) inside Slot %1$lld's dedicated isolation container and Seatbelt Controlled Gateway.";
 "已在槽位 %lld 专属隔离容器与 Seatbelt 受控网关中启动 %lld（PID %lld）。" = "Launched %2$lld (PID %3$lld) inside Slot %1$lld's dedicated isolation container and Seatbelt Controlled Gateway.";
 "已复制" = "Copied";
+"已复制 Markdown" = "Markdown Copied";
 "已复制出口 IP" = "Copied Egress IP";
 "已复制定位地址" = "Copied Geolocation URL";
 "已复制摘要" = "Copied Summary";
@@ -4150,17 +4157,26 @@
 "已核验 %@ 个卡槽，发现 %lld 个槽位存在凭据残缺、重复账号或设备指纹碰撞。" = "Verified %@ Slots; found incomplete credentials, duplicate accounts, or Device Fingerprint collisions in %lld Slots.";
 "已核验 %@ 个卡槽，发现 %lld 个槽位存在资料残缺、重复账号或指纹冲突，请展开体检报告修复。" = "Verified %@ Slots; found incomplete data, duplicate accounts, or fingerprint conflicts in %lld Slots—expand the audit report to repair.";
 "已核验 %@ 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、3 类设备标识 100%% 独立无碰撞。" = "Verified %@ active Slots: encrypted capsules intact, OAuth refresh tokens complete, and all 3 device identifiers 100%% isolated without collision.";
+"已核验 %@ 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、账号唯一（监督模式保留原生标识未修改）。" = "Verified %@ occupied slot(s): capsules intact, OAuth refresh tokens present, accounts unique (supervision mode preserves native IDs untouched).";
+"已核验 %@ 个已用卡槽：加密胶囊无损、登录凭据完整、账号唯一（监督模式保留原生标识未修改）。" = "Verified %@ occupied slot(s): capsules intact, credentials complete, accounts unique (supervision mode preserves native IDs untouched).";
 "已核验 %@ 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 5 类指纹 100%% 独立无碰撞。" = "Verified %@ active Slots: encrypted capsules intact, login credentials complete, cross-slot identities and all 5 Device Fingerprints 100%% isolated without collision.";
+"已核验 %@ 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 6 类指纹 100%% 独立无碰撞。" = "Verified %@ occupied slot(s): capsules intact, credentials complete, and 6 device/CLI fingerprints 100%% isolated.";
 "已核验 %lld 个卡槽资料齐全，但默认 ~/.claude.json 存在未脱敏字段（切换一次槽位即可自动清洗）。" = "Verified %lld Slots intact, but default ~/.claude.json contains unredacted fields (switching Slots once will scrub them automatically).";
 "已核验 %lld 个卡槽，发现 %@ 个槽位存在凭据残缺、重复账号或设备指纹碰撞。" = "Verified %lld Slots; found incomplete credentials, duplicate accounts, or Device Fingerprint collisions in %@ Slots.";
 "已核验 %lld 个卡槽，发现 %@ 个槽位存在资料残缺、重复账号或指纹冲突，请展开体检报告修复。" = "Verified %lld Slots; found incomplete data, duplicate accounts, or fingerprint conflicts in %@ Slots—expand the audit report to repair.";
 "已核验 %lld 个卡槽，发现 %lld 个槽位存在凭据残缺、重复账号或设备指纹碰撞。" = "Verified %lld Slots; found incomplete credentials, duplicate accounts, or Device Fingerprint collisions in %lld Slots.";
 "已核验 %lld 个卡槽，发现 %lld 个槽位存在资料残缺、重复账号或指纹冲突，请展开体检报告修复。" = "Verified %lld Slots; found incomplete data, duplicate accounts, or fingerprint conflicts in %lld Slots—expand the audit report to repair.";
 "已核验 %lld 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、3 类设备标识 100%% 独立无碰撞。" = "Verified %lld active Slots: encrypted capsules intact, OAuth refresh tokens complete, and all 3 device identifiers 100%% isolated without collision.";
+"已核验 %lld 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、账号唯一（监督模式保留原生标识未修改）。" = "Verified %lld occupied slot(s): capsules intact, OAuth refresh tokens present, accounts unique (supervision mode preserves native IDs untouched).";
+"已核验 %lld 个已用卡槽：加密胶囊无损、登录凭据完整、账号唯一（监督模式保留原生标识未修改）。" = "Verified %lld occupied slot(s): capsules intact, credentials complete, accounts unique (supervision mode preserves native IDs untouched).";
 "已核验 %lld 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 5 类指纹 100%% 独立无碰撞。" = "Verified %lld active Slots: encrypted capsules intact, login credentials complete, cross-slot identities and all 5 Device Fingerprints 100%% isolated without collision.";
+"已核验 %lld 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 6 类指纹 100%% 独立无碰撞。" = "Verified %lld occupied slot(s): capsules intact, credentials complete, and 6 device/CLI fingerprints 100%% isolated.";
 "已核验 %llu 个卡槽资料齐全，但默认 ~/.claude.json 存在未脱敏字段（切换一次槽位即可自动清洗）。" = "Verified %llu Slots intact, but default ~/.claude.json contains unredacted fields (switching Slots once will scrub them automatically).";
 "已核验 %llu 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、3 类设备标识 100%% 独立无碰撞。" = "Verified %llu active Slots: encrypted capsules intact, OAuth refresh tokens complete, and all 3 device identifiers 100%% isolated without collision.";
+"已核验 %llu 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、账号唯一（监督模式保留原生标识未修改）。" = "Verified %llu occupied slot(s): capsules intact, OAuth refresh tokens present, accounts unique (supervision mode preserves native IDs untouched).";
+"已核验 %llu 个已用卡槽：加密胶囊无损、登录凭据完整、账号唯一（监督模式保留原生标识未修改）。" = "Verified %llu occupied slot(s): capsules intact, credentials complete, accounts unique (supervision mode preserves native IDs untouched).";
 "已核验 %llu 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 5 类指纹 100%% 独立无碰撞。" = "Verified %llu active Slots: encrypted capsules intact, login credentials complete, cross-slot identities and all 5 Device Fingerprints 100%% isolated without collision.";
+"已核验 %llu 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 6 类指纹 100%% 独立无碰撞。" = "Verified %llu occupied slot(s): capsules intact, credentials complete, and 6 device/CLI fingerprints 100%% isolated.";
 "已核验 Helper 内核身份并记录 pending-exec 沙箱实例" = "Verified Helper kernel identity and recorded pending-exec sandbox instance";
 "已核验匹配" = "Verified Match";
 "已核验受控实例与当前网关回执" = "Verified managed instance and current gateway receipt";
@@ -4542,6 +4558,7 @@
 "当前 · %lld 上游" = "Active · %lld Upstream";
 "当前 · %llu 上游" = "Active · %llu Upstream";
 "当前为隔离预览，只模拟关闭，不影响实际应用。" = "Isolated preview mode: simulates shutdown only and does not affect real apps.";
+"当前事件与最新日志信号" = "Current Events & Latest Log Signals";
 "当前代理上下文不可用" = "Current proxy context unavailable";
 "当前代理上下文不可用。" = "Current proxy context is unavailable.";
 "当前代理上下文不可用，请等待后台采样就绪。" = "Current proxy context is unavailable; please wait for background sampling to become ready.";
@@ -4621,6 +4638,8 @@
 "当前处于「独立内置 VPN」模式但私有隧道尚未运行；为保护真实 IP 隐私已拒绝本机直连探测，受控 AI 网关保持 0 字节阻断。" = "Built-in Isolated VPN mode is selected, but the private tunnel is not running; direct host probing is refused to protect your real IP, and the Controlled AI Gateway remains blocked at 0 bytes.";
 "当前处于「独立内置 VPN」模式，受控 AI 进程运行在仅允许本地环回代理的 Seatbelt 沙箱内，直连 UDP/STUN 已被强制阻断，绝不使用本机外部 VPN 网卡进行错位采样。" = "In \"Built-in VPN\" mode, managed AI processes run inside a loopback-only Seatbelt sandbox where direct UDP/STUN is blocked; external host VPN interfaces are never sampled by mistake.";
 "当前处于本机物理网络直连（未开启有效 VPN）" = "Direct Physical Host Network Active (No Effective VPN Enabled)";
+"当前复盘" = "Current Review";
+"当前复盘读取失败" = "Failed to Load Current Review";
 "当前外部 VPN 节点或运行模式与已核准基准不同，请点击「核准当前出口/节点为新基准并重检」。" = "Current external VPN node or operating mode differs from the approved baseline. Click \"Approve Current Egress/Node as New Baseline & Recheck\".";
 "当前实时" = "Live Now";
 "当前实测出口" = "Measured Egress";
@@ -4999,6 +5018,7 @@
 "打开终端运行 agy 失败：%@" = "Failed to open terminal to run agy: %@";
 "打开终端运行 agy 失败：%lld" = "Failed to open terminal to run agy: %lld";
 "打开终端运行 agy 失败：%llu" = "Failed to open terminal to run agy: %llu";
+"打开网关连接流水日志" = "Open Gateway Flow Log";
 "打开网络全景诊断" = "Open Full Network Diagnostics";
 "打开辅助功能设置" = "Open Accessibility Settings";
 "打开通知设置" = "Open Notification Settings";
@@ -6691,6 +6711,7 @@
 "正在绑定 %lld 启动进程，完成后自动更新。" = "Binding %lld launched process; updates automatically once complete.";
 "正在绑定 %llu 启动进程，完成后自动更新。" = "Binding %llu launched process; updates automatically once complete.";
 "正在绑定…" = "Binding…";
+"正在聚合当前出口、环境基线、槽位指纹与最近周期信号…" = "Collecting current egress, environment baselines, slot fingerprints, and active-cycle signals…";
 "正在自动刷新并核对本轮结果…" = "Auto-refreshing and verifying results…";
 "正在观察 AI 应用进程、后台活动与代理入口。" = "Observing AI app processes, background activity, and proxy endpoints.";
 "正在观察当前会话及关联进程的活动。" = "Observing active session and associated process activity.";
@@ -6774,6 +6795,7 @@
 "比利时" = "Belgium";
 "毫秒级断流 + 核心域名全覆盖" = "Millisecond kill-switch + full core domain coverage";
 "汇总区间" = "Summary Window";
+"汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告" = "Summarize live egress, environment baselines, slot fingerprints, and current-cycle events into a Current Review report.";
 "汇总：%@ 个公网候选；参考：%@；%@" = "Summary: %@ public candidates; ref: %@; %@";
 "汇总：%@ 个公网候选；参考：%@；%lld" = "Summary: %@ public candidates; ref: %@; %lld";
 "汇总：%@ 个公网候选；参考：%lld；%@" = "Summary: %@ public candidates; ref: %lld; %@";
@@ -6970,6 +6992,7 @@
 "状态文件过大" = "State file too large";
 "状态无法序列化" = "Unable to serialize state";
 "状态未知" = "Status unknown";
+"状态良好 · 当前四维检查通过" = "Clean · All 4 review dimensions passed";
 "状态读取时间：" = "Status read at: ";
 "独立 CLI" = "Standalone CLI";
 "独立会话与线程状态隔离桶已就绪" = "Isolated session and thread state bucket ready";
@@ -7607,6 +7630,7 @@
 "网络" = "Network";
 "网络上下文变化" = "Network Context Changed";
 "网络上下文无法完整读取" = "Unable to read full network context";
+"网络与防漏" = "Network & Leak Defense";
 "网络全景诊断" = "Full Network Diagnostics";
 "网络出口与实测环境" = "Network Egress & Measured Environment";
 "网络可达" = "Network Reachable";
@@ -7648,6 +7672,7 @@
 "联网检测未获允许或传输未确认" = "Network check not permitted or transport unconfirmed";
 "聚合 RIPE RIS 全球观测点 AS_PATH 与五大 RIR (APNIC / ARIN / RIPE) 机构登记通信地址" = "Aggregates global RIPE RIS AS_PATH vantage points and registered addresses across the 5 RIRs (APNIC / ARIN / RIPE)";
 "聚合 ipapi.is、RIPEstat WHOIS/RPKI/RIR、PeeringDB、ipquery.io 与 DoH 逆向 PTR" = "Aggregates ipapi.is, RIPEstat WHOIS/RPKI/RIR, PeeringDB, ipquery.io, and DoH reverse PTR";
+"聚焦此刻实时出口、运行环境、多槽指纹与当前运行周期信号（只读采集，不回溯陈旧历史）。" = "Focuses on live egress, runtime environment, multi-slot fingerprints, and current-cycle signals (read-only; no stale historical backfill).";
 "胶囊可读（%@ 项），缺少元数据索引" = "Capsule readable (%@ items), missing metadata index";
 "胶囊可读（%lld 项），缺少元数据索引" = "Capsule readable (%lld items), missing metadata index";
 "胶囊可读（%llu 项），缺少元数据索引" = "Capsule readable (%llu items), missing metadata index";
@@ -7660,6 +7685,7 @@
 "脚本入口形式或解释器尚未获得批准" = "Script entry form or interpreter is not yet approved";
 "脚本缺少有效 shebang 或受支持的文件扩展名" = "Script lacks a valid shebang or supported file extension";
 "脚本进程身份尚未核验，未启用入口" = "Script process identity not yet verified; entry not enabled";
+"脱敏分享模式（隐藏完整 IP 与邮箱）" = "Redacted Sharing Mode (mask full IPs & emails)";
 "自动" = "Auto";
 "自动保护原槽位凭证，生成独立设备标识并通过安全预检打开空白登录窗口" = "Automatically protect original Slot credentials, generate an isolated device ID, and open a clean sign-in window after preflight checks";
 "自动刷新不可用，请重新检查。" = "Auto-refresh unavailable; please check again.";
@@ -8027,15 +8053,28 @@
 "账号与切号" = "Accounts & Slots";
 "账号与四槽" = "Accounts & 4 Slots";
 "账号与四槽隔离" = "Account & 4-Slot Isolation";
+"账号与设备指纹" = "Accounts & Fingerprints";
 "账号保存记录无效" = "Invalid account save record";
 "账号元数据无法序列化" = "Failed to serialize account metadata";
 "账号兼容性版本列表无效" = "Invalid account compatibility version list";
 "账号唯一 · ant-did=#%@ · 5 类设备与 CLI 标识零碰撞" = "Unique account · ant-did=#%@ · zero collisions across 5 device & CLI identifiers";
+"账号唯一 · ant-did=#%@ · 6 类设备与 CLI 标识零碰撞" = "Unique account · ant-did=#%@ · zero collisions across 6 device & CLI IDs";
 "账号唯一 · ant-did=#%lld · 5 类设备与 CLI 标识零碰撞" = "Unique account · ant-did=#%lld · zero collisions across 5 device & CLI identifiers";
+"账号唯一 · ant-did=#%lld · 6 类设备与 CLI 标识零碰撞" = "Unique account · ant-did=#%lld · zero collisions across 6 device & CLI IDs";
 "账号唯一 · ant-did=#%llu · 5 类设备与 CLI 标识零碰撞" = "Unique account · ant-did=#%llu · zero collisions across 5 device & CLI identifiers";
+"账号唯一 · ant-did=#%llu · 6 类设备与 CLI 标识零碰撞" = "Unique account · ant-did=#%llu · zero collisions across 6 device & CLI IDs";
 "账号唯一 · installation_id=#%@ · 3 项设备标识零碰撞" = "Unique account · installation_id=#%@ · zero collisions across 3 device identifiers";
 "账号唯一 · installation_id=#%lld · 3 项设备标识零碰撞" = "Unique account · installation_id=#%lld · zero collisions across 3 device identifiers";
 "账号唯一 · installation_id=#%llu · 3 项设备标识零碰撞" = "Unique account · installation_id=#%llu · zero collisions across 3 device identifiers";
+"账号唯一 · 原生 ant-did=#%@（监督模式未修改）" = "Unique account · native ant-did=#%@ (untouched)";
+"账号唯一 · 原生 ant-did=#%lld（监督模式未修改）" = "Unique account · native ant-did=#%lld (untouched)";
+"账号唯一 · 原生 ant-did=#%llu（监督模式未修改）" = "Unique account · native ant-did=#%llu (untouched)";
+"账号唯一 · 原生 installation_id=#%@（监督模式未修改）" = "Unique account · native installation_id=#%@ (untouched)";
+"账号唯一 · 原生 installation_id=#%lld（监督模式未修改）" = "Unique account · native installation_id=#%lld (untouched)";
+"账号唯一 · 原生 installation_id=#%llu（监督模式未修改）" = "Unique account · native installation_id=#%llu (untouched)";
+"账号唯一 · 监督模式保留原生标识未修改（%@）" = "Unique account · native IDs preserved untouched (%@)";
+"账号唯一 · 监督模式保留原生标识未修改（%lld）" = "Unique account · native IDs preserved untouched (%lld)";
+"账号唯一 · 监督模式保留原生标识未修改（%llu）" = "Unique account · native IDs preserved untouched (%llu)";
 "账号存档元数据损坏" = "Account archive metadata corrupted";
 "账号存档校验失败" = "Account archive verification failed";
 "账号库路径类型无效，未清理" = "Invalid account vault path type; cleanup skipped";
@@ -8060,6 +8099,7 @@
 "账号资料路径不是普通目录" = "Account profile path is not a regular directory";
 "账户" = "Account";
 "资料发布尚未完成，未清理备份" = "Profile publish incomplete; backup retained";
+"资料完整 · 原生标识未修改" = "Complete · Native IDs untouched";
 "资料完整 · 指纹独立" = "Complete · Isolated IDs";
 "超时" = "Timed Out";
 "越南" = "Vietnam";
@@ -8079,6 +8119,8 @@
 "跨工具待同步" = "Cross-Tool Sync Pending";
 "跨槽身份与 3 项指纹" = "Identity & 3 Fingerprints";
 "跨槽身份与 5 项指纹" = "Identity & 5 Fingerprints";
+"跨槽身份与 6 项指纹" = "Cross-Slot Identity & 6 Fingerprints";
+"跨槽身份与原生标识观测" = "Cross-Slot Identity & Native ID Observation";
 "路径上下文已变化" = "Path context changed";
 "路径不在当前用户目录内：%@" = "Path is outside current user home directory: %@";
 "路径不在当前用户目录内：%lld" = "Path is outside current user home directory: %lld";
@@ -8161,6 +8203,7 @@
 "运行模式" = "Operating Mode";
 "运行模式待确认" = "Operating Mode Pending Confirmation";
 "运行清单路径越界" = "Runtime manifest path out of bounds";
+"运行环境与隔离" = "Runtime & Isolation";
 "运行环境检测后展示 Anthropic / OpenAI 分流规则命中详情。" = "Run environment check to display Anthropic / OpenAI routing rule match details.";
 "运行监控" = "Runtime Monitor";
 "运行目录不可读取" = "Runtime directory unreadable";
@@ -8507,6 +8550,7 @@
 "重新核验条件" = "Re-verify Conditions";
 "重新检查" = "Check Again";
 "重新检查连接" = "Recheck Connection";
+"重新汇总" = "Refresh Review";
 "重新读取" = "Read Again";
 "重新读取本机当前登录账号与独立设备指纹" = "Reload Current Local Account & Isolated Device Fingerprint";
 "重测 DNS" = "Retest DNS";
@@ -8651,6 +8695,7 @@
 "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 切号清 ETag 缓存" = "Zero cross-contamination fingerprint isolation · Auto-writes back rotated tokens · Isolated IndexedDB / installation_id · Clears ETag cache on switch";
 "零串号指纹级隔离 · 自动回写旋转令牌 · 独立 IndexedDB / installation_id · 各槽专属缓存桶零丢失随切" = "Zero cross-contamination fingerprint isolation · Auto-writes back rotated tokens · Isolated IndexedDB / installation_id · Zero-loss per-slot cache buckets";
 "需关注" = "Attention Needed";
+"需关注 · 存在可排查提示项" = "Attention · Advisory items found";
 "需处理" = "Action Required";
 "需处理 %@" = "Issues %@";
 "需处理 %lld" = "Issues %lld";
@@ -8756,6 +8801,8 @@
 "高滥用或公开代理段，易遭遇 403 拒绝访问与账号审查" = "High-abuse or public proxy subnet; prone to HTTP 403 denials and account review";
 "高雄 (Kaohsiung)" = "Kaohsiung (Kaohsiung)";
 "高风险" = "High Risk";
+"高风险 %@ 项 · 提示 %@ 项 · 通过 %@ 项 · 采样 %@" = "%@ high risk · %@ advisories · %@ passed · sampled %@";
+"高风险 · 建议先处置再继续使用" = "High Risk · Resolve before continuing";
 "高风险 · 易降智/拦截" = "High Risk · Prone to Throttling / Blocks";
 "默认关闭" = "Off by Default";
 "默认关闭：关闭时不生成额外图标，外部点官方图标仅作只读观测" = "Off by default: creates no extra icons; launching the official app icon outside Agent Watch is observed read-only";

@@ -1304,6 +1304,7 @@ impl<O: AccountOs> AccountStore<O> {
     /// `SlotEnvironmentPassport` without ever modifying or signing out the user's
     /// currently active local Claude Desktop / CLI profile on disk.
     pub fn unbind_slot(&self, target: &str) -> Result<Value> {
+        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -1420,6 +1421,7 @@ impl<O: AccountOs> AccountStore<O> {
     /// and the slot's hashed macOS Keychain item) for `target` (`A..D`) while keeping `target`'s
     /// Claude Desktop session and local `projects/` history 100% intact.
     pub fn reset_slot_cli_login(&mut self, target: &str) -> Result<Value> {
+        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -1507,6 +1509,7 @@ impl<O: AccountOs> AccountStore<O> {
         allow_overwrite: bool,
         sync_legacy_backup: bool,
     ) -> Result<Value> {
+        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -1648,8 +1651,7 @@ impl<O: AccountOs> AccountStore<O> {
                 let sync_res = (|| -> Result<()> {
                     self.storage.private_dir(&stage_slot)?;
                     self.copy_tree(&legacy_other_dir, &stage_prof)?;
-                    sanitize_staged_claude_desktop_identifiers(&active_dir, &stage_prof);
-                    self.deduplicate_active_identifiers_against_siblings(&stage_prof, other);
+                    // Read-only supervision mode: preserve native client device & install IDs verbatim.
                     let manifest = tree_manifest(&stage_prof)?;
                     let prev_label = self.saved_label(other);
                     self.seal_staged_slot(
@@ -1692,12 +1694,8 @@ impl<O: AccountOs> AccountStore<O> {
         }
         let synced_legacy_other = !synced_legacy_slots.is_empty();
 
-        // 2. Purge external macOS URLSession HTTPStorages and deduplicate active profile identifiers
-        //    against all sibling slots so in-place relogins or external switches never share `ant-did` / salt.
+        // 2. Purge external macOS URLSession HTTPStorages. Native device/install IDs are preserved untouched.
         purge_claude_external_http_storages(&self.storage);
-        if active_dir.is_dir() && self.storage.guarded(&active_dir).is_ok() {
-            self.deduplicate_active_identifiers_against_siblings(&active_dir, target);
-        }
 
         // 3. Seal active signed-in profile into `target` (or align empty slot if signed out).
         let final_reading = active_dir
@@ -1876,7 +1874,6 @@ impl<O: AccountOs> AccountStore<O> {
                     .filter(|s| is_valid_account_slot(s) && !self.has_stored_slot(s))
                     .or_else(|| ACCOUNT_SLOTS.into_iter().find(|s| !self.has_stored_slot(s)));
                 if let Some(act_slot) = preferred {
-                    self.deduplicate_active_identifiers_against_siblings(&active_dir, act_slot);
                     let work = self
                         .storage
                         .paths
@@ -1924,7 +1921,6 @@ impl<O: AccountOs> AccountStore<O> {
                         .read_recorded_ownership_anchors()
                         .unwrap_or((None, false));
                     if rec_anchor != latest_anchor || act_mut {
-                        self.deduplicate_active_identifiers_against_siblings(&active_dir, cur_id);
                         let work = self
                             .storage
                             .paths
@@ -2032,10 +2028,7 @@ impl<O: AccountOs> AccountStore<O> {
                 self.storage.private_dir(&stage_slot)?;
                 self.copy_tree(&leg_dir, &stage_prof)?;
                 crate::ai_versions::prune_claude_code_dir(&stage_prof);
-                if active_dir.is_dir() {
-                    sanitize_staged_claude_desktop_identifiers(&active_dir, &stage_prof);
-                }
-                self.deduplicate_active_identifiers_against_siblings(&stage_prof, dst_id);
+                // Read-only supervision mode: preserve native client device & install IDs verbatim.
                 let manifest = tree_manifest(&stage_prof)?;
                 self.seal_staged_slot(
                     dst_id,
@@ -2095,72 +2088,7 @@ impl<O: AccountOs> AccountStore<O> {
         }))
     }
 
-    fn deduplicate_active_identifiers_against_siblings(&self, active_dir: &Path, target_slot: &str) {
-        for other_slot in ACCOUNT_SLOTS {
-            if other_slot != target_slot {
-                self.deduplicate_active_identifiers_against_slot(active_dir, other_slot);
-            }
-        }
-    }
-
-    fn deduplicate_active_identifiers_against_slot(&self, active_dir: &Path, other_slot: &str) {
-        if self.has_stored_slot(other_slot) {
-            if let Ok(Some(other_did_bytes)) = self.read_slot_file_decrypted(other_slot, "ant-did") {
-                let other_did = String::from_utf8_lossy(&other_did_bytes).trim().to_owned();
-                if !other_did.is_empty() {
-                    if let Ok(cur_did) = fs::read_to_string(active_dir.join("ant-did")) {
-                        if cur_did.trim() == other_did {
-                            let _ = fs::remove_file(active_dir.join("ant-did"));
-                        }
-                    }
-                }
-            }
-            if let Ok(Some(other_ccd_bytes)) =
-                self.read_slot_file_decrypted(other_slot, "ccd-ids.json")
-            {
-                let other_raw = String::from_utf8_lossy(&other_ccd_bytes).to_string();
-                let cur_ccd_path = active_dir.join("ccd-ids.json");
-                if let Ok(cur_raw) = fs::read_to_string(&cur_ccd_path) {
-                    let same_salt = match (
-                        serde_json::from_str::<Value>(&other_raw),
-                        serde_json::from_str::<Value>(&cur_raw),
-                    ) {
-                        (Ok(a_v), Ok(b_v)) => {
-                            let a_s = a_v.get("salt").and_then(Value::as_str).unwrap_or("").trim();
-                            let b_s = b_v.get("salt").and_then(Value::as_str).unwrap_or("").trim();
-                            !a_s.is_empty() && a_s == b_s
-                        }
-                        _ => !other_raw.trim().is_empty() && other_raw.trim() == cur_raw.trim(),
-                    };
-                    if same_salt {
-                        let _ = fs::remove_file(&cur_ccd_path);
-                    }
-                }
-            }
-        }
-        let reg_path = active_dir.join("ant-device-registry.json");
-        if reg_path.is_file() {
-            let active_uuid = read_last_known_account_uuid(active_dir);
-            let (other_uuid, _) = self.stored_slot_identity(other_slot);
-            if let Ok(raw) = fs::read(&reg_path) {
-                if let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(&raw) {
-                    let orig_len = map.len();
-                    if let Some(ref keep_uuid) = active_uuid {
-                        map.retain(|k, _| k.eq_ignore_ascii_case(keep_uuid));
-                    } else if let Some(ref drop_uuid) = other_uuid {
-                        map.retain(|k, _| !k.eq_ignore_ascii_case(drop_uuid));
-                    }
-                    if map.is_empty() {
-                        let _ = fs::remove_file(&reg_path);
-                    } else if map.len() != orig_len {
-                        if let Ok(encoded) = serde_json::to_vec(&Value::Object(map)) {
-                            let _ = fs::write(&reg_path, encoded);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // Read-only supervision mode: native device & install IDs are observed only, never removed or altered.
     pub fn switch(
         &mut self,
         target: &str,
@@ -2176,6 +2104,7 @@ impl<O: AccountOs> AccountStore<O> {
         acknowledge_unverified: bool,
         launch_after: bool,
     ) -> Result<SwitchResult> {
+        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -2308,11 +2237,7 @@ impl<O: AccountOs> AccountStore<O> {
                 } else {
                     copies.push(self.copy_tree(&self.profile(target), &next)?);
                 }
-                // Anti-correlation guard without synthetic spoofing: deduplicate `ant-did`
-                // and `ccd-ids.json` salt across all sibling slots, and prune cross-account entries in
-                // `ant-device-registry.json` so official Claude Desktop regenerates fresh native IDs.
-                sanitize_staged_claude_desktop_identifiers(&self.storage.paths.active(), &next);
-                self.deduplicate_active_identifiers_against_siblings(&next, target);
+                // Read-only supervision mode: archive/restore native client device & telemetry IDs verbatim.
             } else if current.is_none() && target == "A" && self.storage.paths.active().exists() {
                 // Upstream's first-save/same-target case restores A into DATA
                 // before opening Claude, while retaining a separately staged A.
@@ -2976,72 +2901,6 @@ fn is_inside_local_agent_sessions(root: &Path, entry: &Path) -> bool {
         .ok()
         .and_then(|rel| rel.components().next())
         .is_some_and(|c| c.as_os_str() == "local-agent-mode-sessions")
-}
-
-fn read_last_known_account_uuid(profile_dir: &Path) -> Option<String> {
-    let cfg_path = profile_dir.join("config.json");
-    let raw = fs::read(&cfg_path).ok()?;
-    let val = serde_json::from_slice::<Value>(&raw).ok()?;
-    val.get("lastKnownAccountUuid")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-fn sanitize_staged_claude_desktop_identifiers(outgoing_active: &Path, incoming_next: &Path) {
-    // 1. Deduplicate `ant-did` if accidentally identical between outgoing and incoming slots.
-    let outgoing_did = fs::read_to_string(outgoing_active.join("ant-did")).ok();
-    let incoming_did = fs::read_to_string(incoming_next.join("ant-did")).ok();
-    if let (Some(a), Some(b)) = (outgoing_did, incoming_did) {
-        if !a.trim().is_empty() && a.trim() == b.trim() {
-            let _ = fs::remove_file(incoming_next.join("ant-did"));
-        }
-    }
-
-    // 2. Deduplicate `ccd-ids.json` (`{"salt": "..."}`) if identical across slots.
-    let outgoing_ccd = fs::read_to_string(outgoing_active.join("ccd-ids.json")).ok();
-    let incoming_ccd_path = incoming_next.join("ccd-ids.json");
-    if let (Some(a_raw), Ok(b_raw)) = (outgoing_ccd, fs::read_to_string(&incoming_ccd_path)) {
-        let same_salt = match (
-            serde_json::from_str::<Value>(&a_raw),
-            serde_json::from_str::<Value>(&b_raw),
-        ) {
-            (Ok(a_v), Ok(b_v)) => {
-                let a_s = a_v.get("salt").and_then(Value::as_str).unwrap_or("").trim();
-                let b_s = b_v.get("salt").and_then(Value::as_str).unwrap_or("").trim();
-                !a_s.is_empty() && a_s == b_s
-            }
-            _ => !a_raw.trim().is_empty() && a_raw.trim() == b_raw.trim(),
-        };
-        if same_salt {
-            let _ = fs::remove_file(&incoming_ccd_path);
-        }
-    }
-
-    // 3. Prune any cross-account UUID mappings from `ant-device-registry.json`.
-    let reg_path = incoming_next.join("ant-device-registry.json");
-    if reg_path.is_file() {
-        let incoming_uuid = read_last_known_account_uuid(incoming_next);
-        let outgoing_uuid = read_last_known_account_uuid(outgoing_active);
-        if let Ok(raw) = fs::read(&reg_path) {
-            if let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(&raw) {
-                let orig_len = map.len();
-                if let Some(ref keep_uuid) = incoming_uuid {
-                    map.retain(|k, _| k.eq_ignore_ascii_case(keep_uuid));
-                } else if let Some(ref drop_uuid) = outgoing_uuid {
-                    map.retain(|k, _| !k.eq_ignore_ascii_case(drop_uuid));
-                }
-                if map.is_empty() {
-                    let _ = fs::remove_file(&reg_path);
-                } else if map.len() != orig_len {
-                    if let Ok(encoded) = serde_json::to_vec(&Value::Object(map)) {
-                        let _ = fs::write(&reg_path, encoded);
-                    }
-                }
-            }
-        }
-    }
 }
 
 pub(crate) fn purge_product_slot_runtime_cache(store: &StateStore, product: &str, slot: &str) {

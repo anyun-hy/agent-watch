@@ -547,15 +547,6 @@ pub fn has_saved_bundle(store: &StateStore, slot: Slot) -> bool {
     crate::encrypted_vault::blob_exists(store, &bundle_capsule_key(slot))
 }
 
-fn read_bundle_capsule_text(store: &StateStore, slot: Slot, rel: &str) -> Option<String> {
-    let cap_key = bundle_capsule_key(slot);
-    let cap_path = crate::encrypted_vault::blob_path(store, &cap_key).ok()?;
-    let bytes =
-        crate::encrypted_vault::read_single_file_from_capsule(store, &cap_path, &cap_key, rel)
-            .ok()??;
-    String::from_utf8(bytes).ok()
-}
-
 fn active_codex_dir(store: &StateStore) -> PathBuf {
     store.paths.home.join(".codex")
 }
@@ -670,29 +661,12 @@ fn stage_active_chatgpt_to_dir(
     file_count += c;
 
     // Ensure every saved slot owns a dedicated, non-colliding `installation_id` across all 4 slots (A..D).
-    let other_insts: Vec<String> = slot
-        .others()
-        .into_iter()
-        .filter_map(|sib| read_bundle_capsule_text(store, sib, "codex/installation_id"))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
+    // Preserve native `installation_id` verbatim when present; never synthesize or rewrite live IDs.
     let inst_src = codex_src.join("installation_id");
-    let current_inst = fs::read_to_string(&inst_src).ok().map(|s| s.trim().to_owned());
-    let needs_fresh_inst = match &current_inst {
-        Some(cur) if !cur.is_empty() && !other_insts.iter().any(|oth| oth == cur) => false,
-        _ => true,
-    };
-    if !needs_fresh_inst && inst_src.is_file() {
+    if inst_src.is_file() {
         let (b2, c2) = copy_regular_file_checked(&inst_src, &codex_dst.join("installation_id"))?;
         total_bytes += b2;
         file_count += c2;
-    } else {
-        let generated = format!("{}\n", Uuid::new_v4());
-        store.atomic_bytes(&codex_dst.join("installation_id"), generated.as_bytes(), 0o600)?;
-        let _ = store.atomic_bytes(&inst_src, generated.as_bytes(), 0o600);
-        total_bytes += generated.len() as u64;
-        file_count += 1;
     }
 
     let app_src = active_codex_app_support_dir(store);
@@ -704,30 +678,7 @@ fn stage_active_chatgpt_to_dir(
             total_bytes += b3;
             file_count += c3;
         }
-        // Ensure `.codex-tpp-local-executor-installation-id` is also present and distinct across all 4 slots.
-        let other_exec_ids: Vec<String> = slot
-            .others()
-            .into_iter()
-            .filter_map(|sib| {
-                read_bundle_capsule_text(
-                    store,
-                    sib,
-                    "app-support/.codex-tpp-local-executor-installation-id",
-                )
-            })
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let staged_exec_path = app_dst.join(".codex-tpp-local-executor-installation-id");
-        let cur_exec_id = fs::read_to_string(&staged_exec_path).ok().map(|s| s.trim().to_owned());
-        if cur_exec_id.as_deref().unwrap_or("").is_empty()
-            || cur_exec_id
-                .as_ref()
-                .is_some_and(|cur| other_exec_ids.iter().any(|oth| oth == cur))
-        {
-            let fresh_exec = format!("{}\n", Uuid::new_v4());
-            store.atomic_bytes(&staged_exec_path, fresh_exec.as_bytes(), 0o600)?;
-        }
+        // Native `.codex-tpp-local-executor-installation-id` (if copied above) is preserved verbatim.
 
         for profile_rel in ["Default", "codex-browser-app"] {
             let prof_src = app_src.join(profile_rel);
@@ -964,6 +915,12 @@ pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
     let _op = store.lock("operation", None)?;
     check_external_codex_mutation_locks(store)?;
     migrate_legacy_chatgpt_bundles_once(store);
+    crate::current_review::record_pre_reset_egress_snapshot(
+        store,
+        "chatgpt",
+        target.label(),
+        "unbind",
+    );
 
     let bundle_state = read_bundle_state(store);
     let is_active = bundle_state.active_slot.as_deref() == Some(target.label());
@@ -1196,37 +1153,8 @@ fn restore_codex_workspace_from_slot(store: &StateStore, slot: Slot) -> Result<(
     // Deduplicate `electron-local-remote-control-installation-id` inside `.codex-global-state.json`
     // across all sibling slots (A..D) so remote-control telemetry never links distinct accounts.
     let active_gs = codex_dst.join(".codex-global-state.json");
-    if active_gs.is_file() {
-        if let Ok(mut cur_val) = fs::read(&active_gs)
-            .map(|b| serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null))
-        {
-            let key = "electron-local-remote-control-installation-id";
-            let cur_id = cur_val
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            if !cur_id.is_empty() {
-                let collides = slot.others().into_iter().any(|sib| {
-                    let sib_gs = codex_slot_workspace_dir(store, sib).join(".codex-global-state.json");
-                    sib_gs.is_file()
-                        && fs::read(&sib_gs)
-                            .ok()
-                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                            .and_then(|v| v.get(key).and_then(Value::as_str).map(|s| s.trim().to_owned()))
-                            .as_deref()
-                            == Some(cur_id.as_str())
-                });
-                if collides {
-                    if let Some(obj) = cur_val.as_object_mut() {
-                        obj.insert(key.into(), json!(Uuid::new_v4().to_string()));
-                        let _ = store.atomic_json(&active_gs, &cur_val);
-                    }
-                }
-            }
-        }
-    }
+    // Read-only supervision mode: do not rewrite `electron-local-remote-control-installation-id` in `.codex-global-state.json`.
+    let _ = &active_gs;
     Ok(())
 }
 
@@ -1677,23 +1605,10 @@ fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path
             .map_err(|_| CoreError::new("chatgpt_bundle_io", "读取槽位 auth.json 失败"))?;
         store.atomic_bytes(&codex_dst.join("auth.json"), &bytes, 0o600)?;
     }
-    let other_insts: Vec<String> = slot
-        .others()
-        .into_iter()
-        .filter_map(|sib| read_bundle_capsule_text(store, sib, "codex/installation_id"))
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let stored_inst = fs::read_to_string(src_codex.join("installation_id"))
-        .ok()
-        .map(|s| s.trim().to_owned());
-    if let Some(inst) = stored_inst
-        .filter(|s| !s.is_empty() && !other_insts.iter().any(|oth| oth == s))
-    {
-        store.atomic_bytes(&codex_dst.join("installation_id"), format!("{inst}\n").as_bytes(), 0o600)?;
-    } else {
-        let fresh_id = format!("{}\n", Uuid::new_v4());
-        store.atomic_bytes(&codex_dst.join("installation_id"), fresh_id.as_bytes(), 0o600)?;
+    // Restore native `installation_id` verbatim when archived; never synthesize UUIDs.
+    let stored_inst = src_codex.join("installation_id");
+    if stored_inst.is_file() {
+        let _ = copy_regular_file_checked(&stored_inst, &codex_dst.join("installation_id"))?;
     }
 
     let app_src = src.join("app-support");
@@ -1705,34 +1620,6 @@ fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path
             if s.is_file() {
                 let _ = copy_regular_file_checked(&s, &app_dst.join(name))?;
             }
-        }
-        let other_exec_ids: Vec<String> = slot
-            .others()
-            .into_iter()
-            .filter_map(|sib| {
-                read_bundle_capsule_text(
-                    store,
-                    sib,
-                    "app-support/.codex-tpp-local-executor-installation-id",
-                )
-            })
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let exec_path = app_dst.join(".codex-tpp-local-executor-installation-id");
-        let cur_exec = fs::read_to_string(&exec_path)
-            .ok()
-            .map(|s| s.trim().to_owned());
-        if cur_exec.as_deref().unwrap_or("").is_empty()
-            || cur_exec
-                .as_ref()
-                .is_some_and(|cur| other_exec_ids.iter().any(|oth| oth == cur))
-        {
-            store.atomic_bytes(
-                &exec_path,
-                format!("{}\n", Uuid::new_v4()).as_bytes(),
-                0o600,
-            )?;
         }
         for profile_rel in ["Default", "codex-browser-app"] {
             let prof_src = app_src.join(profile_rel);
@@ -1796,23 +1683,13 @@ fn reset_active_for_fresh_login(store: &StateStore) -> Result<String> {
             let _ = fs::remove_file(p);
         }
     }
-    let fresh_uuid = Uuid::new_v4().to_string();
-    store.atomic_bytes(
-        &codex_dst.join("installation_id"),
-        format!("{fresh_uuid}\n").as_bytes(),
-        0o600,
-    )?;
-
     purge_codex_active_cross_account_state(store);
-    let app_dst = active_codex_app_support_dir(store);
-    if app_dst.is_dir() && store.guarded(&app_dst).is_ok() {
-        store.atomic_bytes(
-            &app_dst.join(".codex-tpp-local-executor-installation-id"),
-            format!("{}\n", Uuid::new_v4()).as_bytes(),
-            0o600,
-        )?;
-    }
-    Ok(short_device_id(&fresh_uuid).unwrap_or_else(|| "NEW".into()))
+    // Read-only supervision mode: do not overwrite native `installation_id` or executor IDs.
+    let existing = fs::read_to_string(codex_dst.join("installation_id")).ok();
+    Ok(existing
+        .as_deref()
+        .and_then(short_device_id)
+        .unwrap_or_else(|| "NATIVE".into()))
 }
 
 /// Switches ChatGPT / Codex active credential bundle (`A` <-> `B`):
@@ -2008,20 +1885,29 @@ fn parse_claude_config_login_flag(cfg_bytes: &[u8]) -> Result<(bool, Option<Stri
     Ok((logged_in, uuid))
 }
 
-fn extract_ccd_salt(raw_bytes: &[u8]) -> Option<String> {
+fn extract_json_salt_keys(raw_bytes: &[u8], keys: &[&str]) -> Option<String> {
     if let Ok(val) = serde_json::from_slice::<Value>(raw_bytes) {
-        if let Some(s) = val
-            .get("salt")
-            .or_else(|| val.get("deviceId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(s.to_owned());
+        for key in keys {
+            if let Some(s) = val
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_owned());
+            }
         }
     }
     let s = std::str::from_utf8(raw_bytes).ok()?.trim();
     (!s.is_empty()).then(|| s.to_owned())
+}
+
+fn extract_ccd_salt(raw_bytes: &[u8]) -> Option<String> {
+    extract_json_salt_keys(raw_bytes, &["salt", "deviceId"])
+}
+
+fn extract_telemetry_salt(raw_bytes: &[u8]) -> Option<String> {
+    extract_json_salt_keys(raw_bytes, &["telemetrySalt", "salt"])
 }
 
 /// Deep per-slot profile completeness, AES-256-GCM capsule integrity, Desktop 3-piece auth check,
@@ -2046,6 +1932,7 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         cli_detail: String,
         ant_did: Option<String>,
         ccd_salt: Option<String>,
+        telemetry_salt: Option<String>,
         registry_uuids: Vec<String>,
         cli_uid: Option<String>,
         cli_mid: Option<String>,
@@ -2098,6 +1985,7 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
                             "config.json",
                             "ant-did",
                             "ccd-ids.json",
+                            "remote-control-state.json",
                             "ant-device-registry.json",
                         ],
                     ),
@@ -2222,6 +2110,9 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             f.ccd_salt = fs::read(active_dir.join("ccd-ids.json"))
                 .ok()
                 .and_then(|b| extract_ccd_salt(&b));
+            f.telemetry_salt = fs::read(active_dir.join("remote-control-state.json"))
+                .ok()
+                .and_then(|b| extract_telemetry_salt(&b));
             if let Ok(raw_reg) = fs::read(active_dir.join("ant-device-registry.json")) {
                 if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&raw_reg) {
                     f.registry_uuids = map.keys().cloned().collect();
@@ -2279,6 +2170,9 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             f.ccd_salt = inv
                 .sampled_bytes("ccd-ids.json")
                 .and_then(extract_ccd_salt);
+            f.telemetry_salt = inv
+                .sampled_bytes("remote-control-state.json")
+                .and_then(extract_telemetry_salt);
             if let Some(raw_reg) = inv.sampled_bytes("ant-device-registry.json") {
                 if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(raw_reg) {
                     f.registry_uuids = map.keys().cloned().collect();
@@ -2412,7 +2306,8 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         }
         occupied_count += 1;
 
-        let mut collisions: Vec<String> = Vec::new();
+        let mut account_collisions: Vec<String> = Vec::new();
+        let mut shared_native_notes: Vec<String> = Vec::new();
         for (other_idx, other) in facts_list.iter().enumerate() {
             if other_idx == idx || !other.occupied {
                 continue;
@@ -2423,16 +2318,21 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
                 other.uuid.as_deref(),
                 other.email.as_deref(),
             ) {
-                collisions.push(format!("与槽位 {} 重复存了同一账号", other.slot));
+                account_collisions.push(format!("与槽位 {} 重复存了同一账号", other.slot));
             }
             if let (Some(a), Some(b)) = (f.ant_did.as_deref(), other.ant_did.as_deref()) {
                 if a == b {
-                    collisions.push(format!("ant-did 与槽位 {} 重复", other.slot));
+                    shared_native_notes.push(format!("ant-did 与槽位 {} 相同", other.slot));
                 }
             }
             if let (Some(a), Some(b)) = (f.ccd_salt.as_deref(), other.ccd_salt.as_deref()) {
                 if a == b {
-                    collisions.push(format!("ccd-ids 与槽位 {} 重复", other.slot));
+                    shared_native_notes.push(format!("ccd-ids 与槽位 {} 相同", other.slot));
+                }
+            }
+            if let (Some(a), Some(b)) = (f.telemetry_salt.as_deref(), other.telemetry_salt.as_deref()) {
+                if a == b {
+                    shared_native_notes.push(format!("telemetrySalt 与槽位 {} 相同", other.slot));
                 }
             }
             if let Some(other_u) = other.uuid.as_deref() {
@@ -2443,43 +2343,51 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
                         .as_deref()
                         .is_none_or(|my_u| !my_u.eq_ignore_ascii_case(other_u))
                 {
-                    collisions.push(format!(
-                        "ant-device-registry 残留槽位 {} 账号记录",
+                    shared_native_notes.push(format!(
+                        "ant-device-registry 含槽位 {} 记录",
                         other.slot
                     ));
                 }
             }
             if let (Some(a), Some(b)) = (f.cli_uid.as_deref(), other.cli_uid.as_deref()) {
                 if a == b {
-                    collisions.push(format!("CLI userID 与槽位 {} 重复", other.slot));
+                    shared_native_notes.push(format!("CLI userID 与槽位 {} 相同", other.slot));
                 }
             }
             if let (Some(a), Some(b)) = (f.cli_mid.as_deref(), other.cli_mid.as_deref()) {
                 if a == b {
-                    collisions.push(format!("CLI machineID 与槽位 {} 重复", other.slot));
+                    shared_native_notes.push(format!("CLI machineID 与槽位 {} 相同", other.slot));
                 }
             }
             if let (Some(a), Some(b)) = (f.cli_rc_mid.as_deref(), other.cli_rc_mid.as_deref()) {
                 if a == b {
-                    collisions.push(format!(
-                        "remoteControlMachineId 与槽位 {} 重复",
+                    shared_native_notes.push(format!(
+                        "remoteControlMachineId 与槽位 {} 相同",
                         other.slot
                     ));
                 }
             }
         }
 
-        let (fp_status, fp_detail) = if !collisions.is_empty() {
-            ("fail", collisions.join("；"))
+        let (fp_status, fp_detail) = if !account_collisions.is_empty() {
+            ("fail", account_collisions.join("；"))
+        } else if !shared_native_notes.is_empty() {
+            (
+                "ok",
+                format!(
+                    "账号唯一 · 监督模式保留原生标识未修改（{}）",
+                    shared_native_notes.join("；")
+                ),
+            )
         } else {
             let did_tag = f
                 .ant_did
                 .as_deref()
                 .and_then(short_device_id)
-                .unwrap_or_else(|| "已去重待首启生成".into());
+                .unwrap_or_else(|| "原生待创建".into());
             (
                 "ok",
-                format!("账号唯一 · ant-did=#{did_tag} · 5 类设备与 CLI 标识零碰撞"),
+                format!("账号唯一 · 原生 ant-did=#{did_tag}（监督模式未修改）"),
             )
         };
 
@@ -2493,7 +2401,7 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             healthy_count += 1;
         }
         let summary_badge = match slot_status {
-            "ok" => "资料完整 · 指纹独立",
+            "ok" => "资料完整 · 原生标识未修改",
             "warn" => {
                 if f.active_unarchived {
                     "待保存入槽"
@@ -2515,7 +2423,7 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             "items": [
                 { "label": "加密胶囊与清单", "status": f.vault_status, "value": f.vault_detail },
                 { "label": "桌面核心三件套", "status": f.desktop_status, "value": f.desktop_detail },
-                { "label": "跨槽身份与 5 项指纹", "status": fp_status, "value": fp_detail },
+                { "label": "跨槽身份与原生标识观测", "status": fp_status, "value": fp_detail },
                 { "label": "CLI 与钥匙串配对", "status": f.cli_status, "value": f.cli_detail },
             ],
         }));
@@ -2553,7 +2461,7 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         )
     } else {
         format!(
-            "已核验 {occupied_count} 个已用卡槽：加密胶囊无损、登录凭据完整、跨槽身份与 5 类指纹 100% 独立无碰撞。"
+            "已核验 {occupied_count} 个已用卡槽：加密胶囊无损、登录凭据完整、账号唯一（监督模式保留原生标识未修改）。"
         )
     };
 
@@ -2793,7 +2701,8 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         }
         occupied_count += 1;
 
-        let mut collisions: Vec<String> = Vec::new();
+        let mut account_collisions: Vec<String> = Vec::new();
+        let mut shared_native_notes: Vec<String> = Vec::new();
         for (other_idx, other) in facts_list.iter().enumerate() {
             if other_idx == idx || !other.occupied {
                 continue;
@@ -2804,48 +2713,56 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
                 None,
                 other.email.as_deref(),
             ) {
-                collisions.push(format!(
+                account_collisions.push(format!(
                     "与槽位 {} 重复存了同一账号",
                     other.slot
                 ));
             }
             if let (Some(a), Some(b)) = (f.inst_id.as_deref(), other.inst_id.as_deref()) {
                 if a == b {
-                    collisions.push(format!(
-                        "installation_id 与槽位 {} 重复",
+                    shared_native_notes.push(format!(
+                        "installation_id 与槽位 {} 相同",
                         other.slot
                     ));
                 }
             }
             if let (Some(a), Some(b)) = (f.exec_id.as_deref(), other.exec_id.as_deref()) {
                 if a == b {
-                    collisions.push(format!(
-                        "executor_id 与槽位 {} 重复",
+                    shared_native_notes.push(format!(
+                        "executor_id 与槽位 {} 相同",
                         other.slot
                     ));
                 }
             }
             if let (Some(a), Some(b)) = (f.rc_id.as_deref(), other.rc_id.as_deref()) {
                 if a == b {
-                    collisions.push(format!(
-                        "remote_control_id 与槽位 {} 重复",
+                    shared_native_notes.push(format!(
+                        "remote_control_id 与槽位 {} 相同",
                         other.slot
                     ));
                 }
             }
         }
 
-        let (fp_status, fp_detail) = if !collisions.is_empty() {
-            ("fail", collisions.join("；"))
+        let (fp_status, fp_detail) = if !account_collisions.is_empty() {
+            ("fail", account_collisions.join("；"))
+        } else if !shared_native_notes.is_empty() {
+            (
+                "ok",
+                format!(
+                    "账号唯一 · 监督模式保留原生标识未修改（{}）",
+                    shared_native_notes.join("；")
+                ),
+            )
         } else {
             let inst_short = f
                 .inst_id
                 .as_deref()
                 .and_then(short_device_id)
-                .unwrap_or_else(|| "待生成".into());
+                .unwrap_or_else(|| "原生待创建".into());
             (
                 "ok",
-                format!("账号唯一 · installation_id=#{inst_short} · 3 项设备标识零碰撞"),
+                format!("账号唯一 · 原生 installation_id=#{inst_short}（监督模式未修改）"),
             )
         };
 
@@ -2859,7 +2776,7 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             healthy_count += 1;
         }
         let summary_badge = match slot_status {
-            "ok" => "资料完整 · 指纹独立",
+            "ok" => "资料完整 · 原生标识未修改",
             "warn" => {
                 if !f.has_bundle {
                     "待保存入槽"
@@ -2881,7 +2798,7 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             "items": [
                 { "label": "加密胶囊与清单", "status": f.vault_status, "value": f.vault_detail },
                 { "label": "双端登录凭据", "status": f.auth_status, "value": f.auth_detail },
-                { "label": "跨槽身份与 3 项指纹", "status": fp_status, "value": fp_detail },
+                { "label": "跨槽身份与原生标识观测", "status": fp_status, "value": fp_detail },
                 { "label": "会话历史隔离桶", "status": f.workspace_status, "value": f.workspace_detail },
             ],
         }));
@@ -2891,12 +2808,12 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         "当前 A–D 四槽均为空槽待命。".into()
     } else if overall_failed {
         format!(
-            "已核验 {occupied_count} 个卡槽，发现 {} 个槽位存在凭据残缺、重复账号或设备指纹碰撞。",
+            "已核验 {occupied_count} 个卡槽，发现 {} 个槽位存在凭据残缺或重复账号。",
             occupied_count.saturating_sub(healthy_count)
         )
     } else {
         format!(
-            "已核验 {occupied_count} 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、3 类设备标识 100% 独立无碰撞。"
+            "已核验 {occupied_count} 个已用卡槽：加密胶囊无损、OAuth 刷新令牌完整、账号唯一（监督模式保留原生标识未修改）。"
         )
     };
 
@@ -3165,7 +3082,7 @@ pub fn check_product_health<R: ReadRunner>(
             .join(" · ");
         checks.push(json!({
             "id": "device_id_isolation",
-            "title": "A–D 四槽 5 类指纹与防重硬隔离",
+            "title": "A–D 四槽账号隔离与原生标识观测",
             "status": if isolated_all { "ok" } else { "fail" },
             "summary": if isolated_all { "独立隔离" } else { "发现碰撞或重号" },
             "detail": format!(
@@ -3374,9 +3291,9 @@ mod tests {
             "Slot A sessions must be physically isolated from Slot B"
         );
         let new_dev = read_device_id_short(&store, &codex.join("installation_id")).unwrap();
-        assert_ne!(new_dev, "11111111");
+        assert_eq!(new_dev, "11111111", "read-only supervision mode must preserve native installation_id");
         let new_exec = fs::read_to_string(app_sup.join(".codex-tpp-local-executor-installation-id")).unwrap();
-        assert_ne!(new_exec.trim(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        assert_eq!(new_exec.trim(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "read-only supervision mode must preserve native executor_id");
 
         // Switch back to Slot A: must restore rotated `rt_v2_rotated`, original `11111111` device ID,
         // original executor ID, Slot A's isolated `sessions/keep.jsonl`, AND `IndexedDB` + `DIPS`!

@@ -83,7 +83,7 @@ enum WatchThemePreset: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var previewSwatches: (canvas: UInt32, accent: UInt32, secondaryAccent: UInt32) {
         switch self {
-        case .daylight: return (0xF2F2F7, 0x0071E3, 0x1E8E3E)
+        case .daylight: return (0xF2F2F7, 0x0071E3, 0x047857)
         case .ocean: return (0xF3F6F9, 0x0969DA, 0x1A7F37)
         case .warmPaper: return (0xF6F1E9, 0x286983, 0x2B7A69)
         case .graphite: return (0xF3F3F5, 0x3E63DD, 0x18794E)
@@ -372,7 +372,7 @@ struct Palette: Equatable {
 
     var mint: Color {
         switch theme {
-        case .daylight: return color(0x30D158, 0x1E8E3E)
+        case .daylight: return color(0x30D158, 0x047857)
         case .ocean: return color(0xA3BE8C, 0x1A7F37)
         case .warmPaper: return color(0x76C7B7, 0x2B7A69)
         case .graphite: return color(0x3DD68C, 0x18794E)

@@ -869,13 +869,14 @@ fn delete_keychain_secret_explicit(account_user: &str) {
 
 fn clear_shared_credentials_for_fresh_login(
     home: &Path,
-    fresh_fp: &AntigravityDeviceFingerprint,
+    _fresh_fp: &AntigravityDeviceFingerprint,
 ) -> Result<()> {
     let gemini = home.join(".gemini");
     let cli_dir = gemini.join("antigravity-cli");
     for vscdb_path in [ide_vscdb_path(home), desktop_vscdb_path(home)] {
         if vscdb_path.is_file() {
-            clear_vscdb_account_atomic(&vscdb_path, &fresh_fp.service_machine_id)?;
+            // Read-only supervision mode: pass empty service_machine_id so `storage.serviceMachineId` is never modified.
+            clear_vscdb_account_atomic(&vscdb_path, "")?;
         }
     }
     for path in [
@@ -894,12 +895,7 @@ fn clear_shared_credentials_for_fresh_login(
         delete_keychain_secret_explicit(KEYCHAIN_UNIFIED_USER);
         delete_keychain_secret_explicit(KEYCHAIN_LEGACY_USER);
     }
-    if ide_profile_dir(home).is_dir() {
-        write_profile_telemetry_fingerprint(&ide_profile_dir(home), fresh_fp);
-    }
-    if desktop_profile_dir(home).is_dir() {
-        write_profile_telemetry_fingerprint(&desktop_profile_dir(home), fresh_fp);
-    }
+    // Read-only supervision mode: never write synthetic `machineid` or `storage.json` telemetry IDs.
     Ok(())
 }
 
@@ -1769,12 +1765,12 @@ pub fn check_health(store: &StateStore) -> Result<Value> {
         }),
         json!({
             "id": "fingerprint_isolation",
-            "title": "账号级独立设备指纹 (machineId / serviceMachineId)",
+            "title": "原生设备标识观测（只读，未修改）",
             "status": "ok",
-            "summary": "四元指纹独立",
+            "summary": "保留原生标识",
             "detail": format!(
-                "每个账号独立持久化四元遥测指纹；当前 IDE serviceMachineId: {}",
-                vscdb_machine_id.as_deref().unwrap_or("待切号注入")
+                "监督模式不写入、不生成或伪造设备标识；当前 IDE 原生 serviceMachineId: {}",
+                vscdb_machine_id.as_deref().unwrap_or("未检测到")
             ),
         }),
     ];
@@ -2258,6 +2254,12 @@ pub fn unbind_account(store: &StateStore, account_id: &str) -> Result<Value> {
     let idx = find_account_index_by_slot_or_id(&doc.accounts, trimmed)
         .ok_or_else(|| agy_err("account_not_found", "未找到要解绑的 Antigravity 槽位账号"))?;
     let removed = doc.accounts.remove(idx);
+    crate::current_review::record_pre_reset_egress_snapshot(
+        store,
+        "antigravity",
+        &removed.slot,
+        "unbind",
+    );
     if doc.current_account_id.as_deref() == Some(removed.id.as_str()) {
         doc.current_account_id = None;
     }
@@ -2413,30 +2415,6 @@ impl FileChangesBackup {
     }
 }
 
-fn write_profile_telemetry_fingerprint(
-    profile_dir: &Path,
-    fp: &AntigravityDeviceFingerprint,
-) {
-    if !profile_dir.is_dir() && fs::create_dir_all(profile_dir).is_err() {
-        return;
-    }
-    let _ = atomic_write_0600(&profile_dir.join("machineid"), fp.machine_id.as_bytes());
-    let storage_json_path = profile_dir.join("User/globalStorage/storage.json");
-    let mut obj = fs::read(&storage_json_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    if let Some(map) = obj.as_object_mut() {
-        map.insert("telemetry.machineId".into(), json!(fp.machine_id));
-        map.insert("telemetry.devDeviceId".into(), json!(fp.dev_device_id));
-        map.insert("telemetry.sqmId".into(), json!(fp.sqm_id));
-    }
-    if let Ok(encoded) = serde_json::to_vec_pretty(&obj) {
-        let _ = atomic_write_0600(&storage_json_path, &encoded);
-    }
-}
-
 fn rollback_vscdb_backups(backups: &[VscdbBackup]) {
     for vb in backups.iter().rev() {
         restore_vscdb_backup(vb);
@@ -2487,6 +2465,7 @@ fn publish_shared_credentials_atomic(
     let payload = build_system_credential_json(account, unified, effective_expiry, now_secs);
 
     // Step A: Update IDE `state.vscdb` and (when present) Desktop `state.vscdb`
+    // Read-only supervision mode: pass empty service_machine_id so `storage.serviceMachineId` is never modified.
     let mut vscdb_backups: Vec<VscdbBackup> = Vec::new();
     let ide_db = ide_vscdb_path(home);
     if target_client == AntigravityClientKind::Ide || ide_db.is_file() {
@@ -2494,7 +2473,7 @@ fn publish_shared_credentials_atomic(
             &ide_db,
             account,
             effective_expiry,
-            &account.fingerprint.service_machine_id,
+            "",
             now_secs,
         )?;
         vscdb_backups.push(vb);
@@ -2505,7 +2484,7 @@ fn publish_shared_credentials_atomic(
             &desktop_db,
             account,
             effective_expiry,
-            &account.fingerprint.service_machine_id,
+            "",
             now_secs,
         ) {
             Ok(vb) => vscdb_backups.push(vb),
@@ -2644,14 +2623,7 @@ fn publish_shared_credentials_atomic(
         return Err(err);
     }
 
-    // Step E: Write isolated telemetry machine IDs to profile directories
-    if target_client == AntigravityClientKind::Ide || ide_profile_dir(home).is_dir() {
-        write_profile_telemetry_fingerprint(&ide_profile_dir(home), &account.fingerprint);
-    }
-    if target_client == AntigravityClientKind::Desktop || desktop_profile_dir(home).is_dir() {
-        write_profile_telemetry_fingerprint(&desktop_profile_dir(home), &account.fingerprint);
-    }
-
+    // Step E: Read-only supervision mode — preserve native `machineid` and `storage.json` telemetry IDs untouched.
     Ok(())
 }
 

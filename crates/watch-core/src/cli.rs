@@ -182,6 +182,7 @@ impl Request {
                 &[],
             ),
             "logs" | "diagnostic-export" => (&[], &[], &["export"]),
+            "current-review" => (&[], &[], &[]),
             "event-history" => (&[], &[], &[]),
             "event-diagnostic" => (&[], &["apply"], &[]),
             "guard-diagnostic" => (&[], &["apply"], &[]),

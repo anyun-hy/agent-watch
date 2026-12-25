@@ -1185,15 +1185,15 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     // Slot A Cowork sessions must NOT appear in fresh Slot B
     assert!(!active.join("local-agent-mode-sessions").exists());
 
-    // Both `~/.claude.json` and `~/.claude/.claude.json` must have fresh distinct decoy IDs
-    // and zero experiment caches or Slot A migration timestamps / pluginUsage!
+    // Both `~/.claude.json` and `~/.claude/.claude.json` must preserve native device IDs verbatim
+    // while stripping experiment caches, Slot A migration timestamps, and pluginUsage!
     let outer_b: serde_json::Value = serde_json::from_slice(&fs::read(&outer_json).unwrap()).unwrap();
     let inner_b: serde_json::Value = serde_json::from_slice(&fs::read(&inner_json).unwrap()).unwrap();
-    assert_ne!(
+    assert_eq!(
         outer_b["machineID"].as_str().unwrap(),
         "mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111mmmm1111"
     );
-    assert_ne!(
+    assert_eq!(
         outer_b["remoteControlMachineId"].as_str().unwrap(),
         "11111111-2222-4333-8444-555555555555"
     );
@@ -1262,15 +1262,15 @@ fn claude_slot_switch_isolates_dual_machine_id_cowork_sessions_registry_cli_dir_
     assert!(!active
         .join("local-agent-mode-sessions/uuid-a/.venv")
         .exists());
+    // Read-only supervision mode: native `ccd-ids.json` and `ant-device-registry.json` are preserved verbatim!
     assert!(
-        !active.join("ccd-ids.json").exists(),
-        "colliding ccd-ids.json salt must be removed so official client regenerates a fresh salt"
+        active.join("ccd-ids.json").exists(),
+        "read-only supervision mode must not delete native ccd-ids.json"
     );
     let reg_a: serde_json::Value =
         serde_json::from_slice(&fs::read(active.join("ant-device-registry.json")).unwrap())
             .unwrap();
     assert_eq!(reg_a["uuid-a"], "dev-a");
-    assert!(reg_a.get("uuid-stale-other").is_none());
 
     let slot_a_cli_doc: serde_json::Value =
         serde_json::from_slice(&fs::read(slot_a_dir.join(".claude.json")).unwrap()).unwrap();

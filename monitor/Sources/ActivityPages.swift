@@ -19,6 +19,7 @@ struct RuntimeConnectionsAndEventsPage: View {
     @State private var quickFilterQuery = ""
     @State private var exportingDiagnostics = false
     @State private var diagnosticExportResult: DiagnosticExportResult?
+    @State private var showCurrentReview = false
 
     init(
         store: MonitorStore,
@@ -120,6 +121,10 @@ struct RuntimeConnectionsAndEventsPage: View {
         }
         .onChange(of: initialSubtab) { _, newValue in
             activeSubtab = newValue
+        }
+        .sheet(isPresented: $showCurrentReview) {
+            CurrentReviewSheet(p: p, onClose: { showCurrentReview = false })
+                .watchDisplayEnvironment()
         }
     }
 
@@ -234,6 +239,24 @@ struct RuntimeConnectionsAndEventsPage: View {
                 .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
             }
+
+            Button {
+                showCurrentReview = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                    Text(tr("当前复盘"))
+                        .font(WatchTypography.small.weight(.medium))
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .foregroundStyle(p.text)
+                .background(p.elevated, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help(tr("汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告"))
 
             Button {
                 exportDiagnostics()
@@ -686,6 +709,7 @@ struct EventTimelinePage: View {
     @State private var requestID = UUID()
     @State private var exportingDiagnostics = false
     @State private var diagnosticExportResult: DiagnosticExportResult?
+    @State private var showCurrentReview = false
     @State private var showOperationLog = false
     @State private var dismissedBackendLogNotice = false
     @ObservedObject private var diagnosticLog = DiagnosticLogStatus.shared
@@ -1027,6 +1051,8 @@ struct EventTimelinePage: View {
                             .disabled(!logExists(named: "diagnostic-events.jsonl"))
                         Button(tr("打开流量采样日志")) { openLog(named: "traffic-events.jsonl") }
                             .disabled(!logExists(named: "traffic-events.jsonl"))
+                        Button(tr("打开网关连接流水日志")) { openLog(named: "gateway-flows.jsonl") }
+                            .disabled(!logExists(named: "gateway-flows.jsonl"))
                         Button(tr("显示日志文件夹")) { openLogFolder() }
                     }.disabled(store.snapshot?.logPath.isEmpty != false)
                 } else {

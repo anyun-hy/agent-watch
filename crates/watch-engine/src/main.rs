@@ -375,6 +375,10 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             export_new(Path::new(path), &encoded)?;
             Ok(Some(json!({"status":"ok","message":"诊断包已导出；缺失和截断证据已单独标明","grants_launch_permission":false})))
         }
+        ("current-review", _) => {
+            let review = agent_watch_runtime::current_review::collect(&storage);
+            Ok(Some(json!({"status":"ok","review":review,"grants_launch_permission":false})))
+        }
         ("logs", _) => {
             let events = EventStore::new(storage);
             let data = events.export(100)?;

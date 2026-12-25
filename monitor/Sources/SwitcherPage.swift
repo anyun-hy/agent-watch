@@ -36,6 +36,7 @@ struct SwitcherPage: View {
     @State private var policyProduct: MonitoredProduct = .claude
     @State private var showSource = false
     @State private var showReview = false
+    @State private var showCurrentReview = false
     @State private var confirmation = false
     @State private var pendingTitle = ""
     @State private var pendingMessage = ""
@@ -172,6 +173,10 @@ struct SwitcherPage: View {
             } message: { Text(tr(pendingMessage)) }
             .sheet(isPresented: $showReview) {
                 changeReview
+                    .watchDisplayEnvironment()
+            }
+            .sheet(isPresented: $showCurrentReview) {
+                CurrentReviewSheet(p: p, onClose: { showCurrentReview = false })
                     .watchDisplayEnvironment()
             }
             .sheet(isPresented: $showEnvironmentAdjustment) {
@@ -330,6 +335,23 @@ struct SwitcherPage: View {
                 if !store.sourceNotices.isEmpty {
                     sourceNoticePill
                 }
+                Button {
+                    showCurrentReview = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(tr("当前复盘"))
+                            .font(WatchTypography.small.weight(.semibold))
+                    }
+                    .foregroundStyle(p.text)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(p.elevated, in: Capsule())
+                    .overlay(Capsule().strokeBorder(p.border.opacity(0.75), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help(tr("汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告"))
                 if monitor == nil {
                     EnvironmentDetectionControl(reading: store.readingEnvironment, disabled: store.busy && !store.readingEnvironment) {
                         if store.readingEnvironment { store.cancelCurrentDetection() }
