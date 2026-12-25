@@ -615,13 +615,34 @@ fn sanitize_login_input(raw: &str) -> Result<String> {
             "授权码或回调链接为空或长度无效",
         ));
     }
-    if trimmed.chars().any(char::is_control) {
+    let candidate = if trimmed.contains('\n') || trimmed.contains('\r') {
+        let lines: Vec<&str> = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if let Some(url_line) = lines.iter().copied().find(|l| {
+            l.starts_with("https://") || l.starts_with("http://") || l.contains("code=")
+        }) {
+            url_line
+        } else if lines.len() == 1 {
+            lines[0]
+        } else {
+            return Err(CoreError::new(
+                "oauth_code_rejected",
+                "粘贴内容包含多行文本，请仅粘贴单行授权码或完整回调链接",
+            ));
+        }
+    } else {
+        trimmed
+    };
+    if candidate.is_empty() || candidate.chars().any(char::is_control) {
         return Err(CoreError::new(
             "oauth_code_rejected",
             "授权码或回调链接包含非法控制字符",
         ));
     }
-    Ok(trimmed.to_string())
+    Ok(candidate.to_string())
 }
 
 fn status_email(stdout: &[u8]) -> Result<String> {
@@ -643,6 +664,8 @@ fn status_email(stdout: &[u8]) -> Result<String> {
         .split_once(" (")
         .map(|(mail, _)| mail)
         .unwrap_or(value)
+        .trim()
+        .trim_end_matches('.')
         .trim();
     let (local, domain) = email
         .split_once('@')
@@ -828,6 +851,7 @@ pub fn run_interactive_oauth_login<R, T, P, G>(
     network: &NetworkClient<T>,
     slot: &str,
     mode: OAuthLoginMode,
+    auto_open_isolated_browser: bool,
     gate_check: G,
     out: &mut dyn Write,
 ) -> Result<()>
@@ -1049,39 +1073,42 @@ where
         }),
     );
 
-    // Phase 2: Auto-open inside this slot's Seatbelt-isolated Chromium browser.
-    // Failure does not abort the flow because the UI still exposes Copy & manual paste.
-    let browser_res = controlled_browser::launch_controlled_browser(
-        storage,
-        host,
-        network,
-        "antigravity",
-        &norm_slot,
-        Some(&auth_url),
-    );
-    match browser_res {
-        Ok(receipt) => {
-            emit_event(
-                out,
-                json!({
-                    "event": "browser_launched",
-                    "ok": true,
-                    "already_running": receipt["already_running"].as_bool().unwrap_or(false),
-                    "browser": receipt["browser"],
-                    "message": receipt["message"],
-                }),
-            );
-        }
-        Err(err) => {
-            emit_event(
-                out,
-                json!({
-                    "event": "browser_launched",
-                    "ok": false,
-                    "code": err.code,
-                    "error": err.message,
-                }),
-            );
+    // Phase 2: Optionally auto-open inside this slot's Seatbelt-isolated Chromium browser
+    // when requested; interactive UI callers pass `--no-browser` so the user can freely
+    // choose between Copy Link, Isolated Browser, or any External Browser.
+    if auto_open_isolated_browser {
+        let browser_res = controlled_browser::launch_controlled_browser(
+            storage,
+            host,
+            network,
+            "antigravity",
+            &norm_slot,
+            Some(&auth_url),
+        );
+        match browser_res {
+            Ok(receipt) => {
+                emit_event(
+                    out,
+                    json!({
+                        "event": "browser_launched",
+                        "ok": true,
+                        "already_running": receipt["already_running"].as_bool().unwrap_or(false),
+                        "browser": receipt["browser"],
+                        "message": receipt["message"],
+                    }),
+                );
+            }
+            Err(err) => {
+                emit_event(
+                    out,
+                    json!({
+                        "event": "browser_launched",
+                        "ok": false,
+                        "code": err.code,
+                        "error": err.message,
+                    }),
+                );
+            }
         }
     }
 
@@ -1301,6 +1328,18 @@ mod tests {
             status_email(b"Signed in as user@example.com (Google OAuth).\n").unwrap(),
             "user@example.com"
         );
+        assert_eq!(
+            status_email(b"Signed in as user@example.com.\n").unwrap(),
+            "user@example.com"
+        );
         assert!(status_email(b"Signed in as a@b.com\nSigned in as c@d.com\n").is_err());
+        assert_eq!(
+            sanitize_login_input("  https://antigravity.google/oauth-callback?code=abc&state=xyz \n").unwrap(),
+            "https://antigravity.google/oauth-callback?code=abc&state=xyz"
+        );
+        assert_eq!(
+            sanitize_login_input("Authorization code:\nhttps://antigravity.google/oauth-callback?code=abc\n").unwrap(),
+            "https://antigravity.google/oauth-callback?code=abc"
+        );
     }
 }

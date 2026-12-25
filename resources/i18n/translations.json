@@ -34026,6 +34026,180 @@
       "en": "Native IDs Preserved",
       "ja": "ネイティブIDを保持",
       "ko": "네이티브 ID 보존"
+    },
+    "未能自动拉起隔离浏览器，请手动复制上方链接或改用外部浏览器打开。": {
+      "zh-Hant": "未能自動啟動隔離瀏覽器，請手動複製上方連結或改用外部瀏覽器開啟。",
+      "en": "Could not launch the isolated browser automatically. Copy the link above or open it in an external browser.",
+      "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーするか外部ブラウザで開いてください。",
+      "ko": "격리 브라우저를 자동으로 실행하지 못했습니다. 위 링크를 복사하거나 외부 브라우저로 여세요."
+    },
+    "已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请将授权码或回调链接粘贴到下方。": {
+      "zh-Hant": "已透過受控閘道啟動本槽位隔離瀏覽器；完成 Google 登入後請將授權碼或回呼連結貼到下方。",
+      "en": "Launched this slot's isolated browser via the Controlled Gateway. Paste the authorization code or callback URL below after signing in.",
+      "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。Google ログイン後に認証コードまたはコールバック URL を下に貼り付けてください。",
+      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다. Google 로그인 후 인증 코드나 콜백 URL을 아래에 붙여넣으세요."
+    },
+    "授权链接无效，请点击「重新获取链接」后重试。": {
+      "zh-Hant": "授權連結無效，請點擊「重新取得連結」後重試。",
+      "en": "Invalid authorization URL. Click \"Refresh Link\" and try again.",
+      "ja": "認証リンクが無効です。「リンクを再取得」をクリックして再試行してください。",
+      "ko": "인증 링크가 유효하지 않습니다. \"링크 다시 받기\"를 클릭한 뒤 다시 시도하세요."
+    },
+    "已在系统默认外部浏览器打开授权页；完成登录后复制授权码或回调链接粘贴到下方。": {
+      "zh-Hant": "已在系統預設外部瀏覽器開啟授權頁；完成後請複製授權碼或回呼連結貼到下方。",
+      "en": "Opened the sign-in page in your default external browser. Copy and paste the authorization code or callback URL below once finished.",
+      "ja": "システムの既定ブラウザで認証ページを開きました。完了後に認証コードまたはコールバック URL を下に貼り付けてください。",
+      "ko": "시스템 기본 외부 브라우저에서 인증 페이지를 열었습니다. 완료 후 인증 코드 또는 콜백 URL을 아래에 붙여넣으세요."
+    },
+    "未能打开默认外部浏览器，请复制链接后手动粘贴到浏览器打开。": {
+      "zh-Hant": "未能開啟預設外部瀏覽器，請複製連結後手動貼到瀏覽器開啟。",
+      "en": "Could not open the default external browser. Copy the link and paste it into your browser manually.",
+      "ja": "既定の外部ブラウザを開けませんでした。リンクをコピーして手動でブラウザに貼り付けてください。",
+      "ko": "기본 외부 브라우저를 열지 못했습니다. 링크를 복사해 브라우저에 직접 붙여넣어 여세요."
+    },
+    "生成专属 Google 授权链接：可任选本槽位隔离浏览器、外部已登录浏览器或复制链接打开，完成后粘贴授权码即可入槽。": {
+      "zh-Hant": "產生專屬 Google 授權連結：可任選本槽位隔離瀏覽器、外部已登入瀏覽器或複製連結開啟，完成後貼上授權碼即可入槽。",
+      "en": "Generate a Google sign-in link: open it in this slot's isolated browser, any signed-in external browser, or copy the URL, then paste the authorization code back.",
+      "ja": "専用 Google 認証リンクを生成します。隔離ブラウザ・ログイン済みの外部ブラウザ・リンクコピーのいずれかで開き、認証コードを貼り付けて保存できます。",
+      "ko": "전용 Google 인증 링크를 생성합니다. 슬롯 격리 브라우저, 로그인된 외부 브라우저, 링크 복사 중 원하는 방식으로 연 뒤 인증 코드를 붙여넣어 저장하세요."
+    },
+    "统一模式 (推荐)": {
+      "zh-Hant": "統一模式 (推薦)",
+      "en": "Unified (Recommended)",
+      "ja": "統合モード (推奨)",
+      "ko": "통합 모드 (권장)"
+    },
+    "传统模式 (兼容)": {
+      "zh-Hant": "傳統模式 (相容)",
+      "en": "Legacy (Compat)",
+      "ja": "従来モード (互換)",
+      "ko": "레거시 모드 (호환)"
+    },
+    "传统兼容模式签发的旧版令牌在 Antigravity 2.43.0+ 桌面端可能于运行 3 分钟后被强制下线；日常账号强烈推荐使用「统一模式」。": {
+      "zh-Hant": "傳統相容模式簽發的舊版權杖在 Antigravity 2.43.0+ 桌面端可能於執行 3 分鐘後被強制下線；日常帳號強烈推薦使用「統一模式」。",
+      "en": "Legacy tokens may be forcibly signed out after 3 minutes in Antigravity 2.43.0+ Desktop. Unified mode is strongly recommended.",
+      "ja": "従来モードのトークンは Antigravity 2.43.0+ デスクトップ版で3分後に強制ログアウトされる場合があります。通常は「統合モード」を推奨します。",
+      "ko": "레거시 호환 모드로 발급된 토큰은 Antigravity 2.43.0+ 데스크톱에서 3분 후 강제 로그아웃될 수 있습니다. 일반 계정은 통합 모드를 권장합니다."
+    },
+    "切换传统模式重试": {
+      "zh-Hant": "切換傳統模式重試",
+      "en": "Retry with Legacy Mode",
+      "ja": "従来モードで再試行",
+      "ko": "레거시 모드로 재시도"
+    },
+    "正在核验环境门禁、检查 agy 版本并生成 Google 授权链接…": {
+      "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並產生 Google 授權連結…",
+      "en": "Verifying environment Gates, checking agy version, and generating Google sign-in link…",
+      "ja": "環境ゲートを検証し、agy バージョンを確認して Google 認証リンクを生成しています…",
+      "ko": "환경 게이트 및 agy 버전을 확인하고 Google 인증 링크를 생성하는 중…"
+    },
+    "1. 打开 Google 授权链接（任选一种方式）": {
+      "zh-Hant": "1. 開啟 Google 授權連結（任選一種方式）",
+      "en": "1. Open Google Sign-In Link (Choose Any Option)",
+      "ja": "1. Google 認証リンクを開く（いずれかの方法を選択）",
+      "ko": "1. Google 인증 링크 열기 (원하는 방식 선택)"
+    },
+    "隔离浏览器打开": {
+      "zh-Hant": "隔離瀏覽器開啟",
+      "en": "Open in Isolated Browser",
+      "ja": "隔離ブラウザで開く",
+      "ko": "격리 브라우저로 열기"
+    },
+    "在本槽位专属 Seatbelt 隔离 Chromium 浏览器中打开授权页": {
+      "zh-Hant": "在本槽位專屬 Seatbelt 隔離 Chromium 瀏覽器中開啟授權頁",
+      "en": "Open the sign-in page in this slot's Seatbelt-isolated Chromium browser",
+      "ja": "このスロット専用の Seatbelt 隔離 Chromium ブラウザで認証ページを開きます",
+      "ko": "이 슬롯 전용 Seatbelt 격리 Chromium 브라우저에서 인증 페이지를 엽니다"
+    },
+    "系统默认浏览器": {
+      "zh-Hant": "系統預設瀏覽器",
+      "en": "System Default Browser",
+      "ja": "システムの既定ブラウザ",
+      "ko": "시스템 기본 브라우저"
+    },
+    "外部浏览器打开": {
+      "zh-Hant": "外部瀏覽器開啟",
+      "en": "Open in External Browser",
+      "ja": "外部ブラウザで開く",
+      "ko": "외부 브라우저로 열기"
+    },
+    "点击直接用默认外部浏览器打开，或点右侧箭头指定已安装的浏览器": {
+      "zh-Hant": "點擊直接用預設外部瀏覽器開啟，或點右側箭頭指定已安裝的瀏覽器",
+      "en": "Click to open in your default external browser, or use the arrow to choose an installed browser",
+      "ja": "クリックで既定の外部ブラウザで開くか、右の矢印からインストール済みブラウザを選択します",
+      "ko": "클릭하여 기본 외부 브라우저로 열거나 오른쪽 화살표로 설치된 브라우저를 선택하세요"
+    },
+    "浏览器打开提示": {
+      "zh-Hant": "瀏覽器開啟提示",
+      "en": "Browser Notice",
+      "ja": "ブラウザ起動の案内",
+      "ko": "브라우저 열기 안내"
+    },
+    "已打开授权页": {
+      "zh-Hant": "已開啟授權頁",
+      "en": "Sign-In Page Opened",
+      "ja": "認証ページを開きました",
+      "ko": "인증 페이지 열림"
+    },
+    "2. 粘贴授权码或完整回调 URL": {
+      "zh-Hant": "2. 貼上授權碼或完整回呼 URL",
+      "en": "2. Paste Authorization Code or Full Callback URL",
+      "ja": "2. 認証コードまたは完全なコールバック URL を貼り付け",
+      "ko": "2. 인증 코드 또는 전체 콜백 URL 붙여넣기"
+    },
+    "完成 Google 登录后，粘贴网页授权码或浏览器地址栏完整回调链接（按回车提交）": {
+      "zh-Hant": "完成 Google 登入後，貼上網頁授權碼或瀏覽器網址列完整回呼連結（按 Enter 送出）",
+      "en": "Paste the authorization code or full callback URL after Google sign-in (press Return to submit)",
+      "ja": "Google ログイン完了後、認証コードまたはブラウザのコールバック URL を貼り付け（Enter で送信）",
+      "ko": "Google 로그인 완료 후 인증 코드 또는 전체 콜백 URL을 붙여넣으세요 (Enter 키로 제출)"
+    },
+    "粘贴": {
+      "zh-Hant": "貼上",
+      "en": "Paste",
+      "ja": "貼り付け",
+      "ko": "붙여넣기"
+    },
+    "从系统剪贴板粘贴授权码或回调链接": {
+      "zh-Hant": "從系統剪貼簿貼上授權碼或回呼連結",
+      "en": "Paste authorization code or callback URL from clipboard",
+      "ja": "クリップボードから認証コードまたはコールバック URL を貼り付けます",
+      "ko": "클립보드에서 인증 코드 또는 콜백 URL 붙여넣기"
+    },
+    "重新获取链接": {
+      "zh-Hant": "重新取得連結",
+      "en": "Refresh Link",
+      "ja": "リンクを再取得",
+      "ko": "링크 다시 받기"
+    },
+    "授权未完成": {
+      "zh-Hant": "授權未完成",
+      "en": "Authorization Incomplete",
+      "ja": "認証未完了",
+      "ko": "인증 미완료"
+    },
+    "授权完成": {
+      "zh-Hant": "授權完成",
+      "en": "Authorization Complete",
+      "ja": "認証完了",
+      "ko": "인증 완료"
+    },
+    "本机凭据暂未同步": {
+      "zh-Hant": "本機憑證暫未同步",
+      "en": "Local Credentials Not Yet Synced",
+      "ja": "ローカル認証情報は未同期です",
+      "ko": "로컬 자격 증명 미동기화"
+    },
+    "已终止隔离登录会话并清理临时目录。": {
+      "zh-Hant": "已終止隔離登入工作階段並清理暫存目錄。",
+      "en": "Terminated isolated sign-in session and cleaned up temporary directory.",
+      "ja": "隔離ログインセッションを終了し、一時ディレクトリを削除しました。",
+      "ko": "격리 로그인 세션을 종료하고 임시 디렉터리를 정리했습니다."
+    },
+    "粘贴内容包含多行文本，请仅粘贴单行授权码或完整回调链接": {
+      "zh-Hant": "貼上內容包含多行文字，請僅貼上單行授權碼或完整回呼連結",
+      "en": "Pasted text spans multiple lines; please paste a single authorization code or callback URL",
+      "ja": "複数行のテキストが貼り付けられました。1行の認証コードまたはコールバック URL のみを貼り付けてください",
+      "ko": "여러 줄의 텍스트가 붙여넣어졌습니다. 단일 인증 코드 또는 전체 콜백 URL만 붙여넣으세요"
     }
   },
   "templates": [
@@ -41419,6 +41593,34 @@
       "ja": "一意アカウント · ネイティブ installation_id=#{0}（未変更）",
       "ko": "고유 계정 · 네이티브 installation_id=#{0}(미변경)",
       "swift_interp": false
+    },
+    {
+      "zh": "未能启动 {0}，请复制链接后手动粘贴到浏览器打开。",
+      "zh-Hant": "未能啟動 {0}，請複製連結後手動貼到瀏覽器開啟。",
+      "en": "Could not launch {0}. Copy the link and paste it into your browser manually.",
+      "ja": "{0} を起動できませんでした。リンクをコピーして手動でブラウザに貼り付けてください。",
+      "ko": "{0} 브라우저를 실행하지 못했습니다. 링크를 복사해 브라우저에 직접 붙여넣으세요."
+    },
+    {
+      "zh": "已在外部浏览器（{0}）打开授权页；完成登录后复制授权码或回调链接粘贴到下方。",
+      "zh-Hant": "已在外部瀏覽器（{0}）開啟授權頁；完成後請複製授權碼或回呼連結貼到下方。",
+      "en": "Opened the sign-in page in {0}. Copy and paste the authorization code or callback URL below once finished.",
+      "ja": "外部ブラウザ（{0}）で認証ページを開きました。完了後に認証コードまたはコールバック URL を下に貼り付けてください。",
+      "ko": "외부 브라우저({0})에서 인증 페이지를 열었습니다. 완료 후 인증 코드 또는 콜백 URL을 아래에 붙여넣으세요."
+    },
+    {
+      "zh": "槽位 {0} · 重新授权",
+      "zh-Hant": "槽位 {0} · 重新授權",
+      "en": "Slot {0} · Re-authorize",
+      "ja": "スロット {0} · 再認証",
+      "ko": "슬롯 {0} · 재인증"
+    },
+    {
+      "zh": "槽位 {0} · Google 授权登录",
+      "zh-Hant": "槽位 {0} · Google 授權登入",
+      "en": "Slot {0} · Google OAuth Sign-In",
+      "ja": "スロット {0} · Google 認証ログイン",
+      "ko": "슬롯 {0} · Google 인증 로그인"
     }
   ]
 }

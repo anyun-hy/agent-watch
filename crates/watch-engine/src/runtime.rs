@@ -1289,6 +1289,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         };
         let slot = request.target.as_deref().unwrap_or("");
         let mode = OAuthLoginMode::parse(request.value("mode"))?;
+        let auto_open_browser = !request.flag("no-browser");
         let network = host.network.clone();
         let storage_for_gate = storage.clone();
         let mut stdout = std::io::stdout();
@@ -1298,6 +1299,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             &network,
             slot,
             mode,
+            auto_open_browser,
             || check_antigravity_egress_gate(&storage_for_gate),
             &mut stdout,
         );

@@ -1,7 +1,42 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Interactive Antigravity OAuth Login (via isolated `agy login --no-browser` + Seatbelt browser)
+// MARK: - Installed External Browser Discovery (Cockpit-Compatible Flexible Browser Choice)
+
+struct AntigravityExternalBrowserApp: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let bundleIdentifier: String
+    let appURL: URL
+
+    private static let candidates: [(id: String, name: String, bundleID: String)] = [
+        ("chrome", "Google Chrome", "com.google.Chrome"),
+        ("safari", "Safari", "com.apple.Safari"),
+        ("arc", "Arc", "company.thebrowser.Browser"),
+        ("edge", "Microsoft Edge", "com.microsoft.edgemac"),
+        ("brave", "Brave", "com.brave.Browser"),
+        ("firefox", "Firefox", "org.mozilla.firefox"),
+        ("chromium", "Chromium", "org.chromium.Chromium"),
+        ("vivaldi", "Vivaldi", "com.vivaldi.Vivaldi"),
+        ("opera", "Opera", "com.operasoftware.Opera"),
+    ]
+
+    static func installedBrowsers() -> [AntigravityExternalBrowserApp] {
+        candidates.compactMap { item in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleID) else {
+                return nil
+            }
+            return AntigravityExternalBrowserApp(
+                id: item.id,
+                name: item.name,
+                bundleIdentifier: item.bundleID,
+                appURL: url
+            )
+        }
+    }
+}
+
+// MARK: - Interactive Antigravity OAuth Login (via isolated `agy login --no-browser`)
 
 @MainActor
 final class AntigravityOAuthSessionController: ObservableObject {
@@ -22,8 +57,10 @@ final class AntigravityOAuthSessionController: ObservableObject {
     @Published var browserLaunchedOK: Bool = false
     @Published var browserAlreadyRunning: Bool = false
     @Published var browserStatusMessage: String?
+    @Published var browserStatusIsWarning: Bool = false
     @Published var codeInput: String = ""
     @Published var copiedURL: Bool = false
+    @Published private(set) var installedBrowsers: [AntigravityExternalBrowserApp] = []
 
     private final class PipeBufferBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -40,7 +77,9 @@ final class AntigravityOAuthSessionController: ObservableObject {
         func appendStdoutAndTakeLines(_ chunk: Data) -> [Data] {
             var completeLines: [Data] = []
             lock.lock()
-            stdout.append(chunk)
+            if !chunk.isEmpty {
+                stdout.append(chunk)
+            }
             while let nlIndex = stdout.firstIndex(of: 0x0A) {
                 let line = Data(stdout[stdout.startIndex..<nlIndex])
                 stdout.removeSubrange(stdout.startIndex...nlIndex)
@@ -52,15 +91,29 @@ final class AntigravityOAuthSessionController: ObservableObject {
             return completeLines
         }
 
-        func takeRemainingStdout() -> Data {
+        func drainAllStdoutLines(finalChunk: Data) -> [Data] {
+            var lines: [Data] = []
             lock.lock()
-            let tail = stdout
-            stdout.removeAll(keepingCapacity: false)
+            if !finalChunk.isEmpty {
+                stdout.append(finalChunk)
+            }
+            while let nlIndex = stdout.firstIndex(of: 0x0A) {
+                let line = Data(stdout[stdout.startIndex..<nlIndex])
+                stdout.removeSubrange(stdout.startIndex...nlIndex)
+                if !line.isEmpty {
+                    lines.append(line)
+                }
+            }
+            if !stdout.isEmpty {
+                lines.append(stdout)
+                stdout.removeAll(keepingCapacity: false)
+            }
             lock.unlock()
-            return tail
+            return lines
         }
 
         func appendStderr(_ chunk: Data) {
+            guard !chunk.isEmpty else { return }
             lock.lock()
             if stderr.count < 16_384 {
                 let keep = min(chunk.count, 16_384 - stderr.count)
@@ -83,8 +136,10 @@ final class AntigravityOAuthSessionController: ObservableObject {
     private var stderrPipe: Pipe?
     private let buffers = PipeBufferBox()
     private var sessionToken = UUID()
+    private var copyResetTask: Task<Void, Never>?
 
     deinit {
+        copyResetTask?.cancel()
         process?.terminate()
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
@@ -97,16 +152,36 @@ final class AntigravityOAuthSessionController: ObservableObject {
         }
     }
 
-    var canStartOrRestart: Bool {
+    var canChangeModeOrRefreshLink: Bool {
         switch phase {
-        case .idle, .failed, .cancelled: return true
-        default: return false
+        case .idle, .awaitingCode, .failed, .cancelled:
+            return true
+        case .starting, .verifying, .completed:
+            return false
         }
     }
 
     var canSubmitCode: Bool {
         guard case .awaitingCode = phase else { return false }
         return !codeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func refreshInstalledBrowsers() {
+        installedBrowsers = AntigravityExternalBrowserApp.installedBrowsers()
+    }
+
+    func switchMode(_ newMode: String, slot: String, store: SwitcherStore) {
+        guard newMode == "unified" || newMode == "legacy" else { return }
+        guard mode != newMode || canRestartOnSameMode else { return }
+        mode = newMode
+        start(slot: slot, store: store)
+    }
+
+    private var canRestartOnSameMode: Bool {
+        switch phase {
+        case .idle, .failed, .cancelled: return true
+        default: return false
+        }
     }
 
     func start(slot: String, store: SwitcherStore) {
@@ -120,6 +195,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
         browserLaunchedOK = false
         browserAlreadyRunning = false
         browserStatusMessage = nil
+        browserStatusIsWarning = false
         codeInput = ""
         copiedURL = false
 
@@ -130,16 +206,18 @@ final class AntigravityOAuthSessionController: ObservableObject {
             return
         }
 
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
         let task = Process()
         task.executableURL = engine
         task.arguments = [
             "account", "oauth-login", slot,
             "--product", "antigravity",
             "--mode", mode,
+            "--no-browser",
             "--apply"
         ]
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        env["PATH"] = "\(homePath)/.local/bin:\(homePath)/.gemini/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
         env.removeValue(forKey: "BASH_ENV")
         env.removeValue(forKey: "AGENT_WATCH_DNS_REFRESH_TOKEN")
         env.removeValue(forKey: "CLAUDE_WATCH_DNS_REFRESH_TOKEN")
@@ -175,9 +253,17 @@ final class AntigravityOAuthSessionController: ObservableObject {
             self?.buffers.appendStderr(chunk)
         }
         task.terminationHandler = { [weak self] proc in
+            outPipe.fileHandleForReading.readabilityHandler = nil
+            errPipe.fileHandleForReading.readabilityHandler = nil
+            let tailOut = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+            let tailErr = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
             Task { @MainActor [weak self] in
                 guard let self, self.sessionToken == token else { return }
-                self.flushRemainingStdout(token: token, store: store)
+                self.buffers.appendStderr(tailErr)
+                let remainingLines = self.buffers.drainAllStdoutLines(finalChunk: tailOut)
+                for line in remainingLines {
+                    self.handleEventLine(line, store: store)
+                }
                 self.cleanupPipes()
                 self.process = nil
                 switch self.phase {
@@ -203,9 +289,35 @@ final class AntigravityOAuthSessionController: ObservableObject {
         }
     }
 
+    func pasteFromClipboard() {
+        guard let raw = NSPasteboard.general.string(forType: .string) else { return }
+        let cleaned = Self.cleanClipboardAuthorizationText(raw)
+        if !cleaned.isEmpty {
+            codeInput = cleaned
+        }
+    }
+
+    private static func cleanClipboardAuthorizationText(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("\n") || trimmed.contains("\r") else {
+            return trimmed
+        }
+        let lines = trimmed
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let urlLine = lines.first(where: {
+            $0.hasPrefix("https://") || $0.hasPrefix("http://") || $0.contains("code=")
+        }) {
+            return urlLine
+        }
+        return lines.first ?? trimmed
+    }
+
     func submitCode() {
         guard canSubmitCode else { return }
-        let trimmed = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.cleanClipboardAuthorizationText(codeInput)
+        guard !trimmed.isEmpty else { return }
         guard let handle = stdinPipe?.fileHandleForWriting else {
             phase = .failed(tr("授权会话连接已断开，请重新开始。"))
             return
@@ -247,18 +359,83 @@ final class AntigravityOAuthSessionController: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(authURL, forType: .string)
         copiedURL = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.copiedURL = false
+        }
     }
 
-    func reopenIsolatedBrowser(slot: String, store: SwitcherStore) {
-        let targetURL = authURL.isEmpty ? nil : authURL
+    func openIsolatedBrowser(slot: String, store: SwitcherStore) {
+        guard !authURL.isEmpty else { return }
+        let targetURL = authURL
         Task {
             await store.launchControlledBrowser(product: .antigravity, slot: slot, url: targetURL)
+            if store.failure {
+                browserLaunchedOK = false
+                browserStatusIsWarning = true
+                browserStatusMessage = store.message.isEmpty
+                    ? tr("未能自动拉起隔离浏览器，请手动复制上方链接或改用外部浏览器打开。")
+                    : store.message
+            } else {
+                browserLaunchedOK = true
+                browserStatusIsWarning = false
+                browserStatusMessage = store.message.isEmpty
+                    ? tr("已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请将授权码或回调链接粘贴到下方。")
+                    : store.message
+            }
         }
+    }
+
+    func openExternalBrowser(_ app: AntigravityExternalBrowserApp? = nil) {
+        guard let url = validatedGoogleOAuthURL() else {
+            browserStatusIsWarning = true
+            browserStatusMessage = tr("授权链接无效，请点击「重新获取链接」后重试。")
+            return
+        }
+        if let app {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([url], withApplicationAt: app.appURL, configuration: config) { [weak self] _, error in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if error != nil {
+                        self.browserStatusIsWarning = true
+                        self.browserStatusMessage = tr("未能启动 \(app.name)，请复制链接后手动粘贴到浏览器打开。")
+                    } else {
+                        self.browserLaunchedOK = true
+                        self.browserStatusIsWarning = false
+                        self.browserStatusMessage = tr("已在外部浏览器（\(app.name)）打开授权页；完成登录后复制授权码或回调链接粘贴到下方。")
+                    }
+                }
+            }
+        } else {
+            if NSWorkspace.shared.open(url) {
+                browserLaunchedOK = true
+                browserStatusIsWarning = false
+                browserStatusMessage = tr("已在系统默认外部浏览器打开授权页；完成登录后复制授权码或回调链接粘贴到下方。")
+            } else {
+                browserStatusIsWarning = true
+                browserStatusMessage = tr("未能打开默认外部浏览器，请复制链接后手动粘贴到浏览器打开。")
+            }
+        }
+    }
+
+    private func validatedGoogleOAuthURL() -> URL? {
+        let trimmed = authURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "accounts.google.com" else {
+            return nil
+        }
+        return url
     }
 
     private func stopProcessOnly() {
         sessionToken = UUID()
         codeInput = ""
+        copyResetTask?.cancel()
         if let task = process, task.isRunning {
             task.terminate()
         }
@@ -296,65 +473,68 @@ final class AntigravityOAuthSessionController: ObservableObject {
         }
     }
 
-    private func flushRemainingStdout(token: UUID, store: SwitcherStore) {
-        let tail = buffers.takeRemainingStdout()
-        guard !tail.isEmpty, sessionToken == token else { return }
-        handleEventLine(tail, store: store)
-    }
-
     private func handleEventLine(_ data: Data, store: SwitcherStore) {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let event = obj["event"] as? String else {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return
         }
-        switch event {
-        case "auth_url":
-            authURL = (obj["url"] as? String) ?? ""
-            expectedEmail = obj["expected_email"] as? String
-            if let returnedMode = obj["mode"] as? String, !returnedMode.isEmpty {
-                mode = returnedMode
-            }
-            phase = .awaitingCode
-        case "browser_launched":
-            let ok = (obj["ok"] as? Bool) ?? false
-            let already = (obj["already_running"] as? Bool) ?? false
-            browserLaunchedOK = ok
-            browserAlreadyRunning = already
-            if ok {
-                if already {
-                    browserStatusMessage = tr("隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。")
-                } else {
-                    browserStatusMessage = (obj["message"] as? String) ?? tr("已通过受控网关拉起本槽位隔离浏览器。")
+        if let event = obj["event"] as? String {
+            switch event {
+            case "auth_url":
+                authURL = (obj["url"] as? String) ?? ""
+                expectedEmail = obj["expected_email"] as? String
+                if let returnedMode = obj["mode"] as? String, !returnedMode.isEmpty {
+                    mode = returnedMode
                 }
-            } else {
-                browserStatusMessage = (obj["error"] as? String) ?? tr("未能自动拉起隔离浏览器，请手动复制上方链接并在隔离浏览器中打开。")
+                phase = .awaitingCode
+            case "browser_launched":
+                let ok = (obj["ok"] as? Bool) ?? false
+                let already = (obj["already_running"] as? Bool) ?? false
+                browserLaunchedOK = ok
+                browserAlreadyRunning = already
+                browserStatusIsWarning = !ok || already
+                if ok {
+                    if already {
+                        browserStatusMessage = tr("隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。")
+                    } else {
+                        browserStatusMessage = (obj["message"] as? String) ?? tr("已通过受控网关拉起本槽位隔离浏览器。")
+                    }
+                } else {
+                    browserStatusMessage = (obj["error"] as? String) ?? tr("未能自动拉起隔离浏览器，请手动复制上方链接并在隔离浏览器中打开。")
+                }
+            case "verifying":
+                phase = .verifying
+            case "completed":
+                let result = obj["result"] as? [String: Any]
+                if let statusObj = result?["account_status"] {
+                    store.consumeAntigravityAccounts(statusObj)
+                }
+                let email = (result?["email"] as? String) ?? ""
+                let isActive = (result?["is_active_slot"] as? Bool) ?? false
+                let liveSynced = (result?["live_synced"] as? Bool) ?? false
+                let warning = result?["live_sync_warning"] as? String
+                let slotLabel = (result?["slot"] as? String) ?? ""
+                let summary: String
+                if isActive && liveSynced {
+                    summary = tr("已授权 \(email) 并同步至槽位 \(slotLabel) 与本机桌面端/CLI 凭据。")
+                } else {
+                    summary = tr("已加密授权并存入槽位 \(slotLabel)（\(email)）。")
+                }
+                phase = .completed(summary: summary, warning: warning)
+            case "cancelled":
+                phase = .cancelled
+            case "error":
+                let msg = (obj["message"] as? String) ?? tr("授权登录未完成，请重试。")
+                phase = .failed(msg)
+            default:
+                break
             }
-        case "verifying":
-            phase = .verifying
-        case "completed":
-            let result = obj["result"] as? [String: Any]
-            if let statusObj = result?["account_status"] {
-                store.consumeAntigravityAccounts(statusObj)
-            }
-            let email = (result?["email"] as? String) ?? ""
-            let isActive = (result?["is_active_slot"] as? Bool) ?? false
-            let liveSynced = (result?["live_synced"] as? Bool) ?? false
-            let warning = result?["live_sync_warning"] as? String
-            let slotLabel = (result?["slot"] as? String) ?? ""
-            let summary: String
-            if isActive && liveSynced {
-                summary = tr("已授权 \(email) 并同步至槽位 \(slotLabel) 与本机桌面端/CLI 凭据。")
-            } else {
-                summary = tr("已加密授权并存入槽位 \(slotLabel)（\(email)）。")
-            }
-            phase = .completed(summary: summary, warning: warning)
-        case "cancelled":
-            phase = .cancelled
-        case "error":
+            return
+        }
+
+        // Handle top-level CLI / engine JSON error envelopes (`{"status":"error","message":...}`).
+        if (obj["status"] as? String) == "error" {
             let msg = (obj["message"] as? String) ?? tr("授权登录未完成，请重试。")
             phase = .failed(msg)
-        default:
-            break
         }
     }
 }
@@ -366,9 +546,19 @@ struct AntigravityOAuthSheet: View {
     let onClose: () -> Void
 
     @StateObject private var controller = AntigravityOAuthSessionController()
+    @FocusState private var codeFieldFocused: Bool
 
     private var titleText: String {
         slot.stored ? tr("槽位 \(slot.slot) · 重新授权") : tr("槽位 \(slot.slot) · Google 授权登录")
+    }
+
+    private var modeBinding: Binding<String> {
+        Binding(
+            get: { controller.mode },
+            set: { newMode in
+                controller.switchMode(newMode, slot: slot.slot, store: store)
+            }
+        )
     }
 
     var body: some View {
@@ -378,9 +568,10 @@ struct AntigravityOAuthSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(titleText)
                         .font(WatchTypography.section)
-                    Text(tr("经受控网关启动隔离 agy 登录，并自动在本槽位 Seatbelt 隔离浏览器打开 Google 授权页。"))
+                    Text(tr("生成专属 Google 授权链接：可任选本槽位隔离浏览器、外部已登录浏览器或复制链接打开，完成后粘贴授权码即可入槽。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }
@@ -389,27 +580,52 @@ struct AntigravityOAuthSheet: View {
                 Text(tr("登录模式"))
                     .font(WatchTypography.captionStrong)
                     .foregroundStyle(p.secondary)
-                Picker("", selection: $controller.mode) {
-                    Text(tr("统一模式 (unified)")).tag("unified")
-                    Text(tr("传统模式 (legacy)")).tag("legacy")
+                Picker("", selection: modeBinding) {
+                    Text(tr("统一模式 (推荐)")).tag("unified")
+                    Text(tr("传统模式 (兼容)")).tag("legacy")
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 280)
-                .disabled(!controller.canStartOrRestart)
+                .disabled(!controller.canChangeModeOrRefreshLink)
                 Spacer()
-                if controller.canStartOrRestart {
-                    Button(tr(controller.phase == .idle ? "开始授权" : "重新获取链接")) {
+                if controller.canChangeModeOrRefreshLink {
+                    Button {
                         controller.start(slot: slot.slot, store: store)
+                    } label: {
+                        Label(
+                            tr(controller.phase == .idle ? "开始授权" : "重新获取链接"),
+                            systemImage: "arrow.clockwise"
+                        )
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
             }
 
+            if controller.mode == "legacy" {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.amber)
+                    Text(tr("传统兼容模式签发的旧版令牌在 Antigravity 2.43.0+ 桌面端可能于运行 3 分钟后被强制下线；日常账号强烈推荐使用「统一模式」。"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(p.amber.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
             if let expected = controller.expectedEmail, !expected.isEmpty {
-                Text(tr("仅接受校验邮箱：\(expected)（防止误登覆盖原槽位）"))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.mint)
+                    Text(tr("仅接受校验邮箱：\(expected)（防止误登覆盖原槽位）"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                }
             }
 
             phaseContent
@@ -429,6 +645,13 @@ struct AntigravityOAuthSheet: View {
                     }
                     .buttonStyle(.bordered)
                     Spacer()
+                    if case .failed = controller.phase, controller.mode == "unified" {
+                        Button(tr("切换传统模式重试")) {
+                            controller.switchMode("legacy", slot: slot.slot, store: store)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    }
                     if case .awaitingCode = controller.phase {
                         Button(tr("提交授权码")) {
                             controller.submitCode()
@@ -441,11 +664,11 @@ struct AntigravityOAuthSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 560)
+        .frame(width: 600)
         .background(p.background)
         .foregroundStyle(p.text)
         .onAppear {
-            // Always default to unified OAuth because Antigravity 2.43.0 forcibly signs out legacy personal tokens.
+            controller.refreshInstalledBrowsers()
             controller.mode = "unified"
             controller.start(slot: slot.slot, store: store)
         }
@@ -462,69 +685,128 @@ struct AntigravityOAuthSheet: View {
         case .starting:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(tr("正在核验环境门禁、检查 agy 版本并获取 Google 授权链接…"))
+                Text(tr("正在核验环境门禁、检查 agy 版本并生成 Google 授权链接…"))
                     .font(WatchTypography.caption)
                     .foregroundStyle(p.secondary)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border, lineWidth: 0.6))
         case .awaitingCode:
-            VStack(alignment: .leading, spacing: 10) {
-                if let browserMsg = controller.browserStatusMessage, !browserMsg.isEmpty {
-                    InlineNotice(
-                        title: controller.browserLaunchedOK
-                            ? (controller.browserAlreadyRunning ? "隔离浏览器已在运行" : "已拉起隔离浏览器")
-                            : "请手动打开链接",
-                        detail: browserMsg,
-                        symbol: controller.browserLaunchedOK && !controller.browserAlreadyRunning
-                            ? "checkmark.shield"
-                            : "exclamationmark.triangle",
-                        tint: controller.browserLaunchedOK && !controller.browserAlreadyRunning ? p.mint : p.amber,
-                        p: p
-                    )
-                }
+            VStack(alignment: .leading, spacing: 11) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text(tr("1. 打开 Google 授权链接（任选一种方式）"))
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                        Spacer()
+                    }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(tr("授权链接"))
-                        .font(WatchTypography.captionStrong)
-                        .foregroundStyle(p.secondary)
                     HStack(spacing: 8) {
                         Text(controller.authURL)
                             .font(WatchTypography.monoSmall)
+                            .foregroundStyle(p.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 9)
                             .padding(.vertical, 6)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(p.elevated, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
+                            .background(p.elevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(p.border, lineWidth: 0.6))
 
-                        Button(tr(controller.copiedURL ? "已复制" : "复制链接")) {
+                        Button {
                             controller.copyAuthURL()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button(tr("打开隔离浏览器")) {
-                            controller.reopenIsolatedBrowser(slot: slot.slot, store: store)
+                        } label: {
+                            Label(
+                                tr(controller.copiedURL ? "已复制" : "复制链接"),
+                                systemImage: controller.copiedURL ? "checkmark" : "doc.on.doc"
+                            )
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            controller.openIsolatedBrowser(slot: slot.slot, store: store)
+                        } label: {
+                            Label(tr("隔离浏览器打开"), systemImage: "shield.lefthalf.filled")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.blue)
+                        .controlSize(.small)
+                        .help(tr("在本槽位专属 Seatbelt 隔离 Chromium 浏览器中打开授权页"))
+
+                        Menu {
+                            Button {
+                                controller.openExternalBrowser(nil)
+                            } label: {
+                                Label(tr("系统默认浏览器"), systemImage: "globe")
+                            }
+                            if !controller.installedBrowsers.isEmpty {
+                                Divider()
+                                ForEach(controller.installedBrowsers) { browser in
+                                    Button(browser.name) {
+                                        controller.openExternalBrowser(browser)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(tr("外部浏览器打开"), systemImage: "safari")
+                        } primaryAction: {
+                            controller.openExternalBrowser(nil)
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
+                        .help(tr("点击直接用默认外部浏览器打开，或点右侧箭头指定已安装的浏览器"))
+
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(12)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(p.border, lineWidth: 0.6))
+
+                if let browserMsg = controller.browserStatusMessage, !browserMsg.isEmpty {
+                    InlineNotice(
+                        title: controller.browserStatusIsWarning ? "浏览器打开提示" : "已打开授权页",
+                        detail: browserMsg,
+                        symbol: controller.browserStatusIsWarning ? "exclamationmark.triangle" : "checkmark.circle",
+                        tint: controller.browserStatusIsWarning ? p.amber : p.mint,
+                        p: p
+                    )
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(tr("授权码或回调 URL"))
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(tr("2. 粘贴授权码或完整回调 URL"))
                         .font(WatchTypography.captionStrong)
-                        .foregroundStyle(p.secondary)
-                    TextField(tr("在隔离浏览器完成 Google 登录后，粘贴授权码或完整回调链接"), text: $controller.codeInput)
+                        .foregroundStyle(p.text)
+                    HStack(spacing: 8) {
+                        TextField(
+                            tr("完成 Google 登录后，粘贴网页授权码或浏览器地址栏完整回调链接（按回车提交）"),
+                            text: $controller.codeInput
+                        )
                         .textFieldStyle(.roundedBorder)
                         .font(WatchTypography.monoSmall)
+                        .focused($codeFieldFocused)
                         .onSubmit { controller.submitCode() }
+
+                        Button {
+                            controller.pasteFromClipboard()
+                            codeFieldFocused = true
+                        } label: {
+                            Label(tr("粘贴"), systemImage: "doc.on.clipboard")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(tr("从系统剪贴板粘贴授权码或回调链接"))
+                    }
                 }
+                .padding(12)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(p.border, lineWidth: 0.6))
             }
         case .verifying:
             HStack(spacing: 8) {
@@ -535,8 +817,8 @@ struct AntigravityOAuthSheet: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border, lineWidth: 0.6))
         case .completed(let summary, let warning):
             VStack(alignment: .leading, spacing: 8) {
                 InlineNotice(

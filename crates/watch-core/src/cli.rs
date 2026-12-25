@@ -131,6 +131,7 @@ impl Request {
                     "hot-reload",
                     "isolated-cli",
                     "copy-only",
+                    "no-browser",
                 ],
                 &["product", "client", "mode"],
             ),
@@ -273,8 +274,17 @@ impl Request {
                             | "unbind-env"
                             | "check-slot"
                             | "import"
+                            | "oauth-login"
                     )
                 ) {
+                    return Err(invalid());
+                }
+                if let Some(mode) = request.value("mode") {
+                    if action != Some("oauth-login") || !matches!(mode, "unified" | "legacy") {
+                        return Err(invalid());
+                    }
+                }
+                if request.flag("no-browser") && action != Some("oauth-login") {
                     return Err(invalid());
                 }
                 if let Some(client) = request.value("client") {
@@ -291,12 +301,25 @@ impl Request {
                     if !ok {
                         return Err(invalid());
                     }
+                    if action == Some("oauth-login")
+                        && (!(1..=2).contains(&target.len())
+                            || !target.bytes().all(|b| b.is_ascii_alphabetic()))
+                    {
+                        return Err(invalid());
+                    }
                     request.target = Some(target.clone());
                     positionals.remove(0);
                 }
                 if (matches!(
                     action,
-                    Some("unbind" | "switch" | "bind-env" | "unbind-env" | "check-slot")
+                    Some(
+                        "unbind"
+                            | "switch"
+                            | "bind-env"
+                            | "unbind-env"
+                            | "check-slot"
+                            | "oauth-login"
+                    )
                 ) && request.target.is_none())
                     || (matches!(action, Some("status" | "check" | "import"))
                         && request.target.is_some())
@@ -305,9 +328,11 @@ impl Request {
                 }
             } else {
                 if request.value("client").is_some()
+                    || request.value("mode").is_some()
                     || request.flag("hot-reload")
                     || request.flag("isolated-cli")
                     || request.flag("copy-only")
+                    || request.flag("no-browser")
                 {
                     return Err(invalid());
                 }
@@ -724,6 +749,60 @@ mod cli_target_contracts {
             &["browser-launch", "--product", "claude", "--slot", "A", "--url", "http://claude.ai", "--apply"],
             &["browser-launch", "--product", "claude", "--slot", "A", "--url", "https://", "--apply"],
             &["browser-launch", "--product", "claude", "--slot", "A", "--url", "https://claude.ai/bad space", "--apply"],
+        ] {
+            assert!(parse(bad).is_err(), "expected invalid: {bad:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_oauth_login_accepts_unified_and_legacy_modes_and_requires_slot_and_apply() {
+        let parse = |args: &[&str]| Request::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let ok_unified = parse(&[
+            "account",
+            "oauth-login",
+            "D",
+            "--product",
+            "antigravity",
+            "--mode",
+            "unified",
+            "--no-browser",
+            "--apply",
+        ])
+        .unwrap();
+        ok_unified.require_apply().unwrap();
+        assert_eq!(ok_unified.action.as_deref(), Some("oauth-login"));
+        assert_eq!(ok_unified.target.as_deref(), Some("D"));
+        assert_eq!(ok_unified.value("mode"), Some("unified"));
+        assert!(ok_unified.flag("no-browser"));
+
+        let ok_legacy = parse(&[
+            "account",
+            "oauth-login",
+            "H",
+            "--product",
+            "antigravity",
+            "--mode",
+            "legacy",
+            "--apply",
+        ])
+        .unwrap();
+        ok_legacy.require_apply().unwrap();
+        assert_eq!(ok_legacy.value("mode"), Some("legacy"));
+        assert!(!ok_legacy.flag("no-browser"));
+
+        let missing_apply = parse(&["account", "oauth-login", "D", "--product", "antigravity"]).unwrap();
+        assert_eq!(
+            missing_apply.require_apply().unwrap_err().code,
+            "explicit_apply_required"
+        );
+
+        for bad in [
+            &["account", "oauth-login", "--product", "antigravity", "--apply"][..],
+            &["account", "oauth-login", "12", "--product", "antigravity", "--apply"],
+            &["account", "oauth-login", "D", "--product", "antigravity", "--mode", "other", "--apply"],
+            &["account", "oauth-login", "A", "--product", "claude", "--apply"],
+            &["account", "oauth-login", "A", "--product", "chatgpt", "--apply"],
+            &["account", "status", "--product", "antigravity", "--no-browser"],
         ] {
             assert!(parse(bad).is_err(), "expected invalid: {bad:?}");
         }

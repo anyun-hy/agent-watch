@@ -47,7 +47,7 @@ jobs:
     name: Static Typecheck & Core Contract Tests (macOS 15+)
     needs: check-release-tag
     if: needs.check-release-tag.outputs.should_run == 'true'
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

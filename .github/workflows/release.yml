@@ -30,7 +30,7 @@ concurrency:
 jobs:
   build-and-release:
     name: Build & Sign arm64 Release (macOS 15+)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
