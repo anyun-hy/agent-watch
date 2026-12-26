@@ -220,21 +220,20 @@ struct Palette: Equatable {
     var secondary: Color { color(0xA3A3AA, 0x525259) }
     var tertiary: Color { color(0x8E8E95, 0x6A6A72) }
 
-    /// Authentic Apple semantic system accents — WCAG AA legible foregrounds + vivid Apple System Green indicator.
     var mint: Color { color(0x32D74B, 0x107C33) }
     var mintIndicator: Color { color(0x32D74B, 0x28CD41) }
-    var blue: Color { color(0x0A84FF, 0x007AFF) }
+    var blue: Color { color(0x38BDF8, 0x0369A1) }
+    var accentFill: Color { color(0x0284C7, 0x0369A1) }
     var amber: Color { color(0xFF9F0A, 0xB45309) }
     var red: Color { color(0xFF453A, 0xD70015) }
     var purple: Color { color(0xBF5AF2, 0x6D28D9) }
     var teal: Color { color(0x64D2FF, 0x0E7490) }
 
-    /// Crisp white foreground on solid Apple Blue pills in both Light and Dark modes.
     var onAccent: Color { .white }
 
-    var accentBadgeFill: Color { color(0x0A84FF, 0x007AFF) }
-    var accentGradientStart: Color { Self.hex(0x2997FF) }
-    var accentGradientEnd: Color { Self.hex(0x0066CC) }
+    var accentBadgeFill: Color { accentFill }
+    var accentGradientStart: Color { Self.hex(0x0EA5E9) }
+    var accentGradientEnd: Color { Self.hex(0x0369A1) }
 
     static func hex(_ value: UInt32) -> Color {
         Color(
@@ -382,7 +381,7 @@ struct PlanTierBadge: View {
             case .ultra:
                 return Palette.hex(0xF59E0B)
             case .pro:
-                return p.dark ? Palette.hex(0x0EA5E9) : Palette.hex(0x0284C7)
+                return p.dark ? Palette.hex(0x0284C7) : Palette.hex(0x0369A1)
             case .starter:
                 return p.dark ? Palette.hex(0x7F1D1D).opacity(0.62) : Palette.hex(0xFEE2E2)
             case .team:
@@ -477,7 +476,40 @@ struct WatchPressButtonStyle: ButtonStyle {
     }
 }
 
-/// Tactile hover and sliding-pill style for sidebar navigation rows (solid accent capsule on active item).
+struct WatchSoftAccentButtonStyle: ButtonStyle {
+    let p: Palette
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let activeHover = hovered && isEnabled
+        let fg = p.dark ? Palette.hex(0x38BDF8) : Palette.hex(0x0369A1)
+        let bg = p.dark
+            ? Palette.hex(0x0EA5E9).opacity(activeHover ? 0.24 : 0.14)
+            : Palette.hex(0x0284C7).opacity(activeHover ? 0.18 : 0.11)
+        let stroke = p.dark
+            ? Palette.hex(0x38BDF8).opacity(activeHover ? 0.44 : 0.28)
+            : Palette.hex(0x0284C7).opacity(activeHover ? 0.40 : 0.26)
+
+        configuration.label
+            .foregroundStyle(fg)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .frame(minHeight: 22)
+            .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(stroke, lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.45)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.985 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .onHover { hovered = $0 }
+    }
+}
+
 struct WatchSidebarRowStyle: ButtonStyle {
     let selected: Bool
     let p: Palette
@@ -492,13 +524,13 @@ struct WatchSidebarRowStyle: ButtonStyle {
                 if selected {
                     if let namespace, !reduceMotion {
                         Capsule()
-                            .fill(p.blue)
-                            .shadow(color: p.blue.opacity(p.dark ? 0.28 : 0.20), radius: 6, x: 0, y: 2)
+                            .fill(p.accentFill)
+                            .shadow(color: p.accentFill.opacity(p.dark ? 0.30 : 0.18), radius: 6, x: 0, y: 2)
                             .matchedGeometryEffect(id: matchedID, in: namespace)
                     } else {
                         Capsule()
-                            .fill(p.blue)
-                            .shadow(color: p.blue.opacity(p.dark ? 0.28 : 0.20), radius: 6, x: 0, y: 2)
+                            .fill(p.accentFill)
+                            .shadow(color: p.accentFill.opacity(p.dark ? 0.30 : 0.18), radius: 6, x: 0, y: 2)
                     }
                 } else if hovered {
                     Capsule().fill(p.hover)

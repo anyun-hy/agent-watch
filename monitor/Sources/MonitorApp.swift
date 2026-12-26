@@ -116,7 +116,7 @@ struct MonitorView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
-                            .tint(p.blue)
+                            .tint(p.accentFill)
                             .disabled(store.restartingForUpdate || switcher.busy || switcher.isFixture)
                         } else {
                             Button(tr("查看更新说明与升级…")) {
@@ -209,6 +209,7 @@ struct MonitorView: View {
             triggerUnifiedRefresh()
         }
         .foregroundStyle(p.text)
+        .tint(p.accentFill)
         .font(WatchTypography.body)
         .preferredColorScheme(themePrefs.preferredColorScheme)
         .frame(minWidth: 1000, minHeight: 680)

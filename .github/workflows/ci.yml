@@ -28,7 +28,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.sha }}
-          REPO_URL: https://github.com/${{ github.repository }}.git
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" != "push" ]]; then
@@ -36,7 +37,9 @@ jobs:
             exit 0
           fi
           sleep 3
-          if git ls-remote --tags "$REPO_URL" 'refs/tags/v*.*.*' | awk '{print $1}' | grep -Fxq "$HEAD_SHA"; then
+          AUTH_REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          TAG_REFS=$(git ls-remote --tags "$AUTH_REPO_URL" 'refs/tags/v*.*.*' || true)
+          if printf '%s\n' "$TAG_REFS" | awk '{print $1}' | grep -Fxq "$HEAD_SHA"; then
             echo "Commit $HEAD_SHA is already covered by a v*.*.* Release macOS Build; skipping duplicate macOS runner allocation."
             echo "should_run=false" >> "$GITHUB_OUTPUT"
           else

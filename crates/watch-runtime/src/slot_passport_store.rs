@@ -983,13 +983,32 @@ pub fn resolve_effective_slot_passport(
     target: LaunchTarget,
     explicit_slot: Option<&str>,
 ) -> Option<SlotEnvironmentPassport> {
+    let is_antigravity = matches!(
+        target,
+        LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde
+            | LaunchTarget::AntigravityCli
+    );
     let is_openai = matches!(
         target,
         LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli
     );
-    let prod = if is_openai { "chatgpt" } else { "claude" };
+    let prod = if is_antigravity {
+        "antigravity"
+    } else if is_openai {
+        "chatgpt"
+    } else {
+        "claude"
+    };
     let resolved_slot: Option<String> = if let Some(s) = explicit_slot {
-        Some(s.to_owned())
+        Some(if is_antigravity {
+            crate::accounts::antigravity::resolve_slot_letter_for_store(store, s)
+                .unwrap_or_else(|| s.trim().to_ascii_uppercase())
+        } else {
+            s.to_owned()
+        })
+    } else if is_antigravity {
+        crate::accounts::antigravity::active_antigravity_slot_for_store(store)
     } else if is_openai {
         crate::accounts::chatgpt_bundle::read_bundle_state(store)
             .active_slot
@@ -1007,7 +1026,9 @@ pub fn resolve_effective_slot_passport(
                 .and_then(|v| v.get("current").and_then(Value::as_str).map(str::to_owned))
         })
     };
-    let slot_id = resolved_slot.as_deref().and_then(|s| normalize_slot(s).ok())?;
+    let slot_id = resolved_slot
+        .as_deref()
+        .and_then(|s| normalize_slot_for_product(prod, s).ok())?;
     let doc = load_doc(store);
     doc.bindings
         .get(&key_for(prod, slot_id))

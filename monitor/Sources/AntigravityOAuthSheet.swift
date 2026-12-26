@@ -133,6 +133,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
 
     private var process: Process?
     private var stdinPipe: Pipe?
+    private var stdinClosed = false
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
     private let buffers = PipeBufferBox()
@@ -234,6 +235,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
         task.standardError = errPipe
 
         stdinPipe = inPipe
+        stdinClosed = false
         stdoutPipe = outPipe
         stderrPipe = errPipe
         process = task
@@ -343,7 +345,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
             return
         }
         inputValidationNotice = nil
-        guard let handle = stdinPipe?.fileHandleForWriting else {
+        guard !stdinClosed, let handle = stdinPipe?.fileHandleForWriting else {
             phase = .failed(tr("授权会话连接已断开，请重新开始。"))
             return
         }
@@ -357,6 +359,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
         phase = .verifying
         do {
             try handle.write(contentsOf: data)
+            stdinClosed = true
             try? handle.close()
         } catch {
             phase = .failed(tr("提交授权码失败，会话可能已超时。"))
@@ -364,15 +367,29 @@ final class AntigravityOAuthSessionController: ObservableObject {
     }
 
     func cancel() {
-        if let handle = stdinPipe?.fileHandleForWriting {
+        if !stdinClosed, let handle = stdinPipe?.fileHandleForWriting {
             let payload: [String: String] = ["action": "cancel"]
             if var data = try? JSONSerialization.data(withJSONObject: payload) {
                 data.append(0x0A)
                 try? handle.write(contentsOf: data)
             }
+            stdinClosed = true
             try? handle.close()
         }
-        stopProcessOnly()
+        let runningTask = process
+        sessionToken = UUID()
+        codeInput = ""
+        copyResetTask?.cancel()
+        cleanupPipes()
+        process = nil
+        if let task = runningTask, task.isRunning {
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                if task.isRunning {
+                    task.terminate()
+                }
+            }
+        }
         if case .completed = phase {
             return
         }
@@ -403,8 +420,14 @@ final class AntigravityOAuthSessionController: ObservableObject {
                 browserStatusMessage = store.message.isEmpty
                     ? tr("未能自动拉起隔离浏览器，请手动复制上方链接或改用外部浏览器打开。")
                     : store.message
+            } else if store.lastBrowserLaunchAlreadyRunning {
+                browserLaunchedOK = true
+                browserAlreadyRunning = true
+                browserStatusIsWarning = true
+                browserStatusMessage = tr("隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。")
             } else {
                 browserLaunchedOK = true
+                browserAlreadyRunning = false
                 browserStatusIsWarning = false
                 browserStatusMessage = store.message.isEmpty
                     ? tr("已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请点击网页「Copy to clipboard」复制授权码粘贴到下方。")
@@ -471,7 +494,10 @@ final class AntigravityOAuthSessionController: ObservableObject {
     private func cleanupPipes() {
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
-        try? stdinPipe?.fileHandleForWriting.close()
+        if !stdinClosed {
+            stdinClosed = true
+            try? stdinPipe?.fileHandleForWriting.close()
+        }
         stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil

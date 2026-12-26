@@ -667,6 +667,16 @@ struct LiveAntigravityObservation {
     unified_oauth: bool,
     is_gcp_tos: Option<bool>,
     source_label: &'static str,
+    source_mtime_secs: i64,
+}
+
+fn file_mtime_secs(path: &Path) -> i64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 fn parse_credential_json_str(
@@ -757,6 +767,7 @@ fn parse_credential_json_str(
         unified_oauth,
         is_gcp_tos: None,
         source_label,
+        source_mtime_secs: 0,
     })
 }
 
@@ -793,6 +804,7 @@ fn read_vscdb_observation(
     if !vscdb.is_file() {
         return None;
     }
+    let mtime = file_mtime_secs(vscdb);
     read_vscdb_items(vscdb, &[UNIFIED_OAUTH_KEY, USER_STATUS_KEY])
         .ok()
         .and_then(|items| {
@@ -814,6 +826,7 @@ fn read_vscdb_observation(
                 unified_oauth,
                 is_gcp_tos: info.is_gcp_tos,
                 source_label,
+                source_mtime_secs: mtime,
             })
         })
 }
@@ -847,7 +860,8 @@ fn observe_live_antigravity_readonly(home: &Path, now_secs: i64) -> Option<LiveA
     let mut file_obs = None;
     for (path, label) in candidate_files {
         if let Ok(raw) = fs::read_to_string(&path) {
-            if let Some(obs) = parse_credential_json_str(&raw, label, now_secs) {
+            if let Some(mut obs) = parse_credential_json_str(&raw, label, now_secs) {
+                obs.source_mtime_secs = file_mtime_secs(&path);
                 file_obs = Some(obs);
                 break;
             }
@@ -1278,6 +1292,70 @@ pub(super) fn resolve_cli_binary_for_store(store: &StateStore) -> Option<PathBuf
     cand.is_file().then_some(cand)
 }
 
+pub fn resolve_slot_letter_for_store(store: &StateStore, slot_or_id: &str) -> Option<String> {
+    let trimmed = slot_or_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let doc = load_vault_readonly(store);
+    if let Some(idx) = find_account_index_by_slot_or_id(&doc.accounts, trimmed) {
+        return Some(doc.accounts[idx].slot.clone());
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    slot_letter_to_index(&upper).map(|_| upper)
+}
+
+pub fn active_antigravity_slot_for_store(store: &StateStore) -> Option<String> {
+    let now_secs = native::now() as i64;
+    let doc = load_vault_readonly(store);
+    if let Some(obs) = observe_live_antigravity_readonly(&store.paths.home, now_secs) {
+        if let Some(idx) = find_matching_account_index(&doc.accounts, &obs) {
+            return Some(doc.accounts[idx].slot.clone());
+        }
+    }
+    let cid = doc.current_account_id.as_deref()?;
+    doc.accounts
+        .iter()
+        .find(|a| a.id == cid)
+        .map(|a| a.slot.clone())
+}
+
+pub fn record_isolated_cli_pid(iso_home: &Path, pid: u32) {
+    if let Some(live) = agent_watch_system::inspect_process_identity(pid) {
+        let marker = iso_home.join(".isolated_cli.pid");
+        let content = format!("{}:{}\n", live.pid, live.start_seconds);
+        let _ = atomic_write_0600(&marker, content.as_bytes());
+    }
+}
+
+fn active_isolated_cli_pids(store: &StateStore) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    let root = isolated_cli_profiles_root(store);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let marker = entry.path().join(".isolated_cli.pid");
+        let Ok(raw) = fs::read_to_string(&marker) else {
+            continue;
+        };
+        let Some((pid_s, start_s)) = raw.trim().split_once(':') else {
+            continue;
+        };
+        let (Ok(pid), Ok(start_secs)) = (pid_s.parse::<u32>(), start_s.parse::<u64>()) else {
+            continue;
+        };
+        if let Some(live) = agent_watch_system::inspect_process_identity(pid) {
+            if live.start_seconds == start_secs {
+                out.insert(pid);
+                continue;
+            }
+        }
+        let _ = fs::remove_file(&marker);
+    }
+    out
+}
+
 pub(super) struct AntigravityOAuthTokenResult {
     pub email: String,
     pub access_token: String,
@@ -1286,6 +1364,7 @@ pub(super) struct AntigravityOAuthTokenResult {
     pub id_token: Option<String>,
     pub granted_scopes: Option<String>,
     pub unified_oauth: bool,
+    pub onboarding_incomplete: bool,
 }
 
 pub(super) fn expected_email_for_slot(store: &StateStore, slot: &str) -> Result<Option<String>> {
@@ -1313,15 +1392,29 @@ pub(super) fn store_oauth_result(
             "Antigravity 授权槽位参数须为有效大写字母槽位（A–Z）",
         ));
     }
-    let _op = store.lock("operation", None)?;
+    let clean_email = result.email.trim().to_owned();
+    if clean_email.is_empty()
+        || !clean_email.contains('@')
+        || clean_email.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(agy_err("oauth_status_invalid_email", "授权登录邮箱格式无效"));
+    }
+    let op = store.lock("operation", None)?;
     let now_secs = native::now() as i64;
     let home = &store.paths.home;
     let mut doc = load_vault(store);
+    let live_now = observe_live_antigravity_readonly(home, now_secs);
+    let live_matched_idx = live_now
+        .as_ref()
+        .and_then(|obs| find_matching_account_index(&doc.accounts, obs));
 
     let (saved_account, is_active_slot) =
         if let Some(idx) = find_account_index_by_slot_or_id(&doc.accounts, &norm) {
-            let existing = &mut doc.accounts[idx];
-            if !existing.email.trim().eq_ignore_ascii_case(result.email.trim()) {
+            if !doc.accounts[idx]
+                .email
+                .trim()
+                .eq_ignore_ascii_case(&clean_email)
+            {
                 return Err(agy_err(
                     "oauth_account_mismatch",
                     &format!(
@@ -1329,6 +1422,12 @@ pub(super) fn store_oauth_result(
                     ),
                 ));
             }
+            let live_allows_active = match (&live_now, live_matched_idx) {
+                (Some(_), Some(m_idx)) => m_idx == idx,
+                (Some(_), None) => false,
+                (None, _) => doc.current_account_id.as_deref() == Some(doc.accounts[idx].id.as_str()),
+            };
+            let existing = &mut doc.accounts[idx];
             existing.access_token = result.access_token;
             existing.refresh_token = result.refresh_token;
             existing.expiry_timestamp = result.expiry_timestamp;
@@ -1339,13 +1438,12 @@ pub(super) fn store_oauth_result(
                 result.granted_scopes,
             );
             existing.updated_at = now_secs;
-            let active = doc.current_account_id.as_deref() == Some(existing.id.as_str());
-            (existing.clone(), active)
+            (existing.clone(), live_allows_active)
         } else {
             if let Some(other) = doc
                 .accounts
                 .iter()
-                .find(|a| a.email.trim().eq_ignore_ascii_case(result.email.trim()))
+                .find(|a| a.email.trim().eq_ignore_ascii_case(&clean_email))
             {
                 return Err(agy_err(
                     "oauth_account_exists_in_other_slot",
@@ -1355,10 +1453,22 @@ pub(super) fn store_oauth_result(
                     ),
                 ));
             }
+            let is_pending_fresh = doc
+                .pending_fresh_slot
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&norm));
+            let fp = if is_pending_fresh {
+                doc.pending_fresh_slot = None;
+                doc.pending_fresh_fingerprint
+                    .take()
+                    .unwrap_or_else(AntigravityDeviceFingerprint::fresh)
+            } else {
+                AntigravityDeviceFingerprint::fresh()
+            };
             let acct = AntigravityStoredAccount {
                 id: Uuid::new_v4().to_string(),
                 slot: norm.clone(),
-                email: result.email,
+                email: clean_email,
                 name: None,
                 notes: None,
                 plan_type: None,
@@ -1370,44 +1480,63 @@ pub(super) fn store_oauth_result(
                 project_id: None,
                 is_gcp_tos: None,
                 unified_oauth: result.unified_oauth,
-                fingerprint: AntigravityDeviceFingerprint::fresh(),
+                fingerprint: fp,
                 source: "oauth_login".into(),
                 created_at: now_secs,
-                last_switched_at: None,
+                last_switched_at: is_pending_fresh.then_some(now_secs),
                 updated_at: now_secs,
             };
-            if doc
-                .pending_fresh_slot
-                .as_deref()
-                .is_some_and(|p| p.eq_ignore_ascii_case(&norm))
-            {
-                doc.pending_fresh_slot = None;
-                doc.pending_fresh_fingerprint = None;
+            let activate_fresh = is_pending_fresh && live_now.is_none();
+            if activate_fresh {
+                doc.current_account_id = Some(acct.id.clone());
             }
             doc.accounts.push(acct.clone());
-            (acct, false)
+            (acct, activate_fresh)
         };
 
-    // Persist encrypted vault first so a transient Desktop SQLite lock never discards a valid token.
     save_vault(store, &doc)?;
-    let (live_synced, live_sync_warning) = if is_active_slot {
-        match publish_shared_credentials_atomic(
-            home,
-            &saved_account,
-            AntigravityClientKind::Desktop,
-            now_secs,
-        ) {
-            Ok(()) => (true, None),
-            Err(err) => (false, Some(err.message)),
+    if isolated_cli_home_dir(store, &saved_account.id).is_dir() {
+        let _ = prepare_isolated_cli_profile(store, &saved_account, now_secs);
+    }
+
+    let (live_synced, mut live_sync_warning) = if is_active_slot {
+        let (d_pids, i_pids, c_pids) = collect_running_client_pids();
+        let iso_pids = active_isolated_cli_pids(store);
+        let shared_cli_running = c_pids.iter().any(|p| !iso_pids.contains(p));
+        if !d_pids.is_empty() || !i_pids.is_empty() || shared_cli_running {
+            (
+                false,
+                Some("新统一授权令牌已加密存入本槽位；检测到客户端正在运行，点击卡片重启或切号启动即可挂载生效。".into()),
+            )
+        } else {
+            let _ = stop_antigravity_hubs(None, Duration::from_millis(800));
+            match publish_shared_credentials_atomic(
+                home,
+                &saved_account,
+                AntigravityClientKind::Desktop,
+                now_secs,
+            ) {
+                Ok(()) => (true, None),
+                Err(err) => (false, Some(err.message)),
+            }
         }
     } else {
         (false, None)
     };
+    if result.onboarding_incomplete {
+        let plan_note = "该账号已完成统一授权入槽，但尚未选定首次套餐；首次启动受控客户端或运行 agy login 时确认套餐即可。";
+        live_sync_warning = Some(match live_sync_warning {
+            Some(prev) => format!("{prev} {plan_note}"),
+            None => plan_note.into(),
+        });
+    }
+    drop(op);
     let latest_status = status(store)?;
     Ok(json!({
         "slot": norm,
         "email": saved_account.email,
         "unified_oauth": saved_account.unified_oauth,
+        "onboarding_incomplete": result.onboarding_incomplete,
         "is_active_slot": is_active_slot,
         "live_synced": live_synced,
         "live_sync_warning": live_sync_warning,
@@ -1559,21 +1688,6 @@ fn auto_write_back_if_needed(
     if let Some(idx) = find_matching_account_index(&doc.accounts, obs) {
         let mut dirty = false;
         let acct = &mut doc.accounts[idx];
-        if !obs.refresh_token.is_empty() && acct.refresh_token != obs.refresh_token {
-            acct.refresh_token = obs.refresh_token.clone();
-            dirty = true;
-        }
-        if !obs.access_token.is_empty() && acct.access_token != obs.access_token {
-            acct.access_token = obs.access_token.clone();
-            acct.expiry_timestamp = obs.expiry_timestamp;
-            dirty = true;
-        } else if acct.expiry_timestamp > now_secs + 4200 && obs.expiry_timestamp <= now_secs + 4200 {
-            acct.expiry_timestamp = obs.expiry_timestamp;
-            dirty = true;
-        } else if acct.expiry_timestamp > now_secs + 4200 {
-            acct.expiry_timestamp = now_secs - 60;
-            dirty = true;
-        }
         let effective_unified = if obs.unified_oauth {
             true
         } else if is_authoritative_oauth_mode_source(obs.source_label) {
@@ -1583,13 +1697,36 @@ fn auto_write_back_if_needed(
         } else {
             acct.unified_oauth
         };
-        if sync_oauth_mode_fields(
-            acct,
-            effective_unified,
-            obs.id_token.clone(),
-            obs.granted_scopes.clone(),
-        ) {
-            dirty = true;
+        let disk_older_than_vault =
+            obs.source_mtime_secs > 0 && acct.updated_at > obs.source_mtime_secs + 2;
+        let would_downgrade_unified = acct.unified_oauth && !effective_unified;
+
+        if !disk_older_than_vault && !would_downgrade_unified {
+            if !obs.refresh_token.is_empty() && acct.refresh_token != obs.refresh_token {
+                acct.refresh_token = obs.refresh_token.clone();
+                dirty = true;
+            }
+            if !obs.access_token.is_empty() && acct.access_token != obs.access_token {
+                acct.access_token = obs.access_token.clone();
+                acct.expiry_timestamp = obs.expiry_timestamp;
+                dirty = true;
+            } else if acct.expiry_timestamp > now_secs + 4200
+                && obs.expiry_timestamp <= now_secs + 4200
+            {
+                acct.expiry_timestamp = obs.expiry_timestamp;
+                dirty = true;
+            } else if acct.expiry_timestamp > now_secs + 4200 {
+                acct.expiry_timestamp = now_secs - 60;
+                dirty = true;
+            }
+            if sync_oauth_mode_fields(
+                acct,
+                effective_unified,
+                obs.id_token.clone(),
+                obs.granted_scopes.clone(),
+            ) {
+                dirty = true;
+            }
         }
         if dirty {
             acct.updated_at = now_secs;
@@ -2438,6 +2575,7 @@ pub fn unbind_account(store: &StateStore, account_id: &str) -> Result<Value> {
     let _ = remove_slot_passport_unlocked(store, "antigravity", &removed.slot);
     let _ = remove_slot_passport_unlocked(store, "antigravity", &removed.id);
     remove_isolated_cli_tokens(store, &removed.id);
+    crate::controlled_browser::purge_slot_browser_profile(store, "antigravity", &removed.slot);
 
     let mut st = status(store)?;
     st["message"] = json!(format!(
@@ -2785,6 +2923,21 @@ fn publish_shared_credentials_atomic(
                 ));
             }
         }
+        for vb in &vscdb_backups {
+            let db_obs = read_vscdb_observation(&vb.db_path, "vscdb_readback", now_secs)
+                .ok_or_else(|| {
+                    agy_err(
+                        "vscdb_readback_failed",
+                        "切号写后读回 state.vscdb 凭据失败，已安全回滚",
+                    )
+                })?;
+            if db_obs.refresh_token != account.refresh_token {
+                return Err(agy_err(
+                    "vscdb_readback_mismatch",
+                    "切号写后读回发现 state.vscdb 被残留进程改写，已安全回滚；请确认客户端已完全退出后重试",
+                ));
+            }
+        }
         Ok(())
     })();
     if let Err(err) = readback_check {
@@ -2916,6 +3069,28 @@ fn bind_live_targets(pids: &[u32]) -> Vec<agent_watch_system::ProcessKernelIdent
         .filter_map(agent_watch_system::inspect_process_identity)
         .filter(|id| id.uid == my_uid)
         .collect()
+}
+
+fn terminate_shared_cli_pids(pids: &[u32]) {
+    let targets = bind_live_targets(pids);
+    if targets.is_empty() {
+        return;
+    }
+    for target in &targets {
+        let _ = agent_watch_system::terminate_bound_process(target);
+    }
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1800) {
+        if targets.iter().all(agent_watch_system::bound_lifetime_exited) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(90));
+    }
+    for target in &targets {
+        if !agent_watch_system::bound_lifetime_exited(target) {
+            let _ = agent_watch_system::signal_bound_process(target);
+        }
+    }
 }
 
 fn graceful_quit_target_client(kind: AntigravityClientKind, pids: &[u32]) -> Result<()> {
@@ -3406,12 +3581,20 @@ pub fn switch_account(
                     }
                 }
             }
-            let (pre_desktop_pids, pre_ide_pids, _) = collect_running_client_pids();
+            let (pre_desktop_pids, pre_ide_pids, pre_all_cli_pids) = collect_running_client_pids();
+            let iso_cli_pids = active_isolated_cli_pids(store);
+            let pre_shared_cli_pids: Vec<u32> = pre_all_cli_pids
+                .into_iter()
+                .filter(|p| !iso_cli_pids.contains(p))
+                .collect();
             if !pre_desktop_pids.is_empty() {
                 graceful_quit_target_client(AntigravityClientKind::Desktop, &pre_desktop_pids)?;
             }
             if !pre_ide_pids.is_empty() {
                 graceful_quit_target_client(AntigravityClientKind::Ide, &pre_ide_pids)?;
+            }
+            if !pre_shared_cli_pids.is_empty() {
+                terminate_shared_cli_pids(&pre_shared_cli_pids);
             }
             let _ = stop_antigravity_hubs(None, Duration::from_millis(2000));
             let fresh_fp = AntigravityDeviceFingerprint::fresh();
@@ -3530,62 +3713,111 @@ pub fn switch_account(
 
     let live_before = observe_live_antigravity_readonly(home, now_secs);
     let _ = auto_write_back_if_needed(&mut doc, live_before.as_ref(), now_secs);
+    let target_account = found_idx
+        .map(|i| doc.accounts[i].clone())
+        .ok_or_else(|| agy_err("account_not_found", "未找到目标 Antigravity 槽位账号"))?;
 
-    let (pre_desktop_pids, pre_ide_pids, pre_cli_pids) = collect_running_client_pids();
+    let (pre_desktop_pids, pre_ide_pids, pre_all_cli_pids) = collect_running_client_pids();
+    let iso_cli_pids = active_isolated_cli_pids(store);
+    let pre_cli_pids: Vec<u32> = pre_all_cli_pids
+        .into_iter()
+        .filter(|p| !iso_cli_pids.contains(p))
+        .collect();
+
+    let live_matches_target = live_before
+        .as_ref()
+        .is_some_and(|obs| {
+            obs.refresh_token == target_account.refresh_token
+                && obs.unified_oauth == target_account.unified_oauth
+        });
+    let is_same_active_slot =
+        doc.current_account_id.as_deref() == Some(target_account.id.as_str()) && live_matches_target;
+    let any_shared_client_running =
+        !pre_desktop_pids.is_empty() || !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty();
+
     if !opts.launch && !opts.copy_only {
         let sibling_running = match opts.client {
             AntigravityClientKind::Desktop => !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty(),
             AntigravityClientKind::Ide => !pre_desktop_pids.is_empty() || !pre_cli_pids.is_empty(),
             AntigravityClientKind::Cli => !pre_desktop_pids.is_empty() || !pre_ide_pids.is_empty(),
         };
-        if sibling_running {
+        if sibling_running && !is_same_active_slot {
             return Err(agy_err(
                 "antigravity_sibling_client_running",
                 "检测到另一共享凭据客户端正在运行，为防止跨端账号脑裂，请先关闭另一客户端或使用标准切换启动",
             ));
         }
-        if !opts.hot_reload && (!pre_desktop_pids.is_empty() || !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty()) {
+        if !opts.hot_reload && any_shared_client_running && !is_same_active_slot {
             return Err(agy_err(
                 "antigravity_client_running",
                 "检测到共享凭据客户端正在运行，请先退出运行中客户端或使用「热重载」切换",
             ));
         }
     }
-    if opts.launch {
-        if !pre_desktop_pids.is_empty() {
-            graceful_quit_target_client(AntigravityClientKind::Desktop, &pre_desktop_pids)?;
-        }
-        if !pre_ide_pids.is_empty() {
-            graceful_quit_target_client(AntigravityClientKind::Ide, &pre_ide_pids)?;
-        }
-    }
 
-    let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
-    let hubs_cleaned_before = if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
-        stop_antigravity_hubs(None, Duration::from_millis(2000))
-    } else if opts.launch
-        && matches!(
-            opts.client,
-            AntigravityClientKind::Desktop | AntigravityClientKind::Ide
-        )
-    {
-        stop_antigravity_hubs(Some(opts.client), Duration::from_millis(1500))
+    let preserve_same_slot_siblings = opts.launch && is_same_active_slot && any_shared_client_running;
+    let mut hubs_cleaned_before = 0usize;
+
+    if preserve_same_slot_siblings {
+        if opts.client == AntigravityClientKind::Ide && !ide_vscdb_path(home).is_file() {
+            let effective_expiry = effective_oauth_expiry_for_write(
+                target_account.expiry_timestamp,
+                &target_account.access_token,
+                now_secs,
+            );
+            let _ = inject_vscdb_account_atomic(
+                &ide_vscdb_path(home),
+                &target_account,
+                effective_expiry,
+                "",
+                now_secs,
+            )?;
+        }
     } else {
-        0
-    };
+        if opts.launch {
+            if !pre_desktop_pids.is_empty() {
+                graceful_quit_target_client(AntigravityClientKind::Desktop, &pre_desktop_pids)?;
+            }
+            if !pre_ide_pids.is_empty() {
+                graceful_quit_target_client(AntigravityClientKind::Ide, &pre_ide_pids)?;
+            }
+            if !pre_cli_pids.is_empty() {
+                terminate_shared_cli_pids(&pre_cli_pids);
+            }
+            let live_after_quit = observe_live_antigravity_readonly(home, now_secs);
+            let _ = auto_write_back_if_needed(&mut doc, live_after_quit.as_ref(), now_secs);
+        }
 
-    if let Err(err) =
-        publish_shared_credentials_atomic(home, &target_account, opts.client, now_secs)
-    {
-        record_antigravity_switch_audit_event(
-            store,
-            opts.client,
-            &target_account.slot,
-            opts.launch,
-            "failed",
-            Some(&err.code),
-        );
-        return Err(err);
+        let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
+        hubs_cleaned_before = if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
+            stop_antigravity_hubs(None, Duration::from_millis(2000))
+        } else if opts.launch
+            && matches!(
+                opts.client,
+                AntigravityClientKind::Desktop | AntigravityClientKind::Ide
+            )
+        {
+            stop_antigravity_hubs(Some(opts.client), Duration::from_millis(1500))
+        } else {
+            0
+        };
+
+        let refreshed_target = found_idx
+            .map(|i| doc.accounts[i].clone())
+            .unwrap_or_else(|| target_account.clone());
+        if let Err(err) =
+            publish_shared_credentials_atomic(home, &refreshed_target, opts.client, now_secs)
+        {
+            record_antigravity_switch_audit_event(
+                store,
+                opts.client,
+                &target_account.slot,
+                opts.launch,
+                "failed",
+                Some(&err.code),
+            );
+            return Err(err);
+        }
     }
 
     if let Some(acct_mut) = doc
@@ -3637,7 +3869,9 @@ pub fn switch_account(
             )
             && !client_status.running_pids.is_empty()
         {
-            let filter = if opts.client == AntigravityClientKind::Desktop && live_ide_pids.is_empty() {
+            let filter = if opts.client == AntigravityClientKind::Desktop
+                && collect_running_client_pids().1.is_empty()
+            {
                 None
             } else {
                 Some(opts.client)

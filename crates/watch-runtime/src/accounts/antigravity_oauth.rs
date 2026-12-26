@@ -46,7 +46,10 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -242,8 +245,18 @@ fn read_bounded_sync(pipe: Option<impl Read>) -> Vec<u8> {
 }
 
 fn verify_agy_version(binary: &Path) -> Result<()> {
+    let temp = IsolatedTempHome::create()?;
     let mut cmd = Command::new(binary);
-    cmd.arg("--version");
+    cmd.arg("--version")
+        .current_dir(&temp.path)
+        .env("HOME", &temp.path)
+        .env("USERPROFILE", &temp.path)
+        .env("TMPDIR", &temp.path)
+        .env("GEMINI_HOME", temp.path.join(".gemini"))
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("NO_BROWSER", "1")
+        .env("HTTP_PROXY", "http://127.0.0.1:9")
+        .env("HTTPS_PROXY", "http://127.0.0.1:9");
     let (ok, stdout, stderr) = run_command_bounded(cmd, VERSION_TIMEOUT)?;
     if !ok {
         return Err(CoreError::new(
@@ -280,13 +293,28 @@ fn build_sandboxed_agy_command(
     mode: OAuthLoginMode,
     args: &[&str],
 ) -> Result<Command> {
-    let extra_deny_read_write_paths =
+    let mut extra_deny_read_write_paths =
         DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
             LaunchTarget::AntigravityCli,
             false,
             &storage.paths.home,
             Some(norm_slot),
         );
+    for rel in super::antigravity::SHARED_CREDENTIAL_DENY_RELS {
+        let candidate = storage.paths.home.join(rel);
+        if canon_binary.starts_with(&candidate) {
+            continue;
+        }
+        if let Some(s) = candidate.to_str() {
+            if s.starts_with('/')
+                && !s.chars().any(char::is_control)
+                && !s.contains(['"', '\\'])
+                && !extra_deny_read_write_paths.iter().any(|e| e == s)
+            {
+                extra_deny_read_write_paths.push(s.to_owned());
+            }
+        }
+    }
     let req = ControlledLaunchRequest {
         entry_id: DesktopManagedEntrySpec::entry_bundle_id_for(LaunchTarget::AntigravityCli)
             .to_string(),
@@ -737,12 +765,13 @@ fn parse_cli_token_file(
         .get("expiry")
         .and_then(Value::as_str)
         .map(|s| parse_rfc3339_approx(s, 0))
-        .filter(|&ts| ts > 0)
+        .filter(|&ts| ts > now_secs)
         .unwrap_or_else(|| {
             let expires_in = token_obj
                 .get("expires_in")
                 .and_then(Value::as_i64)
-                .unwrap_or(0);
+                .filter(|&secs| secs > 0)
+                .unwrap_or(3600);
             now_secs + expires_in
         });
     let id_token = payload
@@ -778,15 +807,92 @@ fn parse_cli_token_file(
             id_token,
             granted_scopes,
             unified_oauth: unified,
+            onboarding_incomplete: false,
         },
         jwt_email,
     ))
+}
+
+fn validate_single_email_token(raw: &str) -> Option<String> {
+    let email = raw
+        .split_once(" (")
+        .map(|(mail, _)| mail)
+        .unwrap_or(raw)
+        .trim()
+        .trim_end_matches(['.', ':', ',', ';'])
+        .trim();
+    let (local, domain) = email.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || !domain.contains('.')
+        || domain.contains('@')
+        || email.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    Some(email.to_string())
+}
+
+fn extract_authenticated_email_from_agy_output(output: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        for prefix in [
+            "Signed in as ",
+            "Select a plan for ",
+            "Already authenticated as ",
+            "Successfully authenticated as ",
+        ] {
+            let candidate = if let Some(rest) = trimmed.strip_prefix(prefix) {
+                Some(rest)
+            } else if let Some((_, rest)) = trimmed.split_once("authenticated successfully as ") {
+                Some(rest)
+            } else {
+                None
+            };
+            if let Some(raw_mail) = candidate.and_then(validate_single_email_token) {
+                if let Some(ref prev) = found {
+                    if !prev.eq_ignore_ascii_case(&raw_mail) {
+                        return None;
+                    }
+                } else {
+                    found = Some(raw_mail);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn is_onboarding_plan_selection_output(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("incomplete unified onboarding")
+        || lower.contains("no plan selected")
+        || lower.contains("select a plan")
+        || lower.contains("awaiting plan selection")
+        || lower.contains("plan selection")
+}
+
+fn is_hard_terminal_oauth_rejection(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("not currently available in your location")
+        || lower.contains("not eligible for antigravity")
+        || lower.contains("state mismatch")
+        || lower.contains("invalid or missing state")
+        || lower.contains("did not contain an authorization code")
+        || lower.contains("missing authorization code")
+        || lower.contains("invalid_grant")
+        || lower.contains("invalid authorization code")
+        || lower.contains("access_denied")
 }
 
 fn is_transient_status_gateway_failure(output: &str) -> bool {
     let lower = output.to_ascii_lowercase();
     lower.contains("forbidden")
         || lower.contains("403")
+        || lower.contains("502")
+        || lower.contains("bad gateway")
+        || lower.contains("channel or upstream blocked")
         || lower.contains("eof")
         || lower.contains("proxyconnect")
         || lower.contains("dial tcp")
@@ -820,13 +926,21 @@ fn classify_login_failure(output: &str) -> (&'static str, &'static str) {
         )
     } else if lower.contains("access_denied") {
         ("oauth_denied", "Google 授权被取消或拒绝")
-    } else if lower.contains("plan selection") {
+    } else if is_onboarding_plan_selection_output(output) {
         (
             "oauth_plan_selection_pending",
             "账号已完成认证，但需先在受控客户端或终端完成首次套餐确认（Plan Selection）",
         )
+    } else if lower.contains("token exchange returned no refresh token") {
+        (
+            "oauth_refresh_token_missing",
+            "Google 未签发离线刷新令牌（refresh_token），请重新获取授权链接并确认勾选全部权限",
+        )
     } else if lower.contains("forbidden")
         || lower.contains("403")
+        || lower.contains("502")
+        || lower.contains("bad gateway")
+        || lower.contains("channel or upstream blocked")
         || lower.contains("eof")
         || lower.contains("proxyconnect")
         || lower.contains("dial tcp")
@@ -917,6 +1031,8 @@ where
     Macos<R, T, P>: AuditSystem + ServiceSystem,
     G: FnOnce() -> Result<()>,
 {
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let _signal_guard = crate::daemon::shutdown_signals(cancel_flag.clone()).ok();
     let norm_slot = slot.trim().to_ascii_uppercase();
     let expected_slot_email = expected_email_for_slot(storage, &norm_slot)?;
     gate_check()?;
@@ -1167,18 +1283,19 @@ where
         }
     }
 
-    // Phase 3: Wait for Submit(code/url), Cancel, EOF, or 5m timeout
+    // Phase 3: Wait for Submit(code/url), Cancel, EOF, SIGTERM, or 5m timeout
     let stdin_rx = spawn_stdin_reader();
-    let raw_input = match stdin_rx.recv_timeout(USER_INPUT_TIMEOUT) {
-        Ok(StdinCommand::Submit(input)) => input,
-        Ok(StdinCommand::Cancel) | Ok(StdinCommand::Eof) => {
+    let input_deadline = Instant::now() + USER_INPUT_TIMEOUT;
+    let raw_input = loop {
+        if cancel_flag.load(Ordering::Relaxed) {
             managed.kill_and_wait();
             let _ = out_reader.join();
             let _ = err_reader.join();
             emit_event(out, json!({"event": "cancelled"}));
             return Ok(());
         }
-        Err(_) => {
+        let remaining = input_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             managed.kill_and_wait();
             let _ = out_reader.join();
             let _ = err_reader.join();
@@ -1186,6 +1303,24 @@ where
                 "oauth_timeout",
                 "等待输入授权码超时，已取消本次登录会话",
             ));
+        }
+        match stdin_rx.recv_timeout(remaining.min(Duration::from_millis(120))) {
+            Ok(StdinCommand::Submit(input)) => break input,
+            Ok(StdinCommand::Cancel) | Ok(StdinCommand::Eof) => {
+                managed.kill_and_wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                emit_event(out, json!({"event": "cancelled"}));
+                return Ok(());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                managed.kill_and_wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                emit_event(out, json!({"event": "cancelled"}));
+                return Ok(());
+            }
         }
     };
 
@@ -1215,6 +1350,13 @@ where
 
     let finish_deadline = Instant::now() + FINISH_TIMEOUT;
     let status = loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            managed.kill_and_wait();
+            let _ = out_reader.join();
+            let _ = err_reader.join();
+            emit_event(out, json!({"event": "cancelled"}));
+            return Ok(());
+        }
         let child = managed
             .child
             .as_mut()
@@ -1245,34 +1387,26 @@ where
     let stderr_bytes = err_reader.join().unwrap_or_default();
     let _ = managed.child.take();
 
-    if !status.success() {
-        let combined = format!(
-            "{}\n{}\n{}",
-            String::from_utf8_lossy(&url_buf),
-            String::from_utf8_lossy(&rest_stdout),
-            String::from_utf8_lossy(&stderr_bytes)
-        );
-        let (code, msg) = classify_login_failure(&combined);
+    let phase4_output = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&rest_stdout),
+        String::from_utf8_lossy(&stderr_bytes)
+    );
+    if !status.success() && is_hard_terminal_oauth_rejection(&phase4_output) {
+        let (code, msg) = classify_login_failure(&phase4_output);
         return Err(CoreError::new(code, msg));
     }
 
-    // Phase 5: Read generated token file from isolated HOME and verify email via `agy login --status`
     let temp_home_path = managed
         .temp_home_path()
         .ok_or_else(|| CoreError::new("oauth_temp_dir_missing", "临时隔离目录已失效"))?;
     let profile_dir = temp_home_path.join(".gemini").join("antigravity-cli");
     let unified_path = profile_dir.join(CLI_UNIFIED_TOKEN_FILE);
-    let (raw_token, from_unified_file) = match fs::read_to_string(&unified_path) {
-        Ok(s) => (s, true),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => (
-            fs::read_to_string(profile_dir.join(CLI_TOKEN_FILE)).map_err(|_| {
-                CoreError::new(
-                    "oauth_token_file_missing",
-                    "未在临时隔离目录找到 agy 生成的登录凭据文件",
-                )
-            })?,
-            false,
-        ),
+    let token_on_disk = match fs::read_to_string(&unified_path) {
+        Ok(s) => Some((s, true)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::read_to_string(profile_dir.join(CLI_TOKEN_FILE))
+            .ok()
+            .map(|s| (s, false)),
         Err(_) => {
             return Err(CoreError::new(
                 "oauth_token_read_failed",
@@ -1280,6 +1414,22 @@ where
             ));
         }
     };
+
+    if !status.success() {
+        let allow_onboarding_fallback =
+            token_on_disk.is_some() && is_onboarding_plan_selection_output(&phase4_output);
+        if !allow_onboarding_fallback {
+            let (code, msg) = classify_login_failure(&phase4_output);
+            return Err(CoreError::new(code, msg));
+        }
+    }
+
+    let (raw_token, from_unified_file) = token_on_disk.ok_or_else(|| {
+        CoreError::new(
+            "oauth_token_file_missing",
+            "未在临时隔离目录找到 agy 生成的登录凭据文件",
+        )
+    })?;
 
     let now_secs = native::now() as i64;
     let (mut parsed_token, jwt_email) = parse_cli_token_file(&raw_token, from_unified_file, now_secs)?;
@@ -1294,6 +1444,10 @@ where
     let mut status_stdout = Vec::new();
     let mut status_stderr = Vec::new();
     for attempt in 0..3u8 {
+        if cancel_flag.load(Ordering::Relaxed) {
+            emit_event(out, json!({"event": "cancelled"}));
+            return Ok(());
+        }
         let (ok, out_bytes, err_bytes) = run_sandboxed_agy_status_bounded(
             storage,
             host,
@@ -1327,24 +1481,51 @@ where
         }
         break;
     }
-    if !status_ok {
-        let combined = format!(
+
+    let verified_email = if status_ok {
+        let mail = status_email(&status_stdout)?;
+        if let Some(ref expected) = jwt_email {
+            if !expected.trim().eq_ignore_ascii_case(mail.trim()) {
+                return Err(CoreError::new(
+                    "oauth_email_mismatch",
+                    "授权令牌邮箱与 agy 状态邮箱不一致，已拒绝入槽",
+                ));
+            }
+        }
+        mail
+    } else {
+        let status_combined = format!(
             "{}\n{}",
             String::from_utf8_lossy(&status_stdout),
             String::from_utf8_lossy(&status_stderr)
         );
-        let (code, msg) = classify_login_failure(&combined);
-        return Err(CoreError::new(code, msg));
-    }
-    let verified_email = status_email(&status_stdout)?;
-    if let Some(ref expected) = jwt_email {
-        if !expected.trim().eq_ignore_ascii_case(verified_email.trim()) {
-            return Err(CoreError::new(
-                "oauth_email_mismatch",
-                "授权令牌邮箱与 agy 状态邮箱不一致，已拒绝入槽",
-            ));
+        if is_onboarding_plan_selection_output(&status_combined)
+            || is_onboarding_plan_selection_output(&phase4_output)
+        {
+            let token_mail = jwt_email.as_deref().and_then(validate_single_email_token);
+            let prompt_mail = extract_authenticated_email_from_agy_output(&phase4_output)
+                .or_else(|| extract_authenticated_email_from_agy_output(&status_combined));
+            if let (Some(ref tm), Some(ref pm)) = (&token_mail, &prompt_mail) {
+                if !tm.eq_ignore_ascii_case(pm) {
+                    return Err(CoreError::new(
+                        "oauth_email_mismatch",
+                        "授权令牌邮箱与 agy 输出邮箱不一致，已拒绝入槽",
+                    ));
+                }
+            }
+            let Some(resolved) = token_mail.or(prompt_mail) else {
+                return Err(CoreError::new(
+                    "oauth_status_missing_email",
+                    "该账号尚未完成套餐选择且凭据中缺少可验证邮箱，请先在客户端完成首次套餐选择后再导入",
+                ));
+            };
+            parsed_token.onboarding_incomplete = true;
+            resolved
+        } else {
+            let (code, msg) = classify_login_failure(&status_combined);
+            return Err(CoreError::new(code, msg));
         }
-    }
+    };
     if let Some(ref expected) = expected_slot_email {
         if !expected.trim().eq_ignore_ascii_case(verified_email.trim()) {
             return Err(CoreError::new(
@@ -1425,6 +1606,22 @@ mod tests {
         assert_eq!(
             classify_login_failure("Error: could not verify saved credentials: Forbidden").0,
             "oauth_network_failed"
+        );
+        assert_eq!(
+            classify_login_failure("HTTP/1.1 502 Bad Gateway (Channel Or Upstream Blocked)").0,
+            "oauth_network_failed"
+        );
+        assert_eq!(
+            classify_login_failure(
+                "Error: not signed in (incomplete unified onboarding); run 'agy login' to sign in"
+            )
+            .0,
+            "oauth_plan_selection_pending"
+        );
+        assert_eq!(
+            extract_authenticated_email_from_agy_output("Select a plan for xdwyzroot@gmail.com:\n")
+                .as_deref(),
+            Some("xdwyzroot@gmail.com")
         );
     }
 }

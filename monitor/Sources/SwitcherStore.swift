@@ -810,7 +810,8 @@ struct AntigravityAccountState: Codable, Equatable {
 
     var asSwitcherAccountState: SwitcherAccountState {
         let mappedSlots: [SwitcherAccountSlot] = resolvedSlots.map { item in
-            SwitcherAccountSlot(
+            let fullUnified = item.unified_oauth && !item.missing_desktop_scope
+            return SwitcherAccountSlot(
                 id: item.slot,
                 stored: item.stored,
                 current: item.current,
@@ -821,8 +822,8 @@ struct AntigravityAccountState: Codable, Equatable {
                 plan_type: item.plan_type,
                 device_id_short: item.device_id_short.isEmpty ? nil : item.device_id_short,
                 slot_passport: item.slot_passport,
-                cli_sync_state: item.unified_oauth ? "synced" : "desktop_only",
-                cli_account_label: item.unified_oauth ? item.email : nil
+                cli_sync_state: fullUnified ? "synced" : "desktop_only",
+                cli_account_label: fullUnified ? item.email : nil
             )
         }
         let mappedUnassigned: SwitcherAccountState.ActiveUnassignedAccount? = active_unassigned.map { un in
@@ -832,7 +833,7 @@ struct AntigravityAccountState: Codable, Equatable {
                 account_label: un.email,
                 email: un.email,
                 account_uuid_short: nil,
-                plan_type: un.unified_oauth ? "Unified" : nil,
+                plan_type: nil,
                 device_id_short: nil,
                 previous_slot: nil,
                 previous_slot_label: nil,
@@ -1428,6 +1429,7 @@ final class SwitcherStore: ObservableObject {
     private var antigravityAccountRevision = 0
     private var cachedSlotPassportVerdicts: [String: CachedSlotPassportVerdict] = [:]
     @Published private(set) var launchingBrowserSlot: String?
+    @Published private(set) var lastBrowserLaunchAlreadyRunning = false
     private var chatGPTAccountRevision = 0
     @Published private(set) var manualAccounts: [MonitoredProduct: DesktopAccountCapture] = [:]
     @Published private(set) var accountFeedback: [MonitoredProduct: String] = [:]
@@ -3885,6 +3887,7 @@ final class SwitcherStore: ObservableObject {
 
         busy = true
         failure = false
+        lastBrowserLaunchAlreadyRunning = false
         launchingBrowserSlot = "\(product.rawValue):\(slot)"
         let progressMsg = "正在实时核验安全门禁并启动 \(displayTitle) 槽位 \(slot) 专属受控隔离浏览器…"
         message = progressMsg
@@ -3906,6 +3909,7 @@ final class SwitcherStore: ObservableObject {
             }
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = (try? JSONSerialization.jsonObject(with: checked) as? [String: Any]) ?? [:]
+            lastBrowserLaunchAlreadyRunning = (raw["already_running"] as? Bool) == true
             let okMsg = (raw["message"] as? String)
                 ?? "已在 Seatbelt 受控网关中启动 \(displayTitle) 槽位 \(slot) 专属隔离浏览器。"
             failure = false

@@ -696,7 +696,10 @@ pub(crate) fn native_desktop_for_request<R: agent_watch_runtime::commands::ReadR
 pub fn managed_entry_bundle_id(target: agent_watch_core::processes::LaunchTarget) -> &'static str {
     agent_watch_runtime::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(target)
 }
-fn check_antigravity_egress_gate(storage_for_gate: &StateStore) -> Result<()> {
+fn check_antigravity_egress_gate(
+    storage_for_gate: &StateStore,
+    target_slot: Option<&str>,
+) -> Result<()> {
     const LIVE_FRAME_MAX_AGE_SECS: f64 = 45.0;
     const DETECTION_MAX_AGE_SECS: f64 = 1800.0;
     let cfg = ConfigStore {
@@ -756,7 +759,16 @@ fn check_antigravity_egress_gate(storage_for_gate: &StateStore) -> Result<()> {
             "当前出口位于中国大陆 (CN)，环境门禁已拦截切号与启动；请先连接海外纯净节点。",
         ));
     }
-    let expected_cc = cfg.country.trim().to_ascii_uppercase();
+    let slot_passport = agent_watch_runtime::slot_passport_store::resolve_effective_slot_passport(
+        storage_for_gate,
+        agent_watch_core::processes::LaunchTarget::AntigravityDesktop,
+        target_slot,
+    );
+    let expected_cc = slot_passport
+        .as_ref()
+        .map(|p| p.bound_country.trim().to_ascii_uppercase())
+        .filter(|c| c.len() == 2)
+        .unwrap_or_else(|| cfg.country.trim().to_ascii_uppercase());
     if expected_cc.len() == 2 && expected_cc != cc {
         return Err(CoreError::new(
             "egress_country_mismatch",
@@ -1322,7 +1334,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             slot,
             mode,
             auto_open_browser,
-            || check_antigravity_egress_gate(&storage_for_gate),
+            || check_antigravity_egress_gate(&storage_for_gate, Some(slot)),
             &mut stdout,
         );
         return Ok(Some(OperationOutcome::CliExit(match res {
@@ -1415,8 +1427,9 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     .map(str::to_owned),
             };
             let storage_for_gate = storage.clone();
+            let slot_for_gate = opts.account_id.clone();
             let res = antigravity::switch_account(&storage, &opts, move || {
-                check_antigravity_egress_gate(&storage_for_gate)
+                check_antigravity_egress_gate(&storage_for_gate, Some(slot_for_gate.as_str()))
             },
             |client_kind, resolved_exe_path| {
                 let target = match client_kind {

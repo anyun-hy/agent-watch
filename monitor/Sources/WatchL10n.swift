@@ -660,6 +660,7 @@ private struct WatchDisplayEnvironmentModifier: ViewModifier {
             .environment(\.locale, prefs.activeLocale)
             .environment(\.watchLanguageRevision, prefs.revision)
             .preferredColorScheme(themePrefs.preferredColorScheme)
+            .tint(themePrefs.palette.accentFill)
         if resetIdentity {
             base.id(prefs.revision)
         } else {

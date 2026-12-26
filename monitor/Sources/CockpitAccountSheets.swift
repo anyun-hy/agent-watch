@@ -1779,7 +1779,7 @@ private struct CockpitSlotCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(p.blue)
+            .tint(p.accentFill)
             .controlSize(.small)
             .disabled(isBusy)
             .help(tr("将当前本机已登录账号静默归档至槽位 \(slot.id)，不打断正在运行的应用"))
@@ -1794,7 +1794,7 @@ private struct CockpitSlotCard: View {
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .controlSize(.small)
                 .disabled(isBusy)
             }
@@ -1810,7 +1810,7 @@ private struct CockpitSlotCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amber : (isDesktopRunning ? p.secondary : p.blue))
+            .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amber : (isDesktopRunning ? p.secondary : p.accentFill))
             .controlSize(.small)
             .disabled(isDesktopRunning || isLaunchBusy)
             .help(tr("先核验出口与环境门禁，再挂载当前槽位凭据，最后在 Seatbelt 沙箱中启动 \(desktopBrandName) 桌面端"))
@@ -1838,9 +1838,7 @@ private struct CockpitSlotCard: View {
                         .font(WatchTypography.captionStrong)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.blue)
-            .controlSize(.small)
+            .buttonStyle(WatchSoftAccentButtonStyle(p: p))
             .disabled(isBusy)
             .help(tr(isDesktopRunning
                   ? "先核验环境门禁，通过后安全退出当前桌面端、原子切换至槽位 \(slot.id) 凭据，最后启动 \(desktopBrandName) 桌面端"
@@ -2624,23 +2622,30 @@ struct MandatoryLaunchPreflightSheet: View {
         case .antigravity(let client, let slot, _):
             if client == .cli {
                 if let slot {
+                    let termArg = preferredTerminal == "auto" ? nil : preferredTerminal
                     let switchRes = await store.switchOrLaunchAntigravity(
                         accountID: slot,
-                        client: client.rawValue,
-                        launch: false,
+                        client: "cli",
+                        launch: true,
                         hotReload: false,
                         isolatedCLI: false,
                         copyOnly: false,
                         workingDir: nil,
-                        terminal: nil,
+                        terminal: termArg,
                         customCommand: nil,
                         clientPath: nil
                     )
-                    if case .failure(let err) = switchRes {
+                    switch switchRes {
+                    case .success:
+                        await store.refreshBackground()
+                        monitor?.refresh(manual: true)
+                        executing = false
+                        onCompleted()
+                    case .failure(let err):
                         actionError = err.localizedDescription
                         executing = false
-                        return
                     }
+                    return
                 }
                 await store.perform(["checkdetail", "--online", "--require-ready", "--target", "antigravity-cli"], refresh: false)
                 if store.failure {

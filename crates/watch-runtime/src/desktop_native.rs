@@ -258,7 +258,11 @@ fn with_controlled_path_evidence(
 
 /// The launcher command is constructed only by the controlled-entry path.
 /// Keep terminal I/O, exit status and explicit user signals shared with fixtures.
-fn start_cli_process(command: Exec, state: &NativeCliState) -> Result<Box<dyn CliProcess>> {
+fn start_cli_process(
+    command: Exec,
+    state: &NativeCliState,
+    isolated_agy_home: Option<&Path>,
+) -> Result<Box<dyn CliProcess>> {
     let signal_input = state.signal_input.clone().ok_or_else(|| CoreError::new("cli_signal_unavailable", "CLI中断处理尚未就绪"))?;
     let events = ProcessEvents::new().and_then(|events| {
         events.watch_read(signal_input.as_fd())?;
@@ -267,6 +271,9 @@ fn start_cli_process(command: Exec, state: &NativeCliState) -> Result<Box<dyn Cl
     let job = command.start().map_err(|_| {
         CoreError::new("cli_spawn_failed", "受控沙箱启动器无法启动CLI子进程")
     })?;
+    if let Some(iso_home) = isolated_agy_home {
+        crate::accounts::antigravity::record_isolated_cli_pid(iso_home, job.pid());
+    }
     let exit_subscribed = events.watch_exit(job.pid()).is_ok();
     Ok(Box::new(NativeCliProcess { job, flag: state.flag.clone(), events, exit_subscribed, _signal_input: signal_input }))
 }
@@ -911,7 +918,12 @@ impl<R: ReadRunner> NativeDesktop<R> {
         } else if self.target == LaunchTarget::ClaudeCli {
             command = command.env_remove("CLAUDE_CONFIG_DIR");
         }
-        start_cli_process(command, state)
+        let iso_marker_home = if iso_agy_slot.is_some() {
+            env_home.as_deref()
+        } else {
+            None
+        };
+        start_cli_process(command, state, iso_marker_home)
     }
     fn resolve_target(&self, target: LaunchTarget) -> Result<SelectedApplication> {
         if target.cli() { return Err(CoreError::new("invalid_target", "CLI 使用独立受控入口")); }
@@ -2166,7 +2178,7 @@ int main(int argc,char **argv) {
             .collect::<std::collections::BTreeMap<_, _>>();
         // Exercise the shared terminal process wrapper with our owned native
         // fixture; network adaptation belongs to watch-sandbox-launcher tests.
-        let mut child = start_cli_process(Exec::cmd(&program).args(&args), &state).unwrap();
+        let mut child = start_cli_process(Exec::cmd(&program).args(&args), &state, None).unwrap();
         let code = child.wait().unwrap();
         let after = std::env::vars_os()
             .filter(|(k, _)| {

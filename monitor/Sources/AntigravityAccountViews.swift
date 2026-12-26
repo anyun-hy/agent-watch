@@ -128,8 +128,23 @@ struct AntigravityAccountPanel: View {
         isClientUnmanaged(kindPrefix: "antigravity-ide", isRunning: isAntigravityIDERunning)
     }
 
+    private var isCliRunning: Bool {
+        if monitor?.snapshot?.processes.contains(where: { $0.kind.hasPrefix("antigravity-cli") }) == true {
+            return true
+        }
+        return state?.clientInfo("cli")?.running == true
+    }
+
+    private var isCliUnmanaged: Bool {
+        isClientUnmanaged(kindPrefix: "antigravity-cli", isRunning: isCliRunning)
+    }
+
     private var isAnyDesktopUnmanaged: Bool {
         isDesktopUnmanaged || isIdeUnmanaged
+    }
+
+    private var isAnyFamilyUnmanaged: Bool {
+        isAnyDesktopUnmanaged || isCliUnmanaged
     }
 
     private var isControlledDesktopRunning: Bool {
@@ -149,7 +164,7 @@ struct AntigravityAccountPanel: View {
         if let sw = switchingSlotID ?? store.switchingAntigravityAccountID {
             return ("正在切换至槽位 \(sw)…", p.blue)
         }
-        if isAnyDesktopUnmanaged {
+        if isAnyFamilyUnmanaged {
             return ("⚠ 未受控运行中", p.amber)
         }
         if state?.active_unassigned != nil {
@@ -214,25 +229,21 @@ struct AntigravityAccountPanel: View {
                             isLaunchingBrowserThisSlot: store.isLaunchingBrowser(.antigravity, slot: item.slot),
                             p: p,
                             onLaunchActiveClient: { client in
-                                // Re-sync the active slot's archived credentials, device fingerprint,
-                                // and clean stale residual files/orphan sidecars on every launch unless
-                                // an unassigned fresh login is pending capture.
                                 let syncSlot: String? = (state?.active_unassigned == nil) ? state?.activeSlotLetter : nil
                                 let req = CockpitLaunchRequest.antigravity(client: client, slot: syncSlot, isFreshLogin: false)
                                 let targetRunningUnmanaged = (client == .desktop && isDesktopUnmanaged)
                                     || (client == .ide && isIdeUnmanaged)
-                                if targetRunningUnmanaged {
-                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: client.rawValue) }
+                                    || (client == .cli && isCliUnmanaged)
+                                if targetRunningUnmanaged || isAnyFamilyUnmanaged {
+                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: nil) }
                                 } else {
                                     triggerLaunchRequest(req)
                                 }
                             },
                             onSwitchAndLaunchClient: { targetSlot, client, isFresh in
                                 let req = CockpitLaunchRequest.antigravity(client: client, slot: targetSlot, isFreshLogin: isFresh)
-                                let targetRunningUnmanaged = (client == .desktop && isDesktopUnmanaged)
-                                    || (client == .ide && isIdeUnmanaged)
-                                if targetRunningUnmanaged {
-                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: client.rawValue) }
+                                if isAnyFamilyUnmanaged {
+                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: nil) }
                                 } else {
                                     triggerLaunchRequest(req)
                                 }
@@ -241,11 +252,20 @@ struct AntigravityAccountPanel: View {
                                 Task {
                                     switchingSlotID = targetSlot
                                     await ensureAccountSettingsReady(store)
+                                    if isAnyFamilyUnmanaged {
+                                        _ = await CockpitGracefulProcessTerminator.quitAll(
+                                            product: .antigravity,
+                                            store: store,
+                                            monitor: monitor,
+                                            presence: presence,
+                                            antigravityClientFilter: nil
+                                        )
+                                    }
                                     let res = await store.switchOrLaunchAntigravity(
                                         accountID: targetSlot,
                                         client: "antigravity",
                                         launch: false,
-                                        hotReload: hotReload,
+                                        hotReload: hotReload && !isAnyFamilyUnmanaged,
                                         isolatedCLI: false,
                                         copyOnly: false,
                                         workingDir: nil,
@@ -724,16 +744,7 @@ struct AntigravityAccountPanel: View {
                 }
                 return state?.activeSlotLetter
             }()
-            let targetUnmanaged: Bool = {
-                if case .antigravity(let client, _, _) = req {
-                    switch client {
-                    case .desktop: return isDesktopUnmanaged
-                    case .ide: return isIdeUnmanaged
-                    case .cli: return false
-                    }
-                }
-                return isAnyDesktopUnmanaged
-            }()
+            let targetUnmanaged = isAnyFamilyUnmanaged
             if !targetUnmanaged,
                store.canFastPathControlledLaunch(product: .antigravity, targetSlot: targetSlot, monitor: monitor) {
                 await executeFastPathLaunch(req)
@@ -767,27 +778,36 @@ struct AntigravityAccountPanel: View {
 
         if client == .cli {
             if let slot {
-                let switchRes = await store.switchOrLaunchAntigravity(
+                let termArg = preferredTerminal == "auto" ? nil : preferredTerminal
+                let res = await store.switchOrLaunchAntigravity(
                     accountID: slot,
-                    client: client.rawValue,
-                    launch: false,
+                    client: "cli",
+                    launch: true,
                     hotReload: false,
                     isolatedCLI: false,
                     copyOnly: false,
                     workingDir: nil,
-                    terminal: nil,
+                    terminal: termArg,
                     customCommand: nil,
                     clientPath: nil
                 )
-                if case .failure(let err) = switchRes {
+                switch res {
+                case .success(let out):
+                    localNotice = out.message
+                    await store.refreshBackground()
+                    monitor?.refresh(manual: true)
+                    if slot != state?.activeSlotLetter {
+                        onFinishedSwitch?()
+                    }
+                case .failure(let err):
                     let errMsg = store.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? err.localizedDescription
                         : store.message
                     fastLaunchError = errMsg
                     localNotice = errMsg
                     launchRequest = req
-                    return
                 }
+                return
             }
             await store.perform(["checkdetail", "--online", "--require-ready", "--target", "antigravity-cli"], refresh: false)
             if store.failure {
@@ -857,7 +877,9 @@ struct AntigravityAccountPanel: View {
         let stateTag = isCur ? "active" : (slot.stored ? "archived" : "empty")
         let fp = slot.device_id_short.isEmpty ? "pending" : slot.device_id_short
         let plan = slot.plan_type ?? "none"
-        let oauthMode = slot.stored ? (slot.unified_oauth ? "unified_vscdb_agy" : "legacy_vscdb") : "empty"
+        let oauthMode = slot.stored
+            ? ((slot.unified_oauth && !slot.missing_desktop_scope) ? "unified_vscdb_agy" : "legacy_vscdb")
+            : "empty"
         let passportInfo: String = {
             guard let pp = slot.slot_passport, pp.enabled else { return "global_baseline(shared_node_ok)" }
             return "\(pp.bound_country)/\(pp.canonicalCityDisplay ?? "--")/\(pp.bound_asn ?? "--")/\(pp.ip_policy)"
@@ -1058,11 +1080,12 @@ private struct AntigravitySlotCard: View {
     }
 
     private var agySyncStatus: (text: String, color: Color) {
+        let fullUnified = slot.unified_oauth && !slot.missing_desktop_scope
         if isCurrentActive {
-            return ("agy:当前同步", p.secondary)
+            return fullUnified ? ("agy:当前同步", p.secondary) : ("agy:仅IDE凭证", p.amber)
         }
         if slot.stored {
-            return (slot.unified_oauth ? "agy:随槽同步" : "agy:仅IDE凭证", slot.unified_oauth ? p.secondary : p.amber)
+            return fullUnified ? ("agy:随槽同步", p.secondary) : ("agy:仅IDE凭证", p.amber)
         }
         return ("agy:待分配", p.secondary)
     }
@@ -1308,7 +1331,7 @@ private struct AntigravitySlotCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(desktopUnmanaged ? p.amber : (desktopControlled ? p.secondary : p.blue))
+            .tint(desktopUnmanaged ? p.amber : (desktopControlled ? p.secondary : p.accentFill))
             .controlSize(.small)
             .disabled(desktopControlled || isLaunchBusy)
             .help(tr("先核验出口与环境门禁，再在 Seatbelt 受控网关 (:1023) 中启动 Antigravity 桌面端"))
@@ -1351,9 +1374,7 @@ private struct AntigravitySlotCard: View {
                         .font(WatchTypography.captionStrong)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.blue)
-            .controlSize(.small)
+            .buttonStyle(WatchSoftAccentButtonStyle(p: p))
             .disabled(isBusy)
             .help(tr("先核验环境门禁，通过后原子替换槽位 \(slot.slot) 凭据与独立设备指纹，最后受控启动 Antigravity"))
 
@@ -1400,9 +1421,7 @@ private struct AntigravitySlotCard: View {
                         .font(WatchTypography.captionStrong)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(p.blue)
-            .controlSize(.small)
+            .buttonStyle(WatchSoftAccentButtonStyle(p: p))
             .disabled(isBusy)
             .help(tr("通过受控网关启动隔离 agy 登录并在本槽位 Seatbelt 隔离浏览器打开 Google 授权页"))
 

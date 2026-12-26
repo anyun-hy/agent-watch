@@ -22,12 +22,32 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  cancel-duplicate-ci:
+    name: Cancel Duplicate Branch CI
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel duplicate ci.yml runs for this release commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          RUN_IDS=$(gh run list -R "$REPO" --workflow ci.yml --commit "$COMMIT_SHA" --json databaseId,status -q '.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | .databaseId' || true)
+          for id in $RUN_IDS; do
+            echo "Cancelling duplicate ci.yml run $id for release commit $COMMIT_SHA"
+            gh run cancel "$id" -R "$REPO" || true
+          done
+
   build-and-release:
     name: Build & Sign arm64 Release (macOS 15+)
     runs-on: macos-latest
