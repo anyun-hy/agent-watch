@@ -583,13 +583,12 @@ fn read_package_json_version(path: &Path) -> Option<String> {
 }
 
 fn managed_embedded_cli_roots(store: &StateStore) -> Vec<PathBuf> {
-    vec![
-        store.paths.active().join("claude-code"),
-        store.paths.accounts().join("A/profile/claude-code"),
-        store.paths.accounts().join("B/profile/claude-code"),
-        store.paths.accounts().join("A/claude-code"),
-        store.paths.accounts().join("B/claude-code"),
-    ]
+    let mut roots = vec![store.paths.active().join("claude-code")];
+    for slot in ["A", "B", "C", "D"] {
+        roots.push(store.paths.accounts().join(format!("{slot}/profile/claude-code")));
+        roots.push(store.paths.accounts().join(format!("{slot}/claude-code")));
+    }
+    roots
 }
 
 fn legacy_embedded_cli_roots(store: &StateStore) -> Vec<PathBuf> {
@@ -762,11 +761,76 @@ fn scan_prunable_standalone_cli_entries(
     (versions, total_bytes, prunable_paths)
 }
 
+fn active_standalone_cli_paths(store: &StateStore, target: LaunchTarget) -> BTreeSet<PathBuf> {
+    let (cli_name, env_key) = match target {
+        LaunchTarget::ClaudeCli => ("claude", "CLAUDE_CODE_BIN"),
+        LaunchTarget::CodexCli => ("codex", "CODEX_CLI_BIN"),
+        _ => return BTreeSet::new(),
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(ov) = std::env::var_os(env_key) {
+        candidates.push(PathBuf::from(ov));
+    }
+    let home = &store.paths.home;
+    let isolated = isolated_home(home);
+    candidates.push(home.join(".local/bin").join(cli_name));
+    candidates.push(home.join("homebrew/bin").join(cli_name));
+    if !isolated {
+        candidates.push(PathBuf::from("/opt/homebrew/bin").join(cli_name));
+        candidates.push(PathBuf::from("/usr/local/bin").join(cli_name));
+        if let Some(path_os) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_os).take(128) {
+                candidates.push(dir.join(cli_name));
+            }
+        }
+    }
+    let hint_path = store.paths.watch().join("state/target-discovery-hints.json");
+    if let Ok(Some(bytes)) = store.read_bytes(&hint_path, 128 * 1024) {
+        if let Ok(hints) = crate::storage::strict_json(&bytes) {
+            if let Some(ov) = hints["overrides"][env_key].as_str() {
+                candidates.push(PathBuf::from(ov));
+            }
+            if let Some(arr) = hints["caller_paths"][target.as_str()].as_array() {
+                for item in arr.iter().filter_map(Value::as_str).take(128) {
+                    candidates.push(PathBuf::from(item).join(cli_name));
+                }
+            }
+            if let Some(arr) = hints["caller_path"].as_array() {
+                for item in arr.iter().filter_map(Value::as_str).take(128) {
+                    candidates.push(PathBuf::from(item).join(cli_name));
+                }
+            }
+        }
+    }
+    let mut resolved = BTreeSet::new();
+    for cand in candidates {
+        if let Ok(canon) = fs::canonicalize(&cand) {
+            resolved.insert(canon);
+        }
+    }
+    resolved
+}
+
 fn scan_embedded_claude_cli(store: &StateStore) -> EmbeddedCliVersions {
     let mut managed_entries = Vec::new();
     let mut managed_map: BTreeMap<NumericVersionKey, String> = BTreeMap::new();
+    let mut redundant_map: BTreeMap<NumericVersionKey, String> = BTreeMap::new();
+    let mut redundant_bytes: u64 = 0;
+
     for root in managed_embedded_cli_roots(store) {
-        for (key, name, path) in scan_version_dirs_in_root(store, &root) {
+        let root_entries = scan_version_dirs_in_root(store, &root);
+        let root_latest = (root_entries.len() > 1)
+            .then(|| root_entries.iter().map(|(k, _, _)| k).max().cloned())
+            .flatten();
+        for (key, name, path) in root_entries {
+            if let Some(ref rl) = root_latest {
+                if &key < rl {
+                    redundant_bytes = redundant_bytes.saturating_add(entry_size_no_symlink(&path));
+                    redundant_map
+                        .entry(key.clone())
+                        .or_insert_with(|| name.clone());
+                }
+            }
             managed_map.entry(key.clone()).or_insert_with(|| name.clone());
             managed_entries.push((key, name, path));
         }
@@ -789,22 +853,8 @@ fn scan_embedded_claude_cli(store: &StateStore) -> EmbeddedCliVersions {
         .unwrap_or_default();
 
     let versions: Vec<String> = managed_map.values().rev().cloned().collect();
-    let mut redundant_versions = Vec::new();
-    let mut redundant_bytes: u64 = 0;
-    if let Some(ref latest_k) = latest_key {
-        for (k, name) in managed_map.iter().rev() {
-            if k < latest_k {
-                redundant_versions.push(name.clone());
-            }
-        }
-        for (k, _, path) in &managed_entries {
-            if k < latest_k {
-                redundant_bytes = redundant_bytes.saturating_add(entry_size_no_symlink(path));
-            }
-        }
-    }
+    let redundant_versions: Vec<String> = redundant_map.into_values().rev().collect();
 
-    // Read-only visibility into legacy `~/.claude-switcher` embedded CLI dirs.
     let mut legacy_map: BTreeMap<NumericVersionKey, String> = BTreeMap::new();
     for root in legacy_embedded_cli_roots(store) {
         for (key, name, _) in scan_version_dirs_in_root(store, &root) {
@@ -933,6 +983,18 @@ pub fn prune_product_cli(
     product_running: bool,
     apply: bool,
 ) -> Result<Value> {
+    prune_product_cli_checked(store, product, apply, || Ok(product_running))
+}
+
+pub fn prune_product_cli_checked<F>(
+    store: &StateStore,
+    product: &str,
+    apply: bool,
+    check_running_under_lock: F,
+) -> Result<Value>
+where
+    F: FnOnce() -> Result<bool>,
+{
     let (target, product_display, running_code, running_msg) = match product {
         "claude" => (
             LaunchTarget::ClaudeCli,
@@ -951,15 +1013,15 @@ pub fn prune_product_cli(
         }
     };
 
-    let embedded_before = if product == "claude" {
-        scan_embedded_claude_cli(store)
-    } else {
-        EmbeddedCliVersions::default()
-    };
-    let (standalone_redundant, standalone_bytes, standalone_paths) =
-        scan_prunable_standalone_cli_entries(store, target, &BTreeSet::new());
-
     if !apply {
+        let embedded_before = if product == "claude" {
+            scan_embedded_claude_cli(store)
+        } else {
+            EmbeddedCliVersions::default()
+        };
+        let active_paths = active_standalone_cli_paths(store, target);
+        let (standalone_redundant, standalone_bytes, _) =
+            scan_prunable_standalone_cli_entries(store, target, &active_paths);
         let mut preview_versions = embedded_before.redundant_versions.clone();
         for v in &standalone_redundant {
             if !preview_versions.contains(v) {
@@ -1000,26 +1062,28 @@ pub fn prune_product_cli(
             "存在未完成的账号切换事务，请先恢复后再清理旧版本",
         ));
     }
-    if product_running {
+    if check_running_under_lock()? {
         return Err(CoreError::new(running_code, running_msg));
     }
+
+    let active_paths = active_standalone_cli_paths(store, target);
+    let (_, _, standalone_paths) =
+        scan_prunable_standalone_cli_entries(store, target, &active_paths);
 
     let uid = agent_watch_system::effective_uid();
     let mut pruned_versions: Vec<String> = Vec::new();
     let mut freed_bytes: u64 = 0;
 
-    // 1. Prune Watch-managed embedded Claude Code directories if product == "claude"
     if product == "claude" {
-        let mut managed_entries = Vec::new();
-        let mut managed_map: BTreeMap<NumericVersionKey, String> = BTreeMap::new();
         for root in managed_embedded_cli_roots(store) {
-            for (key, name, path) in scan_version_dirs_in_root(store, &root) {
-                managed_map.entry(key.clone()).or_insert_with(|| name.clone());
-                managed_entries.push((key, name, path));
+            let root_entries = scan_version_dirs_in_root(store, &root);
+            if root_entries.len() <= 1 {
+                continue;
             }
-        }
-        if let Some(latest_key) = managed_map.keys().next_back().cloned() {
-            for (key, name, path) in managed_entries {
+            let Some(latest_key) = root_entries.iter().map(|(k, _, _)| k).max().cloned() else {
+                continue;
+            };
+            for (key, name, path) in root_entries {
                 if key >= latest_key {
                     continue;
                 }
@@ -1045,7 +1109,6 @@ pub fn prune_product_cli(
         }
     }
 
-    // 2. Prune standalone old versions in user-owned version roots
     for (name, path, bytes) in standalone_paths {
         let path_str = path.to_string_lossy();
         if path_str.contains(".claude-switcher") || path_str.contains(".app/") {
@@ -1236,21 +1299,25 @@ mod tests {
         let (home, store) = make_temp_store("cw-ai-ver-prune");
         let active_cli = store.paths.active().join("claude-code");
         let slot_a_cli = store.paths.accounts().join("A/profile/claude-code");
+        let slot_b_cli = store.paths.accounts().join("B/profile/claude-code");
         let legacy_cli = store.paths.home.join(".claude-switcher/accounts/A/claude-code");
         let codex_cask = store.paths.home.join("homebrew/Caskroom/codex");
         fs::create_dir_all(active_cli.join("2.1.9")).unwrap();
         fs::create_dir_all(active_cli.join("2.1.10")).unwrap();
+        fs::create_dir_all(slot_a_cli.join("2.1.7")).unwrap();
         fs::create_dir_all(slot_a_cli.join("2.1.8")).unwrap();
+        fs::create_dir_all(slot_b_cli.join("2.1.6")).unwrap();
         fs::create_dir_all(legacy_cli.join("2.0.5")).unwrap();
         fs::create_dir_all(codex_cask.join("0.160.0")).unwrap();
         fs::create_dir_all(codex_cask.join("0.170.0")).unwrap();
         fs::write(active_cli.join("2.1.9/bin"), vec![1u8; 4096]).unwrap();
         fs::write(active_cli.join("2.1.10/bin"), vec![2u8; 4096]).unwrap();
+        fs::write(slot_a_cli.join("2.1.7/bin"), vec![3u8; 2048]).unwrap();
         fs::write(slot_a_cli.join("2.1.8/bin"), vec![3u8; 2048]).unwrap();
+        fs::write(slot_b_cli.join("2.1.6/bin"), vec![3u8; 1024]).unwrap();
         fs::write(legacy_cli.join("2.0.5/bin"), vec![4u8; 1024]).unwrap();
         fs::write(codex_cask.join("0.160.0/codex"), vec![5u8; 8192]).unwrap();
         fs::write(codex_cask.join("0.170.0/codex"), vec![6u8; 8192]).unwrap();
-        // Symlink decoy must be ignored and never deleted.
         let decoy_target = home.join("keep-me");
         fs::create_dir_all(&decoy_target).unwrap();
         fs::write(decoy_target.join("precious"), b"keep").unwrap();
@@ -1258,28 +1325,27 @@ mod tests {
 
         let info = scan_embedded_claude_cli(&store);
         assert_eq!(info.latest, "2.1.10");
-        assert_eq!(info.versions, vec!["2.1.10", "2.1.9", "2.1.8"]);
-        assert_eq!(info.redundant_versions, vec!["2.1.9", "2.1.8"]);
+        assert_eq!(info.versions, vec!["2.1.10", "2.1.9", "2.1.8", "2.1.7", "2.1.6"]);
+        assert_eq!(info.redundant_versions, vec!["2.1.9", "2.1.7"]);
         assert_eq!(info.redundant_bytes, 4096 + 2048);
         assert_eq!(info.legacy_redundant_versions, vec!["2.0.5"]);
 
-        // Preview leaves everything untouched.
         let preview = prune_embedded_claude_cli(&store, false, false).unwrap();
         assert_eq!(preview["applied"], false);
         assert!(active_cli.join("2.1.9").exists());
 
-        // Refuses while Claude is running.
         let err = prune_embedded_claude_cli(&store, true, true).unwrap_err();
         assert_eq!(err.code, "claude_running");
         assert!(active_cli.join("2.1.9").exists());
 
-        // Apply removes strictly older managed versions only, keeps latest, symlink target, and legacy.
         let applied = prune_embedded_claude_cli(&store, false, true).unwrap();
         assert_eq!(applied["applied"], true);
         assert_eq!(applied["freed_bytes"], 4096 + 2048);
-        assert_eq!(applied["pruned_versions"], json!(["2.1.9", "2.1.8"]));
+        assert_eq!(applied["pruned_versions"], json!(["2.1.9", "2.1.7"]));
         assert!(!active_cli.join("2.1.9").exists());
-        assert!(!slot_a_cli.join("2.1.8").exists());
+        assert!(!slot_a_cli.join("2.1.7").exists());
+        assert!(slot_a_cli.join("2.1.8/bin").exists());
+        assert!(slot_b_cli.join("2.1.6/bin").exists());
         assert!(active_cli.join("2.1.10/bin").exists());
         assert!(decoy_target.join("precious").exists());
         assert!(legacy_cli.join("2.0.5/bin").exists());

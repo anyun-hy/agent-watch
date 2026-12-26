@@ -1601,6 +1601,7 @@ struct NetworkPanoramaPage: View {
             }
             Spacer()
             PageLink(title: "查看连接拓扑图", p: p) {
+                store.networkSubtab = .flowsAndProcesses
                 store.page = .network
             }
         }

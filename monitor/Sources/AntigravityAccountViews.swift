@@ -29,9 +29,15 @@ struct AntigravityAccountPanel: View {
     @State private var unbindingSlotID: String?
     @State private var noteEditSlot: AntigravitySlotCardItem?
     @State private var oauthLoginSlot: AntigravitySlotCardItem?
+    private enum DeferredSheet {
+        case config
+        case tokenImport
+    }
+
     @State private var showTokenImportSheet = false
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
+    @State private var deferredSheet: DeferredSheet?
     @State private var localNotice: String?
 
     private var state: AntigravityAccountState? {
@@ -178,7 +184,7 @@ struct AntigravityAccountPanel: View {
     }
 
     var body: some View {
-        Surface(p, padding: 14) {
+        Surface(p, padding: 14, fill: p.containerTray) {
             VStack(alignment: .leading, spacing: 11) {
                 engineerHeaderBar
                 unassignedLiveBanner
@@ -405,22 +411,36 @@ struct AntigravityAccountPanel: View {
             )
             .watchDisplayEnvironment()
         }
-        .sheet(isPresented: $showHealthSheet) {
+        .sheet(
+            isPresented: $showHealthSheet,
+            onDismiss: {
+                if deferredSheet == .config {
+                    deferredSheet = nil
+                    showConfigSheet = true
+                }
+            }
+        ) {
             ProductHealthCheckSheet(
                 product: .antigravity,
                 store: store,
                 p: p,
                 onOpenConfig: {
+                    deferredSheet = .config
                     showHealthSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        showConfigSheet = true
-                    }
                 },
                 onClose: { showHealthSheet = false }
             )
             .watchDisplayEnvironment()
         }
-        .sheet(isPresented: $showConfigSheet) {
+        .sheet(
+            isPresented: $showConfigSheet,
+            onDismiss: {
+                if deferredSheet == .tokenImport {
+                    deferredSheet = nil
+                    showTokenImportSheet = true
+                }
+            }
+        ) {
             ProductLaunchConfigSheet(
                 product: .antigravity,
                 store: store,
@@ -429,7 +449,10 @@ struct AntigravityAccountPanel: View {
                 p: p,
                 onConfirmPrune: nil,
                 onOpenProtectionSettings: onOpenProtectionSettings,
-                onOpenTokenImport: { showTokenImportSheet = true },
+                onOpenTokenImport: {
+                    deferredSheet = .tokenImport
+                    showConfigSheet = false
+                },
                 onClose: { showConfigSheet = false }
             )
             .watchDisplayEnvironment()
@@ -879,17 +902,18 @@ private struct AntigravityVersionInlinePill: View {
         } label: {
             HStack(spacing: 5) {
                 Text("Antigravity \(desktopShort) · IDE \(ideShort) · agy \(cliShort)")
-                    .font(WatchTypography.monoSmall)
+                    .font(WatchTypography.small)
+                    .monospacedDigit()
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
                 Image(systemName: "info.circle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(p.secondary.opacity(0.8))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.secondary.opacity(0.85))
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(p.elevated.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(p.border, lineWidth: 0.7))
         }
         .buttonStyle(WatchPressButtonStyle())
         .help(tr("点击查看 Antigravity、Antigravity IDE 与 agy CLI 的安装路径与运行状态"))
@@ -1049,16 +1073,22 @@ private struct AntigravitySlotCard: View {
             // Layer 1: Uppercase Letter Slot Badge + Email + Note/Plan Pills + Status Badge
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: slot.slot)
-                    .font(WatchTypography.mono.weight(.bold))
+                    .font(WatchTypography.bodyStrong)
                     .foregroundStyle(isCurrentActive ? p.onAccent : (hasAccountIdentity ? p.text : p.secondary))
                     .frame(width: 25, height: 25)
                     .background(
-                        isCurrentActive ? p.accentBadgeFill : (hasAccountIdentity ? p.elevated : p.elevated.opacity(0.6)),
+                        isCurrentActive ? p.accentBadgeFill : p.elevated,
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
+                    .overlay {
+                        if !isCurrentActive {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(p.border, lineWidth: 0.65)
+                        }
+                    }
 
                 Text(displayAccountIdentity)
-                    .font(hasAccountIdentity ? WatchTypography.monoSmall.weight(.semibold) : WatchTypography.captionStrong)
+                    .font(WatchTypography.bodyStrong)
                     .foregroundStyle(hasAccountIdentity ? p.text : p.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1069,27 +1099,22 @@ private struct AntigravitySlotCard: View {
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).strokeBorder(p.border, lineWidth: 0.6))
                 }
 
                 Spacer(minLength: 4)
 
                 if let plan = slot.plan_type, !plan.isEmpty {
-                    Text(plan)
-                        .font(WatchTypography.monoSmall.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
+                    PlanTierBadge(plan: plan, p: p)
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
             }
 
-            // Layer 2: Monospace Engineer Telemetry Box (Device FP · Credential Bucket · agy Sync + Slot Passport)
+            // Layer 2: Engineer Telemetry Well (Device FP in SF Mono · Credential & agy Status in SF Pro + Slot Passport)
             VStack(alignment: .leading, spacing: 5) {
                 let bucket = credentialBucketStatus
                 let cliInfo = agySyncStatus
@@ -1097,23 +1122,31 @@ private struct AntigravitySlotCard: View {
                     Text(fingerprintDisplay)
                         .font(WatchTypography.monoSmall.weight(.medium))
                         .foregroundStyle(hasAccountIdentity ? p.text : p.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .help(tr("本槽位独立设备指纹（telemetry.machineId / sqmId / devDeviceId / serviceMachineId）"))
 
                     Text("·")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary.opacity(0.6))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.tertiary)
 
                     Text(tr("凭据:\(bucket.text)"))
-                        .font(WatchTypography.monoSmall)
+                        .font(WatchTypography.small)
                         .foregroundStyle(bucket.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(tr("凭据:\(bucket.text)"))
 
                     Text("·")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary.opacity(0.6))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.tertiary)
 
                     Text(tr(cliInfo.text))
-                        .font(WatchTypography.monoSmall)
+                        .font(WatchTypography.small.weight(cliInfo.color == p.amber ? .semibold : .regular))
                         .foregroundStyle(cliInfo.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(tr(cliInfo.text))
 
                     if slot.stored && (!slot.unified_oauth || slot.missing_desktop_scope) {
                         Spacer(minLength: 4)
@@ -1124,8 +1157,10 @@ private struct AntigravitySlotCard: View {
                                 Image(systemName: slot.missing_desktop_scope ? "exclamationmark.triangle.fill" : "person.badge.key")
                                     .font(.system(size: 9.5))
                                 Text(tr("升级统一授权"))
-                                    .font(WatchTypography.small.weight(.semibold))
+                                    .font(WatchTypography.smallStrong)
+                                    .lineLimit(1)
                             }
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(p.amber)
                         }
                         .buttonStyle(.borderless)
@@ -1138,9 +1173,13 @@ private struct AntigravitySlotCard: View {
 
                 passportRow
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(p.elevated.opacity(0.48), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 7.5)
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(p.border.opacity(0.75), lineWidth: 0.6)
+            )
 
             // Layer 3: Direct Purpose-Named Action Bar + `⋯` Overflow Menu (Zero Secondary Client-Picker Modal!)
             HStack(alignment: .center, spacing: 6) {
@@ -1151,25 +1190,33 @@ private struct AntigravitySlotCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            hasAccountIdentity ? p.surface : p.elevated.opacity(0.65),
-            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-        )
+        .background {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(hasAccountIdentity ? p.surface : p.elevated.opacity(p.dark ? 0.55 : 0.72))
+                .overlay {
+                    if isCurrentActive {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(p.blue.opacity(p.dark ? 0.08 : 0.025))
+                    }
+                }
+        }
         .overlay {
             if hasAccountIdentity {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(
-                        isCurrentActive ? p.blue.opacity(0.65) : p.border,
-                        lineWidth: isCurrentActive ? 1.25 : 0.6
+                        isCurrentActive ? p.blue : p.border,
+                        lineWidth: isCurrentActive ? 1.5 : 0.85
                     )
             } else {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(p.borderStrong.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, dash: [5, 4]))
+                    .stroke(p.borderStrong.opacity(0.75), style: StrokeStyle(lineWidth: 0.85, dash: [5, 4]))
             }
         }
         .shadow(
-            color: hasAccountIdentity ? Color.black.opacity(p.dark ? 0.28 : 0.04) : .clear,
-            radius: 6,
+            color: isCurrentActive
+                ? p.blue.opacity(p.dark ? 0.22 : 0.12)
+                : (hasAccountIdentity ? Color.black.opacity(p.dark ? 0.28 : 0.045) : .clear),
+            radius: isCurrentActive ? 8 : 6,
             x: 0,
             y: 2
         )
@@ -1442,7 +1489,7 @@ private struct AntigravitySlotCard: View {
             Button {
                 onLaunchBrowser(slot.slot)
             } label: {
-                Label(isLaunchingBrowserThisSlot ? "正在启动隔离浏览器…" : "打开槽位 \(slot.slot) 隔离浏览器", systemImage: "globe")
+                Label(tr(isLaunchingBrowserThisSlot ? "正在启动隔离浏览器…" : "打开槽位 \(slot.slot) 隔离浏览器"), systemImage: "globe")
             }
 
             if isCurrentActive {
@@ -1466,7 +1513,7 @@ private struct AntigravitySlotCard: View {
             Button {
                 onEditPassport(slot.slot)
             } label: {
-                Label(slot.slot_passport?.enabled == true ? "修改本槽专属环境护照…" : "绑定本槽专属环境护照…", systemImage: "mappin.and.ellipse")
+                Label(tr(slot.slot_passport?.enabled == true ? "修改本槽专属环境护照…" : "绑定本槽专属环境护照…"), systemImage: "mappin.and.ellipse")
             }
 
             if slot.slot_passport?.enabled == true {
@@ -1496,7 +1543,7 @@ private struct AntigravitySlotCard: View {
                 Button(role: .destructive) {
                     onRequestUnbindSlot(slot)
                 } label: {
-                    Label(isUnbindingThisSlot ? "正在解绑…" : "解绑并清空槽位 \(slot.slot) 存档…", systemImage: "trash")
+                    Label(tr(isUnbindingThisSlot ? "正在解绑…" : "解绑并清空槽位 \(slot.slot) 存档…"), systemImage: "trash")
                 }
             }
         } label: {

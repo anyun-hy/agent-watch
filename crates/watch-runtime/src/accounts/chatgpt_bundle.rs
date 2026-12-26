@@ -453,7 +453,7 @@ fn temp_stage_dir(store: &StateStore, prefix: &str) -> Result<PathBuf> {
     Ok(root.join(format!(".{prefix}-{}", Uuid::new_v4().simple())))
 }
 
-fn migrate_legacy_chatgpt_bundles_once(store: &StateStore) {
+fn migrate_legacy_chatgpt_bundles_locked(store: &StateStore) {
     let legacy_root = legacy_bundles_root(store);
     if store.guarded(&legacy_root).is_err() || !legacy_root.is_dir() {
         return;
@@ -518,12 +518,35 @@ fn migrate_legacy_chatgpt_bundles_once(store: &StateStore) {
     }
 }
 
+fn try_migrate_legacy_chatgpt_bundles(store: &StateStore) {
+    let legacy_root = legacy_bundles_root(store);
+    if store.guarded(&legacy_root).is_err() || !legacy_root.is_dir() {
+        return;
+    }
+    if let Ok(_op) = store.lock("operation", None) {
+        migrate_legacy_chatgpt_bundles_locked(store);
+    }
+}
+
 pub fn read_bundle_state(store: &StateStore) -> BundleState {
-    migrate_legacy_chatgpt_bundles_once(store);
-    crate::encrypted_vault::read_blob_json::<BundleState>(store, BUNDLE_STATE_KEY)
+    try_migrate_legacy_chatgpt_bundles(store);
+    if let Some(st) = crate::encrypted_vault::read_blob_json::<BundleState>(store, BUNDLE_STATE_KEY)
         .ok()
         .flatten()
-        .unwrap_or_default()
+    {
+        return st;
+    }
+    let legacy_state = legacy_bundles_root(store).join("state.json");
+    if store.guarded(&legacy_state).is_ok() && legacy_state.is_file() {
+        if let Some(st) = store
+            .read_json(&legacy_state, json!({}))
+            .ok()
+            .and_then(|v| serde_json::from_value::<BundleState>(v).ok())
+        {
+            return st;
+        }
+    }
+    BundleState::default()
 }
 
 fn write_bundle_state(store: &StateStore, active_slot: Option<Slot>) -> Result<()> {
@@ -536,15 +559,32 @@ fn write_bundle_state(store: &StateStore, active_slot: Option<Slot>) -> Result<(
 }
 
 pub fn read_bundle_metadata(store: &StateStore, slot: Slot) -> Option<BundleMetadata> {
-    migrate_legacy_chatgpt_bundles_once(store);
-    crate::encrypted_vault::read_blob_json::<BundleMetadata>(store, &bundle_meta_key(slot))
-        .ok()
-        .flatten()
+    try_migrate_legacy_chatgpt_bundles(store);
+    if let Some(meta) =
+        crate::encrypted_vault::read_blob_json::<BundleMetadata>(store, &bundle_meta_key(slot))
+            .ok()
+            .flatten()
+    {
+        return Some(meta);
+    }
+    let dir = legacy_bundles_root(store).join(slot.label());
+    if store.guarded(&dir).is_ok() && dir.is_dir() {
+        let meta_file = dir.join("metadata.json");
+        return store
+            .read_json(&meta_file, json!({}))
+            .ok()
+            .and_then(|v| serde_json::from_value::<BundleMetadata>(v).ok());
+    }
+    None
 }
 
 pub fn has_saved_bundle(store: &StateStore, slot: Slot) -> bool {
-    migrate_legacy_chatgpt_bundles_once(store);
-    crate::encrypted_vault::blob_exists(store, &bundle_capsule_key(slot))
+    try_migrate_legacy_chatgpt_bundles(store);
+    if crate::encrypted_vault::blob_exists(store, &bundle_capsule_key(slot)) {
+        return true;
+    }
+    let dir = legacy_bundles_root(store).join(slot.label());
+    store.guarded(&dir).is_ok() && dir.is_dir()
 }
 
 fn active_codex_dir(store: &StateStore) -> PathBuf {
@@ -784,6 +824,7 @@ fn save_chatgpt_bundle_inner(
 ) -> Result<Value> {
     let _op = store.lock("operation", None)?;
     check_external_codex_mutation_locks(store)?;
+    migrate_legacy_chatgpt_bundles_locked(store);
     let codex_dir = active_codex_dir(store);
     let reading = inspect_codex_auth(store, &codex_dir);
     if reading.login_state != "logged_in" {
@@ -793,15 +834,19 @@ fn save_chatgpt_bundle_inner(
         ));
     }
     if let Some(tok) = expected_token.filter(|t| !t.is_empty()) {
-        let current_offline_tok = offline_chatgpt_source_token(store, reading.email.as_deref());
-        // Accept either the offline token or an already-verified 64-hex live source token.
         if tok.len() != 64 || !tok.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(CoreError::new(
                 "chatgpt_source_changed",
                 "账号读取凭证格式无效，请重新读取账号",
             ));
         }
-        let _ = current_offline_tok;
+        let current_offline_tok = offline_chatgpt_source_token(store, reading.email.as_deref());
+        if !tok.eq_ignore_ascii_case(&current_offline_tok) {
+            return Err(CoreError::new(
+                "chatgpt_source_changed",
+                "当前 ChatGPT 账号或本地凭证已变化，请重新读取账号",
+            ));
+        }
     }
 
     for sib in destination.others() {
@@ -908,13 +953,13 @@ fn save_chatgpt_bundle_inner(
     }))
 }
 
-/// Unbinds an archived ChatGPT / Codex account slot (`Slot::A` or `Slot::B`) and its linked
-/// `SlotEnvironmentPassport` while strictly preserving the user's currently active local
+/// Unbinds an archived ChatGPT / Codex account slot (`A..D`) and its linked
+/// `SlotEnvironmentPassport` while preserving the currently active local
 /// `~/.codex` / `Application Support/Codex` login and conversation history untouched.
 pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
     let _op = store.lock("operation", None)?;
     check_external_codex_mutation_locks(store)?;
-    migrate_legacy_chatgpt_bundles_once(store);
+    migrate_legacy_chatgpt_bundles_locked(store);
     crate::current_review::record_pre_reset_egress_snapshot(
         store,
         "chatgpt",
@@ -1692,18 +1737,15 @@ fn reset_active_for_fresh_login(store: &StateStore) -> Result<String> {
         .unwrap_or_else(|| "NATIVE".into()))
 }
 
-/// Switches ChatGPT / Codex active credential bundle (`A` <-> `B`):
-/// 1. Caller ensures OpenAI processes (`ChatGPT` + `codex app-server`) have exited cleanly.
-/// 2. Auto Write-Back: writes the outgoing active slot's latest refreshed `auth.json` + `Cookies`
-///    back to its bundle so rotated `refresh_token`s are never lost!
-/// 3. Atomically installs target slot's credential bundle (or resets active credentials with a
-///    brand-new isolated `installation_id` when switching into an empty slot to sign in a new account).
+/// Switches ChatGPT / Codex active credential bundle across slots `A..D`, writing back the
+/// outgoing slot's refreshed credentials before installing the target slot or preparing a
+/// signed-out active directory for signing in a new account.
 pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<Value> {
     check_external_codex_mutation_locks(store)?;
+    migrate_legacy_chatgpt_bundles_locked(store);
     let state = read_bundle_state(store);
     let active_reading = inspect_codex_auth(store, &active_codex_dir(store));
 
-    // Auto Write-Back outgoing slot (or auto-archive into A on first switch to empty B/C/D!)
     let outgoing_slot = match state
         .active_slot
         .as_deref()
@@ -1733,27 +1775,31 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                 },
             };
             if can_writeback {
-                stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
-                let _ = snapshot_codex_workspace_to_slot(store, prev_slot);
-                if let Ok(stage) = temp_stage_dir(store, &format!("wb-{}", prev_slot.label())) {
-                    if let Ok(wb_meta) = stage_active_chatgpt_to_dir(
+                let stage = temp_stage_dir(store, &format!("wb-{}", prev_slot.label()))?;
+                let wb_res = (|| {
+                    let wb_meta = stage_active_chatgpt_to_dir(
                         store,
                         prev_slot,
                         &stage,
                         Some(crate::native::now()),
-                    ) {
-                        let _ = publish_staged_bundle(store, prev_slot, &stage, &wb_meta);
-                    }
-                    if stage.exists() {
-                        crate::encrypted_vault::scrub_and_remove_tree(&stage);
-                    }
+                    )?;
+                    snapshot_codex_workspace_to_slot(store, prev_slot)?;
+                    publish_staged_bundle(store, prev_slot, &stage, &wb_meta)
+                })();
+                if stage.exists() {
+                    crate::encrypted_vault::scrub_and_remove_tree(&stage);
                 }
+                wb_res?;
+                stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
             }
         }
     }
 
     let target_has_bundle = has_saved_bundle(store, target);
     let (fresh_login, label, plan_type, device_short) = if target_has_bundle {
+        if state.active_slot.is_some() && outgoing_slot != Some(target) {
+            write_bundle_state(store, None)?;
+        }
         install_bundle_to_active(store, target)?;
         let meta = read_bundle_metadata(store, target);
         let reading = inspect_codex_auth(store, &active_codex_dir(store));
@@ -1764,13 +1810,22 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
             reading.device_id_short.or_else(|| meta.as_ref().and_then(|m| m.device_id_short.clone())),
         )
     } else if state.active_slot.is_none() && target == Slot::A && active_reading.login_state == "logged_in" {
-        // First time binding already-signed-in native profile into Slot A
         let stage = temp_stage_dir(store, "init-A")?;
-        let meta = stage_active_chatgpt_to_dir(store, Slot::A, &stage, None)?;
-        snapshot_codex_workspace_to_slot(store, Slot::A)?;
-        publish_staged_bundle(store, Slot::A, &stage, &meta)?;
+        let init_res = (|| {
+            let meta = stage_active_chatgpt_to_dir(store, Slot::A, &stage, None)?;
+            snapshot_codex_workspace_to_slot(store, Slot::A)?;
+            publish_staged_bundle(store, Slot::A, &stage, &meta)?;
+            Ok(meta)
+        })();
+        if stage.exists() {
+            crate::encrypted_vault::scrub_and_remove_tree(&stage);
+        }
+        let meta = init_res?;
         (false, meta.email, meta.plan_type, meta.device_id_short)
     } else {
+        if state.active_slot.is_some() {
+            write_bundle_state(store, None)?;
+        }
         let dev = reset_active_for_fresh_login(store)?;
         (true, None, None, Some(dev))
     };
@@ -1779,9 +1834,9 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
 
     let msg = if fresh_login {
         format!(
-            "已保护原槽位最新凭证，并为槽位 {} 生成全新独立设备标识（#{}），请登录新账号后点击保存。",
+            "已保护原槽位最新凭证，并为槽位 {} 准备空白登录环境（原生标识 #{} 已保留），请登录新账号后点击保存。",
             target.label(),
-            device_short.as_deref().unwrap_or("NEW")
+            device_short.as_deref().unwrap_or("NATIVE")
         )
     } else {
         format!(
@@ -2468,9 +2523,9 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
     (!overall_failed, summary, slot_audits)
 }
 
-/// Deep per-slot profile completeness, AES-256-GCM capsule integrity, OAuth refresh-token presence,
-/// cross-slot duplicate-account detection, and 3-identifier (`installation_id`, `executor_id`,
-/// `remote_control_id`) uniqueness audit across ChatGPT / Codex slots `A..D`.
+/// Audits per-slot AES-256-GCM capsule integrity, OAuth refresh-token presence,
+/// cross-slot duplicate-account status, and recorded native device identifiers across
+/// ChatGPT / Codex slots `A..D`.
 pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
     #[derive(Default)]
     struct ChatgptSlotFacts {
@@ -2492,7 +2547,7 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         rc_id: Option<String>,
     }
 
-    migrate_legacy_chatgpt_bundles_once(store);
+    try_migrate_legacy_chatgpt_bundles(store);
     let bundle_state = read_bundle_state(store);
     let active_codex = active_codex_dir(store);
     let active_app = active_codex_app_support_dir(store);

@@ -166,6 +166,10 @@ impl DesktopManagedEntrySpec {
             ".orbstack/run",
             ".colima",
             ".local/share/containers/podman",
+            "Library/Application Support/Google/Chrome",
+            "Library/Application Support/Microsoft Edge",
+            "Library/Application Support/BraveSoftware/Brave-Browser",
+            "Library/Application Support/Arc",
         ];
         let mut dynamic_abs_denies: Vec<PathBuf> = Vec::with_capacity(4);
         match target {
@@ -175,6 +179,7 @@ impl DesktopManagedEntrySpec {
                     "Library/Application Support/ChatGPT",
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
+                    ".cache/io.darwin.webcache/antigravity",
                 ]);
                 // Symmetric 4-slot isolation: allow only the target slot's `~/.cache/io.darwin.webcache/claude/<a..d>`
                 // and block the other 3 sibling CLI buckets + 3 sibling controlled-browser cookie containers.
@@ -227,6 +232,7 @@ impl DesktopManagedEntrySpec {
                     ".claude",
                     ".claude.json",
                     ".cache/io.darwin.webcache/claude",
+                    ".cache/io.darwin.webcache/antigravity",
                 ]);
                 let cur_openai_slot = explicit_slot
                     .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
@@ -289,6 +295,16 @@ impl DesktopManagedEntrySpec {
                         {
                             dynamic_abs_denies.push(browser_dir);
                         }
+                    }
+                }
+                for iso_cli_dir in
+                    crate::accounts::antigravity::sibling_isolated_cli_profile_dirs(
+                        home,
+                        &cur_agy_slot,
+                    )
+                {
+                    if dynamic_abs_denies.len() < 48 {
+                        dynamic_abs_denies.push(iso_cli_dir);
                     }
                 }
             }

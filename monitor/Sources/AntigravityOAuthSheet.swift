@@ -59,6 +59,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
     @Published var browserStatusMessage: String?
     @Published var browserStatusIsWarning: Bool = false
     @Published var codeInput: String = ""
+    @Published var inputValidationNotice: String?
     @Published var copiedURL: Bool = false
     @Published private(set) var installedBrowsers: [AntigravityExternalBrowserApp] = []
 
@@ -197,6 +198,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
         browserStatusMessage = nil
         browserStatusIsWarning = false
         codeInput = ""
+        inputValidationNotice = nil
         copiedURL = false
 
         buffers.reset()
@@ -294,7 +296,25 @@ final class AntigravityOAuthSessionController: ObservableObject {
         let cleaned = Self.cleanClipboardAuthorizationText(raw)
         if !cleaned.isEmpty {
             codeInput = cleaned
+            inputValidationNotice = Self.precheckAuthorizationInput(cleaned)
         }
+    }
+
+    private static func precheckAuthorizationInput(_ candidate: String) -> String? {
+        let lower = candidate.lowercased()
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else {
+            return nil
+        }
+        guard let comps = URLComponents(string: candidate) else {
+            return tr("回调链接格式无效，请点击 Google 网页中央的黑色「Copy to clipboard」按钮复制 4/0... 授权码后粘贴。")
+        }
+        let hasCode = comps.queryItems?.contains(where: {
+            $0.name == "code" && !($0.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }) ?? false
+        if !hasCode {
+            return tr("浏览器地址栏已隐藏授权参数，请点击 Google 网页中央的黑色「Copy to clipboard」按钮复制 4/0... 授权码后粘贴。")
+        }
+        return nil
     }
 
     private static func cleanClipboardAuthorizationText(_ raw: String) -> String {
@@ -318,6 +338,11 @@ final class AntigravityOAuthSessionController: ObservableObject {
         guard canSubmitCode else { return }
         let trimmed = Self.cleanClipboardAuthorizationText(codeInput)
         guard !trimmed.isEmpty else { return }
+        if let localIssue = Self.precheckAuthorizationInput(trimmed) {
+            inputValidationNotice = localIssue
+            return
+        }
+        inputValidationNotice = nil
         guard let handle = stdinPipe?.fileHandleForWriting else {
             phase = .failed(tr("授权会话连接已断开，请重新开始。"))
             return
@@ -382,7 +407,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
                 browserLaunchedOK = true
                 browserStatusIsWarning = false
                 browserStatusMessage = store.message.isEmpty
-                    ? tr("已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请将授权码或回调链接粘贴到下方。")
+                    ? tr("已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请点击网页「Copy to clipboard」复制授权码粘贴到下方。")
                     : store.message
             }
         }
@@ -406,7 +431,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
                     } else {
                         self.browserLaunchedOK = true
                         self.browserStatusIsWarning = false
-                        self.browserStatusMessage = tr("已在外部浏览器（\(app.name)）打开授权页；完成登录后复制授权码或回调链接粘贴到下方。")
+                        self.browserStatusMessage = tr("已在外部浏览器（\(app.name)）打开授权页；完成后请点击网页「Copy to clipboard」复制授权码粘贴到下方。")
                     }
                 }
             }
@@ -414,7 +439,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
             if NSWorkspace.shared.open(url) {
                 browserLaunchedOK = true
                 browserStatusIsWarning = false
-                browserStatusMessage = tr("已在系统默认外部浏览器打开授权页；完成登录后复制授权码或回调链接粘贴到下方。")
+                browserStatusMessage = tr("已在系统默认外部浏览器打开授权页；完成后请点击网页「Copy to clipboard」复制授权码粘贴到下方。")
             } else {
                 browserStatusIsWarning = true
                 browserStatusMessage = tr("未能打开默认外部浏览器，请复制链接后手动粘贴到浏览器打开。")
@@ -780,17 +805,23 @@ struct AntigravityOAuthSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(tr("2. 粘贴授权码或完整回调 URL"))
+                    Text(tr("2. 点击网页「Copy to clipboard」并粘贴授权码"))
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.text)
                     HStack(spacing: 8) {
                         TextField(
-                            tr("完成 Google 登录后，粘贴网页授权码或浏览器地址栏完整回调链接（按回车提交）"),
+                            tr("点击 Google 授权完成页的 Copy to clipboard 后粘贴 4/0... 授权码（按回车提交）"),
                             text: $controller.codeInput
                         )
                         .textFieldStyle(.roundedBorder)
                         .font(WatchTypography.monoSmall)
                         .focused($codeFieldFocused)
+                        .onChange(of: controller.codeInput) { _, newValue in
+                            let cleaned = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if cleaned.isEmpty || (!cleaned.lowercased().hasPrefix("http://") && !cleaned.lowercased().hasPrefix("https://")) {
+                                controller.inputValidationNotice = nil
+                            }
+                        }
                         .onSubmit { controller.submitCode() }
 
                         Button {
@@ -801,7 +832,19 @@ struct AntigravityOAuthSheet: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .help(tr("从系统剪贴板粘贴授权码或回调链接"))
+                        .help(tr("从系统剪贴板粘贴授权码"))
+                    }
+                    if let notice = controller.inputValidationNotice, !notice.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.amber)
+                            Text(notice)
+                                .font(WatchTypography.small)
+                                .foregroundStyle(p.amber)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.top, 2)
                     }
                 }
                 .padding(12)

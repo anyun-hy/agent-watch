@@ -683,7 +683,7 @@ impl ManagedVpnProcess {
         node: &NormalizedOutboundNode,
         route: Option<ManagedOutboundRoute>,
     ) -> Result<Self> {
-        let port = allocate_loopback_port()?;
+        let port = allocate_managed_tunnel_port()?;
         let config_json = compile_singbox_config_with_route(node, port, route.as_ref())?;
         let config_bytes = serde_json::to_vec(&config_json).map_err(|_| {
             CoreError::new("managed_vpn_config_encode", "内置 VPN 配置序列化失败")
@@ -1037,6 +1037,7 @@ pub fn probe_managed_nodes_batch(
             })
             .collect();
         let mut ephemeral_items: Vec<(usize, u16, &NormalizedOutboundNode)> = Vec::new();
+        let mut held_probe_listeners: Vec<TcpListener> = Vec::new();
         let mut results: Vec<Option<NodeProbeStats>> = vec![None; chunk.len()];
 
         for (idx, node) in ephemeral_nodes.iter().enumerate() {
@@ -1046,8 +1047,11 @@ pub fn probe_managed_nodes_batch(
                     continue;
                 }
             }
-            match allocate_loopback_port() {
-                Ok(port) => ephemeral_items.push((idx, port, node)),
+            match allocate_ephemeral_probe_listener() {
+                Ok((listener, port)) => {
+                    held_probe_listeners.push(listener);
+                    ephemeral_items.push((idx, port, node));
+                }
                 Err(err) => {
                     results[idx] = Some(NodeProbeStats {
                         latency_ms: None,
@@ -1072,6 +1076,7 @@ pub fn probe_managed_nodes_batch(
             };
             let compile_input: Vec<(u16, &NormalizedOutboundNode)> =
                 ephemeral_items.iter().map(|(_, port, node)| (*port, *node)).collect();
+            drop(held_probe_listeners);
             let batch_proc =
                 BatchVpnProcess::start(core, &compile_input, Some(&outbound_route))?;
             let cursor = std::sync::atomic::AtomicUsize::new(0);
@@ -1584,16 +1589,32 @@ fn probe_via_proxy_warm_rtt(proxy_url: &str) -> Result<(String, Option<String>, 
     Err(CoreError::new("managed_vpn_probe_failed", &last_err))
 }
 
-fn allocate_loopback_port() -> Result<u16> {
+pub const MANAGED_VPN_LOOPBACK_PORT_POOL: [u16; 8] = [
+    18970, 18971, 18972, 18973, 18974, 18975, 18976, 18977,
+];
+
+fn allocate_managed_tunnel_port() -> Result<u16> {
+    for port in MANAGED_VPN_LOOPBACK_PORT_POOL {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            drop(listener);
+            return Ok(port);
+        }
+    }
+    Err(CoreError::new(
+        "managed_vpn_port_unavailable",
+        "受控本地 VPN 端口池（18970–18977）均被占用，已拒绝分配非受禁随机端口",
+    ))
+}
+
+fn allocate_ephemeral_probe_listener() -> Result<(TcpListener, u16)> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| {
-        CoreError::new("managed_vpn_port_unavailable", "无法分配本地回环端口")
+        CoreError::new("managed_vpn_port_unavailable", "无法分配本地测速回环端口")
     })?;
     let port = listener
         .local_addr()
-        .map_err(|_| CoreError::new("managed_vpn_port_unavailable", "无法读取本地回环端口"))?
+        .map_err(|_| CoreError::new("managed_vpn_port_unavailable", "无法读取本地测速回环端口"))?
         .port();
-    drop(listener);
-    Ok(port)
+    Ok((listener, port))
 }
 
 fn read_bounded_stderr(child: &mut Child) -> String {

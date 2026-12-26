@@ -29,6 +29,7 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
@@ -67,6 +68,19 @@ const CLOUD_OAUTH_CLIENT_ID: &str =
     "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com";
 const DESKTOP_AICODE_SCOPE: &str = "https://www.googleapis.com/auth/aicode";
 pub(super) const UNIFIED_FLEXIBLE_SCOPE: &str = "https://www.googleapis.com/auth/flexible-api";
+
+pub const SHARED_CREDENTIAL_DENY_RELS: [&str; 10] = [
+    "Library/Application Support/Antigravity",
+    "Library/Application Support/Antigravity IDE",
+    ".gemini/antigravity",
+    ".gemini/jetski-standalone-oauth-token",
+    ".gemini/jetski-standalone-oauth-token-unified",
+    ".gemini/antigravity-unified-session",
+    ".gemini/jetski-standalone-oauth-token-unified-session",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+];
 
 const ISOLATED_CLI_UNSET_VARS: &[&str] = &[
     "GEMINI_API_KEY",
@@ -280,31 +294,45 @@ fn next_free_slot_letter(accounts: &[AntigravityStoredAccount]) -> String {
     index_to_slot_letter(accounts.len())
 }
 
-fn ensure_letter_slots_and_migrate_passports(
+fn normalize_slot_letter(raw: &str) -> Option<String> {
+    let upper = raw.trim().to_ascii_uppercase();
+    slot_letter_to_index(&upper).map(|_| upper)
+}
+
+fn ensure_letter_slots(
     store: &StateStore,
     doc: &mut AntigravityVaultDoc,
+    persist_passport_migration: bool,
 ) -> bool {
-    let mut used = std::collections::BTreeSet::<String>::new();
+    let mut reserved: BTreeSet<String> = doc
+        .accounts
+        .iter()
+        .filter_map(|a| normalize_slot_letter(&a.slot))
+        .collect();
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
     let mut changed = false;
     for acct in &mut doc.accounts {
-        let valid_existing = slot_letter_to_index(&acct.slot).is_some() && !used.contains(&acct.slot);
-        if valid_existing {
-            used.insert(acct.slot.clone());
+        if let Some(norm) = normalize_slot_letter(&acct.slot).filter(|s| !claimed.contains(s)) {
+            if acct.slot != norm {
+                acct.slot = norm.clone();
+                changed = true;
+            }
+            claimed.insert(norm);
         } else {
-            let mut assigned = String::new();
-            for idx in 0..702 {
-                let cand = index_to_slot_letter(idx);
-                if !used.contains(&cand) {
-                    assigned = cand;
-                    break;
+            let mut next_idx = 0usize;
+            let assigned = loop {
+                let cand = index_to_slot_letter(next_idx);
+                if !reserved.contains(&cand) && !claimed.contains(&cand) {
+                    break cand;
                 }
+                next_idx += 1;
+            };
+            if persist_passport_migration {
+                migrate_slot_passport_key_unlocked(store, "antigravity", &acct.id, &assigned);
             }
-            if assigned.is_empty() {
-                assigned = "A".into();
-            }
-            migrate_slot_passport_key_unlocked(store, "antigravity", &acct.id, &assigned);
             acct.slot = assigned.clone();
-            used.insert(assigned);
+            reserved.insert(assigned.clone());
+            claimed.insert(assigned);
             changed = true;
         }
     }
@@ -331,6 +359,18 @@ fn find_account_index_by_slot_or_id(
         .position(|a| a.slot.eq_ignore_ascii_case(t) || a.id == t)
 }
 
+fn load_vault_readonly(store: &StateStore) -> AntigravityVaultDoc {
+    let mut doc = encrypted_vault::read_blob_json::<AntigravityVaultDoc>(store, ANTIGRAVITY_VAULT_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| AntigravityVaultDoc {
+            schema: 2,
+            ..AntigravityVaultDoc::default()
+        });
+    let _ = ensure_letter_slots(store, &mut doc, false);
+    doc
+}
+
 fn load_vault(store: &StateStore) -> AntigravityVaultDoc {
     let mut doc = encrypted_vault::read_blob_json::<AntigravityVaultDoc>(store, ANTIGRAVITY_VAULT_KEY)
         .ok()
@@ -339,7 +379,7 @@ fn load_vault(store: &StateStore) -> AntigravityVaultDoc {
             schema: 2,
             ..AntigravityVaultDoc::default()
         });
-    if ensure_letter_slots_and_migrate_passports(store, &mut doc) {
+    if ensure_letter_slots(store, &mut doc, true) {
         let _ = save_vault(store, &doc);
     }
     doc
@@ -358,7 +398,7 @@ pub fn has_stored_account(store: &StateStore, account_id: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let doc = load_vault(store);
+    let doc = load_vault_readonly(store);
     find_account_index_by_slot_or_id(&doc.accounts, trimmed).is_some()
         || slot_letter_to_index(&trimmed.to_ascii_uppercase()).is_some()
 }
@@ -867,15 +907,11 @@ fn delete_keychain_secret_explicit(account_user: &str) {
         .output();
 }
 
-fn clear_shared_credentials_for_fresh_login(
-    home: &Path,
-    _fresh_fp: &AntigravityDeviceFingerprint,
-) -> Result<()> {
+fn clear_shared_credentials_for_fresh_login(home: &Path) -> Result<()> {
     let gemini = home.join(".gemini");
     let cli_dir = gemini.join("antigravity-cli");
     for vscdb_path in [ide_vscdb_path(home), desktop_vscdb_path(home)] {
         if vscdb_path.is_file() {
-            // Read-only supervision mode: pass empty service_machine_id so `storage.serviceMachineId` is never modified.
             clear_vscdb_account_atomic(&vscdb_path, "")?;
         }
     }
@@ -895,11 +931,12 @@ fn clear_shared_credentials_for_fresh_login(
         delete_keychain_secret_explicit(KEYCHAIN_UNIFIED_USER);
         delete_keychain_secret_explicit(KEYCHAIN_LEGACY_USER);
     }
-    // Read-only supervision mode: never write synthetic `machineid` or `storage.json` telemetry IDs.
     Ok(())
 }
 
 fn write_keychain_secret_explicit(account_user: &str, raw_json_payload: &str) -> Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
     let wrapped = if raw_json_payload.trim().starts_with("go-keyring-base64:") {
         raw_json_payload.trim().to_owned()
     } else {
@@ -908,19 +945,36 @@ fn write_keychain_secret_explicit(account_user: &str, raw_json_payload: &str) ->
             STANDARD.encode(raw_json_payload.as_bytes())
         )
     };
-    let output = Command::new("/usr/bin/security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            account_user,
-            "-w",
-            &wrapped,
-        ])
-        .output()
+    if account_user.is_empty()
+        || account_user.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\' | '\''))
+        || wrapped.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\' | '\''))
+    {
+        return Err(agy_err("keychain_invalid_input", "钥匙串凭据标识包含不支持的字符"));
+    }
+    let line = format!(
+        "add-generic-password -U -s \"{KEYCHAIN_SERVICE}\" -a \"{account_user}\" -w \"{wrapped}\"\n"
+    );
+    if line.len() > 4095 {
+        return Err(agy_err(
+            "keychain_payload_oversize",
+            "钥匙串凭据长度超出系统 security 管道单行上限（4095 字节），已拒绝截断写入",
+        ));
+    }
+    let mut child = Command::new("/usr/bin/security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|_| agy_err("keychain_exec_failed", "无法调用系统钥匙串组件 /usr/bin/security"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(line.as_bytes())
+            .map_err(|_| agy_err("keychain_write_failed", "向系统钥匙串管道写入凭据失败"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|_| agy_err("keychain_exec_failed", "等待系统钥匙串写入完成失败"))?;
     if !output.status.success() {
         return Err(agy_err(
             "keychain_write_failed",
@@ -972,7 +1026,7 @@ pub fn slot_context_for_home(home: &Path) -> (String, Vec<String>) {
         return ("A".to_string(), all_slots);
     };
     let store = StateStore::new(paths);
-    let doc = load_vault(&store);
+    let doc = load_vault_readonly(&store);
     for acct in &doc.accounts {
         let s = acct.slot.trim().to_ascii_uppercase();
         if !s.is_empty() && !all_slots.contains(&s) {
@@ -996,6 +1050,83 @@ pub fn slot_context_for_home(home: &Path) -> (String, Vec<String>) {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "A".to_string());
     (active, all_slots)
+}
+
+pub fn sibling_isolated_cli_profile_dirs(home: &Path, current_slot: &str) -> Vec<PathBuf> {
+    let Ok(paths) = crate::storage::Paths::new(home) else {
+        return Vec::new();
+    };
+    let store = StateStore::new(paths);
+    let doc = load_vault_readonly(&store);
+    let cur = current_slot.trim().to_ascii_uppercase();
+    let mut dirs = Vec::new();
+    for acct in &doc.accounts {
+        if acct.slot.trim().to_ascii_uppercase() != cur {
+            let dir = isolated_cli_home_dir(&store, &acct.id);
+            if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
+}
+
+pub fn resolve_isolated_cli_slot_from_env_home(
+    watch_home: &Path,
+    env_home: Option<&Path>,
+) -> Option<String> {
+    let env_home = env_home.filter(|p| p.is_absolute())?;
+    let Ok(paths) = crate::storage::Paths::new(watch_home) else {
+        return None;
+    };
+    let store = StateStore::new(paths);
+    let env_canon = fs::canonicalize(env_home).ok();
+    let doc = load_vault_readonly(&store);
+    for acct in &doc.accounts {
+        let expected = isolated_cli_home_dir(&store, &acct.id);
+        let matches = expected == env_home
+            || env_canon
+                .as_ref()
+                .zip(fs::canonicalize(&expected).ok())
+                .is_some_and(|(a, b)| a == &b);
+        if matches {
+            let slot = acct.slot.trim().to_ascii_uppercase();
+            if !slot.is_empty() {
+                return Some(slot);
+            }
+        }
+    }
+    None
+}
+
+pub fn is_configured_cli_override(watch_home: &Path, candidate: &Path, canonical: &Path) -> bool {
+    let Ok(paths) = crate::storage::Paths::new(watch_home) else {
+        return false;
+    };
+    if canonical.starts_with(paths.watch()) || canonical.starts_with(paths.legacy_watch()) {
+        return false;
+    }
+    if canonical.file_name().and_then(|n| n.to_str()) != Some("agy") {
+        return false;
+    }
+    let store = StateStore::new(paths);
+    let doc = load_vault_readonly(&store);
+    let Some(raw) = doc
+        .client_paths
+        .antigravity_cli
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let configured = Path::new(raw);
+    if !configured.is_absolute() {
+        return false;
+    }
+    configured == candidate
+        || configured == canonical
+        || fs::canonicalize(configured).ok().as_deref() == Some(canonical)
 }
 
 fn app_bundle_root_from_exe(exe_path: &Path) -> Option<PathBuf> {
@@ -1057,8 +1188,10 @@ fn collect_running_client_pids() -> (Vec<u32>, Vec<u32>, Vec<u32>) {
     let mut desktop_pids = Vec::new();
     let mut ide_pids = Vec::new();
     let mut cli_pids = Vec::new();
+    let my_uid = agent_watch_system::effective_uid();
+    let my_pid = std::process::id();
     let Ok(out) = Command::new("/bin/ps")
-        .args(["-axww", "-o", "pid=,command="])
+        .args(["-axww", "-o", "uid=,pid=,command="])
         .output()
     else {
         return (desktop_pids, ide_pids, cli_pids);
@@ -1067,30 +1200,39 @@ fn collect_running_client_pids() -> (Vec<u32>, Vec<u32>, Vec<u32>) {
         return (desktop_pids, ide_pids, cli_pids);
     }
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let trimmed = line.trim_start();
-        let Some((pid_str, cmd)) = trimmed.split_once(char::is_whitespace) else {
+        let mut parts = line.split_whitespace();
+        let (Some(uid_str), Some(pid_str)) = (parts.next(), parts.next()) else {
             continue;
         };
-        let Ok(pid) = pid_str.trim().parse::<u32>() else {
+        let (Ok(uid), Ok(pid)) = (uid_str.parse::<u32>(), pid_str.parse::<u32>()) else {
             continue;
         };
-        let lower = cmd.to_ascii_lowercase();
-        let first_tok = lower.split_whitespace().next().unwrap_or("");
-        if (first_tok.ends_with("/agy") || first_tok == "agy") && !lower.contains("--hub") {
+        if uid != my_uid || pid <= 1 || pid == my_pid {
+            continue;
+        }
+        let lower_cmd = parts.collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+        let Some(identity) = agent_watch_system::inspect_process_identity(pid) else {
+            continue;
+        };
+        if identity.uid != my_uid {
+            continue;
+        }
+        let exe_lower = identity.executable_path.to_ascii_lowercase();
+        if (exe_lower.ends_with("/agy") || exe_lower == "agy") && !lower_cmd.contains("--hub") {
             cli_pids.push(pid);
             continue;
         }
-        if lower.contains("--type=")
-            || lower.contains("crashpad_handler")
-            || lower.contains(" helper")
+        if lower_cmd.contains("--type=")
+            || exe_lower.ends_with("crashpad_handler")
+            || exe_lower.contains(" helper.app/")
         {
             continue;
         }
-        if lower.contains("antigravity ide.app/contents/macos/electron") {
+        if exe_lower.ends_with("antigravity ide.app/contents/macos/electron") {
             ide_pids.push(pid);
-        } else if lower.contains("antigravity.app/contents/macos/antigravity")
-            && !lower.contains("antigravity ide.app/")
-            && !lower.contains("antigravity tools.app/")
+        } else if exe_lower.ends_with("antigravity.app/contents/macos/antigravity")
+            && !exe_lower.contains("antigravity ide.app/")
+            && !exe_lower.contains("antigravity tools.app/")
         {
             desktop_pids.push(pid);
         }
@@ -1130,7 +1272,7 @@ pub(super) fn resolve_cli_binary(home: &Path, overrides: &AntigravityClientPaths
 }
 
 pub(super) fn resolve_cli_binary_for_store(store: &StateStore) -> Option<PathBuf> {
-    let doc = load_vault(store);
+    let doc = load_vault_readonly(store);
     let cand = resolve_cli_binary(&store.paths.home, &doc.client_paths);
     cand.is_file().then_some(cand)
 }
@@ -1153,7 +1295,7 @@ pub(super) fn expected_email_for_slot(store: &StateStore, slot: &str) -> Result<
             "Antigravity 授权槽位参数须为有效大写字母槽位（A–Z）",
         ));
     }
-    let doc = load_vault(store);
+    let doc = load_vault_readonly(store);
     Ok(find_account_index_by_slot_or_id(&doc.accounts, &norm)
         .map(|idx| doc.accounts[idx].email.clone()))
 }
@@ -1506,11 +1648,20 @@ fn auto_write_back_if_needed(
 pub fn status(store: &StateStore) -> Result<Value> {
     let now_secs = native::now() as i64;
     let home = &store.paths.home;
-    let mut doc = load_vault(store);
+    let mut doc = load_vault_readonly(store);
     let live = observe_live_antigravity_readonly(home, now_secs);
 
-    if auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs) {
-        let _ = save_vault(store, &doc);
+    let mut preview_doc = doc.clone();
+    if auto_write_back_if_needed(&mut preview_doc, live.as_ref(), now_secs) {
+        if let Ok(_op) = store.lock("operation", None) {
+            let mut locked_doc = load_vault(store);
+            if auto_write_back_if_needed(&mut locked_doc, live.as_ref(), now_secs) {
+                let _ = save_vault(store, &locked_doc);
+            }
+            doc = locked_doc;
+        } else {
+            doc = preview_doc;
+        }
     }
 
     let matched_idx = live
@@ -1674,7 +1825,7 @@ pub fn status(store: &StateStore) -> Result<Value> {
 pub fn check_health(store: &StateStore) -> Result<Value> {
     let now_secs = native::now() as i64;
     let home = &store.paths.home;
-    let doc = load_vault(store);
+    let doc = load_vault_readonly(store);
     let clients = detect_all_clients(home, &doc.client_paths);
     let live = observe_live_antigravity_readonly(home, now_secs);
     let vscdb = ide_vscdb_path(home);
@@ -2629,7 +2780,22 @@ fn publish_shared_credentials_atomic(
 
 // MARK: - Isolated `0700` CLI Container (`为 CLI 使用独立登录`)
 
+fn isolated_cli_profiles_root(store: &StateStore) -> PathBuf {
+    store
+        .paths
+        .home
+        .join(".cache")
+        .join("io.darwin.webcache")
+        .join("antigravity")
+        .join("cli_profiles")
+}
+
 fn isolated_cli_home_dir(store: &StateStore, account_id: &str) -> PathBuf {
+    let digest = sha256(account_id.as_bytes());
+    isolated_cli_profiles_root(store).join(digest)
+}
+
+fn legacy_isolated_cli_home_dir(store: &StateStore, account_id: &str) -> PathBuf {
     let digest = sha256(account_id.as_bytes());
     encrypted_vault::container_root(store)
         .join("antigravity_cli_profiles")
@@ -2669,15 +2835,19 @@ fn prepare_isolated_cli_profile(
     account: &AntigravityStoredAccount,
     now_secs: i64,
 ) -> Result<PathBuf> {
-    let base_container = encrypted_vault::container_root(store);
-    store.private_dir(&base_container)?;
-    let profiles_root = base_container.join("antigravity_cli_profiles");
+    let webcache_base = store.paths.home.join(".cache").join("io.darwin.webcache");
+    let agy_cache = webcache_base.join("antigravity");
+    let profiles_root = isolated_cli_profiles_root(store);
     let iso_home = isolated_cli_home_dir(store, &account.id);
     let gemini = iso_home.join(".gemini");
     let cli_profile = gemini.join("antigravity-cli");
 
-    for dir in [&profiles_root, &iso_home, &gemini, &cli_profile] {
+    for dir in [&webcache_base, &agy_cache, &profiles_root, &iso_home, &gemini, &cli_profile] {
         ensure_private_0700_dir_no_symlink(dir)?;
+    }
+    let legacy_dir = legacy_isolated_cli_home_dir(store, &account.id);
+    if fs::symlink_metadata(&legacy_dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        encrypted_vault::scrub_and_remove_tree(&legacy_dir);
     }
 
     let unified = account.unified_oauth;
@@ -2704,25 +2874,33 @@ fn prepare_isolated_cli_profile(
 }
 
 fn remove_isolated_cli_tokens(store: &StateStore, account_id: &str) {
-    let cli_profile = isolated_cli_home_dir(store, account_id).join(".gemini/antigravity-cli");
-    if fs::symlink_metadata(&cli_profile).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-        for name in [CLI_TOKEN_FILE, CLI_UNIFIED_TOKEN_FILE, CLI_UNIFIED_SESSION_FILE] {
-            let _ = fs::remove_file(cli_profile.join(name));
+    for home_dir in [
+        isolated_cli_home_dir(store, account_id),
+        legacy_isolated_cli_home_dir(store, account_id),
+    ] {
+        let cli_profile = home_dir.join(".gemini/antigravity-cli");
+        if fs::symlink_metadata(&cli_profile).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            for name in [CLI_TOKEN_FILE, CLI_UNIFIED_TOKEN_FILE, CLI_UNIFIED_SESSION_FILE] {
+                let _ = fs::remove_file(cli_profile.join(name));
+            }
         }
     }
 }
 
 // MARK: - Process Lifecycle: Graceful Quit, Hub Reload & Controlled Terminal Command
 
-fn pid_is_alive(pid: u32) -> bool {
-    Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .output()
-        .is_ok_and(|o| o.status.success())
+fn bind_live_targets(pids: &[u32]) -> Vec<agent_watch_system::ProcessKernelIdentity> {
+    let my_uid = agent_watch_system::effective_uid();
+    pids.iter()
+        .copied()
+        .filter_map(agent_watch_system::inspect_process_identity)
+        .filter(|id| id.uid == my_uid)
+        .collect()
 }
 
 fn graceful_quit_target_client(kind: AntigravityClientKind, pids: &[u32]) -> Result<()> {
-    if pids.is_empty() {
+    let targets = bind_live_targets(pids);
+    if targets.is_empty() {
         return Ok(());
     }
     let bundle_id = match kind {
@@ -2739,27 +2917,25 @@ fn graceful_quit_target_client(kind: AntigravityClientKind, pids: &[u32]) -> Res
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(5) {
-        if pids.iter().all(|&p| !pid_is_alive(p)) {
+        if targets.iter().all(agent_watch_system::bound_lifetime_exited) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
 
-    for &pid in pids {
-        if pid_is_alive(pid) {
-            let _ = Command::new("/bin/kill")
-                .args(["-TERM", &pid.to_string()])
-                .output();
+    for target in &targets {
+        if !agent_watch_system::bound_lifetime_exited(target) {
+            let _ = agent_watch_system::terminate_bound_process(target);
         }
     }
     let term_started = Instant::now();
     while term_started.elapsed() < Duration::from_secs(3) {
-        if pids.iter().all(|&p| !pid_is_alive(p)) {
+        if targets.iter().all(agent_watch_system::bound_lifetime_exited) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
-    if pids.iter().any(|&p| pid_is_alive(p)) {
+    if targets.iter().any(|t| !agent_watch_system::bound_lifetime_exited(t)) {
         return Err(agy_err(
             "antigravity_close_timeout",
             &format!(
@@ -2774,14 +2950,11 @@ fn graceful_quit_target_client(kind: AntigravityClientKind, pids: &[u32]) -> Res
 /// Discovers running background Antigravity Hub processes (`agy --hub` and
 /// `language_server --standalone ... --subclient_type hub`) owned by the current UID,
 /// including orphaned/reparented (`ppid == 1`) Hubs left behind after closing the desktop window.
-fn collect_antigravity_hub_pids(filter: Option<AntigravityClientKind>) -> Vec<u32> {
+fn collect_antigravity_hub_identities(
+    filter: Option<AntigravityClientKind>,
+) -> Vec<agent_watch_system::ProcessKernelIdentity> {
     let my_pid = std::process::id();
-    let current_uid = Command::new("/usr/bin/id")
-        .arg("-u")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+    let current_uid = agent_watch_system::effective_uid();
 
     let Ok(out) = Command::new("/bin/ps")
         .args(["-axww", "-o", "uid=,pid=,command="])
@@ -2793,7 +2966,8 @@ fn collect_antigravity_hub_pids(filter: Option<AntigravityClientKind>) -> Vec<u3
         return Vec::new();
     }
 
-    let mut hub_pids = Vec::new();
+    let mut hubs = Vec::new();
+    let mut seen_pids = BTreeSet::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut parts = line.split_whitespace();
         let (Some(uid_s), Some(pid_s)) = (parts.next(), parts.next()) else {
@@ -2802,31 +2976,33 @@ fn collect_antigravity_hub_pids(filter: Option<AntigravityClientKind>) -> Vec<u3
         let (Ok(uid), Ok(pid)) = (uid_s.parse::<u32>(), pid_s.parse::<u32>()) else {
             continue;
         };
-        if pid <= 1 || pid == my_pid {
+        if pid <= 1 || pid == my_pid || uid != current_uid || !seen_pids.insert(pid) {
             continue;
-        }
-        if let Some(expected_uid) = current_uid {
-            if uid != expected_uid {
-                continue;
-            }
         }
         let lower = parts.collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-        if !lower.contains("antigravity") {
+        if !lower.contains("antigravity") && !lower.contains("--hub") {
             continue;
         }
-        let is_agy_hub = lower.contains("agy")
+        let Some(identity) = agent_watch_system::inspect_process_identity(pid) else {
+            continue;
+        };
+        if identity.uid != current_uid {
+            continue;
+        }
+        let exe_lower = identity.executable_path.to_ascii_lowercase();
+        let is_agy_hub = (exe_lower.ends_with("/agy") || exe_lower == "agy")
             && lower.contains("--hub")
             && (lower.contains("--app_data_dir") || lower.contains("--hub-port"));
-        let is_desktop_ls_hub = lower.contains("language_server")
+        let is_desktop_ls_hub = exe_lower.contains("language_server")
             && lower.contains("--standalone")
             && lower.contains("hub")
             && !lower.contains("--persistent_mode")
             && !lower.contains("--headless");
-        let is_desktop_sidecar_helper = lower
+        let is_desktop_sidecar_helper = exe_lower
             .contains("antigravity.app/contents/frameworks/antigravity helper")
             && lower.contains("--import=")
             && lower.contains("sidecar");
-        let is_ide_sidecar_helper = lower
+        let is_ide_sidecar_helper = exe_lower
             .contains("antigravity ide.app/contents/frameworks/antigravity ide helper")
             && lower.contains("--import=")
             && lower.contains("sidecar");
@@ -2845,53 +3021,44 @@ fn collect_antigravity_hub_pids(filter: Option<AntigravityClientKind>) -> Vec<u3
             Some(AntigravityClientKind::Cli) => false,
         };
         if matched {
-            hub_pids.push(pid);
+            hubs.push(identity);
         }
     }
-    hub_pids.sort_unstable();
-    hub_pids.dedup();
-    hub_pids
+    hubs
 }
 
-/// Sends `SIGTERM` to matching Antigravity Hub processes and optionally waits for exit
+/// Sends `SIGTERM` to kernel-verified Antigravity Hub processes and optionally waits for exit
 /// so orphaned Hubs cannot overwrite freshly written OAuth tokens in `~/.gemini/*` or Keychain.
 fn stop_antigravity_hubs(filter: Option<AntigravityClientKind>, wait_timeout: Duration) -> usize {
-    let hub_pids = collect_antigravity_hub_pids(filter);
-    if hub_pids.is_empty() {
+    let hubs = collect_antigravity_hub_identities(filter);
+    if hubs.is_empty() {
         return 0;
     }
-    for &pid in &hub_pids {
-        let _ = Command::new("/bin/kill")
-            .args(["-TERM", &pid.to_string()])
-            .output();
+    for hub in &hubs {
+        let _ = agent_watch_system::terminate_bound_process(hub);
     }
     if !wait_timeout.is_zero() {
         let started = Instant::now();
         while started.elapsed() < wait_timeout {
-            if hub_pids.iter().all(|&p| !pid_is_alive(p)) {
-                return hub_pids.len();
+            if hubs.iter().all(agent_watch_system::bound_lifetime_exited) {
+                return hubs.len();
             }
             thread::sleep(Duration::from_millis(100));
         }
-        // Orphaned headless Hub/sidecar helpers occasionally ignore SIGTERM after an
-        // in-place Squirrel.Mac update; finish with SIGKILL so they cannot keep
-        // `channel_inventory_incomplete` latched or overwrite refreshed tokens.
-        for &pid in &hub_pids {
-            if pid_is_alive(pid) {
-                let _ = Command::new("/bin/kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .output();
+        for hub in &hubs {
+            if !agent_watch_system::bound_lifetime_exited(hub) {
+                let _ = agent_watch_system::signal_bound_process(hub);
             }
         }
         let kill_started = Instant::now();
         while kill_started.elapsed() < Duration::from_millis(600) {
-            if hub_pids.iter().all(|&p| !pid_is_alive(p)) {
+            if hubs.iter().all(agent_watch_system::bound_lifetime_exited) {
                 break;
             }
             thread::sleep(Duration::from_millis(60));
         }
     }
-    hub_pids.len()
+    hubs.len()
 }
 
 fn record_antigravity_switch_audit_event(
@@ -2922,54 +3089,97 @@ fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+fn parse_safe_agy_extra_args(agy_binary: &Path, raw: Option<&str>) -> Vec<String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let agy_str = agy_binary.to_string_lossy();
+    let start = if tokens[0] == "agy" || tokens[0].ends_with("/agy") || tokens[0] == agy_str {
+        1
+    } else {
+        0
+    };
+    tokens[start..].iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn resolve_watch_engine_exe(watch_home: &Path) -> Option<PathBuf> {
+    if let Ok(cur) = std::env::current_exe() {
+        if cur
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "watch-engine" || n == "agent-watch-engine")
+        {
+            return Some(cur);
+        }
+    }
+    for candidate in [
+        watch_home.join("Library/Application Support/AgentWatch/runtime/watch-engine"),
+        PathBuf::from("/Applications/Agent Watch.app/Contents/Resources/watch-engine"),
+    ] {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn build_cli_shell_command(
+    watch_home: &Path,
     agy_binary: &Path,
     working_dir: &Path,
     custom_command: Option<&str>,
     isolated_home: Option<&Path>,
-) -> String {
+) -> Result<String> {
     let mut parts = Vec::new();
     parts.push(format!(
         "cd {}",
         shell_single_quote(&working_dir.to_string_lossy())
     ));
 
-    let invoke_cmd = custom_command
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && isolated_home.is_none())
-        .map(str::to_owned)
-        .or_else(|| {
-            if isolated_home.is_none() {
-                std::env::current_exe()
-                    .ok()
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n == "watch-engine")
-                    })
-                    .map(|engine| {
-                        format!(
-                            "{} launch --target antigravity-cli --apply",
-                            shell_single_quote(&engine.to_string_lossy())
-                        )
-                    })
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| shell_single_quote(&agy_binary.to_string_lossy()));
+    if let Some(raw) = custom_command.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '>' | '<' | '\n' | '\r')) {
+            return Err(agy_err(
+                "antigravity_cli_unsafe_custom_command",
+                "自定义 agy 启动参数不允许包含 Shell 管道或命令拼接符号，请仅填写 agy 参数",
+            ));
+        }
+    }
+    let engine = resolve_watch_engine_exe(watch_home).ok_or_else(|| {
+        agy_err(
+            "watch_engine_unavailable",
+            "未找到受控启动引擎 watch-engine，拒绝在 Seatbelt 沙盒外直接启动 agy",
+        )
+    })?;
+    let extra_args = parse_safe_agy_extra_args(agy_binary, custom_command);
+    let agy_q = shell_single_quote(&agy_binary.to_string_lossy());
+    let mut engine_cmd = format!(
+        "{} --home {} launch --target antigravity-cli --apply",
+        shell_single_quote(&engine.to_string_lossy()),
+        shell_single_quote(&watch_home.to_string_lossy()),
+    );
+    if !extra_args.is_empty() {
+        engine_cmd.push_str(" --");
+        for arg in &extra_args {
+            engine_cmd.push(' ');
+            engine_cmd.push_str(&shell_single_quote(arg));
+        }
+    }
 
     if let Some(iso_home) = isolated_home {
         let unset_clause = format!("unset {};", ISOLATED_CLI_UNSET_VARS.join(" "));
         let home_q = shell_single_quote(&iso_home.to_string_lossy());
         let gemini_q = shell_single_quote(&iso_home.join(".gemini").to_string_lossy());
         parts.push(format!(
-            "{unset_clause} HOME={home_q} USERPROFILE={home_q} GEMINI_HOME={gemini_q} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 exec {invoke_cmd}"
+            "{unset_clause} HOME={home_q} USERPROFILE={home_q} GEMINI_HOME={gemini_q} AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 ANTIGRAVITY_CLI_BIN={agy_q} exec {engine_cmd}"
         ));
     } else {
-        parts.push(invoke_cmd);
+        parts.push(format!("ANTIGRAVITY_CLI_BIN={agy_q} exec {engine_cmd}"));
     }
-    parts.join(" && ")
+    Ok(parts.join(" && "))
 }
 
 fn open_macos_terminal_with_command(
@@ -3038,7 +3248,7 @@ pub fn switch_account(
     }
 
     let resolved_passport_slot = {
-        let doc = load_vault(store);
+        let doc = load_vault_readonly(store);
         if let Some(idx) = find_account_index_by_slot_or_id(&doc.accounts, target_id) {
             doc.accounts[idx].slot.clone()
         } else {
@@ -3046,7 +3256,6 @@ pub fn switch_account(
         }
     };
 
-    // ==================== STAGE 1: 先检查环境门禁与账号专属护照 ====================
     preflight_gate()?;
     crate::slot_passport_store::verify_quiet_switch_slot_passport_gate(
         store,
@@ -3124,9 +3333,6 @@ pub fn switch_account(
     if found_idx.is_none() {
         let upper_slot = target_id.to_ascii_uppercase();
         if slot_letter_to_index(&upper_slot).is_some() {
-            // Empty letter slot (`C`, `D`, `E`...) -> Auto-archive any unassigned live login first
-            // into another free slot so zero existing credentials are ever lost, then prepare fresh
-            // clean credentials + fresh 4-tuple device fingerprint for logging into a new account!
             let live_before = observe_live_antigravity_readonly(home, now_secs);
             if let Some(ref obs) = live_before {
                 if find_matching_account_index(&doc.accounts, obs).is_some() {
@@ -3180,23 +3386,16 @@ pub fn switch_account(
                     }
                 }
             }
-            if matches!(
-                opts.client,
-                AntigravityClientKind::Desktop | AntigravityClientKind::Ide
-            ) {
-                graceful_quit_target_client(opts.client, &client_status.running_pids)?;
+            let (pre_desktop_pids, pre_ide_pids, _) = collect_running_client_pids();
+            if !pre_desktop_pids.is_empty() {
+                graceful_quit_target_client(AntigravityClientKind::Desktop, &pre_desktop_pids)?;
             }
-            let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
-            if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
-                let _ = stop_antigravity_hubs(None, Duration::from_millis(2000));
-            } else if matches!(
-                opts.client,
-                AntigravityClientKind::Desktop | AntigravityClientKind::Ide
-            ) {
-                let _ = stop_antigravity_hubs(Some(opts.client), Duration::from_millis(1500));
+            if !pre_ide_pids.is_empty() {
+                graceful_quit_target_client(AntigravityClientKind::Ide, &pre_ide_pids)?;
             }
+            let _ = stop_antigravity_hubs(None, Duration::from_millis(2000));
             let fresh_fp = AntigravityDeviceFingerprint::fresh();
-            clear_shared_credentials_for_fresh_login(home, &fresh_fp)?;
+            clear_shared_credentials_for_fresh_login(home)?;
             doc.current_account_id = None;
             doc.pending_fresh_slot = Some(upper_slot.clone());
             doc.pending_fresh_fingerprint = Some(fresh_fp);
@@ -3222,11 +3421,12 @@ pub fn switch_account(
                     }
                     AntigravityClientKind::Cli => {
                         let cmd_str = build_cli_shell_command(
+                            home,
                             Path::new(&client_status.resolved_path),
                             &work_dir,
                             opts.custom_command.as_deref(),
                             None,
-                        );
+                        )?;
                         let _ = open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref())?;
                     }
                 }
@@ -3255,18 +3455,37 @@ pub fn switch_account(
         .map(|i| doc.accounts[i].clone())
         .ok_or_else(|| agy_err("account_not_found", "未找到目标 Antigravity 槽位账号"))?;
 
-    // ==================== STAGE 2: 再替换登录信息与独立指纹 ====================
     if opts.client == AntigravityClientKind::Cli && opts.isolated_cli {
         let iso_home = prepare_isolated_cli_profile(store, &target_account, now_secs)?;
         save_vault(store, &doc)?;
         drop(_op);
         let cmd_str = build_cli_shell_command(
+            home,
             Path::new(&client_status.resolved_path),
             &work_dir,
-            None,
+            opts.custom_command.as_deref(),
             Some(&iso_home),
-        );
-        // ==================== STAGE 3 (Isolated CLI): 最后打开独立容器终端 ====================
+        )?;
+        if opts.copy_only {
+            record_antigravity_switch_audit_event(
+                store,
+                opts.client,
+                &target_account.slot,
+                false,
+                "ok",
+                None,
+            );
+            let mut st = status(store)?;
+            st["launched"] = json!(false);
+            st["isolated_cli"] = json!(true);
+            st["copied_command"] = json!(cmd_str);
+            st["client"] = json!("cli");
+            st["message"] = json!(format!(
+                "已为槽位 {} ({}) 生成 Seatbelt 受控独立容器 agy 启动命令",
+                target_account.slot, target_account.email
+            ));
+            return Ok(st);
+        }
         let opened_term =
             open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref())?;
         record_antigravity_switch_audit_event(
@@ -3289,20 +3508,38 @@ pub fn switch_account(
         return Ok(st);
     }
 
-    // Auto write-back any rotated live token for the previous account before overwriting
     let live_before = observe_live_antigravity_readonly(home, now_secs);
     let _ = auto_write_back_if_needed(&mut doc, live_before.as_ref(), now_secs);
 
-    if matches!(opts.client, AntigravityClientKind::Desktop | AntigravityClientKind::Ide)
-        && opts.launch
-        && !client_status.running_pids.is_empty()
-    {
-        graceful_quit_target_client(opts.client, &client_status.running_pids)?;
+    let (pre_desktop_pids, pre_ide_pids, pre_cli_pids) = collect_running_client_pids();
+    if !opts.launch && !opts.copy_only {
+        let sibling_running = match opts.client {
+            AntigravityClientKind::Desktop => !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty(),
+            AntigravityClientKind::Ide => !pre_desktop_pids.is_empty() || !pre_cli_pids.is_empty(),
+            AntigravityClientKind::Cli => !pre_desktop_pids.is_empty() || !pre_ide_pids.is_empty(),
+        };
+        if sibling_running {
+            return Err(agy_err(
+                "antigravity_sibling_client_running",
+                "检测到另一共享凭据客户端正在运行，为防止跨端账号脑裂，请先关闭另一客户端或使用标准切换启动",
+            ));
+        }
+        if !opts.hot_reload && (!pre_desktop_pids.is_empty() || !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty()) {
+            return Err(agy_err(
+                "antigravity_client_running",
+                "检测到共享凭据客户端正在运行，请先退出运行中客户端或使用「热重载」切换",
+            ));
+        }
+    }
+    if opts.launch {
+        if !pre_desktop_pids.is_empty() {
+            graceful_quit_target_client(AntigravityClientKind::Desktop, &pre_desktop_pids)?;
+        }
+        if !pre_ide_pids.is_empty() {
+            graceful_quit_target_client(AntigravityClientKind::Ide, &pre_ide_pids)?;
+        }
     }
 
-    // Clean up orphaned background Hub processes (`agy --hub` / `language_server ... hub`) BEFORE
-    // publishing new credentials whenever no Desktop/IDE window is open (or for the target client
-    // that was just quit), preventing background Hubs from writing stale tokens back over ours.
     let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
     let hubs_cleaned_before = if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
         stop_antigravity_hubs(None, Duration::from_millis(2000))
@@ -3345,14 +3582,14 @@ pub fn switch_account(
     save_vault(store, &doc)?;
     drop(_op);
 
-    // ==================== STAGE 3: 最后按所选客户端启动 / 热重载 / 复制命令 ====================
     if opts.client == AntigravityClientKind::Cli && opts.copy_only {
         let cmd_str = build_cli_shell_command(
+            home,
             Path::new(&client_status.resolved_path),
             &work_dir,
             opts.custom_command.as_deref(),
             None,
-        );
+        )?;
         record_antigravity_switch_audit_event(
             store,
             opts.client,
@@ -3458,11 +3695,12 @@ pub fn switch_account(
         }
         AntigravityClientKind::Cli => {
             let cmd_str = build_cli_shell_command(
+                home,
                 Path::new(&client_status.resolved_path),
                 &work_dir,
                 opts.custom_command.as_deref(),
                 None,
-            );
+            )?;
             let opened_term =
                 match open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref()) {
                     Ok(t) => t,
@@ -3497,5 +3735,90 @@ pub fn switch_account(
             ));
             Ok(st)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Paths;
+
+    #[test]
+    fn cli_shell_command_places_env_assignments_before_exec_and_isolates_slots() {
+        let temp_home = std::env::temp_dir().join(format!("cw-agy-cli-test-{}", Uuid::new_v4()));
+        let engine_dir = temp_home.join("Library/Application Support/AgentWatch/runtime");
+        fs::create_dir_all(&engine_dir).unwrap();
+        let mock_engine = engine_dir.join("watch-engine");
+        fs::write(&mock_engine, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&mock_engine, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let agy_bin = temp_home.join(".local/bin/agy");
+        fs::create_dir_all(agy_bin.parent().unwrap()).unwrap();
+        fs::write(&agy_bin, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let regular_cmd =
+            build_cli_shell_command(&temp_home, &agy_bin, &temp_home, Some("chat"), None).unwrap();
+        assert!(regular_cmd.contains("ANTIGRAVITY_CLI_BIN="));
+        assert!(!regular_cmd.contains("exec ANTIGRAVITY_CLI_BIN="));
+        let pos_env = regular_cmd.find("ANTIGRAVITY_CLI_BIN=").unwrap();
+        let pos_exec = regular_cmd.find(" exec ").unwrap();
+        assert!(pos_env < pos_exec);
+
+        let store = StateStore::new(Paths::new(&temp_home).unwrap());
+        let acct_a = AntigravityStoredAccount {
+            id: "acct-a".into(),
+            slot: "A".into(),
+            email: "a@example.com".into(),
+            name: None,
+            notes: None,
+            plan_type: None,
+            access_token: "ya29.a".into(),
+            refresh_token: "1//a".into(),
+            expiry_timestamp: 1_900_000_000,
+            id_token: None,
+            granted_scopes: None,
+            project_id: None,
+            is_gcp_tos: None,
+            unified_oauth: true,
+            fingerprint: AntigravityDeviceFingerprint::fresh(),
+            source: "test".into(),
+            created_at: 1,
+            last_switched_at: None,
+            updated_at: 1,
+        };
+        let mut acct_b = acct_a.clone();
+        acct_b.id = "acct-b".into();
+        acct_b.slot = "B".into();
+        acct_b.email = "b@example.com".into();
+        let doc = AntigravityVaultDoc {
+            schema: 2,
+            current_account_id: Some("acct-a".into()),
+            accounts: vec![acct_a.clone(), acct_b.clone()],
+            ..Default::default()
+        };
+        save_vault(&store, &doc).unwrap();
+
+        let iso_a = prepare_isolated_cli_profile(&store, &acct_a, 1_800_000_000).unwrap();
+        let iso_b = prepare_isolated_cli_profile(&store, &acct_b, 1_800_000_000).unwrap();
+        let iso_cmd =
+            build_cli_shell_command(&temp_home, &agy_bin, &temp_home, None, Some(&iso_b)).unwrap();
+        assert!(!iso_cmd.contains("exec ANTIGRAVITY_CLI_BIN="));
+        assert!(iso_cmd.find("ANTIGRAVITY_CLI_BIN=").unwrap() < iso_cmd.find(" exec ").unwrap());
+
+        assert_eq!(
+            resolve_isolated_cli_slot_from_env_home(&temp_home, Some(&iso_b)).as_deref(),
+            Some("B")
+        );
+        let denies = crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
+            agent_watch_core::processes::LaunchTarget::AntigravityCli,
+            false,
+            &temp_home,
+            Some("B"),
+        );
+        assert!(denies.contains(&iso_a.to_string_lossy().into_owned()));
+        assert!(!denies.contains(&iso_b.to_string_lossy().into_owned()));
+
+        let _ = fs::remove_dir_all(&temp_home);
     }
 }

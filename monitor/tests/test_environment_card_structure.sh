@@ -12,7 +12,7 @@ rg -Fq 'Text(tr("数据源状态"))' "$PAGE"
 [[ $(rg -F 'Text("本次查询失败："' "$PAGE" | wc -l | tr -d ' ') == 0 ]]
 [[ $(rg -F 'detail("本次查询失败", error)' "$PAGE" | wc -l | tr -d ' ') == 1 ]]
 # GeoIP city/region is distinct from the ASN's RIR registration and the device's position.
-[[ $(rg -F 'Label("IP 归属地区：" + location' "$PAGE" | wc -l | tr -d ' ') == 1 ]]
+[[ $(rg -F 'Label(tr("IP 归属地区：") + location' "$PAGE" | wc -l | tr -d ' ') == 1 ]]
 [[ $(rg -F 'IP 注册地（Net.Coffee）' "$PAGE" | wc -l | tr -d ' ') == 0 ]]
 # Every raw row reaches the same evidence tile through either attention or its section.
 rg -Fq 'AtlasCheckGroups(rows: result.rows, historical: historical)' "$PAGE"

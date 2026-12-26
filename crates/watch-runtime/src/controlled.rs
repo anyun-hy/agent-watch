@@ -52,6 +52,13 @@ pub trait DesktopSystem {
     fn now(&self) -> f64;
     fn monotonic(&self) -> Duration;
     fn wait(&mut self, duration: Duration);
+    fn live_local_facts(
+        &mut self,
+        _config: &agent_watch_core::config::Config,
+    ) -> Result<Option<Value>> {
+        Ok(None)
+    }
+    fn record_verified_cli_proxy(&mut self, _proxy_url: Option<String>) {}
     fn full_audit(&mut self) -> Result<Value>;
     fn egress(&mut self) -> Value;
     fn backend_healthy(&mut self) -> Result<bool>;

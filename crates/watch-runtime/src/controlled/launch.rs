@@ -300,6 +300,7 @@ impl Controller {
     fn re_evaluate_launch_audit_for_target(
         &self,
         source_audit: &Value,
+        live_local_override: Option<&Value>,
         target: LaunchTarget,
         base_config: &agent_watch_core::config::Config,
         effective_config: &agent_watch_core::config::Config,
@@ -307,8 +308,8 @@ impl Controller {
         passport: Option<&agent_watch_core::slot_passport::SlotEnvironmentPassport>,
         now: f64,
     ) -> Result<Option<Value>> {
-        let Some(local_raw) = source_audit
-            .pointer("/display_facts/local")
+        let Some(local_raw) = live_local_override
+            .or_else(|| source_audit.pointer("/display_facts/local"))
             .filter(|v| v.is_object())
         else {
             return Ok(None);
@@ -377,6 +378,31 @@ impl Controller {
         let receipts = ReceiptStore {
             storage: self.storage.clone(),
         };
+        let (dns_receipt, webrtc_receipt) = receipts.probe_receipts();
+        let receipt_within_launch_window = |receipt: &Value, stamp_key: &str, ttl: f64| -> bool {
+            let within_short_ttl = receipt[stamp_key]
+                .as_f64()
+                .is_some_and(|at| (-5.0..=ttl).contains(&(now - at)));
+            within_short_ttl
+                || agent_watch_core::receipts::network_reusable_within(
+                    receipt,
+                    &context,
+                    observed_ip.as_deref(),
+                    now,
+                    agent_watch_core::receipts::NETWORK_REUSE_LAUNCH_MAX_AGE,
+                )
+        };
+        if !receipt_within_launch_window(
+            &dns_receipt,
+            "finished_at",
+            agent_watch_core::receipts::DNS_LAUNCH_TTL,
+        ) || !receipt_within_launch_window(
+            &webrtc_receipt,
+            "sampled_at",
+            agent_watch_core::receipts::DNS_DISPLAY_TTL,
+        ) {
+            return Ok(None);
+        }
         online["dns"] = receipts.dns_status_for_network(
             &context,
             observed_ip.as_deref(),
@@ -610,6 +636,12 @@ impl Controller {
                 let (probe_egress, probe_now) = if let Some(live_egress) = daemon_live_egress {
                     (live_egress, pre_now)
                 } else {
+                    system.record_verified_cli_proxy(
+                        cached
+                            .pointer("/display_facts/local/verified_proxy_url")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    );
                     let egress = system.egress();
                     let now = system.now();
                     (egress, now)
@@ -643,17 +675,39 @@ impl Controller {
                                 .is_none_or(|cached_up| live_up == cached_up)
                         });
                 if same_egress_and_context {
-                    if let Ok(Some(re_evaluated)) = self.re_evaluate_launch_audit_for_target(
-                        &cached,
-                        target,
-                        base_cfg,
-                        eff_cfg,
-                        base_policy,
-                        passport.as_ref(),
-                        probe_now,
-                    ) {
-                        if re_evaluated["ready"] == Value::Bool(true) {
-                            reused_fast_path = Some((re_evaluated, probe_egress, probe_now));
+                    let (fresh_local, local_context_matches) = match system.live_local_facts(base_cfg) {
+                        Ok(Some(loc)) => {
+                            let live_ctx = loc["context_id"]
+                                .as_str()
+                                .or_else(|| loc["context"].as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let ok = live_ctx == cached["context_id"].as_str();
+                            (Some(loc), ok)
+                        }
+                        Ok(None) => (None, true),
+                        Err(_) => (None, false),
+                    };
+                    if local_context_matches {
+                        if let Ok(Some(re_evaluated)) = self.re_evaluate_launch_audit_for_target(
+                            &cached,
+                            fresh_local.as_ref(),
+                            target,
+                            base_cfg,
+                            eff_cfg,
+                            base_policy,
+                            passport.as_ref(),
+                            probe_now,
+                        ) {
+                            if re_evaluated["ready"] == Value::Bool(true) {
+                                system.record_verified_cli_proxy(
+                                    re_evaluated
+                                        .pointer("/display_facts/local/verified_proxy_url")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
+                                );
+                                reused_fast_path = Some((re_evaluated, probe_egress, probe_now));
+                            }
                         }
                     }
                 }
@@ -670,6 +724,7 @@ impl Controller {
                 if let Some((ref base_cfg, ref eff_cfg, ref base_policy)) = loaded_cfg {
                     if let Ok(Some(re_evaluated)) = self.re_evaluate_launch_audit_for_target(
                         &full,
+                        None,
                         target,
                         base_cfg,
                         eff_cfg,

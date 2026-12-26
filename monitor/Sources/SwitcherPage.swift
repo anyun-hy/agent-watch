@@ -842,7 +842,7 @@ struct SwitcherPage: View {
                     Label(tr("悬停任意行查看完整依据 · 点击固定 · Esc 关闭"), systemImage: "cursorarrow")
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                     Spacer(minLength: 8)
-                    DisclosureGroup("检测范围与数据来源说明") {
+                    DisclosureGroup(tr("检测范围与数据来源说明")) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(tr(result.message)).padding(.top, 4)
                             Text(tr("本次检测并发核验出口、DNS、STUN 与服务响应，不携带账号凭据，也不篡改用户存档配置。"))
@@ -1160,18 +1160,21 @@ struct SwitcherPage: View {
                         .font(WatchTypography.bodyStrong)
                         .lineLimit(1)
                     Text(tr(slotPill.text))
-                        .font(WatchTypography.small.weight(.semibold))
+                        .font(WatchTypography.smallStrong)
+                        .monospacedDigit()
                         .foregroundStyle(slotPill.color)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(slotPill.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            (slotPill.color == p.mint ? Palette.hex(0x28CD41) : slotPill.color).opacity(0.16),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(slotPill.color.opacity(0.32), lineWidth: 0.7)
+                        )
                     if let planType, !planType.isEmpty {
-                        Text(planType)
-                            .font(WatchTypography.monoMicro.weight(.semibold))
-                            .foregroundStyle(p.blue)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(p.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+                        PlanTierBadge(plan: planType, p: p)
                     }
                     Spacer(minLength: 4)
                     Badge(text: protectionBadge.text, color: protectionBadge.color)
@@ -1180,7 +1183,7 @@ struct SwitcherPage: View {
                 HStack(spacing: 6) {
                     if let rawEmail, !rawEmail.isEmpty {
                         Text(Self.maskAccountIdentifier(rawEmail))
-                            .font(WatchTypography.monoSmall)
+                            .font(WatchTypography.caption)
                             .foregroundStyle(p.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -1202,7 +1205,7 @@ struct SwitcherPage: View {
 
                     if let passport, passport.enabled {
                         Text("· \(passport.bound_country)")
-                            .font(WatchTypography.monoMicro)
+                            .font(WatchTypography.smallStrong)
                             .foregroundStyle(p.mint)
                             .lineLimit(1)
                     }
@@ -1215,10 +1218,10 @@ struct SwitcherPage: View {
                         .lineLimit(1)
                 }
             }
-            .padding(10)
+            .padding(10.5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9.5, style: .continuous).strokeBorder(p.border, lineWidth: 0.75))
             .contentShape(Rectangle())
         }
         .buttonStyle(WatchPressButtonStyle())
@@ -1427,9 +1430,11 @@ struct SwitcherPage: View {
                     let targetLocale = EnvironmentRegionCatalog.defaultLocale(for: liveCC)
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.right.circle.fill").foregroundStyle(p.blue)
-                        Text(tr("当前实测出口已变为 \(EnvironmentRegionCatalog.flag(for: liveCC)) \(liveName) (\(liveCC))"
-                             + (liveTZ.isEmpty ? "" : " · 时区 \(savedTZ) → \(liveTZ)")
-                             + " · 格式 \(savedLocale) → \(targetLocale)"))
+                        Text(
+                            liveTZ.isEmpty
+                                ? tr("当前实测出口已变为 \(EnvironmentRegionCatalog.flag(for: liveCC)) \(liveName) (\(liveCC)) · 格式 \(savedLocale) → \(targetLocale)")
+                                : tr("当前实测出口已变为 \(EnvironmentRegionCatalog.flag(for: liveCC)) \(liveName) (\(liveCC)) · 时区 \(savedTZ) → \(liveTZ) · 格式 \(savedLocale) → \(targetLocale)")
+                        )
                             .font(WatchTypography.small)
                             .foregroundStyle(p.text)
                     }
@@ -1450,9 +1455,12 @@ struct SwitcherPage: View {
                 } else if ipNeedsConfirm || vpnDrifted {
                     HStack(spacing: 8) {
                         Image(systemName: "info.circle.fill").foregroundStyle(p.amber)
-                        Text(tr(ipNeedsConfirm
-                             ? "当前实测出口 IP 为 \(liveIP)" + (savedIP.map { "（原基准 \($0)）" } ?? "") + "，设为常用出口基准后即更新确认记录。"
-                             : "检测到外部 VPN 节点或分组与旧基准偏移，设为常用出口基准即可同步当前生效节点。"))
+                        Text(
+                            ipNeedsConfirm
+                                ? (savedIP.map { tr("当前实测出口 IP 为 \(liveIP)（原基准 \($0)），设为常用出口基准后即更新确认记录。") }
+                                    ?? tr("当前实测出口 IP 为 \(liveIP)，设为常用出口基准后即更新确认记录。"))
+                                : tr("检测到外部 VPN 节点或分组与旧基准偏移，设为常用出口基准即可同步当前生效节点。")
+                        )
                             .font(WatchTypography.small)
                             .foregroundStyle(p.text)
                     }
@@ -1889,7 +1897,7 @@ struct SwitcherPage: View {
                                     Badge(text: "Seatbelt 网关 127.0.0.1:1023", color: p.blue)
                                 }
                             }
-                            DisclosureGroup("展开守护服务控制与原版保镖状态") {
+                            DisclosureGroup(tr("展开守护服务控制与原版保镖状态")) {
                                 LazyVGrid(columns: columns, spacing: 10) {
                                     ForEach(result.services) { service in
                                         serviceCard(service, stale: stale)
@@ -1901,7 +1909,7 @@ struct SwitcherPage: View {
                         }
                     }
                 } else {
-                    Text(store.busy ? "正在读取后台…" : "尚无后台状态，请刷新。")
+                    Text(tr(store.busy ? "正在读取后台…" : "尚无后台状态，请刷新。"))
                         .font(WatchTypography.caption).foregroundStyle(p.secondary).padding(.vertical, 4)
                 }
 
@@ -1915,7 +1923,7 @@ struct SwitcherPage: View {
                             if idx > 0 { Divider() }
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    BrandLogo(brand: product == .claude ? .claude : .chatgpt, size: 13)
+                                    BrandLogo(brand: product.brand, size: 13)
                                     Text(tr("\(product.graphDesktopTitle) · Dock 官方原版图标自动进沙箱"))
                                         .font(WatchTypography.small.weight(.semibold))
                                         .foregroundStyle(p.text)
@@ -1960,7 +1968,7 @@ struct SwitcherPage: View {
                     Text(tr(summary)).font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
                 if let desired = service.desired {
-                    Text(tr("保存设置：" + (desired ? "开启" : "关闭") + " · 实际状态见回读结果"))
+                    Text(desired ? tr("保存设置：开启 · 实际状态见回读结果") : tr("保存设置：关闭 · 实际状态见回读结果"))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                 }
                 if let successful = service.last_success_at {
@@ -2514,18 +2522,18 @@ struct EnvironmentCheckTile: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 !stale && row.state == "fail"
-                    ? p.red.opacity(0.06)
-                    : (!stale && row.state == "warn" ? p.amber.opacity(0.055) : p.elevated.opacity(0.62)),
+                    ? p.red.opacity(0.07)
+                    : (!stale && row.state == "warn" ? p.amber.opacity(0.065) : p.elevated.opacity(p.dark ? 0.65 : 0.88)),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
             .overlay {
-                if !stale && (row.state == "fail" || row.state == "warn") {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(
-                            row.state == "fail" ? p.red.opacity(0.34) : p.amber.opacity(0.30),
-                            lineWidth: 0.5
-                        )
-                }
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(
+                        !stale && row.state == "fail"
+                            ? p.red.opacity(0.36)
+                            : (!stale && row.state == "warn" ? p.amber.opacity(0.32) : p.border.opacity(0.65)),
+                        lineWidth: !stale && (row.state == "fail" || row.state == "warn") ? 0.75 : 0.55
+                    )
             }
             .contentShape(Rectangle())
         }
@@ -2745,7 +2753,7 @@ private struct EnvironmentIPQualitySummary: View {
                         Badge(text: typeBadge, color: isResidential == true ? p.mint : p.blue)
                     }
                     Spacer()
-                    Text(store.isRunning ? "评估中…" : report == nil ? "待评估" : fresh ? "本轮实测" : "缓存资料")
+                    Text(tr(store.isRunning ? "评估中…" : report == nil ? "待评估" : fresh ? "本轮实测" : "缓存资料"))
                         .font(WatchTypography.small).foregroundStyle(p.secondary)
                     PageLink(title: "打开网络全景诊断", p: p) { openIPScore(ip) }
                 }

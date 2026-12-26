@@ -59,7 +59,7 @@ struct ManagedEntryReadonlyStrip: View {
                 if hasUnmanagedRunning {
                     Badge(text: "检测到未受控实例", color: p.amber)
                 }
-                Text(tr("· " + report.status_label))
+                Text("· " + tr(report.status_label))
                     .font(WatchTypography.small).foregroundStyle(p.secondary)
                     .lineLimit(1)
             } else {
@@ -794,12 +794,14 @@ struct ConnectionGraphView: View {
             HStack(spacing: 7) {
                 if compactToolbar {
                     Text(tr("\(sampleText) · \(countText)"))
-                        .font(WatchTypography.monoSmall)
+                        .font(WatchTypography.small)
+                        .monospacedDigit()
                         .foregroundStyle(p.secondary)
                     Spacer(minLength: 4)
                 } else {
                     Text(tr("\(sampleText) · \(countText)"))
-                        .font(WatchTypography.monoSmall)
+                        .font(WatchTypography.small)
+                        .monospacedDigit()
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                 }
@@ -1569,19 +1571,29 @@ struct ConnectionGraphView: View {
     }
 
     private func statusDot(tone: TopologyVisualTone) -> some View {
-        Circle()
-            .fill(toneColor(tone).opacity(tone == .idleDashed ? 0.45 : 0.95))
-            .frame(width: 6, height: 6)
+        let dotColor = tone == .litConfirmed ? p.mintIndicator : toneColor(tone)
+        return Circle()
+            .fill(dotColor.opacity(tone == .idleDashed ? 0.45 : 0.98))
+            .frame(width: 6.5, height: 6.5)
     }
 
     private func miniPill(text: String, color: Color) -> some View {
-        Text(tr(text))
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+        let isGreen = color == p.mint
+        return Text(tr(text))
+            .font(.system(size: 10.5, weight: .semibold))
+            .monospacedDigit()
             .lineLimit(1)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
             .foregroundStyle(color)
-            .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
+            .background(
+                (isGreen ? p.mintIndicator : color).opacity(0.16),
+                in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .strokeBorder((isGreen ? Palette.hex(0x16A34A) : color).opacity(0.34), lineWidth: 0.65)
+            )
     }
 
     @ViewBuilder
@@ -1592,17 +1604,17 @@ struct ConnectionGraphView: View {
         let borderColor: Color = {
             if isActiveFilter { return p.blue }
             switch tone {
-            case .warningAmber: return p.amber.opacity(0.55)
-            case .cutoffRed: return p.red.opacity(0.60)
+            case .warningAmber: return p.amber.opacity(0.60)
+            case .cutoffRed: return p.red.opacity(0.65)
             case .litConfirmed:
-                return isInspected ? p.blue.opacity(0.45) : p.mint.opacity(p.dark ? 0.34 : 0.24)
+                return isInspected ? p.blue.opacity(0.55) : p.mintIndicator.opacity(p.dark ? 0.48 : 0.55)
             case .standbyBlue, .historicalBlue:
-                return isInspected ? p.blue.opacity(0.45) : p.blue.opacity(0.22)
+                return isInspected ? p.blue.opacity(0.55) : p.blue.opacity(0.30)
             case .idleDashed:
-                return isInspected ? p.blue.opacity(0.45) : p.borderStrong.opacity(0.65)
+                return isInspected ? p.blue.opacity(0.50) : p.borderStrong.opacity(0.75)
             }
         }()
-        let lineWidth: CGFloat = isActiveFilter ? 1.5 : (isAlertTone ? 1.1 : (tone == .idleDashed ? 0.8 : 0.75))
+        let lineWidth: CGFloat = isActiveFilter ? 1.5 : (isAlertTone ? 1.15 : (tone == .litConfirmed ? 0.95 : 0.8))
         let fillTint: Color = {
             if isActiveFilter { return p.dark ? p.blue.opacity(0.14) : p.surface }
             if tone == .cutoffRed { return p.dark ? p.red.opacity(0.10) : p.surface }
@@ -1677,7 +1689,7 @@ struct ConnectionGraphView: View {
     }
 
     private func archivedPath(_ sample: GraphPathSample) -> some View {
-        DisclosureGroup("查看已归档的上次路径") {
+        DisclosureGroup(tr("查看已归档的上次路径")) {
             VStack(alignment: .leading, spacing: 4) {
                 let flow = sample.flow
                 let source = flow.flatMap { item in sample.processes.first(where: { $0.pid == item.pid }) }

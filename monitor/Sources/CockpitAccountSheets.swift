@@ -404,6 +404,7 @@ struct UnifiedProductAccountCard: View {
     @State private var resettingCLISlotID: String?
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
+    @State private var openConfigAfterHealthDismiss = false
     @State private var savingSlotID: String?
     @State private var switchingSlotID: String?
     @State private var localNotice: String?
@@ -562,7 +563,7 @@ struct UnifiedProductAccountCard: View {
     }
 
     private var productSurfaceCard: some View {
-        Surface(p, padding: 14) {
+        Surface(p, padding: 14, fill: p.containerTray) {
             VStack(alignment: .leading, spacing: 11) {
                 engineerHeaderBar
                 reconcileOrConflictBanner
@@ -685,6 +686,7 @@ struct UnifiedProductAccountCard: View {
                                 await ensureAccountSettingsReady(store)
                                 await store.perform(["account", "recover", "--apply"])
                                 await store.refreshChatGPTAccounts()
+                                await store.refreshAntigravityAccounts()
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -742,16 +744,22 @@ struct UnifiedProductAccountCard: View {
                 .watchDisplayEnvironment()
             }
         }
-        .sheet(isPresented: $showHealthSheet) {
+        .sheet(
+            isPresented: $showHealthSheet,
+            onDismiss: {
+                if openConfigAfterHealthDismiss {
+                    openConfigAfterHealthDismiss = false
+                    showConfigSheet = true
+                }
+            }
+        ) {
             ProductHealthCheckSheet(
                 product: product,
                 store: store,
                 p: p,
                 onOpenConfig: {
+                    openConfigAfterHealthDismiss = true
                     showHealthSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        showConfigSheet = true
-                    }
                 },
                 onClose: { showHealthSheet = false }
             )
@@ -1118,7 +1126,7 @@ struct UnifiedProductAccountCard: View {
 
             let bannerDetail: String = {
                 if isExternalLocked {
-                    return "原版切换器当前持有操作锁，请等待其操作完成后点击「重新核对」。"
+                    return tr("原版切换器当前持有操作锁，请等待其操作完成后点击「重新核对」。")
                 }
                 var lines: [String] = []
                 if let conflict {
@@ -1558,16 +1566,22 @@ private struct CockpitSlotCard: View {
             // Layer 1: Slot Letter + Account Email/ID + Plan Tier + Status Pill
             HStack(alignment: .center, spacing: 8) {
                 Text(verbatim: slot.id)
-                    .font(WatchTypography.mono.weight(.bold))
+                    .font(WatchTypography.bodyStrong)
                     .foregroundStyle(isCurrentActive ? p.onAccent : (hasAccountIdentity ? p.text : p.secondary))
                     .frame(width: 25, height: 25)
                     .background(
-                        isCurrentActive ? p.accentBadgeFill : (hasAccountIdentity ? p.elevated : p.elevated.opacity(0.6)),
+                        isCurrentActive ? p.accentBadgeFill : p.elevated,
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
+                    .overlay {
+                        if !isCurrentActive {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(p.border, lineWidth: 0.65)
+                        }
+                    }
 
                 Text(displayAccountIdentity)
-                    .font(hasAccountIdentity ? WatchTypography.monoSmall.weight(.semibold) : WatchTypography.captionStrong)
+                    .font(WatchTypography.bodyStrong)
                     .foregroundStyle(hasAccountIdentity ? p.text : p.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1576,19 +1590,13 @@ private struct CockpitSlotCard: View {
                 Spacer(minLength: 4)
 
                 if let plan = slot.plan_type, !plan.isEmpty {
-                    Text(plan)
-                        .font(WatchTypography.monoSmall.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(p.border.opacity(0.6), lineWidth: 0.5))
+                    PlanTierBadge(plan: plan, p: p)
                 }
 
                 Badge(text: statusTag.text, color: statusTag.color)
             }
 
-            // Layer 2: Monospace Engineer Telemetry Box (Device FP · Cache Bucket · CLI Sync + Slot Passport)
+            // Layer 2: Engineer Telemetry Well (Device FP in SF Mono · Cache Bucket & CLI Sync in SF Pro + Slot Passport)
             VStack(alignment: .leading, spacing: 5) {
                 let bucket = cacheBucketStatus
                 let cliInfo = cliSyncDisplay
@@ -1596,23 +1604,30 @@ private struct CockpitSlotCard: View {
                     Text(fingerprintDisplay)
                         .font(WatchTypography.monoSmall.weight(.medium))
                         .foregroundStyle(hasAccountIdentity ? p.text : p.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .help(tr("本槽位独立设备指纹（\(product == .claude ? "ant-did / ccd-ids / CLI userID" : "installation_id / executor_id")）"))
 
                     Text("·")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary.opacity(0.6))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.tertiary)
 
                     Text(tr("缓存:\(bucket.text)"))
-                        .font(WatchTypography.monoSmall)
+                        .font(WatchTypography.small)
                         .foregroundStyle(bucket.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(tr("缓存:\(bucket.text)"))
 
                     Text("·")
-                        .font(WatchTypography.monoSmall)
-                        .foregroundStyle(p.secondary.opacity(0.6))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.tertiary)
 
                     Text(tr(cliInfo.text))
-                        .font(WatchTypography.monoSmall.weight(cliInfo.isMismatch ? .semibold : .regular))
+                        .font(WatchTypography.small.weight(cliInfo.isMismatch || cliInfo.color == p.amber ? .semibold : .regular))
                         .foregroundStyle(cliInfo.color)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .help(slot.cli_account_label ?? tr(cliInfo.text))
 
                     if cliInfo.isMismatch {
@@ -1620,9 +1635,11 @@ private struct CockpitSlotCard: View {
                             onResetSlotCLI(slot.id)
                         } label: {
                             Text(tr(isResettingCLIThisSlot ? "重置中…" : "重置 CLI"))
-                                .font(WatchTypography.small.weight(.semibold))
+                                .font(WatchTypography.smallStrong)
                                 .foregroundStyle(p.red)
+                                .lineLimit(1)
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                         .buttonStyle(.borderless)
                         .disabled(isBusy)
                         .help(tr("仅清理本槽位独立桶的 CLI 登录令牌（桌面端登录与对话历史完整保留）"))
@@ -1633,9 +1650,13 @@ private struct CockpitSlotCard: View {
 
                 passportRow
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(p.elevated.opacity(0.48), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 7.5)
+            .background(p.elevated, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(p.border.opacity(0.75), lineWidth: 0.6)
+            )
 
             // Layer 3: Crisp Horizontal Action Bar + `⋯` Overflow Menu
             HStack(alignment: .center, spacing: 6) {
@@ -1646,25 +1667,33 @@ private struct CockpitSlotCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            hasAccountIdentity ? p.surface : p.elevated.opacity(0.65),
-            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-        )
+        .background {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(hasAccountIdentity ? p.surface : p.elevated.opacity(p.dark ? 0.55 : 0.72))
+                .overlay {
+                    if isCurrentActive {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(p.blue.opacity(p.dark ? 0.08 : 0.025))
+                    }
+                }
+        }
         .overlay {
             if hasAccountIdentity {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .strokeBorder(
-                        isCurrentActive ? p.blue.opacity(0.65) : p.border,
-                        lineWidth: isCurrentActive ? 1.25 : 0.6
+                        isCurrentActive ? p.blue : p.border,
+                        lineWidth: isCurrentActive ? 1.5 : 0.85
                     )
             } else {
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(p.borderStrong.opacity(0.6), style: StrokeStyle(lineWidth: 0.75, dash: [5, 4]))
+                    .stroke(p.borderStrong.opacity(0.75), style: StrokeStyle(lineWidth: 0.85, dash: [5, 4]))
             }
         }
         .shadow(
-            color: hasAccountIdentity ? Color.black.opacity(p.dark ? 0.28 : 0.04) : .clear,
-            radius: 6,
+            color: isCurrentActive
+                ? p.blue.opacity(p.dark ? 0.22 : 0.12)
+                : (hasAccountIdentity ? Color.black.opacity(p.dark ? 0.28 : 0.045) : .clear),
+            radius: isCurrentActive ? 8 : 6,
             x: 0,
             y: 2
         )
@@ -3861,10 +3890,7 @@ struct ProductLaunchConfigSheet: View {
                         .foregroundStyle(p.secondary)
                     Spacer()
                     Button {
-                        onClose()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            onOpenTokenImport()
-                        }
+                        onOpenTokenImport()
                     } label: {
                         Label(tr("导入 Token / JSON…"), systemImage: "square.and.arrow.down")
                     }

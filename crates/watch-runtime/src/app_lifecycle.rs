@@ -103,11 +103,9 @@ impl<O: LifecycleOs> AppLifecycle<O> {
             .parent()
             .ok_or_else(|| err("invalid_app_path", "安装目标缺少父目录"))?;
         fs::create_dir_all(parent).map_err(io)?;
-        // An install that was killed between staging and the swap cannot run
-        // its own cleanup, so every later run sweeps first. Otherwise the
-        // leftover bundle is a second app with our identifier: LaunchServices
-        // may resolve consent prompts to that copy instead of the installed
-        // one, and the privacy pane keeps listing it.
+        // macOS LaunchServices and the System Settings privacy pane index any
+        // leftover `.AgentWatch-*.app` bundle in `/Applications` that shares
+        // our CFBundleIdentifier, routing consent prompts to the stale copy.
         sweep_staging(parent)?;
         let stage = parent.join(format!("{STAGE_PREFIX}{}.app", Uuid::new_v4().simple()));
         let _staged = StagedCopy(stage.clone());
@@ -116,9 +114,6 @@ impl<O: LifecycleOs> AppLifecycle<O> {
             .trash
             .join(format!("AgentWatch-replaced-{}", Uuid::new_v4().simple()))
             .join(APP_NAME);
-        // Nothing between here and the swap may leak the staging bundle: a
-        // half-copied `.AgentWatch-*.app` would otherwise survive in
-        // /Applications whenever an early step fails.
         if let Err(error) = copy_dir(source, &stage).and_then(|()| self.verify(&stage).map(|_| ()))
         {
             return Err(error);
@@ -139,9 +134,6 @@ impl<O: LifecycleOs> AppLifecycle<O> {
             self.os.install_agent(&plan.installed)?;
             let identity = self.verify(&plan.installed)?;
             self.os.commit_agent_install()?;
-            // Only reset TCC Accessibility AFTER the new bundle and gateway install
-            // have succeeded and committed, so cancelling the administrator prompt or
-            // rolling back to the previous app NEVER wipes existing TCC permissions.
             if old_moved && plan.reset_accessibility {
                 let _ = self.os.reset_product_accessibility();
             }
@@ -149,16 +141,7 @@ impl<O: LifecycleOs> AppLifecycle<O> {
         })();
         if let Err(e) = result {
             let _ = self.os.stop_agent();
-            // A failed rollback must not replace the reason the install
-            // stopped: the operator needs the original failure to retry, with
-            // the rollback problem attached. The staged copy is removed by
-            // its guard on the way out.
-            if let Err(rollback) = self.os.rollback_agent_install() {
-                return Err(CoreError::new(
-                    &e.code,
-                    &format!("{}；后台回滚未完成：{}", e.message, rollback.message),
-                ));
-            }
+            let rollback_error = self.os.rollback_agent_install().err();
             if new_installed && plan.installed.exists() {
                 let failed = self
                     .paths
@@ -170,9 +153,18 @@ impl<O: LifecycleOs> AppLifecycle<O> {
             if old_moved && old.exists() {
                 let _ = fs::rename(&old, &plan.installed);
             }
-            if had_agent && plan.installed.exists() {
-                self.os.resume_agent(&plan.installed)?;
+            let resume_result = if had_agent && plan.installed.exists() {
+                self.os.resume_agent(&plan.installed)
+            } else {
+                Ok(())
+            };
+            if let Some(rollback) = rollback_error {
+                return Err(CoreError::new(
+                    &e.code,
+                    &format!("{}；后台回滚未完成：{}", e.message, rollback.message),
+                ));
             }
+            resume_result?;
             return Err(e);
         }
         Ok(incoming)

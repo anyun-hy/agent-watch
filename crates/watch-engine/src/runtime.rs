@@ -697,6 +697,8 @@ pub fn managed_entry_bundle_id(target: agent_watch_core::processes::LaunchTarget
     agent_watch_runtime::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(target)
 }
 fn check_antigravity_egress_gate(storage_for_gate: &StateStore) -> Result<()> {
+    const LIVE_FRAME_MAX_AGE_SECS: f64 = 45.0;
+    const DETECTION_MAX_AGE_SECS: f64 = 1800.0;
     let cfg = ConfigStore {
         storage: storage_for_gate.clone(),
     }
@@ -705,7 +707,13 @@ fn check_antigravity_egress_gate(storage_for_gate: &StateStore) -> Result<()> {
     if !cfg.enabled {
         return Ok(());
     }
+    let now = agent_watch_runtime::native::now();
     let frame = agent_watch_runtime::channel_policy_status::read_frame(storage_for_gate);
+    let frame_fresh = frame
+        .pointer("/live_egress/observed_at")
+        .or_else(|| frame.get("captured_at"))
+        .and_then(Value::as_f64)
+        .is_some_and(|at| at.is_finite() && at > 0.0 && (-2.0..=LIVE_FRAME_MAX_AGE_SECS).contains(&(now - at)));
     let last_detect = storage_for_gate
         .read_json(
             &storage_for_gate
@@ -715,39 +723,59 @@ fn check_antigravity_egress_gate(storage_for_gate: &StateStore) -> Result<()> {
             Value::Null,
         )
         .unwrap_or(Value::Null);
-    let live_country = frame
-        .pointer("/live_egress/country")
-        .or_else(|| last_detect.pointer("/egress_reference/country"))
-        .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
-        .and_then(Value::as_str)
+    let detect_fresh = last_detect
+        .get("observed_at")
+        .and_then(Value::as_f64)
+        .is_some_and(|at| at.is_finite() && at > 0.0 && (-2.0..=DETECTION_MAX_AGE_SECS).contains(&(now - at)));
+
+    let live_country = frame_fresh
+        .then(|| frame.pointer("/live_egress/country").and_then(Value::as_str))
+        .flatten()
+        .or_else(|| {
+            detect_fresh
+                .then(|| {
+                    last_detect
+                        .pointer("/egress_reference/country")
+                        .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
+                        .and_then(Value::as_str)
+                })
+                .flatten()
+        })
         .map(|s| s.trim().to_ascii_uppercase())
         .filter(|s| s.len() == 2);
-    if live_country.as_deref() == Some("CN") {
+
+    let Some(cc) = live_country else {
+        return Err(CoreError::new(
+            "egress_evidence_missing",
+            "尚未取得新鲜的受控出口证据（或后台采样已过期）；请先在总控台完成一次环境检测后再执行切号。",
+        ));
+    };
+    if cc == "CN" {
         return Err(CoreError::new(
             "egress_cn_blocked",
             "当前出口位于中国大陆 (CN)，环境门禁已拦截切号与启动；请先连接海外纯净节点。",
         ));
     }
-    if let Some(ref cc) = live_country {
-        let expected_cc = cfg.country.trim().to_ascii_uppercase();
-        if expected_cc.len() == 2 && &expected_cc != cc {
-            return Err(CoreError::new(
-                "egress_country_mismatch",
-                &format!(
-                    "当前出口国家/地区 ({cc}) 与环境基准 ({expected_cc}) 不一致；请先在总控台核准当前出口或切换对应节点。"
-                ),
-            ));
-        }
+    let expected_cc = cfg.country.trim().to_ascii_uppercase();
+    if expected_cc.len() == 2 && expected_cc != cc {
+        return Err(CoreError::new(
+            "egress_country_mismatch",
+            &format!(
+                "当前出口国家/地区 ({cc}) 与环境基准 ({expected_cc}) 不一致；请先在总控台核准当前出口或切换对应节点。"
+            ),
+        ));
     }
-    if let Some(rows) = last_detect.get("rows").and_then(Value::as_array) {
-        if rows.iter().any(|r| {
-            r.get("id").and_then(Value::as_str) == Some("dns")
-                && r.get("state").and_then(Value::as_str) == Some("fail")
-        }) {
-            return Err(CoreError::new(
-                "dns_leak_blocked",
-                "检测到 DNS 泄漏项未通过，已拦截切号与启动；请先在总控台修复 DNS 防漏。",
-            ));
+    if detect_fresh {
+        if let Some(rows) = last_detect.get("rows").and_then(Value::as_array) {
+            if rows.iter().any(|r| {
+                r.get("id").and_then(Value::as_str) == Some("dns")
+                    && r.get("state").and_then(Value::as_str) == Some("fail")
+            }) {
+                return Err(CoreError::new(
+                    "dns_leak_blocked",
+                    "检测到 DNS 泄漏项未通过，已拦截切号与启动；请先在总控台修复 DNS 防漏。",
+                ));
+            }
         }
     }
     Ok(())
@@ -977,9 +1005,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     .filter(|s| !s.is_empty())
             });
 
-        // 外部 VPN 模式下，主公显式确认新出口基准时同步对齐 `config.json` 与
-        // `confirmed-environment.json` 的 `vpn_expectation`（含当前节点与国家），
-        // 避免点完「设为新的确认基准」后因旧节点预期未更新而继续卡在 `vpn_expectation_mismatched`。
+        let _op_lock = storage.lock("operation", None)?;
         if storage.paths.config().is_file()
             && current_cfg.effective_vpn_source_mode()
                 == agent_watch_core::vpn_profile::VpnSourceMode::External
@@ -1059,10 +1085,8 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 if let Ok(next_val) = next_cfg.value() {
                     if let Ok(validated) = agent_watch_core::config::Config::from_value(next_val) {
                         if let Ok(wire) = validated.value() {
-                            let _op_lock = storage.lock("operation", None).ok();
-                            if storage.atomic_json(&storage.paths.config(), &wire).is_ok() {
-                                current_cfg = validated;
-                            }
+                            storage.atomic_json(&storage.paths.config(), &wire)?;
+                            current_cfg = validated;
                         }
                     }
                 }
@@ -1108,10 +1132,8 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         confirmed["sources"]["ip"] = json!("主公手动核准新出口基准");
         storage.atomic_json(&confirmed_path, &confirmed)?;
 
-        // 清理 switcher/ip-history.json 中其它旧异号 IP 的历史跳变与裸连抖动残留（使 2h >= 3 IP
-        // 熔断立刻恢复 ok），同时完整保留当前刚核准 IP 末尾连续未变段的真实最早观测起点。
         {
-            let _obs_lock = storage.lock("observations", None).ok();
+            let _obs_lock = storage.lock("observations", None)?;
             let history_path = storage.paths.base().join("ip-history.json");
             let existing_history = storage
                 .read_json(&history_path, json!([]))
@@ -1181,14 +1203,14 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             let _ = storage.atomic_json(&history_path, &json!(scrubbed));
         }
 
-        // 无条件将处于 locked（或 ended）的三平台会话解锁重置为 ended（哪怕同 IP 也 100% 解锁）
-        for family in ["claude", "openai", "antigravity"] {
+        for family_spec in agent_watch_core::policy::PolicyCatalog::families() {
+            let family = family_spec.id;
             let lock_name = if family == "claude" {
                 "session-guard".to_string()
             } else {
                 format!("session-guard-{family}")
             };
-            let _session_lock = storage.lock(&lock_name, None).ok();
+            let _session_lock = storage.lock(&lock_name, None)?;
             let session_path = storage.paths.session_for(family);
             if session_path.is_file() {
                 if let Ok(mut session) = storage.read_json(&session_path, Value::Null) {

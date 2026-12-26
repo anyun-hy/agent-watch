@@ -230,6 +230,7 @@ def build_plan(run_dir: Path) -> tuple[list[Step], dict]:
         Step("contract.account_routing", "test", [[sys.executable, "tools/test-account-progress-routing.py"]]),
         Step("contract.force_routing", "test", [[sys.executable, "tools/test-force-confirmation-routing.py"]]),
         Step("contract.policy_catalog", "test", [[sys.executable, "tools/generate-ai-policy-swift.py", "--check"]]),
+        Step("contract.i18n_catalog", "test", [[sys.executable, "tools/generate-i18n.py", "--check"]]),
         Step("contract.environment_card", "test", [["bash", "monitor/tests/test_environment_card_structure.sh"]]),
         Step("build.shell_syntax", "build", [["bash", "-n", script] for script in
               ("tools/test-all.sh", "monitor/build.sh", "monitor/package-dmg.sh", "tools/build-rust-components.sh")]),

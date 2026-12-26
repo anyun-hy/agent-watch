@@ -91,10 +91,27 @@ fn is_github_release_host(host: &str) -> bool {
     GITHUB_RELEASE_HOSTS.contains(&host)
 }
 
-/// Returns whether an HTTPS redirect from `from_url` to `to_url` is permitted.
-/// Only same-origin redirects or GitHub Releases CDN redirects (`github.com`
-/// -> `github.com` / `objects.githubusercontent.com` /
-/// `release-assets.githubusercontent.com`) are allowed.
+fn github_release_repo_slug(url: &Url) -> Option<String> {
+    if !url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+    {
+        return None;
+    }
+    let mut segments = url.path().trim_start_matches('/').split('/');
+    let owner = segments.next().filter(|s| !s.is_empty())?;
+    let repo = segments.next().filter(|s| !s.is_empty())?;
+    let section = segments.next()?;
+    if !section.eq_ignore_ascii_case("releases") {
+        return None;
+    }
+    Some(format!(
+        "{}/{}",
+        owner.to_ascii_lowercase(),
+        repo.to_ascii_lowercase()
+    ))
+}
+
 pub fn redirect_allowed(from_url: &str, to_url: &str) -> bool {
     if !is_safe_https_url(from_url) || !is_safe_https_url(to_url) {
         return false;
@@ -102,21 +119,27 @@ pub fn redirect_allowed(from_url: &str, to_url: &str) -> bool {
     let (Ok(from), Ok(to)) = (Url::parse(from_url), Url::parse(to_url)) else {
         return false;
     };
-    if from.origin() == to.origin() {
-        return true;
-    }
     let Some(from_host) = from.host_str().map(|h| h.to_ascii_lowercase()) else {
         return false;
     };
     let Some(to_host) = to.host_str().map(|h| h.to_ascii_lowercase()) else {
         return false;
     };
+    if from_host == "github.com" {
+        let Some(from_repo) = github_release_repo_slug(&from) else {
+            return false;
+        };
+        if to_host == "github.com" {
+            return github_release_repo_slug(&to).as_deref() == Some(from_repo.as_str());
+        }
+        return is_github_release_host(&to_host);
+    }
+    if from.origin() == to.origin() {
+        return true;
+    }
     is_github_release_host(&from_host) && is_github_release_host(&to_host)
 }
 
-/// Returns whether `archive_url` is permitted for a signed manifest fetched from
-/// `manifest_url`. Allows exact same origin, or official GitHub Releases URLs
-/// belonging to the same repository when `manifest_url` is hosted on GitHub.
 pub fn archive_origin_allowed(manifest_url: &str, archive_url: &str) -> bool {
     if !is_safe_https_url(manifest_url) || !is_safe_https_url(archive_url) {
         return false;
@@ -124,16 +147,22 @@ pub fn archive_origin_allowed(manifest_url: &str, archive_url: &str) -> bool {
     let (Ok(m), Ok(a)) = (Url::parse(manifest_url), Url::parse(archive_url)) else {
         return false;
     };
-    if m.origin() == a.origin() {
-        return true;
-    }
     let Some(m_host) = host_of(manifest_url) else {
         return false;
     };
     let Some(a_host) = host_of(archive_url) else {
         return false;
     };
-    m_host == "github.com" && is_github_release_host(&a_host)
+    if m_host == "github.com" {
+        let Some(m_repo) = github_release_repo_slug(&m) else {
+            return false;
+        };
+        if a_host == "github.com" {
+            return github_release_repo_slug(&a).as_deref() == Some(m_repo.as_str());
+        }
+        return is_github_release_host(&a_host);
+    }
+    m.origin() == a.origin()
 }
 
 #[cfg(test)]
@@ -170,6 +199,10 @@ mod tests {
         ));
         assert!(!redirect_allowed(
             gh,
+            "https://github.com/evil-owner/other-repo/releases/download/v4.1.0/release-manifest.json"
+        ));
+        assert!(!redirect_allowed(
+            gh,
             "http://objects.githubusercontent.com/downgrade"
         ));
         assert!(!redirect_allowed(
@@ -179,6 +212,22 @@ mod tests {
         assert!(!redirect_allowed(
             "https://updates.example/manifest.json",
             "https://objects.githubusercontent.com/other"
+        ));
+        assert!(archive_origin_allowed(
+            gh,
+            "https://github.com/anyun-hy/agent-watch/releases/download/v4.10.5/Agent-Watch-update.zip"
+        ));
+        assert!(archive_origin_allowed(
+            gh,
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/abc"
+        ));
+        assert!(!archive_origin_allowed(
+            gh,
+            "https://github.com/other-owner/other-repo/releases/download/v4.10.5/Agent-Watch-update.zip"
+        ));
+        assert!(!archive_origin_allowed(
+            gh,
+            "https://github.com/anyun-hy/agent-watch/raw/main/Agent-Watch-update.zip"
         ));
     }
 }

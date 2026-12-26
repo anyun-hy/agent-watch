@@ -592,6 +592,51 @@ def _parse_swift_single_line_string(src: str, start_quote: int):
     return None
 
 
+def _extract_top_level_tr_literals(src: str, open_paren_end: int) -> list[tuple[str, list[str]]]:
+    i = open_paren_end
+    n = len(src)
+    call_stack: list[bool] = []
+    out: list[tuple[str, list[str]]] = []
+    while i < n:
+        ch = src[i]
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            nl = src.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == '"':
+            if i + 2 < n and src[i : i + 3] == '"""':
+                if not any(call_stack):
+                    out.append(("invalid_multiline", []))
+                end_triple = src.find('"""', i + 3)
+                i = n if end_triple == -1 else end_triple + 3
+                continue
+            parsed = _parse_swift_single_line_string(src, i)
+            if parsed is None:
+                break
+            end_idx, parts, _ = parsed
+            if not any(call_stack):
+                before = src[open_paren_end:i].rstrip()
+                after = src[end_idx:].lstrip()
+                is_cmp = before.endswith(("==", "!=")) or after.startswith(("==", "!="))
+                if not is_cmp:
+                    if before.endswith("+") or after.startswith("+"):
+                        out.append(("invalid_concat", parts))
+                    else:
+                        out.append(("literal", parts))
+            i = end_idx
+            continue
+        if ch == "(":
+            prev = src[open_paren_end:i].rstrip()
+            is_fn_call = bool(prev) and (prev[-1].isalnum() or prev[-1] in ("_", "."))
+            call_stack.append(is_fn_call)
+        elif ch == ")":
+            if not call_stack:
+                break
+            call_stack.pop()
+        i += 1
+    return out
+
+
 def verify_swift_tr_coverage(data: dict) -> bool:
     cjk_re = re.compile(r"[\u4e00-\u9fff]")
     kana_re = re.compile(r"[\u3040-\u30ff]")
@@ -627,32 +672,38 @@ def verify_swift_tr_coverage(data: dict) -> bool:
         return False
 
     uncovered: list[tuple[str, str]] = []
-    tr_call_re = re.compile(r'\btr\(\s*(?=")')
+    tr_call_re = re.compile(r"\btr\(")
     sources_dir = ROOT / "monitor" / "Sources"
     for swift_file in sorted(sources_dir.glob("*.swift")):
         if swift_file.name in ("GeneratedL10nCatalog.swift", "WatchL10n.swift"):
             continue
         src = swift_file.read_text(encoding="utf-8")
         for m in tr_call_re.finditer(src):
-            parsed = _parse_swift_single_line_string(src, m.end())
-            if parsed is None:
-                continue
-            _, parts, _ = parsed
-            if len(parts) == 1:
-                s = parts[0]
-                if not covered(s):
-                    uncovered.append((swift_file.name, s))
-            elif all(mid != "" for mid in parts[1:-1]):
-                dummy = "".join(
-                    pt + (f"__ARG{idx}__" if idx < len(parts) - 1 else "")
-                    for idx, pt in enumerate(parts)
-                )
-                if cjk_re.search(dummy) and not covered(dummy):
-                    tpl = "".join(
-                        pt + (f"{{{idx}}}" if idx < len(parts) - 1 else "")
+            for kind, parts in _extract_top_level_tr_literals(src, m.end()):
+                if kind == "invalid_multiline":
+                    uncovered.append((swift_file.name, "<invalid multiline literal inside tr(...)>"))
+                elif kind == "invalid_concat":
+                    uncovered.append(
+                        (
+                            swift_file.name,
+                            f"<invalid '+' concatenation inside tr(...)>: {parts[0]!r}",
+                        )
+                    )
+                elif len(parts) == 1:
+                    s = parts[0]
+                    if not covered(s):
+                        uncovered.append((swift_file.name, s))
+                elif all(mid != "" for mid in parts[1:-1]):
+                    dummy = "".join(
+                        pt + (f"__ARG{idx}__" if idx < len(parts) - 1 else "")
                         for idx, pt in enumerate(parts)
                     )
-                    uncovered.append((swift_file.name, tpl))
+                    if cjk_re.search(dummy) and not covered(dummy):
+                        tpl = "".join(
+                            pt + (f"{{{idx}}}" if idx < len(parts) - 1 else "")
+                            for idx, pt in enumerate(parts)
+                        )
+                        uncovered.append((swift_file.name, tpl))
 
     if uncovered:
         print(

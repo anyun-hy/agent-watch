@@ -37,6 +37,10 @@ pub const BUNDLED_CLI_ENTRIES: [&str; 4] = [
     "Contents/Resources/CodexCLI.app/Contents/MacOS/codex",
     "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
 ];
+pub const BUNDLED_ANTIGRAVITY_CLI_ENTRIES: [&str; 2] = [
+    "Contents/Resources/app/bin/agy",
+    "Contents/Resources/bin/agy",
+];
 pub const EXTRA_BUNDLED_CHILD_ENTRIES: [&str; 14] = [
     "Contents/Resources/codex-cli/bin/codex-exec-server",
     "Contents/Resources/codex-cli/bin/codex-code-mode-host",
@@ -513,7 +517,7 @@ impl DiscoveryInputs {
             caller_path: vec![],
             caller_paths: BTreeMap::new(),
             desktop_sources: BTreeMap::new(),
-            overrides: ["CLAUDE_CODE_BIN", "CODEX_CLI_BIN"]
+            overrides: ["CLAUDE_CODE_BIN", "CODEX_CLI_BIN", "ANTIGRAVITY_CLI_BIN"]
                 .into_iter()
                 .filter_map(|key| std::env::var_os(key).map(|value| (key.into(), value.into())))
                 .collect(),
@@ -749,7 +753,7 @@ impl DiscoveryCache {
                         }
                         // Hints go through normal source verification, never deserialize approvals.
                         self.inputs.overrides = self.base_overrides.clone();
-                        for key in ["CLAUDE_CODE_BIN", "CODEX_CLI_BIN"] {
+                        for key in ["CLAUDE_CODE_BIN", "CODEX_CLI_BIN", "ANTIGRAVITY_CLI_BIN"] {
                             if let Some(path) = hints["overrides"][key]
                                 .as_str()
                                 .map(PathBuf::from)
@@ -1490,29 +1494,59 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                     }
                 }
             }
-            for relative in BUNDLED_CLI_ENTRIES {
-                let file = bundle.join(relative);
-                self.watch(&file);
-                if let Ok(child) = fs::canonicalize(&file) {
-                    self.watch(&child);
-                    if child.starts_with(bundle)
-                        && executable_file(&child)
-                        && !record.child_executables.contains(&child)
-                    {
-                        record.child_executables.push(child);
+            if matches!(id, "com.openai.codex" | "com.openai.chat") {
+                for relative in BUNDLED_CLI_ENTRIES {
+                    let file = bundle.join(relative);
+                    self.watch(&file);
+                    if let Ok(child) = fs::canonicalize(&file) {
+                        self.watch(&child);
+                        if child.starts_with(bundle)
+                            && executable_file(&child)
+                            && !record.child_executables.contains(&child)
+                        {
+                            record.child_executables.push(child);
+                        }
+                    }
+                    if fs::canonicalize(&file).is_ok_and(|p| p.starts_with(bundle)) {
+                        let before = self.targets.len();
+                        self.cli(file, LaunchTarget::CodexCli, "verified_bundle_cli", true);
+                        if self.targets.len() > before {
+                            let cli = self.targets.last_mut().unwrap();
+                            cli.bundle = Some(bundle.clone());
+                            cli.bundle_id = Some(id.into());
+                            cli.app_version = record.app_version.clone();
+                            cli.build_version = record.build_version.clone();
+                        }
                     }
                 }
-                if id != "com.anthropic.claudefordesktop"
-                    && fs::canonicalize(&file).is_ok_and(|p| p.starts_with(bundle))
-                {
-                    let before = self.targets.len();
-                    self.cli(file, LaunchTarget::CodexCli, "verified_bundle_cli", true);
-                    if self.targets.len() > before {
-                        let cli = self.targets.last_mut().unwrap();
-                        cli.bundle = Some(bundle.clone());
-                        cli.bundle_id = Some(id.into());
-                        cli.app_version = record.app_version.clone();
-                        cli.build_version = record.build_version.clone();
+            } else if matches!(id, "com.google.antigravity" | "com.google.antigravity-ide") {
+                for relative in BUNDLED_ANTIGRAVITY_CLI_ENTRIES {
+                    let file = bundle.join(relative);
+                    self.watch(&file);
+                    if let Ok(child) = fs::canonicalize(&file) {
+                        self.watch(&child);
+                        if child.starts_with(bundle)
+                            && executable_file(&child)
+                            && !record.child_executables.contains(&child)
+                        {
+                            record.child_executables.push(child);
+                        }
+                    }
+                    if fs::canonicalize(&file).is_ok_and(|p| p.starts_with(bundle)) {
+                        let before = self.targets.len();
+                        self.cli(
+                            file,
+                            LaunchTarget::AntigravityCli,
+                            "verified_bundle_cli",
+                            true,
+                        );
+                        if self.targets.len() > before {
+                            let cli = self.targets.last_mut().unwrap();
+                            cli.bundle = Some(bundle.clone());
+                            cli.bundle_id = Some(id.into());
+                            cli.app_version = record.app_version.clone();
+                            cli.build_version = record.build_version.clone();
+                        }
                     }
                 }
             }
@@ -1569,25 +1603,32 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
         {
             return;
         }
-        let native = self.inputs.home.join(".local/share/claude/versions");
+        let claude_native = self.inputs.home.join(".local/share/claude/versions");
+        let antigravity_native = target == LaunchTarget::AntigravityCli
+            && (canonical.starts_with(self.inputs.home.join(".local/share/antigravity"))
+                || canonical.starts_with(self.inputs.home.join(".gemini"))
+                || crate::accounts::antigravity::is_configured_cli_override(
+                    &self.inputs.home,
+                    &path,
+                    &canonical,
+                ));
+        let brew_names: &[&str] = match target {
+            LaunchTarget::CodexCli => &["codex"],
+            LaunchTarget::ClaudeCli => &["claude-code"],
+            LaunchTarget::AntigravityCli => &["antigravity", "antigravity-cli", "agy"],
+            _ => &[],
+        };
         let homebrew = self.inputs.prefixes.iter().any(|p| {
-            canonical.starts_with(
-                p.join("Caskroom")
-                    .join(if target == LaunchTarget::CodexCli {
-                        "codex"
-                    } else {
-                        "claude-code"
-                    }),
-            ) || canonical.starts_with(p.join("Cellar").join(if target == LaunchTarget::CodexCli {
-                "codex"
-            } else {
-                "claude-code"
-            }))
+            brew_names.iter().any(|pkg| {
+                canonical.starts_with(p.join("Caskroom").join(pkg))
+                    || canonical.starts_with(p.join("Cellar").join(pkg))
+            })
         });
         if !(known_alias
             || bundle_cli.is_some()
             || package.is_some()
-            || (target == LaunchTarget::ClaudeCli && canonical.starts_with(native))
+            || (target == LaunchTarget::ClaudeCli && canonical.starts_with(claude_native))
+            || antigravity_native
             || homebrew)
         {
             record.error_code = Some("cli_source_unverified".into());
@@ -1762,6 +1803,7 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
             for (name, target) in [
                 ("claude", LaunchTarget::ClaudeCli),
                 ("codex", LaunchTarget::CodexCli),
+                ("agy", LaunchTarget::AntigravityCli),
             ] {
                 let path = directory.join(name);
                 if fs::canonicalize(&path).ok().is_some_and(|p| {
@@ -1770,16 +1812,18 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                     continue;
                 }
                 self.cli(path, target, source, false);
-                let package = directory
-                    .parent()
-                    .unwrap_or(&directory)
-                    .join("lib/node_modules")
-                    .join(if target == LaunchTarget::ClaudeCli {
-                        "@anthropic-ai/claude-code/cli.js"
-                    } else {
-                        "@openai/codex/bin/codex.js"
-                    });
-                self.cli(package, target, "npm", false);
+                if target != LaunchTarget::AntigravityCli {
+                    let package = directory
+                        .parent()
+                        .unwrap_or(&directory)
+                        .join("lib/node_modules")
+                        .join(if target == LaunchTarget::ClaudeCli {
+                            "@anthropic-ai/claude-code/cli.js"
+                        } else {
+                            "@openai/codex/bin/codex.js"
+                        });
+                    self.cli(package, target, "npm", false);
+                }
             }
         }
         for version in self.entries(&self.inputs.home.join(".local/share/claude/versions")) {
@@ -1823,6 +1867,7 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
         for (key, target) in [
             ("CLAUDE_CODE_BIN", LaunchTarget::ClaudeCli),
             ("CODEX_CLI_BIN", LaunchTarget::CodexCli),
+            ("ANTIGRAVITY_CLI_BIN", LaunchTarget::AntigravityCli),
         ] {
             if let Some(path) = self.inputs.overrides.get(key) {
                 self.cli(path.clone(), target, "explicit_path", false);
@@ -2238,10 +2283,11 @@ impl DiscoveryHandle {
         self.refresh(reader, now); // Load candidate hints before this caller's authoritative PATH choice.
         let caller_paths = self.caller_environment(target, env)?;
         let snapshot = self.refresh(reader, now);
-        let (name, key) = if target == LaunchTarget::ClaudeCli {
-            ("claude", "CLAUDE_CODE_BIN")
-        } else {
-            ("codex", "CODEX_CLI_BIN")
+        let (name, key) = match target {
+            LaunchTarget::ClaudeCli => ("claude", "CLAUDE_CODE_BIN"),
+            LaunchTarget::CodexCli => ("codex", "CODEX_CLI_BIN"),
+            LaunchTarget::AntigravityCli => ("agy", "ANTIGRAVITY_CLI_BIN"),
+            _ => return Err(CoreError::new("invalid_target", "目标不是 CLI")),
         };
         let home = self.0.lock().unwrap().inputs.home.clone();
         let shim = env.get("CW_SHIM_EXECUTABLE").map(Path::new);
@@ -2643,11 +2689,13 @@ impl DiscoveryHandle {
             cache.dirty = true;
         }
         let before = cache.inputs.overrides.clone();
-        for key in [if target == LaunchTarget::ClaudeCli {
-            "CLAUDE_CODE_BIN"
-        } else {
-            "CODEX_CLI_BIN"
-        }] {
+        let cli_key = match target {
+            LaunchTarget::ClaudeCli => "CLAUDE_CODE_BIN",
+            LaunchTarget::CodexCli => "CODEX_CLI_BIN",
+            LaunchTarget::AntigravityCli => "ANTIGRAVITY_CLI_BIN",
+            _ => return Err(CoreError::new("invalid_target", "目标不是 CLI")),
+        };
+        for key in [cli_key] {
             cache.inputs.overrides.remove(key);
             if let Some(base) = cache.base_overrides.get(key).cloned() {
                 cache.inputs.overrides.insert(key.into(), base);
@@ -2666,13 +2714,19 @@ impl DiscoveryHandle {
         Ok(caller_paths)
     }
     pub fn publish_caller_hint(&self, target: LaunchTarget) -> Result<()> {
+        let cli_override_key = match target {
+            LaunchTarget::ClaudeCli => Some("CLAUDE_CODE_BIN"),
+            LaunchTarget::CodexCli => Some("CODEX_CLI_BIN"),
+            LaunchTarget::AntigravityCli => Some("ANTIGRAVITY_CLI_BIN"),
+            _ => None,
+        };
         // Copy only this request's scope, then release the in-process mutex
         // before waiting for another process's short file transaction.
         let (home, paths, bundle, override_path) = {
             let cache = self.0.lock().unwrap();
-            let key = if target == LaunchTarget::ClaudeCli { "CLAUDE_CODE_BIN" } else { "CODEX_CLI_BIN" };
+            let override_val = cli_override_key.and_then(|k| cache.inputs.overrides.get(k).cloned());
             (cache.inputs.home.clone(), cache.inputs.caller_paths.get(target.as_str()).cloned(),
-                cache.inputs.desktop_sources.get(target.as_str()).cloned(), cache.inputs.overrides.get(key).cloned())
+                cache.inputs.desktop_sources.get(target.as_str()).cloned(), override_val)
         };
         let store = StateStore::new(Paths { home });
         let path = store.paths.watch().join("state/target-discovery-hints.json");
@@ -2692,12 +2746,11 @@ impl DiscoveryHandle {
             Some(bytes) => crate::storage::strict_json(&bytes)?,
             None => json!({"caller_path":[],"caller_paths":{},"desktop_sources":{},"overrides":{}}),
         };
-        if target.cli() {
+        if let Some(key) = cli_override_key {
             let scoped = hint_object(&mut hints, "caller_paths")?;
             if let Some(paths) = paths { scoped.insert(target.as_str().into(), json!(paths)); }
             else { scoped.remove(target.as_str()); }
             let overrides = hint_object(&mut hints, "overrides")?;
-            let key = if target == LaunchTarget::ClaudeCli { "CLAUDE_CODE_BIN" } else { "CODEX_CLI_BIN" };
             if let Some(value) = override_path { overrides.insert(key.into(), json!(value)); }
             else { overrides.remove(key); }
         } else {

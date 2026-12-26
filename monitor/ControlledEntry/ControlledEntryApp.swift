@@ -259,6 +259,10 @@ final class ControlledEntryDelegate: NSObject, NSApplicationDelegate {
             return "com.openai.codex"
         case "chatgpt-desktop":
             return "com.openai.chat"
+        case "antigravity-desktop":
+            return "com.google.antigravity"
+        case "antigravity-ide":
+            return "com.google.antigravity-ide"
         default:
             return "com.anthropic.claudefordesktop"
         }

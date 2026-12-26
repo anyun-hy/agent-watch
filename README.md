@@ -4,7 +4,7 @@
 
 **macOS Seatbelt Network Guard, Leak Protection & Multi-Account Manager for AI Clients**
 
-*Protect **Claude**, **ChatGPT**, and **Codex** (Desktop & CLI) from proxy drops, IP drift, and DNS/WebRTC leaks — built with Rust and native SwiftUI.*
+*Protect **Claude**, **ChatGPT**, **Codex**, and **Antigravity** (Desktop, IDE & CLI) from proxy drops, IP drift, and DNS/WebRTC leaks — built with Rust and native SwiftUI.*
 
 [![Platform](https://img.shields.io/badge/macOS-15.0%2B%20(Apple%20Silicon)-111827?logo=apple&logoColor=white)](https://github.com/anyun-hy/agent-watch/releases/latest)
 [![Stack](https://img.shields.io/badge/Core-Rust%20%2B%20SwiftUI-EA580C?logo=rust&logoColor=white)](#architecture)
@@ -23,7 +23,7 @@ Desktop AI apps and coding CLIs frequently bypass system proxy settings, silentl
 
 | Capability | What It Does |
 | :--- | :--- |
-| **Seatbelt Network Isolation** | Launches **Claude**, **ChatGPT**, and **Codex** (desktop & CLI) inside a controlled macOS Seatbelt sandbox routed exclusively through a pinned local gateway. |
+| **Seatbelt Network Isolation** | Launches **Claude**, **ChatGPT**, **Codex**, and **Antigravity** (desktop, IDE & CLI) inside a controlled macOS Seatbelt sandbox routed exclusively through a pinned local gateway. |
 | **Real-Time Egress & Leak Guard** | Automatically inspects your active loopback proxy, exit IP consistency, region posture, and DNS / WebRTC leak evidence. Responds on drift or detachment according to your policy (`warn`, `close`, or `force`). |
 | **Controlled Entry & Pre-Flight Checks** | Opt-in controlled desktop wrappers and CLI entry points with automated pre-launch readiness checks — no manual IP or node configuration required. |
 | **Transactional Account Switching (A/B)** | Archives and switches account profiles with full SHA-256 verification, split-brain guards, and automatic rollback if any step fails. |
@@ -45,16 +45,12 @@ Desktop AI apps and coding CLIs frequently bypass system proxy settings, silentl
 
 No local compilation is needed. Download the pre-built release directly from GitHub:
 
-1. **Download** the latest `Agent-Watch-<version>-build<n>-arm64.dmg` (and optional `.sha256` checksum file) from [GitHub Releases](https://github.com/anyun-hy/agent-watch/releases/latest).
-2. *(Optional)* Verify the download integrity:
-   ```bash
-   shasum -a 256 -c Agent-Watch-*-arm64.dmg.sha256
-   ```
-3. **Mount the DMG** and drag **`Agent Watch.app`** into **`Applications`** — no terminal scripts needed.
-4. **Open Agent Watch** from `/Applications` and complete the guided **First-Run Wizard**.
+1. **Download** the latest `Agent-Watch-<version>-build<n>-arm64.dmg` from [GitHub Releases](https://github.com/anyun-hy/agent-watch/releases/latest).
+2. **Mount the DMG** and drag **`Agent Watch.app`** into **`Applications`** — no terminal scripts needed.
+3. **Open Agent Watch** from `/Applications` and complete the guided **First-Run Wizard**.
    - Checks bundled integrity and guides macOS Accessibility permission.
    - Automatically installs the background agent and pinned local Seatbelt gateway right inside the GUI with a **single** administrator password prompt (routine timezone/IPv6/watchdog changes afterward require zero additional password prompts).
-   - Never launches Claude / ChatGPT / Codex automatically and never edits your proxy/VPN configuration.
+   - Never launches Claude / ChatGPT / Codex / Antigravity automatically and never edits your proxy/VPN configuration.
 
 > **Ad-hoc Signing Note**: Releases are signed with a free local ad-hoc signature rather than a paid Apple Developer ID notarization. If macOS Gatekeeper warns on first launch, allow `Agent Watch.app` in **System Settings → Privacy & Security** or right-click → **Open**.
 
@@ -76,8 +72,8 @@ Run **`卸载应用.command`** inside the DMG, or run the built-in uninstaller d
 
 | Removed by Uninstaller | Strictly Preserved (Never Modified) |
 | :--- | :--- |
-| `/Applications/Agent Watch.app` (moved to Trash) | Native `Claude.app`, `ChatGPT.app`, `Codex` apps |
-| Agent Watch background LaunchAgent | Active Claude / ChatGPT login data & keychains |
+| `/Applications/Agent Watch.app` (moved to Trash) | Native `Claude.app`, `ChatGPT.app`, `Codex`, `Antigravity` apps |
+| Agent Watch background & updater LaunchAgents | Active Claude / ChatGPT / Antigravity login data & keychains |
 | Agent Watch macOS Accessibility entry | TAG / proxy / VPN software configuration |
 | Optional user-confirmed local state | Independent legacy tools (`Claude Switcher`, etc.) |
 

@@ -119,7 +119,7 @@ fn resolve(
             ));
         }
         let mut env = BTreeMap::new();
-        for key in ["PATH", "CLAUDE_CODE_BIN", "CODEX_CLI_BIN"] {
+        for key in ["PATH", "CLAUDE_CODE_BIN", "CODEX_CLI_BIN", "ANTIGRAVITY_CLI_BIN"] {
             if let Some(value) = std::env::var_os(key) {
                 let value = value
                     .into_string()

@@ -130,6 +130,15 @@ impl TruncationTracker {
     }
 }
 
+fn safe_target_token(value: &str) -> bool {
+    agent_watch_core::processes::LaunchTarget::parse(value).is_some()
+        || (value.len() == 1 && value.bytes().all(|b| b.is_ascii_uppercase()))
+        || matches!(
+            value,
+            "claude" | "chatgpt" | "codex" | "openai" | "antigravity" | "all" | "system" | "gateway" | "vpn"
+        )
+}
+
 fn project(value: &Value, depth: usize, tracker: &mut TruncationTracker) -> Option<Value> {
     if depth > 10 {
         tracker.depth_limit = true;
@@ -144,6 +153,14 @@ fn project(value: &Value, depth: usize, tracker: &mut TruncationTracker) -> Opti
                 tracker.object_fields = true;
             }
             for (key, child) in filtered.into_iter().take(96) {
+                if key == "target" {
+                    if child.is_null() {
+                        result.insert(key.clone(), Value::Null);
+                    } else if let Some(s) = child.as_str().filter(|s| safe_target_token(s)) {
+                        result.insert(key.clone(), Value::String(s.to_string()));
+                    }
+                    continue;
+                }
                 if let Some(child) = project(child, depth + 1, tracker) {
                     result.insert(key.clone(), child);
                 }
@@ -1308,12 +1325,28 @@ mod tests {
 
         let broker = root.join("broker");
         fs::create_dir(&broker).unwrap();
+        fs::write(
+            broker.join("gateway-flows.jsonl"),
+            format!(
+                "{}\n",
+                json!({
+                    "time": 1700000105.0,
+                    "family": "claude",
+                    "target": "private-mcp.internal.corp:8443",
+                    "reason_code": "permitted",
+                    "bytes_sent": 512,
+                    "bytes_received": 1024
+                })
+            ),
+        )
+        .unwrap();
         let bundle = collect_with_broker(&storage, &broker);
         let encoded = serde_json::to_string_pretty(&bundle).unwrap();
         assert!(encoded.len() < OUTPUT_LIMIT);
 
         for secret in [
             "secret-host.example.com",
+            "private-mcp.internal.corp",
             "203.0.113.42",
             "127.0.0.1",
             "JP-Secret-Node-01",
@@ -1327,7 +1360,6 @@ mod tests {
             assert!(!encoded.contains(secret), "leaked secret: {secret}");
         }
 
-        // Verify summary & projected operational fields exist
         assert_eq!(bundle["summary"]["daemon_health"], "running");
         assert_eq!(bundle["summary"]["target_discovery_complete"], true);
         assert_eq!(bundle["summary"]["process_complete"], true);

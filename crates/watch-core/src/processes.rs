@@ -86,6 +86,17 @@ pub fn is_watch_runtime_executable(executable: &str, runtime: &std::path::Path) 
 }
 
 impl LaunchTarget {
+    pub const ALL: [Self; 8] = [
+        Self::ClaudeDesktop,
+        Self::CodexDesktop,
+        Self::ChatgptDesktop,
+        Self::AntigravityDesktop,
+        Self::AntigravityIde,
+        Self::ClaudeCli,
+        Self::CodexCli,
+        Self::AntigravityCli,
+    ];
+
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "claude-desktop" => Some(Self::ClaudeDesktop),

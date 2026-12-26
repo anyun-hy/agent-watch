@@ -178,11 +178,19 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             let current_cfg = config.load().unwrap_or_default();
             let frame = agent_watch_runtime::channel_policy_status::read_frame(&storage);
             let vpn_sup = &frame["vpn_supervision"];
-            let candidate = vpn_sup
+            let raw_obs = vpn_sup
                 .get("observation")
-                .and_then(|v| {
-                    serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v.clone())
+                .filter(|v| v.is_object())
+                .cloned()
+                .or_else(|| {
+                    storage
+                        .read_json(&storage.paths.base().join("vpn-observation.json"), Value::Null)
                         .ok()
+                        .filter(|v| v.is_object())
+                });
+            let candidate = raw_obs
+                .and_then(|v| {
+                    serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v).ok()
                 })
                 .and_then(|obs| obs.to_candidate_expectation().ok());
             Ok(Some(json!({
@@ -331,40 +339,42 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
         }
         ("account", Some("prune-cli")) => {
             let product = request.value("product").unwrap_or("claude");
-            if !request.flag("apply") {
-                return agent_watch_runtime::ai_versions::prune_product_cli(
-                    &storage, product, false, false,
-                )
-                .map(Some);
-            }
-            let mut sampler = Sampler::new(runtime::runner()?, storage.paths.clone());
-            let round = sampler.processes()?;
-            let product_running = round.targets.iter().any(|t| {
-                if product == "chatgpt" {
-                    matches!(
-                        t.kind,
-                        agent_watch_core::processes::Kind::OpenaiMain
-                            | agent_watch_core::processes::Kind::OpenaiHelper
-                            | agent_watch_core::processes::Kind::ChatgptMain
-                            | agent_watch_core::processes::Kind::ChatgptHelper
-                            | agent_watch_core::processes::Kind::CodexMain
-                            | agent_watch_core::processes::Kind::CodexHelper
-                            | agent_watch_core::processes::Kind::CodexCli
-                    )
-                } else {
-                    matches!(
-                        t.kind,
-                        agent_watch_core::processes::Kind::ClaudeMain
-                            | agent_watch_core::processes::Kind::ClaudeHelper
-                            | agent_watch_core::processes::Kind::ClaudeCode
-                    )
-                }
-            });
-            agent_watch_runtime::ai_versions::prune_product_cli(
+            let apply = request.flag("apply");
+            agent_watch_runtime::ai_versions::prune_product_cli_checked(
                 &storage,
                 product,
-                product_running,
-                true,
+                apply,
+                || {
+                    let mut sampler = Sampler::new(runtime::runner()?, storage.paths.clone());
+                    let round = sampler.processes()?;
+                    if !round.complete {
+                        return Err(CoreError::new(
+                            "process_scan_incomplete",
+                            "当前进程扫描结果不完整，已拒绝清理旧版 CLI；请稍后重试",
+                        ));
+                    }
+                    Ok(round.targets.iter().any(|t| {
+                        if product == "chatgpt" {
+                            matches!(
+                                t.kind,
+                                agent_watch_core::processes::Kind::OpenaiMain
+                                    | agent_watch_core::processes::Kind::OpenaiHelper
+                                    | agent_watch_core::processes::Kind::ChatgptMain
+                                    | agent_watch_core::processes::Kind::ChatgptHelper
+                                    | agent_watch_core::processes::Kind::CodexMain
+                                    | agent_watch_core::processes::Kind::CodexHelper
+                                    | agent_watch_core::processes::Kind::CodexCli
+                            )
+                        } else {
+                            matches!(
+                                t.kind,
+                                agent_watch_core::processes::Kind::ClaudeMain
+                                    | agent_watch_core::processes::Kind::ClaudeHelper
+                                    | agent_watch_core::processes::Kind::ClaudeCode
+                            )
+                        }
+                    }))
+                },
             )
             .map(Some)
         }

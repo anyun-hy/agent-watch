@@ -113,27 +113,31 @@ impl ControlledLaunchRequest {
                 "高敏屏蔽路径数量超出上限",
             ));
         }
+        let clean_abs_path = |raw: &str| -> bool {
+            raw.starts_with('/')
+                && raw.len() <= 1024
+                && !raw.chars().any(char::is_control)
+                && !raw.contains(['"', '\\'])
+                && std::path::Path::new(raw).components().all(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::RootDir | std::path::Component::Normal(_)
+                    )
+                })
+        };
         for path in &self.extra_deny_read_write_paths {
-            if !path.starts_with('/')
-                || path.len() > 1024
-                || path.chars().any(char::is_control)
-                || path.contains(['"', '\\'])
-            {
+            if !clean_abs_path(path) {
                 return Err(CoreError::new(
                     "invalid_launch_request",
-                    "高敏屏蔽路径必须为不含控制字符或引号的有效绝对路径",
+                    "高敏屏蔽路径必须为不含控制字符、引号或相对跳转组件的有效绝对路径",
                 ));
             }
         }
         if let Some(ref profile_dir) = self.isolated_browser_profile_dir {
-            if !profile_dir.starts_with('/')
-                || profile_dir.len() > 1024
-                || profile_dir.chars().any(char::is_control)
-                || profile_dir.contains(['"', '\\'])
-            {
+            if !clean_abs_path(profile_dir) {
                 return Err(CoreError::new(
                     "invalid_launch_request",
-                    "受控浏览器隔离目录必须为不含控制字符或引号的有效绝对路径",
+                    "受控浏览器隔离目录必须为不含控制字符、引号或相对跳转组件的有效绝对路径",
                 ));
             }
         }

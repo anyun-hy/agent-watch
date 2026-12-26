@@ -77,6 +77,35 @@ fn read_file(file: &mut File, before: &Metadata, limit: u64) -> io::Result<Vec<u
     Ok(bytes)
 }
 
+fn significant_names(dir: &Dir, limit: usize) -> io::Result<Vec<String>> {
+    let mut names = dir.names(limit.saturating_add(4))?;
+    let mut saw_ds_store = false;
+    names.retain(|n| {
+        if n == ".DS_Store" {
+            saw_ds_store = true;
+            false
+        } else {
+            true
+        }
+    });
+    if saw_ds_store {
+        match dir.read(".DS_Store") {
+            Ok(f) => {
+                let m = f.metadata()?;
+                if !m.is_file() || m.uid() != effective_uid() || m.nlink() != 1 {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if names.len() > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(names)
+}
+
 fn inspect(dir: &Dir, name: &str, remaining: &mut usize) -> io::Result<Option<Stamp>> {
     let mut file = match dir.read(name) {
         Ok(file) => file,
@@ -93,13 +122,13 @@ fn inspect(dir: &Dir, name: &str, remaining: &mut usize) -> io::Result<Option<St
         if !same_inode(&meta, &sub.metadata()?) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let names = sub.names(*remaining)?;
+        let names = significant_names(&sub, *remaining)?;
         let mut values = Vec::with_capacity(names.len());
         for child in &names {
             let value = inspect(&sub, child, remaining)?.ok_or(io::ErrorKind::NotFound)?;
             values.push((child, value));
         }
-        if sub.names(MAX_NODES)? != names {
+        if significant_names(&sub, MAX_NODES)? != names {
             return Err(io::ErrorKind::InvalidData.into());
         }
         crate::storage::sha256(&serde_json::to_vec(&values)?)
@@ -231,7 +260,7 @@ fn remove_tree(dir: &Dir, name: &str) -> io::Result<()> {
         if !same_inode(&meta, &child.metadata()?) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        for key in child.names(MAX_NODES)? {
+        for key in child.names(MAX_NODES + 8)? {
             remove_tree(&child, &key)?;
         }
         dir.remove(name, true)
@@ -557,5 +586,30 @@ mod tests {
         );
         assert_eq!(fs::read(path).unwrap(), b"separate user bytes");
         assert_eq!(fs::read(moved.join("entry")).unwrap(), b"private original");
+    }
+
+    #[test]
+    fn v2_entry_transaction_ignores_finder_ds_store_and_cleans_it_on_replace() {
+        let root = Root::new();
+        let app = root.0.join("Claude (Controlled).app");
+        let change = Change::prepare(
+            &app,
+            None,
+            Some(Object::Desktop {
+                plist: b"<plist/>".to_vec(),
+                executable: b"macho".to_vec(),
+            }),
+        )
+        .unwrap();
+        let expected_stamp = change.new.clone().unwrap();
+        commit(vec![change]).unwrap();
+
+        fs::write(app.join(".DS_Store"), b"finder-root-meta").unwrap();
+        fs::write(app.join("Contents/.DS_Store"), b"finder-contents-meta").unwrap();
+        assert_eq!(Leaf::read_stamp(&app).unwrap(), Some(expected_stamp.clone()));
+
+        let remove_change = Change::prepare(&app, Some(expected_stamp), None).unwrap();
+        commit(vec![remove_change]).unwrap();
+        assert!(!app.exists());
     }
 }

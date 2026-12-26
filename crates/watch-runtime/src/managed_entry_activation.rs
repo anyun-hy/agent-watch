@@ -170,6 +170,11 @@ struct Ownership {
     shell: Option<OwnedShell>,
 }
 
+enum OwnershipState {
+    Recorded(Ownership, Stamp),
+    Unrecorded { entry: Option<Stamp> },
+}
+
 pub struct ManagedEntryActivationManager {
     storage: StateStore,
     applications_dir: PathBuf,
@@ -302,15 +307,106 @@ impl ManagedEntryActivationManager {
         Ok(None)
     }
 
-    fn ownership(&self, target: LaunchTarget, dest: &Path) -> Result<Option<(Ownership, Stamp)>> {
-        let Some((bytes, stamp)) = Leaf::read_bytes(&self.record_path(target), 32_768)? else {
-            if Leaf::read_stamp(dest)?.is_some() {
-                return Err(err(
-                    "entry_conflict",
-                    format!("非受控文件或目录已存在：{}", dest.display()),
-                ));
+    fn recognize_unrecorded_watch_entry(
+        &self,
+        target: LaunchTarget,
+        dest: &Path,
+        stamp: Stamp,
+    ) -> Result<Stamp> {
+        let conflict = || {
+            err(
+                "entry_conflict",
+                format!("非受控文件或目录已存在：{}", dest.display()),
+            )
+        };
+        if target.cli() {
+            let Some((bytes, file_stamp)) = Leaf::read_bytes(dest, 16 * 1024)? else {
+                return Err(conflict());
+            };
+            if file_stamp != stamp {
+                return Err(conflict());
             }
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return Err(conflict());
+            };
+            let target_str = target.as_str();
+            let has_header = text.starts_with("#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM ");
+            let matches_target = text.contains(&format!("--target '{target_str}' --apply"))
+                || text.contains(&format!("--target \"{target_str}\" --apply"))
+                || text.contains(&format!("--target {target_str} --apply"));
+            if has_header && matches_target {
+                return Ok(stamp);
+            }
+            return Err(conflict());
+        }
+
+        let root = agent_watch_system::anchored_files::Dir::absolute(dest, false)
+            .map_err(|_| conflict())?;
+        let only_expected = |names: Vec<String>, expected: &[&str]| -> bool {
+            let filtered: Vec<&str> = names
+                .iter()
+                .map(String::as_str)
+                .filter(|n| *n != ".DS_Store")
+                .collect();
+            filtered == expected
+        };
+        if !only_expected(root.names(8).map_err(|_| conflict())?, &["Contents"]) {
+            return Err(conflict());
+        }
+        let contents = root.child("Contents").map_err(|_| conflict())?;
+        if !only_expected(
+            contents.names(8).map_err(|_| conflict())?,
+            &["Info.plist", "MacOS"],
+        ) {
+            return Err(conflict());
+        }
+        let macos = contents.child("MacOS").map_err(|_| conflict())?;
+        if !only_expected(
+            macos.names(8).map_err(|_| conflict())?,
+            &["ControlledEntry"],
+        ) {
+            return Err(conflict());
+        }
+        let Some((plist_bytes, _)) = Leaf::read_bytes(&dest.join("Contents/Info.plist"), 64 * 1024)?
+        else {
+            return Err(conflict());
+        };
+        let Ok(plist_text) = std::str::from_utf8(&plist_bytes) else {
+            return Err(conflict());
+        };
+        let expected_bundle_id = format!(
+            "<string>{}</string>",
+            DesktopManagedEntrySpec::entry_bundle_id_for(target)
+        );
+        if !plist_text.contains(&expected_bundle_id)
+            || !plist_text.contains("<string>ControlledEntry</string>")
+            || Leaf::read_stamp(dest)?.as_ref() != Some(&stamp)
+        {
+            return Err(conflict());
+        }
+        Ok(stamp)
+    }
+
+    fn recognize_unrecorded_fragment(&self, target: LaunchTarget) -> Result<Option<Stamp>> {
+        let frag = self.fragment_path(target);
+        let Some((bytes, stamp)) = Leaf::read_bytes(&frag, 16 * 1024)? else {
             return Ok(None);
+        };
+        let prefix = format!("# Agent Watch managed entry: {}\n", target.as_str());
+        if bytes.starts_with(prefix.as_bytes()) {
+            Ok(Some(stamp))
+        } else {
+            Err(err("entry_conflict", "受控 shell 片段非 Watch 生成，保留现有文件"))
+        }
+    }
+
+    fn ownership(&self, target: LaunchTarget, dest: &Path) -> Result<OwnershipState> {
+        let Some((bytes, stamp)) = Leaf::read_bytes(&self.record_path(target), 32_768)? else {
+            let entry = match Leaf::read_stamp(dest)? {
+                Some(existing) => Some(self.recognize_unrecorded_watch_entry(target, dest, existing)?),
+                None => None,
+            };
+            return Ok(OwnershipState::Unrecorded { entry });
         };
         if stamp.mode != 0o600 {
             return Err(err("entry_ownership_invalid", "入口所有权记录权限无效"));
@@ -333,7 +429,7 @@ impl ManagedEntryActivationManager {
                 return Err(err("entry_conflict", "受控 shell 片段已改变，保留现有文件"));
             }
         }
-        Ok(Some((record, stamp)))
+        Ok(OwnershipState::Recorded(record, stamp))
     }
 
     fn shell_for(
@@ -359,6 +455,7 @@ impl ManagedEntryActivationManager {
         target: LaunchTarget,
         shell: EntryShell,
         expected: bool,
+        allow_reconcile: bool,
     ) -> Result<(PathBuf, Option<(Vec<u8>, Stamp)>)> {
         let rc = self.rc_path(shell);
         let current = Leaf::read_bytes(&rc, 1024 * 1024)?;
@@ -377,10 +474,12 @@ impl ManagedEntryActivationManager {
         } else if count_bytes(data, new_marker.as_bytes()) != 0
             || count_bytes(data, legacy_marker.as_bytes()) != 0
         {
-            return Err(err(
-                "entry_shell_conflict",
-                "shell 中已有未获所有权的同名入口标记",
-            ));
+            if !allow_reconcile || self.matched_rc_block(target, data)?.is_none() {
+                return Err(err(
+                    "entry_shell_conflict",
+                    "shell 中已有未获所有权的同名入口标记",
+                ));
+            }
         }
         Ok((rc, current))
     }
@@ -406,11 +505,22 @@ impl ManagedEntryActivationManager {
                 return Err(err("cannot_overwrite_original", "不能覆盖原版应用"));
             }
             let ownership = self.ownership(target, &destination_path)?;
-            let record = ownership.as_ref().map(|(r, _)| r);
+            let record = match &ownership {
+                OwnershipState::Recorded(r, _) => Some(r),
+                OwnershipState::Unrecorded { .. } => None,
+            };
             if let Some(shell) = self.shell_for(target, record)? {
                 shell_config_path = Some(self.rc_path(shell));
                 shell_snippet = Some(self.rc_block(target)?);
-                self.shell_state(target, shell, record.is_some_and(|r| r.shell.is_some()))?;
+                self.shell_state(
+                    target,
+                    shell,
+                    record.is_some_and(|r| r.shell.is_some()),
+                    record.is_none(),
+                )?;
+                if record.is_none() {
+                    let _ = self.recognize_unrecorded_fragment(target)?;
+                }
             }
             Ok(())
         })();
@@ -440,19 +550,33 @@ impl ManagedEntryActivationManager {
         dest: &Path,
     ) -> Result<Object> {
         match source {
-            EntrySource::Cli { entry_path, .. } if target.cli() && target.accepts(source.kind()) => Ok(Object::File(format!(
-                "#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM v2\nexport CW_SHIM_EXECUTABLE=\"$0\"\nexport {}={}\nexec {} launch --home {} --target {} --apply -- \"$@\"\n",
-                if target == LaunchTarget::ClaudeCli { "CLAUDE_CODE_BIN" } else { "CODEX_CLI_BIN" },
-                shell_path(entry_path)?, shell_path(&self.watch_engine_bin)?, shell_path(&self.storage.paths.home)?, target.as_str()
-            ).into_bytes(), 0o755)),
+            EntrySource::Cli { entry_path, .. } if target.cli() && target.accepts(source.kind()) => {
+                let env_key = match target {
+                    LaunchTarget::ClaudeCli => "CLAUDE_CODE_BIN",
+                    LaunchTarget::CodexCli => "CODEX_CLI_BIN",
+                    LaunchTarget::AntigravityCli => "ANTIGRAVITY_CLI_BIN",
+                    _ => return Err(err("invalid_cli_target", "该目标不属于受控 CLI 入口")),
+                };
+                Ok(Object::File(format!(
+                    "#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM v2\nexport CW_SHIM_EXECUTABLE=\"$0\"\nexport {}={}\nexec {} launch --home {} --target {} --apply -- \"$@\"\n",
+                    env_key,
+                    shell_path(entry_path)?, shell_path(&self.watch_engine_bin)?, shell_path(&self.storage.paths.home)?, target.as_str()
+                ).into_bytes(), 0o755))
+            }
             EntrySource::Desktop { spec, .. } if !target.cli() && spec.target == target => {
                 if dest == spec.target_bundle_path || dest.starts_with(&spec.target_bundle_path) {
                     return Err(err("cannot_overwrite_original", "不能覆盖原版应用"));
                 }
-                let executable = self.controlled_entry.as_ref().filter(|bytes| {
-                    // Thin arm64 Mach-O, MH_EXECUTE, as built by monitor/build.sh.
-                    bytes.len() >= 32 && bytes[..8] == [0xcf,0xfa,0xed,0xfe,0x0c,0,0,1] && bytes[12..16] == [2,0,0,0]
-                }).ok_or_else(|| err("controlled_entry_binary_missing", "缺少已校验的原生 ControlledEntry arm64 组件"))?;
+                let executable = self
+                    .controlled_entry
+                    .as_ref()
+                    .filter(|bytes| is_thin_arm64_macho_executable(bytes))
+                    .ok_or_else(|| {
+                        err(
+                            "controlled_entry_binary_missing",
+                            "缺少已校验的原生 ControlledEntry arm64 组件",
+                        )
+                    })?;
                 let plist = desktop_entry_plist(spec, Self::desktop_app_name(target)?, &self.watch_engine_bin,
                     &self.launcher_bin, &self.storage.paths.watch().join("state"), Some(&self.storage.paths.home));
                 Ok(Object::Desktop { plist: plist.into_bytes(), executable: executable.clone() })
@@ -486,21 +610,48 @@ impl ManagedEntryActivationManager {
             ));
         }
         let ownership = self.ownership(target, &dest)?;
-        let prior = ownership.as_ref().map(|(r, _)| r);
+        let (prior, old_entry_stamp, old_record_stamp) = match &ownership {
+            OwnershipState::Recorded(r, stamp) => (
+                Some(r),
+                Some(r.entry.clone()),
+                Some(stamp.clone()),
+            ),
+            OwnershipState::Unrecorded { entry } => (None, entry.clone(), None),
+        };
         let shell = self.shell_for(target, prior)?;
-        let entry = Change::prepare(&dest, prior.map(|r| r.entry.clone()), Some(object))?;
+        let entry = Change::prepare(&dest, old_entry_stamp, Some(object))?;
         let entry_stamp = entry.new.clone().unwrap();
         let mut changes = vec![entry];
         let mut owned_shell = None;
         if let Some(shell) = shell {
             let prior_shell = prior.and_then(|r| r.shell.as_ref());
-            let (rc, current) = self.shell_state(target, shell, prior_shell.is_some())?;
-            let rc_originally_present =
-                prior_shell.map_or(current.is_some(), |s| s.rc_originally_present);
+            let (rc, current) =
+                self.shell_state(target, shell, prior_shell.is_some(), prior.is_none())?;
+            let existing_rc_match = if prior_shell.is_none() {
+                current
+                    .as_ref()
+                    .and_then(|(b, _)| self.matched_rc_block(target, b).ok().flatten())
+            } else {
+                None
+            };
+            let rc_originally_present = prior_shell.map_or_else(
+                || {
+                    current.as_ref().is_some_and(|(b, _)| {
+                        existing_rc_match
+                            .as_ref()
+                            .is_none_or(|(blk, _)| b.len() > blk.len())
+                    })
+                },
+                |s| s.rc_originally_present,
+            );
             let fragment_path = self.fragment_path(target);
+            let old_frag = match prior_shell {
+                Some(s) => Some(s.fragment.clone()),
+                None => self.recognize_unrecorded_fragment(target)?,
+            };
             let fragment = Change::prepare(
                 &fragment_path,
-                prior_shell.map(|s| s.fragment.clone()),
+                old_frag,
                 Some(Object::File(
                     format!(
                         "# Agent Watch managed entry: {}\nexport PATH={}:\"$PATH\"\n",
@@ -518,10 +669,18 @@ impl ManagedEntryActivationManager {
             });
             changes.push(fragment);
             if prior_shell.is_none() {
+                let desired_block = self.rc_block(target)?;
                 let (mut bytes, old) = current.map_or((vec![], None), |(b, s)| (b, Some(s)));
                 let mode = old.as_ref().map_or(0o600, |s| s.mode);
-                bytes.extend_from_slice(self.rc_block(target)?.as_bytes());
-                changes.push(Change::prepare(&rc, old, Some(Object::File(bytes, mode)))?);
+                if let Some((matched, start)) = existing_rc_match {
+                    if matched != desired_block {
+                        bytes.splice(start..start + matched.len(), desired_block.into_bytes());
+                        changes.push(Change::prepare(&rc, old, Some(Object::File(bytes, mode)))?);
+                    }
+                } else {
+                    bytes.extend_from_slice(desired_block.as_bytes());
+                    changes.push(Change::prepare(&rc, old, Some(Object::File(bytes, mode)))?);
+                }
             }
         }
         let record = Ownership {
@@ -535,7 +694,7 @@ impl ManagedEntryActivationManager {
             .map_err(|_| err("entry_ownership_invalid", "无法记录入口所有权"))?;
         changes.push(Change::prepare(
             &self.record_path(target),
-            ownership.map(|(_, stamp)| stamp),
+            old_record_stamp,
             Some(Object::File(bytes, 0o600)),
         )?);
         commit(changes)?;
@@ -560,10 +719,13 @@ impl ManagedEntryActivationManager {
     ) -> Result<ManagedEntryStatusReport> {
         let path = self.destination(target)?;
         let ownership = self.ownership(target, &path)?;
-        let record = ownership.as_ref().map(|(r, _)| r);
+        let record = match &ownership {
+            OwnershipState::Recorded(r, _) => Some(r),
+            OwnershipState::Unrecorded { .. } => None,
+        };
         let generated = record.is_some();
         let configured = if let Some(shell) = record.and_then(|r| r.shell.as_ref()) {
-            self.shell_state(target, shell.shell, true)?;
+            self.shell_state(target, shell.shell, true, false)?;
             true
         } else {
             generated && !target.cli()
@@ -630,43 +792,94 @@ impl ManagedEntryActivationManager {
                 "入口未部署".into()
             },
         };
-        if self.ownership(target, &dest)?.is_none() {
-            return Ok(result(false));
-        }
         let _lock = self.storage.lock("managed-entry", None)?;
-        let Some((record, stamp)) = self.ownership(target, &dest)? else {
-            return Ok(result(false));
-        };
-        let mut changes = Vec::new();
-        if let Some(shell) = record.shell {
-            let (rc, current) = self.shell_state(target, shell.shell, true)?;
-            let (mut bytes, old) =
-                current.ok_or_else(|| err("entry_shell_conflict", "原配置已丢失"))?;
-            let (block, start) = self
-                .matched_rc_block(target, &bytes)?
-                .ok_or_else(|| err("entry_shell_conflict", "原配置引用已改变"))?;
-            bytes.drain(start..start + block.len());
-            let replacement = if bytes.is_empty() && !shell.rc_originally_present {
-                None
-            } else {
-                Some(Object::File(bytes, old.mode))
-            };
-            changes.push(Change::prepare(&rc, Some(old), replacement)?);
-            changes.push(Change::prepare(
-                &self.fragment_path(target),
-                Some(shell.fragment),
-                None,
-            )?);
+        match self.ownership(target, &dest)? {
+            OwnershipState::Recorded(record, stamp) => {
+                let mut changes = Vec::new();
+                if let Some(shell) = record.shell {
+                    let (rc, current) = self.shell_state(target, shell.shell, true, false)?;
+                    let (mut bytes, old) =
+                        current.ok_or_else(|| err("entry_shell_conflict", "原配置已丢失"))?;
+                    let (block, start) = self
+                        .matched_rc_block(target, &bytes)?
+                        .ok_or_else(|| err("entry_shell_conflict", "原配置引用已改变"))?;
+                    bytes.drain(start..start + block.len());
+                    let replacement = if bytes.is_empty() && !shell.rc_originally_present {
+                        None
+                    } else {
+                        Some(Object::File(bytes, old.mode))
+                    };
+                    changes.push(Change::prepare(&rc, Some(old), replacement)?);
+                    changes.push(Change::prepare(
+                        &self.fragment_path(target),
+                        Some(shell.fragment),
+                        None,
+                    )?);
+                }
+                changes.push(Change::prepare(&dest, Some(record.entry), None)?);
+                changes.push(Change::prepare(
+                    &self.record_path(target),
+                    Some(stamp),
+                    None,
+                )?);
+                commit(changes)?;
+                Ok(result(true))
+            }
+            OwnershipState::Unrecorded { entry } => {
+                let mut changes = Vec::new();
+                if target.cli() {
+                    let new_marker = format!("AGENT WATCH MANAGED CLI ({})", target.as_str());
+                    let legacy_marker = format!("CLAUDE WATCH MANAGED CLI ({})", target.as_str());
+                    for cand_shell in [EntryShell::Zsh, EntryShell::Bash] {
+                        let rc = self.rc_path(cand_shell);
+                        if let Some((mut bytes, old)) = Leaf::read_bytes(&rc, 1024 * 1024)? {
+                            if let Some((block, start)) = self.matched_rc_block(target, &bytes)? {
+                                bytes.drain(start..start + block.len());
+                                let replacement = if bytes.is_empty() {
+                                    None
+                                } else {
+                                    Some(Object::File(bytes, old.mode))
+                                };
+                                changes.push(Change::prepare(&rc, Some(old), replacement)?);
+                            } else if count_bytes(&bytes, new_marker.as_bytes()) != 0
+                                || count_bytes(&bytes, legacy_marker.as_bytes()) != 0
+                            {
+                                return Err(err(
+                                    "entry_shell_conflict",
+                                    "原配置引用已改变，保留现有文件",
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(frag_stamp) = self.recognize_unrecorded_fragment(target)? {
+                        changes.push(Change::prepare(
+                            &self.fragment_path(target),
+                            Some(frag_stamp),
+                            None,
+                        )?);
+                    }
+                }
+                if let Some(entry_stamp) = entry {
+                    changes.push(Change::prepare(&dest, Some(entry_stamp), None)?);
+                }
+                if changes.is_empty() {
+                    return Ok(result(false));
+                }
+                commit(changes)?;
+                Ok(result(true))
+            }
         }
-        changes.push(Change::prepare(&dest, Some(record.entry), None)?);
-        changes.push(Change::prepare(
-            &self.record_path(target),
-            Some(stamp),
-            None,
-        )?);
-        commit(changes)?;
-        Ok(result(true))
     }
+}
+
+fn is_thin_arm64_macho_executable(bytes: &[u8]) -> bool {
+    const MH_MAGIC_64_LE: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+    const CPU_TYPE_ARM64_LE: [u8; 4] = [0x0c, 0x00, 0x00, 0x01];
+    const MH_EXECUTE_LE: [u8; 4] = [0x02, 0x00, 0x00, 0x00];
+    bytes.len() >= 32
+        && bytes[..4] == MH_MAGIC_64_LE
+        && bytes[4..8] == CPU_TYPE_ARM64_LE
+        && bytes[12..16] == MH_EXECUTE_LE
 }
 
 fn count_bytes(haystack: &[u8], needle: &[u8]) -> usize {

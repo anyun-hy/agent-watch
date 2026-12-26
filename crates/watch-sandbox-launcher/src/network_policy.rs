@@ -17,8 +17,9 @@ pub const KEYCHAIN_MACH_SERVICES: [&str; 5] = [
     "com.apple.security.agent",
 ];
 
-pub const DEFAULT_LOCAL_PROXY_DENY_PORTS: [u16; 9] = [
-    7890, 7891, 7897, 9090, 9097, 1080, 1087, 6152, 6153,
+pub const DEFAULT_LOCAL_PROXY_DENY_PORTS: [u16; 27] = [
+    7890, 7891, 7892, 7893, 7897, 9090, 9097, 1080, 1087, 10808, 10809, 6152, 6153, 8118, 8888,
+    8889, 20170, 20171, 20172, 18970, 18971, 18972, 18973, 18974, 18975, 18976, 18977,
 ];
 
 #[cfg(test)]
@@ -102,6 +103,14 @@ pub fn capabilities_for_request(
         caps.add_platform_rule(format!("(allow network-outbound (regex \"{sock_regex}\"))"))
             .map_err(|error| error.to_string())?;
     }
+    caps.add_platform_rule(
+        "(deny network-outbound (regex \"^(/private)?/(var/folders|tmp)/(.*/)?(com\\\\.google\\\\.Chrome|com\\\\.microsoft\\\\.edgemac|com\\\\.brave\\\\.Browser|company\\\\.thebrowser\\\\.Browser|com\\\\.vivaldi\\\\.Vivaldi|com\\\\.operasoftware\\\\.Opera)\\\\.[^/]+/SingletonSocket$\"))",
+    )
+    .map_err(|error| error.to_string())?;
+    caps.add_platform_rule(
+        "(allow network-outbound (regex \"^(/private)?/tmp/io\\\\.darwin\\\\.webcache-[0-9]+-.*/SingletonSocket$\"))",
+    )
+    .map_err(|error| error.to_string())?;
 
     // Physically sever macOS CoreLocation / locationd IPC and database reads inside
     // all supervised AI clients and controlled browsers so Wi-Fi BSSID geolocation
@@ -141,6 +150,9 @@ pub fn capabilities_for_request(
             || raw.len() > 1024
             || raw.chars().any(char::is_control)
             || raw.contains(['"', '\\'])
+            || Path::new(raw).components().any(|c| {
+                !matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_))
+            })
         {
             return Err("extra_deny_read_write_paths must be clean absolute paths".into());
         }
@@ -149,6 +161,7 @@ pub fn capabilities_for_request(
             .to_str()
             .ok_or_else(|| "canonicalized deny path is not valid UTF-8".to_string())?;
         if !resolved_str.starts_with('/')
+            || resolved_str == "/"
             || resolved_str.chars().any(char::is_control)
             || resolved_str.contains(['"', '\\'])
         {
@@ -164,6 +177,9 @@ pub fn capabilities_for_request(
             || raw.len() > 1024
             || raw.chars().any(char::is_control)
             || raw.contains(['"', '\\'])
+            || Path::new(raw).components().any(|c| {
+                !matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_))
+            })
         {
             return Err("allowed_app_unix_socket_dirs must be clean absolute paths".into());
         }
@@ -249,11 +265,26 @@ pub fn capabilities_for_request(
 }
 
 fn canonicalize_or_resolve_parent(path: &Path) -> PathBuf {
-    if let Ok(canon) = fs::canonicalize(path) {
+    let mut lexical = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::RootDir => lexical.push("/"),
+            std::path::Component::Normal(part) => lexical.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                let _ = lexical.pop();
+                if lexical.as_os_str().is_empty() {
+                    lexical.push("/");
+                }
+            }
+            std::path::Component::Prefix(p) => lexical.push(p.as_os_str()),
+        }
+    }
+    if let Ok(canon) = fs::canonicalize(&lexical) {
         return canon;
     }
     let mut suffix = Vec::new();
-    let mut cur = path;
+    let mut cur = lexical.as_path();
     while let Some(name) = cur.file_name() {
         suffix.push(name.to_os_string());
         let Some(parent) = cur.parent() else {
@@ -268,7 +299,7 @@ fn canonicalize_or_resolve_parent(path: &Path) -> PathBuf {
         }
         cur = parent;
     }
-    path.to_path_buf()
+    lexical
 }
 
 pub fn apply(capabilities: &CapabilitySet) -> Result<(), String> {

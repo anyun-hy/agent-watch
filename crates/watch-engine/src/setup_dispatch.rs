@@ -246,6 +246,7 @@ fn sync_confirmed_environment_after_region_update(
     desired: &Config,
     measured_ip: Option<&str>,
 ) {
+    let _op_lock = storage.lock("operation", None).ok();
     let confirmed_path = storage.paths.base().join("confirmed-environment.json");
     let mut confirmed = storage
         .read_json(&confirmed_path, Value::Null)
@@ -270,8 +271,16 @@ fn sync_confirmed_environment_after_region_update(
     if let Some(ip) = measured_ip.and_then(agent_watch_core::network::public_unicast) {
         confirmed["values"]["ip"] = json!(ip);
         confirmed["sources"]["ip"] = json!("环境设置同步确认");
-        for family in ["claude", "openai"] {
-            let session_path = storage.paths.session_for(family);
+        for family in agent_watch_core::policy::PolicyCatalog::families() {
+            let lock_name = if family.id == "claude" {
+                "session-guard".to_string()
+            } else {
+                format!("session-guard-{}", family.id)
+            };
+            let Ok(_session_lock) = storage.lock(&lock_name, None) else {
+                continue;
+            };
+            let session_path = storage.paths.session_for(family.id);
             if session_path.is_file() {
                 if let Ok(mut session) = storage.read_json(&session_path, Value::Null) {
                     let state = session.get("state").and_then(Value::as_str).unwrap_or("");

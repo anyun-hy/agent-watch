@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -954,11 +954,27 @@ where
     if prearmed_browser_sid.is_some() {
         crate::native::notify_channel_update();
     }
+    let uid = agent_watch_system::effective_uid();
+    let short_chromium_tmp = PathBuf::from(format!("/tmp/io.darwin.webcache-{uid}-b"));
+    let _ = fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&short_chromium_tmp);
+    let short_tmp_valid = fs::symlink_metadata(&short_chromium_tmp).is_ok_and(|m| {
+        m.is_dir() && !m.file_type().is_symlink() && m.uid() == uid
+    });
+    if short_tmp_valid {
+        let _ = fs::set_permissions(&short_chromium_tmp, fs::Permissions::from_mode(0o700));
+    }
     let mut command = Command::new(&ctx.launcher_bin);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(loader_startup_input) {
             command.env_remove(key);
         }
+    }
+    if short_tmp_valid {
+        command
+            .env("MAC_CHROMIUM_TMPDIR", &short_chromium_tmp)
+            .env("TMPDIR", &short_chromium_tmp);
     }
     if !config.timezone.trim().is_empty() {
         command.env("TZ", config.timezone.trim());

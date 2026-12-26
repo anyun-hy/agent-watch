@@ -506,7 +506,11 @@ private struct ConnectionServiceRow: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(tr(group.name)).font(WatchTypography.captionStrong).foregroundStyle(p.text)
-                    Text(tr("\(group.flows.count) 条连接" + (group.routes.count > 1 ? " · \(group.routes.count) 条代理链" : "")))
+                    Text(
+                        group.routes.count > 1
+                            ? tr("\(group.flows.count) 条连接 · \(group.routes.count) 条代理链")
+                            : tr("\(group.flows.count) 条连接")
+                    )
                         .font(WatchTypography.monoSmall).foregroundStyle(p.secondary)
                 }
                 Spacer(minLength: 10)

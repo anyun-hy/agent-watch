@@ -287,6 +287,7 @@ struct MonitorView: View {
                     case .account:
                         await switcher.perform(["account", "recover", "--apply"])
                         await switcher.refreshChatGPTAccounts()
+                        await switcher.refreshAntigravityAccounts()
                     case .setup:
                         await switcher.perform(["setup", "recover", "--apply"])
                     }
@@ -346,8 +347,7 @@ struct MonitorView: View {
                 pageHeader
                 RuntimeConnectionsAndEventsPage(
                     store: store,
-                    p: p,
-                    initialSubtab: store.page == .events ? .events : .flowsAndProcesses
+                    p: p
                 )
             }
         }
@@ -483,18 +483,18 @@ struct MonitorView: View {
                 Spacer(minLength: 4)
                 if let pill {
                     Text(tr(pill.text))
-                        .font(WatchTypography.monoMicro.weight(pill.alertTint == nil ? .regular : .semibold))
+                        .font(pill.alertTint == nil ? WatchTypography.small : WatchTypography.smallStrong)
                         .monospacedDigit()
                         .contentTransition(.numericText())
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(selected ? p.onAccent.opacity(0.92) : (pill.alertTint ?? p.tertiary))
-                        .padding(.horizontal, pill.alertTint == nil ? 0 : 6)
+                        .foregroundStyle(selected ? p.onAccent.opacity(0.95) : (pill.alertTint ?? p.secondary))
+                        .padding(.horizontal, pill.alertTint == nil ? 0 : 6.5)
                         .padding(.vertical, pill.alertTint == nil ? 0 : 2)
                         .background(
                             selected
-                                ? (pill.alertTint == nil ? Color.clear : p.onAccent.opacity(0.20))
-                                : (pill.alertTint.map { $0.opacity(0.12) } ?? Color.clear),
+                                ? (pill.alertTint == nil ? Color.clear : p.onAccent.opacity(0.22))
+                                : (pill.alertTint.map { $0.opacity(0.15) } ?? Color.clear),
                             in: Capsule()
                         )
                 }
@@ -535,7 +535,7 @@ struct MonitorView: View {
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     Text("Claude · Codex · AGY")
-                        .font(WatchTypography.monoMicro)
+                        .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                 }
@@ -585,7 +585,7 @@ struct MonitorView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Divider()
                 HStack(spacing: 6) {
-                    Circle().fill(store.live ? p.mint : p.amber).frame(width: 6, height: 6)
+                    Circle().fill(store.live ? p.mintIndicator : p.amber).frame(width: 6.5, height: 6.5)
                     Text(tr(store.live ? "守护心跳正常" : store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
@@ -594,7 +594,8 @@ struct MonitorView: View {
                 }
                 HStack(spacing: 6) {
                     Text(appVersionLabel.isEmpty ? "Agent Watch" : appVersionLabel)
-                        .font(WatchTypography.monoMicro)
+                        .font(WatchTypography.small)
+                        .monospacedDigit()
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -634,12 +635,16 @@ struct MonitorView: View {
                 }
                 HStack(spacing: 6) {
                     Menu {
-                        Picker(tr("界面语言"), selection: $displayPrefs.language) {
-                            ForEach(WatchLanguage.allCases) { lang in
-                                Text(lang.menuTitle(currentEffective: effLang)).tag(lang)
+                        ForEach(WatchLanguage.allCases) { lang in
+                            Toggle(
+                                isOn: Binding(
+                                    get: { displayPrefs.language == lang },
+                                    set: { _ in displayPrefs.language = lang }
+                                )
+                            ) {
+                                Text(lang.menuTitle(currentEffective: effLang))
                             }
                         }
-                        .labelsHidden()
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "globe")
@@ -679,11 +684,12 @@ struct MonitorView: View {
     }
 
     private var pageHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let showingEvents = store.page == .events || store.networkSubtab == .events
+        return VStack(alignment: .leading, spacing: 4) {
             Text(tr(Page.network.sidebarTitle))
                 .font(WatchTypography.pageTitle)
                 .accessibilityAddTraits(.isHeader)
-            Text(tr(store.page.caption))
+            Text(tr(showingEvents ? Page.events.caption : Page.network.caption))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -717,20 +723,22 @@ struct MonitorView: View {
     @ViewBuilder private var pageSampleTime: some View {
         switch store.page {
         case .environment:
-            SampleTimestamp(source: store.switcher, label: "环境采样") { $0.currentEnvironment?.observed_at }
+            SampleTimestamp(source: store.switcher, readyText: tr("环境采样"), waitingText: tr("等待环境采样")) { $0.currentEnvironment?.observed_at }
         case .switcher:
-            SampleTimestamp(source: store.switcher, label: "门禁采样") { $0.currentPolicyEvaluation?.observed_at }
+            SampleTimestamp(source: store.switcher, readyText: tr("门禁采样"), waitingText: tr("等待门禁采样")) { $0.currentPolicyEvaluation?.observed_at }
         case .vpn, .protection:
-            SampleTimestamp(source: store.switcher, label: "守护状态") { $0.background?.observed_at }
-        case .network:
-            let display = store.graphDisplay(for: store.networkSelection.product)
-            NetworkSampleTimestamp(
-                sampleClock: store.sampleClock,
-                fallbackObservedAt: display.sample?.observedAt,
-                historical: display.isHistorical
-            )
-        case .events:
-            SampleTimestamp(source: store.sampleClock, label: "后台快照") { $0.snapshotCapturedAt }
+            SampleTimestamp(source: store.switcher, readyText: tr("守护状态"), waitingText: tr("等待守护状态")) { $0.background?.observed_at }
+        case .network, .events:
+            if store.page == .events || store.networkSubtab == .events {
+                SampleTimestamp(source: store.sampleClock, readyText: tr("后台快照"), waitingText: tr("等待后台快照")) { $0.snapshotCapturedAt }
+            } else {
+                let display = store.graphDisplay(for: store.networkSelection.product)
+                NetworkSampleTimestamp(
+                    sampleClock: store.sampleClock,
+                    fallbackObservedAt: display.sample?.observedAt,
+                    historical: display.isHistorical
+                )
+            }
         }
     }
 }
@@ -757,11 +765,12 @@ func modeName(_ mode: String) -> String {
 
 private struct SampleTimestamp<Source: ObservableObject>: View {
     @ObservedObject var source: Source
-    let label: String
+    let readyText: String
+    let waitingText: String
     let timestamp: (Source) -> Double?
 
     var body: some View {
-        Text(timestamp(source).flatMap { $0.isFinite && $0 > 0 ? tr(label) + " " + timeText($0) : nil } ?? tr("等待" + label))
+        Text(timestamp(source).flatMap { $0.isFinite && $0 > 0 ? readyText + " " + timeText($0) : nil } ?? waitingText)
     }
 }
 
@@ -1011,7 +1020,7 @@ struct AgentWatchApp: App {
                         paragraph.alignment = .center
                         paragraph.lineSpacing = 3
                         let credits = NSAttributedString(
-                            string: tr("Claude · ChatGPT / Codex 专属护航"),
+                            string: tr("Claude · ChatGPT / Codex · Antigravity 专属护航"),
                             attributes: [
                                 .font: NSFont.systemFont(ofSize: 12, weight: .medium),
                                 .foregroundColor: NSColor.secondaryLabelColor,
@@ -1070,17 +1079,6 @@ struct AgentWatchApp: App {
 
 @main
 enum AgentWatchMain {
-    private static func migrateLegacyWatchDirectoryIfNeeded() {
-        let fm = FileManager.default
-        let support = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        let newDir = support.appendingPathComponent("AgentWatch", isDirectory: true)
-        let legacyDir = support.appendingPathComponent("ClaudeWatch", isDirectory: true)
-        guard !fm.fileExists(atPath: newDir.path) else { return }
-        guard let attrs = try? fm.attributesOfItem(atPath: legacyDir.path),
-              (attrs[.type] as? FileAttributeType) == .typeDirectory else { return }
-        try? fm.moveItem(at: legacyDir, to: newDir)
-    }
-
     private static func disableWindowStateRestoration() {
         UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": false])
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
@@ -1096,7 +1094,6 @@ enum AgentWatchMain {
         if CommandLine.arguments.dropFirst().first == "--notification-deliver" {
             WatchNotificationWorker.run(arguments: CommandLine.arguments)
         }
-        migrateLegacyWatchDirectoryIfNeeded()
         disableWindowStateRestoration()
         WatchDisplayPreferences.syncLaunchLanguageDefaults()
         AgentWatchApp.main()

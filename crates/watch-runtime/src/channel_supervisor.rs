@@ -3120,6 +3120,10 @@ impl ChannelSupervisor {
                         });
                     if vpn_stale_at_deadline || permit_renewal_due || (recovery_due && !woke_from_sleep) {
                         self.evaluate_family(&family, now)?;
+                    } else if recovery_due && woke_from_sleep {
+                        if let Some(track) = self.tracks.get_mut(&family) {
+                            track.audit_retry_not_before = Some(now + 1.0);
+                        }
                     }
                     // A stable revoked command still needs current executor
                     // evidence, including while the VPN observation is stale.
@@ -4193,8 +4197,8 @@ impl ChannelSupervisor {
         if let Some(tx) = &self.audit_tx {
             if tx.send(req.clone()).is_ok() {
                 track.audit_in_flight = Some(req);
+                track.audit_retry_not_before = None;
             } else {
-                // Logic Fix 4: Send failure must NOT leave `audit_in_flight` set.
                 track.cancel_audit();
                 track.audit_retry_count = track.audit_retry_count.saturating_add(1);
                 track.audit_last_failure_code = Some("async_audit_channel_closed".into());
@@ -4258,7 +4262,23 @@ impl ChannelSupervisor {
                 || vpn_epoch_changed;
             (true, is_stale, timeout_limit, audit_target, audit_vpn_epoch)
         };
-        if !matched_in_flight || stale {
+        if !matched_in_flight {
+            return Ok(());
+        }
+        if stale {
+            self.evaluate_family(family, now)?;
+            if let Some(track) = self.tracks.get_mut(family) {
+                let needs_retry = track.audit_in_flight.is_none()
+                    && track.audit_retry_not_before.is_none()
+                    && !track.processes.is_empty()
+                    && !track
+                        .current_permit
+                        .as_ref()
+                        .is_some_and(|p| p.state == ChannelPermitState::Permitted);
+                if needs_retry {
+                    track.audit_retry_not_before = Some(now + 0.2);
+                }
+            }
             return Ok(());
         }
 
@@ -4965,7 +4985,9 @@ impl ChannelSupervisor {
             }
             if let Some(r) = &track.latest_receipt { consider(r.observed_at + MAX_ENFORCEMENT_RECEIPT_AGE); }
             if track.audit_in_flight.is_none() {
-                if let Some(at) = track.audit_retry_not_before { consider(at); }
+                if let Some(at) = track.audit_retry_not_before {
+                    consider(at);
+                }
             }
             if let Some(intent) = track.process_fence.as_ref().and_then(|f| f.current()) {
                 consider(intent.valid_until);

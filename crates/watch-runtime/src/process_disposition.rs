@@ -319,15 +319,18 @@ fn execute_batch(
             } else if stop.load(Ordering::Acquire) || Instant::now() >= batch_deadline {
                 result.process_state = "cancelled".into();
             } else if current_member(token, &target, native::now()) {
-                // Serialize the last policy/session read against their writers,
-                // outside the short intent fence. A busy lock fails closed.
-                let current = storage.lock("operation", None).ok().and_then(|op| {
-                    sessions
-                        .lock()
-                        .ok()
-                        .map(|session| (op, session))
-                });
-                let signal = current.and_then(|_locks| {
+                let mut session_guard = None;
+                for _ in 0..20 {
+                    if stop.load(Ordering::Acquire) || Instant::now() >= batch_deadline {
+                        break;
+                    }
+                    if let Ok(locked) = sessions.lock() {
+                        session_guard = Some(locked);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let signal = session_guard.and_then(|_session_lock| {
                     current_policy_and_session(storage, intent, token, native::now())
                         .then(|| job.fence.signal(job, &target, stop, batch_deadline))
                         .flatten()
@@ -349,8 +352,6 @@ fn execute_batch(
         result.timestamp = native::now();
         results.push(result);
     }
-    // One batch deadline, irrespective of the number of targets. Cancellation
-    // stops future signals, but never erases outcomes for signals already sent.
     let requested = sent.iter().map(|(_, target)| target.pid).collect();
     crate::process_exit::wait_for_exits(requested, batch_deadline, || {
         sent.retain(|(index, target)| {
@@ -384,8 +385,6 @@ fn execute_batch(
         session_id: intent.session_id.clone(),
         action: intent.action.clone(),
         process_execution_state: state.into(),
-        // No exact all-live observation in a force batch means we must not
-        // claim that the whole set was preserved.
         process_preserved: false,
         target_results: results,
         observed_at,

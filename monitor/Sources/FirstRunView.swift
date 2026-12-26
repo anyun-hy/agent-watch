@@ -81,8 +81,8 @@ struct FirstRunView: View {
                                                 .foregroundStyle(row.state == "ok" ? p.mint
                                                         : row.state == "fail" ? p.red : p.amber)
                                             VStack(alignment: .leading, spacing: 4) {
-                                                Text(tr(row.id == "guard" ? row.name + "（该次采样）" : row.name)).font(WatchTypography.bodyStrong)
-                                                Text(tr(row.id == "guard" ? "采样时：" + row.detail : row.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
+                                                Text(row.id == "guard" ? tr("\(tr(row.name))（该次采样）") : tr(row.name)).font(WatchTypography.bodyStrong)
+                                                Text(row.id == "guard" ? tr("采样时：") + tr(row.detail) : tr(row.detail)).font(WatchTypography.caption).foregroundStyle(p.secondary)
                                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                                 if row.state != "ok", ["location", "browser_location", "asn"].contains(row.id) {
                                                     inlinePolicyGateRemediationButtons(
@@ -263,7 +263,7 @@ struct FirstRunView: View {
                 }
                 HStack(spacing: 10) {
                     if switcher.setupRecoveryRequired || (!switcher.updateRecoveryRequired && !hasAccountRecoveryRequired && hasRowRecoveryFailure) {
-                        Button(recoveringTransaction ? "正在恢复…" : "恢复环境与服务事务") {
+                        Button(tr(recoveringTransaction ? "正在恢复…" : "恢复环境与服务事务")) {
                             Task { await performFirstRunRecovery(["setup", "recover", "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
@@ -271,7 +271,7 @@ struct FirstRunView: View {
                         .disabled(recoveringTransaction || switcher.busy)
                     }
                     if switcher.updateRecoveryRequired {
-                        Button(recoveringTransaction ? "正在恢复…" : "恢复未完成升级") {
+                        Button(tr(recoveringTransaction ? "正在恢复…" : "恢复未完成升级")) {
                             Task { await performFirstRunRecovery(["update", "--recover", "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
@@ -279,7 +279,7 @@ struct FirstRunView: View {
                         .disabled(recoveringTransaction || switcher.busy)
                     }
                     if hasAccountRecoveryRequired {
-                        Button(recoveringTransaction ? "正在恢复…" : "恢复未完成账号切换") {
+                        Button(tr(recoveringTransaction ? "正在恢复…" : "恢复未完成账号切换")) {
                             Task { await performFirstRunRecovery(["account", "recover", "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
@@ -301,6 +301,7 @@ struct FirstRunView: View {
         await switcher.perform(args)
         if args.first == "account" {
             await switcher.refreshChatGPTAccounts()
+            await switcher.refreshAntigravityAccounts()
         }
         await switcher.inspectEnvironment()
         await switcher.refreshBackground()

@@ -1915,17 +1915,22 @@ impl SandboxLaunchRegistry {
         }
     }
 
-    /// Verifies that `candidate` is a currently verified live sandbox child belonging
-    /// to an active instance of `family` whose root process is already authorized in
-    /// `allowed_processes`, allowing newborn helper children (e.g. WebKit Networking /
-    /// Chromium Network Service) to pass gateway attribution before the next Sampler tick.
+    /// Verifies that `candidate` is either:
+    /// 1. A newly `ExecVerified` root sandbox instance of `family` (`inst.pid == candidate.pid`)
+    ///    with full `I01+I02+I03+I04` main protection (`has_verified_main_protection` + live kernel
+    ///    identity match), allowing fast-starting sandboxed CLIs (such as `agy login --status`)
+    ///    to pass gateway attribution during the 0–2s window before the next `Sampler` tick when
+    ///    `family` already holds an active `Permitted` channel lease; OR
+    /// 2. A currently verified live sandbox child belonging to an active instance of `family`
+    ///    whose root/ancestor process is already authorized in `allowed_processes` (such as
+    ///    WebKit Networking / Chromium Network Service helper children).
     pub fn verifies_live_child_of_allowed(
         &self,
         family: &str,
         allowed_processes: &[BoundProcessToken],
         candidate: &BoundProcessToken,
     ) -> bool {
-        if allowed_processes.is_empty() || !candidate.has_verified_audit_token() {
+        if !candidate.has_verified_audit_token() {
             return false;
         }
         let Ok(guard) = self.inner.lock() else {
@@ -1937,7 +1942,23 @@ impl SandboxLaunchRegistry {
         let Some(inst) = guard.instances.get(inst_id) else {
             return false;
         };
-        if inst.family != family
+        if inst.family != family {
+            return false;
+        }
+        if guard.endpoint_protection.as_ref().is_some_and(|proof| {
+            inst.sandbox_evidence
+                .as_ref()
+                .and_then(|ev| ev.allowed_gateway_endpoint.parse::<SocketAddr>().ok())
+                != Some(proof.endpoint())
+        }) {
+            return false;
+        }
+        if inst.pid == candidate.pid {
+            return inst.has_verified_main_protection(&guard.executor_boot_id, &guard.policy_version)
+                && inst.exec_identity.as_ref() == Some(candidate)
+                && Self::main_identity_matches(inst);
+        }
+        if allowed_processes.is_empty()
             || !inst.has_verified_subtree_protection(&guard.executor_boot_id, &guard.policy_version)
             || !inst.controlled_subtree_pids.contains(&candidate.pid)
         {

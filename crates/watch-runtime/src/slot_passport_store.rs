@@ -131,9 +131,7 @@ fn load_doc(store: &StateStore) -> SlotBindingsDoc {
     if let Ok(Some(mut doc)) =
         crate::encrypted_vault::read_blob_json::<SlotBindingsDoc>(store, SLOT_BINDINGS_KEY)
     {
-        if normalize_doc_cities(&mut doc) {
-            let _ = crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &doc);
-        }
+        let _ = normalize_doc_cities(&mut doc);
         return doc;
     }
     let legacy = legacy_store_path(store);
@@ -144,8 +142,13 @@ fn load_doc(store: &StateStore) -> SlotBindingsDoc {
             .and_then(|v| serde_json::from_value::<SlotBindingsDoc>(v).ok())
         {
             normalize_doc_cities(&mut doc);
-            if crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &doc).is_ok() {
-                crate::encrypted_vault::scrub_and_remove_file(&legacy);
+            if let Ok(_guard) = store.lock("operation", None) {
+                if !crate::encrypted_vault::blob_exists(store, SLOT_BINDINGS_KEY)
+                    && crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &doc)
+                        .is_ok()
+                {
+                    crate::encrypted_vault::scrub_and_remove_file(&legacy);
+                }
             }
             return doc;
         }

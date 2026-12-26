@@ -175,12 +175,6 @@
       "ja": "0 高リスク",
       "ko": "0 고위험"
     },
-    "00 · 界面外观与主题配色": {
-      "zh-Hant": "00 · 介面外觀與主題配色",
-      "en": "00 · Appearance & Color Themes",
-      "ja": "00 · 外観とカラーテーマ",
-      "ko": "00 · 화면 스타일 및 컬러 테마"
-    },
     "01 · 公用底座": {
       "zh-Hant": "01 · 公用底座",
       "en": "01 · Shared Foundation",
@@ -241,6 +235,12 @@
       "ja": "0ms 遮断ラッチ · QUIC/UDP 完全ブロック",
       "ko": "0ms 차단 잠금 · QUIC/UDP 완전 차단"
     },
+    "1. 打开 Google 授权链接（任选一种方式）": {
+      "zh-Hant": "1. 開啟 Google 授權連結（任選一種方式）",
+      "en": "1. Open Google Sign-In Link (Choose Any Option)",
+      "ja": "1. Google 認証リンクを開く（いずれかの方法を選択）",
+      "ko": "1. Google 인증 링크 열기 (원하는 방식 선택)"
+    },
     "1. 预期路由模式": {
       "zh-Hant": "1. 預期路由模式",
       "en": "1. Expected Routing Mode",
@@ -282,6 +282,18 @@
       "en": "13/13 Covered",
       "ja": "13/13 カバー済み",
       "ko": "13/13 적용됨"
+    },
+    "2. 点击网页「Copy to clipboard」并粘贴授权码": {
+      "zh-Hant": "2. 點擊網頁「Copy to clipboard」並貼上授權碼",
+      "en": "2. Click \"Copy to clipboard\" on the Web Page & Paste Code",
+      "ja": "2. ページの「Copy to clipboard」を押して認証コードを貼り付け",
+      "ko": "2. 웹페이지의 \"Copy to clipboard\" 클릭 후 인증 코드 붙여넣기"
+    },
+    "2. 粘贴授权码或完整回调 URL": {
+      "zh-Hant": "2. 貼上授權碼或完整回呼 URL",
+      "en": "2. Paste Authorization Code or Full Callback URL",
+      "ja": "2. 認証コードまたは完全なコールバック URL を貼り付け",
+      "ko": "2. 인증 코드 또는 전체 콜백 URL 붙여넣기"
     },
     "2. 预期策略组": {
       "zh-Hant": "2. 預期策略組",
@@ -841,12 +853,6 @@
       "ja": "Anycast エニーキャスト",
       "ko": "Anycast 애니캐스트"
     },
-    "Apple 原生分组 · 柔和系统蓝": {
-      "zh-Hant": "Apple 原生分組 · 柔和系統藍",
-      "en": "Apple HIG Grouped · Soft System Blue",
-      "ja": "Apple HIG グループ階層 · ソフトブルー",
-      "ko": "Apple HIG 그룹 계층 · 소프트 시스템 블루"
-    },
     "Asia/Tokyo（本轮出口）": {
       "zh-Hant": "Asia/Tokyo（本輪出口）",
       "en": "Asia/Tokyo (Current egress)",
@@ -900,6 +906,12 @@
       "en": "A–D 4-Slot Device Fingerprint Hard Isolation",
       "ja": "A–D 4スロット端末フィンガープリント完全隔離",
       "ko": "A–D 4슬롯 기기 지문 하드 격리"
+    },
+    "A–D 四槽账号隔离与原生标识观测": {
+      "zh-Hant": "A–D 四槽帳號隔離與原生識別觀測",
+      "en": "A–D Slot Isolation & Native ID Observation",
+      "ja": "A–D スロット分離とネイティブID観測",
+      "ko": "A–D 슬롯 격리 및 네이티브 ID 관찰"
     },
     "A–D 槽位待命": {
       "zh-Hant": "A–D 槽位待命",
@@ -1059,37 +1071,37 @@
     },
     "CLI:⚠异号": {
       "zh-Hant": "CLI:⚠異號",
-      "en": "CLI:⚠Mismatch",
+      "en": "CLI: ⚠ Mismatch",
       "ja": "CLI:⚠別アカウント",
       "ko": "CLI:⚠계정 불일치"
     },
     "CLI:仅CLI已登": {
       "zh-Hant": "CLI:僅CLI已登",
-      "en": "CLI:CLI Only",
+      "en": "CLI: CLI Only",
       "ja": "CLI:CLIのみログイン",
       "ko": "CLI:CLI만 로그인됨"
     },
     "CLI:已同步": {
       "zh-Hant": "CLI:已同步",
-      "en": "CLI:Synced",
+      "en": "CLI: Synced",
       "ja": "CLI:同期済",
       "ko": "CLI:동기화됨"
     },
     "CLI:待分配": {
       "zh-Hant": "CLI:待分配",
-      "en": "CLI:Unassigned",
+      "en": "CLI: Unassigned",
       "ja": "CLI:未割当",
       "ko": "CLI:할당 대기"
     },
     "CLI:待登令牌": {
       "zh-Hant": "CLI:待登權杖",
-      "en": "CLI:Token Pending",
+      "en": "CLI: Token Pending",
       "ja": "CLI:トークン未取得",
       "ko": "CLI:토큰 로그인 대기"
     },
     "CLI:待首次登录": {
       "zh-Hant": "CLI:待首次登入",
-      "en": "CLI:First Login Pending",
+      "en": "CLI: First Login Pending",
       "ja": "CLI:初回ログイン待ち",
       "ko": "CLI:첫 로그인 대기"
     },
@@ -1381,11 +1393,11 @@
       "ja": "Claude Code CLI（単体インストール）",
       "ko": "Claude Code CLI(독립 설치)"
     },
-    "Claude · ChatGPT / Codex 专属护航": {
-      "zh-Hant": "Claude · ChatGPT / Codex 專屬護航",
-      "en": "Dedicated Guard for Claude · ChatGPT / Codex",
-      "ja": "Claude · ChatGPT / Codex 専用ガード",
-      "ko": "Claude · ChatGPT / Codex 전용 보호"
+    "Claude · ChatGPT / Codex · Antigravity 专属护航": {
+      "zh-Hant": "Claude · ChatGPT / Codex · Antigravity 專屬護航",
+      "en": "Dedicated Guard for Claude · ChatGPT / Codex · Antigravity",
+      "ja": "Claude · ChatGPT / Codex · Antigravity 専用ガード",
+      "ko": "Claude · ChatGPT / Codex · Antigravity 전용 가드"
     },
     "Claude 与 ChatGPT / API 公开诊断入口均已通过受控代理正常响应。": {
       "zh-Hant": "Claude 與 ChatGPT / API 公開診斷入口均已通過受控代理正常響應。",
@@ -1647,31 +1659,31 @@
     },
     "Codex:令牌失效(需重登)": {
       "zh-Hant": "Codex:權杖失效(需重登)",
-      "en": "Codex:Token Expired (Re-login)",
+      "en": "Codex: Token Expired (Re-login)",
       "ja": "Codex:トークン失効(要再ログイン)",
       "ko": "Codex:토큰 만료(재로그인 필요)"
     },
     "Codex:当前同步": {
       "zh-Hant": "Codex:目前同步",
-      "en": "Codex:Active Sync",
+      "en": "Codex: Active Sync",
       "ja": "Codex:現在同期中",
       "ko": "Codex:현재 동기화됨"
     },
     "Codex:待分配": {
       "zh-Hant": "Codex:待分配",
-      "en": "Codex:Unassigned",
+      "en": "Codex: Unassigned",
       "ja": "Codex:未割当",
       "ko": "Codex:할당 대기"
     },
     "Codex:待存槽": {
       "zh-Hant": "Codex:待存槽",
-      "en": "Codex:Unsaved to Slot",
+      "en": "Codex: Unsaved to Slot",
       "ja": "Codex:スロット未保存",
       "ko": "Codex:슬롯 저장 대기"
     },
     "Codex:随槽同步": {
       "zh-Hant": "Codex:隨槽同步",
-      "en": "Codex:Slot Synced",
+      "en": "Codex: Slot Synced",
       "ja": "Codex:スロット連動",
       "ko": "Codex:슬롯 동기화"
     },
@@ -2427,9 +2439,9 @@
     },
     "IP 归属地区：": {
       "zh-Hant": "IP 歸屬地區：",
-      "en": "IP Region:",
+      "en": "IP Region: ",
       "ja": "IP 帰属地域：",
-      "ko": "IP 귀속 지역:"
+      "ko": "IP 귀속 지역: "
     },
     "IP 归属是数据库估计；CDN/Anycast 地址不代表模型机房或实际处理地区。": {
       "zh-Hant": "IP 歸屬是資料庫估計；CDN/Anycast 地址不代表模型機房或實際處理地區。",
@@ -2581,12 +2593,6 @@
       "ja": "JSON オブジェクト形式が無効です",
       "ko": "유효하지 않은 JSON 객체 형식"
     },
-    "Linear 纯中性 · 低对比疲劳": {
-      "zh-Hant": "Linear 純中性 · 低對比疲勞",
-      "en": "Linear Neutral Steel · Low Eye Strain",
-      "ja": "Linear ニュートラル · 低疲労グレー",
-      "ko": "Linear 뉴트럴 스틸 · 저피로 그레이"
-    },
     "MCP 工具": {
       "zh-Hant": "MCP 工具",
       "en": "MCP Tool",
@@ -2677,12 +2683,6 @@
       "ja": "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] サンドボックス外のバイパス要求を拒否しました ($TOOL)：制御ゲートウェイを経由しないため実ネットワーク露出のリスクがあります（拒否の維持を推奨）。\" >&2\nexit 1\n",
       "ko": "PROXY_RAW=\"${HTTPS_PROXY:-${HTTP_PROXY:-}}\"\nGW_PORT=\"$DEFAULT_GW_PORT\"\ncase \"$PROXY_RAW\" in\n  http://127.0.0.1:*|https://127.0.0.1:*)\n    CAND_PORT=\"${PROXY_RAW##*:}\"\n    CAND_PORT=\"${CAND_PORT%%/*}\"\n    case \"$CAND_PORT\" in\n      ''|*[!0-9]*) ;;\n      *) GW_PORT=\"$CAND_PORT\" ;;\n    esac\n    ;;\nesac\nprintf 'CONNECT watch-bypass-blocked.%s.internal:443 HTTP/1.1\\r\\nHost: watch-bypass-blocked.%s.internal:443\\r\\n\\r\\n' \"$TOOL\" \"$TOOL\" | /usr/bin/nc -w 1 127.0.0.1 \"$GW_PORT\" >/dev/null 2>&1 || true\necho \"⚠️ [Agent Watch] 샌드박스 외부 우회 요청 거부됨 ($TOOL): 제어 게이트웨이를 벗어나 실제 네트워크가 노출될 위험이 있습니다(거부 유지 권장).\" >&2\nexit 1\n"
     },
-    "Primer 清透 · Nord 低眩光": {
-      "zh-Hant": "Primer 清透 · Nord 低眩光",
-      "en": "GitHub Primer Light · Nord Polar Dark",
-      "ja": "Primer ライト · Nord 低グレアダーク",
-      "ko": "Primer 라이트 · Nord 저눈부심 다크"
-    },
     "RIPE NCC Routinator 验证 ROA 签名通过": {
       "zh-Hant": "RIPE NCC Routinator 驗證 ROA 簽章通過",
       "en": "ROA signature verified via RIPE NCC Routinator",
@@ -2772,12 +2772,6 @@
       "en": "ReceiptStore; shares DNS leak receipt with Environment & Network and pre-launch checks; governed by receipt timestamp",
       "ja": "ReceiptStore；環境とネットワーク診断・起動チェックと DNS リーク記録を共有（記録のサンプル時刻基準）",
       "ko": "ReceiptStore; 환경 및 네트워크 진단·실행 검증과 DNS 누출 영수증을 공유하며 샘플 시각 기준"
-    },
-    "Rosé Pine 柔米 · 零蓝光护眼": {
-      "zh-Hant": "Rosé Pine 柔米 · 零藍光護眼",
-      "en": "Rosé Pine Dawn · Low-Glare Eye Care",
-      "ja": "Rosé Pine クリーム · ブルーライト軽減",
-      "ko": "Rosé Pine 크림 · 눈 보호 웜톤"
     },
     "STUN 回包不是有效公网单播地址": {
       "zh-Hant": "STUN 回包不是有效公網單播地址",
@@ -3735,25 +3729,25 @@
     },
     "agy:仅IDE凭证": {
       "zh-Hant": "agy:僅IDE憑證",
-      "en": "agy:IDE Creds Only",
+      "en": "agy: IDE Creds Only",
       "ja": "agy:IDE認証のみ",
       "ko": "agy:IDE 자격 증명만"
     },
     "agy:当前同步": {
       "zh-Hant": "agy:目前同步",
-      "en": "agy:Active Sync",
+      "en": "agy: Active Sync",
       "ja": "agy:現在同期中",
       "ko": "agy:현재 동기화됨"
     },
     "agy:待分配": {
       "zh-Hant": "agy:待分配",
-      "en": "agy:Unassigned",
+      "en": "agy: Unassigned",
       "ja": "agy:未割当",
       "ko": "agy:할당 대기"
     },
     "agy:随槽同步": {
       "zh-Hant": "agy:隨槽同步",
-      "en": "agy:Slot Synced",
+      "en": "agy: Slot Synced",
       "ja": "agy:スロット連動",
       "ko": "agy:슬롯 동기화"
     },
@@ -5389,6 +5383,18 @@
       "ja": "署名検証済みの配布元から Agent Watch の新バージョンを確認",
       "ko": "서명 검증된 배포 소스에서 Agent Watch 새 버전 확인"
     },
+    "从系统剪贴板粘贴授权码": {
+      "zh-Hant": "從系統剪貼簿貼上授權碼",
+      "en": "Paste authorization code from clipboard",
+      "ja": "クリップボードから認証コードを貼り付け",
+      "ko": "클립보드에서 인증 코드 붙여넣기"
+    },
+    "从系统剪贴板粘贴授权码或回调链接": {
+      "zh-Hant": "從系統剪貼簿貼上授權碼或回呼連結",
+      "en": "Paste authorization code or callback URL from clipboard",
+      "ja": "クリップボードから認証コードまたはコールバック URL を貼り付けます",
+      "ko": "클립보드에서 인증 코드 또는 콜백 URL 붙여넣기"
+    },
     "代理": {
       "zh-Hant": "代理",
       "en": "Proxy",
@@ -5989,11 +5995,23 @@
       "ja": "セッション集合の再確認マーカーが無効です",
       "ko": "유효하지 않은 세션 집합 재확인 마커"
     },
+    "传统兼容模式签发的旧版令牌在 Antigravity 2.43.0+ 桌面端可能于运行 3 分钟后被强制下线；日常账号强烈推荐使用「统一模式」。": {
+      "zh-Hant": "傳統相容模式簽發的舊版權杖在 Antigravity 2.43.0+ 桌面端可能於執行 3 分鐘後被強制下線；日常帳號強烈推薦使用「統一模式」。",
+      "en": "Legacy tokens may be forcibly signed out after 3 minutes in Antigravity 2.43.0+ Desktop. Unified mode is strongly recommended.",
+      "ja": "従来モードのトークンは Antigravity 2.43.0+ デスクトップ版で3分後に強制ログアウトされる場合があります。通常は「統合モード」を推奨します。",
+      "ko": "레거시 호환 모드로 발급된 토큰은 Antigravity 2.43.0+ 데스크톱에서 3분 후 강제 로그아웃될 수 있습니다. 일반 계정은 통합 모드를 권장합니다."
+    },
     "传统模式 (legacy)": {
       "zh-Hant": "傳統模式 (legacy)",
       "en": "Legacy (legacy)",
       "ja": "従来モード (legacy)",
       "ko": "기존 모드 (legacy)"
+    },
+    "传统模式 (兼容)": {
+      "zh-Hant": "傳統模式 (相容)",
+      "en": "Legacy (Compat)",
+      "ja": "従来モード (互換)",
+      "ko": "레거시 모드 (호환)"
     },
     "传输层路径或主机名无效": {
       "zh-Hant": "傳輸層路徑或主機名無效",
@@ -6498,6 +6516,12 @@
       "en": "Keeping previous record: ",
       "ja": "前回の記録を保持：",
       "ko": "이전 기록 유지: "
+    },
+    "保留原生标识": {
+      "zh-Hant": "保留原生識別",
+      "en": "Native IDs Preserved",
+      "ja": "ネイティブIDを保持",
+      "ko": "네이티브 ID 보존"
     },
     "保留已授予的辅助功能授权、账号及配置；不修改 Claude / ChatGPT / TAG 配置": {
       "zh-Hant": "保留已授予的輔助功能授權、帳號及設定；不修改 Claude / ChatGPT / TAG 設定",
@@ -7861,6 +7885,12 @@
       "ja": "カラーテーマと外観モードを切り替え",
       "ko": "컬러 테마 및 라이트/다크 모드 전환"
     },
+    "切换传统模式重试": {
+      "zh-Hant": "切換傳統模式重試",
+      "en": "Retry with Legacy Mode",
+      "ja": "従来モードで再試行",
+      "ko": "레거시 모드로 재시도"
+    },
     "切换到 ": {
       "zh-Hant": "切換到 ",
       "en": "Switch to ",
@@ -9018,6 +9048,12 @@
       "en": "Native component missing",
       "ja": "ネイティブコンポーネントが不足",
       "ko": "네이티브 구성 요소 누락"
+    },
+    "原生设备标识观测（只读，未修改）": {
+      "zh-Hant": "原生裝置識別觀測（唯讀，未修改）",
+      "en": "Native Device ID Observation (read-only)",
+      "ja": "ネイティブ端末ID観測（読み取り専用・未変更）",
+      "ko": "네이티브 기기 ID 관찰(읽기 전용, 미변경)"
     },
     "原生运行组件不可读取": {
       "zh-Hant": "原生運行組件不可讀取",
@@ -10567,6 +10603,12 @@
       "ja": "バックグラウンドハートビート期限切れまたは時刻異常",
       "ko": "백그라운드 하트비트 만료 또는 시간 이상"
     },
+    "后台快照": {
+      "zh-Hant": "後台快照",
+      "en": "Background snapshot",
+      "ja": "バックグラウンドスナップショット",
+      "ko": "백그라운드 스냅샷"
+    },
     "后台快照 ": {
       "zh-Hant": "後台快照 ",
       "en": "Snapshot ",
@@ -11497,6 +11539,24 @@
       "ja": "ロールバック対象が変化したため競合ファイルを保持",
       "ko": "롤백 대상이 변경되어 충돌 파일 유지"
     },
+    "回调链接格式无效，请点击 Google 网页中央的 Copy to clipboard 复制 4/0... 授权码后粘贴": {
+      "zh-Hant": "回呼連結格式無效，請點擊 Google 網頁中央的 Copy to clipboard 複製 4/0... 授權碼後貼上",
+      "en": "Invalid callback URL. Click Copy to clipboard on the Google page to copy the 4/0... code and paste it.",
+      "ja": "コールバック URL の形式が無効です。Google ページ中央の Copy to clipboard で 4/0... 認証コードをコピーして貼り付けてください。",
+      "ko": "콜백 URL 형식이 잘못되었습니다. Google 페이지 중앙의 Copy to clipboard로 4/0... 인증 코드를 복사해 붙여넣으세요."
+    },
+    "回调链接格式无效，请点击 Google 网页中央的黑色「Copy to clipboard」按钮复制 4/0... 授权码后粘贴。": {
+      "zh-Hant": "回呼連結格式無效，請點擊 Google 網頁中央的黑色「Copy to clipboard」按鈕複製 4/0... 授權碼後貼上。",
+      "en": "Invalid callback URL. Click the black \"Copy to clipboard\" button on the Google page to copy the 4/0... code and paste it here.",
+      "ja": "コールバック URL の形式が無効です。Google ページ中央の黒い「Copy to clipboard」ボタンで 4/0... 認証コードをコピーして貼り付けてください。",
+      "ko": "콜백 URL 형식이 잘못되었습니다. Google 페이지 중앙의 검은색 \"Copy to clipboard\" 버튼을 눌러 4/0... 인증 코드를 복사한 뒤 붙여넣으세요."
+    },
+    "回调链接缺少授权参数或与当轮会话不匹配，请点击网页 Copy to clipboard 复制 4/0... 授权码重试": {
+      "zh-Hant": "回呼連結缺少授權參數或與當輪工作階段不符，請點擊網頁 Copy to clipboard 複製 4/0... 授權碼重試",
+      "en": "Callback URL is missing OAuth parameters or mismatches this session. Click Copy to clipboard on the web page to copy the 4/0... code and retry.",
+      "ja": "コールバック URL に認証パラメータがないかセッションが一致しません。ページの Copy to clipboard で 4/0... コードをコピーして再試行してください。",
+      "ko": "콜백 URL에 인증 매개변수가 없거나 현재 세션과 일치하지 않습니다. 페이지의 Copy to clipboard로 4/0... 코드를 복사해 다시 시도하세요."
+    },
     "因加密胶囊损坏无法读取桌面资料": {
       "zh-Hant": "因加密膠囊損壞無法讀取桌面資料",
       "en": "Cannot read desktop profile due to corrupted encrypted capsule",
@@ -11610,6 +11670,12 @@
       "en": "Launch native browser inside Seatbelt gateway & dedicated slot container for zero-leak OAuth or web chat (prevents cross-account Cookie mixing)",
       "ja": "Seatbelt 制御ゲートウェイとスロット専用隔離コンテナ内でブラウザを起動し、漏洩ゼロ・Cookie 混在なしでログインや Web 会話を行います",
       "ko": "Seatbelt 제어 게이트웨이 및 슬롯 전용 격리 컨테이너에서 브라우저를 실행하여 유출 없이 로그인·웹 대화를 수행합니다 (다중 계정 쿠키 혼입 방지)"
+    },
+    "在本槽位专属 Seatbelt 隔离 Chromium 浏览器中打开授权页": {
+      "zh-Hant": "在本槽位專屬 Seatbelt 隔離 Chromium 瀏覽器中開啟授權頁",
+      "en": "Open the sign-in page in this slot's Seatbelt-isolated Chromium browser",
+      "ja": "このスロット専用の Seatbelt 隔離 Chromium ブラウザで認証ページを開きます",
+      "ko": "이 슬롯 전용 Seatbelt 격리 Chromium 브라우저에서 인증 페이지를 엽니다"
     },
     "在系统设置 › 隐私与安全性 › 辅助功能 中打开 Agent Watch 的开关": {
       "zh-Hant": "在系統設定 › 隱私與安全性 › 輔助功能 中打開 Agent Watch 的開關",
@@ -11821,6 +11887,12 @@
       "ja": "IP アドレスをコピー",
       "ko": "IP 주소 복사"
     },
+    "复制 Markdown 报告": {
+      "zh-Hant": "複製 Markdown 報告",
+      "en": "Copy Markdown Report",
+      "ja": "Markdown レポートをコピー",
+      "ko": "Markdown 보고서 복사"
+    },
     "复制体检摘要": {
       "zh-Hant": "複製體檢摘要",
       "en": "Copy Health Check Summary",
@@ -11922,6 +11994,12 @@
       "en": "Copy path escaped boundary",
       "ja": "コピーパスが境界外です",
       "ko": "복사 경로가 허용 범위를 벗어남"
+    },
+    "复制链接": {
+      "zh-Hant": "複製連結",
+      "en": "Copy Link",
+      "ja": "リンクをコピー",
+      "ko": "링크 복사"
     },
     "复核会话缺少主进程身份": {
       "zh-Hant": "復核會話缺少主程序身份",
@@ -12085,11 +12163,23 @@
       "ja": "外部起動（サンドボックス外）",
       "ko": "외부 실행(비샌드박스)"
     },
+    "外部浏览器打开": {
+      "zh-Hant": "外部瀏覽器開啟",
+      "en": "Open in External Browser",
+      "ja": "外部ブラウザで開く",
+      "ko": "외부 브라우저로 열기"
+    },
     "外部直接启动 · 未纳入沙箱": {
       "zh-Hant": "外部直接啓動 · 未納入沙箱",
       "en": "Launched Externally · Unsandboxed",
       "ja": "外部から直接起動 · サンドボックス対象外",
       "ko": "외부 직접 실행 · 샌드박스 미적용"
+    },
+    "外部非本机排查提醒": {
+      "zh-Hant": "外部非本機排查提醒",
+      "en": "Off-Device Factors Reminder",
+      "ja": "端末外要因の確認メモ",
+      "ko": "기기 외 요인 점검 안내"
     },
     "多个 Claude 主进程，无法确认当前账号窗口。": {
       "zh-Hant": "多個 Claude 主程序，無法確認當前帳號窗口。",
@@ -12600,6 +12690,12 @@
       "en": "Done",
       "ja": "完了",
       "ko": "완료"
+    },
+    "完成 Google 登录后，粘贴网页授权码或浏览器地址栏完整回调链接（按回车提交）": {
+      "zh-Hant": "完成 Google 登入後，貼上網頁授權碼或瀏覽器網址列完整回呼連結（按 Enter 送出）",
+      "en": "Paste the authorization code or full callback URL after Google sign-in (press Return to submit)",
+      "ja": "Google ログイン完了後、認証コードまたはブラウザのコールバック URL を貼り付け（Enter で送信）",
+      "ko": "Google 로그인 완료 후 인증 코드 또는 전체 콜백 URL을 붙여넣으세요 (Enter 키로 제출)"
     },
     "完成内存归档失败": {
       "zh-Hant": "完成記憶體歸檔失敗",
@@ -13128,6 +13224,12 @@
       "en": "Import Profiles",
       "ja": "データをインポート",
       "ko": "데이터 가져오기"
+    },
+    "导出 Markdown…": {
+      "zh-Hant": "匯出 Markdown…",
+      "en": "Export Markdown…",
+      "ja": "Markdown を書き出す…",
+      "ko": "Markdown 내보내기…"
     },
     "导出临时文件不可写": {
       "zh-Hant": "匯出暫存檔不可寫",
@@ -14101,11 +14203,29 @@
       "ja": "固定中 · テキストを選択してコピー可能",
       "ko": "고정됨 · 텍스트 선택 및 복사 가능"
     },
+    "已在系统默认外部浏览器打开授权页；完成后请点击网页「Copy to clipboard」复制授权码粘贴到下方。": {
+      "zh-Hant": "已在系統預設外部瀏覽器開啟授權頁；完成後請點擊網頁「Copy to clipboard」複製授權碼貼上到下方。",
+      "en": "Opened the authorization page in your default external browser. After signing in, click \"Copy to clipboard\" on the page and paste the code below.",
+      "ja": "システムの既定ブラウザで認証ページを開きました。完了後、ページの「Copy to clipboard」で認証コードをコピーして下に貼り付けてください。",
+      "ko": "시스템 기본 외부 브라우저에서 인증 페이지를 열었습니다. 완료 후 페이지의 \"Copy to clipboard\"를 눌러 인증 코드를 복사해 아래에 붙여넣으세요."
+    },
+    "已在系统默认外部浏览器打开授权页；完成登录后复制授权码或回调链接粘贴到下方。": {
+      "zh-Hant": "已在系統預設外部瀏覽器開啟授權頁；完成後請複製授權碼或回呼連結貼到下方。",
+      "en": "Opened the sign-in page in your default external browser. Copy and paste the authorization code or callback URL below once finished.",
+      "ja": "システムの既定ブラウザで認証ページを開きました。完了後に認証コードまたはコールバック URL を下に貼り付けてください。",
+      "ko": "시스템 기본 외부 브라우저에서 인증 페이지를 열었습니다. 완료 후 인증 코드 또는 콜백 URL을 아래에 붙여넣으세요."
+    },
     "已复制": {
       "zh-Hant": "已複製",
       "en": "Copied",
       "ja": "コピー済み",
       "ko": "복사됨"
+    },
+    "已复制 Markdown": {
+      "zh-Hant": "已複製 Markdown",
+      "en": "Markdown Copied",
+      "ja": "Markdown をコピーしました",
+      "ko": "Markdown 복사됨"
     },
     "已复制出口 IP": {
       "zh-Hant": "已複製出口 IP",
@@ -14340,6 +14460,12 @@
       "en": "Update transaction recovered",
       "ja": "更新トランザクションを復元しました",
       "ko": "업데이트 트랜잭션 복구됨"
+    },
+    "已打开授权页": {
+      "zh-Hant": "已開啟授權頁",
+      "en": "Sign-In Page Opened",
+      "ja": "認証ページを開きました",
+      "ko": "인증 페이지 열림"
     },
     "已找到 ChatGPT，但无法确认它正在使用哪份资料。请从本页打开对应的账号，再读取当前登录。": {
       "zh-Hant": "已找到 ChatGPT，但無法確認它正在使用哪份資料。請從本頁打開對應的帳號，再讀取當前登入。",
@@ -14743,6 +14869,12 @@
       "ja": "監視対象 · 保護検証待ち",
       "ko": "감독 편입됨 · 보호 검증 대기"
     },
+    "已终止隔离登录会话并清理临时目录。": {
+      "zh-Hant": "已終止隔離登入工作階段並清理暫存目錄。",
+      "en": "Terminated isolated sign-in session and cleaned up temporary directory.",
+      "ja": "隔離ログインセッションを終了し、一時ディレクトリを削除しました。",
+      "ko": "격리 로그인 세션을 종료하고 임시 디렉터리를 정리했습니다."
+    },
     "已绑定": {
       "zh-Hant": "已綁定",
       "en": "Bound",
@@ -14910,6 +15042,18 @@
       "en": "Launched this slot's isolated browser through the controlled gateway.",
       "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。",
       "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다."
+    },
+    "已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请将授权码或回调链接粘贴到下方。": {
+      "zh-Hant": "已透過受控閘道啟動本槽位隔離瀏覽器；完成 Google 登入後請將授權碼或回呼連結貼到下方。",
+      "en": "Launched this slot's isolated browser via the Controlled Gateway. Paste the authorization code or callback URL below after signing in.",
+      "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。Google ログイン後に認証コードまたはコールバック URL を下に貼り付けてください。",
+      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다. Google 로그인 후 인증 코드나 콜백 URL을 아래에 붙여넣으세요."
+    },
+    "已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请点击网页「Copy to clipboard」复制授权码粘贴到下方。": {
+      "zh-Hant": "已透過受控閘道拉起本槽位隔離瀏覽器；完成 Google 登入後請點擊網頁「Copy to clipboard」複製授權碼貼上到下方。",
+      "en": "Launched this slot's isolated browser via the Controlled Gateway. After Google sign-in, click \"Copy to clipboard\" on the page and paste the code below.",
+      "ja": "制御ゲートウェイ経由でこのスロットの分離ブラウザを起動しました。Google ログイン完了後、ページの「Copy to clipboard」で認証コードをコピーして下に貼り付けてください。",
+      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다. Google 로그인 후 페이지의 \"Copy to clipboard\"를 눌러 인증 코드를 복사해 아래에 붙여넣으세요."
     },
     "已重新确认原有代理上下文和后台采样。": {
       "zh-Hant": "已重新確認原有代理上下文和後台採樣。",
@@ -15481,6 +15625,12 @@
       "ja": "更新パッケージのダウンロードを開始",
       "ko": "업데이트 패키지 다운로드 시작"
     },
+    "开始授权": {
+      "zh-Hant": "開始授權",
+      "en": "Start Authorization",
+      "ja": "認証を開始",
+      "ko": "인증 시작"
+    },
     "异常": {
       "zh-Hant": "異常",
       "en": "Abnormal",
@@ -15666,6 +15816,12 @@
       "en": "Isolated preview mode: simulates shutdown only and does not affect real apps.",
       "ja": "現在は隔離プレビューです。終了をシミュレートするだけで実際のアプリには影響しません。",
       "ko": "현재 격리 미리보기 모드로 종료만 시뮬레이션하며 실제 앱에는 영향을 주지 않습니다."
+    },
+    "当前事件与最新日志信号": {
+      "zh-Hant": "當前事件與最新日誌訊號",
+      "en": "Current Events & Latest Log Signals",
+      "ja": "現在のイベントと最新ログ信号",
+      "ko": "현재 이벤트 및 최신 로그 신호"
     },
     "当前代理上下文不可用": {
       "zh-Hant": "當前代理上下文不可用",
@@ -15912,6 +16068,18 @@
       "en": "Direct Physical Host Network Active (No Effective VPN Enabled)",
       "ja": "物理ネットワーク直接接続中（有効なVPNが未起動）",
       "ko": "호스트 물리 네트워크 직결 중 (유효한 VPN 미활성)"
+    },
+    "当前复盘": {
+      "zh-Hant": "當前復盤",
+      "en": "Current Review",
+      "ja": "現在の振り返り",
+      "ko": "현재 점검 리뷰"
+    },
+    "当前复盘读取失败": {
+      "zh-Hant": "當前復盤讀取失敗",
+      "en": "Failed to Load Current Review",
+      "ja": "現在の振り返りの読み込みに失敗しました",
+      "ko": "현재 점검 리뷰 불러오기 실패"
     },
     "当前外部 VPN 节点或运行模式与已核准基准不同，请点击「核准当前出口/节点为新基准并重检」。": {
       "zh-Hant": "當前外部 VPN 節點或運行模式與已核准基準不同，請點擊「核准當前出口/節點為新基準並重檢」。",
@@ -17179,17 +17347,17 @@
       "ja": "通信サンプルログを開く",
       "ko": "트래픽 샘플링 로그 열기"
     },
-    "打开网关连接流水日志": {
-      "zh-Hant": "打開閘道連線流水日誌",
-      "en": "Open Gateway Flow Log",
-      "ja": "ゲートウェイ接続ログを開く",
-      "ko": "게이트웨이 연결 로그 열기"
-    },
     "打开系统设置…": {
       "zh-Hant": "打開系統設定…",
       "en": "Open System Settings…",
       "ja": "システム設定を開く…",
       "ko": "시스템 설정 열기…"
+    },
+    "打开网关连接流水日志": {
+      "zh-Hant": "打開閘道連線流水日誌",
+      "en": "Open Gateway Flow Log",
+      "ja": "ゲートウェイ接続ログを開く",
+      "ko": "게이트웨이 연결 로그 열기"
     },
     "打开网络全景诊断": {
       "zh-Hant": "打開網路全景診斷",
@@ -17623,6 +17791,18 @@
       "ja": "認証セッションの接続が切断されました。最初からやり直してください。",
       "ko": "인증 세션 연결이 끊어졌습니다. 다시 시작해 주세요."
     },
+    "授权完成": {
+      "zh-Hant": "授權完成",
+      "en": "Authorization Complete",
+      "ja": "認証完了",
+      "ko": "인증 완료"
+    },
+    "授权未完成": {
+      "zh-Hant": "授權未完成",
+      "en": "Authorization Incomplete",
+      "ja": "認証未完了",
+      "ko": "인증 미완료"
+    },
     "授权状态以 macOS 实际回读为准；密码仅在系统窗口输入": {
       "zh-Hant": "授權狀態以 macOS 實際回讀為準；密碼僅在系統窗口輸入",
       "en": "Authorization status is read directly from macOS; passwords are entered only in system prompts",
@@ -17647,11 +17827,23 @@
       "ja": "認証ログインプロセスが終了しました。再試行してください。",
       "ko": "인증 로그인 프로세스가 종료되었습니다. 다시 시도해 주세요."
     },
+    "授权登录（隔离浏览器）": {
+      "zh-Hant": "授權登入（隔離瀏覽器）",
+      "en": "Sign In (Isolated Browser)",
+      "ja": "認証ログイン（隔離ブラウザ）",
+      "ko": "인증 로그인(격리 브라우저)"
+    },
     "授权码或回调 URL": {
       "zh-Hant": "授權碼或回調 URL",
       "en": "Authorization Code or Callback URL",
       "ja": "認証コードまたはコールバック URL",
       "ko": "인증 코드 또는 콜백 URL"
+    },
+    "授权码无效或已过期，请重新获取授权链接并重试": {
+      "zh-Hant": "授權碼無效或已過期，請重新取得授權連結並重試",
+      "en": "Authorization code is invalid or expired. Refresh the authorization link and retry.",
+      "ja": "認証コードが無効または期限切れです。認証リンクを再取得して再試行してください。",
+      "ko": "인증 코드가 유효하지 않거나 만료되었습니다. 인증 링크를 다시 받아 재시도하세요."
     },
     "授权码编码失败，请重试。": {
       "zh-Hant": "授權碼編碼失敗，請重試。",
@@ -17670,6 +17862,12 @@
       "en": "Authorization Link",
       "ja": "認証リンク",
       "ko": "인증 링크"
+    },
+    "授权链接无效，请点击「重新获取链接」后重试。": {
+      "zh-Hant": "授權連結無效，請點擊「重新取得連結」後重試。",
+      "en": "Invalid authorization URL. Click \"Refresh Link\" and try again.",
+      "ja": "認証リンクが無効です。「リンクを再取得」をクリックして再試行してください。",
+      "ko": "인증 링크가 유효하지 않습니다. \"링크 다시 받기\"를 클릭한 뒤 다시 시도하세요."
     },
     "授权预览已过期或环境改变，请重新检查并确认。": {
       "zh-Hant": "授權預覽已過期或環境改變，請重新檢查並確認。",
@@ -20977,6 +21175,12 @@
       "ja": "管理対象セッションを確立できませんでした",
       "ko": "관리형 세션을 수립하지 못함"
     },
+    "未能打开默认外部浏览器，请复制链接后手动粘贴到浏览器打开。": {
+      "zh-Hant": "未能開啟預設外部瀏覽器，請複製連結後手動貼到瀏覽器開啟。",
+      "en": "Could not open the default external browser. Copy the link and paste it into your browser manually.",
+      "ja": "既定の外部ブラウザを開けませんでした。リンクをコピーして手動でブラウザに貼り付けてください。",
+      "ko": "기본 외부 브라우저를 열지 못했습니다. 링크를 복사해 브라우저에 직접 붙여넣어 여세요."
+    },
     "未能核实当前账号": {
       "zh-Hant": "未能覈實當前帳號",
       "en": "Could not verify current account",
@@ -21018,6 +21222,12 @@
       "en": "Could not open the isolated browser automatically. Copy the link above and open it in the isolated browser manually.",
       "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーして隔離ブラウザで開いてください。",
       "ko": "격리 브라우저를 자동으로 열지 못했습니다. 위 링크를 복사해 격리 브라우저에서 직접 여세요."
+    },
+    "未能自动拉起隔离浏览器，请手动复制上方链接或改用外部浏览器打开。": {
+      "zh-Hant": "未能自動啟動隔離瀏覽器，請手動複製上方連結或改用外部瀏覽器開啟。",
+      "en": "Could not launch the isolated browser automatically. Copy the link above or open it in an external browser.",
+      "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーするか外部ブラウザで開いてください。",
+      "ko": "격리 브라우저를 자동으로 실행하지 못했습니다. 위 링크를 복사하거나 외부 브라우저로 여세요."
     },
     "未能识别有效的节点配置；支持 Clash YAML 节点片段、vless/vmess/trojan/ss/hy2 链接、Base64 订阅或 JSON 节点清单": {
       "zh-Hant": "未能識別有效的節點設定；支持 Clash YAML 節點片段、vless/vmess/trojan/ss/hy2 連結、Base64 訂閱或 JSON 節點清單",
@@ -21516,6 +21726,12 @@
       "en": "Local Endpoint (endpoint)",
       "ja": "ローカル入口 (endpoint)",
       "ko": "로컬 엔드포인트 (endpoint)"
+    },
+    "本机凭据暂未同步": {
+      "zh-Hant": "本機憑證暫未同步",
+      "en": "Local Credentials Not Yet Synced",
+      "ja": "ローカル認証情報は未同期です",
+      "ko": "로컬 자격 증명 미동기화"
     },
     "本机原位": {
       "zh-Hant": "本機原位",
@@ -22128,6 +22344,12 @@
       "en": "This sample found no matching ",
       "ja": "今回のサンプリングで一致なし: ",
       "ko": "이번 샘플링에서 일치 항목 없음: "
+    },
+    "本轮采样未发现匹配的 AI 进程（0 PID）": {
+      "zh-Hant": "本輪採樣未發現匹配的 AI 行程（0 PID）",
+      "en": "No matching AI processes found in this sample (0 PID)",
+      "ja": "今回のサンプリングで一致する AI プロセスは見つかりませんでした（0 PID）",
+      "ko": "이번 샘플링에서 일치하는 AI 프로세스를 찾지 못했습니다(0 PID)"
     },
     "本轮采样未完成：": {
       "zh-Hant": "本輪採樣未完成：",
@@ -23929,6 +24151,12 @@
       "ja": "独立内蔵 VPN のリモート疎通を検証中",
       "ko": "독립 내장 VPN 원격 연결성 검증 중"
     },
+    "正在核验环境门禁、检查 agy 版本并生成 Google 授权链接…": {
+      "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並產生 Google 授權連結…",
+      "en": "Verifying environment Gates, checking agy version, and generating Google sign-in link…",
+      "ja": "環境ゲートを検証し、agy バージョンを確認して Google 認証リンクを生成しています…",
+      "ko": "환경 게이트 및 agy 버전을 확인하고 Google 인증 링크를 생성하는 중…"
+    },
     "正在核验环境门禁、检查 agy 版本并获取 Google 授权链接…": {
       "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並取得 Google 授權連結…",
       "en": "Verifying environment gates, checking agy version, and fetching Google authorization URL…",
@@ -24006,6 +24234,12 @@
       "en": "Binding…",
       "ja": "バインド中…",
       "ko": "바인딩 중…"
+    },
+    "正在聚合当前出口、环境基线、槽位指纹与最近周期信号…": {
+      "zh-Hant": "正在彙整當前出口、環境基線、槽位指紋與最近週期訊號…",
+      "en": "Collecting current egress, environment baselines, slot fingerprints, and active-cycle signals…",
+      "ja": "現在の出口、環境ベースライン、スロット指紋、現行サイクル信号を集計しています…",
+      "ko": "현재 출구, 환경 기준선, 슬롯 지문 및 현재 주기 신호를 집계하는 중…"
     },
     "正在自动刷新并核对本轮结果…": {
       "zh-Hant": "正在自動重新整理並核對本輪結果…",
@@ -24415,6 +24649,12 @@
       "ja": "集計期間",
       "ko": "집계 구간"
     },
+    "汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告": {
+      "zh-Hant": "彙整當前出口、環境基線、槽位指紋與近期事件產生當前復盤報告",
+      "en": "Summarize live egress, environment baselines, slot fingerprints, and current-cycle events into a Current Review report.",
+      "ja": "現在の出口、環境ベースライン、スロット指紋、直近イベントを集計して振り返りレポートを作成します。",
+      "ko": "현재 출구, 환경 기준선, 슬롯 지문, 최근 이벤트를 집계해 현재 점검 보고서를 생성합니다."
+    },
     "沙箱 helper 文件签名不可核验": {
       "zh-Hant": "沙箱 helper 檔案簽章不可核驗",
       "en": "Sandbox helper code signature could not be verified",
@@ -24763,11 +25003,29 @@
       "ja": "計測コンテキスト ID が無効です",
       "ko": "유효하지 않은 측정 컨텍스트 ID"
     },
+    "浏览器地址栏已隐藏授权参数，请点击 Google 网页中央的 Copy to clipboard 复制 4/0... 授权码后粘贴": {
+      "zh-Hant": "瀏覽器網址列已隱藏授權參數，請點擊 Google 網頁中央的 Copy to clipboard 複製 4/0... 授權碼後貼上",
+      "en": "The browser address bar hides OAuth parameters. Click Copy to clipboard on the Google page to copy the 4/0... code and paste it.",
+      "ja": "アドレスバーでは認証パラメータが非表示です。Google ページ中央の Copy to clipboard で 4/0... コードをコピーして貼り付けてください。",
+      "ko": "브라우저 주소창에는 인증 매개변수가 숨겨져 있습니다. Google 페이지 중앙의 Copy to clipboard로 4/0... 코드를 복사해 붙여넣으세요."
+    },
+    "浏览器地址栏已隐藏授权参数，请点击 Google 网页中央的黑色「Copy to clipboard」按钮复制 4/0... 授权码后粘贴。": {
+      "zh-Hant": "瀏覽器網址列已隱藏授權參數，請點擊 Google 網頁中央的黑色「Copy to clipboard」按鈕複製 4/0... 授權碼後貼上。",
+      "en": "The browser address bar hides the OAuth parameters. Click the black \"Copy to clipboard\" button on the Google page to copy the 4/0... code and paste it here.",
+      "ja": "ブラウザのアドレスバーでは認証パラメータが非表示になっています。Google ページ中央の黒い「Copy to clipboard」ボタンで 4/0... 認証コードをコピーして貼り付けてください。",
+      "ko": "브라우저 주소창에는 인증 매개변수가 숨겨져 있습니다. Google 페이지 중앙의 검은색 \"Copy to clipboard\" 버튼을 눌러 4/0... 인증 코드를 복사한 뒤 붙여넣으세요."
+    },
     "浏览器定位服务": {
       "zh-Hant": "瀏覽器定位服務",
       "en": "Browser Geolocation",
       "ja": "ブラウザ位置情報サービス",
       "ko": "브라우저 위치 서비스"
+    },
+    "浏览器打开提示": {
+      "zh-Hant": "瀏覽器開啟提示",
+      "en": "Browser Notice",
+      "ja": "ブラウザ起動の案内",
+      "ko": "브라우저 열기 안내"
     },
     "海外 AI": {
       "zh-Hant": "海外 AI",
@@ -24985,6 +25243,12 @@
       "ja": "灰枠 = リージョナルトランジット / ピア AS",
       "ko": "회색 상자 = 지역 트랜짓 / 피어 AS"
     },
+    "点击 Google 授权完成页的 Copy to clipboard 后粘贴 4/0... 授权码（按回车提交）": {
+      "zh-Hant": "點擊 Google 授權完成頁的 Copy to clipboard 後貼上 4/0... 授權碼（按 Enter 提交）",
+      "en": "Click Copy to clipboard on the Google completion page, then paste the 4/0... code (press Return)",
+      "ja": "Google 認証完了ページの Copy to clipboard を押して 4/0... コードを貼り付け（Enter で送信）",
+      "ko": "Google 인증 완료 페이지에서 Copy to clipboard 클릭 후 4/0... 코드 붙여넣기 (Enter 제출)"
+    },
     "点击“检查并启动 Claude”时，完整校验通过后自动建立，无需手动配置。": {
       "zh-Hant": "點擊“檢查並啓動 Claude”時，完整驗證通過後自動建立，無需手動設定。",
       "en": "Created automatically after full verification passes when clicking \"Check & Launch Claude\"; no manual setup needed.",
@@ -25123,6 +25387,12 @@
       "ja": "クリックしてトポロジノード連動フィルタを解除",
       "ko": "클릭하여 토폴로지 노드 연동 필터 지우기"
     },
+    "点击直接用默认外部浏览器打开，或点右侧箭头指定已安装的浏览器": {
+      "zh-Hant": "點擊直接用預設外部瀏覽器開啟，或點右側箭頭指定已安裝的瀏覽器",
+      "en": "Click to open in your default external browser, or use the arrow to choose an installed browser",
+      "ja": "クリックで既定の外部ブラウザで開くか、右の矢印からインストール済みブラウザを選択します",
+      "ko": "클릭하여 기본 외부 브라우저로 열거나 오른쪽 화살표로 설치된 브라우저를 선택하세요"
+    },
     "点击节点查看证据": {
       "zh-Hant": "點擊節點查看證據",
       "en": "Click node to view evidence",
@@ -25248,6 +25518,12 @@
       "en": "Status unknown",
       "ja": "状態不明",
       "ko": "상태 알 수 없음"
+    },
+    "状态良好 · 当前四维检查通过": {
+      "zh-Hant": "狀態良好 · 當前四維檢查通過",
+      "en": "Clean · All 4 review dimensions passed",
+      "ja": "良好 · 4つの点検項目すべて合格",
+      "ko": "양호 · 4개 점검 영역 모두 통과"
     },
     "状态读取时间：": {
       "zh-Hant": "狀態讀取時間：",
@@ -25680,6 +25956,12 @@
       "en": "Production channel command must bind target runner boot_id",
       "ja": "本番モードのチャネルコマンドは対象ランナーの boot_id を紐付ける必要があります",
       "ko": "프로덕션 모드 채널 명령은 대상 실행기 boot_id에 바인딩되어야 합니다"
+    },
+    "生成专属 Google 授权链接：可任选本槽位隔离浏览器、外部已登录浏览器或复制链接打开，完成后粘贴授权码即可入槽。": {
+      "zh-Hant": "產生專屬 Google 授權連結：可任選本槽位隔離瀏覽器、外部已登入瀏覽器或複製連結開啟，完成後貼上授權碼即可入槽。",
+      "en": "Generate a Google sign-in link: open it in this slot's isolated browser, any signed-in external browser, or copy the URL, then paste the authorization code back.",
+      "ja": "専用 Google 認証リンクを生成します。隔離ブラウザ・ログイン済みの外部ブラウザ・リンクコピーのいずれかで開き、認証コードを貼り付けて保存できます。",
+      "ko": "전용 Google 인증 링크를 생성합니다. 슬롯 격리 브라우저, 로그인된 외부 브라우저, 링크 복사 중 원하는 방식으로 연 뒤 인증 코드를 붙여넣어 저장하세요."
     },
     "生成候选需要本次明确允许联网检测": {
       "zh-Hant": "生成候選需要本次明確允許聯網檢測",
@@ -26773,6 +27055,12 @@
       "ja": "受領証待ち",
       "ko": "영수증 대기"
     },
+    "等待守护状态": {
+      "zh-Hant": "等待守護狀態",
+      "en": "Waiting for daemon status",
+      "ja": "デーモン状態待ち",
+      "ko": "데몬 상태 대기"
+    },
     "等待已核验的原生采集器连接": {
       "zh-Hant": "等待已核驗的原生採集器連接",
       "en": "Waiting for verified native collector connection",
@@ -26833,6 +27121,12 @@
       "ja": "環境の読み取り完了を待機中…",
       "ko": "환경 읽기 완료 대기 중…"
     },
+    "等待环境采样": {
+      "zh-Hant": "等待環境採樣",
+      "en": "Waiting for environment sample",
+      "ja": "環境サンプリング待ち",
+      "ko": "환경 샘플링 대기"
+    },
     "等待确认": {
       "zh-Hant": "等待確認",
       "en": "Pending Confirmation",
@@ -26892,6 +27186,12 @@
       "en": "Waiting for sample",
       "ja": "サンプリング待ち",
       "ko": "샘플링 대기"
+    },
+    "等待门禁采样": {
+      "zh-Hant": "等待門禁採樣",
+      "en": "Waiting for gate sample",
+      "ja": "ゲートサンプリング待ち",
+      "ko": "게이트 샘플링 대기"
     },
     "等待首次审计": {
       "zh-Hant": "等待首次審計",
@@ -27019,6 +27319,12 @@
       "ja": "種別",
       "ko": "유형"
     },
+    "粘贴": {
+      "zh-Hant": "貼上",
+      "en": "Paste",
+      "ja": "貼り付け",
+      "ko": "붙여넣기"
+    },
     "粘贴 HTTPS 订阅链接（支持先拉取预览再导入）、Clash YAML 节点或分享链接。": {
       "zh-Hant": "貼上 HTTPS 訂閱連結（支持先拉取預覽再匯入）、Clash YAML 節點或分享連結。",
       "en": "Paste an HTTPS subscription URL (preview before import supported), Clash YAML node, or share link.",
@@ -27042,6 +27348,12 @@
       "en": "Paste ipapi.is API Key (stored locally with 0600 permissions, never logged)",
       "ja": "ipapi.is API キーを貼り付け（ローカルに 0600 権限で保存、ログには一切記録されません）",
       "ko": "ipapi.is API 키 붙여넣기 (로컬 0600 권한으로 저장, 로그에 절대 기록되지 않음)"
+    },
+    "粘贴内容包含多行文本，请仅粘贴单行授权码或完整回调链接": {
+      "zh-Hant": "貼上內容包含多行文字，請僅貼上單行授權碼或完整回呼連結",
+      "en": "Pasted text spans multiple lines; please paste a single authorization code or callback URL",
+      "ja": "複数行のテキストが貼り付けられました。1行の認証コードまたはコールバック URL のみを貼り付けてください",
+      "ko": "여러 줄의 텍스트가 붙여넣어졌습니다. 단일 인증 코드 또는 전체 콜백 URL만 붙여넣으세요"
     },
     "精密银灰 · 极客靛紫": {
       "zh-Hant": "精密銀灰 · 極客靛紫",
@@ -27619,6 +27931,12 @@
       "ja": "システムエラー",
       "ko": "시스템 오류"
     },
+    "系统默认浏览器": {
+      "zh-Hant": "系統預設瀏覽器",
+      "en": "System Default Browser",
+      "ja": "システムの既定ブラウザ",
+      "ko": "시스템 기본 브라우저"
+    },
     "紧凑": {
       "zh-Hant": "緊湊",
       "en": "Compact",
@@ -27816,6 +28134,12 @@
       "en": "Unified (unified)",
       "ja": "統合モード (unified)",
       "ko": "통합 모드 (unified)"
+    },
+    "统一模式 (推荐)": {
+      "zh-Hant": "統一模式 (推薦)",
+      "en": "Unified (Recommended)",
+      "ja": "統合モード (推奨)",
+      "ko": "통합 모드 (권장)"
     },
     "统一白名单凭据包切号：自动回写旋转令牌，A–D 四槽独立设备标识与会话硬隔离。": {
       "zh-Hant": "統一白名單憑據包切號：自動回寫旋轉權杖，A–D 四槽獨立裝置標識與會話硬隔離。",
@@ -28369,6 +28693,12 @@
       "ja": "ネットワークコンテキストを完全に読み取れません",
       "ko": "네트워크 컨텍스트를 완전히 읽을 수 없습니다"
     },
+    "网络与防漏": {
+      "zh-Hant": "網路與防漏",
+      "en": "Network & Leak Defense",
+      "ja": "ネットワークと漏洩防止",
+      "ko": "네트워크 및 유출 방지"
+    },
     "网络全景诊断": {
       "zh-Hant": "網路全景診斷",
       "en": "Full Network Diagnostics",
@@ -28549,6 +28879,12 @@
       "ja": "ipapi.is、RIPEstat WHOIS/RPKI/RIR、PeeringDB、ipquery.io、および DoH 逆引き PTR を集約",
       "ko": "ipapi.is, RIPEstat WHOIS/RPKI/RIR, PeeringDB, ipquery.io 및 DoH 역방향 PTR 집계"
     },
+    "聚焦此刻实时出口、运行环境、多槽指纹与当前运行周期信号（只读采集，不回溯陈旧历史）。": {
+      "zh-Hant": "聚焦此刻即時出口、執行環境、多槽指紋與當前執行週期訊號（唯讀採集，不回溯陳舊歷史）。",
+      "en": "Focuses on live egress, runtime environment, multi-slot fingerprints, and current-cycle signals (read-only; no stale historical backfill).",
+      "ja": "現在のリアルタイム出口、実行環境、スロット指紋、現行サイクル信号に焦点を当てます（読み取り専用・過去履歴の遡及なし）。",
+      "ko": "현재 실시간 출구, 실행 환경, 멀티 슬롯 지문 및 현재 실행 주기 신호에 집중합니다(읽기 전용, 오래된 기록 역추적 없음)."
+    },
     "脚本 shebang -S 缺少解释器参数": {
       "zh-Hant": "腳本 shebang -S 缺少直譯器參數",
       "en": "Script shebang -S is missing interpreter argument",
@@ -28602,6 +28938,12 @@
       "en": "Script process identity not yet verified; entry not enabled",
       "ja": "スクリプトプロセスの身元が未検証のため、エントリーを有効化しませんでした",
       "ko": "스크립트 프로세스 신원이 아직 검증되지 않아 진입점을 활성화하지 않았습니다"
+    },
+    "脱敏分享模式（隐藏完整 IP 与邮箱）": {
+      "zh-Hant": "去識別化分享模式（隱藏完整 IP 與信箱）",
+      "en": "Redacted Sharing Mode (mask full IPs & emails)",
+      "ja": "匿名共有モード（IP とメールをマスク）",
+      "ko": "비식별 공유 모드(전체 IP 및 이메일 가리기)"
     },
     "自动": {
       "zh-Hant": "自動",
@@ -30283,6 +30625,12 @@
       "ja": "アカウントと4スロット分離",
       "ko": "계정 및 4슬롯 격리"
     },
+    "账号与设备指纹": {
+      "zh-Hant": "帳號與裝置指紋",
+      "en": "Accounts & Fingerprints",
+      "ja": "アカウントとデバイス指紋",
+      "ko": "계정 및 기기 지문"
+    },
     "账号保存记录无效": {
       "zh-Hant": "帳號保存記錄無效",
       "en": "Invalid account save record",
@@ -30312,6 +30660,12 @@
       "en": "Account archive verification failed",
       "ja": "アカウントアーカイブの検証に失敗しました",
       "ko": "계정 아카이브 검증 실패"
+    },
+    "账号已完成认证，但需先在受控客户端或终端完成首次套餐确认（Plan Selection）": {
+      "zh-Hant": "帳號已完成認證，但需先在受控用戶端或終端機完成首次方案確認（Plan Selection）",
+      "en": "Account authenticated, but initial billing plan selection is required in the controlled client or CLI first.",
+      "ja": "認証は完了しましたが、先に制御クライアントまたは CLI で初回プラン選択（Plan Selection）を完了してください。",
+      "ko": "계정 인증은 완료되었으나 먼저 제어 클라이언트 또는 CLI에서 초기 요금제 선택(Plan Selection)을 완료해야 합니다."
     },
     "账号库路径类型无效，未清理": {
       "zh-Hant": "帳號庫路徑類型無效，未清理",
@@ -30445,6 +30799,12 @@
       "ja": "データ公開が未完了のため、バックアップを保持しました",
       "ko": "프로필 게시가 아직 완료되지 않아 백업을 정리하지 않았습니다"
     },
+    "资料完整 · 原生标识未修改": {
+      "zh-Hant": "資料完整 · 原生識別未修改",
+      "en": "Complete · Native IDs untouched",
+      "ja": "データ完備 · ネイティブID未変更",
+      "ko": "자료 완전 · 네이티브 ID 미변경"
+    },
     "资料完整 · 指纹独立": {
       "zh-Hant": "資料完整 · 指紋獨立",
       "en": "Complete · Isolated IDs",
@@ -30510,6 +30870,18 @@
       "en": "Identity & 5 Fingerprints",
       "ja": "アカウント一意性と5種の指紋",
       "ko": "계정 고유성 및 5종 지문"
+    },
+    "跨槽身份与 6 项指纹": {
+      "zh-Hant": "跨槽身分與 6 項指紋",
+      "en": "Cross-Slot Identity & 6 Fingerprints",
+      "ja": "スロット間IDと6種指紋",
+      "ko": "슬롯 간 ID 및 6종 지문"
+    },
+    "跨槽身份与原生标识观测": {
+      "zh-Hant": "跨槽身分與原生識別觀測",
+      "en": "Cross-Slot Identity & Native ID Observation",
+      "ja": "スロット間IDとネイティブ識別子の観測",
+      "ko": "슬롯 간 ID 및 네이티브 식별자 관찰"
     },
     "路径上下文已变化": {
       "zh-Hant": "路徑上下文已變化",
@@ -30840,6 +31212,12 @@
       "en": "Runtime manifest path out of bounds",
       "ja": "実行マニフェストのパスが境界外です",
       "ko": "런타임 매니페스트 경로가 범위를 벗어났습니다"
+    },
+    "运行环境与隔离": {
+      "zh-Hant": "執行環境與隔離",
+      "en": "Runtime & Isolation",
+      "ja": "実行環境と分離",
+      "ko": "실행 환경 및 격리"
     },
     "运行环境检测后展示 Anthropic / OpenAI 分流规则命中详情。": {
       "zh-Hant": "運行環境檢測後展示 Anthropic / OpenAI 分流規則命中詳情。",
@@ -31801,6 +32179,12 @@
       "ja": "制御ゲートウェイ経由で隔離 agy ログインを開始し、このスロットの Seatbelt 隔離ブラウザで Google 認証ページを開きます",
       "ko": "제어 게이트웨이를 통해 격리된 agy 로그인을 시작하고 이 슬롯의 Seatbelt 격리 브라우저에서 Google 인증 페이지를 엽니다"
     },
+    "通过受控网关换取或校验 Google 令牌失败，请检查代理节点连通性后重试": {
+      "zh-Hant": "透過受控閘道換取或校驗 Google 權杖失敗，請檢查代理節點連通性後重試",
+      "en": "Failed to exchange or verify Google token via the Controlled Gateway. Check proxy node connectivity and retry.",
+      "ja": "制御ゲートウェイ経由での Google トークン交換または検証に失敗しました。プロキシノードの接続性を確認して再試行してください。",
+      "ko": "제어 게이트웨이를 통한 Google 토큰 교환 또는 검증에 실패했습니다. 프록시 노드 연결 상태를 확인한 뒤 다시 시도하세요."
+    },
     "通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验": {
       "zh-Hant": "通過固定 RSA-2048 發佈公鑰完成離線清單與整包 SHA-256 簽章核驗",
       "en": "Verified offline manifest and package SHA-256 signature with pinned RSA-2048 release public key",
@@ -32199,9 +32583,9 @@
     },
     "采样时：": {
       "zh-Hant": "採樣時：",
-      "en": "At sample:",
+      "en": "At sample: ",
       "ja": "サンプリング時：",
-      "ko": "샘플링 당시:"
+      "ko": "샘플링 당시: "
     },
     "采样暂不可用；已通过检测记录保留": {
       "zh-Hant": "採樣暫不可用；已通過檢測記錄保留",
@@ -32443,6 +32827,12 @@
       "ja": "バックグラウンドデーモン LaunchAgent の再起動に失敗しました",
       "ko": "백그라운드 데몬 LaunchAgent 재기동 실패"
     },
+    "重新授权（隔离浏览器）": {
+      "zh-Hant": "重新授權（隔離瀏覽器）",
+      "en": "Re-authorize (Isolated Browser)",
+      "ja": "再認証（隔離ブラウザ）",
+      "ko": "재인증(격리 브라우저)"
+    },
     "重新探测": {
       "zh-Hant": "重新探測",
       "en": "Reprobe",
@@ -32508,6 +32898,18 @@
       "en": "Recheck Connection",
       "ja": "接続を再確認",
       "ko": "연결 재확인"
+    },
+    "重新汇总": {
+      "zh-Hant": "重新彙整",
+      "en": "Refresh Review",
+      "ja": "再集計",
+      "ko": "다시 집계"
+    },
+    "重新获取链接": {
+      "zh-Hant": "重新取得連結",
+      "en": "Refresh Link",
+      "ja": "リンクを再取得",
+      "ko": "링크 다시 받기"
     },
     "重新读取": {
       "zh-Hant": "重新讀取",
@@ -32833,6 +33235,12 @@
       "ja": "隔離ブラウザは既に起動中です。「リンクをコピー」をクリックし、アドレスバーに貼り付けて認証してください。",
       "ko": "격리 브라우저가 이미 실행 중입니다. '링크 복사'를 클릭하고 주소창에 붙여넣어 인증하세요."
     },
+    "隔离浏览器打开": {
+      "zh-Hant": "隔離瀏覽器開啟",
+      "en": "Open in Isolated Browser",
+      "ja": "隔離ブラウザで開く",
+      "ko": "격리 브라우저로 열기"
+    },
     "隔离的 ChatGPT 桌面账号": {
       "zh-Hant": "隔離的 ChatGPT 桌面帳號",
       "en": "Isolated ChatGPT Desktop Account",
@@ -32982,6 +33390,12 @@
       "en": "Attention Needed",
       "ja": "要注意",
       "ko": "주의 필요"
+    },
+    "需关注 · 存在可排查提示项": {
+      "zh-Hant": "需關注 · 存在可排查提示項",
+      "en": "Attention · Advisory items found",
+      "ja": "要確認 · 確認すべき項目があります",
+      "ko": "주의 필요 · 점검 권장 항목 있음"
     },
     "需处理": {
       "zh-Hant": "需處理",
@@ -33463,6 +33877,12 @@
       "ja": "高リスク",
       "ko": "고위험"
     },
+    "高风险 · 建议先处置再继续使用": {
+      "zh-Hant": "高風險 · 建議先處置再繼續使用",
+      "en": "High Risk · Resolve before continuing",
+      "ja": "高リスク · 対処してから利用を推奨",
+      "ko": "고위험 · 조치 후 계속 사용 권장"
+    },
     "高风险 · 易降智/拦截": {
       "zh-Hant": "高風險 · 易降智/攔截",
       "en": "High Risk · Prone to Throttling / Blocks",
@@ -33882,324 +34302,6 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
-    },
-    "当前复盘": {
-      "zh-Hant": "當前復盤",
-      "en": "Current Review",
-      "ja": "現在の振り返り",
-      "ko": "현재 점검 리뷰"
-    },
-    "汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告": {
-      "zh-Hant": "彙整當前出口、環境基線、槽位指紋與近期事件產生當前復盤報告",
-      "en": "Summarize live egress, environment baselines, slot fingerprints, and current-cycle events into a Current Review report.",
-      "ja": "現在の出口、環境ベースライン、スロット指紋、直近イベントを集計して振り返りレポートを作成します。",
-      "ko": "현재 출구, 환경 기준선, 슬롯 지문, 최근 이벤트를 집계해 현재 점검 보고서를 생성합니다."
-    },
-    "正在聚合当前出口、环境基线、槽位指纹与最近周期信号…": {
-      "zh-Hant": "正在彙整當前出口、環境基線、槽位指紋與最近週期訊號…",
-      "en": "Collecting current egress, environment baselines, slot fingerprints, and active-cycle signals…",
-      "ja": "現在の出口、環境ベースライン、スロット指紋、現行サイクル信号を集計しています…",
-      "ko": "현재 출구, 환경 기준선, 슬롯 지문 및 현재 주기 신호를 집계하는 중…"
-    },
-    "聚焦此刻实时出口、运行环境、多槽指纹与当前运行周期信号（只读采集，不回溯陈旧历史）。": {
-      "zh-Hant": "聚焦此刻即時出口、執行環境、多槽指紋與當前執行週期訊號（唯讀採集，不回溯陳舊歷史）。",
-      "en": "Focuses on live egress, runtime environment, multi-slot fingerprints, and current-cycle signals (read-only; no stale historical backfill).",
-      "ja": "現在のリアルタイム出口、実行環境、スロット指紋、現行サイクル信号に焦点を当てます（読み取り専用・過去履歴の遡及なし）。",
-      "ko": "현재 실시간 출구, 실행 환경, 멀티 슬롯 지문 및 현재 실행 주기 신호에 집중합니다(읽기 전용, 오래된 기록 역추적 없음)."
-    },
-    "脱敏分享模式（隐藏完整 IP 与邮箱）": {
-      "zh-Hant": "去識別化分享模式（隱藏完整 IP 與信箱）",
-      "en": "Redacted Sharing Mode (mask full IPs & emails)",
-      "ja": "匿名共有モード（IP とメールをマスク）",
-      "ko": "비식별 공유 모드(전체 IP 및 이메일 가리기)"
-    },
-    "导出 Markdown…": {
-      "zh-Hant": "匯出 Markdown…",
-      "en": "Export Markdown…",
-      "ja": "Markdown を書き出す…",
-      "ko": "Markdown 내보내기…"
-    },
-    "复制 Markdown 报告": {
-      "zh-Hant": "複製 Markdown 報告",
-      "en": "Copy Markdown Report",
-      "ja": "Markdown レポートをコピー",
-      "ko": "Markdown 보고서 복사"
-    },
-    "已复制 Markdown": {
-      "zh-Hant": "已複製 Markdown",
-      "en": "Markdown Copied",
-      "ja": "Markdown をコピーしました",
-      "ko": "Markdown 복사됨"
-    },
-    "重新汇总": {
-      "zh-Hant": "重新彙整",
-      "en": "Refresh Review",
-      "ja": "再集計",
-      "ko": "다시 집계"
-    },
-    "当前复盘读取失败": {
-      "zh-Hant": "當前復盤讀取失敗",
-      "en": "Failed to Load Current Review",
-      "ja": "現在の振り返りの読み込みに失敗しました",
-      "ko": "현재 점검 리뷰 불러오기 실패"
-    },
-    "外部非本机排查提醒": {
-      "zh-Hant": "外部非本機排查提醒",
-      "en": "Off-Device Factors Reminder",
-      "ja": "端末外要因の確認メモ",
-      "ko": "기기 외 요인 점검 안내"
-    },
-    "网络与防漏": {
-      "zh-Hant": "網路與防漏",
-      "en": "Network & Leak Defense",
-      "ja": "ネットワークと漏洩防止",
-      "ko": "네트워크 및 유출 방지"
-    },
-    "运行环境与隔离": {
-      "zh-Hant": "執行環境與隔離",
-      "en": "Runtime & Isolation",
-      "ja": "実行環境と分離",
-      "ko": "실행 환경 및 격리"
-    },
-    "账号与设备指纹": {
-      "zh-Hant": "帳號與裝置指紋",
-      "en": "Accounts & Fingerprints",
-      "ja": "アカウントとデバイス指紋",
-      "ko": "계정 및 기기 지문"
-    },
-    "当前事件与最新日志信号": {
-      "zh-Hant": "當前事件與最新日誌訊號",
-      "en": "Current Events & Latest Log Signals",
-      "ja": "現在のイベントと最新ログ信号",
-      "ko": "현재 이벤트 및 최신 로그 신호"
-    },
-    "高风险 · 建议先处置再继续使用": {
-      "zh-Hant": "高風險 · 建議先處置再繼續使用",
-      "en": "High Risk · Resolve before continuing",
-      "ja": "高リスク · 対処してから利用を推奨",
-      "ko": "고위험 · 조치 후 계속 사용 권장"
-    },
-    "需关注 · 存在可排查提示项": {
-      "zh-Hant": "需關注 · 存在可排查提示項",
-      "en": "Attention · Advisory items found",
-      "ja": "要確認 · 確認すべき項目があります",
-      "ko": "주의 필요 · 점검 권장 항목 있음"
-    },
-    "状态良好 · 当前四维检查通过": {
-      "zh-Hant": "狀態良好 · 當前四維檢查通過",
-      "en": "Clean · All 4 review dimensions passed",
-      "ja": "良好 · 4つの点検項目すべて合格",
-      "ko": "양호 · 4개 점검 영역 모두 통과"
-    },
-    "跨槽身份与 6 项指纹": {
-      "zh-Hant": "跨槽身分與 6 項指紋",
-      "en": "Cross-Slot Identity & 6 Fingerprints",
-      "ja": "スロット間IDと6種指紋",
-      "ko": "슬롯 간 ID 및 6종 지문"
-    },
-    "跨槽身份与原生标识观测": {
-      "zh-Hant": "跨槽身分與原生識別觀測",
-      "en": "Cross-Slot Identity & Native ID Observation",
-      "ja": "スロット間IDとネイティブ識別子の観測",
-      "ko": "슬롯 간 ID 및 네이티브 식별자 관찰"
-    },
-    "资料完整 · 原生标识未修改": {
-      "zh-Hant": "資料完整 · 原生識別未修改",
-      "en": "Complete · Native IDs untouched",
-      "ja": "データ完備 · ネイティブID未変更",
-      "ko": "자료 완전 · 네이티브 ID 미변경"
-    },
-    "A–D 四槽账号隔离与原生标识观测": {
-      "zh-Hant": "A–D 四槽帳號隔離與原生識別觀測",
-      "en": "A–D Slot Isolation & Native ID Observation",
-      "ja": "A–D スロット分離とネイティブID観測",
-      "ko": "A–D 슬롯 격리 및 네이티브 ID 관찰"
-    },
-    "原生设备标识观测（只读，未修改）": {
-      "zh-Hant": "原生裝置識別觀測（唯讀，未修改）",
-      "en": "Native Device ID Observation (read-only)",
-      "ja": "ネイティブ端末ID観測（読み取り専用・未変更）",
-      "ko": "네이티브 기기 ID 관찰(읽기 전용, 미변경)"
-    },
-    "保留原生标识": {
-      "zh-Hant": "保留原生識別",
-      "en": "Native IDs Preserved",
-      "ja": "ネイティブIDを保持",
-      "ko": "네이티브 ID 보존"
-    },
-    "未能自动拉起隔离浏览器，请手动复制上方链接或改用外部浏览器打开。": {
-      "zh-Hant": "未能自動啟動隔離瀏覽器，請手動複製上方連結或改用外部瀏覽器開啟。",
-      "en": "Could not launch the isolated browser automatically. Copy the link above or open it in an external browser.",
-      "ja": "隔離ブラウザを自動起動できませんでした。上のリンクをコピーするか外部ブラウザで開いてください。",
-      "ko": "격리 브라우저를 자동으로 실행하지 못했습니다. 위 링크를 복사하거나 외부 브라우저로 여세요."
-    },
-    "已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请将授权码或回调链接粘贴到下方。": {
-      "zh-Hant": "已透過受控閘道啟動本槽位隔離瀏覽器；完成 Google 登入後請將授權碼或回呼連結貼到下方。",
-      "en": "Launched this slot's isolated browser via the Controlled Gateway. Paste the authorization code or callback URL below after signing in.",
-      "ja": "制御ゲートウェイ経由でこのスロットの隔離ブラウザを起動しました。Google ログイン後に認証コードまたはコールバック URL を下に貼り付けてください。",
-      "ko": "제어 게이트웨이를 통해 이 슬롯의 격리 브라우저를 실행했습니다. Google 로그인 후 인증 코드나 콜백 URL을 아래에 붙여넣으세요."
-    },
-    "授权链接无效，请点击「重新获取链接」后重试。": {
-      "zh-Hant": "授權連結無效，請點擊「重新取得連結」後重試。",
-      "en": "Invalid authorization URL. Click \"Refresh Link\" and try again.",
-      "ja": "認証リンクが無効です。「リンクを再取得」をクリックして再試行してください。",
-      "ko": "인증 링크가 유효하지 않습니다. \"링크 다시 받기\"를 클릭한 뒤 다시 시도하세요."
-    },
-    "已在系统默认外部浏览器打开授权页；完成登录后复制授权码或回调链接粘贴到下方。": {
-      "zh-Hant": "已在系統預設外部瀏覽器開啟授權頁；完成後請複製授權碼或回呼連結貼到下方。",
-      "en": "Opened the sign-in page in your default external browser. Copy and paste the authorization code or callback URL below once finished.",
-      "ja": "システムの既定ブラウザで認証ページを開きました。完了後に認証コードまたはコールバック URL を下に貼り付けてください。",
-      "ko": "시스템 기본 외부 브라우저에서 인증 페이지를 열었습니다. 완료 후 인증 코드 또는 콜백 URL을 아래에 붙여넣으세요."
-    },
-    "未能打开默认外部浏览器，请复制链接后手动粘贴到浏览器打开。": {
-      "zh-Hant": "未能開啟預設外部瀏覽器，請複製連結後手動貼到瀏覽器開啟。",
-      "en": "Could not open the default external browser. Copy the link and paste it into your browser manually.",
-      "ja": "既定の外部ブラウザを開けませんでした。リンクをコピーして手動でブラウザに貼り付けてください。",
-      "ko": "기본 외부 브라우저를 열지 못했습니다. 링크를 복사해 브라우저에 직접 붙여넣어 여세요."
-    },
-    "生成专属 Google 授权链接：可任选本槽位隔离浏览器、外部已登录浏览器或复制链接打开，完成后粘贴授权码即可入槽。": {
-      "zh-Hant": "產生專屬 Google 授權連結：可任選本槽位隔離瀏覽器、外部已登入瀏覽器或複製連結開啟，完成後貼上授權碼即可入槽。",
-      "en": "Generate a Google sign-in link: open it in this slot's isolated browser, any signed-in external browser, or copy the URL, then paste the authorization code back.",
-      "ja": "専用 Google 認証リンクを生成します。隔離ブラウザ・ログイン済みの外部ブラウザ・リンクコピーのいずれかで開き、認証コードを貼り付けて保存できます。",
-      "ko": "전용 Google 인증 링크를 생성합니다. 슬롯 격리 브라우저, 로그인된 외부 브라우저, 링크 복사 중 원하는 방식으로 연 뒤 인증 코드를 붙여넣어 저장하세요."
-    },
-    "统一模式 (推荐)": {
-      "zh-Hant": "統一模式 (推薦)",
-      "en": "Unified (Recommended)",
-      "ja": "統合モード (推奨)",
-      "ko": "통합 모드 (권장)"
-    },
-    "传统模式 (兼容)": {
-      "zh-Hant": "傳統模式 (相容)",
-      "en": "Legacy (Compat)",
-      "ja": "従来モード (互換)",
-      "ko": "레거시 모드 (호환)"
-    },
-    "传统兼容模式签发的旧版令牌在 Antigravity 2.43.0+ 桌面端可能于运行 3 分钟后被强制下线；日常账号强烈推荐使用「统一模式」。": {
-      "zh-Hant": "傳統相容模式簽發的舊版權杖在 Antigravity 2.43.0+ 桌面端可能於執行 3 分鐘後被強制下線；日常帳號強烈推薦使用「統一模式」。",
-      "en": "Legacy tokens may be forcibly signed out after 3 minutes in Antigravity 2.43.0+ Desktop. Unified mode is strongly recommended.",
-      "ja": "従来モードのトークンは Antigravity 2.43.0+ デスクトップ版で3分後に強制ログアウトされる場合があります。通常は「統合モード」を推奨します。",
-      "ko": "레거시 호환 모드로 발급된 토큰은 Antigravity 2.43.0+ 데스크톱에서 3분 후 강제 로그아웃될 수 있습니다. 일반 계정은 통합 모드를 권장합니다."
-    },
-    "切换传统模式重试": {
-      "zh-Hant": "切換傳統模式重試",
-      "en": "Retry with Legacy Mode",
-      "ja": "従来モードで再試行",
-      "ko": "레거시 모드로 재시도"
-    },
-    "正在核验环境门禁、检查 agy 版本并生成 Google 授权链接…": {
-      "zh-Hant": "正在核驗環境門禁、檢查 agy 版本並產生 Google 授權連結…",
-      "en": "Verifying environment Gates, checking agy version, and generating Google sign-in link…",
-      "ja": "環境ゲートを検証し、agy バージョンを確認して Google 認証リンクを生成しています…",
-      "ko": "환경 게이트 및 agy 버전을 확인하고 Google 인증 링크를 생성하는 중…"
-    },
-    "1. 打开 Google 授权链接（任选一种方式）": {
-      "zh-Hant": "1. 開啟 Google 授權連結（任選一種方式）",
-      "en": "1. Open Google Sign-In Link (Choose Any Option)",
-      "ja": "1. Google 認証リンクを開く（いずれかの方法を選択）",
-      "ko": "1. Google 인증 링크 열기 (원하는 방식 선택)"
-    },
-    "隔离浏览器打开": {
-      "zh-Hant": "隔離瀏覽器開啟",
-      "en": "Open in Isolated Browser",
-      "ja": "隔離ブラウザで開く",
-      "ko": "격리 브라우저로 열기"
-    },
-    "在本槽位专属 Seatbelt 隔离 Chromium 浏览器中打开授权页": {
-      "zh-Hant": "在本槽位專屬 Seatbelt 隔離 Chromium 瀏覽器中開啟授權頁",
-      "en": "Open the sign-in page in this slot's Seatbelt-isolated Chromium browser",
-      "ja": "このスロット専用の Seatbelt 隔離 Chromium ブラウザで認証ページを開きます",
-      "ko": "이 슬롯 전용 Seatbelt 격리 Chromium 브라우저에서 인증 페이지를 엽니다"
-    },
-    "系统默认浏览器": {
-      "zh-Hant": "系統預設瀏覽器",
-      "en": "System Default Browser",
-      "ja": "システムの既定ブラウザ",
-      "ko": "시스템 기본 브라우저"
-    },
-    "外部浏览器打开": {
-      "zh-Hant": "外部瀏覽器開啟",
-      "en": "Open in External Browser",
-      "ja": "外部ブラウザで開く",
-      "ko": "외부 브라우저로 열기"
-    },
-    "点击直接用默认外部浏览器打开，或点右侧箭头指定已安装的浏览器": {
-      "zh-Hant": "點擊直接用預設外部瀏覽器開啟，或點右側箭頭指定已安裝的瀏覽器",
-      "en": "Click to open in your default external browser, or use the arrow to choose an installed browser",
-      "ja": "クリックで既定の外部ブラウザで開くか、右の矢印からインストール済みブラウザを選択します",
-      "ko": "클릭하여 기본 외부 브라우저로 열거나 오른쪽 화살표로 설치된 브라우저를 선택하세요"
-    },
-    "浏览器打开提示": {
-      "zh-Hant": "瀏覽器開啟提示",
-      "en": "Browser Notice",
-      "ja": "ブラウザ起動の案内",
-      "ko": "브라우저 열기 안내"
-    },
-    "已打开授权页": {
-      "zh-Hant": "已開啟授權頁",
-      "en": "Sign-In Page Opened",
-      "ja": "認証ページを開きました",
-      "ko": "인증 페이지 열림"
-    },
-    "2. 粘贴授权码或完整回调 URL": {
-      "zh-Hant": "2. 貼上授權碼或完整回呼 URL",
-      "en": "2. Paste Authorization Code or Full Callback URL",
-      "ja": "2. 認証コードまたは完全なコールバック URL を貼り付け",
-      "ko": "2. 인증 코드 또는 전체 콜백 URL 붙여넣기"
-    },
-    "完成 Google 登录后，粘贴网页授权码或浏览器地址栏完整回调链接（按回车提交）": {
-      "zh-Hant": "完成 Google 登入後，貼上網頁授權碼或瀏覽器網址列完整回呼連結（按 Enter 送出）",
-      "en": "Paste the authorization code or full callback URL after Google sign-in (press Return to submit)",
-      "ja": "Google ログイン完了後、認証コードまたはブラウザのコールバック URL を貼り付け（Enter で送信）",
-      "ko": "Google 로그인 완료 후 인증 코드 또는 전체 콜백 URL을 붙여넣으세요 (Enter 키로 제출)"
-    },
-    "粘贴": {
-      "zh-Hant": "貼上",
-      "en": "Paste",
-      "ja": "貼り付け",
-      "ko": "붙여넣기"
-    },
-    "从系统剪贴板粘贴授权码或回调链接": {
-      "zh-Hant": "從系統剪貼簿貼上授權碼或回呼連結",
-      "en": "Paste authorization code or callback URL from clipboard",
-      "ja": "クリップボードから認証コードまたはコールバック URL を貼り付けます",
-      "ko": "클립보드에서 인증 코드 또는 콜백 URL 붙여넣기"
-    },
-    "重新获取链接": {
-      "zh-Hant": "重新取得連結",
-      "en": "Refresh Link",
-      "ja": "リンクを再取得",
-      "ko": "링크 다시 받기"
-    },
-    "授权未完成": {
-      "zh-Hant": "授權未完成",
-      "en": "Authorization Incomplete",
-      "ja": "認証未完了",
-      "ko": "인증 미완료"
-    },
-    "授权完成": {
-      "zh-Hant": "授權完成",
-      "en": "Authorization Complete",
-      "ja": "認証完了",
-      "ko": "인증 완료"
-    },
-    "本机凭据暂未同步": {
-      "zh-Hant": "本機憑證暫未同步",
-      "en": "Local Credentials Not Yet Synced",
-      "ja": "ローカル認証情報は未同期です",
-      "ko": "로컬 자격 증명 미동기화"
-    },
-    "已终止隔离登录会话并清理临时目录。": {
-      "zh-Hant": "已終止隔離登入工作階段並清理暫存目錄。",
-      "en": "Terminated isolated sign-in session and cleaned up temporary directory.",
-      "ja": "隔離ログインセッションを終了し、一時ディレクトリを削除しました。",
-      "ko": "격리 로그인 세션을 종료하고 임시 디렉터리를 정리했습니다."
-    },
-    "粘贴内容包含多行文本，请仅粘贴单行授权码或完整回调链接": {
-      "zh-Hant": "貼上內容包含多行文字，請僅貼上單行授權碼或完整回呼連結",
-      "en": "Pasted text spans multiple lines; please paste a single authorization code or callback URL",
-      "ja": "複数行のテキストが貼り付けられました。1行の認証コードまたはコールバック URL のみを貼り付けてください",
-      "ko": "여러 줄의 텍스트가 붙여넣어졌습니다. 단일 인증 코드 또는 전체 콜백 URL만 붙여넣으세요"
     }
   },
   "templates": [
@@ -40221,7 +40323,7 @@
     {
       "zh": "凭据:{0}",
       "zh-Hant": "憑據:{0}",
-      "en": "Credentials:{0}",
+      "en": "Credentials: {0}",
       "ja": "資格情報:{0}",
       "ko": "자격 증명:{0}",
       "swift_interp": true
@@ -41301,7 +41403,7 @@
     {
       "zh": "缓存:{0}",
       "zh-Hant": "快取:{0}",
-      "en": "Cache:{0}",
+      "en": "Cache: {0}",
       "ja": "キャッシュ:{0}",
       "ko": "캐시:{0}",
       "swift_interp": true
@@ -41621,6 +41723,34 @@
       "en": "Slot {0} · Google OAuth Sign-In",
       "ja": "スロット {0} · Google 認証ログイン",
       "ko": "슬롯 {0} · Google 인증 로그인"
+    },
+    {
+      "zh": "已在外部浏览器（{0}）打开授权页；完成后请点击网页「Copy to clipboard」复制授权码粘贴到下方。",
+      "zh-Hant": "已在外部瀏覽器（{0}）開啟授權頁；完成後請點擊網頁「Copy to clipboard」複製授權碼貼上到下方。",
+      "en": "Opened the authorization page in {0}. After signing in, click \"Copy to clipboard\" on the page and paste the code below.",
+      "ja": "外部ブラウザ（{0}）で認証ページを開きました。完了後、ページの「Copy to clipboard」で認証コードをコピーして下に貼り付けてください。",
+      "ko": "외부 브라우저({0})에서 인증 페이지를 열었습니다. 완료 후 페이지의 \"Copy to clipboard\"를 눌러 인증 코드를 복사해 아래에 붙여넣으세요."
+    },
+    {
+      "zh": "本轮采样未发现匹配的 {0} 进程（0 PID）",
+      "zh-Hant": "本輪採樣未發現匹配的 {0} 行程（0 PID）",
+      "en": "No matching {0} processes found in this sample (0 PID)",
+      "ja": "今回のサンプリングで一致する {0} プロセスは見つかりませんでした（0 PID）",
+      "ko": "이번 샘플링에서 일치하는 {0} 프로세스를 찾지 못했습니다(0 PID)"
+    },
+    {
+      "zh": "{0} 条连接 · {1} 条代理链",
+      "zh-Hant": "{0} 條連接 · {1} 條代理鏈",
+      "en": "{0} connections · {1} proxy chains",
+      "ja": "{0} 件の接続 · {1} 本のプロキシチェーン",
+      "ko": "{0}개 연결 · {1}개 프록시 체인"
+    },
+    {
+      "zh": "{0}（该次采样）",
+      "zh-Hant": "{0}（該次採樣）",
+      "en": "{0} (at sample)",
+      "ja": "{0}（取得時点）",
+      "ko": "{0}(샘플링 시점)"
     }
   ]
 }

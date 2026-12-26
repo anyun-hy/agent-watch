@@ -168,21 +168,35 @@ struct AccountsPlatformSwitcherBar: View {
                         .foregroundStyle(selected ? p.text : p.secondary)
                         .lineLimit(1)
                     Text(tr(meta))
-                        .font(WatchTypography.monoMicro)
+                        .font(WatchTypography.small)
+                        .monospacedDigit()
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
                 Spacer(minLength: 4)
                 Text(tr(badgeText))
-                    .font(WatchTypography.monoMicro.weight(.semibold))
+                    .font(WatchTypography.smallStrong)
+                    .monospacedDigit()
                     .contentTransition(.numericText())
                     .foregroundStyle(badgeColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(badgeColor.opacity(selected ? 0.14 : 0.08), in: Capsule())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        badgeColor == p.secondary
+                            ? (selected ? p.elevated : p.surface.opacity(p.dark ? 0.45 : 0.85))
+                            : badgeColor.opacity(0.16),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                badgeColor == p.secondary ? p.border : badgeColor.opacity(0.34),
+                                lineWidth: 0.7
+                            )
+                    )
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
@@ -194,18 +208,18 @@ struct AccountsPlatformSwitcherBar: View {
                             .fill(p.surface)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                    .strokeBorder(p.border.opacity(0.8), lineWidth: 0.5)
+                                    .strokeBorder(p.border, lineWidth: 0.75)
                             )
-                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.06), radius: 2.5, x: 0, y: 1)
+                            .shadow(color: Color.black.opacity(p.dark ? 0.34 : 0.08), radius: 3, x: 0, y: 1)
                             .matchedGeometryEffect(id: "accountsPlatformRailThumb", in: platformRailNamespace)
                     } else {
                         RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .fill(p.surface)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                    .strokeBorder(p.border.opacity(0.8), lineWidth: 0.5)
+                                    .strokeBorder(p.border, lineWidth: 0.75)
                             )
-                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.06), radius: 2.5, x: 0, y: 1)
+                            .shadow(color: Color.black.opacity(p.dark ? 0.34 : 0.08), radius: 3, x: 0, y: 1)
                     }
                 }
             }
@@ -299,21 +313,22 @@ struct ProductVersionInlinePill: View {
                         .frame(width: 6, height: 6)
                 }
                 Text("Desktop \(desktopShort) · CLI \(cliShort)")
-                    .font(WatchTypography.monoSmall)
+                    .font(WatchTypography.small)
+                    .monospacedDigit()
                     .foregroundStyle(needsAttention ? p.amber : p.secondary)
                     .lineLimit(1)
                 if info != nil {
                     Image(systemName: "info.circle")
-                        .font(.system(size: 10))
-                        .foregroundStyle(needsAttention ? p.amber : p.secondary.opacity(0.8))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(needsAttention ? p.amber : p.secondary.opacity(0.85))
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background((needsAttention ? p.amber : p.elevated).opacity(needsAttention ? 0.12 : 0.75), in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(needsAttention ? p.amber.opacity(0.14) : p.elevated, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder((needsAttention ? p.amber : p.border).opacity(0.5), lineWidth: needsAttention ? 0.9 : 0.5)
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(needsAttention ? p.amber.opacity(0.45) : p.border, lineWidth: needsAttention ? 0.9 : 0.7)
             )
         }
         .buttonStyle(WatchPressButtonStyle())

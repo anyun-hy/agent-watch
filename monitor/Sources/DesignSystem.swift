@@ -180,8 +180,11 @@ struct Palette: Equatable {
     /// Pure solid content cards (`#FFFFFF` light / `#1D1D20` dark).
     var surface: Color { color(0x1D1D20, 0xFFFFFF) }
 
-    /// Cool-neutral nested fill (`#F5F6FA` light / `#25262B` dark) for inner sub-rows, tracks, and table headers.
-    var elevated: Color { color(0x25262B, 0xF5F6FA) }
+    /// Subtle recessed cool-grey tray (`#F5F7FB` light / `#18191D` dark) for multi-card containers so `#FFFFFF` inner slot cards pop cleanly.
+    var containerTray: Color { color(0x18191D, 0xF5F7FB) }
+
+    /// Crisp Apple cool-grey nested fill (`#EEF1F6` light / `#25262B` dark) for inner telemetry wells, tracks, and summary rows.
+    var elevated: Color { color(0x25262B, 0xEEF1F6) }
 
     /// Low-alpha control track / hover / input fill.
     var controlFill: Color {
@@ -202,26 +205,29 @@ struct Palette: Equatable {
     /// Unified solid surface for the topology card (eliminates muddy blue-grey tint slab).
     var graphBackground: Color { surface }
 
-    /// Crisp slate hairline (`0.5pt - 0.6pt`, low alpha).
+    /// Crisp slate hairline (`0.8pt`, clearly defining white cards on pure white canvas).
     var border: Color {
-        dark ? Color.white.opacity(0.11)
-             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.105)
+        dark ? Color.white.opacity(0.12)
+             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.15)
     }
 
     var borderStrong: Color {
-        dark ? Color.white.opacity(0.20)
-             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.20)
+        dark ? Color.white.opacity(0.22)
+             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.25)
     }
 
     var text: Color { color(0xF5F5F7, 0x1D1D1F) }
-    var secondary: Color { color(0xA3A3AA, 0x58585E) }
-    var tertiary: Color { color(0x8E8E95, 0x6E6E75) }
+    var secondary: Color { color(0xA3A3AA, 0x525259) }
+    var tertiary: Color { color(0x8E8E95, 0x6A6A72) }
 
-    /// Authentic Apple semantic system accents — crisp & legible on pure white / #1D1D20.
-    var mint: Color { color(0x30D158, 0x1D8940) }
+    /// Authentic Apple semantic system accents — WCAG AA legible foregrounds + vivid Apple System Green indicator.
+    var mint: Color { color(0x32D74B, 0x107C33) }
+    var mintIndicator: Color { color(0x32D74B, 0x28CD41) }
     var blue: Color { color(0x0A84FF, 0x007AFF) }
-    var amber: Color { color(0xFF9F0A, 0xB85A00) }
+    var amber: Color { color(0xFF9F0A, 0xB45309) }
     var red: Color { color(0xFF453A, 0xD70015) }
+    var purple: Color { color(0xBF5AF2, 0x6D28D9) }
+    var teal: Color { color(0x64D2FF, 0x0E7490) }
 
     /// Crisp white foreground on solid Apple Blue pills in both Light and Dark modes.
     var onAccent: Color { .white }
@@ -246,11 +252,13 @@ struct Palette: Equatable {
 struct Surface<Content: View>: View {
     let p: Palette
     let padding: CGFloat
+    let fill: Color?
     let content: Content
 
-    init(_ p: Palette, padding: CGFloat = 14, @ViewBuilder content: () -> Content) {
+    init(_ p: Palette, padding: CGFloat = 14, fill: Color? = nil, @ViewBuilder content: () -> Content) {
         self.p = p
         self.padding = padding
+        self.fill = fill
         self.content = content()
     }
 
@@ -258,27 +266,27 @@ struct Surface<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .watchCardSurface(p, cornerRadius: 16)
+            .watchCardSurface(p, cornerRadius: 16, fill: fill)
     }
 }
 
 extension View {
     /// Unified Apple macOS card surface on pure white / dark canvas: opaque surface, continuous corners,
-    /// crisp `0.6pt` hairline outline, and subtle ambient lift shadow.
-    func watchCardSurface(_ p: Palette, cornerRadius: CGFloat = 16) -> some View {
+    /// crisp `0.8pt` outline, and balanced ambient lift shadow.
+    func watchCardSurface(_ p: Palette, cornerRadius: CGFloat = 16, fill: Color? = nil) -> some View {
         self
-            .background(p.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(fill ?? p.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         p.dark
-                            ? Color.white.opacity(0.085)
-                            : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.105),
-                        lineWidth: 0.6
+                            ? Color.white.opacity(0.11)
+                            : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.15),
+                        lineWidth: 0.8
                     )
             }
-            .shadow(color: Color.black.opacity(p.dark ? 0.36 : 0.032), radius: 1.5, x: 0, y: 1)
-            .shadow(color: Color.black.opacity(p.dark ? 0.24 : 0.040), radius: 9, x: 0, y: 3)
+            .shadow(color: Color.black.opacity(p.dark ? 0.36 : 0.036), radius: 1.5, x: 0, y: 1)
+            .shadow(color: Color.black.opacity(p.dark ? 0.24 : 0.046), radius: 9, x: 0, y: 3)
     }
 }
 
@@ -286,20 +294,120 @@ struct Badge: View {
     let text: String
     let color: Color
 
+    private var isGreenSemantic: Bool {
+        color == Palette(dark: false).mint || color == Palette(dark: true).mint
+    }
+
     var body: some View {
-        HStack(spacing: 4.5) {
-            Circle().fill(color).frame(width: 5, height: 5)
+        let dotColor = isGreenSemantic ? Palette.hex(0x28CD41) : color
+        let fillColor = isGreenSemantic ? Palette.hex(0x28CD41).opacity(0.18) : color.opacity(0.14)
+        let strokeColor = isGreenSemantic ? Palette.hex(0x16A34A).opacity(0.38) : color.opacity(0.32)
+
+        HStack(spacing: 5) {
+            Circle().fill(dotColor).frame(width: 5.5, height: 5.5)
             Text(tr(text))
-                .font(WatchTypography.small.weight(.medium))
+                .font(WatchTypography.smallStrong)
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .lineLimit(1)
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .foregroundStyle(color)
-        .background(color.opacity(0.10), in: Capsule())
+        .background(fillColor, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(strokeColor, lineWidth: 0.8)
+        )
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// High-contrast Apple semantic account subscription tier badge (`Max` / `ULTRA` / `Antigravity Star` / `PRO` / `Plus` / `Team` / `Personal` / `Free`).
+struct PlanTierBadge: View {
+    let plan: String
+    let p: Palette
+
+    private enum TierStyle {
+        case flagship
+        case pro
+        case team
+        case standard
+    }
+
+    private var tierStyle: TierStyle {
+        let upper = plan.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper.contains("MAX") || upper.contains("ULTRA") || upper.contains("STAR") {
+            return .flagship
+        }
+        if upper.contains("PRO") || upper.contains("PLUS") {
+            return .pro
+        }
+        if upper.contains("TEAM") || upper.contains("ENTERPRISE") || upper.contains("GCP")
+            || upper.contains("BUSINESS") || upper.contains("WORKSPACE") || upper.contains("EDU") {
+            return .team
+        }
+        return .standard
+    }
+
+    var body: some View {
+        let style = tierStyle
+        let fg: Color = {
+            switch style {
+            case .flagship:
+                return p.dark ? Palette.hex(0xE9D5FF) : Palette.hex(0x6D28D9)
+            case .pro:
+                return p.dark ? Palette.hex(0x60A5FA) : Palette.hex(0x0055D4)
+            case .team:
+                return p.dark ? Palette.hex(0x67E8F9) : Palette.hex(0x0E7490)
+            case .standard:
+                return p.dark ? Palette.hex(0xCBD5E1) : Palette.hex(0x475569)
+            }
+        }()
+        let bg: Color = {
+            switch style {
+            case .flagship:
+                return (p.dark ? Palette.hex(0xA855F7) : Palette.hex(0x7C3AED)).opacity(p.dark ? 0.24 : 0.14)
+            case .pro:
+                return p.blue.opacity(p.dark ? 0.24 : 0.14)
+            case .team:
+                return p.teal.opacity(p.dark ? 0.22 : 0.14)
+            case .standard:
+                return p.dark ? Color.white.opacity(0.11) : Palette.hex(0xE6EAF2)
+            }
+        }()
+        let stroke: Color = {
+            switch style {
+            case .flagship:
+                return (p.dark ? Palette.hex(0xC084FC) : Palette.hex(0x7C3AED)).opacity(0.42)
+            case .pro:
+                return p.blue.opacity(0.38)
+            case .team:
+                return p.teal.opacity(0.38)
+            case .standard:
+                return p.dark ? Color.white.opacity(0.22) : Palette.hex(0xC5CEDB)
+            }
+        }()
+
+        HStack(spacing: 3.5) {
+            if style == .flagship {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            Text(plan)
+                .font(WatchTypography.smallStrong)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 2.5)
+        .foregroundStyle(fg)
+        .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(stroke, lineWidth: 0.85)
+        )
     }
 }
 

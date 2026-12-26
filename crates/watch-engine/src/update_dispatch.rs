@@ -155,11 +155,39 @@ pub(crate) fn sweep_stale_update_stages(base: &Path) {
     }
 }
 
+fn is_manifest_check_only(request: &Request) -> bool {
+    !request.flag("apply") || request.flag("auto")
+}
+
+fn flush_parent_ipc_before_app_stop() {
+    std::thread::sleep(Duration::from_millis(350));
+}
+
+fn reverify_staged_release(
+    paths: &Paths,
+    uid: u32,
+    stage_dir: &Path,
+    public_key: &str,
+) -> Result<agent_watch_runtime::update::Release> {
+    let mut updater = Updater {
+        paths: UpdatePaths {
+            base: paths.base(),
+            app: PathBuf::from("/Applications").join(APP_NAME),
+            watch: paths.watch(),
+            backend: paths.watch().join("claude-watch.sh"),
+        },
+        os: NativeRelease::production(&paths.home, uid),
+        transport: ConfiguredTransport { proxy_url: None },
+    };
+    updater.verify_staged_release(stage_dir, public_key)
+}
+
 fn install_verified_app(
     storage: &StateStore,
     paths: &Paths,
     uid: u32,
     stage_dir: &Path,
+    public_key: &str,
     relaunch: bool,
 ) -> Result<Value> {
     record_update_progress(
@@ -172,6 +200,21 @@ fn install_verified_app(
             "message": "正在原子替换应用与后台网关组件（保留全部账号、槽位与 VPN 配置）…"
         }),
     );
+    let _operation = storage.lock("operation", None)?;
+    if let Err(error) = reverify_staged_release(paths, uid, stage_dir, public_key) {
+        record_update_progress(
+            storage,
+            &json!({
+                "schema": 1,
+                "phase": "failed",
+                "percent": 92,
+                "error_code": error.code,
+                "updated_at": native::now(),
+                "message": error.message
+            }),
+        );
+        return Err(error);
+    }
     let staged_app = stage_dir.join("payload/app").join(APP_NAME);
     if !staged_app.is_dir() {
         let _ = fs::remove_dir_all(stage_dir);
@@ -191,17 +234,6 @@ fn install_verified_app(
             "已校验的更新应用目录缺失",
         ));
     }
-    // When upgrading from v4.2.5/v4.2.6, the old updater extracts newly introduced
-    // signed executables (`watch-vpn-core`) with mode 0600; restore 0700 here before
-    // `AppLifecycle::apply` installs the verified bundle.
-    let staged_vpn_core = staged_app.join("Contents/Resources/watch-vpn-core");
-    if let Ok(meta) = fs::symlink_metadata(&staged_vpn_core) {
-        if meta.is_file() && !meta.file_type().is_symlink() {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&staged_vpn_core, fs::Permissions::from_mode(0o700));
-        }
-    }
-    let _operation = storage.lock("operation", None)?;
     let installed_app = PathBuf::from("/Applications").join(APP_NAME);
     let mut lifecycle = AppLifecycle {
         paths: LifecyclePaths {
@@ -218,9 +250,6 @@ fn install_verified_app(
             identity
         }
         Err(error) => {
-            // Preserve the cryptographically verified `stage_dir` so the user can
-            // retry installation immediately without re-downloading, and relaunch
-            // the restored previous app bundle so the software does not vanish.
             let stage_str = stage_dir.display().to_string();
             let prev_status = read_update_status(storage);
             let has_prev_version = prev_status.get("version").is_some_and(|v| !v.is_null());
@@ -405,8 +434,16 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
 
     if let Some(raw_stage) = request.value("install-staged") {
         request.require_apply()?;
+        let Some(source) = resolve_update_source(&config.update_url, &config.update_public_key)
+        else {
+            return Err(CoreError::new(
+                "update_source_unavailable",
+                "尚未配置本项目发布源和固定公钥，拒绝安装暂存目录",
+            ));
+        };
         let stage_dir = validate_staged_dir(&storage, raw_stage)?;
         if request.flag("detach") {
+            reverify_staged_release(&paths, uid, &stage_dir, &source.public_key)?;
             record_update_progress(
                 &storage,
                 &json!({
@@ -424,20 +461,37 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "message": "正在重启软件并应用已校验的新版本（保留全部配置与账号）…"
             })));
         }
-        // Give the parent GUI IPC response a brief window to flush before stopping the app.
-        std::thread::sleep(Duration::from_millis(350));
+        flush_parent_ipc_before_app_stop();
         return Ok(Some(install_verified_app(
             &storage,
             &paths,
             uid,
             &stage_dir,
+            &source.public_key,
             request.flag("relaunch"),
         )?));
     }
 
     if request.flag("recover") {
         request.require_apply()?;
+        let has_update_tx = paths.base().join("update-transaction.json").exists();
+        let has_agent_tx = paths.watch().join("agent-install-transaction.json").exists();
+        if has_agent_tx && !has_update_tx {
+            let _operation = storage.lock("operation", Some("maintenance"))?;
+            return Ok(Some(agent_watch_runtime::agent_install::recover(
+                &storage,
+                uid,
+                &mut SystemExecutor,
+            )?));
+        }
         let _operation = storage.lock("operation", Some("update"))?;
+        if has_agent_tx {
+            let agent_res =
+                agent_watch_runtime::agent_install::recover(&storage, uid, &mut SystemExecutor)?;
+            if agent_res["status"] == "partial" {
+                return Ok(Some(agent_res));
+            }
+        }
         let mut updater = Updater {
             paths: UpdatePaths {
                 base: paths.base(),
@@ -472,10 +526,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
 
     let proxy_candidate = preferred_update_proxy(&config);
 
-    // Unattended scheduled checks (`--auto`) and read-only checks (no `--apply`)
-    // never pop administrator dialogs or interrupt an open GUI; they check the
-    // signed manifest and persist the redacted status for UI display.
-    if !request.flag("apply") || request.flag("auto") {
+    if is_manifest_check_only(request) {
         let mut updater = Updater {
             paths: UpdatePaths {
                 base: paths.base(),
@@ -521,6 +572,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     && prev_status.get("build") == receipt.get("build")
             })
             .and_then(|dir| validate_staged_dir(&storage, dir).ok())
+            .filter(|dir| dir.join("release-manifest.json").is_file())
             .map(|p| p.display().to_string());
         if let Some(ref dir) = retained_staged_dir {
             receipt["staged_dir"] = json!(dir);
@@ -563,10 +615,6 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         },
     };
 
-    // Interactive apply: download and cryptographically verify the signed release
-    // FIRST while the running app stays untouched, then hand off to the single
-    // authoritative `AppLifecycle::apply` (preserving all user data and updating
-    // Seatbelt root gateway component pins atomically).
     let stage_outcome = updater.fetch_and_verify_staging(&source.url, &source.public_key);
     let stage = match stage_outcome {
         Ok(s) => s,
@@ -709,6 +757,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 &paths,
                 uid,
                 &stage_dir,
+                &source.public_key,
                 request.flag("relaunch"),
             )?))
         }

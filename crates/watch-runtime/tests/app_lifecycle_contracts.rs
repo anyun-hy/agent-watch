@@ -238,6 +238,37 @@ fn a_failed_rollback_still_removes_the_staged_copy() {
 }
 
 #[test]
+fn failed_install_with_failed_rollback_restores_previous_app_and_resumes_agent() {
+    let root = std::env::temp_dir().join(format!("cw-life-cancel-{}", Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let app = bundle(&root, "old.app");
+    fs::write(app.join("old-marker"), b"keep-old-app").unwrap();
+    let source = bundle(&root, "new.app");
+    fs::write(source.join("new-marker"), b"unverified-new").unwrap();
+    let mut lifecycle = AppLifecycle {
+        paths: LifecyclePaths {
+            installed: app.clone(),
+            trash: root.join("trash"),
+            protected_data: root.join("data"),
+        },
+        os: Fake {
+            fail_install: true,
+            fail_rollback: true,
+            agent: true,
+            ..Default::default()
+        },
+    };
+    let err = lifecycle.apply(&source).unwrap_err();
+    assert_eq!(err.code, "install_failed");
+    assert!(err.message.contains("后台回滚未完成"));
+    assert_eq!(fs::read(app.join("old-marker")).unwrap(), b"keep-old-app");
+    assert!(!app.join("new-marker").exists());
+    assert!(lifecycle.os.agent);
+    assert_eq!(lifecycle.os.resets, 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_staging_copy_left_by_a_killed_install_is_swept_by_the_next_one() {
     let root = std::env::temp_dir().join(format!("cw-life-sweep-{}", Uuid::new_v4()));
     fs::create_dir(&root).unwrap();

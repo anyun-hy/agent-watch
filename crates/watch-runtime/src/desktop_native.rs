@@ -182,10 +182,39 @@ fn unknown_guard_egress(family: &str, code: &str) -> Value {
     agent_watch_core::channel::transient_probe_failure_egress(Some(family), code, native::now())
 }
 
-/// Local proxy / VPN listener ports a sandboxed target must never reach directly,
-/// derived from the saved configuration and the built-in VPN runtime. The launcher
-/// additionally applies its fixed well-known port list; this covers custom ports.
-/// The gateway port itself is excluded because the launcher rejects denying it.
+fn extract_loopback_proxy_port(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(http_ep) = agent_watch_core::vpn::normalize_loopback_http_endpoint(trimmed) {
+        if let Some(port) = url::Url::parse(&http_ep).ok().and_then(|u| u.port()) {
+            return Some(port);
+        }
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    if !matches!(
+        parsed.scheme(),
+        "http" | "https" | "socks" | "socks4" | "socks4a" | "socks5" | "socks5h"
+    ) {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !is_loopback {
+        return None;
+    }
+    parsed.port().filter(|p| *p != 0)
+}
+
 pub(crate) fn configured_local_proxy_deny_ports(
     storage: &StateStore,
     config: &agent_watch_core::config::Config,
@@ -203,8 +232,7 @@ pub(crate) fn configured_local_proxy_deny_ports(
     ]
     .into_iter()
     .flatten()
-    .filter_map(agent_watch_core::vpn::normalize_loopback_http_endpoint)
-    .filter_map(|endpoint| url::Url::parse(&endpoint).ok().and_then(|u| u.port()))
+    .filter_map(extract_loopback_proxy_port)
     .filter(|port| *port != 0 && Some(*port) != gateway_port)
     .collect();
     ports.sort_unstable();
@@ -686,6 +714,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             "PATH",
             "CLAUDE_CODE_BIN",
             "CODEX_CLI_BIN",
+            "ANTIGRAVITY_CLI_BIN",
             "CW_SHIM_EXECUTABLE",
         ] {
             match std::env::var(key) {
@@ -776,18 +805,41 @@ impl<R: ReadRunner> NativeDesktop<R> {
             None
         };
         if let Some(combo) = &script {
-            // The caller hint and daemon discovery run in different processes.
-            // Wait briefly for the exact daemon revision instead of selecting
-            // a different interpreter or attempting an unapproved launch.
-            // Registration still performs the authoritative recheck.
             wait_for_script_approval(&cli_store, executor_boot_id, &serde_json::json!(combo), Instant::now() + Duration::from_secs(2))?;
         }
-        let extra_deny_read_write_paths =
-            crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths(
+        let env_home = std::env::var_os("HOME").map(PathBuf::from);
+        let iso_agy_slot = if self.target == LaunchTarget::AntigravityCli {
+            crate::accounts::antigravity::resolve_isolated_cli_slot_from_env_home(
+                &selected.home,
+                env_home.as_deref(),
+            )
+        } else {
+            None
+        };
+        let mut extra_deny_read_write_paths =
+            crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
                 self.target,
                 false,
                 &selected.home,
+                iso_agy_slot.as_deref(),
             );
+        if iso_agy_slot.is_some() {
+            for rel in crate::accounts::antigravity::SHARED_CREDENTIAL_DENY_RELS {
+                let candidate = selected.home.join(rel);
+                if selected.path.starts_with(&candidate) {
+                    continue;
+                }
+                if let Some(s) = candidate.to_str() {
+                    if s.starts_with('/')
+                        && !s.chars().any(char::is_control)
+                        && !s.contains(['"', '\\'])
+                        && !extra_deny_read_write_paths.iter().any(|e| e == s)
+                    {
+                        extra_deny_read_write_paths.push(s.to_owned());
+                    }
+                }
+            }
+        }
         let cli_config = (crate::config_store::ConfigStore {
             storage: cli_store.clone(),
         })
@@ -1561,6 +1613,20 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     }
 
 
+    fn live_local_facts(
+        &mut self,
+        config: &agent_watch_core::config::Config,
+    ) -> Result<Option<Value>> {
+        let (_, local) = self
+            .system
+            .network_and_local(config, self.desktop.target())?;
+        Ok(Some(local))
+    }
+    fn record_verified_cli_proxy(&mut self, proxy_url: Option<String>) {
+        if self.desktop.target().cli() {
+            self.cli = Some(NativeCliState::new(proxy_url));
+        }
+    }
     fn full_audit(&mut self) -> Result<Value> {
         let audit = AuditStore::new(self.storage.clone()).collect_target(
             self.system,

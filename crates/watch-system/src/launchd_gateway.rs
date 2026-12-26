@@ -650,113 +650,164 @@ pub fn run_gateway_broker_with_handlers(
         at_stage("gateway_control_listener", || validate_control_listener(&control, Path::new(CONTROL_PATH)))?;
         at_stage("gateway_control_path", || verify_protected_path(Path::new(CONTROL_PATH), true))?;
         events(GatewayBrokerEvent { operation: "listener_activation", result: "verified", reason: "protected_listeners_verified" });
-        for connection in control.incoming() {
-            let mut stream = connection?;
-            let mut operation = "listener_handoff";
-            let mut success_reason = "descriptors_transferred";
-            let mut failure_reason = "peer_identity_rejected";
-            let result = (|| {
-                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-                stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-                let peer = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
-                failure_reason = "handoff_protocol_rejected";
-                let mut request = [0; 8];
-                stream.read_exact(&mut request)?;
-                if request == *WIRE_MAGIC {
-                    failure_reason = "peer_identity_changed";
-                    let after = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
-                    if after != peer { return Err(denied("engine identity changed during handoff")); }
-                    failure_reason = "listener_owner_unconfirmed";
-                    claim_owner(&peer)?;
-                    failure_reason = "descriptor_transfer_failed";
-                    send_listeners(&stream, &[&listener, &ipv6])?;
-                    let mut done = [0];
-                    let _ = stream.read(&mut done);
-                    return Ok(());
-                }
-                if request == *COMMIT_MAGIC {
-                    operation = "transaction_commit";
-                    success_reason = "transaction_committed";
-                    failure_reason = "commit_payload_invalid";
-                    let mut raw_id = [0u8; 32];
-                    stream.read_exact(&mut raw_id)?;
-                    let tx_id = std::str::from_utf8(&raw_id).map_err(|_| invalid("invalid tx utf8"))?;
-                    if !is_valid_tx_id(tx_id) {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(invalid("invalid gateway tx id"));
+        let admin_in_flight = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| -> io::Result<()> {
+            for connection in control.incoming() {
+                let mut stream = match connection {
+                    Ok(stream) => stream,
+                    Err(err)
+                        if matches!(
+                            err.raw_os_error(),
+                            Some(libc::EINTR | libc::ECONNABORTED | libc::EAGAIN)
+                        ) =>
+                    {
+                        continue;
                     }
-                    failure_reason = "peer_identity_changed";
-                    let after = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
-                    if after != peer {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(denied("engine identity changed during commit"));
+                    Err(err)
+                        if matches!(
+                            err.raw_os_error(),
+                            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+                        ) =>
+                    {
+                        events(GatewayBrokerEvent {
+                            operation: "control_accept",
+                            result: "transient_error",
+                            reason: "accept_backoff",
+                        });
+                        std::thread::sleep(Duration::from_millis(25));
+                        continue;
                     }
-                    failure_reason = "commit_failed";
-                    let Some(handler) = handlers.on_commit else {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(denied("commit handler unavailable"));
-                    };
-                    match handler(tx_id, &config) {
-                        Ok(()) => {
-                            finish_control_reply(&mut stream, REPLY_OK, Duration::from_secs(3));
-                            return Ok(());
-                        }
-                        Err(error) => {
+                    Err(err) => return Err(err),
+                };
+                let mut operation = "listener_handoff";
+                let mut success_reason = "descriptors_transferred";
+                let mut failure_reason = "peer_identity_rejected";
+                let result = (|| {
+                    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+                    let peer = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
+                    failure_reason = "handoff_protocol_rejected";
+                    let mut request = [0; 8];
+                    stream.read_exact(&mut request)?;
+                    if request == *WIRE_MAGIC {
+                        failure_reason = "peer_identity_changed";
+                        let after = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
+                        if after != peer { return Err(denied("engine identity changed during handoff")); }
+                        failure_reason = "listener_owner_unconfirmed";
+                        claim_owner(&peer)?;
+                        failure_reason = "descriptor_transfer_failed";
+                        send_listeners(&stream, &[&listener, &ipv6])?;
+                        let mut done = [0];
+                        let _ = stream.read(&mut done);
+                        return Ok(());
+                    }
+                    if request == *COMMIT_MAGIC {
+                        operation = "transaction_commit";
+                        success_reason = "transaction_committed";
+                        failure_reason = "commit_payload_invalid";
+                        let mut raw_id = [0u8; 32];
+                        stream.read_exact(&mut raw_id)?;
+                        let tx_id = std::str::from_utf8(&raw_id).map_err(|_| invalid("invalid tx utf8"))?;
+                        if !is_valid_tx_id(tx_id) {
                             finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                            return Err(error);
+                            return Err(invalid("invalid gateway tx id"));
                         }
-                    }
-                }
-                if request == *ADMIN_MAGIC {
-                    operation = "admin_action";
-                    success_reason = "admin_action_completed";
-                    failure_reason = "admin_payload_invalid";
-                    let mut len_bytes = [0u8; 4];
-                    stream.read_exact(&mut len_bytes)?;
-                    let len = u32::from_be_bytes(len_bytes) as usize;
-                    if len == 0 || len > MAX_ADMIN_PAYLOAD {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(invalid("admin payload out of bounds"));
-                    }
-                    let mut buf = vec![0u8; len];
-                    stream.read_exact(&mut buf)?;
-                    let args: Vec<String> = serde_json::from_slice(&buf).map_err(|_| invalid("invalid admin json"))?;
-                    if validate_gateway_admin_args(&args).is_err() {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(invalid("admin action rejected by allowlist"));
-                    }
-                    failure_reason = "peer_identity_changed";
-                    let after = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
-                    if after != peer {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(denied("engine identity changed during admin action"));
-                    }
-                    failure_reason = "admin_action_failed";
-                    let Some(handler) = handlers.on_admin else {
-                        finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                        return Err(denied("admin handler unavailable"));
-                    };
-                    stream.set_write_timeout(Some(Duration::from_secs(120)))?;
-                    match handler(&args) {
-                        Ok(()) => {
-                            finish_control_reply(&mut stream, REPLY_OK, Duration::from_secs(3));
-                            return Ok(());
-                        }
-                        Err(error) => {
+                        failure_reason = "peer_identity_changed";
+                        let after = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
+                        if after != peer {
                             finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
-                            return Err(error);
+                            return Err(denied("engine identity changed during commit"));
+                        }
+                        failure_reason = "commit_failed";
+                        let Some(handler) = handlers.on_commit else {
+                            finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                            return Err(denied("commit handler unavailable"));
+                        };
+                        match handler(tx_id, &config) {
+                            Ok(()) => {
+                                finish_control_reply(&mut stream, REPLY_OK, Duration::from_secs(3));
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                                return Err(error);
+                            }
                         }
                     }
-                }
-                Err(invalid("unsupported gateway handoff protocol"))
-            })();
-            // Never log credentials, request bytes, or raw process metadata.
-            events(match result {
-                Ok(()) => GatewayBrokerEvent { operation, result: "completed", reason: success_reason },
-                Err(_) => GatewayBrokerEvent { operation, result: "rejected", reason: failure_reason },
-            });
-        }
-        Ok(())
+                    if request == *ADMIN_MAGIC {
+                        operation = "admin_action";
+                        success_reason = "admin_action_dispatched";
+                        failure_reason = "admin_payload_invalid";
+                        let mut len_bytes = [0u8; 4];
+                        stream.read_exact(&mut len_bytes)?;
+                        let len = u32::from_be_bytes(len_bytes) as usize;
+                        if len == 0 || len > MAX_ADMIN_PAYLOAD {
+                            finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                            return Err(invalid("admin payload out of bounds"));
+                        }
+                        let mut buf = vec![0u8; len];
+                        stream.read_exact(&mut buf)?;
+                        let args: Vec<String> = serde_json::from_slice(&buf).map_err(|_| invalid("invalid admin json"))?;
+                        if validate_gateway_admin_args(&args).is_err() {
+                            finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                            return Err(invalid("admin action rejected by allowlist"));
+                        }
+                        failure_reason = "peer_identity_changed";
+                        let after = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
+                        if after != peer {
+                            finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                            return Err(denied("engine identity changed during admin action"));
+                        }
+                        failure_reason = "admin_action_failed";
+                        let Some(handler) = handlers.on_admin else {
+                            finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                            return Err(denied("admin handler unavailable"));
+                        };
+                        let mut worker_stream = stream.try_clone()?;
+                        if admin_in_flight
+                            .compare_exchange(
+                                false,
+                                true,
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                            )
+                            .is_err()
+                        {
+                            drop(worker_stream);
+                            failure_reason = "admin_action_busy";
+                            finish_control_reply(&mut stream, REPLY_ERR, Duration::from_millis(500));
+                            return Err(denied("admin action already in progress"));
+                        }
+                        let flag_ref = &admin_in_flight;
+                        scope.spawn(move || {
+                            struct Reset<'a>(&'a std::sync::atomic::AtomicBool);
+                            impl Drop for Reset<'_> {
+                                fn drop(&mut self) {
+                                    self.0.store(false, std::sync::atomic::Ordering::Release);
+                                }
+                            }
+                            let _reset = Reset(flag_ref);
+                            let _ = worker_stream.set_write_timeout(Some(Duration::from_secs(120)));
+                            match handler(&args) {
+                                Ok(()) => {
+                                    finish_control_reply(&mut worker_stream, REPLY_OK, Duration::from_secs(3));
+                                }
+                                Err(_) => {
+                                    finish_control_reply(&mut worker_stream, REPLY_ERR, Duration::from_millis(500));
+                                }
+                            }
+                        });
+                        return Ok(());
+                    }
+                    Err(invalid("unsupported gateway handoff protocol"))
+                })();
+                events(match result {
+                    Ok(()) => GatewayBrokerEvent { operation, result: "completed", reason: success_reason },
+                    Err(_) => GatewayBrokerEvent { operation, result: "rejected", reason: failure_reason },
+                });
+            }
+            Ok(())
+        })
     }
 }
 
@@ -1077,12 +1128,15 @@ mod platform {
         Ok(())
     }
     pub(super) fn owner_definitely_gone(owner: &OwnerRecord) -> bool {
+        const XNU_SZOMB: u32 = 5;
         if owner.pid <= 1 || owner.pid > i32::MAX as u32 { return false; }
         if unsafe { libc::kill(owner.pid as i32, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) { return true; }
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of_val(&info) as i32;
         if unsafe { libc::proc_pidinfo(owner.pid as i32, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) } != size { return false; }
-        info.pbi_start_tvsec != owner.start_seconds || info.pbi_start_tvusec as u32 != owner.start_microseconds
+        info.pbi_status == XNU_SZOMB
+            || info.pbi_start_tvsec != owner.start_seconds
+            || info.pbi_start_tvusec as u32 != owner.start_microseconds
     }
 
     #[cfg(test)]

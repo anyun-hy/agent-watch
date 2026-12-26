@@ -44,9 +44,17 @@ final class MonitorStore: ObservableObject {
     @Published var error: String?
     @Published var refreshing = false
     @Published private(set) var notificationAccess = WatchNotificationAccess.unknown
-    /// Native desktop presence is a display fact, not protection evidence.
     @Published private(set) var desktopPresence: WorkspaceDesktopPresence?
-    @Published var page: Page = .environment
+    @Published var page: Page = .environment {
+        didSet {
+            if page == .events {
+                networkSubtab = .events
+            } else if oldValue == .events && page == .network {
+                networkSubtab = .flowsAndProcesses
+            }
+        }
+    }
+    @Published var networkSubtab: RuntimeMonitorSubtab = .flowsAndProcesses
     @Published var panoramaFocus: PanoramaFocusSection = .all
     @Published var now = Date()
     @Published var networkSelection = NetworkGraphSelection()
@@ -763,9 +771,27 @@ final class MonitorStore: ObservableObject {
             if followUp { refresh(manual: refreshGate.manualVisible) }
         }
     }
+    private func publishAcceptedSnapshot(
+        _ value: MonitorSnapshot,
+        at snapshotClock: Date,
+        clockChanged: Bool,
+        forceClockEvaluation: Bool
+    ) {
+        if clockChanged {
+            now = snapshotClock
+        }
+        snapshot = value
+        channelSubscription = latestChannelStore
+        advanceClock(at: snapshotClock, force: forceClockEvaluation)
+    }
     func acceptSnapshot(_ value: MonitorSnapshot, receivedAt: Date) {
-        // First-run and normal observation share this publication path.
-        // Backend capture time remains authoritative; rereads cannot renew it.
+        if !managedVpn.isFixture,
+           let prev = latestRawSnapshot,
+           value.capturedAt.isFinite,
+           prev.capturedAt.isFinite,
+           value.capturedAt + 0.001 < prev.capturedAt {
+            return
+        }
         let hadLiveEgress = (liveEgress != nil)
         let previousSnapshot = effectiveSnapshot
         let previousLive = evaluateLive(
@@ -805,16 +831,12 @@ final class MonitorStore: ObservableObject {
             return Self.hasMeaningfulSnapshotChange(from: published, to: value, at: evalTime)
         }()
         if shouldPublishUI {
-            if clockChanged {
-                now = snapshotClock
-            }
-            snapshot = value
-            channelSubscription = latestChannelStore
-            // The UI observes authoritative receipts; it never reissues permits.
-            // Re-evaluate only after both the tracker and snapshot describe this
-            // observation. Otherwise a recovered sampler can leave a fresh
-            // receipt marked incomplete until an unrelated later clock tick.
-            advanceClock(at: snapshotClock, force: clockChanged || transition != .stable)
+            publishAcceptedSnapshot(
+                value,
+                at: snapshotClock,
+                clockChanged: clockChanged,
+                forceClockEvaluation: clockChanged || transition != .stable
+            )
         } else {
             connectionEvidenceUpdated.send()
             scheduleEvidenceExpiry()
@@ -1201,6 +1223,7 @@ final class MonitorStore: ObservableObject {
     }
     func showConnections(_ product: MonitoredProduct) {
         networkSelection.product = product
+        networkSubtab = .flowsAndProcesses
         page = .network
     }
     func synchronizeNetworkSelection() {

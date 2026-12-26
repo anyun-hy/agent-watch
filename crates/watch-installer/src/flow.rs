@@ -557,30 +557,23 @@ fn wait_for_watch_exit(
     )))
 }
 
-const MANAGED_ENTRY_TARGETS: [&str; 5] = [
-    "claude-desktop",
-    "codex-desktop",
-    "chatgpt-desktop",
-    "claude-cli",
-    "codex-cli",
-];
-
-/// Deactivate any opt-in managed desktop wrappers or CLI shell shims while
-/// their `entry-ownership/*.json` records still exist, so resetting Watch's
-/// data directory never orphans `~/Applications/* (Controlled).app` or shell
-/// rc blocks without ownership proof.
-fn deactivate_owned_entries(layout: &Layout, runner: &dyn Runner, uid: u32) -> Result<()> {
+fn deactivate_owned_entries_before_data_reset(
+    layout: &Layout,
+    runner: &dyn Runner,
+    uid: u32,
+) -> Result<()> {
     let ownership_dir = layout.base().join("entry-ownership");
     if !exists(&ownership_dir) {
         return Ok(());
     }
     safe_user_path(&ownership_dir, &layout.home, uid)?;
     let mut targets = Vec::new();
-    for target in MANAGED_ENTRY_TARGETS {
-        let record = ownership_dir.join(format!("{target}.json"));
+    for target in agent_watch_core::processes::LaunchTarget::ALL {
+        let target_id = target.as_str();
+        let record = ownership_dir.join(format!("{target_id}.json"));
         if exists(&record) {
             safe_user_path(&record, &layout.home, uid)?;
-            targets.push(target);
+            targets.push(target_id);
         }
     }
     if targets.is_empty() {
@@ -664,7 +657,7 @@ fn clean_data(
     check_transactions(layout)?;
     let trashed_app = trashed.map(|path| path.join("Agent Watch.app"));
     wait_for_watch_exit(layout, runner, uid, trashed_app.as_deref(), sleep)?;
-    deactivate_owned_entries(layout, runner, uid)?;
+    deactivate_owned_entries_before_data_reset(layout, runner, uid)?;
     let mut paths = layout.data_paths();
     // The launch agent plists are Watch's own files. Once the job is booted
     // out they are just leftovers, so a reset removes them rather than

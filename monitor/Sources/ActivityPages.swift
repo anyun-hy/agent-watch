@@ -25,11 +25,9 @@ private struct SnapshotSampleStamp: View {
 struct RuntimeConnectionsAndEventsPage: View {
     @ObservedObject var store: MonitorStore
     let p: Palette
-    var initialSubtab: RuntimeMonitorSubtab = .flowsAndProcesses
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var subtabNamespace
-    @State private var activeSubtab: RuntimeMonitorSubtab
     @State private var activeNodeFilter: String? = nil
     @State private var quickFilterQuery = ""
     @State private var exportingDiagnostics = false
@@ -38,13 +36,10 @@ struct RuntimeConnectionsAndEventsPage: View {
 
     init(
         store: MonitorStore,
-        p: Palette,
-        initialSubtab: RuntimeMonitorSubtab = .flowsAndProcesses
+        p: Palette
     ) {
         self._store = ObservedObject(wrappedValue: store)
         self.p = p
-        self.initialSubtab = initialSubtab
-        self._activeSubtab = State(initialValue: initialSubtab)
     }
 
     private var selectedProduct: MonitoredProduct { store.networkSelection.product }
@@ -90,9 +85,9 @@ struct RuntimeConnectionsAndEventsPage: View {
     private var flowsTabBadgeText: String {
         let pCount = filteredProcesses.count
         if let fCount = filteredFlowCount {
-            return "\(fCount) 流 / \(pCount) 进程"
+            return tr("\(fCount) 流 / \(pCount) 进程")
         }
-        return "\(pCount) 进程"
+        return tr("\(pCount) 进程")
     }
 
     var body: some View {
@@ -119,7 +114,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                     Divider().opacity(0.65)
 
                     Group {
-                        switch activeSubtab {
+                        switch store.networkSubtab {
                         case .flowsAndProcesses:
                             flowsAndProcessesWorkbench
                         case .events:
@@ -133,12 +128,9 @@ struct RuntimeConnectionsAndEventsPage: View {
                             proxyParametersWorkbench
                         }
                     }
-                    .animation(nil, value: activeSubtab)
+                    .animation(nil, value: store.networkSubtab)
                 }
             }
-        }
-        .onChange(of: initialSubtab) { _, newValue in
-            activeSubtab = newValue
         }
         .sheet(isPresented: $showCurrentReview) {
             CurrentReviewSheet(p: p, onClose: { showCurrentReview = false })
@@ -151,8 +143,11 @@ struct RuntimeConnectionsAndEventsPage: View {
             Image(systemName: "lock.shield.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(p.mint)
-            Text(tr("当前受控 AI 通道运行于「独立内置 VPN 隧道」"
-                    + (store.managedVpn.selectedNode.map { " · 节点：\($0.cleanDisplayName)" } ?? "")))
+            Text(
+                store.managedVpn.selectedNode.map {
+                    tr("当前受控 AI 通道运行于「独立内置 VPN 隧道」 · 节点：\($0.cleanDisplayName)")
+                } ?? tr("当前受控 AI 通道运行于「独立内置 VPN 隧道」")
+            )
                 .font(WatchTypography.small.weight(.medium))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
@@ -169,16 +164,21 @@ struct RuntimeConnectionsAndEventsPage: View {
 
     private var workbenchHeaderBar: some View {
         HStack(spacing: 10) {
-            // Segmented Subtab Bar with live counts
             HStack(spacing: 3) {
                 ForEach(RuntimeMonitorSubtab.allCases) { tab in
-                    let isSelected = activeSubtab == tab
+                    let isSelected = store.networkSubtab == tab
                     Button {
-                        guard activeSubtab != tab else { return }
+                        guard store.networkSubtab != tab else { return }
+                        let applySwitch = {
+                            store.networkSubtab = tab
+                            if store.page == .events && tab != .events {
+                                store.page = .network
+                            }
+                        }
                         if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
-                            withAnimation(anim) { activeSubtab = tab }
+                            withAnimation(anim, applySwitch)
                         } else {
-                            activeSubtab = tab
+                            applySwitch()
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -186,12 +186,13 @@ struct RuntimeConnectionsAndEventsPage: View {
                                 .font(isSelected ? WatchTypography.captionStrong : WatchTypography.caption)
                             if tab == .flowsAndProcesses {
                                 Text(flowsTabBadgeText)
-                                    .font(WatchTypography.monoSmall)
+                                    .font(WatchTypography.small)
+                                    .monospacedDigit()
                                     .contentTransition(.numericText())
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
                                     .background(
-                                        (isSelected ? p.blue : p.secondary).opacity(0.14),
+                                        (isSelected ? p.blue : p.secondary).opacity(0.15),
                                         in: Capsule()
                                     )
                             }
@@ -245,7 +246,7 @@ struct RuntimeConnectionsAndEventsPage: View {
 
             Spacer(minLength: 6)
 
-            if activeSubtab == .flowsAndProcesses {
+            if store.networkSubtab == .flowsAndProcesses {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
@@ -411,7 +412,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.45), lineWidth: 0.5))
             } else {
                 Text(tr(store.proxyError ?? "等待有效的后台代理快照。"))
-                    .font(WatchTypography.monoSmall)
+                    .font(WatchTypography.caption)
                     .foregroundStyle(p.secondary)
                     .padding(.vertical, 8)
             }
@@ -561,9 +562,11 @@ struct ProcessActivityPage: View {
 
                 if groups.isEmpty {
                     if embedded {
-                        // Compact 2-line engineer idle notice
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(tr("本轮采样未发现匹配的" + (effectiveProduct?.title ?? " AI ") + "进程（0 PID）"))
+                            Text(
+                            effectiveProduct.map { tr("本轮采样未发现匹配的 \($0.title) 进程（0 PID）") }
+                                ?? tr("本轮采样未发现匹配的 AI 进程（0 PID）")
+                        )
                                 .font(WatchTypography.captionStrong)
                                 .foregroundStyle(p.text)
                             Text(tr(nodeFilter != nil || !term.isEmpty
@@ -828,7 +831,7 @@ struct EventTimelinePage: View {
                 }
                 Text(tr("环境确认、账号切换与后台维护的最近操作记录。")).font(WatchTypography.caption).foregroundStyle(p.secondary)
                 ScrollView {
-                    Text(store.switcher.operationLog.isEmpty ? "暂无操作记录" : store.switcher.operationLog)
+                    Text(store.switcher.operationLog.isEmpty ? tr("暂无操作记录") : store.switcher.operationLog)
                         .font(WatchTypography.mono).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 360)
@@ -961,7 +964,7 @@ struct EventTimelinePage: View {
                         }
                     }.padding(.top, 6)
                     if hasMore {
-                        Button(loading ? "正在读取…" : "加载更早记录") { Task { await loadHistory(reset: false) } }
+                        Button(tr(loading ? "正在读取…" : "加载更早记录")) { Task { await loadHistory(reset: false) } }
                             .buttonStyle(.bordered).controlSize(.small).disabled(loading).padding(.top, 10)
                     }
                 }
@@ -1050,13 +1053,13 @@ struct EventTimelinePage: View {
             Spacer(minLength: 8)
             if hasHistoryBackend {
                 if !embedded {
-                    Button(exportingDiagnostics ? "正在导出…" : "导出诊断包…") { exportDiagnostics() }
+                    Button(tr(exportingDiagnostics ? "正在导出…" : "导出诊断包…")) { exportDiagnostics() }
                         .controlSize(.small).disabled(exportingDiagnostics)
                 }
                 Button(tr("刷新记录")) { Task { await loadHistory(reset: true) } }
                     .controlSize(.small).disabled(loading)
             }
-            Menu("日志操作") {
+            Menu(tr("日志操作")) {
                 Button(tr("查看工具操作记录…")) {
                     Task {
                         await store.switcher.perform(["logs"], refresh: false)

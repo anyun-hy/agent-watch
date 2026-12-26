@@ -542,7 +542,7 @@ where
     let out_handle = thread::spawn(move || read_bounded_sync(stdout));
     let err_handle = thread::spawn(move || read_bounded_sync(stderr));
 
-    // Bind exec'd `agy` token immediately while avoiding blocking fast local exits.
+    // Bind exec'd `agy` token immediately (3s window covers 300MB `agy` Mach-O hash + dyld load).
     let _ = confirm_exec_and_bind_agy_session(
         storage,
         &receipts,
@@ -552,7 +552,7 @@ where
         canon_binary,
         prearmed_sid.as_deref(),
         now,
-        Duration::from_millis(1200),
+        Duration::from_secs(3),
     );
 
     let deadline = Instant::now() + STATUS_TIMEOUT;
@@ -641,6 +641,23 @@ fn sanitize_login_input(raw: &str) -> Result<String> {
             "oauth_code_rejected",
             "授权码或回调链接包含非法控制字符",
         ));
+    }
+    if candidate.starts_with("https://") || candidate.starts_with("http://") {
+        let parsed = Url::parse(candidate).map_err(|_| {
+            CoreError::new(
+                "oauth_code_rejected",
+                "回调链接格式无效，请点击 Google 网页中央的 Copy to clipboard 复制 4/0... 授权码后粘贴",
+            )
+        })?;
+        let has_code = parsed
+            .query_pairs()
+            .any(|(k, v)| k == "code" && !v.trim().is_empty());
+        if !has_code {
+            return Err(CoreError::new(
+                "oauth_callback_url_stripped",
+                "浏览器地址栏已隐藏授权参数，请点击 Google 网页中央的 Copy to clipboard 复制 4/0... 授权码后粘贴",
+            ));
+        }
     }
     Ok(candidate.to_string())
 }
@@ -758,6 +775,18 @@ fn parse_cli_token_file(
     ))
 }
 
+fn is_transient_status_gateway_failure(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("forbidden")
+        || lower.contains("403")
+        || lower.contains("eof")
+        || lower.contains("proxyconnect")
+        || lower.contains("dial tcp")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+}
+
 fn classify_login_failure(output: &str) -> (&'static str, &'static str) {
     let lower = output.to_ascii_lowercase();
     if lower.contains("not currently available in your location")
@@ -767,21 +796,39 @@ fn classify_login_failure(output: &str) -> (&'static str, &'static str) {
             "oauth_region_blocked",
             "当前账号或出口地区不符合 Antigravity 使用资格",
         )
+    } else if lower.contains("state mismatch")
+        || lower.contains("invalid or missing state")
+        || lower.contains("did not contain an authorization code")
+        || lower.contains("missing authorization code")
+    {
+        (
+            "oauth_callback_url_stripped",
+            "回调链接缺少授权参数或与当轮会话不匹配，请点击网页 Copy to clipboard 复制 4/0... 授权码重试",
+        )
     } else if lower.contains("invalid_grant") || lower.contains("invalid authorization code") {
         (
             "oauth_code_rejected",
-            "授权码无效或已过期，请重新复制授权链接并重试",
+            "授权码无效或已过期，请重新获取授权链接并重试",
         )
     } else if lower.contains("access_denied") {
         ("oauth_denied", "Google 授权被取消或拒绝")
-    } else if lower.contains("dial tcp")
+    } else if lower.contains("plan selection") {
+        (
+            "oauth_plan_selection_pending",
+            "账号已完成认证，但需先在受控客户端或终端完成首次套餐确认（Plan Selection）",
+        )
+    } else if lower.contains("forbidden")
+        || lower.contains("403")
+        || lower.contains("eof")
+        || lower.contains("proxyconnect")
+        || lower.contains("dial tcp")
         || lower.contains("context deadline exceeded")
         || lower.contains("connection refused")
         || lower.contains("network")
     {
         (
             "oauth_network_failed",
-            "通过受控网关换取 Google 令牌失败，请检查代理节点连通性",
+            "通过受控网关换取或校验 Google 令牌失败，请检查代理节点连通性后重试",
         )
     } else {
         ("oauth_failed", "agy OAuth 授权未完成，请重试或检查网关状态")
@@ -1235,22 +1282,43 @@ where
         ));
     }
 
-    let (status_ok, status_stdout, status_stderr) = run_sandboxed_agy_status_bounded(
-        storage,
-        host,
-        network,
-        &ctx,
-        config.block_external_bypasses,
-        &deny_ports,
-        &canon_binary,
-        &binary_sha,
-        &norm_slot,
-        temp_home_path,
-        mode,
-        &audit,
-        &egress,
-        evidence_at,
-    )?;
+    let mut status_ok = false;
+    let mut status_stdout = Vec::new();
+    let mut status_stderr = Vec::new();
+    for attempt in 0..3u8 {
+        let (ok, out_bytes, err_bytes) = run_sandboxed_agy_status_bounded(
+            storage,
+            host,
+            network,
+            &ctx,
+            config.block_external_bypasses,
+            &deny_ports,
+            &canon_binary,
+            &binary_sha,
+            &norm_slot,
+            temp_home_path,
+            mode,
+            &audit,
+            &egress,
+            evidence_at,
+        )?;
+        status_ok = ok;
+        status_stdout = out_bytes;
+        status_stderr = err_bytes;
+        if status_ok {
+            break;
+        }
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&status_stdout),
+            String::from_utf8_lossy(&status_stderr)
+        );
+        if attempt < 2 && is_transient_status_gateway_failure(&combined) {
+            thread::sleep(Duration::from_millis(if attempt == 0 { 350 } else { 700 }));
+            continue;
+        }
+        break;
+    }
     if !status_ok {
         let combined = format!(
             "{}\n{}",
@@ -1340,6 +1408,15 @@ mod tests {
         assert_eq!(
             sanitize_login_input("Authorization code:\nhttps://antigravity.google/oauth-callback?code=abc\n").unwrap(),
             "https://antigravity.google/oauth-callback?code=abc"
+        );
+        assert!(sanitize_login_input("https://antigravity.google/oauth-callback").is_err());
+        assert_eq!(
+            classify_login_failure("Error: oauth callback state mismatch").0,
+            "oauth_callback_url_stripped"
+        );
+        assert_eq!(
+            classify_login_failure("Error: could not verify saved credentials: Forbidden").0,
+            "oauth_network_failed"
         );
     }
 }

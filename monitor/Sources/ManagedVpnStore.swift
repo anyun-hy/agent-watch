@@ -319,6 +319,7 @@ final class ManagedVpnStore: ObservableObject {
     @Published private(set) var errorMessage: String?
     private var messageClearTask: Task<Void, Never>?
     private var lastRefreshedAt: Date? = nil
+    private var refreshGeneration: UInt64 = 0
     var onConfigurationPersisted: (() async -> Void)?
 
     init(isFixture: Bool = false) {
@@ -383,8 +384,10 @@ final class ManagedVpnStore: ObservableObject {
 
     func refresh() async {
         guard !isFixture else { return }
+        let generation = refreshGeneration
         do {
             let data = try await runCommand(["vpn", "status"])
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
             let decoded = try JSONDecoder().decode(ManagedVpnStatusPayload.self, from: data)
             lastRefreshedAt = Date()
             applyStatus(decoded)
@@ -392,6 +395,7 @@ final class ManagedVpnStore: ObservableObject {
                 errorMessage = nil
             }
         } catch {
+            guard !Task.isCancelled, generation == refreshGeneration else { return }
             let nextErr = extractErrorMessage(error)
             if errorMessage != nextErr {
                 errorMessage = nextErr
@@ -430,6 +434,7 @@ final class ManagedVpnStore: ObservableObject {
             await onConfigurationPersisted?()
             return
         }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -482,6 +487,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func commitImport(text: String?, url: String?, label: String? = nil, provider: String = "custom") async -> Bool {
         guard !isFixture else { return true }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -510,6 +516,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func selectNode(id: String) async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -539,6 +546,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func selectAndActivateNode(id: String) async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -566,6 +574,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func deleteNode(id: String) async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -581,6 +590,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func syncSubscription(id: String) async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -597,6 +607,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func deleteSubscription(id: String) async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -689,6 +700,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func saveAndSyncBuiltinService(url: String, token: String, label: String) async -> Bool {
         guard !isFixture else { return true }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -721,6 +733,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func syncBuiltinService() async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -742,6 +755,7 @@ final class ManagedVpnStore: ObservableObject {
 
     func clearBuiltinService() async {
         guard !isFixture else { return }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -761,6 +775,7 @@ final class ManagedVpnStore: ObservableObject {
             await onConfigurationPersisted?()
             return
         }
+        refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }

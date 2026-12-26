@@ -296,6 +296,7 @@ impl<R: ReadRunner> Sampler<R> {
                 // shared accepted revision used by staging and selection.
                 trusted.claude.extend(aliases.trusted.claude.intersection(&accepted.claude).cloned());
                 trusted.codex.extend(aliases.trusted.codex.intersection(&accepted.codex).cloned());
+                trusted.antigravity.extend(aliases.trusted.antigravity.intersection(&accepted.antigravity).cloned());
             }
             trusted
         };

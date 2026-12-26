@@ -17,6 +17,8 @@ use subprocess::{Exec, Redirection};
 const ADMIN: &str = "/Library/Application Support/AgentWatch/watch-admin.sh";
 const AGENT: &str = "io.local.watchpanel.agent";
 const LEGACY_AGENT: &str = "io.local.claudewatch.agent";
+const UPDATER_AGENT: &str = "io.local.watchpanel.update";
+const LEGACY_UPDATER_AGENT: &str = "io.local.claudewatch.update";
 
 fn error(code: &str, detail: &str) -> CoreError {
     CoreError::new(code, detail)
@@ -586,6 +588,50 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
                     let legacy_dest = trash.join("io.local.claudewatch.agent.plist");
                     if !legacy_dest.exists() {
                         let _ = fs::rename(&legacy_path, &legacy_dest);
+                    }
+                }
+            }
+        }
+        let update_path = home.join("Library/LaunchAgents/io.local.watchpanel.update.plist");
+        if update_path.exists() && !update_path.is_symlink() {
+            let definition = self.plist_json(&update_path)?;
+            if definition["Label"] != UPDATER_AGENT {
+                return Err(error(
+                    "agent_identity_mismatch",
+                    "更新任务定义身份不匹配，未删除",
+                ));
+            }
+            let _ = self.executor.run(FixedCommand {
+                program: "/bin/launchctl".into(),
+                args: vec![
+                    "bootout".into(),
+                    format!("gui/{}/{UPDATER_AGENT}", self.uid),
+                ],
+                timeout: Duration::from_secs(5),
+            });
+            let update_dest = trash.join("io.local.watchpanel.update.plist");
+            if update_dest.exists() {
+                return Err(error("trash_conflict", "任务回收位置已经存在"));
+            }
+            fs::rename(&update_path, &update_dest)
+                .map_err(|_| error("agent_retire_failed", "更新任务定义移除失败"))?;
+        }
+        let legacy_update_path =
+            home.join("Library/LaunchAgents/io.local.claudewatch.update.plist");
+        if legacy_update_path.exists() && !legacy_update_path.is_symlink() {
+            if let Ok(definition) = self.plist_json(&legacy_update_path) {
+                if definition["Label"] == LEGACY_UPDATER_AGENT {
+                    let _ = self.executor.run(FixedCommand {
+                        program: "/bin/launchctl".into(),
+                        args: vec![
+                            "bootout".into(),
+                            format!("gui/{}/{LEGACY_UPDATER_AGENT}", self.uid),
+                        ],
+                        timeout: Duration::from_secs(5),
+                    });
+                    let legacy_update_dest = trash.join("io.local.claudewatch.update.plist");
+                    if !legacy_update_dest.exists() {
+                        let _ = fs::rename(&legacy_update_path, &legacy_update_dest);
                     }
                 }
             }

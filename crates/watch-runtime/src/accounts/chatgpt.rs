@@ -567,10 +567,41 @@ pub fn save<R: ReadRunner>(
         .is_some()
         || store.paths.home.join(".codex/auth.json").is_file()
     {
+        let active_reading = crate::accounts::chatgpt_bundle::inspect_codex_auth(
+            store,
+            &store.paths.home.join(".codex"),
+        );
+        let offline_tok = crate::accounts::chatgpt_bundle::offline_chatgpt_source_token(
+            store,
+            active_reading.email.as_deref(),
+        );
+        let verified_token = if token.is_empty() || token.eq_ignore_ascii_case(&offline_tok) {
+            token.to_owned()
+        } else {
+            let live = identity::read(store, runner)?;
+            let live_tok = live["source_token"].as_str().unwrap_or("");
+            let live_email = live["email"].as_str();
+            if live["state"] != "logged_in"
+                || live_tok.is_empty()
+                || !token.eq_ignore_ascii_case(live_tok)
+                || !agent_watch_core::account::is_same_account_identity(
+                    None,
+                    live_email,
+                    None,
+                    active_reading.email.as_deref(),
+                )
+            {
+                return Err(agent_watch_core::error::CoreError::new(
+                    "chatgpt_source_changed",
+                    "当前 ChatGPT 桌面端账号或本地凭证已变化，请重新读取账号",
+                ));
+            }
+            offline_tok
+        };
         return crate::accounts::chatgpt_bundle::save_chatgpt_bundle(
             store,
             destination,
-            Some(token),
+            Some(&verified_token),
         );
     }
     save_verified(store, runner, destination, token, identity::read)

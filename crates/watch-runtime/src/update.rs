@@ -431,25 +431,43 @@ pub fn verify_extract(archive: &Path, destination: &Path, release: &Release) -> 
     {
         return Err(err("release_incomplete", "更新包文件缺失"));
     }
-    for required in [
-        "runtime/watch-engine",
-        "runtime/watch-native-observer",
-        "runtime/BuildInfo.plist",
-        "runtime/watch-admin.sh",
-        "runtime/watch-process-control",
-        "app/Agent Watch.app/Contents/Info.plist",
-    ] {
+    validate_release_components(release)?;
+    permissions::apply(destination, release)
+}
+
+const REQUIRED_RELEASE_FILES: [&str; 6] = [
+    "runtime/watch-engine",
+    "runtime/watch-native-observer",
+    "runtime/BuildInfo.plist",
+    "runtime/watch-admin.sh",
+    "runtime/watch-process-control",
+    "app/Agent Watch.app/Contents/Info.plist",
+];
+
+const REQUIRED_PARITY_COMPONENTS: [&str; 5] = [
+    "watch-engine",
+    "watch-native-observer",
+    "watch-process-control",
+    "watch-admin.sh",
+    "BuildInfo.plist",
+];
+
+const OPTIONAL_PARITY_COMPONENTS: [&str; 6] = [
+    "watch-sandbox-launcher",
+    "watch-gateway-broker",
+    "watch-vpn-core",
+    "ControlledEntry",
+    "watch-native-collector.zsh",
+    "BuildIdentity.json",
+];
+
+fn validate_release_components(release: &Release) -> Result<()> {
+    for required in REQUIRED_RELEASE_FILES {
         if !release.files.contains_key(required) {
             return Err(err("release_incomplete", "更新包缺少必要组件"));
         }
     }
-    for name in [
-        "watch-engine",
-        "watch-native-observer",
-        "watch-process-control",
-        "watch-admin.sh",
-        "BuildInfo.plist",
-    ] {
+    for name in REQUIRED_PARITY_COMPONENTS {
         let runtime = format!("runtime/{name}");
         let bundled = format!("app/Agent Watch.app/Contents/Resources/{name}");
         if !release.files.contains_key(&runtime)
@@ -461,20 +479,70 @@ pub fn verify_extract(archive: &Path, destination: &Path, release: &Release) -> 
             ));
         }
     }
-    for component in ["watch-sandbox-launcher", "watch-gateway-broker", "BuildIdentity.json"] {
+    for component in OPTIONAL_PARITY_COMPONENTS {
         let runtime = format!("runtime/{component}");
         let bundled = format!("app/Agent Watch.app/Contents/Resources/{component}");
         if (release.files.contains_key(&runtime) || release.files.contains_key(&bundled))
-            && release.files.get(&runtime) != release.files.get(&bundled) {
+            && release.files.get(&runtime) != release.files.get(&bundled)
+        {
             return Err(err(
                 "release_component_mismatch",
                 "应用与后台的受控网络组件不一致或缺失",
             ));
         }
     }
-    // No execution bits until the complete listed payload and matching
-    // bundled/runtime components have passed content validation.
-    permissions::apply(destination, release)
+    Ok(())
+}
+
+fn verify_extracted_directory_hashes(payload_dir: &Path, release: &Release) -> Result<()> {
+    let dir_meta = fs::symlink_metadata(payload_dir).map_err(io)?;
+    if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+        return Err(err("unsafe_archive", "暂存解包目录无效"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![payload_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(io)?;
+            if meta.file_type().is_symlink() {
+                return Err(err("unsafe_archive", "暂存更新目录包含符号链接"));
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !meta.is_file() {
+                return Err(err("unsafe_archive", "暂存更新目录包含特殊文件"));
+            }
+            let rel = path
+                .strip_prefix(payload_dir)
+                .map_err(|_| err("unsafe_archive", "暂存文件路径越界"))?
+                .to_str()
+                .ok_or_else(|| err("unsafe_archive", "暂存文件路径编码无效"))?
+                .replace('\\', "/");
+            let name = safe_member(&rel)?;
+            let Some(expected_hash) = release.files.get(&name) else {
+                return Err(err("unlisted_file", "暂存更新目录存在未签名列出的文件"));
+            };
+            if !seen.insert(name) {
+                return Err(err("unsafe_archive", "暂存更新目录包含重复路径"));
+            }
+            if seen.len() > MAX_FILES {
+                return Err(err("oversize_release", "暂存更新文件数过多"));
+            }
+            let actual = archive_hash(&path)?;
+            if &actual != expected_hash {
+                return Err(err("release_hash_mismatch", "暂存更新文件哈希校验失败"));
+            }
+        }
+    }
+    if seen.iter().collect::<BTreeSet<_>>() != release.files.keys().collect() {
+        return Err(err("release_incomplete", "暂存更新包文件缺失"));
+    }
+    validate_release_components(release)?;
+    permissions::apply(payload_dir, release)
 }
 pub fn archive_hash(archive: &Path) -> Result<String> {
     let mut f = fs::File::open(archive).map_err(io)?;
@@ -787,14 +855,15 @@ pub struct Updater<O, T> {
     pub transport: T,
 }
 impl<O: UpdateOs, T: Transport> Updater<O, T> {
-    fn fetch_verified_manifest_with_meta(
+    pub fn verify_manifest_envelope(
         &mut self,
-        url: &str,
+        envelope: &[u8],
         key: &str,
     ) -> Result<(Release, ReleaseMetadata)> {
-        check_configured(url, key)?;
-        let envelope = self.transport.get(url, 3_000_000)?;
-        let e = crate::storage::strict_json(&envelope)
+        if envelope.len() > 3_000_000 {
+            return Err(err("invalid_release", "更新信封体积异常"));
+        }
+        let e = crate::storage::strict_json(envelope)
             .map_err(|_| err("invalid_release", "更新信封格式错误"))?;
         let payload = STANDARD
             .decode(
@@ -818,16 +887,59 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
         Ok((release, meta))
     }
 
-    fn fetch_verified_manifest(&mut self, url: &str, key: &str) -> Result<Release> {
-        self.fetch_verified_manifest_with_meta(url, key)
-            .map(|(release, _)| release)
+    fn fetch_verified_manifest_envelope(
+        &mut self,
+        url: &str,
+        key: &str,
+    ) -> Result<(Vec<u8>, Release, ReleaseMetadata)> {
+        check_configured(url, key)?;
+        let envelope = self.transport.get(url, 3_000_000)?;
+        let (release, meta) = self.verify_manifest_envelope(&envelope, key)?;
+        Ok((envelope, release, meta))
     }
 
-    /// Downloads, verifies (RSA + archive SHA-256 + per-file SHA-256 + component
-    /// parity), and extracts a newer release into a private staging directory
-    /// under `paths.base` ready for authoritative `AppLifecycle::apply`.
+    fn fetch_verified_manifest_with_meta(
+        &mut self,
+        url: &str,
+        key: &str,
+    ) -> Result<(Release, ReleaseMetadata)> {
+        self.fetch_verified_manifest_envelope(url, key)
+            .map(|(_, release, meta)| (release, meta))
+    }
+
+    pub fn verify_staged_release(&mut self, stage_dir: &Path, key: &str) -> Result<Release> {
+        let stage_meta = fs::symlink_metadata(stage_dir).map_err(io)?;
+        if !stage_meta.is_dir() || stage_meta.file_type().is_symlink() {
+            return Err(err("invalid_update_stage", "暂存更新目录无效"));
+        }
+        let manifest_path = stage_dir.join("release-manifest.json");
+        let manifest_meta = fs::symlink_metadata(&manifest_path)
+            .map_err(|_| err("staged_manifest_missing", "暂存更新缺少签名清单，请重新下载更新"))?;
+        if !manifest_meta.is_file()
+            || manifest_meta.file_type().is_symlink()
+            || manifest_meta.len() > 3_000_000
+        {
+            return Err(err("staged_manifest_missing", "暂存更新签名清单无效"));
+        }
+        let envelope = fs::read(&manifest_path).map_err(io)?;
+        let (release, _) = self.verify_manifest_envelope(&envelope, key)?;
+        let current = self.os.installed_version(&self.paths.app)?;
+        let current_build = self.os.installed_build(&self.paths.app)?;
+        if !is_newer_release(&current, current_build, &release.version, release.build)? {
+            return Err(err(
+                "release_not_newer",
+                "暂存更新包版本不高于当前已安装版本，已拒绝降级或重放安装",
+            ));
+        }
+        let payload_dir = stage_dir.join("payload");
+        verify_extracted_directory_hashes(&payload_dir, &release)?;
+        let app_path = payload_dir.join("app/Agent Watch.app");
+        self.os.verify_app(&app_path, &release.version)?;
+        Ok(release)
+    }
+
     pub fn fetch_and_verify_staging(&mut self, url: &str, key: &str) -> Result<VerifiedUpdateStage> {
-        let release = self.fetch_verified_manifest(url, key)?;
+        let (envelope, release, _) = self.fetch_verified_manifest_envelope(url, key)?;
         let current = self.os.installed_version(&self.paths.app)?;
         let current_build = self.os.installed_build(&self.paths.app)?;
         if !is_newer_release(&current, current_build, &release.version, release.build)? {
@@ -856,6 +968,14 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
             .join(format!("update-stage-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&stage_dir).map_err(io)?;
         let stage_result = (|| -> Result<PathBuf> {
+            let manifest_file = stage_dir.join("release-manifest.json");
+            let mut mf = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&manifest_file)
+                .map_err(io)?;
+            mf.write_all(&envelope).map_err(io)?;
             let zip = stage_dir.join("release.zip");
             fs::write(&zip, &bytes).map_err(io)?;
             if archive_hash(&zip)? != release.archive_sha256 {

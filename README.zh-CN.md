@@ -4,7 +4,7 @@
 
 **面向 AI 客户端的 macOS Seatbelt 网络隔离守护与多账号管理工具**
 
-*基于 Rust 业务核心与原生 SwiftUI 构建，为 **Claude**、**ChatGPT** 与 **Codex**（桌面端及 CLI）提供代理断流保护、出口 IP 一致性校验、DNS/WebRTC 防漏监测与多账号安全切换。*
+*基于 Rust 业务核心与原生 SwiftUI 构建，为 **Claude**、**ChatGPT**、**Codex** 与 **Antigravity**（桌面端、IDE 及 CLI）提供代理断流保护、出口 IP 一致性校验、DNS/WebRTC 防漏监测与多账号安全切换。*
 
 [![Platform](https://img.shields.io/badge/macOS-15.0%2B%20(Apple%20Silicon)-111827?logo=apple&logoColor=white)](https://github.com/anyun-hy/agent-watch/releases/latest)
 [![Stack](https://img.shields.io/badge/Core-Rust%20%2B%20SwiftUI-EA580C?logo=rust&logoColor=white)](#架构概览)
@@ -23,7 +23,7 @@ AI 桌面端与命令行工具常常在代理抖动时悄悄回退直连、绕�
 
 | 核心能力 | 说明 |
 | :--- | :--- |
-| **Seatbelt 网络隔离与受控启动** | 通过 macOS Seatbelt 沙箱与固定本机环回网关受控启动 **Claude**、**ChatGPT**、**Codex**（桌面端与 CLI），杜绝未代理直连。 |
+| **Seatbelt 网络隔离与受控启动** | 通过 macOS Seatbelt 沙箱与固定本机环回网关受控启动 **Claude**、**ChatGPT**、**Codex**、**Antigravity**（桌面端、IDE 与 CLI），杜绝未代理直连。 |
 | **实时出口 IP 与防漏守卫** | 自动识别本机代理与活动网络，持续核验出口 IP 一致性、地区风险、DNS 与 WebRTC 状态；一旦代理脱离或 IP 漂移，按配置策略（`warn` 提醒 / `close` 断流 / `force` 强停）及时保护。 |
 | **零手工配置初始化向导** | 首次启动自动完成环境与代理实测，无需手填 IP、节点或地区名单；提供可选的受控桌面入口与 CLI 封装，启动前自动复检。 |
 | **事务化多账号切换（A/B）** | 完整 SHA-256 哈希校验、跨工具冲突防错槽检测与失败自动回滚，安全归档和切换账号资料。 |
@@ -45,16 +45,12 @@ AI 桌面端与命令行工具常常在代理抖动时悄悄回退直连、绕�
 
 普通用户无需本机编译，直接从 GitHub Releases 下载安装包即可：
 
-1. 前往 [GitHub Releases](https://github.com/anyun-hy/agent-watch/releases/latest) 下载最新的 `Agent-Watch-<版本>-build<构建号>-arm64.dmg`（以及可选的 `.sha256` 校验文件）。
-2. *（可选）* 核验安装包完整性：
-   ```bash
-   shasum -a 256 -c Agent-Watch-*-arm64.dmg.sha256
-   ```
-3. **打开 DMG**，直接将 **`Agent Watch.app`** 拖入 **`Applications（应用程序）`**——无需运行任何命令行脚本。
-4. 从「应用程序」打开 **Agent Watch**，按图形化**首次初始化向导**完成引导：
+1. 前往 [GitHub Releases](https://github.com/anyun-hy/agent-watch/releases/latest) 下载最新的 `Agent-Watch-<版本>-build<构建号>-arm64.dmg`。
+2. **打开 DMG**，直接将 **`Agent Watch.app`** 拖入 **`Applications（应用程序）`**——无需运行任何命令行脚本。
+3. 从「应用程序」打开 **Agent Watch**，按图形化**首次初始化向导**完成引导：
    - 自动核对组件完整性并引导开启 macOS 辅助功能权限；
    - 第 3 步自动在界面内一次性安装后台采集服务与固定本地 Seatbelt 网关（**全程只需输入 1 次管理员密码**，后续改时区、关 IPv6、开关时区守护及日常切换均不再反复弹窗）；
-   - 不会擅自启动 Claude / ChatGPT / Codex，也不会改动你的 TAG 或其他代理软件配置。
+   - 不会擅自启动 Claude / ChatGPT / Codex / Antigravity，也不会改动你的 TAG 或其他代理软件配置。
 
 > **关于自签名提示**：发布包采用免费的本机临时签名（ad-hoc），未经过付费 Apple Developer ID 公证。首次打开若遇 macOS 拦截提示，请在「系统设置 › 隐私与安全性」中点击允许，或右键应用选择「打开」。
 
@@ -76,8 +72,8 @@ AI 桌面端与命令行工具常常在代理抖动时悄悄回退直连、绕�
 
 | 卸载器会清理的内容 | 严格保留（绝不触碰） |
 | :--- | :--- |
-| `/Applications/Agent Watch.app`（移入废纸篓） | 原生 `Claude.app`、`ChatGPT.app`、`Codex` |
-| Agent Watch 自有后台 LaunchAgent | 当前活跃的 Claude / ChatGPT 登录资料与钥匙串 |
+| `/Applications/Agent Watch.app`（移入废纸篓） | 原生 `Claude.app`、`ChatGPT.app`、`Codex`、`Antigravity` |
+| Agent Watch 自有后台与更新 LaunchAgent | 当前活跃的 Claude / ChatGPT / Antigravity 登录资料与钥匙串 |
 | Agent Watch 的 macOS 辅助功能记录 | TAG 及其他 VPN / 代理软件配置 |
 | 经用户明确确认清理的本地状态 | 独立原版工具（如 `Claude Switcher` 等） |
 

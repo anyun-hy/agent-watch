@@ -122,6 +122,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
+        syncPopoverAppearance()
         if let button = item.button {
             button.image = StatusBarIconRenderer.render(status: .idle)
             button.toolTip = tr("Agent Watch · 正在读取后台状态（左键详情卡片，右键菜单）")
@@ -203,7 +204,11 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         store.switcher.$updateStatus.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         store.$channelSubscription.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         WatchDisplayPreferences.shared.$revision.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
+        WatchThemePreferences.shared.$appearanceMode.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.syncPopoverAppearance() }
+        }.store(in: &subscriptions)
 
+        syncPopoverAppearance()
         syncTrayStatus()
     }
 
@@ -419,6 +424,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         if !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }
+        syncPopoverAppearance()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         DispatchQueue.main.async { [weak self] in
@@ -441,6 +447,17 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     @objc private func handleAppResignActive(_ note: Notification) {
         closePopover()
+    }
+
+    private func syncPopoverAppearance() {
+        switch WatchThemePreferences.shared.appearanceMode {
+        case .system:
+            popover.appearance = nil
+        case .light:
+            popover.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            popover.appearance = NSAppearance(named: .darkAqua)
+        }
     }
 
     private func installDismissMonitors() {

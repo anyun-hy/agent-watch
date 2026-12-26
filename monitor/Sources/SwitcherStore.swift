@@ -361,12 +361,25 @@ struct BackgroundServiceRow: Decodable, Identifiable {
     }
 }
 struct PolicyIssue: Decodable, Identifiable { let id, title, detail: String }
+private func isVerifiedStagedUpdateDirectory(_ path: String) -> Bool {
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+        return false
+    }
+    if (path as NSString).lastPathComponent.hasPrefix("update-stage-") {
+        let manifest = (path as NSString).appendingPathComponent("release-manifest.json")
+        var manifestIsDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: manifest, isDirectory: &manifestIsDir) && !manifestIsDir.boolValue
+    }
+    return true
+}
+
 private func resolveValidStagedUpdateDirectory(_ raw: String?) -> String? {
     guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
           !trimmed.isEmpty else {
         return nil
     }
-    if FileManager.default.fileExists(atPath: trimmed) {
+    if isVerifiedStagedUpdateDirectory(trimmed) {
         return trimmed
     }
     let legacyMarker = "/Library/Application Support/ClaudeWatch/"
@@ -375,7 +388,7 @@ private func resolveValidStagedUpdateDirectory(_ raw: String?) -> String? {
             of: legacyMarker,
             with: "/Library/Application Support/AgentWatch/"
         )
-        if FileManager.default.fileExists(atPath: migrated) {
+        if isVerifiedStagedUpdateDirectory(migrated) {
             return migrated
         }
     }
@@ -1406,7 +1419,14 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var antigravityAccountsError: String?
     @Published var antigravityFeedback: String = ""
     @Published private(set) var switchingAntigravityAccountID: String?
+    private struct CachedSlotPassportVerdict {
+        let passed: Bool
+        let egressIP: String
+        let country: String
+        let checkedAt: TimeInterval
+    }
     private var antigravityAccountRevision = 0
+    private var cachedSlotPassportVerdicts: [String: CachedSlotPassportVerdict] = [:]
     @Published private(set) var launchingBrowserSlot: String?
     private var chatGPTAccountRevision = 0
     @Published private(set) var manualAccounts: [MonitoredProduct: DesktopAccountCapture] = [:]
@@ -2206,6 +2226,21 @@ final class SwitcherStore: ObservableObject {
 
     func adoptCurrentLiveVpnExpectation(from external: ExternalControllerSummary? = nil) async -> Bool {
         guard !busy else { return false }
+        var previewCandidate: VpnExpectationModel? = nil
+        let needsPreview = (external == nil && currentEnvironment?.display_facts?.local?.tag?.api == nil)
+            || vpnExpectationDraft.proxy_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || vpnExpectationDraft.proxy_mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !isFixture,
+           needsPreview,
+           let data = try? await Task.detached(priority: .userInitiated, operation: {
+               try SwitcherCommandRunner.run(["config", "vpn-expectation-preview"])
+           }).value,
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let candObj = raw["candidate_expectation"] as? [String: Any],
+           let candData = try? JSONSerialization.data(withJSONObject: candObj),
+           let candidate = try? JSONDecoder().decode(VpnExpectationModel.self, from: candData) {
+            previewCandidate = candidate
+        }
         if let ext = external, ext.available {
             let mode = (ext.current_mode?.lowercased() == "global") ? "global" : "rule"
             let group: String = {
@@ -2222,6 +2257,16 @@ final class SwitcherStore: ObservableObject {
             vpnExpectationDraft.running_mode = mode
             vpnExpectationDraft.expected_node = node.isEmpty ? nil : node
             vpnExpectationDraft.require_tun = tun
+            if let candidate = previewCandidate {
+                if !candidate.proxy_mode.isEmpty {
+                    vpnExpectationDraft.proxy_mode = candidate.proxy_mode
+                    settings["proxy_mode"] = candidate.proxy_mode
+                }
+                if !candidate.proxy_url.isEmpty {
+                    vpnExpectationDraft.proxy_url = candidate.proxy_url
+                    settings["proxy_url"] = candidate.proxy_url
+                }
+            }
         } else if let api = currentEnvironment?.display_facts?.local?.tag?.api,
                   let rawMode = api.mode, !rawMode.isEmpty {
             let mode = (rawMode.lowercased() == "global") ? "global" : "rule"
@@ -2241,14 +2286,17 @@ final class SwitcherStore: ObservableObject {
             if let tunOk {
                 vpnExpectationDraft.require_tun = tunOk
             }
-        } else if !isFixture,
-                  let data = try? await Task.detached(priority: .userInitiated, operation: {
-                      try SwitcherCommandRunner.run(["config", "vpn-expectation"])
-                  }).value,
-                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candObj = raw["candidate_expectation"] as? [String: Any],
-                  let candData = try? JSONSerialization.data(withJSONObject: candObj),
-                  let candidate = try? JSONDecoder().decode(VpnExpectationModel.self, from: candData) {
+            if let candidate = previewCandidate {
+                if !candidate.proxy_mode.isEmpty {
+                    vpnExpectationDraft.proxy_mode = candidate.proxy_mode
+                    settings["proxy_mode"] = candidate.proxy_mode
+                }
+                if !candidate.proxy_url.isEmpty {
+                    vpnExpectationDraft.proxy_url = candidate.proxy_url
+                    settings["proxy_url"] = candidate.proxy_url
+                }
+            }
+        } else if let candidate = previewCandidate {
             if !candidate.proxy_mode.isEmpty {
                 vpnExpectationDraft.proxy_mode = candidate.proxy_mode
                 settings["proxy_mode"] = candidate.proxy_mode
@@ -2756,11 +2804,6 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    /// Fast-path `<1s` modal-less controlled launch check.
-    /// Reuses an unchanged network context for up to 30 minutes (`1800s`) — or continuously while
-    /// `monitor.isEnvironmentReceiptStillLiveSupervised(env)` holds — and also supports cold-open
-    /// direct launch when persisted `last-environment-detection.json` or live daemon supervision
-    /// confirms a healthy, matched, non-CN tunnel with zero conflicting processes or passport drift.
     func canFastPathControlledLaunch(
         product: MonitoredProduct,
         targetSlot: String? = nil,
@@ -2882,11 +2925,6 @@ final class SwitcherStore: ObservableObject {
         }
 
         if !verifiedByEnvironmentReceipt {
-            // Cold-open fallback when `currentEnvironment == nil` (not invalidated by a context shift):
-            // allow fast-path handoff to `watch-engine launch` ONLY if the live daemon already confirms
-            // a matched VPN supervision state, a fresh non-CN non-direct `liveEgress`, and an unlocked session.
-            // `watch-engine launch` always performs its own authoritative pre-launch audit and safely falls back
-            // to `MandatoryLaunchPreflightSheet` on any unmet gate.
             guard currentEnvironment == nil,
                   !currentEnvironmentIsHistorical,
                   let monitor,
@@ -2925,6 +2963,26 @@ final class SwitcherStore: ObservableObject {
         if product == .claude, accountState?.legacy_conflict != nil {
             return false
         }
+        return passesCachedSlotPassport(
+            product: product,
+            accountState: accountState,
+            targetSlot: targetSlot,
+            monitor: monitor,
+            fallbackExitIP: fallbackExitIP,
+            fallbackExitCC: fallbackExitCC,
+            now: now
+        )
+    }
+
+    private func passesCachedSlotPassport(
+        product: MonitoredProduct,
+        accountState: SwitcherAccountState?,
+        targetSlot: String?,
+        monitor: MonitorStore?,
+        fallbackExitIP: String?,
+        fallbackExitCC: String?,
+        now: TimeInterval
+    ) -> Bool {
         let effectiveSlot = targetSlot
             ?? accountState?.effectiveCurrentSlot
             ?? accountState?.current
@@ -2933,41 +2991,20 @@ final class SwitcherStore: ObservableObject {
            let slot = accountState?.accounts.first(where: { $0.id == slotID }),
            let passport = slot.slot_passport,
            passport.enabled {
-            let boundCC = passport.bound_country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let liveIP = (monitor?.liveEgress?.ip ?? fallbackExitIP ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let liveCC = (monitor?.liveEgress?.country ?? fallbackExitCC ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if !boundCC.isEmpty {
-                guard !liveCC.isEmpty, liveCC == boundCC else { return false }
-            }
-            if passport.ip_policy == "same_isp_city" {
-                let boundCity = (passport.canonicalCityDisplay ?? passport.bound_city ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !boundCity.isEmpty {
-                    let rawLiveCity = monitor?.liveEgress?.city
-                        ?? resolvedEnv?.display_facts?.online?.geo?.city
-                    let normLiveCity = SlotPassportModel.canonicalDisplayCity(
-                        countryCode: liveCC,
-                        region: resolvedEnv?.display_facts?.online?.geo?.region,
-                        rawCity: rawLiveCity
-                    ) ?? rawLiveCity?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if normLiveCity.isEmpty || normLiveCity.caseInsensitiveCompare(boundCity) != .orderedSame {
-                        return false
-                    }
-                }
-                let boundASN = (passport.bound_asn ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                if !boundASN.isEmpty {
-                    let liveASN = (monitor?.liveEgress?.asn
-                        ?? resolvedEnv?.display_facts?.online?.asn?.number.map { "AS\($0)" }
-                        ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    if liveASN.isEmpty || liveASN != boundASN {
-                        return false
-                    }
-                }
-            } else if let boundIP = passport.bound_ip?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !boundIP.isEmpty {
-                let liveIP = (monitor?.liveEgress?.ip ?? fallbackExitIP ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !liveIP.isEmpty, liveIP == boundIP else { return false }
+            let key = "\(product.accountProductArg):\(slotID.uppercased())"
+            guard !liveIP.isEmpty,
+                  !liveCC.isEmpty,
+                  let cached = cachedSlotPassportVerdicts[key],
+                  cached.passed,
+                  now - cached.checkedAt >= -5.0,
+                  now - cached.checkedAt < Self.controlledLaunchReuseWindowSeconds,
+                  cached.egressIP == liveIP,
+                  cached.country == liveCC else {
+                return false
             }
             let boundTZ = passport.bound_timezone.trimmingCharacters(in: .whitespacesAndNewlines)
             if !boundTZ.isEmpty, TimeZone.current.identifier != boundTZ {
@@ -3783,7 +3820,21 @@ final class SwitcherStore: ObservableObject {
                 ["account", "check-slot", slot, "--product", prodArg],
                 input: inputData
             )
-            return try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
+            let decoded = try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
+            let obsIP = (decoded.observation?.egress_ip ?? envIP ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let obsCC = (decoded.observation?.egress_country
+                ?? currentEnvironment?.egress_reference?.country
+                ?? envGeo?.country
+                ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            cachedSlotPassportVerdicts["\(prodArg):\(slot.uppercased())"] = CachedSlotPassportVerdict(
+                passed: decoded.passed && decoded.verdict.passed,
+                egressIP: obsIP,
+                country: obsCC,
+                checkedAt: Date().timeIntervalSince1970
+            )
+            return decoded
         } catch {
             return nil
         }
@@ -4016,21 +4067,24 @@ final class SwitcherStore: ObservableObject {
     }
 
     func readAntigravityAccounts() async {
-        antigravityAccountRevision += 1
+        antigravityAccountRevision &+= 1
         let revision = antigravityAccountRevision
         do {
             let data = try await Task.detached {
                 try SwitcherCommandRunner.run(["account", "status", "--product", "antigravity"])
             }.value
             guard !Task.isCancelled, revision == antigravityAccountRevision else { return }
-            consumeAntigravityAccounts(try JSONSerialization.jsonObject(with: data))
+            consumeAntigravityAccounts(try JSONSerialization.jsonObject(with: data), bumpRevision: false)
         } catch {
             guard !Task.isCancelled, revision == antigravityAccountRevision else { return }
             antigravityAccountsError = error.localizedDescription
         }
     }
 
-    func consumeAntigravityAccounts(_ value: Any?) {
+    func consumeAntigravityAccounts(_ value: Any?, bumpRevision: Bool = true) {
+        if bumpRevision {
+            antigravityAccountRevision &+= 1
+        }
         guard let object = value as? [String: Any] else { return }
         if object["product"] as? String == "antigravity",
            let data = try? JSONSerialization.data(withJSONObject: object),
@@ -4447,8 +4501,6 @@ final class SwitcherStore: ObservableObject {
                 if args.first != "checkdetail" { message = "隔离预览：未访问真实账号、未联网、未执行系统或进程操作。" }
                 failure = false
             } else {
-                // Build the same bounded progress channel before selecting the
-                // DNS-rendezvous account path or the ordinary command path.
                 let channel: SetupProgressReader?
                 if Self.streamsPhases(args) {
                     channel = SetupProgressReader { [weak self] phase, stream in
@@ -4499,19 +4551,15 @@ final class SwitcherStore: ObservableObject {
                             + "\n仅预览，尚未导入或停用旧后台。"
                     }
                     if args.starts(with: ["account", "prune-cli"]) {
-                        let targetProduct: MonitoredProduct = args.contains("chatgpt") ? .openAI : .claude
+                        let targetProduct: MonitoredProduct = args.contains("antigravity")
+                            ? .antigravity
+                            : (args.contains("chatgpt") ? .openAI : .claude)
                         pruneCLIMessages[targetProduct] = message
                     }
-                    // A preview that cannot be read as a plan must not report
-                    // success with an empty action list: the review sheet would
-                    // never open and the button would look unresponsive.
                     if args.count >= 2, args[0] == "protection", args[1] == "preview", !failure {
                         failure = true
                         message = "预览回执未能识别为变更计划，未生成变更列表。请重新预览；若仍然如此，请查看操作记录。"
                     }
-                    // A launch-condition receipt that fails to decode must not
-                    // report "操作已完成": the gate would keep judging on a
-                    // stale audit while the user believes this round succeeded.
                     if args.first == "checkdetail", !auditDecoded {
                         failure = true
                         message = "启动条件回执无法识别（后台版本可能不匹配），本轮未更新启动预检结论。请重新检测；若仍然如此，请查看操作记录。"
@@ -4587,6 +4635,9 @@ final class SwitcherStore: ObservableObject {
         switch args[index + 1] {
         case "chatgpt-desktop": return "ChatGPT"
         case "codex-desktop", "codex-cli": return "Codex"
+        case "antigravity-desktop": return "Antigravity"
+        case "antigravity-ide": return "Antigravity IDE"
+        case "antigravity-cli": return "Antigravity CLI (agy)"
         default: return "Claude"
         }
     }
