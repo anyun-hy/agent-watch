@@ -907,22 +907,66 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
             .map(|(_, release, meta)| (release, meta))
     }
 
-    pub fn verify_staged_release(&mut self, stage_dir: &Path, key: &str) -> Result<Release> {
+    pub fn verify_staged_release(
+        &mut self,
+        stage_dir: &Path,
+        url: &str,
+        key: &str,
+    ) -> Result<Release> {
         let stage_meta = fs::symlink_metadata(stage_dir).map_err(io)?;
         if !stage_meta.is_dir() || stage_meta.file_type().is_symlink() {
             return Err(err("invalid_update_stage", "暂存更新目录无效"));
         }
+        let payload_dir = stage_dir.join("payload");
+        let app_path = payload_dir.join("app/Agent Watch.app");
         let manifest_path = stage_dir.join("release-manifest.json");
-        let manifest_meta = fs::symlink_metadata(&manifest_path)
-            .map_err(|_| err("staged_manifest_missing", "暂存更新缺少签名清单，请重新下载更新"))?;
-        if !manifest_meta.is_file()
-            || manifest_meta.file_type().is_symlink()
-            || manifest_meta.len() > 3_000_000
-        {
-            return Err(err("staged_manifest_missing", "暂存更新签名清单无效"));
-        }
-        let envelope = fs::read(&manifest_path).map_err(io)?;
-        let (release, _) = self.verify_manifest_envelope(&envelope, key)?;
+        let release = match fs::symlink_metadata(&manifest_path) {
+            Ok(manifest_meta) => {
+                if !manifest_meta.is_file()
+                    || manifest_meta.file_type().is_symlink()
+                    || manifest_meta.len() > 3_000_000
+                {
+                    return Err(err("staged_manifest_missing", "暂存更新签名清单无效"));
+                }
+                let envelope = fs::read(&manifest_path).map_err(io)?;
+                let (release, _) = self.verify_manifest_envelope(&envelope, key)?;
+                release
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (mut envelope, mut release, _) =
+                    self.fetch_verified_manifest_envelope(url, key)?;
+                if url.contains("/releases/latest/download/") {
+                    if let Ok(staged_ver) = self.os.installed_version(&app_path) {
+                        let trimmed = staged_ver.trim();
+                        if !trimmed.is_empty()
+                            && trimmed != release.version
+                            && version_tuple(trimmed).is_ok()
+                        {
+                            let versioned_url = url.replace(
+                                "/releases/latest/download/",
+                                &format!("/releases/download/v{trimmed}/"),
+                            );
+                            if let Ok((ver_env, ver_rel, _)) =
+                                self.fetch_verified_manifest_envelope(&versioned_url, key)
+                            {
+                                envelope = ver_env;
+                                release = ver_rel;
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut mf) = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&manifest_path)
+                {
+                    let _ = mf.write_all(&envelope);
+                }
+                release
+            }
+            Err(e) => return Err(io(e)),
+        };
         let current = self.os.installed_version(&self.paths.app)?;
         let current_build = self.os.installed_build(&self.paths.app)?;
         if !is_newer_release(&current, current_build, &release.version, release.build)? {
@@ -931,9 +975,7 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
                 "暂存更新包版本不高于当前已安装版本，已拒绝降级或重放安装",
             ));
         }
-        let payload_dir = stage_dir.join("payload");
         verify_extracted_directory_hashes(&payload_dir, &release)?;
-        let app_path = payload_dir.join("app/Agent Watch.app");
         self.os.verify_app(&app_path, &release.version)?;
         Ok(release)
     }

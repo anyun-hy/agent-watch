@@ -529,6 +529,13 @@ final class MonitorStore: ObservableObject {
                    let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
                    (decoded.updated_at ?? 0) >= startedAt - 2.0 {
                     self.updateProgress = decoded
+                    if decoded.phase == "failed" {
+                        self.restartingForUpdate = false
+                        self.updateCheckFailed = true
+                        self.updateCheckNote = decoded.message
+                        self.showUpdateSheet = true
+                        break
+                    }
                 }
             }
         }
@@ -548,17 +555,20 @@ final class MonitorStore: ObservableObject {
                 percent: 100,
                 downloaded_bytes: updateProgress?.downloaded_bytes,
                 total_bytes: updateProgress?.total_bytes,
-                stage_dir: stageDir,
+                stage_dir: nil,
                 updated_at: Date().timeIntervalSince1970,
                 message: errMsg,
                 error_code: "update_restart_failed"
             )
             return
         }
-        // Detach the modal update sheet immediately once the detached installer takes over,
-        // so external SIGTERM never catches the main NSWindow with an attached sheet hierarchy.
-        showUpdateSheet = false
-        try? await Task.sleep(nanoseconds: 12_000_000_000)
+        if !updateCheckFailed {
+            showUpdateSheet = false
+        }
+        for _ in 0..<60 {
+            if updateCheckFailed || !restartingForUpdate { break }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
         updateProgressTask?.cancel()
         updateProgressTask = nil
         restartingForUpdate = false

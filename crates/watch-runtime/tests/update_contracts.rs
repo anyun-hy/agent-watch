@@ -728,6 +728,60 @@ fn package_release_update_script_output_verifies_end_to_end_in_rust_updater() {
     assert!(extracted.join("runtime/watch-engine").is_file());
     assert!(extracted.join("runtime/watch-gateway-broker").is_file());
 
+    let legacy_stage = root.join("update-stage-legacy");
+    fs::create_dir_all(&legacy_stage).unwrap();
+    verify_extract(&archive_out, &legacy_stage.join("payload"), &release).unwrap();
+    assert!(!legacy_stage.join("release-manifest.json").exists());
+    let manifest_bytes = fs::read(&manifest_out).unwrap();
+    let mut legacy_updater = Updater {
+        paths: UpdatePaths {
+            base: root.join("base"),
+            app: root.join("installed.app"),
+            watch: root.join("watch"),
+            backend: root.join("backend"),
+        },
+        os: Os { fail: false },
+        transport: EnvelopeTransport(manifest_bytes),
+    };
+    let verified_legacy = legacy_updater
+        .verify_staged_release(
+            &legacy_stage,
+            "https://github.com/anyun-hy/agent-watch/releases/latest/download/release-manifest.json",
+            &public_pem,
+        )
+        .unwrap();
+    assert_eq!(verified_legacy.version, "3.0.1");
+    assert!(legacy_stage.join("release-manifest.json").is_file());
+
+    let mut offline_updater = Updater {
+        paths: legacy_updater.paths.clone(),
+        os: Os { fail: false },
+        transport: NoNet,
+    };
+    assert_eq!(
+        offline_updater
+            .verify_staged_release(
+                &legacy_stage,
+                "https://github.com/anyun-hy/agent-watch/releases/latest/download/release-manifest.json",
+                &public_pem,
+            )
+            .unwrap()
+            .version,
+        "3.0.1"
+    );
+    fs::write(legacy_stage.join("payload/runtime/watch-engine"), b"tampered").unwrap();
+    assert_eq!(
+        offline_updater
+            .verify_staged_release(
+                &legacy_stage,
+                "https://github.com/anyun-hy/agent-watch/releases/latest/download/release-manifest.json",
+                &public_pem,
+            )
+            .unwrap_err()
+            .code,
+        "release_hash_mismatch"
+    );
+
     // 2. Tampering with 1 byte of signature fails closed.
     let mut bad_sig = signature.clone();
     bad_sig[0] ^= 0xff;

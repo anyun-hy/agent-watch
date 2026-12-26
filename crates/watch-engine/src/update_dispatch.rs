@@ -167,7 +167,9 @@ fn reverify_staged_release(
     paths: &Paths,
     uid: u32,
     stage_dir: &Path,
+    manifest_url: &str,
     public_key: &str,
+    proxy_url: Option<String>,
 ) -> Result<agent_watch_runtime::update::Release> {
     let mut updater = Updater {
         paths: UpdatePaths {
@@ -177,9 +179,46 @@ fn reverify_staged_release(
             backend: paths.watch().join("claude-watch.sh"),
         },
         os: NativeRelease::production(&paths.home, uid),
-        transport: ConfiguredTransport { proxy_url: None },
+        transport: ConfiguredTransport { proxy_url },
     };
-    updater.verify_staged_release(stage_dir, public_key)
+    updater.verify_staged_release(stage_dir, manifest_url, public_key)
+}
+
+fn clear_invalid_staged_dir(storage: &StateStore, stage_dir: &Path, error: &CoreError) {
+    let _ = fs::remove_dir_all(stage_dir);
+    let prev_status = read_update_status(storage);
+    let has_prev_version = prev_status.get("version").is_some_and(|v| !v.is_null());
+    record_update_progress(
+        storage,
+        &json!({
+            "schema": 1,
+            "phase": "failed",
+            "percent": 92,
+            "error_code": error.code,
+            "updated_at": native::now(),
+            "message": error.message
+        }),
+    );
+    if prev_status.is_object() {
+        record_update_status(
+            storage,
+            &json!({
+                "schema": 1,
+                "checked_at": native::now(),
+                "status": if has_prev_version { "available" } else { "failed" },
+                "version": prev_status.get("version").cloned().unwrap_or(Value::Null),
+                "build": prev_status.get("build").cloned().unwrap_or(Value::Null),
+                "current_version": prev_status.get("current_version").cloned().unwrap_or(Value::Null),
+                "current_build": prev_status.get("current_build").cloned().unwrap_or(Value::Null),
+                "release_notes": prev_status.get("release_notes").cloned().unwrap_or(Value::Null),
+                "archive_size": prev_status.get("archive_size").cloned().unwrap_or(Value::Null),
+                "staged_dir": Value::Null,
+                "source_builtin": prev_status.get("source_builtin").cloned().unwrap_or(Value::Bool(true)),
+                "error_code": error.code,
+                "message": error.message
+            }),
+        );
+    }
 }
 
 fn install_verified_app(
@@ -187,7 +226,9 @@ fn install_verified_app(
     paths: &Paths,
     uid: u32,
     stage_dir: &Path,
+    manifest_url: &str,
     public_key: &str,
+    proxy_url: Option<String>,
     relaunch: bool,
 ) -> Result<Value> {
     record_update_progress(
@@ -201,18 +242,15 @@ fn install_verified_app(
         }),
     );
     let _operation = storage.lock("operation", None)?;
-    if let Err(error) = reverify_staged_release(paths, uid, stage_dir, public_key) {
-        record_update_progress(
-            storage,
-            &json!({
-                "schema": 1,
-                "phase": "failed",
-                "percent": 92,
-                "error_code": error.code,
-                "updated_at": native::now(),
-                "message": error.message
-            }),
-        );
+    if let Err(error) = reverify_staged_release(
+        paths,
+        uid,
+        stage_dir,
+        manifest_url,
+        public_key,
+        proxy_url,
+    ) {
+        clear_invalid_staged_dir(storage, stage_dir, &error);
         return Err(error);
     }
     let staged_app = stage_dir.join("payload/app").join(APP_NAME);
@@ -441,9 +479,20 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 "尚未配置本项目发布源和固定公钥，拒绝安装暂存目录",
             ));
         };
+        let proxy_candidate = preferred_update_proxy(&config);
         let stage_dir = validate_staged_dir(&storage, raw_stage)?;
         if request.flag("detach") {
-            reverify_staged_release(&paths, uid, &stage_dir, &source.public_key)?;
+            if let Err(error) = reverify_staged_release(
+                &paths,
+                uid,
+                &stage_dir,
+                &source.url,
+                &source.public_key,
+                proxy_candidate,
+            ) {
+                clear_invalid_staged_dir(&storage, &stage_dir, &error);
+                return Err(error);
+            }
             record_update_progress(
                 &storage,
                 &json!({
@@ -467,7 +516,9 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             &paths,
             uid,
             &stage_dir,
+            &source.url,
             &source.public_key,
+            proxy_candidate,
             request.flag("relaunch"),
         )?));
     }
@@ -757,7 +808,9 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 &paths,
                 uid,
                 &stage_dir,
+                &source.url,
                 &source.public_key,
+                preferred_update_proxy(&config),
                 request.flag("relaunch"),
             )?))
         }
