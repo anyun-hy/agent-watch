@@ -633,7 +633,7 @@ struct AntigravityAccountItem: Codable, Identifiable, Equatable {
     let email: String
     var name: String? = nil
     var notes: String? = nil
-    let plan_type: String
+    var plan_type: String? = nil
     let current: Bool
     let unified_oauth: Bool
     let missing_desktop_scope: Bool

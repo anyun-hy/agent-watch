@@ -313,6 +313,7 @@ struct Badge: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(color)
         .background(fillColor, in: Capsule())
         .overlay(
@@ -323,22 +324,34 @@ struct Badge: View {
     }
 }
 
-/// High-contrast Apple semantic account subscription tier badge (`Max` / `ULTRA` / `Antigravity Star` / `PRO` / `Plus` / `Team` / `Personal` / `Free`).
 struct PlanTierBadge: View {
     let plan: String
     let p: Palette
 
     private enum TierStyle {
-        case flagship
+        case ultra
         case pro
+        case starter
         case team
         case standard
     }
 
+    private var normalizedLabel: String {
+        let trimmed = plan.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upper = trimmed.uppercased()
+        if upper.contains("STARTER") || upper.hasPrefix("ANTIGRAVITY STAR") {
+            return "STARTER"
+        }
+        return trimmed
+    }
+
     private var tierStyle: TierStyle {
-        let upper = plan.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if upper.contains("MAX") || upper.contains("ULTRA") || upper.contains("STAR") {
-            return .flagship
+        let upper = normalizedLabel.uppercased()
+        if upper.contains("STARTER") {
+            return .starter
+        }
+        if upper.contains("ULTRA") || upper.contains("MAX") {
+            return .ultra
         }
         if upper.contains("PRO") || upper.contains("PLUS") {
             return .pro
@@ -354,60 +367,58 @@ struct PlanTierBadge: View {
         let style = tierStyle
         let fg: Color = {
             switch style {
-            case .flagship:
-                return p.dark ? Palette.hex(0xE9D5FF) : Palette.hex(0x6D28D9)
-            case .pro:
-                return p.dark ? Palette.hex(0x60A5FA) : Palette.hex(0x0055D4)
-            case .team:
-                return p.dark ? Palette.hex(0x67E8F9) : Palette.hex(0x0E7490)
+            case .ultra:
+                return Palette.hex(0x3B1500)
+            case .pro, .team:
+                return .white
+            case .starter:
+                return p.dark ? Palette.hex(0xFCA5A5) : Palette.hex(0xDC2626)
             case .standard:
                 return p.dark ? Palette.hex(0xCBD5E1) : Palette.hex(0x475569)
             }
         }()
         let bg: Color = {
             switch style {
-            case .flagship:
-                return (p.dark ? Palette.hex(0xA855F7) : Palette.hex(0x7C3AED)).opacity(p.dark ? 0.24 : 0.14)
+            case .ultra:
+                return Palette.hex(0xF59E0B)
             case .pro:
-                return p.blue.opacity(p.dark ? 0.24 : 0.14)
+                return p.dark ? Palette.hex(0x0EA5E9) : Palette.hex(0x0284C7)
+            case .starter:
+                return p.dark ? Palette.hex(0x7F1D1D).opacity(0.62) : Palette.hex(0xFEE2E2)
             case .team:
-                return p.teal.opacity(p.dark ? 0.22 : 0.14)
+                return Palette.hex(0x0D9488)
             case .standard:
-                return p.dark ? Color.white.opacity(0.11) : Palette.hex(0xE6EAF2)
+                return p.dark ? Color.white.opacity(0.12) : Palette.hex(0xE2E8F0)
             }
         }()
         let stroke: Color = {
             switch style {
-            case .flagship:
-                return (p.dark ? Palette.hex(0xC084FC) : Palette.hex(0x7C3AED)).opacity(0.42)
+            case .ultra:
+                return Palette.hex(0xD97706).opacity(0.55)
             case .pro:
-                return p.blue.opacity(0.38)
+                return Palette.hex(0x0369A1).opacity(0.45)
+            case .starter:
+                return (p.dark ? Palette.hex(0xF87171) : Palette.hex(0xFCA5A5)).opacity(0.65)
             case .team:
-                return p.teal.opacity(0.38)
+                return Palette.hex(0x0F766E).opacity(0.45)
             case .standard:
-                return p.dark ? Color.white.opacity(0.22) : Palette.hex(0xC5CEDB)
+                return p.dark ? Color.white.opacity(0.22) : Palette.hex(0xCBD5E1)
             }
         }()
 
-        HStack(spacing: 3.5) {
-            if style == .flagship {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 9.5, weight: .bold))
-            }
-            Text(plan)
-                .font(WatchTypography.smallStrong)
-                .monospacedDigit()
-                .lineLimit(1)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 7.5)
-        .padding(.vertical, 2.5)
-        .foregroundStyle(fg)
-        .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(stroke, lineWidth: 0.85)
-        )
+        Text(normalizedLabel)
+            .font(WatchTypography.smallStrong)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 2.5)
+            .foregroundStyle(fg)
+            .background(bg, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(stroke, lineWidth: 0.85)
+            )
     }
 }
 

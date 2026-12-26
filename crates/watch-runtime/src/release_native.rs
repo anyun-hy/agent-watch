@@ -526,6 +526,50 @@ impl<E: FixedCommandExecutor> NativeRelease<E> {
             &format!("新后台未在启动时限内发布可信采样：{detail}"),
         ))
     }
+
+    fn refresh_registered_updater_agent(&mut self, store: &crate::storage::StateStore) {
+        let plist = store
+            .paths
+            .home
+            .join("Library/LaunchAgents/io.local.watchpanel.update.plist");
+        let Ok(meta) = fs::symlink_metadata(&plist) else {
+            return;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() || store.guarded(&plist).is_err() {
+            return;
+        }
+        let Ok(definition) = self.plist_json(&plist) else {
+            return;
+        };
+        if definition["Label"] != UPDATER_AGENT {
+            return;
+        }
+        let job = format!("gui/{}/{UPDATER_AGENT}", self.uid);
+        let Ok(printed) = self.executor.run(FixedCommand {
+            program: "/bin/launchctl".into(),
+            args: vec!["print".into(), job.clone()],
+            timeout: Duration::from_secs(5),
+        }) else {
+            return;
+        };
+        if printed.status != 0 {
+            return;
+        }
+        let _ = self.executor.run(FixedCommand {
+            program: "/bin/launchctl".into(),
+            args: vec!["bootout".into(), job],
+            timeout: Duration::from_secs(5),
+        });
+        let _ = self.executor.run(FixedCommand {
+            program: "/bin/launchctl".into(),
+            args: vec![
+                "bootstrap".into(),
+                format!("gui/{}", self.uid),
+                plist.display().to_string(),
+            ],
+            timeout: Duration::from_secs(5),
+        });
+    }
 }
 impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
     fn inspect_installed(&mut self, path: &Path) -> Result<AppIdentity> {
@@ -927,6 +971,7 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
             &mut self.executor, &mut self.gateway_transaction,
             |executor| crate::agent_install::commit(&store, uid, executor).map(|_| ()),
         )?;
+        self.refresh_registered_updater_agent(&store);
         Ok(())
     }
     fn rollback_agent_install(&mut self) -> Result<()> {

@@ -884,11 +884,19 @@ impl<R: ReadRunner> NativeDesktop<R> {
         let req_json = serde_json::to_string(&req).map_err(|_| {
             CoreError::new("serialize_launch_request_failed", "序列化CLI受控启动请求失败")
         })?;
+        let shim_oauth_dir = crate::managed_entry::DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
+            self.target,
+            &selected.home,
+            iso_agy_slot.as_deref(),
+        );
         let mut command = Exec::cmd(launcher_bin)
             .arg("--launch-json")
             .arg(&req_json)
             .arg("--registration-socket")
             .arg(registration_socket);
+        if let Some(ref oauth_dir) = shim_oauth_dir {
+            command = command.arg("--shim-oauth-dir").arg(oauth_dir);
+        }
         for port in &deny_ports {
             command = command.arg("--deny-port").arg(port.to_string());
         }
@@ -1197,11 +1205,26 @@ impl<R: ReadRunner> NativeDesktop<R> {
         // `/dev/null` (closing the `FD_CLOEXEC` pipe write-end upon `exec()`), so the Electron/Node
         // target never inherits an `AgentWatch/logs` FD blocked by Seatbelt `fstat(2)` (`EPERM`)
         // and never hits `EPIPE` on later stderr writes.
+        let shim_oauth_dir = home.as_deref().and_then(|h| {
+            let explicit_slot = if spec.target == LaunchTarget::ClaudeDesktop {
+                Some(self.effective_claude_slot(h))
+            } else {
+                None
+            };
+            crate::managed_entry::DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
+                spec.target,
+                h,
+                explicit_slot.as_deref(),
+            )
+        });
         command
             .arg("--launch-json")
             .arg(&req_json)
             .arg("--registration-socket")
             .arg(registration_socket);
+        if let Some(ref oauth_dir) = shim_oauth_dir {
+            command.arg("--shim-oauth-dir").arg(oauth_dir);
+        }
         for port in &deny_ports {
             command.arg("--deny-port").arg(port.to_string());
         }

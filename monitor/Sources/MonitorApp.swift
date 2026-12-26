@@ -12,12 +12,9 @@ struct MonitorView: View {
     let refreshAction: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var sidebarNamespace
-    @State private var mountedDeckPages: Set<Page> = [.environment]
     @FocusState private var focusedPage: Page?
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var confirmRecoveryAction: GlobalRecoveryKind?
-
-    private static let deckPages: [Page] = [.environment, .switcher, .vpn, .protection, .network]
 
     private func canonicalDeckPage(for page: Page) -> Page {
         page == .events ? .network : page
@@ -190,25 +187,14 @@ struct MonitorView: View {
                 }
 
                 let activeSlot = canonicalDeckPage(for: store.page)
-                ZStack(alignment: .topLeading) {
-                    ForEach(Self.deckPages, id: \.self) { slot in
-                        if mountedDeckPages.contains(slot) || slot == activeSlot {
-                            let isActive = slot == activeSlot
-                            ScrollView {
-                                deckPageContent(for: slot)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 22)
-                                    .padding(.top, 16)
-                                    .padding(.bottom, 20)
-                            }
-                            .watchScrollEdgeEffect()
-                            .opacity(isActive ? 1 : 0)
-                            .allowsHitTesting(isActive)
-                            .accessibilityHidden(!isActive)
-                            .zIndex(isActive ? 1 : 0)
-                        }
-                    }
+                ScrollView {
+                    deckPageContent(for: activeSlot)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 16)
+                        .padding(.bottom, 20)
                 }
+                .watchScrollEdgeEffect()
                 .id(displayPrefs.revision)
                 .animation(nil, value: activeSlot)
                 footer
@@ -235,7 +221,6 @@ struct MonitorView: View {
                     store.page = initial
                 }
             }
-            mountedDeckPages.insert(canonicalDeckPage(for: store.page))
             if startMonitoring { store.start() }
             Task { await store.refreshNotificationAccess() }
         }
@@ -249,13 +234,7 @@ struct MonitorView: View {
         .onChange(of: store.page) { _, page in
             NSApp.keyWindow?.makeFirstResponder(nil)
             NotificationCenter.default.post(name: .watchPageDidSwitch, object: page)
-            let slot = canonicalDeckPage(for: page)
-            let alreadyMounted = mountedDeckPages.contains(slot)
-            if !alreadyMounted {
-                mountedDeckPages.insert(slot)
-            } else {
-                refreshMountedPageOnReentry(page)
-            }
+            refreshMountedPageOnReentry(page)
             if restoresNavigation {
                 DispatchQueue.main.async {
                     UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
@@ -930,6 +909,7 @@ private struct MainWindowLayoutNormalizer: NSViewRepresentable {
         }
 
         private func normalize(window: NSWindow) {
+            guard !window.inLiveResize else { return }
             window.isRestorable = false
             window.tabbingMode = .disallowed
             guard let contentView = window.contentView else { return }

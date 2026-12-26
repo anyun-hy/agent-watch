@@ -749,7 +749,10 @@ struct ConnectionGraphView: View {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(isGatewayBlocked ? p.red : p.mint)
-                Text(tr("实时数据面连接拓扑")).font(WatchTypography.section)
+                Text(tr("实时数据面连接拓扑"))
+                    .font(WatchTypography.section)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
                 Picker(tr("应用"), selection: $store.networkSelection.product) {
                     ForEach(MonitoredProduct.allCases) { product in
@@ -838,7 +841,7 @@ struct ConnectionGraphView: View {
                 .help(tr(topologyGraphCollapsed ? "展开 2D 实时连接拓扑图" : "收起拓扑画布为单行摘要"))
             }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 880 } action: { compactToolbar = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width > 1 && $0.size.width < 1020 } action: { compactToolbar = $0 }
     }
 
     private func supervisionAlertBar(_ text: String) -> some View {

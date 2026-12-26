@@ -1071,10 +1071,75 @@ fn parse_cockpit_account_value(
     })
 }
 
+pub fn read_cockpit_cached_tiers_by_email(home: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(root) = locate_cockpit_root(home) else {
+        return out;
+    };
+    let main_key = read_cockpit_aes_key(&root.join("secure-account-storage.key"));
+    let Ok(entries) = fs::read_dir(root.join("accounts")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(raw_val) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let account_json = if let Ok(env) = serde_json::from_value::<CockpitEnvelope>(raw_val.clone()) {
+            if env.version == 1 && env.algorithm == "AES-256-GCM" {
+                let Some(ref k) = main_key else {
+                    continue;
+                };
+                let Some(plain) = decrypt_cockpit_aes256_gcm(k, &env.nonce, &env.ciphertext) else {
+                    continue;
+                };
+                plain
+            } else {
+                continue;
+            }
+        } else {
+            raw_val
+        };
+        let Some(email) = account_json
+            .get("email")
+            .or_else(|| account_json.pointer("/token/email"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(raw_tier) = account_json
+            .pointer("/quota/subscription_tier")
+            .or_else(|| account_json.get("plan_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let badge = normalize_antigravity_tier_badge(raw_tier);
+        if !badge.is_empty() {
+            out.insert(email.to_ascii_lowercase(), badge);
+        }
+    }
+    out
+}
+
 pub fn normalize_antigravity_tier_badge(raw: &str) -> String {
     let upper = raw.trim().to_ascii_uppercase();
-    if upper.contains("ULTRA") {
+    if upper.contains("ULTRA 5X") {
+        "ULTRA 5X".into()
+    } else if upper.contains("ULTRA") {
         "ULTRA".into()
+    } else if upper.contains("STARTER") || upper.starts_with("ANTIGRAVITY STAR") {
+        "STARTER".into()
     } else if upper.contains("PRO") || upper.contains("STANDARD") || upper.contains("INDIVIDUAL") {
         "PRO".into()
     } else if upper.contains("ENTERPRISE") || upper.contains("GCP") || upper.contains("TEAM") {
@@ -1082,6 +1147,6 @@ pub fn normalize_antigravity_tier_badge(raw: &str) -> String {
     } else if upper.contains("FREE") {
         "FREE".into()
     } else {
-        raw.trim().chars().take(16).collect()
+        raw.trim().chars().take(24).collect()
     }
 }

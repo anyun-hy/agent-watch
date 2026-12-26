@@ -138,16 +138,13 @@ fn render_bypass_shim_script(
     uid: u32,
     fallback_gw_port: u16,
     oauth_profile_dir: &str,
-    web_profile_dir: &str,
 ) -> String {
     let allow_oauth_browser = matches!(tool, "open" | "open-browser");
     let mut script = String::from("#!/bin/sh\nset -u\n");
     script.push_str(&format!("TOOL='{tool}'\nSHIM_UID='{uid}'\n"));
     script.push_str(&format!("DEFAULT_GW_PORT='{fallback_gw_port}'\n"));
     if allow_oauth_browser {
-        script.push_str(&format!(
-            "OAUTH_PROFILE_DIR='{oauth_profile_dir}'\nWEB_PROFILE_DIR='{web_profile_dir}'\n"
-        ));
+        script.push_str(&format!("OAUTH_PROFILE_DIR='{oauth_profile_dir}'\n"));
         script.push_str(
             &r#"URL=""
 DISALLOWED_FLAG=0
@@ -406,6 +403,7 @@ fn stage_bypass_warning_shims_in_root(
     uid: u32,
     family: &str,
     gw_port: u16,
+    custom_oauth_profile_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
     if family.is_empty()
         || !family
@@ -414,24 +412,44 @@ fn stage_bypass_warning_shims_in_root(
     {
         return Err("invalid shim family tag".into());
     }
-    let shim_dir = base_tmp.join(format!("io.darwin.watchshim-{uid}-{family}"));
-    let oauth_dir = base_tmp.join(format!("io.darwin.webcache-{uid}-{family}-oauth"));
-    let web_dir = base_tmp.join(format!("io.darwin.webcache-{uid}-{family}-web"));
+    let pid = std::process::id();
+    let (shim_dir, oauth_dir) = if let Some(custom_oauth) = custom_oauth_profile_dir {
+        let slot_tag = custom_oauth
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            .unwrap_or("slot");
+        if let Some(parent) = custom_oauth.parent() {
+            let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+        }
+        (
+            base_tmp.join(format!("io.darwin.watchshim-{uid}-{family}-{slot_tag}")),
+            custom_oauth.to_path_buf(),
+        )
+    } else {
+        (
+            base_tmp.join(format!("io.darwin.watchshim-{uid}-{family}-{pid}")),
+            base_tmp.join(format!("io.darwin.webcache-{uid}-{family}-{pid}-oauth")),
+        )
+    };
     ensure_private_owned_dir_0700(&shim_dir, uid, "shim")?;
     ensure_private_owned_dir_0700(&oauth_dir, uid, "oauth browser profile")?;
-    ensure_private_owned_dir_0700(&web_dir, uid, "web browser profile")?;
     let oauth_dir_str = oauth_dir
         .to_str()
-        .filter(|s| s.starts_with('/') && !s.contains(['\'', '\\']) && !s.chars().any(char::is_control))
+        .filter(|s| {
+            s.starts_with('/')
+                && !s.contains(['\'', '"', '\\'])
+                && !s.chars().any(char::is_control)
+        })
         .ok_or_else(|| "invalid oauth browser profile path".to_string())?;
-    let web_dir_str = web_dir
-        .to_str()
-        .filter(|s| s.starts_with('/') && !s.contains(['\'', '\\']) && !s.chars().any(char::is_control))
-        .ok_or_else(|| "invalid web browser profile path".to_string())?;
 
-    let pid = std::process::id();
     for tool in BYPASS_SHIM_TOOLS {
-        let content = render_bypass_shim_script(tool, uid, gw_port, oauth_dir_str, web_dir_str);
+        let content = render_bypass_shim_script(tool, uid, gw_port, oauth_dir_str);
         let tmp_path = shim_dir.join(format!(".{tool}.tmp-{pid}"));
         let final_path = shim_dir.join(tool);
         let mut file = fs::OpenOptions::new()
@@ -501,6 +519,7 @@ fn main() -> ExitCode {
 
     let mut registration_socket: Option<PathBuf> = None;
     let mut extra_deny_ports: Vec<u16> = Vec::new();
+    let mut shim_oauth_dir: Option<PathBuf> = None;
     let mut idx = 3;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -513,6 +532,25 @@ fn main() -> ExitCode {
             "--deny-port" => {
                 if let Some(p) = args.get(idx + 1).and_then(|v| v.parse::<u16>().ok()) {
                     extra_deny_ports.push(p);
+                }
+                idx += 2;
+            }
+            "--shim-oauth-dir" => {
+                if let Some(p) = args.get(idx + 1) {
+                    let pb = PathBuf::from(p);
+                    if pb.is_absolute()
+                        && p.len() <= 1024
+                        && !p.chars().any(char::is_control)
+                        && !p.contains(['\'', '"', '\\'])
+                        && pb.components().all(|c| {
+                            matches!(
+                                c,
+                                std::path::Component::RootDir | std::path::Component::Normal(_)
+                            )
+                        })
+                    {
+                        shim_oauth_dir = Some(pb);
+                    }
                 }
                 idx += 2;
             }
@@ -596,11 +634,15 @@ fn main() -> ExitCode {
         }
     };
     let staged_shim_dir = if req.block_external_bypasses {
+        let effective_oauth_dir = shim_oauth_dir
+            .as_deref()
+            .or_else(|| req.isolated_browser_profile_dir.as_deref().map(Path::new));
         match stage_bypass_warning_shims_in_root(
             Path::new("/tmp"),
             effective_uid(),
             launch_family_tag(req.target),
             gw_addr.port(),
+            effective_oauth_dir,
         ) {
             Ok(dir) => Some(dir),
             Err(e) => {
@@ -779,8 +821,7 @@ mod tests {
                 tool,
                 501,
                 18888,
-                "/tmp/io.darwin.webcache-501-antigravity-oauth",
-                "/tmp/io.darwin.webcache-501-antigravity-web",
+                "/tmp/io.darwin.webcache-501-antigravity-slot-a",
             );
             assert!(!script.contains(LOOPBACK_BYPASS_PLACEHOLDER), "{tool}");
             assert!(!script.contains("<-loopback>"), "{tool}");
@@ -808,18 +849,19 @@ mod tests {
         fs::create_dir_all(&scratch).unwrap();
 
         let uid = effective_uid();
-        let shim_dir =
-            stage_bypass_warning_shims_in_root(&scratch, uid, "antigravity", 18999).unwrap();
-        let oauth_profile = scratch.join(format!("io.darwin.webcache-{uid}-antigravity-oauth"));
-        let web_profile = scratch.join(format!("io.darwin.webcache-{uid}-antigravity-web"));
+        let oauth_profile = scratch.join("slot-a1b2c3d4");
+        let shim_dir = stage_bypass_warning_shims_in_root(
+            &scratch,
+            uid,
+            "antigravity",
+            18999,
+            Some(&oauth_profile),
+        )
+        .unwrap();
         let dir_mode = fs::symlink_metadata(&shim_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
         assert_eq!(
             fs::symlink_metadata(&oauth_profile).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert_eq!(
-            fs::symlink_metadata(&web_profile).unwrap().permissions().mode() & 0o777,
             0o700
         );
         for tool in BYPASS_SHIM_TOOLS {
@@ -961,12 +1003,16 @@ mod tests {
         fs::create_dir_all(&sym_scratch).unwrap();
         let victim = scratch.join("victim");
         fs::create_dir_all(&victim).unwrap();
-        std::os::unix::fs::symlink(
-            &victim,
-            sym_scratch.join(format!("io.darwin.webcache-{uid}-claude-web")),
+        let sym_profile = sym_scratch.join("slot-symlink");
+        std::os::unix::fs::symlink(&victim, &sym_profile).unwrap();
+        assert!(stage_bypass_warning_shims_in_root(
+            &sym_scratch,
+            uid,
+            "claude",
+            18999,
+            Some(&sym_profile),
         )
-        .unwrap();
-        assert!(stage_bypass_warning_shims_in_root(&sym_scratch, uid, "claude", 18999).is_err());
+        .is_err());
 
         let _ = fs::remove_dir_all(&scratch);
     }

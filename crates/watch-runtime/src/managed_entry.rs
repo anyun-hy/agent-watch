@@ -347,8 +347,65 @@ impl DesktopManagedEntrySpec {
         out
     }
 
-    /// Sensitive host directories denied for read/write when launching a desktop
-    /// target in `requires_no_sandbox_compat()` (`--no-sandbox`) mode.
+    pub fn resolve_shim_oauth_profile_dir(
+        target: LaunchTarget,
+        home: &Path,
+        explicit_slot: Option<&str>,
+    ) -> Option<String> {
+        let (ns, slot) = match target {
+            LaunchTarget::ClaudeDesktop | LaunchTarget::ClaudeCli => {
+                let s = explicit_slot
+                    .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
+                    .map(str::to_owned)
+                    .or_else(|| crate::accounts::active_claude_slot_for_home(home))
+                    .unwrap_or_else(|| "A".to_string());
+                ("claude", s)
+            }
+            LaunchTarget::ChatgptDesktop
+            | LaunchTarget::CodexDesktop
+            | LaunchTarget::CodexCli => {
+                let s = explicit_slot
+                    .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let paths = crate::storage::Paths::new(home).ok()?;
+                        let st = crate::storage::StateStore::new(paths);
+                        crate::accounts::chatgpt_bundle::read_bundle_state(&st)
+                            .active_slot
+                            .or_else(|| {
+                                crate::accounts::chatgpt::selection(&st)
+                                    .ok()
+                                    .flatten()
+                                    .map(|sel| sel.slot.label().to_owned())
+                            })
+                    })
+                    .unwrap_or_else(|| "A".to_string());
+                ("openai", s)
+            }
+            LaunchTarget::AntigravityDesktop
+            | LaunchTarget::AntigravityIde
+            | LaunchTarget::AntigravityCli => {
+                let (active_agy_slot, _) =
+                    crate::accounts::antigravity::slot_context_for_home(home);
+                let s = explicit_slot
+                    .map(str::trim)
+                    .filter(|s| {
+                        (1..=2).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphabetic())
+                    })
+                    .map(str::to_ascii_uppercase)
+                    .unwrap_or(active_agy_slot);
+                ("antigravity", s)
+            }
+        };
+        crate::controlled_browser::slot_profile_dir_for_home(home, ns, &slot)
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .filter(|s| {
+                s.starts_with('/')
+                    && !s.chars().any(char::is_control)
+                    && !s.contains(['\'', '"', '\\'])
+            })
+    }
+
     pub fn compat_deny_read_write_paths(home: &Path) -> Vec<String> {
         Self::target_deny_read_write_paths(LaunchTarget::ChatgptDesktop, true, home)
     }

@@ -175,33 +175,23 @@ struct EnvironmentAtlasPlate: View {
         return nil
     }
     var body: some View {
+        let mapLayout = stackMapVertically
+            ? AnyLayout(VStackLayout(spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
         VStack(spacing: 0) {
-            Group {
-                if stackMapVertically {
-                    VStack(spacing: 0) {
-                        exitPlate
-                        AtlasRegionPlate(
-                            code: countryCode,
-                            city: effectiveCity,
-                            coordinate: geoCoordinate,
-                            historical: historical && activeLiveEgress == nil,
-                            p: p
-                        )
-                        .frame(height: 170)
-                    }
-                } else {
-                    HStack(spacing: 0) {
-                        exitPlate.frame(maxWidth: .infinity)
-                        AtlasRegionPlate(
-                            code: countryCode,
-                            city: effectiveCity,
-                            coordinate: geoCoordinate,
-                            historical: historical && activeLiveEgress == nil,
-                            p: p
-                        )
-                        .frame(maxWidth: compact ? 250 : 300)
-                    }
-                }
+            mapLayout {
+                exitPlate
+                    .frame(maxWidth: .infinity)
+                AtlasRegionPlate(
+                    code: countryCode,
+                    city: effectiveCity,
+                    coordinate: geoCoordinate,
+                    historical: historical && activeLiveEgress == nil,
+                    p: p
+                )
+                .frame(maxWidth: stackMapVertically ? .infinity : (compact ? 250 : 300),
+                       minHeight: stackMapVertically ? 170 : nil,
+                       maxHeight: stackMapVertically ? 170 : .infinity)
             }
             .onGeometryChange(for: Bool.self) { proxy in
                 let width = proxy.size.width
@@ -612,15 +602,12 @@ private struct EquatableAtlasMapCanvas: View, Equatable {
     @State private var renderedImage: NSImage?
     @State private var renderedKey: String?
 
+    private static let canonicalSnapshotWidth = 560
+    private static let canonicalSnapshotHeight = 320
+
     private static func quantize(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         return Int((value * 1000.0).rounded())
-    }
-
-    private static func bucketDimension(_ value: CGFloat, minimum: CGFloat, maximum: CGFloat) -> Int {
-        let clamped = min(maximum, max(minimum, value.isFinite ? value : minimum))
-        let rounded = (clamped / 32.0).rounded(.up) * 32.0
-        return Int(min(maximum, max(minimum, rounded)))
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -632,22 +619,22 @@ private struct EquatableAtlasMapCanvas: View, Equatable {
             && quantize(lhs.region.span.longitudeDelta) == quantize(rhs.region.span.longitudeDelta)
     }
 
-    private func makeCacheKey(width: Int, height: Int) -> String {
+    private var cacheKey: String {
         let lat = Self.quantize(region.center.latitude)
         let lon = Self.quantize(region.center.longitude)
         let latSpan = Self.quantize(region.span.latitudeDelta)
         let lonSpan = Self.quantize(region.span.longitudeDelta)
-        return "\(lat),\(lon),\(latSpan),\(lonSpan),\(dark ? "d" : "l"),\(width)x\(height)"
+        return "\(lat),\(lon),\(latSpan),\(lonSpan),\(dark ? "d" : "l")"
     }
 
     var body: some View {
         let p = Palette(dark: dark)
-        GeometryReader { proxy in
-            let bWidth = Self.bucketDimension(proxy.size.width, minimum: 192, maximum: 1024)
-            let bHeight = Self.bucketDimension(proxy.size.height, minimum: 128, maximum: 640)
-            let key = makeCacheKey(width: bWidth, height: bHeight)
-            let displayImage = (renderedKey == key ? renderedImage : nil) ?? AtlasMapSnapshotCache.shared.image(for: key)
+        let key = cacheKey
+        let displayImage = (renderedKey == key ? renderedImage : nil)
+            ?? AtlasMapSnapshotCache.shared.image(for: key)
+            ?? renderedImage
 
+        GeometryReader { proxy in
             ZStack {
                 if let displayImage {
                     Image(nsImage: displayImage)
@@ -669,16 +656,20 @@ private struct EquatableAtlasMapCanvas: View, Equatable {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
-            .task(id: key) {
-                if let cached = AtlasMapSnapshotCache.shared.image(for: key) {
-                    if renderedKey != key {
-                        renderedImage = cached
-                        renderedKey = key
-                    }
-                    return
+        }
+        .task(id: key) {
+            if let cached = AtlasMapSnapshotCache.shared.image(for: key) {
+                if renderedKey != key {
+                    renderedImage = cached
+                    renderedKey = key
                 }
-                await loadSnapshot(key: key, width: bWidth, height: bHeight)
+                return
             }
+            await loadSnapshot(
+                key: key,
+                width: Self.canonicalSnapshotWidth,
+                height: Self.canonicalSnapshotHeight
+            )
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

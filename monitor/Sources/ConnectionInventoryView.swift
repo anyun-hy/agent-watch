@@ -130,11 +130,21 @@ struct ConnectionInventoryView: View {
     private var processesByPID: [Int: WatchedProcess] {
         Dictionary(display.currentProcesses.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
     }
+    private static func purposeRank(_ purpose: ConnectionPurpose) -> Int {
+        switch purpose {
+        case .platform: return 0
+        case .mcp: return 1
+        case .component: return 2
+        case .unidentified: return 3
+        case .local: return 4
+        }
+    }
+
     private var filteredFlows: [Flow] {
         guard display.countsAvailable else { return [] }
         let ownedPIDs = Set(display.currentProcesses.map(\.pid))
         let term = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return display.currentFlows.filter { flow in
+        let matched = display.currentFlows.filter { flow in
             guard ownedPIDs.contains(flow.pid) else { return false }
             let owner = processesByPID[flow.pid]
             guard TopologyNodeFilterMatcher.matchesFlow(flow, owner: owner, filter: nodeFilter, proxyEndpoint: proxyEndpoint) else {
@@ -143,6 +153,12 @@ struct ConnectionInventoryView: View {
             guard !term.isEmpty else { return true }
             let text = "\(flow.pid) \(owner?.name ?? "") \(flow.host) \(flow.peer) \(flow.local) \(flow.transport) \(flow.chains.joined(separator: " "))"
             return text.localizedCaseInsensitiveContains(term)
+        }
+        return matched.sorted { lhs, rhs in
+            let lp = Self.purposeRank(ConnectionInventory.purpose(lhs, process: processesByPID[lhs.pid], proxyEndpoint: proxyEndpoint))
+            let rp = Self.purposeRank(ConnectionInventory.purpose(rhs, process: processesByPID[rhs.pid], proxyEndpoint: proxyEndpoint))
+            if lp != rp { return lp < rp }
+            return lhs.pid < rhs.pid
         }
     }
     private var groups: [ConnectionServiceGroup] {
@@ -230,9 +246,9 @@ struct ConnectionInventoryView: View {
     }
 
     fileprivate enum FlowTableColumns {
-        static let pid: CGFloat = 118
-        static let verification: CGFloat = 102
-        static let endpoint: CGFloat = 126
+        static let pid: CGFloat = 144
+        static let verification: CGFloat = 104
+        static let endpoint: CGFloat = 142
         static let targetMin: CGFloat = 132
         static let chain: CGFloat = 112
         static let status: CGFloat = 64

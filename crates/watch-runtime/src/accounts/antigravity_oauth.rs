@@ -322,6 +322,11 @@ fn build_sandboxed_agy_command(
             cmd.env_remove(key);
         }
     }
+    let shim_oauth_dir = DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
+        LaunchTarget::AntigravityCli,
+        &storage.paths.home,
+        Some(norm_slot),
+    );
     cmd.current_dir(temp_home)
         .env("HOME", temp_home)
         .env("USERPROFILE", temp_home)
@@ -343,6 +348,9 @@ fn build_sandboxed_agy_command(
         .arg(&req_json)
         .arg("--registration-socket")
         .arg(&ctx.registration_socket);
+    if let Some(ref oauth_dir) = shim_oauth_dir {
+        cmd.arg("--shim-oauth-dir").arg(oauth_dir);
+    }
     for port in deny_ports {
         cmd.arg("--deny-port").arg(port.to_string());
     }

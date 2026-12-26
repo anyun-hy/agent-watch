@@ -188,8 +188,12 @@ pub fn slot_profile_dir_path(
         .join(format!("slot-{hex16}")))
 }
 
-/// Read-only resolution of `slot`'s controlled-browser profile directory when
-/// `state/webcache-slot-key.bin` already exists on disk (never creates key files).
+pub fn slot_profile_dir_for_home(home: &Path, webcache_ns: &str, slot: &str) -> Option<PathBuf> {
+    let paths = crate::storage::Paths::new(home).ok()?;
+    let storage = StateStore::new(paths);
+    slot_profile_dir_path(&storage, webcache_ns, slot).ok()
+}
+
 pub fn existing_slot_profile_dir_path(
     home: &Path,
     webcache_ns: &str,

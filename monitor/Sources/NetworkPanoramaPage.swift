@@ -22,6 +22,8 @@ struct NetworkPanoramaPage: View {
     @State private var copiedTag: String?
     @State private var showApiKeySheet = false
     @State private var apiKeyDraft = ""
+    @State private var compactFocusLookupRow = false
+    @State private var compactIpHeroBanner = false
 
     private var style: InspectorStyle { InspectorStyle(p: p) }
     private var isManagedVpnInactive: Bool {
@@ -179,9 +181,12 @@ struct NetworkPanoramaPage: View {
     }
 
     private var focusAndLookupRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
+        let rowLayout = compactFocusLookupRow
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        return VStack(alignment: .leading, spacing: 8) {
+            rowLayout {
+                HStack(spacing: 8) {
                     if embedded {
                         HStack(spacing: 5) {
                             Image(systemName: "waveform.badge.magnifyingglass")
@@ -190,27 +195,22 @@ struct NetworkPanoramaPage: View {
                             Text(tr("工程师取证台"))
                                 .font(WatchTypography.captionStrong)
                                 .foregroundStyle(p.text)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     focusSegmentedPills
-                    Spacer(minLength: 8)
-                    inlineIPLookupField
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        if embedded {
-                            HStack(spacing: 5) {
-                                Image(systemName: "waveform.badge.magnifyingglass")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(p.blue)
-                                Text(tr("工程师取证台"))
-                                    .font(WatchTypography.captionStrong)
-                                    .foregroundStyle(p.text)
-                            }
-                        }
-                        focusSegmentedPills
+                    if !compactFocusLookupRow {
+                        Spacer(minLength: 8)
                     }
-                    inlineIPLookupField
+                }
+                inlineIPLookupField
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.size.width > 1 && proxy.size.width < 860
+            } action: { shouldStack in
+                if compactFocusLookupRow != shouldStack {
+                    compactFocusLookupRow = shouldStack
                 }
             }
 
@@ -871,17 +871,21 @@ struct NetworkPanoramaPage: View {
         let tint = scoreTint(scoreVal)
         let isCustomIP = !ipIntel.currentExitIP.isEmpty && ipText != ipIntel.currentExitIP
 
+        let heroLayout = compactIpHeroBanner
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 20))
         return Surface(p, padding: 18) {
             VStack(alignment: .leading, spacing: 14) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: 20) {
-                        ipHeroIdentityBlock(r, ipText: ipText, isCustomIP: isCustomIP)
-                        Spacer(minLength: 12)
-                        ipGradientMeterBlock(score: scoreVal, label: r.score?.label ?? "已评估", tint: tint)
-                    }
-                    VStack(alignment: .leading, spacing: 14) {
-                        ipHeroIdentityBlock(r, ipText: ipText, isCustomIP: isCustomIP)
-                        ipGradientMeterBlock(score: scoreVal, label: r.score?.label ?? "已评估", tint: tint)
+                heroLayout {
+                    ipHeroIdentityBlock(r, ipText: ipText, isCustomIP: isCustomIP)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ipGradientMeterBlock(score: scoreVal, label: r.score?.label ?? "已评估", tint: tint)
+                }
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width > 1 && proxy.size.width < 680
+                } action: { shouldStack in
+                    if compactIpHeroBanner != shouldStack {
+                        compactIpHeroBanner = shouldStack
                     }
                 }
             }

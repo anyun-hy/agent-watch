@@ -44,7 +44,8 @@ use super::antigravity_vscdb::{
     clear_vscdb_account_atomic, count_cockpit_importable_accounts,
     extract_email_from_user_status_b64, extract_oauth_info_from_topic_b64,
     inject_vscdb_account_atomic, locate_cockpit_root, normalize_antigravity_tier_badge,
-    read_cockpit_accounts_readonly, read_vscdb_items, restore_vscdb_backup, VscdbBackup,
+    read_cockpit_accounts_readonly, read_cockpit_cached_tiers_by_email, read_vscdb_items,
+    restore_vscdb_backup, VscdbBackup,
     SERVICE_MACHINE_ID_KEY, UNIFIED_OAUTH_KEY, USER_STATUS_KEY,
 };
 
@@ -1718,6 +1719,29 @@ pub fn status(store: &StateStore) -> Result<Value> {
     let clients = detect_all_clients(home, &doc.client_paths);
     let cockpit_total = count_cockpit_importable_accounts(home);
     let cockpit_root = locate_cockpit_root(home).map(|p| p.to_string_lossy().into_owned());
+    let cockpit_tiers = read_cockpit_cached_tiers_by_email(home);
+
+    let resolve_plan_type = |acct: &AntigravityStoredAccount| -> Option<String> {
+        let normalized_stored = acct
+            .plan_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.eq_ignore_ascii_case("personal")
+                    && !s.eq_ignore_ascii_case("unified")
+            })
+            .map(normalize_antigravity_tier_badge);
+        let cached = cockpit_tiers
+            .get(&acct.email.trim().to_ascii_lowercase())
+            .cloned();
+        match (normalized_stored, cached) {
+            (Some(s), Some(c)) if s == "ULTRA" && c == "ULTRA 5X" => Some(c),
+            (Some(s), _) => Some(s),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        }
+    };
 
     let accounts_json: Vec<Value> = doc
         .accounts
@@ -1735,9 +1759,7 @@ pub fn status(store: &StateStore) -> Result<Value> {
                 "email": acct.email,
                 "name": acct.name,
                 "notes": acct.notes,
-                "plan_type": acct.plan_type.clone().unwrap_or_else(|| {
-                    if acct.unified_oauth { "Unified".into() } else { "Personal".into() }
-                }),
+                "plan_type": resolve_plan_type(acct),
                 "current": is_current,
                 "unified_oauth": acct.unified_oauth,
                 "missing_desktop_scope": acct.missing_desktop_oauth_scope(),
@@ -1767,9 +1789,7 @@ pub fn status(store: &StateStore) -> Result<Value> {
                     "email": acct.email,
                     "name": acct.name,
                     "notes": acct.notes,
-                    "plan_type": acct.plan_type.clone().unwrap_or_else(|| {
-                        if acct.unified_oauth { "Unified".into() } else { "Personal".into() }
-                    }),
+                    "plan_type": resolve_plan_type(acct),
                     "unified_oauth": acct.unified_oauth,
                     "missing_desktop_scope": acct.missing_desktop_oauth_scope(),
                     "project_id": acct.project_id,

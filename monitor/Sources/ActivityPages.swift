@@ -33,6 +33,7 @@ struct RuntimeConnectionsAndEventsPage: View {
     @State private var exportingDiagnostics = false
     @State private var diagnosticExportResult: DiagnosticExportResult?
     @State private var showCurrentReview = false
+    @State private var compactWorkbenchHeader = false
 
     init(
         store: MonitorStore,
@@ -163,145 +164,173 @@ struct RuntimeConnectionsAndEventsPage: View {
     }
 
     private var workbenchHeaderBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 3) {
-                ForEach(RuntimeMonitorSubtab.allCases) { tab in
-                    let isSelected = store.networkSubtab == tab
-                    Button {
-                        guard store.networkSubtab != tab else { return }
-                        let applySwitch = {
-                            store.networkSubtab = tab
-                            if store.page == .events && tab != .events {
-                                store.page = .network
-                            }
-                        }
-                        if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
-                            withAnimation(anim, applySwitch)
-                        } else {
-                            applySwitch()
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(tr(tab.rawValue))
-                                .font(isSelected ? WatchTypography.captionStrong : WatchTypography.caption)
-                            if tab == .flowsAndProcesses {
-                                Text(flowsTabBadgeText)
-                                    .font(WatchTypography.small)
-                                    .monospacedDigit()
-                                    .contentTransition(.numericText())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(
-                                        (isSelected ? p.blue : p.secondary).opacity(0.15),
-                                        in: Capsule()
-                                    )
-                            }
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .foregroundStyle(isSelected ? p.text : p.secondary)
-                        .background {
-                            if isSelected {
-                                if !reduceMotion {
-                                    Capsule()
-                                        .fill(p.surface)
-                                        .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.09), radius: 2, x: 0, y: 1)
-                                        .matchedGeometryEffect(id: "workbenchSubtabThumb", in: subtabNamespace)
-                                } else {
-                                    Capsule()
-                                        .fill(p.surface)
-                                        .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.09), radius: 2, x: 0, y: 1)
+        let layout = compactWorkbenchHeader
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        return layout {
+            HStack(spacing: 8) {
+                HStack(spacing: 3) {
+                    ForEach(RuntimeMonitorSubtab.allCases) { tab in
+                        let isSelected = store.networkSubtab == tab
+                        Button {
+                            guard store.networkSubtab != tab else { return }
+                            let applySwitch = {
+                                store.networkSubtab = tab
+                                if store.page == .events && tab != .events {
+                                    store.page = .network
                                 }
                             }
-                        }
-                    }
-                    .buttonStyle(WatchPressButtonStyle())
-                }
-            }
-            .padding(2.5)
-            .background(p.controlFill, in: Capsule())
-
-            if let filterKey = activeNodeFilter {
-                Button {
-                    activeNodeFilter = nil
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                            .font(.system(size: 11))
-                        Text(tr("节点筛选：\(TopologyNodeFilterMatcher.label(for: filterKey, product: selectedProduct))"))
-                            .font(WatchTypography.small.weight(.medium))
-                            .lineLimit(1)
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .foregroundStyle(p.blue)
-                    .background(p.blue.opacity(0.12), in: Capsule())
-                    .overlay(Capsule().strokeBorder(p.blue.opacity(0.3), lineWidth: 0.5))
-                }
-                .buttonStyle(WatchPressButtonStyle())
-                .help(tr("点击清除拓扑节点联动筛选"))
-            }
-
-            Spacer(minLength: 6)
-
-            if store.networkSubtab == .flowsAndProcesses {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.secondary)
-                    TextField(tr("按 PID / 域名 / 组件过滤…"), text: $quickFilterQuery)
-                        .textFieldStyle(.plain)
-                        .font(WatchTypography.monoSmall)
-                    if !quickFilterQuery.isEmpty {
-                        Button { quickFilterQuery = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.secondary)
+                            if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
+                                withAnimation(anim, applySwitch)
+                            } else {
+                                applySwitch()
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(tr(tab.rawValue))
+                                    .font(isSelected ? WatchTypography.captionStrong : WatchTypography.caption)
+                                    .lineLimit(1)
+                                if tab == .flowsAndProcesses {
+                                    Text(flowsTabBadgeText)
+                                        .font(WatchTypography.small)
+                                        .monospacedDigit()
+                                        .contentTransition(.numericText())
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(
+                                            (isSelected ? p.blue : p.secondary).opacity(0.15),
+                                            in: Capsule()
+                                        )
+                                }
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .foregroundStyle(isSelected ? p.text : p.secondary)
+                            .background {
+                                if isSelected {
+                                    if !reduceMotion {
+                                        Capsule()
+                                            .fill(p.surface)
+                                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.09), radius: 2, x: 0, y: 1)
+                                            .matchedGeometryEffect(id: "workbenchSubtabThumb", in: subtabNamespace)
+                                    } else {
+                                        Capsule()
+                                            .fill(p.surface)
+                                            .shadow(color: Color.black.opacity(p.dark ? 0.30 : 0.09), radius: 2, x: 0, y: 1)
+                                    }
+                                }
+                            }
                         }
                         .buttonStyle(WatchPressButtonStyle())
                     }
                 }
-                .padding(.horizontal, 10)
-                .frame(width: 204, height: 28)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(2.5)
                 .background(p.controlFill, in: Capsule())
+
+                if let filterKey = activeNodeFilter {
+                    Button {
+                        activeNodeFilter = nil
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                                .font(.system(size: 11))
+                            Text(tr("节点筛选：\(TopologyNodeFilterMatcher.label(for: filterKey, product: selectedProduct))"))
+                                .font(WatchTypography.small.weight(.medium))
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(p.blue)
+                        .background(p.blue.opacity(0.12), in: Capsule())
+                        .overlay(Capsule().strokeBorder(p.blue.opacity(0.3), lineWidth: 0.5))
+                    }
+                    .buttonStyle(WatchPressButtonStyle())
+                    .help(tr("点击清除拓扑节点联动筛选"))
+                }
+
+                if !compactWorkbenchHeader {
+                    Spacer(minLength: 6)
+                }
             }
 
-            Button {
-                showCurrentReview = true
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 11, weight: .medium))
-                    Text(tr("当前复盘"))
-                        .font(WatchTypography.small.weight(.medium))
+            HStack(spacing: 8) {
+                if store.networkSubtab == .flowsAndProcesses {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.secondary)
+                        TextField(tr("按 PID / 域名 / 组件过滤…"), text: $quickFilterQuery)
+                            .textFieldStyle(.plain)
+                            .font(WatchTypography.monoSmall)
+                        if !quickFilterQuery.isEmpty {
+                            Button { quickFilterQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(p.secondary)
+                            }
+                            .buttonStyle(WatchPressButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(width: 204, height: 28)
+                    .background(p.controlFill, in: Capsule())
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .foregroundStyle(p.text)
-                .background(p.controlFill, in: Capsule())
-            }
-            .buttonStyle(WatchPressButtonStyle())
-            .help(tr("汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告"))
 
-            Button {
-                exportDiagnostics()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "shippingbox")
-                        .font(.system(size: 11, weight: .medium))
-                    Text(tr(exportingDiagnostics ? "正在导出…" : "导出诊断包"))
-                        .font(WatchTypography.small.weight(.medium))
+                if compactWorkbenchHeader {
+                    Spacer(minLength: 6)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .foregroundStyle(p.text)
-                .background(p.controlFill, in: Capsule())
+
+                Button {
+                    showCurrentReview = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(tr("当前复盘"))
+                            .font(WatchTypography.small.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .foregroundStyle(p.text)
+                    .background(p.controlFill, in: Capsule())
+                }
+                .buttonStyle(WatchPressButtonStyle())
+                .help(tr("汇总当前出口、环境基线、槽位指纹与近期事件生成当前复盘报告"))
+
+                Button {
+                    exportDiagnostics()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "shippingbox")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(tr(exportingDiagnostics ? "正在导出…" : "导出诊断包"))
+                            .font(WatchTypography.small.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .foregroundStyle(p.text)
+                    .background(p.controlFill, in: Capsule())
+                }
+                .buttonStyle(WatchPressButtonStyle())
+                .disabled(exportingDiagnostics)
+                .help(tr("导出经过脱敏筛选的本地运行与状态诊断包"))
             }
-            .buttonStyle(WatchPressButtonStyle())
-            .disabled(exportingDiagnostics)
-            .help(tr("导出经过脱敏筛选的本地运行与状态诊断包"))
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width > 1 && proxy.size.width < 920
+        } action: { shouldStack in
+            if compactWorkbenchHeader != shouldStack {
+                compactWorkbenchHeader = shouldStack
+            }
         }
     }
 

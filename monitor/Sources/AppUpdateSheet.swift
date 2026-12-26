@@ -109,6 +109,26 @@ struct AppUpdateCenterSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
+                Button {
+                    Task { await store.checkForUpdates() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if store.checkingForUpdate {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(tr("检查更新"))
+                            .font(WatchTypography.small.weight(.medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .foregroundStyle(p.text)
+                    .background(p.controlFill, in: Capsule())
+                }
+                .buttonStyle(WatchPressButtonStyle())
+                .disabled(isLocked || store.checkingForUpdate || store.switcher.busy || store.switcher.isFixture)
             }
 
             Divider().overlay(p.border)
