@@ -302,7 +302,11 @@ impl StateStore {
             .custom_flags(NOFOLLOW)
             .open(path)
             .map_err(io_error)?;
-        let max_attempts = if matches!(name, "events" | "traffic-events" | "diagnostic-events") {
+        let max_attempts = if matches!(
+            name,
+            "events" | "traffic-events" | "diagnostic-events" | "receipts"
+        ) || name.starts_with("session-guard")
+        {
             12usize
         } else {
             1usize

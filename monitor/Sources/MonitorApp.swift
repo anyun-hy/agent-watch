@@ -291,6 +291,16 @@ struct MonitorView: View {
             refreshAction()
         } else if store.page == .environment {
             store.triggerFullEnvironmentScan()
+        } else if store.page == .switcher {
+            store.refresh(manual: true)
+            if !switcher.readingEnvironment && !switcher.busy && !switcher.isFixture {
+                Task { @MainActor in
+                    await switcher.refreshBackground(maximumAge: 0)
+                    await switcher.refreshClaudeAccounts(maxAge: 0)
+                    await switcher.refreshChatGPTAccounts(maxAge: 0)
+                    await switcher.refreshAntigravityAccounts(maxAge: 0)
+                }
+            }
         } else {
             store.refresh(manual: true)
             if !switcher.readingEnvironment && !switcher.busy && !switcher.isFixture {
@@ -344,6 +354,7 @@ struct MonitorView: View {
             guard !switcher.isFixture else { return }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 120_000_000)
+                await switcher.refreshClaudeAccounts(maxAge: 8.0)
                 await switcher.refreshChatGPTAccounts(maxAge: 8.0)
                 await switcher.refreshAntigravityAccounts(maxAge: 8.0)
             }

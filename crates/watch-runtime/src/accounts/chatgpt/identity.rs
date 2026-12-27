@@ -103,7 +103,7 @@ fn external_source<R: ReadRunner>(
     let mut roots = inventory.processes.values().filter_map(|row| {
         let app = catalog.targets.iter().find(|app| {
             app.valid()
-                && app.kind() == Some(Kind::OpenaiMain)
+                && matches!(app.kind(), Some(Kind::OpenaiMain | Kind::CodexMain))
                 && app.executable.as_deref() == Some(Path::new(&row.identity.executable))
         })?;
         Some((&row.identity, app.bundle.as_ref()?))

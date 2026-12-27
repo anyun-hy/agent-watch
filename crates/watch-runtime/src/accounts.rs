@@ -103,13 +103,8 @@ const DISCARDED_TRANSIENT_ENTRIES: &[&str] = &[
     "venv",
     ".venv",
     "__pycache__",
-    "Cookies-journal",
-    "Cookies-wal",
     "Cookies-shm",
-    "DIPS-journal",
-    "DIPS-wal",
     "DIPS-shm",
-    "Trust Tokens-journal",
     "declarative_performance_observer.db",
     "declarative_performance_observer.db-journal",
     "config.json.journal",
@@ -169,6 +164,9 @@ pub trait AccountOs {
     }
     fn active_cli_pids(&mut self) -> Result<Vec<u32>> {
         Ok(Vec::new())
+    }
+    fn active_standalone_cli_pids(&mut self) -> Result<Vec<u32>> {
+        self.active_cli_pids()
     }
     fn verify_quiet_switch_passport(&mut self, _target: &str) -> Result<()> {
         Ok(())
@@ -381,10 +379,49 @@ impl<O: AccountOs> AccountStore<O> {
         }
         let reading = inspect_claude_profile(&self.storage, staged_profile_dir);
         let resolved_label = explicit_label.or_else(|| reading.public_label());
-        let cli_snap = self.capture_claude_cli_account_snapshot_matching(
+        let live_cli_snap = self.capture_claude_cli_account_snapshot_matching(
             Some(slot_id),
             reading.account_uuid.as_deref(),
         );
+        let prior_cli_snap = self.read_slot_cli_snapshot(slot_id).filter(|prev| {
+            let prev_uuid = prev
+                .get("oauthAccount")
+                .and_then(|oa| oa.get("accountUuid"))
+                .or_else(|| prev.get("accountUuid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (
+                reading
+                    .account_uuid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                prev_uuid,
+            ) {
+                (Some(exp), Some(act)) => exp.eq_ignore_ascii_case(act),
+                _ => true,
+            }
+        });
+        let cli_snap = match (live_cli_snap, prior_cli_snap) {
+            (Some(live), Some(prior)) => {
+                let live_has_oauth = live
+                    .get("oauthAccount")
+                    .and_then(Value::as_object)
+                    .is_some_and(|oa| !oa.is_empty());
+                let prior_has_oauth = prior
+                    .get("oauthAccount")
+                    .and_then(Value::as_object)
+                    .is_some_and(|oa| !oa.is_empty());
+                if !live_has_oauth && prior_has_oauth {
+                    Some(prior)
+                } else {
+                    Some(live)
+                }
+            }
+            (Some(live), None) => Some(live),
+            (None, prior) => prior,
+        };
         let meta = SlotMetaEnvelope {
             schema: 1,
             manifest: manifest_val,
@@ -1304,9 +1341,9 @@ impl<O: AccountOs> AccountStore<O> {
     /// `SlotEnvironmentPassport` without ever modifying or signing out the user's
     /// currently active local Claude Desktop / CLI profile on disk.
     pub fn unbind_slot(&self, target: &str) -> Result<Value> {
-        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
+        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         self.storage.initialize()?;
         if self.storage.paths.journal().exists() {
             return Err(err("recovery_required", "先恢复未完成的账号切换"));
@@ -1320,8 +1357,8 @@ impl<O: AccountOs> AccountStore<O> {
         if slot_dir.exists() {
             crate::encrypted_vault::scrub_and_remove_tree(&slot_dir);
         }
+        purge_product_slot_runtime_cache(&self.storage, "claude", target);
         if !is_current {
-            purge_product_slot_runtime_cache(&self.storage, "claude", target);
             if let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, target) {
                 self.delete_slot_cli_keychain_if_live_host(&slot_cli);
                 if self.storage.guarded(&slot_cli).is_ok()
@@ -1421,9 +1458,9 @@ impl<O: AccountOs> AccountStore<O> {
     /// and the slot's hashed macOS Keychain item) for `target` (`A..D`) while keeping `target`'s
     /// Claude Desktop session and local `projects/` history 100% intact.
     pub fn reset_slot_cli_login(&mut self, target: &str) -> Result<Value> {
-        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
+        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "reset_cli");
         self.storage.initialize()?;
         let active_cli = self.os.active_cli_pids()?;
         if !active_cli.is_empty() {
@@ -1509,7 +1546,6 @@ impl<O: AccountOs> AccountStore<O> {
         allow_overwrite: bool,
         sync_legacy_backup: bool,
     ) -> Result<Value> {
-        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -2104,7 +2140,6 @@ impl<O: AccountOs> AccountStore<O> {
         acknowledge_unverified: bool,
         launch_after: bool,
     ) -> Result<SwitchResult> {
-        crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -2144,7 +2179,7 @@ impl<O: AccountOs> AccountStore<O> {
         } else {
             self.os.verify_quiet_switch_passport(target)?;
         }
-        let pre_cli_pids = self.os.active_cli_pids()?;
+        let pre_cli_pids = self.os.active_standalone_cli_pids()?;
         if !pre_cli_pids.is_empty() {
             let pids_str = pre_cli_pids
                 .iter()
@@ -2328,6 +2363,12 @@ impl<O: AccountOs> AccountStore<O> {
             j["phase"] = json!("installed");
             self.storage
                 .atomic_json(&self.storage.paths.journal(), &j)?;
+            if outgoing_slot != target && work.join("old-profile").exists() {
+                self.sync_outgoing_claude_cli_bucket_before_scrub(
+                    outgoing_slot,
+                    &work.join("old-profile"),
+                );
+            }
             // Materialize `target`'s symmetric CLI bucket before launching Claude Desktop so
             // `verify_claude_slot_desktop_cli_consistency`, `CLAUDE_CONFIG_DIR`, and Seatbelt
             // rules all see `target`'s prepared bucket instead of the outgoing slot.

@@ -679,17 +679,18 @@ impl<R: ReadRunner> NativeDesktop<R> {
         Ok(())
     }
     pub fn select_chatgpt_account_client(&mut self) -> Result<()> {
-        let target = LaunchTarget::ChatgptDesktop;
         let snapshot = self.discovery_for(None).refresh(&self.runner, native::now());
-        let path = snapshot.chatgpt_account_source()?;
+        let (target, path) = snapshot.chatgpt_account_target()?;
         self.select_target_source(target, &path)?;
         if !self.supports_chatgpt_profiles() {
-            return Err(CoreError::new("target_install_changed", "ChatGPT 桌面客户端在选择期间已变化"));
+            return Err(CoreError::new("target_install_changed", "ChatGPT / Codex 桌面客户端在选择期间已变化"));
         }
         Ok(())
     }
     fn supports_chatgpt_profiles(&self) -> bool {
-        self.selected.as_ref().is_some_and(|app| app.kind == Kind::OpenaiMain)
+        self.selected
+            .as_ref()
+            .is_some_and(|app| matches!(app.kind, Kind::OpenaiMain | Kind::CodexMain))
     }
     /// Explicit source selection is separate from discovery and must still pass
     /// current metadata/content, registry, sandbox and permit gates.
@@ -1061,6 +1062,58 @@ impl<R: ReadRunner> NativeDesktop<R> {
             || catalog.targets.iter().any(|r|!r.target.cli() && r.valid() && r.bundle_id.as_deref().is_some_and(|id|bundle_ids.contains(&id))
                 && r.bundle.as_ref().is_some_and(|bundle|Path::new(&record.identity.executable).starts_with(bundle.join("Contents"))))))
     }
+    pub fn check_no_legacy_chatgpt_running(&self) -> Result<()> {
+        let inventory = Observer {
+            runner: &self.runner,
+        }
+        .inventory()?;
+        if !inventory.complete {
+            return Err(CoreError::new(
+                "desktop_inventory_incomplete",
+                "进程清单不完整，无法确认旧版 ChatGPT.app 是否仍在运行",
+            ));
+        }
+        let catalog = self.catalog_for_inventory(&inventory);
+        let legacy_running = inventory.processes.values().any(|record| {
+            record.bundle_id.as_deref() == Some("com.openai.chat")
+                || catalog.targets.iter().any(|r| {
+                    !r.target.cli()
+                        && r.valid()
+                        && r.bundle_id.as_deref() == Some("com.openai.chat")
+                        && r.bundle.as_ref().is_some_and(|bundle| {
+                            Path::new(&record.identity.executable)
+                                .starts_with(bundle.join("Contents"))
+                        })
+                })
+        });
+        if legacy_running {
+            return Err(CoreError::new(
+                "legacy_chatgpt_running",
+                "检测到不支持多槽换血的旧版原生 ChatGPT.app (com.openai.chat) 正在运行；为防止同一出口 IP 下双账号串号，请先退出旧版 ChatGPT.app，统一使用 Codex.app（或新版统一 ChatGPT）与 codex CLI",
+            ));
+        }
+        Ok(())
+    }
+    pub fn selected_bundle_tree_running(&self) -> Result<bool> {
+        let Some(selected) = self.selected.as_ref() else {
+            return Ok(false);
+        };
+        let inventory = Observer {
+            runner: &self.runner,
+        }
+        .inventory()?;
+        if !inventory.complete {
+            return Err(CoreError::new(
+                "desktop_inventory_incomplete",
+                "进程清单不完整，无法确认目标子进程是否完全退出",
+            ));
+        }
+        let contents = selected.bundle.join("Contents");
+        Ok(inventory.processes.values().any(|record| {
+            record.bundle_id.as_deref() == Some(selected.bundle_id.as_str())
+                || Path::new(&record.identity.executable).starts_with(&contents)
+        }))
+    }
     fn catalog_for_inventory(&self,inventory:&crate::native::Inventory)->std::sync::Arc<crate::target_discovery::DiscoverySnapshot> {
         let discovery=self.discovery_for(None);
         discovery.observed_process_bundles(inventory.processes.values().filter_map(|process|
@@ -1137,7 +1190,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 let explicit_slot = if spec.target == LaunchTarget::ClaudeDesktop {
                     Some(self.effective_claude_slot(h))
                 } else {
-                    None
+                    profile.map(|p| p.logical_slot().label().to_owned())
                 };
                 crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
                     spec.target,
@@ -1211,6 +1264,16 @@ impl<R: ReadRunner> NativeDesktop<R> {
             ] {
                 command.env_remove(auth_var);
             }
+            if let (Some(h), Some(store)) = (home.as_deref(), launch_store.as_ref()) {
+                let slot = self.effective_claude_slot(h);
+                if let Ok(slot_cfg_dir) =
+                    crate::accounts::ensure_claude_slot_cli_bucket_prepared(
+                        store, &slot,
+                    )
+                {
+                    command.env("CLAUDE_CONFIG_DIR", slot_cfg_dir);
+                }
+            }
         }
         // Use a short-lived stderr pipe ONLY for `watch-sandbox-launcher` pre-exec diagnostics:
         // right before `exec()`, `watch-sandbox-launcher` redirects FD 2 of desktop targets to
@@ -1221,7 +1284,7 @@ impl<R: ReadRunner> NativeDesktop<R> {
             let explicit_slot = if spec.target == LaunchTarget::ClaudeDesktop {
                 Some(self.effective_claude_slot(h))
             } else {
-                None
+                profile.map(|p| p.logical_slot().label().to_owned())
             };
             crate::managed_entry::DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
                 spec.target,
@@ -1779,11 +1842,21 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
 
     fn quit_chatgpt_for_switch(&mut self, target: &Target) -> Result<()> {
         self.desktop.require_quit_authority()?;
-        if !self.desktop.supports_chatgpt_profiles() || target.kind != Kind::OpenaiMain {
-            return Err(CoreError::new("target_identity_mismatch", "无法确认要切换账号的 ChatGPT 实例"));
+        if !self.desktop.supports_chatgpt_profiles()
+            || !matches!(target.kind, Kind::OpenaiMain | Kind::CodexMain)
+        {
+            return Err(CoreError::new("target_identity_mismatch", "无法确认要切换账号的 ChatGPT / Codex 实例"));
         }
         crate::process_exit::quit_desktop_instance(&target.identity, |process|
             request_appkit_quit(&self.desktop.helper, process))
+    }
+
+    fn check_no_legacy_chatgpt_running(&mut self) -> Result<()> {
+        self.desktop.check_no_legacy_chatgpt_running()
+    }
+
+    fn selected_desktop_tree_running(&mut self) -> Result<bool> {
+        self.desktop.selected_bundle_tree_running()
     }
 
     fn open_chatgpt_profile(&mut self, profile: &crate::accounts::chatgpt::Profile) -> Result<u32> {

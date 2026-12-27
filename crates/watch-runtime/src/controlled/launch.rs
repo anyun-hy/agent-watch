@@ -90,11 +90,19 @@ impl Controller {
         slot: Slot,
         launch_after: bool,
     ) -> Result<Value> {
-        if system.launch_target() != LaunchTarget::ChatgptDesktop || !system.supports_chatgpt_profiles() {
-            return Err(CoreError::new("unsupported_chatgpt_profile", "请选择新版 ChatGPT 桌面应用以使用 A/B 账号"));
+        if !matches!(
+            system.launch_target(),
+            LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop
+        ) || !system.supports_chatgpt_profiles()
+        {
+            return Err(CoreError::new(
+                "unsupported_chatgpt_profile",
+                "请选择 Codex.app 或新版统一 ChatGPT 桌面应用以使用多槽切号",
+            ));
         }
         let _operation = self.storage.lock("operation", None)?;
         let _launch = self.storage.lock("launch", None)?;
+        system.check_no_legacy_chatgpt_running()?;
         if !launch_after {
             crate::slot_passport_store::verify_quiet_switch_slot_passport_gate(
                 &self.storage,
@@ -118,12 +126,12 @@ impl Controller {
             let roots = system.observation_roots()?;
             match roots.as_slice() {
                 [] => {}
-                [running] if running.kind == Kind::OpenaiMain => {
+                [running] if matches!(running.kind, Kind::OpenaiMain | Kind::CodexMain) => {
                     system.quit_chatgpt_for_switch(running)?;
-                    if !system.observation_roots()?.is_empty() {
+                    if !system.observation_roots()?.is_empty() || system.selected_desktop_tree_running()? {
                         return Err(CoreError::new(
                             "chatgpt_still_running",
-                            "ChatGPT 桌面进程尚未完全退出，未替换凭据文件",
+                            "ChatGPT / Codex 桌面或后台子进程尚未完全退出，未替换凭据文件",
                         ));
                     }
                 }
@@ -827,7 +835,7 @@ impl Controller {
             .or(profiles.then_some(Slot::A));
         let previous = match (roots.as_slice(), requested) {
             ([], _) => None,
-            ([running], Some(wanted)) if running.kind == Kind::OpenaiMain => {
+            ([running], Some(wanted)) if matches!(running.kind, Kind::OpenaiMain | Kind::CodexMain) => {
                 let already_on_wanted = if use_bundle_mode {
                     crate::accounts::chatgpt_bundle::read_bundle_state(&self.storage)
                         .active_slot
@@ -852,6 +860,9 @@ impl Controller {
             (_, None) => return Err(CoreError::new("target_already_running",
                 "目标已在运行（未受控实例 running_unprotected），不能补登记观察或受控会话")),
         };
+        if requested.is_some() || use_bundle_mode {
+            system.check_no_legacy_chatgpt_running()?;
+        }
         if requested.is_some() {
             let pre_cli = system.active_standalone_cli_pids()?;
             if !pre_cli.is_empty() {
@@ -889,10 +900,10 @@ impl Controller {
             (audit, current_egress) =
                 self.observation_audit(system, &owner, explicit_slot_label)?;
         }
-        if !system.observation_roots()?.is_empty() {
+        if !system.observation_roots()?.is_empty() || system.selected_desktop_tree_running()? {
             return Err(CoreError::new(
                 "target_already_running",
-                "预检期间目标已由其他入口启动，未补登记观察会话",
+                "预检期间目标或其后台子进程仍在运行，未补登记观察会话",
             ));
         }
         if requested.is_some() {

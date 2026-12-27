@@ -1995,11 +1995,26 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
         if !matches!(target, LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop) { return Ok(()); }
         let discovery = crate::target_discovery::DiscoveryHandle::for_home(&self.storage.paths.home);
         let snapshot = discovery.refresh(&self.runner, native::now());
-        let record = snapshot.select(target, None)?;
+        let (effective_target, record) = if target == LaunchTarget::ChatgptDesktop {
+            if let Ok((acct_target, acct_path)) = snapshot.chatgpt_account_target() {
+                match snapshot
+                    .targets
+                    .iter()
+                    .find(|r| r.target == acct_target && r.entry_path == acct_path && r.valid())
+                {
+                    Some(rec) => (acct_target, rec),
+                    None => (target, snapshot.select(target, None)?),
+                }
+            } else {
+                (target, snapshot.select(target, None)?)
+            }
+        } else {
+            (target, snapshot.select(target, None)?)
+        };
         if record.executable.as_ref().is_some_and(|path|
             crate::managed_entry::DesktopManagedEntrySpec::may_match_seatbelt_conflict(record.bundle_id.as_deref().unwrap_or(""), path)
         ) {
-            discovery.managed_spec(&snapshot, record, target)?.check_seatbelt_compatibility()?;
+            discovery.managed_spec(&snapshot, record, effective_target)?.check_seatbelt_compatibility()?;
         }
         Ok(())
     }

@@ -77,6 +77,12 @@ pub trait DesktopSystem {
     fn active_all_cli_and_server_pids(&mut self) -> Result<Vec<u32>> {
         Ok(Vec::new())
     }
+    fn check_no_legacy_chatgpt_running(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn selected_desktop_tree_running(&mut self) -> Result<bool> {
+        Ok(false)
+    }
 
 }
 pub trait CliProcess {

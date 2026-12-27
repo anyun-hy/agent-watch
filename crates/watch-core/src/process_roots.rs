@@ -198,7 +198,11 @@ fn cli_kind_with_reason(path: &str, home: &Path, trusted: &TrustedCliPaths) -> O
     if trusted.antigravity.contains(path) { return Some((Kind::AntigravityCli, exact_reason)); }
     if trusted.exact_cli_catalog { return None; }
     let home = home.to_string_lossy();
-    if path.starts_with(&format!("{home}/.local/share/claude/versions/")) || claude_script(path) {
+    if path.starts_with(&format!("{home}/.local/share/claude/versions/"))
+        || (path.starts_with(&format!("{home}/Library/Application Support/Claude/claude-code/"))
+            && (path.ends_with("/claude") || path.ends_with("/Contents/MacOS/claude")))
+        || claude_script(path)
+    {
         return Some((Kind::ClaudeCode, MatchReason::KnownCliLayout));
     }
     if trusted.codex.contains(path) { return Some((Kind::CodexCli, MatchReason::SupportedCliAlias)); }

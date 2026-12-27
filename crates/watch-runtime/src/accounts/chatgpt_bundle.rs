@@ -5,7 +5,7 @@
 //! Security & Anti-Ban Guarantees:
 //! 1. Never exposes raw OAuth tokens, refresh tokens, or cookie values in receipts or logs.
 //! 2. Auto Write-Back before switching so rotated single-use `refresh_token`s are never lost.
-//! 3. Per-slot isolated device identifiers (`installation_id` / `ant-did`) to prevent cross-account linkability.
+//! 3. Read-only preservation of native client installation IDs (cleared only when preparing an empty slot).
 //! 4. 100% per-slot physical isolation of Codex sessions (`~/.codex/sessions`, `archived_sessions`,
 //!    `history.jsonl`) and SQLite databases (`state_*.sqlite`, `thread_history_*.sqlite`,
 //!    `.codex-global-state.*`, `memories*.sqlite`) via APFS copy-on-write cloning, preserving only
@@ -39,20 +39,36 @@ const CODEX_ROOT_WHITELIST_FILES: &[&str] = &[
     "Local State",
     "Preferences",
     "Cookies",
+    "Cookies-wal",
+    "Cookies-journal",
     "Trust Tokens",
+    "Trust Tokens-journal",
     ".codex-tpp-local-executor-installation-id",
 ];
 
 const CODEX_DEFAULT_WHITELIST_FILES: &[&str] = &[
     "Cookies",
+    "Cookies-wal",
+    "Cookies-journal",
     "DIPS",
+    "DIPS-wal",
+    "DIPS-journal",
     "Account Web Data",
+    "Account Web Data-wal",
+    "Account Web Data-journal",
     "Login Data",
+    "Login Data-wal",
+    "Login Data-journal",
     "Login Data For Account",
+    "Login Data For Account-wal",
+    "Login Data For Account-journal",
     "Preferences",
     "Secure Preferences",
     "Trust Tokens",
+    "Trust Tokens-journal",
     "Web Data",
+    "Web Data-wal",
+    "Web Data-journal",
 ];
 
 /// Full per-slot Chromium origin storage isolation (`IndexedDB`, `Local Storage`,
@@ -109,6 +125,10 @@ pub struct CodexLocalAuthReading {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub plan_type: Option<String>,
+    pub account_id: Option<String>,
+    pub user_id: Option<String>,
+    pub organization_id: Option<String>,
+    pub token_exp: Option<i64>,
     pub account_id_short: Option<String>,
     pub device_id_short: Option<String>,
     pub auth_mode: Option<String>,
@@ -138,11 +158,109 @@ pub struct BundleMetadata {
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub plan_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_exp: Option<i64>,
     pub device_id_short: Option<String>,
     pub saved_at: f64,
     pub auto_writeback_at: Option<f64>,
     pub total_bytes: u64,
     pub file_count: usize,
+}
+
+pub fn is_same_openai_identity(
+    a_account_id: Option<&str>,
+    a_org_id: Option<&str>,
+    a_user_id: Option<&str>,
+    a_email: Option<&str>,
+    b_account_id: Option<&str>,
+    b_org_id: Option<&str>,
+    b_user_id: Option<&str>,
+    b_email: Option<&str>,
+) -> bool {
+    fn norm(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    if let (Some(aa), Some(ba)) = (norm(a_account_id), norm(b_account_id)) {
+        return aa.eq_ignore_ascii_case(ba);
+    }
+    if let (Some(ao), Some(bo)) = (norm(a_org_id), norm(b_org_id)) {
+        if !ao.eq_ignore_ascii_case(bo) {
+            return false;
+        }
+        return !agent_watch_core::account::is_distinct_account_identity(
+            a_user_id, a_email, b_user_id, b_email,
+        );
+    }
+    agent_watch_core::account::is_same_account_identity(a_user_id, a_email, b_user_id, b_email)
+}
+
+pub fn is_distinct_openai_identity(
+    a_account_id: Option<&str>,
+    a_org_id: Option<&str>,
+    a_user_id: Option<&str>,
+    a_email: Option<&str>,
+    b_account_id: Option<&str>,
+    b_org_id: Option<&str>,
+    b_user_id: Option<&str>,
+    b_email: Option<&str>,
+) -> bool {
+    fn norm(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
+    if let (Some(aa), Some(ba)) = (norm(a_account_id), norm(b_account_id)) {
+        return !aa.eq_ignore_ascii_case(ba);
+    }
+    if let (Some(ao), Some(bo)) = (norm(a_org_id), norm(b_org_id)) {
+        if !ao.eq_ignore_ascii_case(bo) {
+            return true;
+        }
+    }
+    agent_watch_core::account::is_distinct_account_identity(a_user_id, a_email, b_user_id, b_email)
+}
+
+pub fn is_same_openai_meta_vs_live(meta: &BundleMetadata, live: &CodexLocalAuthReading) -> bool {
+    is_same_openai_identity(
+        meta.account_id.as_deref(),
+        meta.organization_id.as_deref(),
+        meta.user_id.as_deref(),
+        meta.email.as_deref(),
+        live.account_id.as_deref(),
+        live.organization_id.as_deref(),
+        live.user_id.as_deref(),
+        live.email.as_deref(),
+    )
+}
+
+pub fn is_distinct_openai_meta_vs_live(meta: &BundleMetadata, live: &CodexLocalAuthReading) -> bool {
+    is_distinct_openai_identity(
+        meta.account_id.as_deref(),
+        meta.organization_id.as_deref(),
+        meta.user_id.as_deref(),
+        meta.email.as_deref(),
+        live.account_id.as_deref(),
+        live.organization_id.as_deref(),
+        live.user_id.as_deref(),
+        live.email.as_deref(),
+    )
+}
+
+pub fn is_same_openai_meta_vs_meta(a: &BundleMetadata, b: &BundleMetadata) -> bool {
+    is_same_openai_identity(
+        a.account_id.as_deref(),
+        a.organization_id.as_deref(),
+        a.user_id.as_deref(),
+        a.email.as_deref(),
+        b.account_id.as_deref(),
+        b.organization_id.as_deref(),
+        b.user_id.as_deref(),
+        b.email.as_deref(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -322,6 +440,7 @@ pub fn inspect_codex_auth(store: &StateStore, codex_dir: &Path) -> CodexLocalAut
         .is_some_and(|s| !s.trim().is_empty());
 
     if let Some(acct_id) = tokens.get("account_id").and_then(Value::as_str) {
+        out.account_id = clean_short(Some(acct_id), 128);
         out.account_id_short = short_device_id(acct_id);
     }
 
@@ -337,6 +456,35 @@ pub fn inspect_codex_auth(store: &StateStore, codex_dir: &Path) -> CodexLocalAut
                         id_exp = Some(exp_val);
                     }
                 }
+                let auth_block = claims.get("https://api.openai.com/auth");
+                if out.account_id.is_none() {
+                    if let Some(aid) = auth_block
+                        .and_then(|a| a.get("chatgpt_account_id"))
+                        .and_then(Value::as_str)
+                    {
+                        out.account_id = clean_short(Some(aid), 128);
+                        if out.account_id_short.is_none() {
+                            out.account_id_short = short_device_id(aid);
+                        }
+                    }
+                }
+                if out.user_id.is_none() {
+                    out.user_id = auth_block
+                        .and_then(|a| a.get("chatgpt_user_id").or_else(|| a.get("user_id")))
+                        .or_else(|| claims.get("sub"))
+                        .and_then(Value::as_str)
+                        .and_then(|s| clean_short(Some(s), 128));
+                }
+                if out.organization_id.is_none() {
+                    out.organization_id = auth_block
+                        .and_then(|a| {
+                            a.get("organization_id").or_else(|| {
+                                a.pointer("/organizations/0/id")
+                            })
+                        })
+                        .and_then(Value::as_str)
+                        .and_then(|s| clean_short(Some(s), 128));
+                }
                 if out.email.is_none() {
                     out.email = clean_email(claims.get("email").and_then(Value::as_str)).or_else(
                         || {
@@ -351,8 +499,7 @@ pub fn inspect_codex_auth(store: &StateStore, codex_dir: &Path) -> CodexLocalAut
                     out.display_name = clean_short(claims.get("name").and_then(Value::as_str), 80);
                 }
                 if out.plan_type.is_none() {
-                    let raw_plan = claims
-                        .get("https://api.openai.com/auth")
+                    let raw_plan = auth_block
                         .and_then(|a| a.get("chatgpt_plan_type"))
                         .and_then(Value::as_str);
                     out.plan_type = normalize_plan_label(raw_plan);
@@ -360,6 +507,12 @@ pub fn inspect_codex_auth(store: &StateStore, codex_dir: &Path) -> CodexLocalAut
             }
         }
     }
+    out.token_exp = match (access_exp, id_exp) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
 
     if has_access || out.has_refresh_token || out.email.is_some() {
         out.login_state = "logged_in";
@@ -427,6 +580,111 @@ fn codex_log_reports_invalid_refresh_token(codex_dir: &Path, auth_path: &Path) -
 }
 
 const BUNDLE_STATE_KEY: &str = "chatgpt:bundle-state-v1";
+const BUNDLE_SWITCH_JOURNAL_KEY: &str = "chatgpt:switch-journal-v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BundleSwitchJournal {
+    schema: u32,
+    target_slot: String,
+    target_had_bundle: bool,
+    started_at: f64,
+}
+
+pub fn has_pending_chatgpt_switch_journal(store: &StateStore) -> bool {
+    crate::encrypted_vault::blob_exists(store, BUNDLE_SWITCH_JOURNAL_KEY)
+}
+
+pub fn recover_pending_chatgpt_switch(store: &StateStore) -> Result<()> {
+    if !has_pending_chatgpt_switch_journal(store) {
+        return Ok(());
+    }
+    let _op = store.lock("operation", Some("account"))?;
+    recover_pending_chatgpt_switch_locked(store)
+}
+
+fn recover_pending_chatgpt_switch_locked(store: &StateStore) -> Result<()> {
+    if !has_pending_chatgpt_switch_journal(store) {
+        return Ok(());
+    }
+    let Some(journal) = crate::encrypted_vault::read_blob_json::<BundleSwitchJournal>(
+        store,
+        BUNDLE_SWITCH_JOURNAL_KEY,
+    )
+    .ok()
+    .flatten() else {
+        crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
+        return Ok(());
+    };
+    let Ok(target) = Slot::parse(Some(journal.target_slot.as_str())) else {
+        crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
+        return Ok(());
+    };
+    if journal.target_had_bundle && has_saved_bundle(store, target) {
+        install_bundle_to_active(store, target)?;
+    } else if !has_saved_bundle(store, target) {
+        let _ = reset_active_for_fresh_login(store)?;
+    }
+    write_bundle_state(store, Some(target))?;
+    crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
+    Ok(())
+}
+
+fn codex_config_credentials_store_mode(store: &StateStore) -> String {
+    let cfg_path = active_codex_dir(store).join("config.toml");
+    if store.guarded(&cfg_path).is_err() || !cfg_path.is_file() {
+        return "file".into();
+    }
+    let Ok(Some(bytes)) = store.read_bytes(&cfg_path, 128 * 1024) else {
+        return "file".into();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return "file".into();
+    };
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim() == "cli_auth_credentials_store" {
+            let unquoted = v.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
+            if !unquoted.is_empty() {
+                return unquoted;
+            }
+        }
+    }
+    "file".into()
+}
+
+fn probe_codex_keychain_auth_exists(store: &StateStore) -> bool {
+    if std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .as_deref()
+        != Some(store.paths.home.as_path())
+    {
+        return false;
+    }
+    std::process::Command::new("/usr/bin/security")
+        .args(["find-generic-password", "-s", "Codex Auth"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success())
+}
+
+fn ensure_codex_keyring_not_unarchived(store: &StateStore) -> Result<()> {
+    let auth_file = active_codex_dir(store).join("auth.json");
+    if auth_file.is_file() {
+        return Ok(());
+    }
+    let mode = codex_config_credentials_store_mode(store);
+    if matches!(mode.as_str(), "keyring" | "auto") && probe_codex_keychain_auth_exists(store) {
+        return Err(CoreError::new(
+            "codex_keyring_mode_unarchived",
+            "检测到 Codex 当前将登录凭据仅存于系统钥匙串 (cli_auth_credentials_store = keyring/auto)，尚未落盘 ~/.codex/auth.json；为防止切号删除原账号钥匙串凭据，请先在 ~/.codex/config.toml 切换为 file 模式并完成一次登录后再切号",
+        ));
+    }
+    Ok(())
+}
 
 fn bundle_capsule_key(slot: Slot) -> String {
     format!("chatgpt:bundle:{}", slot.label())
@@ -498,6 +756,10 @@ fn migrate_legacy_chatgpt_bundles_locked(store: &StateStore) {
                         email: r.email,
                         display_name: r.display_name,
                         plan_type: r.plan_type,
+                        account_id: r.account_id,
+                        user_id: r.user_id,
+                        organization_id: r.organization_id,
+                        token_exp: r.token_exp,
                         device_id_short: r.device_id_short,
                         saved_at: crate::native::now(),
                         auto_writeback_at: None,
@@ -661,7 +923,10 @@ fn copy_small_dir_checked(src: &Path, dst: &Path) -> Result<(u64, usize)> {
         let Ok(entry) = entry else { continue };
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if matches!(name_str.as_ref(), "LOCK" | ".DS_Store") || name_str.ends_with(".tmp") {
+        if matches!(name_str.as_ref(), "LOCK" | ".DS_Store")
+            || name_str.ends_with(".tmp")
+            || name_str.ends_with("-shm")
+        {
             continue;
         }
         let p = entry.path();
@@ -774,6 +1039,10 @@ fn stage_active_chatgpt_to_dir(
         email: reading.email,
         display_name: reading.display_name,
         plan_type: reading.plan_type,
+        account_id: reading.account_id,
+        user_id: reading.user_id,
+        organization_id: reading.organization_id,
+        token_exp: reading.token_exp,
         device_id_short: reading.device_id_short,
         saved_at: now,
         auto_writeback_at: preserve_auto_writeback_at,
@@ -825,6 +1094,8 @@ fn save_chatgpt_bundle_inner(
     let _op = store.lock("operation", None)?;
     check_external_codex_mutation_locks(store)?;
     migrate_legacy_chatgpt_bundles_locked(store);
+    recover_pending_chatgpt_switch_locked(store)?;
+    ensure_codex_keyring_not_unarchived(store)?;
     let codex_dir = active_codex_dir(store);
     let reading = inspect_codex_auth(store, &codex_dir);
     if reading.login_state != "logged_in" {
@@ -852,19 +1123,14 @@ fn save_chatgpt_bundle_inner(
     for sib in destination.others() {
         if has_saved_bundle(store, sib) {
             if let Some(sib_meta) = read_bundle_metadata(store, sib) {
-                if agent_watch_core::account::is_same_account_identity(
-                    None,
-                    sib_meta.email.as_deref(),
-                    None,
-                    reading.email.as_deref(),
-                ) {
+                if is_same_openai_meta_vs_live(&sib_meta, &reading) {
                     let sib_lbl = sib_meta
                         .email
                         .unwrap_or_else(|| format!("槽位 {}", sib.label()));
                     return Err(CoreError::new(
                         "duplicate_account_across_slots",
                         &format!(
-                            "当前登录账号已存在于槽位 {}（{}），无需重复存入槽位 {}；请直接切换或对齐至槽位 {}",
+                            "当前登录账号/工作区已存在于槽位 {}（{}），无需重复存入槽位 {}；请直接切换或对齐至槽位 {}",
                             sib.label(),
                             sib_lbl,
                             destination.label(),
@@ -877,14 +1143,9 @@ fn save_chatgpt_bundle_inner(
     }
 
     let existing_meta = read_bundle_metadata(store, destination);
-    let replacing_distinct_account = existing_meta.as_ref().is_some_and(|m| {
-        agent_watch_core::account::is_distinct_account_identity(
-            None,
-            m.email.as_deref(),
-            None,
-            reading.email.as_deref(),
-        )
-    });
+    let replacing_distinct_account = existing_meta
+        .as_ref()
+        .is_some_and(|m| is_distinct_openai_meta_vs_live(m, &reading));
     if !allow_overwrite && replacing_distinct_account {
         let prev_email = existing_meta
             .and_then(|m| m.email)
@@ -978,6 +1239,7 @@ pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
     if store.guarded(&slot_ws).is_ok() && slot_ws.exists() {
         crate::encrypted_vault::scrub_and_remove_tree(&slot_ws);
     }
+    crate::accounts::purge_product_slot_runtime_cache(store, "chatgpt", target.label());
 
     if is_active {
         write_bundle_state(store, None)?;
@@ -1056,7 +1318,9 @@ const CODEX_ACCOUNT_SCOPED_FILES: &[&str] = &[
 ];
 
 fn is_account_scoped_codex_sqlite(name: &str) -> bool {
-    name.ends_with(".sqlite")
+    (name.ends_with(".sqlite")
+        || name.ends_with(".sqlite-wal")
+        || name.ends_with(".sqlite-journal"))
         && !name.starts_with("logs_")
         && !name.starts_with(".opencodex-native-main.")
 }
@@ -1065,9 +1329,7 @@ fn is_transient_codex_root_entry(name: &str) -> bool {
     matches!(name, "cache" | ".tmp")
         || name.starts_with("logs_")
         || name.starts_with("..codex-global-state.json.tmp-")
-        || name.ends_with(".sqlite-wal")
         || name.ends_with(".sqlite-shm")
-        || name.ends_with(".sqlite-journal")
 }
 
 fn codex_slot_workspace_dir(store: &StateStore, slot: Slot) -> PathBuf {
@@ -1101,7 +1363,10 @@ fn copy_tree_apfs_unbounded(src: &Path, dst: &Path) -> Result<()> {
         let Ok(entry) = entry else { continue };
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if matches!(name_str.as_ref(), "LOCK" | ".DS_Store") || name_str.ends_with(".tmp") {
+        if matches!(name_str.as_ref(), "LOCK" | ".DS_Store")
+            || name_str.ends_with(".tmp")
+            || name_str.ends_with("-shm")
+        {
             continue;
         }
         let child_src = entry.path();
@@ -1328,12 +1593,14 @@ fn purge_openai_external_correlation_traces(store: &StateStore) {
         }
     }
 
-    // On real host switches, clear any stale Keychain `Codex Auth` entry so `~/.codex/auth.json`
-    // remains the single authoritative credential source.
+    // Only clear stale Keychain `Codex Auth` when keyring-only storage is not configured in
+    // `~/.codex/config.toml` (so file-backed `auth.json` stays authoritative without destroying
+    // unarchived keyring credentials).
     if std::env::var_os("HOME")
         .map(PathBuf::from)
         .as_deref()
         == Some(store.paths.home.as_path())
+        && codex_config_credentials_store_mode(store) == "file"
     {
         let _ = std::process::Command::new("/usr/bin/security")
             .args(["delete-generic-password", "-s", "Codex Auth"])
@@ -1389,14 +1656,14 @@ fn stash_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
     if store.guarded(&bucket).is_err() {
         return;
     }
-    let app_bucket = bucket.join("app-support");
-    if fs::symlink_metadata(&app_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-        let _ = fs::remove_dir_all(&app_bucket);
-    }
-    let _ = store.private_dir(&app_bucket);
-
     let app_src = active_codex_app_support_dir(store);
     if app_src.is_dir() && store.guarded(&app_src).is_ok() {
+        let app_bucket = bucket.join("app-support");
+        if fs::symlink_metadata(&app_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            let _ = fs::remove_dir_all(&app_bucket);
+        }
+        let _ = store.private_dir(&app_bucket);
+
         if let Ok(entries) = fs::read_dir(&app_src) {
             for entry in entries.flatten() {
                 let Ok(name) = entry.file_name().into_string() else {
@@ -1426,37 +1693,41 @@ fn stash_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
                             }
                         }
                     }
-                } else if name == "Partitions"
-                    && fs::symlink_metadata(&src)
+                }
+            }
+        }
+        for parts_rel in ["Partitions", "Default/Partitions"] {
+            let parts_src = app_src.join(parts_rel);
+            if !fs::symlink_metadata(&parts_src)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                continue;
+            }
+            if let Ok(parts) = fs::read_dir(&parts_src) {
+                for part in parts.flatten() {
+                    let p = part.path();
+                    if !fs::symlink_metadata(&p)
                         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-                {
-                    if let Ok(parts) = fs::read_dir(&src) {
-                        for part in parts.flatten() {
-                            let p = part.path();
-                            if !fs::symlink_metadata(&p)
-                                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-                            {
-                                continue;
-                            }
-                            let Ok(pname) = part.file_name().into_string() else {
+                    {
+                        continue;
+                    }
+                    let Ok(pname) = part.file_name().into_string() else {
+                        continue;
+                    };
+                    if let Ok(children) = fs::read_dir(&p) {
+                        for child in children.flatten() {
+                            let Ok(cname) = child.file_name().into_string() else {
                                 continue;
                             };
-                            if let Ok(children) = fs::read_dir(&p) {
-                                for child in children.flatten() {
-                                    let Ok(cname) = child.file_name().into_string() else {
-                                        continue;
-                                    };
-                                    if is_codex_per_slot_runtime_cache_name(&cname) {
-                                        let dst = app_bucket
-                                            .join("Partitions")
-                                            .join(&pname)
-                                            .join(&cname);
-                                        let _ = crate::accounts::move_entry_replacing_nosymlink(
-                                            &child.path(),
-                                            &dst,
-                                        );
-                                    }
-                                }
+                            if is_codex_per_slot_runtime_cache_name(&cname) {
+                                let dst = app_bucket
+                                    .join(parts_rel)
+                                    .join(&pname)
+                                    .join(&cname);
+                                let _ = crate::accounts::move_entry_replacing_nosymlink(
+                                    &child.path(),
+                                    &dst,
+                                );
                             }
                         }
                     }
@@ -1490,11 +1761,52 @@ fn restore_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
     if fs::symlink_metadata(&app_bucket).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
         && store.guarded(&app_dst).is_ok()
     {
+        for parts_rel in ["Partitions", "Default/Partitions"] {
+            let parts_src = app_bucket.join(parts_rel);
+            if !fs::symlink_metadata(&parts_src)
+                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                continue;
+            }
+            if let Ok(parts) = fs::read_dir(&parts_src) {
+                for part in parts.flatten() {
+                    let p = part.path();
+                    if !fs::symlink_metadata(&p)
+                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                    {
+                        continue;
+                    }
+                    let Ok(pname) = part.file_name().into_string() else {
+                        continue;
+                    };
+                    if let Ok(children) = fs::read_dir(&p) {
+                        for child in children.flatten() {
+                            let Ok(cname) = child.file_name().into_string() else {
+                                continue;
+                            };
+                            if is_codex_per_slot_runtime_cache_name(&cname) {
+                                let dst = app_dst
+                                    .join(parts_rel)
+                                    .join(&pname)
+                                    .join(&cname);
+                                let _ = crate::accounts::move_entry_replacing_nosymlink(
+                                    &child.path(),
+                                    &dst,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Ok(entries) = fs::read_dir(&app_bucket) {
             for entry in entries.flatten() {
                 let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
+                if name == "Partitions" {
+                    continue;
+                }
                 let src = entry.path();
                 if matches!(name.as_str(), "Default" | "codex-browser-app")
                     && fs::symlink_metadata(&src)
@@ -1511,40 +1823,6 @@ fn restore_chatgpt_runtime_caches_by_rename(store: &StateStore, slot: Slot) {
                                     &child.path(),
                                     &dst,
                                 );
-                            }
-                        }
-                    }
-                } else if name == "Partitions"
-                    && fs::symlink_metadata(&src)
-                        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-                {
-                    if let Ok(parts) = fs::read_dir(&src) {
-                        for part in parts.flatten() {
-                            let p = part.path();
-                            if !fs::symlink_metadata(&p)
-                                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-                            {
-                                continue;
-                            }
-                            let Ok(pname) = part.file_name().into_string() else {
-                                continue;
-                            };
-                            if let Ok(children) = fs::read_dir(&p) {
-                                for child in children.flatten() {
-                                    let Ok(cname) = child.file_name().into_string() else {
-                                        continue;
-                                    };
-                                    if is_codex_per_slot_runtime_cache_name(&cname) {
-                                        let dst = app_dst
-                                            .join("Partitions")
-                                            .join(&pname)
-                                            .join(&cname);
-                                        let _ = crate::accounts::move_entry_replacing_nosymlink(
-                                            &child.path(),
-                                            &dst,
-                                        );
-                                    }
-                                }
                             }
                         }
                     }
@@ -1719,22 +1997,14 @@ fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path
     Ok(())
 }
 
-fn reset_active_for_fresh_login(store: &StateStore) -> Result<String> {
+fn reset_active_for_fresh_login(store: &StateStore) -> Result<Option<String>> {
     let codex_dst = active_codex_dir(store);
     store.private_dir(&codex_dst)?;
-    for rel in ["auth.json", "auth.json.bak"] {
-        let p = codex_dst.join(rel);
-        if p.is_file() {
-            let _ = fs::remove_file(p);
-        }
+    for rel in ["auth.json", "auth.json.bak", "installation_id"] {
+        remove_entry_if_present(&codex_dst, rel);
     }
     purge_codex_active_cross_account_state(store);
-    // Read-only supervision mode: do not overwrite native `installation_id` or executor IDs.
-    let existing = fs::read_to_string(codex_dst.join("installation_id")).ok();
-    Ok(existing
-        .as_deref()
-        .and_then(short_device_id)
-        .unwrap_or_else(|| "NATIVE".into()))
+    Ok(None)
 }
 
 /// Switches ChatGPT / Codex active credential bundle across slots `A..D`, writing back the
@@ -1743,8 +2013,11 @@ fn reset_active_for_fresh_login(store: &StateStore) -> Result<String> {
 pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<Value> {
     check_external_codex_mutation_locks(store)?;
     migrate_legacy_chatgpt_bundles_locked(store);
+    recover_pending_chatgpt_switch_locked(store)?;
+    ensure_codex_keyring_not_unarchived(store)?;
     let state = read_bundle_state(store);
     let active_reading = inspect_codex_auth(store, &active_codex_dir(store));
+    let target_has_bundle = has_saved_bundle(store, target);
 
     let outgoing_slot = match state
         .active_slot
@@ -1762,40 +2035,140 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
         None => None,
     };
 
-    if let Some(prev_slot) = outgoing_slot {
-        if prev_slot == target {
-            stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
-        } else if active_reading.login_state == "logged_in" {
-            let can_writeback = match read_bundle_metadata(store, prev_slot) {
-                None => true,
-                Some(prev_meta) => match (&prev_meta.email, &active_reading.email) {
-                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-                    (None, _) => true,
-                    _ => false,
-                },
+    if outgoing_slot == Some(target) && target_has_bundle {
+        let stored_meta = read_bundle_metadata(store, target);
+        if active_reading.login_state == "logged_in" {
+            if let Some(ref prev_meta) = stored_meta {
+                if is_distinct_openai_meta_vs_live(prev_meta, &active_reading) {
+                    return Err(CoreError::new(
+                        "active_account_mismatch",
+                        &format!(
+                            "检测到本机当前登录了新的 ChatGPT / Codex 账号，与槽位 {} 已存档账号不一致；请先通过卡片横幅将新账号存入空槽或确认替换原槽位",
+                            target.label()
+                        ),
+                    ));
+                }
+            }
+            let live_is_not_staler = match (
+                active_reading.token_exp,
+                stored_meta.as_ref().and_then(|m| m.token_exp),
+            ) {
+                (Some(live_exp), Some(stored_exp)) => live_exp >= stored_exp,
+                _ => !active_reading.token_expired,
             };
-            if can_writeback {
-                let stage = temp_stage_dir(store, &format!("wb-{}", prev_slot.label()))?;
+            if live_is_not_staler {
+                let stage = temp_stage_dir(store, &format!("wb-same-{}", target.label()))?;
                 let wb_res = (|| {
                     let wb_meta = stage_active_chatgpt_to_dir(
                         store,
-                        prev_slot,
+                        target,
                         &stage,
                         Some(crate::native::now()),
                     )?;
-                    snapshot_codex_workspace_to_slot(store, prev_slot)?;
-                    publish_staged_bundle(store, prev_slot, &stage, &wb_meta)
+                    snapshot_codex_workspace_to_slot(store, target)?;
+                    publish_staged_bundle(store, target, &stage, &wb_meta)
                 })();
                 if stage.exists() {
                     crate::encrypted_vault::scrub_and_remove_tree(&stage);
                 }
                 wb_res?;
-                stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
             }
+            write_bundle_state(store, Some(target))?;
+            let label = active_reading
+                .email
+                .clone()
+                .or_else(|| stored_meta.as_ref().and_then(|m| m.email.clone()));
+            let plan_type = active_reading
+                .plan_type
+                .clone()
+                .or_else(|| stored_meta.as_ref().and_then(|m| m.plan_type.clone()));
+            let device_short = active_reading
+                .device_id_short
+                .clone()
+                .or_else(|| stored_meta.as_ref().and_then(|m| m.device_id_short.clone()));
+            return Ok(json!({
+                "status": "ok",
+                "product": "chatgpt",
+                "account": target,
+                "current": target,
+                "selected": target,
+                "fresh_login": false,
+                "account_label": label,
+                "plan_type": plan_type,
+                "device_id_short": device_short,
+                "message": format!(
+                    "ChatGPT / Codex 当前已在槽位 {}{}（最新旋转令牌与会话已同步保护）。",
+                    target.label(),
+                    label.as_deref().map(|e| format!("（{e}）")).unwrap_or_default()
+                ),
+            }));
         }
     }
 
-    let target_has_bundle = has_saved_bundle(store, target);
+    if let Some(prev_slot) = outgoing_slot {
+        if prev_slot != target && active_reading.login_state == "logged_in" {
+            let prev_meta = read_bundle_metadata(store, prev_slot);
+            if let Some(ref pm) = prev_meta {
+                if has_saved_bundle(store, prev_slot)
+                    && is_distinct_openai_meta_vs_live(pm, &active_reading)
+                {
+                    return Err(CoreError::new(
+                        "active_account_mismatch",
+                        &format!(
+                            "检测到本机当前登录了新的 ChatGPT / Codex 账号，与槽位 {} 已存档账号不一致；为防止丢失未保存新号或覆盖旧存档，请先在卡片提示条将当前新号存入空槽或确认替换",
+                            prev_slot.label()
+                        ),
+                    ));
+                }
+            }
+            let stage = temp_stage_dir(store, &format!("wb-{}", prev_slot.label()))?;
+            let wb_res = (|| {
+                let mut wb_meta = stage_active_chatgpt_to_dir(
+                    store,
+                    prev_slot,
+                    &stage,
+                    Some(crate::native::now()),
+                )?;
+                if let (Some(live_exp), Some(stored_exp)) = (
+                    active_reading.token_exp,
+                    prev_meta.as_ref().and_then(|m| m.token_exp),
+                ) {
+                    if stored_exp > live_exp && has_saved_bundle(store, prev_slot) {
+                        if let Ok(Some(inv)) = crate::encrypted_vault::inspect_blob_archive(
+                            store,
+                            &bundle_capsule_key(prev_slot),
+                            &["codex/auth.json"],
+                        ) {
+                            if let Some(fresher_auth) = inv.sampled_bytes("codex/auth.json") {
+                                let _ = store.atomic_bytes(
+                                    &stage.join("codex/auth.json"),
+                                    fresher_auth,
+                                    0o600,
+                                );
+                                wb_meta.token_exp = Some(stored_exp);
+                            }
+                        }
+                    }
+                }
+                snapshot_codex_workspace_to_slot(store, prev_slot)?;
+                publish_staged_bundle(store, prev_slot, &stage, &wb_meta)
+            })();
+            if stage.exists() {
+                crate::encrypted_vault::scrub_and_remove_tree(&stage);
+            }
+            wb_res?;
+            stash_chatgpt_runtime_caches_by_rename(store, prev_slot);
+        }
+    }
+
+    let journal = BundleSwitchJournal {
+        schema: 1,
+        target_slot: target.label().to_owned(),
+        target_had_bundle: target_has_bundle,
+        started_at: crate::native::now(),
+    };
+    crate::encrypted_vault::write_blob_json(store, BUNDLE_SWITCH_JOURNAL_KEY, &journal)?;
+
     let (fresh_login, label, plan_type, device_short) = if target_has_bundle {
         if state.active_slot.is_some() && outgoing_slot != Some(target) {
             write_bundle_state(store, None)?;
@@ -1827,20 +2200,20 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
             write_bundle_state(store, None)?;
         }
         let dev = reset_active_for_fresh_login(store)?;
-        (true, None, None, Some(dev))
+        (true, None, None, dev)
     };
 
     write_bundle_state(store, Some(target))?;
+    crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
 
     let msg = if fresh_login {
         format!(
-            "已保护原槽位最新凭证，并为槽位 {} 准备空白登录环境（原生标识 #{} 已保留），请登录新账号后点击保存。",
-            target.label(),
-            device_short.as_deref().unwrap_or("NATIVE")
+            "已保护原槽位最新凭证，并为槽位 {} 准备好全新空白环境（官方客户端首次启动将原生生成新安装标识），请登录新订阅账号后点击保存。",
+            target.label()
         )
     } else {
         format!(
-            "已切换至 ChatGPT 槽位 {}{}（Desktop 与 Codex CLI 已同步更新）。",
+            "已切换至 ChatGPT / Codex 槽位 {}{}（桌面端与 Codex CLI 已同步更新）。",
             target.label(),
             label.as_deref().map(|e| format!("（{e}）")).unwrap_or_default()
         )
@@ -2535,6 +2908,9 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         is_current: bool,
         account_label: Option<String>,
         email: Option<String>,
+        account_id: Option<String>,
+        user_id: Option<String>,
+        organization_id: Option<String>,
         plan_type: Option<String>,
         vault_status: &'static str,
         vault_detail: String,
@@ -2578,6 +2954,9 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             has_bundle,
             is_current: is_current || unarchived_a,
             email: meta.as_ref().and_then(|m| m.email.clone()),
+            account_id: meta.as_ref().and_then(|m| m.account_id.clone()),
+            user_id: meta.as_ref().and_then(|m| m.user_id.clone()),
+            organization_id: meta.as_ref().and_then(|m| m.organization_id.clone()),
             plan_type: meta.as_ref().and_then(|m| m.plan_type.clone()),
             account_label: meta
                 .as_ref()
@@ -2622,6 +3001,15 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         if f.is_current && active_codex.is_dir() {
             if f.email.is_none() {
                 f.email = active_r.email.clone();
+            }
+            if f.account_id.is_none() {
+                f.account_id = active_r.account_id.clone();
+            }
+            if f.user_id.is_none() {
+                f.user_id = active_r.user_id.clone();
+            }
+            if f.organization_id.is_none() {
+                f.organization_id = active_r.organization_id.clone();
             }
             if f.plan_type.is_none() {
                 f.plan_type = active_r.plan_type.clone();
@@ -2762,14 +3150,18 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
             if other_idx == idx || !other.occupied {
                 continue;
             }
-            if agent_watch_core::account::is_same_account_identity(
-                None,
+            if is_same_openai_identity(
+                f.account_id.as_deref(),
+                f.organization_id.as_deref(),
+                f.user_id.as_deref(),
                 f.email.as_deref(),
-                None,
+                other.account_id.as_deref(),
+                other.organization_id.as_deref(),
+                other.user_id.as_deref(),
                 other.email.as_deref(),
             ) {
                 account_collisions.push(format!(
-                    "与槽位 {} 重复存了同一账号",
+                    "与槽位 {} 重复存了同一账号/工作区",
                     other.slot
                 ));
             }
@@ -2971,19 +3363,6 @@ pub fn check_product_health<R: ReadRunner>(
             )
         }));
 
-        // 3. Per-Slot Device Fingerprint Isolation (A..D pairwise distinct)
-        let present_ids: Vec<&str> = slot_ids
-            .iter()
-            .filter_map(|(_, id)| id.as_deref())
-            .collect();
-        let mut isolated = true;
-        for i in 0..present_ids.len() {
-            for j in (i + 1)..present_ids.len() {
-                if present_ids[i] == present_ids[j] {
-                    isolated = false;
-                }
-            }
-        }
         let slots_summary = slot_ids
             .iter()
             .map(|(sl, id)| format!("{sl}=#{}", id.as_deref().unwrap_or("未存档")))
@@ -2994,19 +3373,18 @@ pub fn check_product_health<R: ReadRunner>(
                 .and_then(Value::as_array)
                 .is_some_and(|items| {
                     items.iter().any(|it| {
-                        it.get("label") == Some(&json!("跨槽身份与 3 项指纹"))
+                        it.get("label") == Some(&json!("跨槽身份与原生标识观测"))
                             && it.get("status") == Some(&json!("fail"))
                     })
                 })
         });
-        let isolated_all = isolated && !any_fp_fail;
         checks.push(json!({
             "id": "device_id_isolation",
-            "title": "A–D 四槽设备指纹与防重硬隔离",
-            "status": if isolated_all { "ok" } else { "fail" },
-            "summary": if isolated_all { "独立隔离" } else { "发现碰撞或重号" },
+            "title": "A–D 四槽账号防重与原生标识观测",
+            "status": if !any_fp_fail { "ok" } else { "fail" },
+            "summary": if !any_fp_fail { "账号唯一 · 原生保留" } else { "发现跨槽重号" },
             "detail": format!(
-                "当前 installation_id=#{} · {}",
+                "当前 installation_id=#{}（只读保留不伪造） · {}",
                 active.device_id_short.as_deref().unwrap_or("待生成"),
                 slots_summary
             )
@@ -3106,30 +3484,16 @@ pub fn check_product_health<R: ReadRunner>(
             )
         }));
 
-        // 3. Per-Slot 5-Identifier Fingerprint Isolation & Anti-Duplication (A..D)
-        let present_devs: Vec<&str> = slot_devs
-            .iter()
-            .filter_map(|(_, d)| d.as_deref())
-            .collect();
-        let mut isolated = true;
-        for i in 0..present_devs.len() {
-            for j in (i + 1)..present_devs.len() {
-                if present_devs[i] == present_devs[j] {
-                    isolated = false;
-                }
-            }
-        }
         let any_fp_fail = slot_audits.iter().any(|sa| {
             sa.get("items")
                 .and_then(Value::as_array)
                 .is_some_and(|items| {
                     items.iter().any(|it| {
-                        it.get("label") == Some(&json!("跨槽身份与 5 项指纹"))
+                        it.get("label") == Some(&json!("跨槽身份与原生标识观测"))
                             && it.get("status") == Some(&json!("fail"))
                     })
                 })
         });
-        let isolated_all = isolated && !any_fp_fail;
         let slots_summary = slot_devs
             .iter()
             .map(|(sl, d)| format!("{sl}=#{}", d.as_deref().unwrap_or("未存档")))
@@ -3138,10 +3502,10 @@ pub fn check_product_health<R: ReadRunner>(
         checks.push(json!({
             "id": "device_id_isolation",
             "title": "A–D 四槽账号隔离与原生标识观测",
-            "status": if isolated_all { "ok" } else { "fail" },
-            "summary": if isolated_all { "独立隔离" } else { "发现碰撞或重号" },
+            "status": if !any_fp_fail { "ok" } else { "fail" },
+            "summary": if !any_fp_fail { "账号唯一 · 原生保留" } else { "发现跨槽重号" },
             "detail": format!(
-                "当前 ant-did=#{} · {}",
+                "当前 ant-did=#{}（只读保留不伪造） · {}",
                 dev_cur.as_deref().unwrap_or("待生成"),
                 slots_summary
             )

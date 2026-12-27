@@ -46,8 +46,7 @@ enum CockpitGracefulProcessTerminator {
                 case .claude:
                     return bundle == "com.anthropic.claudefordesktop"
                 case .openAI:
-                    return bundle == "com.openai.chat"
-                        || (bundle == "com.openai.codex" && app.bundleURL?.lastPathComponent.lowercased() == "chatgpt.app")
+                    return bundle == "com.openai.chat" || bundle == "com.openai.codex"
                 case .antigravity:
                     if antigravityClientFilter == "antigravity" {
                         return bundle == "com.google.antigravity"
@@ -1335,7 +1334,7 @@ struct UnifiedProductAccountCard: View {
                         .foregroundStyle(p.text)
                     Text(tr(claudeRunningBlocked
                          ? "待导入至空槽：\(slotsPreview)。⚠️ 请先退出运行中的 Claude 进程后再一键导入。"
-                         : "待导入至空槽：\(slotsPreview) · 无损保留专属缓存桶、去重 5 类设备标识并执行四槽完整性自检。"))
+                         : "待导入至空槽：\(slotsPreview) · 无损保留专属缓存桶、初始化同槽 CLI 隔离桶并执行四槽完整性自检。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(claudeRunningBlocked ? p.amber : p.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1500,14 +1499,14 @@ private struct CockpitSlotCard: View {
         return tr("空槽位 · 待绑定新账号")
     }
 
-    private var fingerprintDisplay: String {
+    private var nativeIdDisplay: String {
         if let dev = slot.device_id_short, !dev.isEmpty {
-            return "fp:\(dev)"
+            return "id:\(dev)"
         }
         if hasAccountIdentity {
-            return tr("fp:首启生成")
+            return tr("id:原生生成")
         }
-        return tr("fp:待分配")
+        return tr("id:待生成")
     }
 
     private var cacheBucketStatus: (text: String, color: Color) {
@@ -1601,12 +1600,12 @@ private struct CockpitSlotCard: View {
                 let bucket = cacheBucketStatus
                 let cliInfo = cliSyncDisplay
                 HStack(spacing: 6) {
-                    Text(fingerprintDisplay)
+                    Text(nativeIdDisplay)
                         .font(WatchTypography.monoSmall.weight(.medium))
                         .foregroundStyle(hasAccountIdentity ? p.text : p.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .help(tr("本槽位独立设备指纹（\(product == .claude ? "ant-did / ccd-ids / CLI userID" : "installation_id / executor_id")）"))
+                        .help(tr("官方客户端原生标识只读观测（不伪造修改：\(product == .claude ? "ant-did" : "installation_id")）"))
 
                     Text("·")
                         .font(WatchTypography.small)

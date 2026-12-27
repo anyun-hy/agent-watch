@@ -4037,8 +4037,27 @@ final class SwitcherStore: ObservableObject {
         return .success(okMsg)
     }
 
+    private var lastClaudeAccountsReadAt: Date? = nil
     private var lastChatGPTAccountsReadAt: Date? = nil
     private var lastAntigravityAccountsReadAt: Date? = nil
+
+    func refreshClaudeAccounts(maxAge: TimeInterval = 0) async {
+        guard !busy, !isFixture else { return }
+        if maxAge > 0, accounts != nil,
+           let last = lastClaudeAccountsReadAt,
+           Date().timeIntervalSince(last) < maxAge {
+            return
+        }
+        do {
+            let data = try await Task.detached {
+                try SwitcherCommandRunner.run(["status"])
+            }.value
+            guard !Task.isCancelled, !busy else { return }
+            try consumeStatus(data)
+            loaded = true
+            lastClaudeAccountsReadAt = Date()
+        } catch {}
+    }
 
     func refreshChatGPTAccounts(maxAge: TimeInterval = 0) async {
         guard loaded, !busy, switchingChatGPTSlot == nil, !isFixture else { return }

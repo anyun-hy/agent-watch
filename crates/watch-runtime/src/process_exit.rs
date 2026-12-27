@@ -100,10 +100,14 @@ pub fn active_family_cli_pids<R: ReadRunner>(
             continue;
         }
         if !include_managed_app_server
-            && round
+            && (round
                 .match_evidence
                 .get(&target.identity.pid)
                 .is_some_and(|e| e.reason == MatchReason::ManagedAppServer)
+                || target
+                    .identity
+                    .executable
+                    .contains("/Application Support/Claude/claude-code/"))
         {
             continue;
         }
@@ -144,7 +148,9 @@ fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protect
     let roots: Vec<_> = classified_roots(round).collect();
     let family_of = |target: &Target| PolicyCatalog::family_for(target.kind.provider()).map(|f| f.id);
     let mut selected: BTreeSet<_> = roots.iter().filter(|t| family_of(t) == Some(family)
-        && (!desktop_only || t.identity.executable.contains(".app/Contents/")))
+        && (!desktop_only
+            || t.identity.executable.contains(".app/Contents/")
+            || t.identity.executable.contains("/Application Support/Claude/claude-code/")))
         .map(|t| t.identity.pid).filter(|pid| !protected.contains(pid)).collect();
     loop {
         let before = selected.len();
@@ -204,17 +210,96 @@ fn execute_with_inventory(plan: &ExitPlan, timeout: Duration,
         return Err(CoreError::new("invalid_exit_plan", "退出计划无效或已过期，请重新核对"));
     }
     let fresh = inventory()?;
-    let results = execute_targets(&plan.targets, timeout, |target| {
-        if !fresh.targets.iter().any(|t| same_process(&t.process, &target.process) && t.desktop_main == target.desktop_main) {
-            return Ok(BoundSignalResult::IdentityChanged);
-        }
-        if plan.force {
-            Ok(agent_watch_system::signal_bound_process(&target.process))
-        } else if target.desktop_main {
+    let has_desktop_main = !plan.force && plan.targets.iter().any(|t| t.desktop_main);
+    let results = if !has_desktop_main {
+        execute_targets(&plan.targets, timeout, |target| {
+            if !fresh.targets.iter().any(|t| same_process(&t.process, &target.process) && t.desktop_main == target.desktop_main) {
+                return Ok(BoundSignalResult::IdentityChanged);
+            }
+            if plan.force {
+                Ok(agent_watch_system::signal_bound_process(&target.process))
+            } else if target.desktop_main {
+                request_appkit(&target.process).map(|accepted|
+                    if accepted { BoundSignalResult::Sent } else { BoundSignalResult::Failed })
+            } else {
+                Ok(agent_watch_system::terminate_bound_process(&target.process))
+            }
+        }, bound_lifetime_exited)
+    } else {
+        let overall_deadline = Instant::now() + timeout;
+        let main_indices: Vec<usize> = plan.targets.iter().enumerate()
+            .filter_map(|(i, t)| t.desktop_main.then_some(i))
+            .collect();
+        let non_main_indices: Vec<usize> = plan.targets.iter().enumerate()
+            .filter_map(|(i, t)| (!t.desktop_main).then_some(i))
+            .collect();
+        let main_targets: Vec<ExitTarget> = main_indices.iter().map(|&i| plan.targets[i].clone()).collect();
+        let main_budget = if non_main_indices.is_empty() {
+            timeout
+        } else {
+            timeout.mul_f64(0.75).max(Duration::from_millis(20))
+        };
+        let main_results = execute_targets(&main_targets, main_budget, |target| {
+            if !fresh.targets.iter().any(|t| same_process(&t.process, &target.process) && t.desktop_main == target.desktop_main) {
+                return Ok(BoundSignalResult::IdentityChanged);
+            }
             request_appkit(&target.process).map(|accepted|
                 if accepted { BoundSignalResult::Sent } else { BoundSignalResult::Failed })
-        } else { Ok(agent_watch_system::terminate_bound_process(&target.process)) }
-    }, bound_lifetime_exited);
+        }, bound_lifetime_exited);
+
+        let all_mains_exited = main_results.iter().all(|r|
+            matches!(r.process_state.as_str(), "already_exited" | "confirmed_exit_after_request"));
+
+        let non_main_results = if non_main_indices.is_empty() {
+            Vec::new()
+        } else if !all_mains_exited {
+            non_main_indices.iter().map(|&i| {
+                let target = &plan.targets[i];
+                let state = if bound_lifetime_exited(&target.process) {
+                    "already_exited"
+                } else {
+                    "timeout"
+                };
+                ExitResult {
+                    pid: target.process.pid,
+                    process_state: state.into(),
+                    request_sent_at: None,
+                }
+            }).collect()
+        } else {
+            let bundle_helper_pids: Vec<u32> = non_main_indices.iter()
+                .map(|&i| &plan.targets[i])
+                .filter(|t| t.process.executable_path.contains(".app/Contents/") && !bound_lifetime_exited(&t.process))
+                .map(|t| t.process.pid)
+                .collect();
+            if !bundle_helper_pids.is_empty() {
+                let drain_deadline = (Instant::now() + Duration::from_secs(2)).min(overall_deadline);
+                wait_for_exits(bundle_helper_pids, drain_deadline, || {
+                    non_main_indices.iter()
+                        .map(|&i| &plan.targets[i])
+                        .filter(|t| t.process.executable_path.contains(".app/Contents/"))
+                        .all(|t| bound_lifetime_exited(&t.process))
+                });
+            }
+            let non_main_targets: Vec<ExitTarget> = non_main_indices.iter().map(|&i| plan.targets[i].clone()).collect();
+            let remaining_budget = overall_deadline.saturating_duration_since(Instant::now());
+            execute_targets(&non_main_targets, remaining_budget, |target| {
+                if !fresh.targets.iter().any(|t| same_process(&t.process, &target.process) && t.desktop_main == target.desktop_main) {
+                    return Ok(BoundSignalResult::IdentityChanged);
+                }
+                Ok(agent_watch_system::terminate_bound_process(&target.process))
+            }, bound_lifetime_exited)
+        };
+
+        let mut merged: Vec<Option<ExitResult>> = (0..plan.targets.len()).map(|_| None).collect();
+        for (idx, res) in main_indices.into_iter().zip(main_results) {
+            merged[idx] = Some(res);
+        }
+        for (idx, res) in non_main_indices.into_iter().zip(non_main_results) {
+            merged[idx] = Some(res);
+        }
+        merged.into_iter().map(|r| r.expect("every target index populated")).collect()
+    };
     // Never expand the authorized target set during execution; new roots are
     // reported here and keep account switching from copying an active profile.
     let after = inventory();
@@ -260,6 +345,30 @@ pub(crate) fn quit_desktop_instance(expected: &agent_watch_core::processes::Iden
             wait_for_exits(pending_pids, Instant::now() + Duration::from_secs(3), || {
                 descendants.iter().all(bound_lifetime_exited)
             });
+        }
+        let stragglers: Vec<ExitTarget> = descendants
+            .into_iter()
+            .filter(|child| !bound_lifetime_exited(child))
+            .map(|process| ExitTarget { process, desktop_main: false })
+            .collect();
+        if !stragglers.is_empty() {
+            let straggler_results = execute_targets(
+                &stragglers,
+                Duration::from_secs(3),
+                |target| Ok(agent_watch_system::terminate_bound_process(&target.process)),
+                bound_lifetime_exited,
+            );
+            if !straggler_results.iter().all(|r| {
+                matches!(
+                    r.process_state.as_str(),
+                    "already_exited" | "confirmed_exit_after_request"
+                )
+            }) {
+                return Err(CoreError::new(
+                    "chatgpt_helper_exit_unconfirmed",
+                    "ChatGPT / Codex 后台子进程尚未完全退出，为防止凭据数据库损坏已中止切换。",
+                ));
+            }
         }
         Ok(())
     } else {

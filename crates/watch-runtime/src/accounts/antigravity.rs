@@ -2289,7 +2289,9 @@ pub fn save_or_update(
     doc.pending_fresh_fingerprint = None;
     save_vault(store, &doc)?;
     let mut st = status(store)?;
-    st["message"] = json!(format!("已将当前登录账号 {email} 归档至槽位 {saved_slot} 并保存独立设备指纹"));
+    st["message"] = json!(format!(
+        "已将当前登录账号 {email} 加密归档至槽位 {saved_slot}（保留原生设备标识只读不变）"
+    ));
     Ok(st)
 }
 
@@ -2806,6 +2808,7 @@ fn publish_shared_credentials_atomic(
 
     // Step B: Stage atomic `~/.gemini/*`, `credential-user-scope`, and `app_storage.json`
     // updates, removing the opposite mode's stale files so unified/personal never collide.
+    let skip_keychain = should_skip_keychain_storage(home);
     let mut file_ops: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
     let scope_file = desktop_profile_dir(home).join("credential-user-scope");
     if scope_file.is_file() {
@@ -2819,14 +2822,27 @@ fn publish_shared_credentials_atomic(
     }
     let (desktop_cred_path, cli_cred_path) = if unified {
         let cp = cli_dir.join(CLI_UNIFIED_TOKEN_FILE);
-        file_ops.push((gemini.join(DESKTOP_UNIFIED_FILE), None));
         file_ops.push((gemini.join(DESKTOP_FALLBACK_FILE), None));
         file_ops.push((cli_dir.join(CLI_TOKEN_FILE), None));
-        file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), Some(Vec::new())));
-        file_ops.push((gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER), None));
-        file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
-        file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), Some(Vec::new())));
-        (None, cp)
+        if skip_keychain {
+            let dp = gemini.join(DESKTOP_UNIFIED_FILE);
+            file_ops.push((dp.clone(), Some(payload.as_bytes().to_vec())));
+            file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), None));
+            file_ops.push((
+                gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER),
+                Some(Vec::new()),
+            ));
+            file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
+            file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), Some(Vec::new())));
+            (Some(dp), cp)
+        } else {
+            file_ops.push((gemini.join(DESKTOP_UNIFIED_FILE), None));
+            file_ops.push((gemini.join(DESKTOP_UNIFIED_SESSION_MARKER), Some(Vec::new())));
+            file_ops.push((gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER), None));
+            file_ops.push((cp.clone(), Some(payload.as_bytes().to_vec())));
+            file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), Some(Vec::new())));
+            (None, cp)
+        }
     } else {
         let dp = gemini.join(DESKTOP_FALLBACK_FILE);
         let cp = cli_dir.join(CLI_TOKEN_FILE);
@@ -2850,7 +2866,6 @@ fn publish_shared_credentials_atomic(
 
     // Step C: Update macOS Keychain (`service="gemini"`) and remove the opposite mode's entry,
     // snapshotting both entries beforehand so any failure rolls Keychain back cleanly.
-    let skip_keychain = should_skip_keychain_storage(home);
     let (kc_user, opposite_kc_user) = if unified {
         (KEYCHAIN_UNIFIED_USER, KEYCHAIN_LEGACY_USER)
     } else {
@@ -3647,7 +3662,7 @@ pub fn switch_account(
             st["fresh_slot"] = json!(upper_slot);
             st["client"] = json!(opts.client.as_str());
             st["message"] = json!(format!(
-                "已为槽位 {} 准备空白登录环境与全新独立设备指纹（原账号已自动保护归档）",
+                "已为槽位 {} 准备好空白登录环境（原账号已自动保护归档，保留原生设备标识只读不变）",
                 upper_slot
             ));
             return Ok(st);
@@ -3902,7 +3917,7 @@ pub fn switch_account(
             )
         } else {
             format!(
-                "已切换至槽位 {} ({}) 的登录凭据与独立设备指纹（未重启客户端）",
+                "已切换至槽位 {} ({}) 的三端登录凭据（未重启客户端，原生设备标识保持不变）",
                 target_account.slot, target_account.email
             )
         });

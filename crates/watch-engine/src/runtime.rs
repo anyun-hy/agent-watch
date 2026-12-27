@@ -686,6 +686,9 @@ pub(crate) fn native_desktop_for_request<R: agent_watch_runtime::commands::ReadR
             desktop.select_cli(target, &storage.paths.home)?;
         } else if let Some(path) = request.value("target-bundle") {
             desktop.select_target_source(target, std::path::Path::new(path))?;
+        } else if target == agent_watch_core::processes::LaunchTarget::ChatgptDesktop
+            && desktop.select_chatgpt_account_client().is_ok()
+        {
         } else {
             desktop.select_target(target)?;
         }
@@ -1473,13 +1476,58 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             )?;
             return Ok(Some(OperationOutcome::Receipt(result)));
         }
-        desktop.select_chatgpt_account_client()?;
         let launch_after = !request.flag("no-launch");
-        let mut runtime = DesktopRuntime { desktop: &mut desktop, network: host.network.clone(),
-            system: &mut host, storage: storage.clone(), started: Instant::now(), cli: None };
-        let result = Controller::new(storage)
-            .switch_chatgpt_account_with_options(&mut runtime, slot, launch_after)?;
-        return Ok(Some(OperationOutcome::Receipt(result)));
+        match desktop.select_chatgpt_account_client() {
+            Ok(()) => {
+                let mut runtime = DesktopRuntime {
+                    desktop: &mut desktop,
+                    network: host.network.clone(),
+                    system: &mut host,
+                    storage: storage.clone(),
+                    started: Instant::now(),
+                    cli: None,
+                };
+                let result = Controller::new(storage)
+                    .switch_chatgpt_account_with_options(&mut runtime, slot, launch_after)?;
+                return Ok(Some(OperationOutcome::Receipt(result)));
+            }
+            Err(e) if !launch_after && e.code == "unsupported_chatgpt_profile" => {
+                let _operation = storage.lock("operation", None)?;
+                let _launch = storage.lock("launch", None)?;
+                desktop.check_no_legacy_chatgpt_running()?;
+                agent_watch_runtime::slot_passport_store::verify_quiet_switch_slot_passport_gate(
+                    &storage,
+                    "chatgpt",
+                    slot.label(),
+                )?;
+                let cli_pids = agent_watch_runtime::process_exit::active_family_cli_pids(
+                    &desktop.runner,
+                    &storage.paths,
+                    "openai",
+                    true,
+                )?;
+                if !cli_pids.is_empty() {
+                    let pids_str = cli_pids
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(CoreError::new(
+                        "cli_still_running",
+                        &format!(
+                            "检测到仍有运行中的 Codex CLI 或 app-server 后台进程 (PID {pids_str})，请先退出后再切换槽位"
+                        ),
+                    ));
+                }
+                let mut receipt =
+                    agent_watch_runtime::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(
+                        &storage, slot,
+                    )?;
+                receipt["launched"] = json!(false);
+                return Ok(Some(OperationOutcome::Receipt(receipt)));
+            }
+            Err(e) => return Err(e),
+        }
     }
     if account_action {
         if request.action.as_deref() == Some("switch") {
@@ -1542,6 +1590,9 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 }
                 Some("recover") => {
                     accounts.recover()?;
+                    agent_watch_runtime::accounts::chatgpt_bundle::recover_pending_chatgpt_switch(
+                        &accounts.storage,
+                    )?;
                     json!({"status":"ok","accounts":accounts.status()?.value()})
                 }
                 Some("import") => accounts

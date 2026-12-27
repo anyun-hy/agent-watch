@@ -220,8 +220,8 @@ struct Palette: Equatable {
     var secondary: Color { color(0xA3A3AA, 0x525259) }
     var tertiary: Color { color(0x8E8E95, 0x6A6A72) }
 
-    var mint: Color { color(0x32D74B, 0x107C33) }
-    var mintIndicator: Color { color(0x32D74B, 0x28CD41) }
+    var mint: Color { color(0x34D399, 0x047857) }
+    var mintIndicator: Color { color(0x34D399, 0x10B981) }
     var blue: Color { color(0x38BDF8, 0x0369A1) }
     var accentFill: Color { color(0x0284C7, 0x0369A1) }
     var amber: Color { color(0xFF9F0A, 0xB45309) }
@@ -293,14 +293,34 @@ struct Badge: View {
     let text: String
     let color: Color
 
-    private var isGreenSemantic: Bool {
-        color == Palette(dark: false).mint || color == Palette(dark: true).mint
+    private var greenVariant: Bool? {
+        if color == Palette(dark: false).mint { return false }
+        if color == Palette(dark: true).mint { return true }
+        return nil
     }
 
     var body: some View {
-        let dotColor = isGreenSemantic ? Palette.hex(0x28CD41) : color
-        let fillColor = isGreenSemantic ? Palette.hex(0x28CD41).opacity(0.18) : color.opacity(0.14)
-        let strokeColor = isGreenSemantic ? Palette.hex(0x16A34A).opacity(0.38) : color.opacity(0.32)
+        let dotColor: Color = {
+            switch greenVariant {
+            case .some(false): return Palette.hex(0x10B981)
+            case .some(true): return Palette.hex(0x34D399)
+            case .none: return color
+            }
+        }()
+        let fillColor: Color = {
+            switch greenVariant {
+            case .some(false): return Palette.hex(0x10B981).opacity(0.115)
+            case .some(true): return Palette.hex(0x34D399).opacity(0.15)
+            case .none: return color.opacity(0.14)
+            }
+        }()
+        let strokeColor: Color = {
+            switch greenVariant {
+            case .some(false): return Palette.hex(0x059669).opacity(0.22)
+            case .some(true): return Palette.hex(0x34D399).opacity(0.30)
+            case .none: return color.opacity(0.32)
+            }
+        }()
 
         HStack(spacing: 5) {
             Circle().fill(dotColor).frame(width: 5.5, height: 5.5)

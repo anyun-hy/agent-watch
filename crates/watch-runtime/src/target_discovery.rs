@@ -298,20 +298,43 @@ pub struct DiscoverySnapshot {
     pub preferred_sources: BTreeMap<String, String>,
 }
 impl DiscoverySnapshot {
-    pub fn chatgpt_account_source(&self) -> Result<PathBuf> {
-        let target = LaunchTarget::ChatgptDesktop;
-        let mut catalog = self.clone();
-        catalog.targets.retain(|entry| entry.kind() == Some(Kind::OpenaiMain));
-        if !catalog.targets.iter().any(|entry| entry.valid()) {
-            return Err(CoreError::new("unsupported_chatgpt_profile", "未找到支持 A/B 账号的新版 ChatGPT 桌面应用"));
-        }
-        // A separately installed Classic client has a different profile format.
-        if let Some(id) = catalog.preferred_sources.get(target.as_str()) {
-            if !catalog.targets.iter().any(|entry| &entry.source_id == id) {
-                catalog.preferred_sources.remove(target.as_str());
+    pub fn chatgpt_account_target(&self) -> Result<(LaunchTarget, PathBuf)> {
+        let mut openai_catalog = self.clone();
+        openai_catalog
+            .targets
+            .retain(|entry| entry.kind() == Some(Kind::OpenaiMain));
+        if openai_catalog.targets.iter().any(|entry| entry.valid()) {
+            let target = LaunchTarget::ChatgptDesktop;
+            if let Some(id) = openai_catalog.preferred_sources.get(target.as_str()) {
+                if !openai_catalog.targets.iter().any(|entry| &entry.source_id == id) {
+                    openai_catalog.preferred_sources.remove(target.as_str());
+                }
             }
+            return Ok((target, openai_catalog.select(target, None)?.entry_path.clone()));
         }
-        Ok(catalog.select(target, None)?.entry_path.clone())
+
+        let mut codex_catalog = self.clone();
+        codex_catalog
+            .targets
+            .retain(|entry| entry.kind() == Some(Kind::CodexMain));
+        if codex_catalog.targets.iter().any(|entry| entry.valid()) {
+            let target = LaunchTarget::CodexDesktop;
+            if let Some(id) = codex_catalog.preferred_sources.get(target.as_str()) {
+                if !codex_catalog.targets.iter().any(|entry| &entry.source_id == id) {
+                    codex_catalog.preferred_sources.remove(target.as_str());
+                }
+            }
+            return Ok((target, codex_catalog.select(target, None)?.entry_path.clone()));
+        }
+
+        Err(CoreError::new(
+            "unsupported_chatgpt_profile",
+            "未找到支持多槽切号的 Codex.app 或新版统一 ChatGPT 桌面应用",
+        ))
+    }
+
+    pub fn chatgpt_account_source(&self) -> Result<PathBuf> {
+        self.chatgpt_account_target().map(|(_, path)| path)
     }
 
     pub fn select(&self, target: LaunchTarget, source: Option<&str>) -> Result<&DiscoveredTarget> {
@@ -444,6 +467,24 @@ impl DiscoverySnapshot {
                     MatchReason::SupportedCliAlias | MatchReason::VerifiedBundleComponent
                 ) {
                     *current = reason;
+                }
+            }
+        }
+        for r in self
+            .targets
+            .iter()
+            .filter(|r| r.valid() && r.target == LaunchTarget::ClaudeDesktop)
+        {
+            for child in &r.child_executables {
+                let Some(path) = child.to_str() else {
+                    continue;
+                };
+                if path.contains("/Application Support/Claude/claude-code/") {
+                    trusted.claude.insert(path.into());
+                    trusted
+                        .cli_reasons
+                        .entry(path.into())
+                        .or_insert(agent_watch_core::processes::MatchReason::VerifiedBundleComponent);
                 }
             }
         }
@@ -1476,9 +1517,14 @@ impl<R: ReadRunner + ?Sized> Scan<'_, R> {
                             }
                             let direct_bin = ver_dir.join("claude");
                             for cand in std::iter::once(direct_bin).chain(
-                                self.entries(&ver_dir)
-                                    .into_iter()
-                                    .flat_map(|sub| [sub.clone(), sub.join("claude"), sub.join("bin/claude")]),
+                                self.entries(&ver_dir).into_iter().flat_map(|sub| {
+                                    [
+                                        sub.clone(),
+                                        sub.join("claude"),
+                                        sub.join("bin/claude"),
+                                        sub.join("Contents/MacOS/claude"),
+                                    ]
+                                }),
                             ) {
                                 if let Ok(canon_bin) = fs::canonicalize(&cand) {
                                     if canon_bin.starts_with(&canon_root)

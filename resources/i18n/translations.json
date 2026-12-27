@@ -34302,6 +34302,60 @@
       "en": "🧲 Overseas AI",
       "ja": "🧲 海外AI",
       "ko": "🧲 해외 AI"
+    },
+    "统一授权": {
+      "zh-Hant": "統一授權",
+      "en": "Unified OAuth",
+      "ja": "統合認証",
+      "ko": "통합 인증"
+    },
+    "传统令牌": {
+      "zh-Hant": "傳統權杖",
+      "en": "Legacy Token",
+      "ja": "従来トークン",
+      "ko": "레거시 토큰"
+    },
+    "待授权": {
+      "zh-Hant": "待授權",
+      "en": "Pending Auth",
+      "ja": "未認証",
+      "ko": "인증 대기"
+    },
+    "id:原生生成": {
+      "zh-Hant": "id:原生生成",
+      "en": "id:native",
+      "ja": "id:ネイティブ生成",
+      "ko": "id:네이티브 생성"
+    },
+    "id:待生成": {
+      "zh-Hant": "id:待生成",
+      "en": "id:pending",
+      "ja": "id:生成待ち",
+      "ko": "id:생성 대기"
+    },
+    "静默核对本机当前登录账号、Antigravity / Antigravity IDE state.vscdb 与 agy 同步状态（零钥匙串弹窗）": {
+      "zh-Hant": "靜默核對本機目前登入帳號、Antigravity / Antigravity IDE state.vscdb 與 agy 同步狀態（零鑰匙圈彈窗）",
+      "en": "Silently verify current local account, Antigravity / Antigravity IDE state.vscdb, and agy sync status (zero Keychain prompts)",
+      "ja": "現在のローカルログインアカウント、Antigravity / Antigravity IDE state.vscdb、agy 同期状態をサイレント照合（キーチェーンポップアップなし）",
+      "ko": "현재 로컬 로그인 계정, Antigravity / Antigravity IDE state.vscdb 및 agy 동기화 상태 무음 대조(키체인 팝업 없음)"
+    },
+    "自动按序分配大写字母槽位（A、B、C…）并按邮箱无损去重合并令牌，原工具目录保持只读零改动。": {
+      "zh-Hant": "自動按序分配大寫字母槽位（A、B、C…）並按信箱無損去重合併權杖，原工具目錄保持唯讀零改動。",
+      "en": "Assign uppercase letter slots (A, B, C…) in order and losslessly deduplicate and merge tokens by email while keeping the source directory read-only.",
+      "ja": "大文字アルファベットのスロット（A、B、C…）を順次に割当し、メール単位で無損失にトークンを重複排除・統合します（元ツールのディレクトリは読み取り専用で変更ゼロ）。",
+      "ko": "대문자 알파벳 슬롯(A, B, C…)을 순차 할당하고 이메일 기준으로 토큰을 무손실 중복 제거·병합합니다(원본 도구 디렉터리는 읽기 전용 무변경 유지)."
+    },
+    "本槽位授权模式（统一授权支持桌面端、IDE 与 agy CLI 三端同号；原生设备标识保持只读不变）": {
+      "zh-Hant": "本槽位授權模式（統一授權支援桌面端、IDE 與 agy CLI 三端同號；原生設備標識保持唯讀不變）",
+      "en": "Slot authorization mode (Unified OAuth shares one subscription across Desktop, IDE, and agy CLI; native device IDs remain read-only)",
+      "ja": "このスロットの認証モード（統合認証はデスクトップ、IDE、agy CLI の 3 端同一アカウントに対応。ネイティブ識別子は読み取り専用のまま保持）",
+      "ko": "슬롯 인증 모드(통합 인증은 데스크톱, IDE, agy CLI 3단 동일 계정을 지원하며 네이티브 기기 식별자는 읽기 전용 유지)"
+    },
+    "统一白名单凭据包切号：Codex 桌面与 CLI 同槽同号同步、自动回写旋转令牌与会话硬隔离。": {
+      "zh-Hant": "統一白名單憑據包切號：Codex 桌面與 CLI 同槽同號同步、自動回寫輪換權杖與工作階段硬隔離。",
+      "en": "Unified allowlist credential-bundle switching: same-slot Desktop & CLI account sync, automatic rotated-token write-back, and hard session isolation.",
+      "ja": "統一ホワイトリスト資格情報バンドル切替：同一スロットのデスクトップ＆CLI同期、ローテーション済みトークン自動書き戻し、セッション完全分離。",
+      "ko": "통합 화이트리스트 자격 증명 번들 전환: 동일 슬롯 데스크톱·CLI 동기화, 회전 토큰 자동 저장 및 세션 격리."
     }
   },
   "templates": [
@@ -41751,6 +41805,55 @@
       "en": "{0} (at sample)",
       "ja": "{0}（取得時点）",
       "ko": "{0}(샘플링 시점)"
+    },
+    {
+      "zh": "本机当前登录「{0}」（来源：{1}），各已存档字母槽位均受保护未覆盖；可一键加密归入槽位 {2}。",
+      "zh-Hant": "本機目前登入「{0}」（來源：{1}），各已存檔字母槽位均受保護未覆蓋；可一鍵加密歸入槽位 {2}。",
+      "en": "Currently signed in locally as \"{0}\" (source: {1}); all archived slots remain protected. Encrypt and save into Slot {2} in one click.",
+      "ja": "現在ローカルで「{0}」（ソース：{1}）にログイン中です。保存済みスロットは保護されたまま、ワンクリックでスロット {2} に暗号化保存できます。",
+      "ko": "현재 로컬에 \"{0}\"(출처: {1}) 계정으로 로그인되어 있으며 기존 슬롯은 보호됩니다. 원클릭으로 슬롯 {2}에 암호화 보관할 수 있습니다."
+    },
+    {
+      "zh": "导入空槽 {0}",
+      "zh-Hant": "匯入空槽 {0}",
+      "en": "Save to Empty Slot {0}",
+      "ja": "空きスロット {0} に保存",
+      "ko": "빈 슬롯 {0}에 저장"
+    },
+    {
+      "zh": "先核验环境门禁，通过后原子替换槽位 {0} 三端凭据并受控启动 Antigravity",
+      "zh-Hant": "先核驗環境門禁，通過後原子替換槽位 {0} 三端憑據並受控啟動 Antigravity",
+      "en": "Verify environment Gate first, atomically swap in Slot {0} credentials across all 3 clients, and launch Antigravity under Controlled Gateway",
+      "ja": "環境ゲートを検証後、スロット {0} の 3 端資格情報をアトミックに切替えて制御下で Antigravity を起動します",
+      "ko": "환경 게이트 검증 후 슬롯 {0}의 3단 자격 증명을 원자적으로 교체하고 제어 게이트웨이에서 Antigravity를 실행합니다"
+    },
+    {
+      "zh": "先核验环境门禁，通过后原子替换槽位 {0} 三端凭据并受控启动 Antigravity IDE",
+      "zh-Hant": "先核驗環境門禁，通過後原子替換槽位 {0} 三端憑據並受控啟動 Antigravity IDE",
+      "en": "Verify environment Gate first, atomically swap in Slot {0} credentials across all 3 clients, and launch Antigravity IDE under Controlled Gateway",
+      "ja": "環境ゲートを検証後、スロット {0} の 3 端資格情報をアトミックに切替えて制御下で Antigravity IDE を起動します",
+      "ko": "환경 게이트 검증 후 슬롯 {0}의 3단 자격 증명을 원자적으로 교체하고 제어 게이트웨이에서 Antigravity IDE를 실행합니다"
+    },
+    {
+      "zh": "后台原子替换槽位 {0} 登录凭据、state.vscdb 与 agy 令牌（不重启客户端）",
+      "zh-Hant": "背景原子替換槽位 {0} 登入憑據、state.vscdb 與 agy 權杖（不重啟用戶端）",
+      "en": "Atomically swap Slot {0} login credentials, state.vscdb, and agy tokens in background (without restarting client)",
+      "ja": "バックグラウンドでスロット {0} のログイン資格情報、state.vscdb、agy トークンをアトミックに切替（クライアント再起動なし）",
+      "ko": "백그라운드에서 슬롯 {0} 로그인 자격 증명, state.vscdb 및 agy 토큰을 원자적으로 교체(클라이언트 재시작 없음)"
+    },
+    {
+      "zh": "待导入至空槽：{0} · 无损保留专属缓存桶、初始化同槽 CLI 隔离桶并执行四槽完整性自检。",
+      "zh-Hant": "待匯入至空槽：{0} · 無損保留專屬快取桶、初始化同槽 CLI 隔離桶並執行四槽完整性自檢。",
+      "en": "Ready to import into empty slots: {0} · Preserves dedicated cache buckets, initializes same-slot CLI buckets, and runs 4-slot integrity self-check.",
+      "ja": "空きスロットへインポート待機中：{0} · 専用キャッシュバケットを無損失保持し、同スロット CLI 分離バケットを初期化して 4 スロット整合性自己診断を実行します。",
+      "ko": "빈 슬롯 가져오기 대기: {0} · 전용 캐시 버킷을 무손실 유지하고 동일 슬롯 CLI 격리 버킷을 초기화한 뒤 4슬롯 무결성 자체 점검을 수행합니다."
+    },
+    {
+      "zh": "官方客户端原生标识只读观测（不伪造修改：{0}）",
+      "zh-Hant": "官方用戶端原生標識唯讀觀測（不偽造修改：{0}）",
+      "en": "Read-only observation of official client native identifier (never spoofed or altered: {0})",
+      "ja": "公式クライアントのネイティブ識別子を読み取り専用で観測（偽装・変更なし：{0}）",
+      "ko": "공식 클라이언트 네이티브 식별자 읽기 전용 관측(위조·변경 없음: {0})"
     }
   ]
 }

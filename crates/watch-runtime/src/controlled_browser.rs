@@ -829,10 +829,28 @@ where
     cleanup_stale_chromium_singleton_locks(&profile_dir);
     crate::browser_geolocation::enforce_chromium_profile_geolocation_disabled(&profile_dir)?;
 
-    let mut deny_candidates: Vec<PathBuf> = Vec::with_capacity(18);
+    let mut deny_candidates: Vec<PathBuf> = Vec::with_capacity(24);
     for sib_slot in agent_watch_core::account::ACCOUNT_SLOTS {
         if sib_slot != norm_slot {
             deny_candidates.push(slot_profile_dir_path(storage, spec.webcache_ns, sib_slot)?);
+        }
+    }
+    let ns_dir = storage
+        .paths
+        .home
+        .join(".cache/io.darwin.webcache")
+        .join(spec.webcache_ns);
+    if let Ok(entries) = fs::read_dir(&ns_dir) {
+        let active_dir_name = format!("slot-{}", norm_slot.to_ascii_lowercase());
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let fname_str = fname.to_string_lossy();
+            if fname_str.starts_with("slot-") && fname_str != active_dir_name {
+                let p = entry.path();
+                if !deny_candidates.contains(&p) {
+                    deny_candidates.push(p);
+                }
+            }
         }
     }
     deny_candidates.extend([

@@ -1134,6 +1134,42 @@ impl<O: AccountOs> AccountStore<O> {
         Some(Value::Object(snap))
     }
 
+    /// Persist any matching live CLI identity into `slot`'s dedicated CLI bucket before switching
+    /// away and scrubbing unscoped `~/.claude.json`, so subsequent capsule sealing retains the
+    /// outgoing slot's latest CLI OAuth metadata.
+    pub(super) fn sync_outgoing_claude_cli_bucket_before_scrub(
+        &self,
+        slot: &str,
+        desktop_profile_dir: &Path,
+    ) {
+        let expected_uuid = desktop_profile_dir
+            .is_dir()
+            .then(|| inspect_claude_profile(&self.storage, desktop_profile_dir))
+            .and_then(|r| r.account_uuid);
+        let Some(snap) = self
+            .capture_claude_cli_account_snapshot_matching(Some(slot), expected_uuid.as_deref())
+        else {
+            return;
+        };
+        let Some(s_obj) = snap.as_object() else {
+            return;
+        };
+        let Ok(slot_dir) = ensure_claude_slot_cli_bucket_prepared(&self.storage, slot) else {
+            return;
+        };
+        let slot_json_path = slot_dir.join(".claude.json");
+        let mut map = self
+            .read_claude_json_object(&slot_json_path)
+            .unwrap_or_default();
+        map.retain(|k, _| !is_purged_claude_cli_cache_key(k));
+        for &key in Self::CLAUDE_CLI_ACCOUNT_SCOPED_KEYS {
+            if let Some(v) = s_obj.get(key).filter(|v| !v.is_null()) {
+                map.insert(key.to_string(), v.clone());
+            }
+        }
+        let _ = self.storage.atomic_json(&slot_json_path, &Value::Object(map));
+    }
+
     pub(crate) fn read_slot_cli_snapshot(&self, slot: &str) -> Option<Value> {
         if let Ok(Some(meta)) = self.read_slot_meta(slot) {
             if meta.cli_snapshot.is_some() {
@@ -1362,17 +1398,51 @@ pub(crate) fn scrub_default_unscoped_claude_credentials(store: &StateStore) {
             let _ = fs::remove_dir_all(&p);
         }
     }
+}
 
-    if std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .as_deref()
-        == Some(store.paths.home.as_path())
+fn claude_credentials_expires_at(bytes: &[u8]) -> Option<i64> {
+    let doc = serde_json::from_slice::<Value>(bytes).ok()?;
+    doc.pointer("/claudeAiOauth/expiresAt")
+        .or_else(|| doc.get("expiresAt"))
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_f64().map(|f| f as i64))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+}
+
+fn migrate_claude_credentials_file_monotonic(store: &StateStore, src: &Path, dst: &Path) {
+    if store.guarded(src).is_err()
+        || !fs::symlink_metadata(src).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
     {
-        let _ = std::process::Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", "Claude Code-credentials"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        return;
+    }
+    let Ok(Some(src_bytes)) = store.read_bytes(src, 256 * 1024) else {
+        return;
+    };
+    let Ok(src_doc) = serde_json::from_slice::<Value>(&src_bytes) else {
+        return;
+    };
+    if !src_doc.is_object() {
+        return;
+    }
+    let should_write = if dst.is_file() && store.guarded(dst).is_ok() {
+        match store.read_bytes(dst, 256 * 1024) {
+            Ok(Some(dst_bytes)) => match (
+                claude_credentials_expires_at(&src_bytes),
+                claude_credentials_expires_at(&dst_bytes),
+            ) {
+                (Some(s_exp), Some(d_exp)) => s_exp > d_exp,
+                (Some(_), None) => true,
+                _ => dst_bytes.len() <= 2,
+            },
+            _ => true,
+        }
+    } else {
+        true
+    };
+    if should_write {
+        let _ = store.atomic_bytes(dst, &src_bytes, 0o600);
     }
 }
 
@@ -1559,29 +1629,30 @@ pub fn ensure_claude_slot_cli_bucket_prepared(store: &StateStore, slot: &str) ->
                 let _ = copy_regular_tree_readonly(&src_statsig, &dst_statsig);
             }
 
-            let dst_claude_json = target_slot_dir.join(".claude.json");
-            if !dst_claude_json.exists() {
-                let outer_json = store.paths.home.join(".claude.json");
-                if outer_json.is_file() && store.guarded(&outer_json).is_ok() {
-                    if let Ok(Some(bytes)) = store.read_bytes(&outer_json, 2 * 1024 * 1024) {
-                        if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
-                            if let Some(obj) = doc.as_object_mut() {
-                                let active_prof = store.paths.active();
-                                let expected_a_uuid = active_prof
-                                    .is_dir()
-                                    .then(|| inspect_claude_profile(store, &active_prof))
-                                    .and_then(|r| r.account_uuid);
-                                let outer_uuid = obj
-                                    .get("oauthAccount")
-                                    .and_then(|oa| oa.get("accountUuid"))
-                                    .or_else(|| obj.get("accountUuid"))
-                                    .and_then(Value::as_str);
-                                let uuid_conflict = match (expected_a_uuid.as_deref(), outer_uuid) {
-                                    (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => {
-                                        !a.trim().eq_ignore_ascii_case(b.trim())
-                                    }
-                                    _ => false,
-                                };
+            let active_prof = store.paths.active();
+            let expected_a_uuid = active_prof
+                .is_dir()
+                .then(|| inspect_claude_profile(store, &active_prof))
+                .and_then(|r| r.account_uuid);
+            let outer_json = store.paths.home.join(".claude.json");
+            let mut uuid_conflict = false;
+            if outer_json.is_file() && store.guarded(&outer_json).is_ok() {
+                if let Ok(Some(bytes)) = store.read_bytes(&outer_json, 2 * 1024 * 1024) {
+                    if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
+                        if let Some(obj) = doc.as_object_mut() {
+                            let outer_uuid = obj
+                                .get("oauthAccount")
+                                .and_then(|oa| oa.get("accountUuid"))
+                                .or_else(|| obj.get("accountUuid"))
+                                .and_then(Value::as_str);
+                            uuid_conflict = match (expected_a_uuid.as_deref(), outer_uuid) {
+                                (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => {
+                                    !a.trim().eq_ignore_ascii_case(b.trim())
+                                }
+                                _ => false,
+                            };
+                            let dst_claude_json = target_slot_dir.join(".claude.json");
+                            if !dst_claude_json.exists() {
                                 if uuid_conflict {
                                     for &k in CLAUDE_CLI_SCOPED_IDENTITY_KEYS {
                                         if !matches!(k, "userID" | "machineID") {
@@ -1596,14 +1667,38 @@ pub fn ensure_claude_slot_cli_bucket_prepared(store: &StateStore, slot: &str) ->
                     }
                 }
             }
+            if !uuid_conflict {
+                let dst_creds = target_slot_dir.join(".credentials.json");
+                migrate_claude_credentials_file_monotonic(
+                    store,
+                    &default_dir.join(".credentials.json"),
+                    &dst_creds,
+                );
+                if let Some(ws1) = legacy_switcher_cli_workspace_dir(&store.paths.home, "A") {
+                    migrate_claude_credentials_file_monotonic(
+                        store,
+                        &ws1.join(".credentials.json"),
+                        &dst_creds,
+                    );
+                }
+            }
             let _ = store.atomic_bytes(&marker, b"1\n", 0o600);
             scrub_default_unscoped_claude_credentials(store);
         }
-    } else if !target_slot_dir.join("projects").exists() {
+    } else {
         if let Some(ws_dir) = legacy_switcher_cli_workspace_dir(&store.paths.home, slot) {
-            let ws_projects = ws_dir.join("projects");
-            if ws_projects.is_dir() && store.guarded(&ws_projects).is_ok() {
-                let _ = copy_regular_tree_readonly(&ws_projects, &target_slot_dir.join("projects"));
+            if !target_slot_dir.join("projects").exists() {
+                let ws_projects = ws_dir.join("projects");
+                if ws_projects.is_dir() && store.guarded(&ws_projects).is_ok() {
+                    let _ = copy_regular_tree_readonly(&ws_projects, &target_slot_dir.join("projects"));
+                }
+            }
+            if !target_slot_dir.join(".credentials.json").exists() {
+                migrate_claude_credentials_file_monotonic(
+                    store,
+                    &ws_dir.join(".credentials.json"),
+                    &target_slot_dir.join(".credentials.json"),
+                );
             }
         }
     }

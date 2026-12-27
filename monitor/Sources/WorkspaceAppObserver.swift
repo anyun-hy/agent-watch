@@ -46,8 +46,7 @@ struct WorkspaceDesktopPresence: Equatable {
 
     func containsChatGPT() -> Bool {
         processes.values.contains { entry in
-            entry.bundle == "com.openai.chat" ||
-                (entry.bundle == "com.openai.codex" && entry.bundleName?.lowercased() == "chatgpt.app")
+            entry.bundle == "com.openai.chat" || entry.bundle == "com.openai.codex"
         }
     }
 

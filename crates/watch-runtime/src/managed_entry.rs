@@ -177,15 +177,13 @@ impl DesktopManagedEntrySpec {
                 rels.extend([
                     "Library/Application Support/Codex",
                     "Library/Application Support/ChatGPT",
+                    "Library/Application Support/com.openai.chat",
+                    "Library/WebKit/com.openai.chat",
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
+                    ".cache/io.darwin.webcache/openai-legacy",
                     ".cache/io.darwin.webcache/antigravity",
                 ]);
-                // Symmetric 4-slot isolation: allow only the target slot's `~/.cache/io.darwin.webcache/claude/<a..d>`
-                // and block the other 3 sibling CLI buckets + 3 sibling controlled-browser cookie containers.
-                // Only `ClaudeCli` (which runs under per-slot `CLAUDE_CONFIG_DIR`) blocks unscoped `~/.claude/*`
-                // and `~/.claude.json`; `ClaudeDesktop` reads `~/.claude.json` and `~/.claude/*` directly (already
-                // physically swapped per slot during account switch) and must not hit Seatbelt EPERM after launch.
                 let cur_slot = explicit_slot
                     .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
                     .map(str::to_owned)
@@ -234,6 +232,26 @@ impl DesktopManagedEntrySpec {
                     ".cache/io.darwin.webcache/claude",
                     ".cache/io.darwin.webcache/antigravity",
                 ]);
+                if matches!(target, LaunchTarget::CodexDesktop | LaunchTarget::CodexCli) {
+                    rels.extend([
+                        "Library/Application Support/com.openai.chat",
+                        "Library/WebKit/com.openai.chat",
+                    ]);
+                }
+                let bundle_mode_active = (|| -> Option<bool> {
+                    let paths = crate::storage::Paths::new(home).ok()?;
+                    let st = crate::storage::StateStore::new(paths);
+                    Some(
+                        crate::accounts::chatgpt_bundle::read_bundle_state(&st)
+                            .active_slot
+                            .is_some()
+                            || home.join(".codex/auth.json").is_file()
+                            || crate::accounts::chatgpt::Slot::ALL
+                                .into_iter()
+                                .any(|s| crate::accounts::chatgpt_bundle::has_saved_bundle(&st, s)),
+                    )
+                })()
+                .unwrap_or(false);
                 let cur_openai_slot = explicit_slot
                     .filter(|s| agent_watch_core::account::is_valid_account_slot(s))
                     .map(str::to_owned)
@@ -250,6 +268,15 @@ impl DesktopManagedEntrySpec {
                             })
                     })
                     .unwrap_or_else(|| "A".to_string());
+                for (slot_label, legacy_rel) in [
+                    ("B", ".cache/io.darwin.webcache/openai-legacy/p1"),
+                    ("C", ".cache/io.darwin.webcache/openai-legacy/p2"),
+                    ("D", ".cache/io.darwin.webcache/openai-legacy/p3"),
+                ] {
+                    if bundle_mode_active || slot_label != cur_openai_slot {
+                        rels.push(legacy_rel);
+                    }
+                }
                 for slot_label in agent_watch_core::account::ACCOUNT_SLOTS {
                     if slot_label != cur_openai_slot {
                         if let Some(browser_dir) =
@@ -274,8 +301,11 @@ impl DesktopManagedEntrySpec {
                     ".cache/io.darwin.webcache/claude",
                     "Library/Application Support/Codex",
                     "Library/Application Support/ChatGPT",
+                    "Library/Application Support/com.openai.chat",
+                    "Library/WebKit/com.openai.chat",
                     ".codex",
                     ".cache/io.darwin.webcache/openai",
+                    ".cache/io.darwin.webcache/openai-legacy",
                 ]);
                 let (active_agy_slot, all_agy_slots) =
                     crate::accounts::antigravity::slot_context_for_home(home);

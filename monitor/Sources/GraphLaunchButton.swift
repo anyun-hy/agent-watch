@@ -37,7 +37,7 @@ enum GraphLaunchTarget: Equatable {
             case .claude:
                 return process.kind == "desktop-main"
             case .chatgpt:
-                return ["chatgpt-desktop-main", "openai-desktop-main"].contains(process.kind)
+                return ["chatgpt-desktop-main", "openai-desktop-main", "codex-desktop-main"].contains(process.kind)
             case .antigravity:
                 return ["antigravity-desktop-main", "antigravity-ide-desktop-main"].contains(process.kind)
             }

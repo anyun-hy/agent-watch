@@ -240,12 +240,17 @@ pub(crate) fn secondary_root_for_slot(store: &StateStore, slot: Slot) -> Option<
 }
 
 pub struct Profile {
+    logical_slot: Slot,
     slot: Slot,
     secondary_root: Option<PathBuf>,
 }
 
 impl Profile {
-    pub(crate) fn prepare(store: &StateStore, slot: Slot) -> Result<Self> {
+    pub(crate) fn logical_slot(&self) -> Slot {
+        self.logical_slot
+    }
+
+    pub(crate) fn prepare(store: &StateStore, logical_slot: Slot) -> Result<Self> {
         let bundle_mode = crate::accounts::chatgpt_bundle::read_bundle_state(store)
             .active_slot
             .is_some()
@@ -256,7 +261,7 @@ impl Profile {
         let slot = if bundle_mode {
             Slot::A
         } else {
-            selection(store)?.map_or(slot, |s| s.physical_slot(slot))
+            selection(store)?.map_or(logical_slot, |s| s.physical_slot(logical_slot))
         };
         let secondary_root = secondary_root_for_slot(store, slot);
         if let Some(ref root) = secondary_root {
@@ -264,6 +269,7 @@ impl Profile {
             store.private_dir(&root.join("user-data"))?;
         }
         Ok(Self {
+            logical_slot,
             slot,
             secondary_root,
         })
@@ -325,11 +331,9 @@ fn status_receipt<R: ReadRunner>(
             && crate::accounts::chatgpt_bundle::has_saved_bundle(store, cur_slot)
             && crate::accounts::chatgpt_bundle::read_bundle_metadata(store, cur_slot)
                 .is_some_and(|m| {
-                    agent_watch_core::account::is_distinct_account_identity(
-                        None,
-                        m.email.as_deref(),
-                        None,
-                        active_auth.email.as_deref(),
+                    crate::accounts::chatgpt_bundle::is_distinct_openai_meta_vs_live(
+                        &m,
+                        &active_auth,
                     )
                 })
     });
@@ -491,22 +495,40 @@ fn status_receipt<R: ReadRunner>(
     let (app_version, build_version) = {
         let snapshot = crate::target_discovery::DiscoveryHandle::for_home(&store.paths.home)
             .refresh(runner, crate::native::now());
-        match snapshot.select(
-            agent_watch_core::processes::LaunchTarget::ChatgptDesktop,
-            None,
-        ) {
-            Ok(record) => (
+        let resolved_record = snapshot
+            .chatgpt_account_target()
+            .ok()
+            .and_then(|(t, path)| {
+                snapshot
+                    .targets
+                    .iter()
+                    .find(|r| r.target == t && r.entry_path == path && r.valid())
+            })
+            .or_else(|| {
+                snapshot
+                    .select(agent_watch_core::processes::LaunchTarget::ChatgptDesktop, None)
+                    .ok()
+            })
+            .or_else(|| {
+                snapshot
+                    .select(agent_watch_core::processes::LaunchTarget::CodexDesktop, None)
+                    .ok()
+            });
+        match resolved_record {
+            Some(record) => (
                 record.app_version.clone().unwrap_or_default(),
                 record.build_version.clone().unwrap_or_default(),
             ),
-            Err(_) => (String::new(), String::new()),
+            None => (String::new(), String::new()),
         }
     };
+    let recovery_required =
+        crate::accounts::chatgpt_bundle::has_pending_chatgpt_switch_journal(store);
     Ok(
-        json!({"schema":1, "product":"chatgpt", "selected": selected, "current": current, "recovery_required":false,
+        json!({"schema":1, "product":"chatgpt", "selected": selected, "current": current, "recovery_required":recovery_required,
         "active_unassigned": active_unassigned,
         "login_checked":login.is_some() || active_auth.login_state == "logged_in", "app_version": app_version, "build_version": build_version, "accounts":accounts,
-        "detail":"统一白名单凭据包切号：自动回写旋转令牌，A–D 四槽独立设备标识与会话硬隔离。"}),
+        "detail":"统一白名单凭据包切号：Codex 桌面与 CLI 同槽同号同步、自动回写旋转令牌与会话硬隔离。"}),
     )
 }
 

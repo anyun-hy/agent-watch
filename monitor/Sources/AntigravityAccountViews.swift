@@ -535,7 +535,7 @@ struct AntigravityAccountPanel: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(refreshing || store.busy)
-                .help(tr("静默核对本机当前登录账号、Antigravity / Antigravity IDE state.vscdb 与独立设备指纹（零钥匙串弹窗）"))
+                .help(tr("静默核对本机当前登录账号、Antigravity / Antigravity IDE state.vscdb 与 agy 同步状态（零钥匙串弹窗）"))
 
                 Button {
                     showHealthSheet = true
@@ -622,7 +622,7 @@ struct AntigravityAccountPanel: View {
                         Text(tr("检测到本机已登录新账号 · 待归槽"))
                             .font(WatchTypography.captionStrong)
                             .foregroundStyle(p.text)
-                        Text(tr("本机当前登录「\(unassigned.email)」（来源：\(unassigned.source)），各已存档字母槽位均受保护未覆盖；可一键加密归入槽位 \(targetSlot) 并分配独立设备指纹。"))
+                        Text(tr("本机当前登录「\(unassigned.email)」（来源：\(unassigned.source)），各已存档字母槽位均受保护未覆盖；可一键加密归入槽位 \(targetSlot)。"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -646,7 +646,7 @@ struct AntigravityAccountPanel: View {
                                 Image(systemName: "checkmark.shield.fill")
                                     .font(.system(size: 11))
                             }
-                            Text(tr(savingCurrent ? "正在归档入槽…" : "导入空槽 \(targetSlot)（分配独立设备指纹）"))
+                            Text(tr(savingCurrent ? "正在归档入槽…" : "导入空槽 \(targetSlot)"))
                                 .font(WatchTypography.captionStrong)
                         }
                     }
@@ -686,7 +686,7 @@ struct AntigravityAccountPanel: View {
                     Text(tr("检测到 Cockpit Tools 存有 \(info.count) 个账号可直接无损导入"))
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.text)
-                    Text(tr("自动按序分配大写字母槽位（A、B、C…）、按邮箱无损去重合并令牌并生成槽位独立设备指纹，原工具目录保持只读零改动。"))
+                    Text(tr("自动按序分配大写字母槽位（A、B、C…）并按邮箱无损去重合并令牌，原工具目录保持只读零改动。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1059,14 +1059,11 @@ private struct AntigravitySlotCard: View {
         return tr("空槽位 · 待绑定新账号")
     }
 
-    private var fingerprintDisplay: String {
-        if !slot.device_id_short.isEmpty {
-            return "fp:\(slot.device_id_short)"
-        }
+    private var authScopeDisplay: String {
         if slot.stored {
-            return tr("fp:已隔离")
+            return slot.unified_oauth ? tr("统一授权") : tr("传统令牌")
         }
-        return tr("fp:待分配")
+        return tr("待授权")
     }
 
     private var credentialBucketStatus: (text: String, color: Color) {
@@ -1142,12 +1139,12 @@ private struct AntigravitySlotCard: View {
                 let bucket = credentialBucketStatus
                 let cliInfo = agySyncStatus
                 HStack(spacing: 6) {
-                    Text(fingerprintDisplay)
-                        .font(WatchTypography.monoSmall.weight(.medium))
+                    Text(authScopeDisplay)
+                        .font(WatchTypography.small.weight(.medium))
                         .foregroundStyle(hasAccountIdentity ? p.text : p.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .help(tr("本槽位独立设备指纹（telemetry.machineId / sqmId / devDeviceId / serviceMachineId）"))
+                        .help(tr("本槽位授权模式（统一授权支持桌面端、IDE 与 agy CLI 三端同号；原生设备标识保持只读不变）"))
 
                     Text("·")
                         .font(WatchTypography.small)
@@ -1376,7 +1373,7 @@ private struct AntigravitySlotCard: View {
             }
             .buttonStyle(WatchSoftAccentButtonStyle(p: p))
             .disabled(isBusy)
-            .help(tr("先核验环境门禁，通过后原子替换槽位 \(slot.slot) 凭据与独立设备指纹，最后受控启动 Antigravity"))
+            .help(tr("先核验环境门禁，通过后原子替换槽位 \(slot.slot) 三端凭据并受控启动 Antigravity"))
 
             Button {
                 onSwitchAndLaunchClient(slot.slot, .ide, false)
@@ -1390,7 +1387,7 @@ private struct AntigravitySlotCard: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(isBusy)
-            .help(tr("先核验环境门禁，通过后原子替换槽位 \(slot.slot) 凭据与独立设备指纹，最后受控启动 Antigravity IDE"))
+            .help(tr("先核验环境门禁，通过后原子替换槽位 \(slot.slot) 三端凭据并受控启动 Antigravity IDE"))
 
             Button {
                 onSwitchQuietly(slot.slot, false)
@@ -1409,7 +1406,7 @@ private struct AntigravitySlotCard: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(isBusy)
-            .help(tr("后台原子替换槽位 \(slot.slot) 登录凭据、state.vscdb、agy 令牌与独立设备指纹（不重启桌面端）"))
+            .help(tr("后台原子替换槽位 \(slot.slot) 登录凭据、state.vscdb 与 agy 令牌（不重启客户端）"))
         } else {
             Button {
                 onStartOAuthLogin(slot)
