@@ -202,7 +202,9 @@ impl SessionStore {
         if processes.iter().any(|p| !p.has_verified_audit_token()) { return Ok(()); }
         let any_bound_alive = match Self::channel_processes(&value)? {
             Some(bound) => {
-                let alive = bound.iter().any(|p| processes.contains(p));
+                let alive = bound
+                    .iter()
+                    .any(|p| processes.iter().any(|live| live == p || live.same_verified_kernel_identity(p)));
                 if alive
                     && value.extra.contains_key(CHANNEL_PROCESSES_KEY)
                     && bound == processes
@@ -210,6 +212,16 @@ impl SessionStore {
                     && value.launcher.is_none()
                     && !value.extra.contains_key(session::GROUP_KEY)
                 {
+                    return Ok(());
+                }
+                // An inventory sampled just before a fresh launch cannot yet list
+                // the newly bound PIDs; keep the freshly bound session for the
+                // prearm TTL instead of ending it, and let later inventories decide.
+                let freshly_bound = value.state == Phase::Active
+                    && value.bound_at.is_some_and(|at| {
+                        now.is_finite() && at.is_finite() && (0.0..=PREARMED_LAUNCH_TTL).contains(&(now - at))
+                    });
+                if !alive && freshly_bound {
                     return Ok(());
                 }
                 alive

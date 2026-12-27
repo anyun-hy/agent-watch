@@ -3317,7 +3317,9 @@ impl ChannelSupervisor {
         if let Some(session) = current.as_ref() {
             if session.state == Phase::Ended { return Ok(None); }
             if let Some(bound) = SessionStore::channel_processes(session)? {
-                if !bound.iter().any(|p| track.processes.contains(p)) {
+                if !bound.iter().any(|p| {
+                    track.processes.iter().any(|live| live == p || live.same_verified_kernel_identity(p))
+                }) {
                     return Ok(None);
                 }
             } else if !track.processes.is_empty() && !session.desktop_members()?.iter().any(|d|
