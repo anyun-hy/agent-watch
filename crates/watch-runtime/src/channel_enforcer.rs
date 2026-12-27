@@ -561,7 +561,13 @@ struct EnforcerInner {
     next_trace_seq: u64,
     next_receipt_seq: AtomicU64,
     strict_peer_verification: bool,
+    pending_admission_wait: Duration,
 }
+
+/// Upper bound on gateway connections concurrently parked by the pending-admission wait,
+/// so a misbehaving client cannot exhaust gateway workers while its family is unverified.
+const MAX_PENDING_ADMISSION_WAITERS: u64 = 8;
+static PENDING_ADMISSION_WAITERS: AtomicU64 = AtomicU64::new(0);
 
 impl EnforcerInner {
     fn wake_lease_watchdog(&self) {
@@ -664,6 +670,7 @@ impl LocalTunnelEnforcer {
                 next_trace_seq: 1,
                 next_receipt_seq: AtomicU64::new(1),
                 strict_peer_verification: false,
+                pending_admission_wait: Duration::ZERO,
             })),
             next_flow_id: Arc::new(AtomicU64::new(1)),
             gateway_budget: Arc::new(GatewayBudget::default()),
@@ -1004,6 +1011,55 @@ impl LocalTunnelEnforcer {
         guard.clock = Some(Arc::new(clock));
         guard.wake_lease_watchdog();
         Ok(())
+    }
+
+    /// Lets a connection arriving while its family permit is `PendingVerification`
+    /// wait (zero bytes forwarded) up to `wait` for the supervisor to attribute the
+    /// freshly launched managed process and issue a permit. Defaults to zero (reject
+    /// immediately); revoked permits, local revokes, transition holds and inactive
+    /// interception are never waited on.
+    pub fn set_pending_admission_wait(&self, wait: Duration) -> Result<()> {
+        let mut guard = self.lock()?;
+        guard.pending_admission_wait = wait;
+        Ok(())
+    }
+
+    fn await_pending_admission(&self, family: &str) {
+        let wait = match self.lock() {
+            Ok(guard) => guard.pending_admission_wait,
+            Err(_) => return,
+        };
+        if wait.is_zero() {
+            return;
+        }
+        if PENDING_ADMISSION_WAITERS.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING_ADMISSION_WAITERS {
+            PENDING_ADMISSION_WAITERS.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            let still_pending = match self.lock() {
+                Ok(mut guard) => {
+                    let healthy = guard.interception_active
+                        && guard.direct_fallback_blocked
+                        && guard.upstream_healthy
+                        && guard.active_transition_hold_reason().is_none();
+                    healthy
+                        && guard.families.get(family).is_some_and(|state| {
+                            state.local_revoke_reason.is_none()
+                                && state.command.as_ref().is_some_and(|cmd| {
+                                    cmd.permit.state == ChannelPermitState::PendingVerification
+                                })
+                        })
+                }
+                Err(_) => false,
+            };
+            if !still_pending || Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        PENDING_ADMISSION_WAITERS.fetch_sub(1, Ordering::AcqRel);
     }
 
     pub fn set_receipt_event_sink<F>(&self, sink: F) -> Result<()>
@@ -2778,6 +2834,8 @@ impl LocalTunnelEnforcer {
                 "受控通道禁止直连 DNS (53/853)，已拦截并阻断",
             ));
         }
+
+        self.await_pending_admission(family);
 
         let (
             dial_checked_at,

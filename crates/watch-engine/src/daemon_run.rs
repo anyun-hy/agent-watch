@@ -1507,6 +1507,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     );
     let enforcer = Arc::new(LocalTunnelEnforcer::new(boot_id.clone()));
     enforcer.set_clock(native::now)?;
+    enforcer.set_pending_admission_wait(std::time::Duration::from_secs(6))?;
     enforcer.set_diagnostics(diagnostics.clone())?;
     enforcer.set_event_store(storage.clone())?;
     enforcer.set_strict_peer_verification(activate_local_interception);
