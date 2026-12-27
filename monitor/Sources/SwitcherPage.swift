@@ -283,8 +283,8 @@ struct SwitcherPage: View {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
                 NSWorkspace.shared.open(url)
             }
-        } else if let browserRow = qs.locationDriftRows.first(where: { $0.id == "browser_location" }) {
-            let targetURL = browserRow.settings_url ?? "chrome://settings/content/location"
+        } else if let browserRow = qs.locationDriftRows.first(where: { $0.id == "browser_location" }),
+                  let targetURL = browserRow.settings_url {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(targetURL, forType: .string)
         }
@@ -2469,8 +2469,8 @@ struct EnvironmentCheckTile: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.mini)
                         }
-                        if !stale, row.id == "browser_location", (row.state == "fail" || row.state == "warn") {
-                            let targetURL = row.settings_url ?? "chrome://settings/content/location"
+                        if !stale, row.id == "browser_location", (row.state == "fail" || row.state == "warn"),
+                           let targetURL = row.settings_url {
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(targetURL, forType: .string)

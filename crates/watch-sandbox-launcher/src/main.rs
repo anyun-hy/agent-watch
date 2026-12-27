@@ -439,6 +439,10 @@ fn stage_bypass_warning_shims_in_root(
     };
     ensure_private_owned_dir_0700(&shim_dir, uid, "shim")?;
     ensure_private_owned_dir_0700(&oauth_dir, uid, "oauth browser profile")?;
+    agent_watch_runtime::browser_geolocation::enforce_chromium_profile_geolocation_disabled(
+        &oauth_dir,
+    )
+    .map_err(|_| "failed to lock oauth browser profile geolocation".to_string())?;
     let oauth_dir_str = oauth_dir
         .to_str()
         .filter(|s| {

@@ -369,10 +369,9 @@ struct FirstRunView: View {
         }) == true
     }
 
-    private var browserLocationSettingsURL: String {
+    private var browserLocationSettingsURL: String? {
         switcher.currentPolicyEvaluation?.rows.first(where: { $0.id == "browser_location" })?.settings_url
             ?? switcher.currentEnvironment?.rows.first(where: { $0.id == "browser_location" })?.settings_url
-            ?? "chrome://settings/content/location"
     }
 
     @ViewBuilder
@@ -393,10 +392,10 @@ struct FirstRunView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }
-            if forBrowserLocation {
+            if forBrowserLocation, let settingsURL = browserLocationSettingsURL {
                 Button {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(browserLocationSettingsURL, forType: .string)
+                    NSPasteboard.general.setString(settingsURL, forType: .string)
                     copiedBrowserGeoURL = true
                 } label: {
                     Label(

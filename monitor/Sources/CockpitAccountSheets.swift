@@ -2825,9 +2825,8 @@ struct MandatoryLaunchPreflightSheet: View {
                             .controlSize(.mini)
                         }
 
-                        if browserLocationBlocked {
+                        if browserLocationBlocked, let url = browserLocationRow?.settings_url {
                             Button(tr(copiedBrowserLocationURL ? "已复制定位地址" : "复制浏览器定位设置")) {
-                                let url = browserLocationRow?.settings_url ?? "chrome://settings/content/location"
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(url, forType: .string)
                                 copiedBrowserLocationURL = true
