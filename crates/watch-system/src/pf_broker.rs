@@ -4056,8 +4056,8 @@ mod tests {
 
     #[test]
     fn tun_broker_requires_root_pinned_hash_and_validates_batch_probe_boundaries() {
-        let ok_probe = r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":20001}],"outbounds":[{"type":"vless","tag":"JP-Tunnel-01"}]}"#;
-        assert!(validate_batch_probe_config_json(ok_probe, Some(20001)).is_ok());
+        let ok_probe = r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":19001}],"outbounds":[{"type":"vless","tag":"JP-Tunnel-01"}]}"#;
+        assert!(validate_batch_probe_config_json(ok_probe, Some(19001)).is_ok());
 
         let bad_tun = r#"{"inbounds":[{"type":"tun","interface_name":"utun9"}],"outbounds":[]}"#;
         assert_eq!(
@@ -4066,9 +4066,9 @@ mod tests {
         );
 
         let bad_wildcard =
-            r#"{"inbounds":[{"type":"mixed","listen":"0.0.0.0","listen_port":20001}],"outbounds":[]}"#;
+            r#"{"inbounds":[{"type":"mixed","listen":"0.0.0.0","listen_port":19001}],"outbounds":[]}"#;
         assert_eq!(
-            validate_batch_probe_config_json(bad_wildcard, Some(20001)),
+            validate_batch_probe_config_json(bad_wildcard, Some(19001)),
             Err("inbound_must_bind_loopback")
         );
 
@@ -4076,24 +4076,31 @@ mod tests {
             r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":80}],"outbounds":[]}"#;
         assert_eq!(
             validate_batch_probe_config_json(bad_priv_port, Some(80)),
-            Err("inbound_port_privileged_or_invalid")
+            Err("inbound_port_outside_controlled_batch_pool")
         );
 
-        let bad_endpoints = r#"{"endpoints":[{"type":"wireguard"}],"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":20001}]}"#;
+        let bad_out_of_pool_port =
+            r#"{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":20001}],"outbounds":[{"type":"vless","tag":"JP-Tunnel-01"}]}"#;
         assert_eq!(
-            validate_batch_probe_config_json(bad_endpoints, Some(20001)),
+            validate_batch_probe_config_json(bad_out_of_pool_port, Some(20001)),
+            Err("inbound_port_outside_controlled_batch_pool")
+        );
+
+        let bad_endpoints = r#"{"endpoints":[{"type":"wireguard"}],"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":19001}]}"#;
+        assert_eq!(
+            validate_batch_probe_config_json(bad_endpoints, Some(19001)),
             Err("disallowed_top_level_key")
         );
 
-        let bad_experimental = r#"{"experimental":{"clash_api":{"external_controller":"0.0.0.0:9090"}},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":20001}]}"#;
+        let bad_experimental = r#"{"experimental":{"clash_api":{"external_controller":"0.0.0.0:9090"}},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":19001}]}"#;
         assert_eq!(
-            validate_batch_probe_config_json(bad_experimental, Some(20001)),
+            validate_batch_probe_config_json(bad_experimental, Some(19001)),
             Err("disallowed_top_level_key")
         );
 
-        let bad_log_output = r#"{"log":{"level":"error","output":"/tmp/pwn.log"},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":20001}]}"#;
+        let bad_log_output = r#"{"log":{"level":"error","output":"/tmp/pwn.log"},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":19001}]}"#;
         assert_eq!(
-            validate_batch_probe_config_json(bad_log_output, Some(20001)),
+            validate_batch_probe_config_json(bad_log_output, Some(19001)),
             Err("log_output_path_forbidden")
         );
 

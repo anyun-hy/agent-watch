@@ -1684,12 +1684,18 @@ mod tests {
         assert!(is_emergency_pf_request(
             &crate::pf_broker::GatewayPfRequest::ReleaseAll
         ));
-        assert!(!is_emergency_pf_request(
+        assert!(is_emergency_pf_request(
             &crate::pf_broker::GatewayPfRequest::InspectAndRenew { renew_lease: true }
         ));
         assert!(is_emergency_vault_request(
             &crate::pf_broker::GatewayVaultRequest::RestoreAllToUser {
                 restore_user_key_path: None
+            }
+        ));
+        assert!(!is_emergency_vault_request(
+            &crate::pf_broker::GatewayVaultRequest::SyncSlotDirectoryFreeze {
+                freeze_dirs: Vec::new(),
+                unfreeze_dirs: Vec::new(),
             }
         ));
         assert!(is_emergency_tun_request(
