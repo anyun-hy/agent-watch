@@ -4,6 +4,10 @@
 set -euo pipefail
 
 SING_BOX_VERSION="${SING_BOX_VERSION:-1.11.15}"
+PINNED_SING_BOX_VERSION="1.11.15"
+# Official GitHub Release asset digest for sing-box-1.11.15-darwin-arm64.tar.gz.
+# Upstream v1.11.15 publishes no checksums.txt asset.
+PINNED_SING_BOX_ARCHIVE_SHA256="079a6b2acac2dd418c70757c46e290f2fad12f7b60c878af6038aebb560ee988"
 OUTPUT=""
 
 while [[ $# -gt 0 ]]; do
@@ -37,6 +41,9 @@ curl -fsSL --retry 3 --retry-delay 2 "${BASE_URL}/${ARCHIVE_NAME}" -o "${TMP_DIR
 
 # Verify archive checksum against official release checksums.txt and/or
 # caller-pinned CW_VPN_CORE_ARCHIVE_SHA256. Fail closed if neither verifies it.
+if [[ -z "${CW_VPN_CORE_ARCHIVE_SHA256:-}" && "$SING_BOX_VERSION" == "$PINNED_SING_BOX_VERSION" ]]; then
+  CW_VPN_CORE_ARCHIVE_SHA256="$PINNED_SING_BOX_ARCHIVE_SHA256"
+fi
 ACTUAL_SHA=$(/usr/bin/shasum -a 256 "${TMP_DIR}/${ARCHIVE_NAME}" | /usr/bin/awk '{print $1}')
 VERIFIED_SHA=0
 if [[ -n "${CW_VPN_CORE_ARCHIVE_SHA256:-}" ]]; then
