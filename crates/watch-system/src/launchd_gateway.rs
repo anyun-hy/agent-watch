@@ -35,7 +35,7 @@ const MAX_ADMIN_PAYLOAD: usize = 1024;
 const MAX_STRUCTURED_IPC_PAYLOAD: usize = 256 * 1024;
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
 const NORMAL_WORKER_POOL_CAP: usize = 8;
-const PROBE_WORKER_POOL_CAP: usize = 4;
+const PROBE_WORKER_POOL_CAP: usize = 8;
 const EMERGENCY_WORKER_POOL_CAP: usize = 16;
 pub const BUNDLED_APP_ENGINE_PATH: &str =
     "/Applications/Agent Watch.app/Contents/Resources/watch-engine";

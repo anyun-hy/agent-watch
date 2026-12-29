@@ -499,8 +499,12 @@ fn resolve_effective_pf_target_state(
         }
     } else {
         let (maybe_utun, lan) = resolve_kernel_tunnel_and_lan_interfaces().unwrap_or((None, None));
-        let tunnel_ready = verify_pf_external_tunnel_prerequisites(store, config, now).is_ok();
-        Ok((maybe_utun, lan, requested_cutoff, tunnel_ready, None))
+        let (tunnel_ready, prereq_err) =
+            match verify_pf_external_tunnel_prerequisites(store, config, now) {
+                Ok(_) => (true, None),
+                Err(err) => (false, Some(err.code)),
+            };
+        Ok((maybe_utun, lan, requested_cutoff, tunnel_ready, prereq_err))
     }
 }
 

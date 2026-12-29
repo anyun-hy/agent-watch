@@ -125,6 +125,7 @@ pub struct SnapshotPublisher<R: ReadRunner> {
     last_network_retry: Option<std::time::Instant>,
     last_activity: Value,
     last_traffic_event: Option<std::time::Instant>,
+    last_tracked_targets: Option<(Vec<Target>, bool)>,
 }
 
 /// Retry one incomplete network round early, but rate-limit repeated failures
@@ -169,6 +170,7 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             last_network_retry: None,
             last_activity: json!({}),
             last_traffic_event: None,
+            last_tracked_targets: None,
         })
     }
 
@@ -262,7 +264,15 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             .flatten()
             .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
             .collect();
-        leases.save_tracked(&processes.targets, processes.complete)?;
+        if processes.complete
+            && self
+                .last_tracked_targets
+                .as_ref()
+                .is_none_or(|(prev, prev_complete)| !*prev_complete || prev != &processes.targets)
+        {
+            leases.save_tracked(&processes.targets, processes.complete)?;
+            self.last_tracked_targets = Some((processes.targets.clone(), processes.complete));
+        }
         if refresh {
             let identities = processes
                 .targets

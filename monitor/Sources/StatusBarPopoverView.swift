@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Pure vector emblem for Agent Watch ("Prism Shield & AI Core"):
-/// A symmetric faceted Seatbelt security shield housing a 4-point AI sentinel star.
+/// A symmetric faceted PF security shield housing a 4-point AI sentinel star.
 struct AnyunApexMark: View {
     var size: CGFloat = 18
     var color: Color = .primary
@@ -19,7 +19,7 @@ struct AnyunApexMark: View {
                 CGPoint(x: ox + x * scale, y: oy + y * scale)
             }
 
-            // 1. Symmetric Seatbelt shield silhouette
+            // 1. Symmetric PF shield silhouette
             var shield = Path()
             shield.move(to: pt(32.0, 6.0))
             shield.addCurve(
@@ -187,7 +187,7 @@ private struct PopoverPillButtonStyle: ButtonStyle {
 }
 
 /// High-density Engineer menu bar popover projecting live authoritative protection,
-/// egress, tunnel, Seatbelt `:1023`, and 4-slot AI telemetry from `MonitorStore` and `SwitcherStore`.
+/// egress, tunnel, PF dual-anchor, and 4-slot AI telemetry from `MonitorStore` and `SwitcherStore`.
 /// Never introduces separate policy decisions or polling loops.
 struct StatusBarPopoverView: View {
     @ObservedObject var store: MonitorStore
@@ -570,7 +570,7 @@ struct StatusBarPopoverView: View {
                         .font(.system(size: 9, weight: .semibold))
                 }
                 Text(tr(switcher.releasingPfLock ? "解锁中…" : "解除 PF 锁"))
-                    .font(WatchTypography.custom(10.5, weight: .semibold))
+                    .font(WatchTypography.custom(11.0, weight: .semibold))
             }
             .foregroundStyle(p.amber)
             .padding(.horizontal, 6)
@@ -768,7 +768,7 @@ struct StatusBarPopoverView: View {
                         }
                     } label: {
                         Text(tr("核准基准"))
-                            .font(WatchTypography.custom(10.5, weight: .semibold))
+                            .font(WatchTypography.custom(11.0, weight: .semibold))
                             .foregroundStyle(p.blue)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
@@ -799,6 +799,8 @@ struct StatusBarPopoverView: View {
                         Text(isGuardPausedInConfig ? tr("PF 守护已暂停") : "PF 000.cutoff + 005.nic")
                             .font(WatchTypography.monoMicro)
                             .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Text("·")
                             .foregroundStyle(p.tertiary)
                         HeartbeatSummaryLabel(

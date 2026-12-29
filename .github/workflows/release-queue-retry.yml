@@ -19,18 +19,18 @@ jobs:
   retry-unacquired-macos-runner:
     name: Auto-Retry Unacquired Hosted macOS Runner
     if: >-
+      github.event.workflow_run.status == 'completed' &&
       github.event.workflow_run.run_attempt < 4 &&
       github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 10
     steps:
-      - name: Supervise up to 3 automatic reruns on runner acquisition timeout
+      - name: Rerun once on unacquired hosted macOS runner timeout
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          CURRENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
 
@@ -54,31 +54,21 @@ jobs:
             [[ "$unacquired" == "true" ]]
           }
 
-          for (( next_attempt = CURRENT_ATTEMPT + 1; next_attempt <= 4; next_attempt++ )); do
-            if ! is_unacquired_macos_runner; then
-              echo "Run ${RUN_ID} did not fail due to hosted macOS runner acquisition timeout; stopping retry supervisor."
-              exit 0
-            fi
+          if ! is_unacquired_macos_runner; then
+            echo "Run ${RUN_ID} did not fail due to hosted macOS runner acquisition timeout; skipping retry."
+            exit 0
+          fi
 
-            echo "Hosted macOS arm64 runner was not acquired for run ${RUN_ID}; backing off 60s before attempt ${next_attempt}/4..."
-            sleep 60
-            gh run rerun "$RUN_ID" -R "$REPO" --failed || gh run rerun "$RUN_ID" -R "$REPO"
+          run_json=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}")
+          st=$(printf '%s' "$run_json" | jq -r '.status // ""')
+          conc=$(printf '%s' "$run_json" | jq -r '.conclusion // ""')
+          attempt=$(printf '%s' "$run_json" | jq -r '.run_attempt // 0')
+          if [[ "$st" != "completed" || "$conc" == "success" || "$attempt" -ge 4 ]]; then
+            echo "Run ${RUN_ID} is no longer eligible for retry (status=${st}, conclusion=${conc}, run_attempt=${attempt})."
+            exit 0
+          fi
 
-            while true; do
-              sleep 30
-              run_json=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}")
-              st=$(printf '%s' "$run_json" | jq -r '.status // ""')
-              conc=$(printf '%s' "$run_json" | jq -r '.conclusion // ""')
-              echo "Run ${RUN_ID} attempt ${next_attempt}: status=${st} conclusion=${conc}"
-              if [[ "$st" == "completed" ]]; then
-                if [[ "$conc" == "success" ]]; then
-                  echo "Run ${RUN_ID} succeeded on attempt ${next_attempt}."
-                  exit 0
-                fi
-                break
-              fi
-            done
-          done
-
-          echo "Run ${RUN_ID} still did not complete after 4 total attempts."
-          exit 1
+          next_attempt=$(( attempt + 1 ))
+          echo "Hosted macOS arm64 runner was not acquired for run ${RUN_ID}; backing off 60s before attempt ${next_attempt}/4..."
+          sleep 60
+          gh run rerun "$RUN_ID" -R "$REPO" --failed

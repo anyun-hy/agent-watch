@@ -48,12 +48,6 @@ struct RuntimeConnectionsAndEventsPage: View {
     private var proxyEndpoint: String {
         store.proxy?.endpoint ?? display.currentProxy?.endpoint ?? "127.0.0.1:7890"
     }
-    private var seatbeltPort: String {
-        if let port = store.channelState(for: selectedProduct)?.local_proxy_port, port > 0 {
-            return String(port)
-        }
-        return "1023"
-    }
 
     private var productProcesses: [WatchedProcess] {
         (store.snapshot?.processes ?? []).filter { $0.product == selectedProduct }

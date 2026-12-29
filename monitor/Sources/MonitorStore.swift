@@ -520,7 +520,8 @@ final class MonitorStore: ObservableObject {
                    let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
                    (decoded.updated_at ?? 0) >= startedAt - 2.0 {
                     self.updateProgress = decoded
-                    if decoded.phase == "failed" {
+                    let hasErrorCode = !(decoded.error_code?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    if decoded.phase == "failed" || hasErrorCode {
                         self.restartingForUpdate = false
                         self.updateCheckFailed = true
                         self.updateCheckNote = decoded.message
@@ -546,7 +547,7 @@ final class MonitorStore: ObservableObject {
                 percent: 100,
                 downloaded_bytes: updateProgress?.downloaded_bytes,
                 total_bytes: updateProgress?.total_bytes,
-                stage_dir: nil,
+                stage_dir: stageDir,
                 updated_at: Date().timeIntervalSince1970,
                 message: errMsg,
                 error_code: "update_restart_failed"

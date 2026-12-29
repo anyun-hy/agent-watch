@@ -225,11 +225,26 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
             ));
         }
         let _ = audit_context(&audit)?;
-        let egress = egress_receipt
-            .and_then(|receipt| receipt.data)
-            .ok_or_else(|| {
-                CoreError::new("controlled_probe_failed", "受控探针没有有效出口证据")
-            })?;
+        let egress = match egress_receipt {
+            Some(receipt) => receipt.data.ok_or_else(|| {
+                let detail = receipt
+                    .error
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("受控探针没有有效出口证据");
+                CoreError::new("controlled_probe_failed", detail)
+            })?,
+            None => {
+                let skip = audit["probe_skip_reason"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("受控探针被跳过且未提供原因");
+                return Err(CoreError::new(
+                    "controlled_probe_failed",
+                    &format!("probe_skipped:{skip}"),
+                ));
+            }
+        };
         return Ok(json!({"audit": audit, "egress": egress}));
     }
     if kind == "audit" {
@@ -280,9 +295,14 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
             "探针期间环境或策略发生变化",
         ));
     }
-    receipt
-        .data
-        .ok_or_else(|| CoreError::new("controlled_probe_failed", "受控探针没有有效出口证据"))
+    receipt.data.ok_or_else(|| {
+        let detail = receipt
+            .error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("受控探针没有有效出口证据");
+        CoreError::new("controlled_probe_failed", detail)
+    })
 }
 
 #[cfg(test)]

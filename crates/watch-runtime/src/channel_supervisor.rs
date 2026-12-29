@@ -1573,6 +1573,49 @@ pub struct ChannelSupervisor {
     persisted_events: Vec<ChannelMonitorEvent>,
     written_history_seq: Option<u64>,
     published_frame: Option<Value>,
+    published_frame_at: Option<f64>,
+}
+
+fn mask_non_null(slot: &mut Value) {
+    if !slot.is_null() {
+        *slot = Value::Bool(true);
+    }
+}
+
+fn mask_volatile_frame_timestamps(value: &mut Value) {
+    if let Some(receipts) = value["enforcement_receipts"].as_object_mut() {
+        for receipt in receipts.values_mut() {
+            if let Some(slot) = receipt.get_mut("observed_at") {
+                mask_non_null(slot);
+            }
+        }
+    }
+    if let Some(families) = value["families"].as_object_mut() {
+        for state in families.values_mut() {
+            if let Some(slot) = state.get_mut("blocked_evidence_valid_until") {
+                mask_non_null(slot);
+            }
+        }
+    }
+    if let Some(permits) = value["authoritative_permits"].as_object_mut() {
+        for permit in permits.values_mut() {
+            for key in ["issued_at", "valid_until"] {
+                if let Some(slot) = permit.get_mut(key) {
+                    mask_non_null(slot);
+                }
+            }
+        }
+    }
+    if let Some(obs) = value
+        .pointer_mut("/vpn_supervision/observation")
+        .and_then(Value::as_object_mut)
+    {
+        for key in ["sample_started_at", "observed_at", "valid_until", "sample_seq"] {
+            if let Some(slot) = obs.get_mut(key) {
+                mask_non_null(slot);
+            }
+        }
+    }
 }
 
 impl ChannelSupervisor {
@@ -1671,6 +1714,7 @@ impl ChannelSupervisor {
             persisted_events: Vec::new(),
             written_history_seq: None,
             published_frame: None,
+            published_frame_at: None,
         })
     }
 
@@ -2265,7 +2309,23 @@ impl ChannelSupervisor {
         if let Some(families) = content["families"].as_object_mut() {
             for state in families.values_mut() { state["updated_at"] = Value::Null; }
         }
-        if self.published_frame.as_ref() == Some(&content) { return; }
+        let coalesce_window = self
+            .published_frame_at
+            .is_some_and(|at| now >= at && (now - at) < MAX_ENFORCEMENT_RECEIPT_AGE / 3.0);
+        let unchanged = if let Some(prev) = self.published_frame.as_ref() {
+            if coalesce_window {
+                let mut cur_masked = content.clone();
+                let mut prev_masked = prev.clone();
+                mask_volatile_frame_timestamps(&mut cur_masked);
+                mask_volatile_frame_timestamps(&mut prev_masked);
+                cur_masked == prev_masked
+            } else {
+                prev == &content
+            }
+        } else {
+            false
+        };
+        if unchanged { return; }
         // The only published authority frame. A failed write never rolls back
         // a command that already took effect in the executor.
         if let Err(error) = self.storage.atomic_json(&self.storage.paths.watch().join(crate::channel_policy_status::FRAME_PATH), &value) {
@@ -2274,6 +2334,7 @@ impl ChannelSupervisor {
             }
         } else {
             self.published_frame = Some(content);
+            self.published_frame_at = Some(now);
             crate::native::notify_channel_update();
         }
     }
@@ -3131,9 +3192,11 @@ impl ChannelSupervisor {
                     }
                     // A stable revoked command still needs current executor
                     // evidence, including while the VPN observation is stale.
-                    let (received_at, refreshed) = self.refresh_execution_receipt(&family, receipt_received_at)?;
-                    publish |= refreshed;
-                    self.refresh_verdict_and_emit(&family, received_at);
+                    if self.config.enabled && self.config.guard_enabled {
+                        let (received_at, refreshed) = self.refresh_execution_receipt(&family, receipt_received_at)?;
+                        publish |= refreshed;
+                        self.refresh_verdict_and_emit(&family, received_at);
+                    }
                 }
             }
             SupervisionEvent::EnforcementReceiptArrived { receipt, .. } => {
@@ -3486,6 +3549,14 @@ impl ChannelSupervisor {
         let Some(family_spec) = PolicyCatalog::family(family) else {
             return Ok(());
         };
+        if !self.config.enabled || !self.config.guard_enabled {
+            self.cancel_process_intent(family, now);
+            if let Some(track) = self.tracks.get_mut(family) {
+                track.cancel_audit();
+                track.audit_retry_not_before = None;
+            }
+            return Ok(());
+        }
         let sessions = SessionStore::for_family(self.storage.clone(), family_spec.id);
         let receipts_store = ReceiptStore {
             storage: self.storage.clone(),
@@ -4967,6 +5038,9 @@ impl ChannelSupervisor {
     /// Earliest remaining boundary for the authority's existing deadline path.
     /// A receipt arriving while the loop sleeps replaces the old schedule.
     pub fn next_evidence_deadline(&self, after: f64) -> Option<f64> {
+        if !self.config.enabled || !self.config.guard_enabled {
+            return None;
+        }
         let mut next: Option<f64> = None;
         let mut consider = |at: f64| {
             if at.is_finite() && at > after { next = Some(next.map_or(at, |old| old.min(at))); }

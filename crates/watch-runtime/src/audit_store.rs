@@ -474,8 +474,23 @@ impl AuditStore {
                 &self.storage, &config, &before, system.now(),
             ));
         }
-        let transport =
-            before["proxy"] == "ok" && crate::managed_vpn::local_tun_satisfied(&before);
+        let pf_recovery_loopback_blocked = channel_recovery
+            && config.enabled
+            && config.guard_enabled
+            && config.effective_network_backend().is_pf_kernel()
+            && (before["tag_entry_loopback_blocked"] == true
+                || (before["proxy"] == "unknown"
+                    && before["tun"] == "ok"
+                    && before["observation_unavailable"]
+                        .as_array()
+                        .is_some_and(|arr| {
+                            arr.iter().any(|v| v.as_str() == Some("tag_snapshot"))
+                        })
+                    && before["processes"]
+                        .as_array()
+                        .is_some_and(|arr| !arr.is_empty())));
+        let transport = (before["proxy"] == "ok" || pf_recovery_loopback_blocked)
+            && crate::managed_vpn::local_tun_satisfied(&before);
         // A launch must not read a cached UDP observation: re-probe first so the
         // gate judges a fresh round.  The periodic environment view skips this
         // and reuses the receipt, which is what keeps the STUN row stable.
@@ -610,6 +625,25 @@ impl AuditStore {
         // refreshes finish (and strictly BEFORE the closing `after` local context
         // bracket) so `egress.observed_at` is always fresh (< 2s old) when
         // `SessionStore::begin_channel_verified` checks `LAUNCH_EGRESS_TTL (15s)`.
+        let probe_skip_reason = if !run_online && probe.is_some() {
+            if scope != AuditScope::Full {
+                Some("invalid_audit_scope")
+            } else if !options.online {
+                Some("online_disabled_in_options")
+            } else if !config.online_enabled {
+                Some("online_disabled_in_config")
+            } else if !transport {
+                if before["proxy"] != "ok" && !pf_recovery_loopback_blocked {
+                    Some("proxy_unverified")
+                } else {
+                    Some("tun_unsatisfied")
+                }
+            } else {
+                Some("online_not_run")
+            }
+        } else {
+            None
+        };
         let probe_output = if run_online {
             probe.map(|f| f())
         } else {
@@ -858,6 +892,9 @@ impl AuditStore {
         output["observation_id"] = json!(id);
         output["network_identity"] = after_network;
         output["context_transition"] = transition;
+        if let Some(reason) = probe_skip_reason {
+            output["probe_skip_reason"] = json!(reason);
+        }
         if scope != AuditScope::Full {
             let evidence = if scope == AuditScope::Dns {
                 json!({"dns":online["dns"],"dns_refresh":{"requested":dns_refresh_requested,"error":dns_refresh_error},

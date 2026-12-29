@@ -153,6 +153,7 @@ pub struct ProductionChannelStack {
     target_refresh_cancel: Option<UnixStream>,
     sampling_wake: Option<UnixStream>,
     backend_refresh_requested: bool,
+    pf_disarmed: bool,
     active_guard: Arc<ActiveGuardState>,
 }
 
@@ -1987,6 +1988,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         target_refresh_cancel: None,
         sampling_wake,
         backend_refresh_requested: false,
+        pf_disarmed: false,
         active_guard,
     };
     stack.reconcile_controlled_backend(now_ts)?;
@@ -2100,10 +2102,14 @@ impl ProductionChannelStack {
         if self.activate_local_interception {
             let cfg = self.supervisor.config().clone();
             if !cfg.enabled || !cfg.guard_enabled {
-                let _ = self
-                    .enforcer
-                    .disarm_pf_kernel_backend(&self.supervisor.storage, now);
+                if !self.pf_disarmed {
+                    let _ = self
+                        .enforcer
+                        .disarm_pf_kernel_backend(&self.supervisor.storage, now);
+                    self.pf_disarmed = true;
+                }
             } else {
+                self.pf_disarmed = false;
                 let _ = self.enforcer.configure_pf_kernel_backend(
                     &self.supervisor.storage,
                     &cfg,
@@ -2230,10 +2236,20 @@ impl ProductionChannelStack {
                 let mut ok = true;
                 if self.activate_local_interception {
                     ok = if !config.enabled || !config.guard_enabled {
-                        self.enforcer
-                            .disarm_pf_kernel_backend(&self.supervisor.storage, delivered_at)
-                            .is_ok()
+                        if !self.pf_disarmed {
+                            let res = self
+                                .enforcer
+                                .disarm_pf_kernel_backend(&self.supervisor.storage, delivered_at)
+                                .is_ok();
+                            if res {
+                                self.pf_disarmed = true;
+                            }
+                            res
+                        } else {
+                            true
+                        }
                     } else {
+                        self.pf_disarmed = false;
                         self.enforcer
                             .configure_pf_kernel_backend(
                                 &self.supervisor.storage,
@@ -2687,7 +2703,6 @@ fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option
         if demand {
             // A frame coalesced with a route change predates that change.
             // Even a disconnected source must reconnect and capture again.
-            *requested = Some(revision + 1);
             *requested = Some(source.request_sample()?);
             deadline = Instant::now() + Duration::from_secs_f64(agent_watch_runtime::process_disposition::INTENT_TTL / 2.0);
         }

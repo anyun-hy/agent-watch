@@ -113,7 +113,6 @@ struct VpnNodesPage: View {
             }
             .animation(nil, value: workspaceTab)
         }
-        .padding(.top, 16)
         .onAppear {
             if !didInitializeTab {
                 workspaceTab = preferredInitialTab ?? store.mode
@@ -180,9 +179,14 @@ struct VpnNodesPage: View {
     private var pageHeader: some View {
         let badge = activeModeHeaderBadge
         return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 12) {
-                HStack(spacing: 8) {
-                    Badge(text: badge.text, color: badge.color)
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text(tr(Page.vpn.sidebarTitle))
+                            .font(WatchTypography.pageTitle)
+                            .accessibilityAddTraits(.isHeader)
+                        Badge(text: badge.text, color: badge.color)
+                    }
                     Text(tr("切换复用本机外部 VPN 或独立内置 sing-box 隧道，管理多节点订阅与实时测速。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
@@ -191,9 +195,14 @@ struct VpnNodesPage: View {
                 Spacer(minLength: 10)
                 modeSegmentedControl
             }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Badge(text: badge.text, color: badge.color)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text(tr(Page.vpn.sidebarTitle))
+                            .font(WatchTypography.pageTitle)
+                            .accessibilityAddTraits(.isHeader)
+                        Badge(text: badge.text, color: badge.color)
+                    }
                     Text(tr("切换复用本机外部 VPN 或独立内置 sing-box 隧道，管理多节点订阅与实时测速。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)

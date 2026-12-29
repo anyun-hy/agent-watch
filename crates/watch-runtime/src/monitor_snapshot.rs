@@ -887,6 +887,82 @@ fn has_session_reference(store: &StateStore, at: f64) -> bool {
 pub fn published_path(store: &StateStore) -> std::path::PathBuf {
     store.paths.watch().join("state/runtime-snapshot.json")
 }
+const SNAPSHOT_HEARTBEAT_WRITE_INTERVAL: Duration = Duration::from_secs(12);
+
+struct LastPublishedSnapshot {
+    path: std::path::PathBuf,
+    producer: Identity,
+    content_digest: [u8; 32],
+    captured_at: f64,
+    written_at: std::time::Instant,
+}
+
+static LAST_PUBLISHED_SNAPSHOT: std::sync::Mutex<Option<LastPublishedSnapshot>> =
+    std::sync::Mutex::new(None);
+
+fn hash_snapshot_content(hasher: &mut sha2::Sha256, value: &Value, parent: Option<&str>) {
+    use sha2::Digest;
+    match value {
+        Value::Null => hasher.update([0u8]),
+        Value::Bool(b) => hasher.update([1u8, u8::from(*b)]),
+        Value::Number(n) => {
+            hasher.update([2u8]);
+            hasher.update(n.to_string().as_bytes());
+            hasher.update([0u8]);
+        }
+        Value::String(s) => {
+            hasher.update([3u8]);
+            hasher.update((s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
+        Value::Array(items) => {
+            hasher.update([4u8]);
+            hasher.update((items.len() as u64).to_le_bytes());
+            for item in items {
+                hash_snapshot_content(hasher, item, None);
+            }
+        }
+        Value::Object(map) => {
+            hasher.update([5u8]);
+            let has_separate_history = parent.is_none()
+                && map
+                    .get("channelSupervision")
+                    .and_then(|v| v.get("event_history"))
+                    .is_some();
+            for (k, v) in map {
+                let skip = match (parent, k.as_str()) {
+                    (None, "capturedAt") => true,
+                    (None, "channelEvents") if has_separate_history => true,
+                    (Some("health"), "heartbeatAge") => true,
+                    (Some("channelSupervision"), "captured_at") => true,
+                    (Some("vpnSupervision"), "captured_at") => true,
+                    (Some("samplingDiagnostics"), "process_sampled_at") => true,
+                    _ => false,
+                };
+                if skip {
+                    continue;
+                }
+                hasher.update((k.len() as u64).to_le_bytes());
+                hasher.update(k.as_bytes());
+                let child_parent = if parent.is_none() {
+                    Some(k.as_str())
+                } else {
+                    None
+                };
+                hash_snapshot_content(hasher, v, child_parent);
+            }
+            hasher.update([6u8]);
+        }
+    }
+}
+
+fn snapshot_content_digest(snapshot: &Value) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hash_snapshot_content(&mut hasher, snapshot, None);
+    hasher.finalize().into()
+}
+
 pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Result<()> {
     #[derive(serde::Serialize)]
     struct PublishedFrameRef<'a> {
@@ -895,7 +971,30 @@ pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Res
         snapshot: &'a Value,
     }
 
-    if snapshot["channelSupervision"].get("event_history").is_some()
+    let path = published_path(store);
+    let captured_at = snapshot["capturedAt"].as_f64();
+    let content_digest = snapshot_content_digest(snapshot);
+    {
+        let cache = LAST_PUBLISHED_SNAPSHOT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let (Some(prev), Some(cur_at)) = (cache.as_ref(), captured_at) {
+            if prev.path == path
+                && &prev.producer == producer
+                && prev.content_digest == content_digest
+                && cur_at.is_finite()
+                && prev.captured_at.is_finite()
+                && cur_at >= prev.captured_at
+                && (cur_at - prev.captured_at) < SNAPSHOT_HEARTBEAT_WRITE_INTERVAL.as_secs_f64()
+                && prev.written_at.elapsed() < SNAPSHOT_HEARTBEAT_WRITE_INTERVAL
+                && path.is_file()
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    let written = if snapshot["channelSupervision"].get("event_history").is_some()
         && snapshot.get("channelEvents").is_some()
     {
         if let Some(obj) = snapshot.as_object() {
@@ -913,18 +1012,41 @@ pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Res
             })
             .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
             data.push(b'\n');
-            return store.atomic_bytes(&published_path(store), &data, 0o600);
+            store.atomic_bytes(&path, &data, 0o600)
+        } else {
+            let mut data = serde_json::to_vec(&PublishedFrameRef {
+                schema: 1,
+                producer,
+                snapshot,
+            })
+            .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
+            data.push(b'\n');
+            store.atomic_bytes(&path, &data, 0o600)
         }
+    } else {
+        let mut data = serde_json::to_vec(&PublishedFrameRef {
+            schema: 1,
+            producer,
+            snapshot,
+        })
+        .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
+        data.push(b'\n');
+        store.atomic_bytes(&path, &data, 0o600)
+    };
+    written?;
+    if let Some(cur_at) = captured_at.filter(|v| v.is_finite()) {
+        let mut cache = LAST_PUBLISHED_SNAPSHOT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *cache = Some(LastPublishedSnapshot {
+            path,
+            producer: producer.clone(),
+            content_digest,
+            captured_at: cur_at,
+            written_at: std::time::Instant::now(),
+        });
     }
-
-    let mut data = serde_json::to_vec(&PublishedFrameRef {
-        schema: 1,
-        producer,
-        snapshot,
-    })
-    .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
-    data.push(b'\n');
-    store.atomic_bytes(&published_path(store), &data, 0o600)
+    Ok(())
 }
 pub fn read<R: ReadRunner>(store: &StateStore, runner: &R, include_channel_events: bool) -> Result<Value> {
     let (mut result, merged_live) = read_verified_snapshot(store, runner)?;

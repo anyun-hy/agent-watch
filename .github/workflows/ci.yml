@@ -51,6 +51,7 @@ jobs:
     needs: check-release-tag
     if: needs.check-release-tag.outputs.should_run == 'true'
     runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

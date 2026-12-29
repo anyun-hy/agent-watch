@@ -741,6 +741,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             unavailable.push("tun_sampling");
         }
         let mut tag = json!({});
+        let mut tag_entry_loopback_blocked = false;
         if selected == "tag" {
             // Environment checks need the controller identity, not all AI app sockets.
             let round = ProcessRound {
@@ -770,8 +771,25 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 || tag["api"]["state"] != "available"
                 || !covers
             {
+                let tag_has_process = table.as_ref().ok().is_some_and(|tbl| {
+                    tbl.values()
+                        .any(|row| agent_watch_core::tag_flow::is_tag_process(row, uid))
+                });
+                let entry_reason = tag["entry"]["reason"].as_str().unwrap_or("");
+                tag_entry_loopback_blocked = c.enabled
+                    && c.guard_enabled
+                    && c.effective_network_backend().is_pf_kernel()
+                    && tag["entry"]["state"] == "unavailable"
+                    && entry_reason.ends_with("不可连接")
+                    && tag["api"]["state"] == "available"
+                    && covers
+                    && tag_has_process;
                 proxy = "unknown";
-                detail = "TAG 代理监听者、控制接口或该入口覆盖范围未确认".into();
+                detail = if tag_entry_loopback_blocked {
+                    "TAG 控制接口与进程已确认，但本地回环入口探测受内核 PF 断流阻断（仅限恢复通道走特权网关探针）".into()
+                } else {
+                    "TAG 代理监听者、控制接口或该入口覆盖范围未确认".into()
+                };
                 unavailable.push("tag_snapshot");
             }
             // 节点漂移仅提醒：selectionChanged 经 monitor_snapshot 进入公开快照，
@@ -914,6 +932,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
         let backend = self.backend_facts_using(Some(&table));
         let guard = self.guard_heartbeat(c, backend.guard_healthy);
         let mut out = json!({"proxy":proxy,"proxy_detail":detail,"tun":tun,"mode":selected,"candidates":candidates.keys().collect::<Vec<_>>(),"context":context,"context_id":context,"timezone":env.get("timezone"),"locale":env.get("locale"),"language":env.get("language"),"app_language":env.get("app_language"),"date_format":env.get("date_format"),"ipv6":env.get("ipv6"),"ipv6_method":env.get("ipv6_method"),"network":env.get("network"),"network_identity":identity,"service":env.pointer("/network/service"),"interface":interface,"processes":processes,"tag":tag,"observation_unavailable":unavailable,"backend_healthy":backend.sampling_healthy,"backend_native":backend.sampling_native,"backend_detail":backend.sampling_detail,"guard_backend_healthy":backend.guard_healthy,"guard_backend_native":backend.guard_native,"guard_backend_detail":backend.guard_detail,"guard":guard,"guard_state":if guard{"ok"}else if !c.guard_enabled{"disabled"}else{"unknown"},"guard_detail":if guard{"保护心跳已确认"}else if !c.guard_enabled{"保护策略已禁用"}else{"保护心跳或后台身份未能确认"}});
+        if tag_entry_loopback_blocked {
+            out["tag_entry_loopback_blocked"] = json!(true);
+        }
         if let Some(loc) = env.get("location").filter(|v| !v.is_null()) {
             out["location"] = loc.clone();
             out["browser_location"] =
@@ -1236,6 +1257,17 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 .and_then(Value::as_str)
                 .filter(|s| agent_watch_core::config::valid_loopback_proxy(s))
                 .map(str::to_owned)
+                .or_else(|| {
+                    (local.get("tag_entry_loopback_blocked") == Some(&Value::Bool(true)))
+                        .then(|| {
+                            local
+                                .pointer("/tag/entry/endpoint")
+                                .and_then(Value::as_str)
+                                .filter(|s| agent_watch_core::config::valid_loopback_proxy(s))
+                                .map(str::to_owned)
+                        })
+                        .flatten()
+                })
                 .or(scutil_loopback_proxy)
                 .or_else(|| {
                     let configured = config.proxy_url.trim();

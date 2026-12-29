@@ -323,7 +323,8 @@ struct AppUpdateCenterSheet: View {
     }
 
     private var upgradeProgressCard: some View {
-        let isFailed = progress?.phase == "failed"
+        let hasErrorCode = !(progress?.error_code?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let isFailed = progress?.phase == "failed" || hasErrorCode
         let ready = isReadyToRestart && !isFailed
         let stages = stageTitles
         let cardTint: Color = isFailed ? p.red : (ready ? p.mint : p.blue)

@@ -123,8 +123,40 @@ fn validate_staged_dir(storage: &StateStore, raw: &str) -> Result<PathBuf> {
     Ok(canonical_stage)
 }
 
+fn referenced_stage_names(base: &Path) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let Some(state_dir) = base.parent().map(|watch| watch.join("state")) else {
+        return names;
+    };
+    for file in ["update-progress.json", "update-status.json"] {
+        let path = state_dir.join(file);
+        if !fs::symlink_metadata(&path)
+            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        for key in ["stage_dir", "staged_dir"] {
+            if let Some(raw) = value.get(key).and_then(Value::as_str) {
+                if let Some(name) = Path::new(raw.trim()).file_name().and_then(|s| s.to_str()) {
+                    if name.starts_with("update-stage-") {
+                        names.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
 pub(crate) fn sweep_stale_update_stages(base: &Path) {
     let max_age = Duration::from_secs(2 * 60 * 60);
+    let protected = referenced_stage_names(base);
     let Ok(entries) = fs::read_dir(base) else {
         return;
     };
@@ -140,7 +172,7 @@ pub(crate) fn sweep_stale_update_stages(base: &Path) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !name_str.starts_with("update-stage-") {
+        if !name_str.starts_with("update-stage-") || protected.contains(name_str) {
             continue;
         }
         let is_stale = entry
@@ -221,6 +253,94 @@ fn clear_invalid_staged_dir(storage: &StateStore, stage_dir: &Path, error: &Core
     }
 }
 
+fn active_ai_labels_fail_closed(
+    storage: &StateStore,
+    paths: &Paths,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut active_labels = std::collections::BTreeSet::new();
+    if !agent_watch_runtime::pf_enforcer::is_real_process_user_home(&paths.home) {
+        return Ok(active_labels);
+    }
+    let runner = super::runtime::runner()?;
+    let mut sampler = agent_watch_runtime::sampler::Sampler::new(runner, paths.clone());
+    let round = sampler.processes()?;
+    if !round.complete {
+        return Err(CoreError::new(
+            "process_inventory_incomplete",
+            "无法完整枚举当前运行中的受控 AI 客户端进程；为防止原地升级期间卸载 PF 内核锁造成直连裸奔，请稍后重试或先退出相关客户端",
+        ));
+    }
+    for target in agent_watch_runtime::process_exit::classified_roots(&round) {
+        if let Some(fam) =
+            agent_watch_core::policy::PolicyCatalog::family_for(target.kind.provider())
+        {
+            let label = match fam.id {
+                "claude" => "Claude",
+                "openai" => "ChatGPT / Codex",
+                "antigravity" => "Antigravity",
+                other => other,
+            };
+            active_labels.insert(format!("{label} (PID {})", target.identity.pid));
+        }
+    }
+    let (browser_tokens, _) =
+        agent_watch_runtime::controlled_browser::active_pf_slot_browser_tokens_and_profiles(
+            storage,
+        );
+    for (_, toks) in browser_tokens {
+        if let Some(tok) = toks.first() {
+            active_labels.insert(format!("受控隔离浏览器 (PID {})", tok.pid));
+        }
+    }
+    Ok(active_labels)
+}
+
+fn running_ai_block_error(active_labels: &std::collections::BTreeSet<String>) -> CoreError {
+    let joined = active_labels.iter().cloned().collect::<Vec<_>>().join("、");
+    let msg = format!(
+        "检测到受控 AI 客户端仍在运行（{joined}）；为防止原地升级期间卸载 PF 内核锁造成直连裸奔，请先退出相关客户端后再点击「立即重启软件」完成升级"
+    );
+    CoreError::new("running_ai_blocks_update", &msg)
+}
+
+fn check_running_ai_gate(storage: &StateStore, paths: &Paths, stage_dir: &Path) -> Result<()> {
+    let active_labels = match active_ai_labels_fail_closed(storage, paths) {
+        Ok(labels) => labels,
+        Err(error) => {
+            record_update_progress(
+                storage,
+                &json!({
+                    "schema": 1,
+                    "phase": "failed",
+                    "percent": 100,
+                    "stage_dir": stage_dir.display().to_string(),
+                    "error_code": error.code,
+                    "updated_at": native::now(),
+                    "message": error.message,
+                }),
+            );
+            return Err(error);
+        }
+    };
+    if !active_labels.is_empty() {
+        let error = running_ai_block_error(&active_labels);
+        record_update_progress(
+            storage,
+            &json!({
+                "schema": 1,
+                "phase": "failed",
+                "percent": 100,
+                "stage_dir": stage_dir.display().to_string(),
+                "error_code": error.code,
+                "updated_at": native::now(),
+                "message": error.message,
+            }),
+        );
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn install_verified_app(
     storage: &StateStore,
     paths: &Paths,
@@ -272,56 +392,7 @@ fn install_verified_app(
             "已校验的更新应用目录缺失",
         ));
     }
-    if agent_watch_runtime::pf_enforcer::is_real_process_user_home(&paths.home) {
-        let mut active_labels = std::collections::BTreeSet::new();
-        if let Ok(runner) = super::runtime::runner() {
-            let mut sampler =
-                agent_watch_runtime::sampler::Sampler::new(runner, paths.clone());
-            if let Ok(round) = sampler.processes() {
-                for target in agent_watch_runtime::process_exit::classified_roots(&round) {
-                    if let Some(fam) =
-                        agent_watch_core::policy::PolicyCatalog::family_for(target.kind.provider())
-                    {
-                        let label = match fam.id {
-                            "claude" => "Claude",
-                            "openai" => "ChatGPT / Codex",
-                            "antigravity" => "Antigravity",
-                            other => other,
-                        };
-                        active_labels.insert(format!("{label} (PID {})", target.identity.pid));
-                    }
-                }
-            }
-        }
-        let (browser_tokens, _) =
-            agent_watch_runtime::controlled_browser::active_pf_slot_browser_tokens_and_profiles(
-                storage,
-            );
-        for (_, toks) in browser_tokens {
-            if let Some(tok) = toks.first() {
-                active_labels.insert(format!("受控隔离浏览器 (PID {})", tok.pid));
-            }
-        }
-        if !active_labels.is_empty() {
-            let joined = active_labels.into_iter().collect::<Vec<_>>().join("、");
-            let msg = format!(
-                "检测到受控 AI 客户端仍在运行（{joined}）；为防止原地升级期间卸载 PF 内核锁造成直连裸奔，请先退出相关客户端后再点击「立即重启软件」完成升级"
-            );
-            record_update_progress(
-                storage,
-                &json!({
-                    "schema": 1,
-                    "phase": "staged",
-                    "percent": 100,
-                    "stage_dir": stage_dir.display().to_string(),
-                    "error_code": "running_ai_blocks_update",
-                    "updated_at": native::now(),
-                    "message": msg,
-                }),
-            );
-            return Err(CoreError::new("running_ai_blocks_update", &msg));
-        }
-    }
+    check_running_ai_gate(storage, paths, stage_dir)?;
     let installed_app = PathBuf::from("/Applications").join(APP_NAME);
     let mut lifecycle = AppLifecycle {
         paths: LifecyclePaths {
@@ -430,6 +501,7 @@ fn install_verified_app(
 }
 
 fn spawn_detached_staged_install(
+    storage: &StateStore,
     paths: &Paths,
     stage_dir: &Path,
     relaunch: bool,
@@ -463,20 +535,24 @@ fn spawn_detached_staged_install(
         cmd.arg("--relaunch");
     }
     let log_dir = paths.watch().join("logs");
-    let _ = fs::create_dir_all(&log_dir);
+    let _ = storage.private_dir(&log_dir);
     let log_path = log_dir.join("update-install.log");
-    let stdout_cfg = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
+    let log_file = storage.guarded(&log_path).ok().and_then(|guarded_path| {
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        opts.open(guarded_path).ok()
+    });
+    let stderr_cfg = log_file
+        .as_ref()
+        .and_then(|file| file.try_clone().ok())
         .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null());
-    let stderr_cfg = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null());
+        .unwrap_or_else(Stdio::null);
+    let stdout_cfg = log_file.map(Stdio::from).unwrap_or_else(Stdio::null);
     cmd.stdin(Stdio::null())
         .stdout(stdout_cfg)
         .stderr(stderr_cfg);
@@ -543,6 +619,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 clear_invalid_staged_dir(&storage, &stage_dir, &error);
                 return Err(error);
             }
+            check_running_ai_gate(&storage, &paths, &stage_dir)?;
             record_update_progress(
                 &storage,
                 &json!({
@@ -554,7 +631,23 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     "message": "正在退出当前窗口、替换新版应用并自动重新启动…"
                 }),
             );
-            spawn_detached_staged_install(&paths, &stage_dir, request.flag("relaunch"))?;
+            if let Err(error) =
+                spawn_detached_staged_install(&storage, &paths, &stage_dir, request.flag("relaunch"))
+            {
+                record_update_progress(
+                    &storage,
+                    &json!({
+                        "schema": 1,
+                        "phase": "failed",
+                        "percent": 95,
+                        "stage_dir": stage_dir.display().to_string(),
+                        "error_code": "update_handoff_failed",
+                        "updated_at": native::now(),
+                        "message": error.message,
+                    }),
+                );
+                return Err(error);
+            }
             return Ok(Some(json!({
                 "status": "installing",
                 "message": "正在重启软件并应用已校验的新版本（保留全部配置与账号）…"
@@ -829,7 +922,7 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             );
             if request.flag("detach") {
                 if let Err(error) =
-                    spawn_detached_staged_install(&paths, &stage_dir, request.flag("relaunch"))
+                    spawn_detached_staged_install(&storage, &paths, &stage_dir, request.flag("relaunch"))
                 {
                     record_update_progress(
                         &storage,

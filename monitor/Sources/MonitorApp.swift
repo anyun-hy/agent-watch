@@ -52,147 +52,16 @@ struct MonitorView: View {
             sidebar.navigationSplitViewColumnWidth(min: 222, ideal: 236, max: 268)
         } detail: {
             VStack(spacing: 0) {
-                if let mismatch = store.runtimeVersionMismatch {
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(p.blue)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("检测到新版本应用，需同步升级后台运行组件"))
-                                .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                            Text(tr(store.runtimeSyncError ?? "\(mismatch.summary) 仅需一次管理员授权即可完成同步，原有账号与策略全部保留。"))
-                                .font(WatchTypography.caption)
-                                .foregroundStyle(store.runtimeSyncError == nil ? p.secondary : p.amber)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Button {
-                            Task { await store.syncRuntimeFromBundle() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if store.syncingRuntime {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Text(tr(store.syncingRuntime ? "正在同步…" : "同步升级后台与网关"))
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(store.syncingRuntime)
-                    }
-                    .padding(11)
-                    .background(p.blue.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(.horizontal, 18).padding(.top, 8)
-                }
-
-                if let available = switcher.updateStatus, available.isAvailable, !switcher.updateRecoveryRequired {
-                    let readyToRestart = store.isUpdateReadyToRestart
-                    let bannerTint = readyToRestart ? p.mint : p.blue
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: readyToRestart ? "checkmark.seal.fill" : "arrow.down.circle.fill")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(bannerTint)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr(readyToRestart ? "新版本 \(available.versionLabel) 已下载校验完毕 · 等待重启生效" : "发现新版本 \(available.versionLabel)"))
-                                .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                            Text(
-                                tr(readyToRestart
-                                    ? "更新包已完成 RSA 签名与全文件哈希校验，账号与配置将 100% 保留；点击右侧按钮立即重启完成升级。"
-                                    : (available.message ?? "已完成签名校验，可原地升级并保留全部配置、账号与初始化状态（无需重新初始化）。"))
-                            )
-                            .font(WatchTypography.caption)
-                            .foregroundStyle(p.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        if readyToRestart {
-                            Button(tr("查看更新内容")) {
-                                store.showUpdateSheet = true
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            Button(tr("立即重启软件")) {
-                                Task { await store.restartToApplyStagedUpdate() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .tint(p.accentFill)
-                            .disabled(store.restartingForUpdate || switcher.busy || switcher.isFixture)
-                        } else {
-                            Button(tr("查看更新说明与升级…")) {
-                                store.showUpdateSheet = true
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(switcher.busy || switcher.isFixture)
-                        }
-                    }
-                    .padding(11)
-                    .background(bannerTint.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(.horizontal, 18).padding(.top, 8)
-                }
-
-                let accountRecoveryRequired = switcher.accounts?.recovery_required == true
-                    || switcher.chatGPTAccounts?.recovery_required == true
-                if switcher.setupRecoveryRequired || switcher.updateRecoveryRequired || accountRecoveryRequired {
-                    HStack(alignment: .center, spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(p.amber)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(
-                                tr(switcher.updateRecoveryRequired
-                                    ? "检测到未完成的应用升级事务"
-                                    : (switcher.setupRecoveryRequired
-                                        ? "检测到未完成的环境或后台变更事务"
-                                        : "检测到未完成的账号切换事务"))
-                            )
-                            .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                            Text(tr("新的写操作已暂停；点击右侧恢复按钮将按现有事务记录安全回滚或完成收敛，保留账号与外部修改。"))
-                                .font(WatchTypography.caption).foregroundStyle(p.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        if switcher.setupRecoveryRequired {
-                            Button(tr("恢复未完成变更…")) { confirmRecoveryAction = .setup }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tint(p.amberFill)
-                                .disabled(switcher.busy)
-                        }
-                        if switcher.updateRecoveryRequired {
-                            Button(tr("恢复未完成升级…")) { confirmRecoveryAction = .update }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tint(p.amberFill)
-                                .disabled(switcher.busy)
-                        }
-                        if accountRecoveryRequired {
-                            Button(tr("恢复未完成账号切换…")) { confirmRecoveryAction = .account }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tint(p.amberFill)
-                                .disabled(switcher.busy)
-                        }
-                    }
-                    .padding(11)
-                    .background(p.amber.opacity(p.dark ? 0.13 : 0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(.horizontal, 18).padding(.top, 8)
-                }
-
-                if let error = store.error {
-                    InlineNotice(title: "暂时无法同步检测数据", detail: error,
-                                 symbol: "exclamationmark.triangle", tint: p.amber, p: p)
-                        .padding(.horizontal, 18).padding(.top, 8)
-                }
-
                 let activeSlot = canonicalDeckPage(for: store.page)
                 ScrollView {
-                    deckPageContent(for: activeSlot)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 22)
-                        .padding(.top, 12)
-                        .padding(.bottom, 20)
+                    VStack(alignment: .leading, spacing: 0) {
+                        detailBanners
+                        deckPageContent(for: activeSlot)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 22)
+                            .padding(.top, 12)
+                            .padding(.bottom, 20)
+                    }
                 }
                 .watchScrollEdgeEffect()
                 .id(displayPrefs.revision)
@@ -202,7 +71,8 @@ struct MonitorView: View {
             .background(p.background)
         }
         .navigationSplitViewStyle(.balanced)
-        .navigationTitle(tr(store.page.sidebarTitle))
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .monitorRefreshToolbar(
             refreshing: store.refreshing || store.switcher.readingEnvironment
         ) {
@@ -233,7 +103,9 @@ struct MonitorView: View {
             Task { await store.refreshNotificationAccess() }
         }
         .onChange(of: store.page) { _, page in
-            NSApp.keyWindow?.makeFirstResponder(nil)
+            DispatchQueue.main.async {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
             NotificationCenter.default.post(name: .watchPageDidSwitch, object: page)
             refreshMountedPageOnReentry(page)
             if restoresNavigation {
@@ -286,10 +158,147 @@ struct MonitorView: View {
         }
     }
 
-    private func triggerUnifiedRefresh() {
-        if let refreshAction {
-            refreshAction()
-        } else if store.page == .environment {
+    @ViewBuilder
+    private var detailBanners: some View {
+        if let mismatch = store.runtimeVersionMismatch {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(p.blue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr("检测到新版本应用，需同步升级后台运行组件"))
+                        .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                    Text(tr(store.runtimeSyncError ?? "\(mismatch.summary) 仅需一次管理员授权即可完成同步，原有账号与策略全部保留。"))
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(store.runtimeSyncError == nil ? p.secondary : p.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    Task { await store.syncRuntimeFromBundle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if store.syncingRuntime {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(tr(store.syncingRuntime ? "正在同步…" : "同步升级后台与网关"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(store.syncingRuntime)
+            }
+            .padding(11)
+            .background(p.blue.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 22).padding(.top, 8)
+        }
+
+        if let available = switcher.updateStatus, available.isAvailable, !switcher.updateRecoveryRequired {
+            let readyToRestart = store.isUpdateReadyToRestart
+            let bannerTint = readyToRestart ? p.mint : p.blue
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: readyToRestart ? "checkmark.seal.fill" : "arrow.down.circle.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(bannerTint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr(readyToRestart ? "新版本 \(available.versionLabel) 已下载校验完毕 · 等待重启生效" : "发现新版本 \(available.versionLabel)"))
+                        .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                    Text(
+                        tr(readyToRestart
+                            ? "更新包已完成 RSA 签名与全文件哈希校验，账号与配置将 100% 保留；点击右侧按钮立即重启完成升级。"
+                            : (available.message ?? "已完成签名校验，可原地升级并保留全部配置、账号与初始化状态（无需重新初始化）。"))
+                    )
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(p.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if readyToRestart {
+                    Button(tr("查看更新内容")) {
+                        store.showUpdateSheet = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button(tr("立即重启软件")) {
+                        Task { await store.restartToApplyStagedUpdate() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(p.accentFill)
+                    .disabled(store.restartingForUpdate || switcher.busy || switcher.isFixture)
+                } else {
+                    Button(tr("查看更新说明与升级…")) {
+                        store.showUpdateSheet = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(switcher.busy || switcher.isFixture)
+                }
+            }
+            .padding(11)
+            .background(bannerTint.opacity(p.dark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 22).padding(.top, 8)
+        }
+
+        let accountRecoveryRequired = switcher.accounts?.recovery_required == true
+            || switcher.chatGPTAccounts?.recovery_required == true
+        if switcher.setupRecoveryRequired || switcher.updateRecoveryRequired || accountRecoveryRequired {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(p.amber)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(
+                        tr(switcher.updateRecoveryRequired
+                            ? "检测到未完成的应用升级事务"
+                            : (switcher.setupRecoveryRequired
+                                ? "检测到未完成的环境或后台变更事务"
+                                : "检测到未完成的账号切换事务"))
+                    )
+                    .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
+                    Text(tr("新的写操作已暂停；点击右侧恢复按钮将按现有事务记录安全回滚或完成收敛，保留账号与外部修改。"))
+                        .font(WatchTypography.caption).foregroundStyle(p.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if switcher.setupRecoveryRequired {
+                    Button(tr("恢复未完成变更…")) { confirmRecoveryAction = .setup }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(p.amberFill)
+                        .disabled(switcher.busy)
+                }
+                if switcher.updateRecoveryRequired {
+                    Button(tr("恢复未完成升级…")) { confirmRecoveryAction = .update }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(p.amberFill)
+                        .disabled(switcher.busy)
+                }
+                if accountRecoveryRequired {
+                    Button(tr("恢复未完成账号切换…")) { confirmRecoveryAction = .account }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(p.amberFill)
+                        .disabled(switcher.busy)
+                }
+            }
+            .padding(11)
+            .background(p.amber.opacity(p.dark ? 0.13 : 0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 22).padding(.top, 8)
+        }
+
+        if let error = store.error {
+            InlineNotice(title: "暂时无法同步检测数据", detail: error,
+                         symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+                .padding(.horizontal, 22).padding(.top, 8)
+        }
+    }
+
+    @MainActor
+    static func performUnifiedRefresh(store: MonitorStore) {
+        let switcher = store.switcher
+        if store.page == .environment {
             store.triggerFullEnvironmentScan()
         } else if store.page == .switcher {
             store.refresh(manual: true)
@@ -308,6 +317,14 @@ struct MonitorView: View {
                     await switcher.refreshBackground(maximumAge: 0)
                 }
             }
+        }
+    }
+
+    private func triggerUnifiedRefresh() {
+        if let refreshAction {
+            refreshAction()
+        } else {
+            Self.performUnifiedRefresh(store: store)
         }
     }
 
@@ -676,10 +693,15 @@ struct MonitorView: View {
 
     private var pageHeader: some View {
         let showingEvents = store.page == .events || store.networkSubtab == .events
-        return Text(tr(showingEvents ? Page.events.caption : Page.network.caption))
-            .font(WatchTypography.caption)
-            .foregroundStyle(p.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(tr(Page.network.sidebarTitle))
+                .font(WatchTypography.pageTitle)
+                .accessibilityAddTraits(.isHeader)
+            Text(tr(showingEvents ? Page.events.caption : Page.network.caption))
+                .font(WatchTypography.caption)
+                .foregroundStyle(p.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var footer: some View {
@@ -879,66 +901,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func application(_ app: NSApplication, shouldRestoreApplicationState coder: NSCoder) -> Bool { false }
 }
 
-private struct MainWindowLayoutNormalizer: NSViewRepresentable {
+struct MainWindowLayoutNormalizer: NSViewRepresentable {
     func makeNSView(context: Context) -> WindowLayoutProbeView {
         WindowLayoutProbeView()
     }
     func updateNSView(_ nsView: WindowLayoutProbeView, context: Context) {}
 
     final class WindowLayoutProbeView: NSView {
-        private var scheduledPassCount = 0
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            window.isRestorable = false
-            window.tabbingMode = .disallowed
-            scheduledPassCount = 0
+            Self.applyBorderlessTitlebar(to: window)
             scheduleNormalize(for: window, delay: 0.0)
             scheduleNormalize(for: window, delay: 0.08)
+        }
+
+        private static func applyBorderlessTitlebar(to window: NSWindow) {
+            window.isRestorable = false
+            window.tabbingMode = .disallowed
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
         }
 
         private func scheduleNormalize(for window: NSWindow, delay: TimeInterval) {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak window] in
                 guard let self, let window else { return }
-                self.scheduledPassCount += 1
                 self.normalize(window: window)
             }
         }
 
-        private static func findSplitView(in root: NSView) -> NSSplitView? {
-            if let split = root as? NSSplitView { return split }
-            for sub in root.subviews {
-                if let found = findSplitView(in: sub) { return found }
-            }
-            return nil
-        }
-
         private func normalize(window: NSWindow) {
             guard !window.inLiveResize else { return }
-            window.isRestorable = false
-            window.tabbingMode = .disallowed
-            guard let contentView = window.contentView else { return }
-            contentView.needsLayout = true
-            contentView.layoutSubtreeIfNeeded()
-
-            let winHeight = window.frame.height
-            let contentSize = contentView.bounds.size
-            if let split = Self.findSplitView(in: contentView) {
-                let rectInWindow = split.convert(split.bounds, to: nil)
-                let clippedTop = rectInWindow.maxY > winHeight + 2.0
-                let clippedBottom = rectInWindow.minY < -2.0
-                let heightDesync = contentSize.height > 100 && abs(rectInWindow.height - contentSize.height) > 80.0
-                if (clippedTop || clippedBottom || heightDesync) && contentSize.width >= 900 && contentSize.height >= 640 {
-                    // Force AppKit NSSplitViewController + unifiedCompact NSToolbar to recompute
-                    // contentLayoutRect and hosting bounds after a root swap or external relaunch.
-                    window.setContentSize(NSSize(width: contentSize.width, height: contentSize.height - 1.0))
-                    window.setContentSize(contentSize)
-                    contentView.needsLayout = true
-                    contentView.layoutSubtreeIfNeeded()
-                }
-            }
-
+            Self.applyBorderlessTitlebar(to: window)
             if let visible = window.screen?.visibleFrame {
                 var f = window.frame
                 var adjusted = false
@@ -1051,6 +1046,12 @@ struct AgentWatchApp: App {
                         delegate.openMainWindow()
                     }
                     .keyboardShortcut("6", modifiers: .command)
+                    Divider()
+                    Button(tr("刷新状态")) {
+                        MonitorView.performUnifiedRefresh(store: store)
+                    }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(!initialization.entered || store.refreshing || store.switcher.readingEnvironment)
                 }
                 CommandMenu(tr("显示与语言")) {
                     ForEach(WatchLanguage.allCases) { lang in

@@ -2869,7 +2869,7 @@ impl LocalTunnelEnforcer {
     where
         F: FnOnce(&str) -> Result<T>,
     {
-        let (upstream_endpoint, policy_version) = {
+        let (upstream_endpoint, policy_version, started_upstream_healthy) = {
             let guard = self.lock()?;
             if !guard.interception_active || !guard.direct_fallback_blocked {
                 return Err(CoreError::new(
@@ -2877,7 +2877,10 @@ impl LocalTunnelEnforcer {
                     "网络接管未激活，不能通过受控诊断通道采集恢复证据",
                 ));
             }
-            if !guard.upstream_healthy {
+            let broker_diag_allowed = guard.backend == NetworkBackendKind::PfKernel
+                && guard.pf_broker_managed
+                && guard.activation_error_code.is_some();
+            if !guard.upstream_healthy && !broker_diag_allowed {
                 return Err(CoreError::new(
                     "diagnostic_channel_upstream_unhealthy",
                     "受控 TAG 上游不可用，诊断通道探测失败",
@@ -2897,14 +2900,23 @@ impl LocalTunnelEnforcer {
                     "缺少受控上游端点，不能执行同路径诊断探测",
                 ));
             }
-            (cmd.upstream_endpoint.clone(), cmd.policy_version.clone())
+            (
+                cmd.upstream_endpoint.clone(),
+                cmd.policy_version.clone(),
+                guard.upstream_healthy,
+            )
         };
         let started = std::time::Instant::now();
         let output = probe_fn(&upstream_endpoint)?;
         let observed_at = now + started.elapsed().as_secs_f64();
         let (evidence_family, backend, vpn_epoch, executor_boot_id) = {
             let guard = self.lock()?;
-            let unchanged = guard.interception_active && guard.direct_fallback_blocked && guard.upstream_healthy
+            let broker_diag_allowed = guard.backend == NetworkBackendKind::PfKernel
+                && guard.pf_broker_managed
+                && guard.activation_error_code.is_some();
+            let post_upstream_ok = guard.upstream_healthy
+                || (!started_upstream_healthy && broker_diag_allowed);
+            let unchanged = guard.interception_active && guard.direct_fallback_blocked && post_upstream_ok
                 && guard.families.get(family).and_then(|s| s.command.as_ref()).is_some_and(|c|
                     c.policy_version == policy_version && c.upstream_endpoint == upstream_endpoint);
             if !unchanged { return Err(CoreError::new("diagnostic_path_changed", "探针期间策略或受控通道变化，结果作废")); }
@@ -4183,8 +4195,13 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                 }
             } else if !interception_active {
                 if let Some(state) = guard.families.get_mut(&command.family) {
-                    state.enforcement_state = ChannelEnforcementState::Failed;
-                    state.last_error_code = Some(activation_error);
+                    if activation_error == "guard_disabled" {
+                        state.enforcement_state = ChannelEnforcementState::PendingVerification;
+                        state.last_error_code = None;
+                    } else {
+                        state.enforcement_state = ChannelEnforcementState::Failed;
+                        state.last_error_code = Some(activation_error);
+                    }
                 }
             } else if guard.families.get(&command.family).is_some_and(|s| s.requires_supervisor_revocation) {
                 let reason = guard.families[&command.family].local_revoke_reason.clone()

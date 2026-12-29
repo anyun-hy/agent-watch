@@ -906,36 +906,69 @@ impl<T: Transport> NetworkClient<T> {
     pub fn fast_egress_for_controlled_upstream(&self, endpoint: &str) -> Receipt {
         let ep = endpoint.trim();
         if let Some(utun) = ep.strip_prefix("tun://") {
-            let direct = self.fast_egress_overseas_direct();
+            let mut direct = self.fast_egress_overseas_direct();
             if direct.status == "complete" {
                 return direct;
             }
-            if let Some(via_broker) = broker_privileged_egress_receipt(None, Some(utun.trim())) {
-                return via_broker;
+            match broker_privileged_egress_receipt(None, Some(utun.trim())) {
+                Ok(via_broker) => return via_broker,
+                Err(broker_err) => {
+                    let prev = direct.error.unwrap_or_else(|| "tun_probe_failed".into());
+                    direct.error = Some(format!("{prev} | broker:{broker_err}"));
+                }
             }
             direct
         } else {
-            let via_proxy = self.fast_egress_via(Some(ep));
+            let (mut via_proxy, local_proxy_refused) = self.fast_egress_via_inner(Some(ep), false);
             if via_proxy.status == "complete" {
                 return via_proxy;
             }
+            let mut broker_err_detail: Option<String> = None;
             if let Some(port) = parse_loopback_proxy_port(ep) {
-                if let Some(via_broker) = broker_privileged_egress_receipt(Some(port), None) {
-                    return via_broker;
+                match broker_privileged_egress_receipt(Some(port), None) {
+                    Ok(via_broker) => return via_broker,
+                    Err(broker_err) => broker_err_detail = Some(broker_err),
                 }
+            }
+            if !local_proxy_refused {
+                let mut geojs_client = self.clone();
+                geojs_client.proxy = Some(ep.to_owned());
+                geojs_client.timeout = Duration::from_millis(2200);
+                let geo_receipt = geojs_client.request("trace", "", GEOJS_COUNTRY_URL.into());
+                if geo_receipt.status == "complete" {
+                    if let Some(parsed) = parse_direct_egress_payload(
+                        GEOJS_COUNTRY_URL,
+                        &geo_receipt.raw,
+                        geo_receipt.finished_at,
+                    ) {
+                        let mut out = geo_receipt;
+                        out.data = Some(parsed);
+                        return out;
+                    }
+                }
+            }
+            if let Some(broker_err) = broker_err_detail {
+                let prev = via_proxy.error.unwrap_or_else(|| "proxy_probe_failed".into());
+                via_proxy.error = Some(format!("{prev} | broker:{broker_err}"));
             }
             via_proxy
         }
     }
     pub fn fast_egress_via(&self, proxy: Option<&str>) -> Receipt {
+        self.fast_egress_via_inner(proxy, true).0
+    }
+    fn fast_egress_via_inner(&self, proxy: Option<&str>, allow_geojs_fallback: bool) -> (Receipt, bool) {
         if proxy.is_some_and(|v| !valid_loopback_proxy(v)) {
-            return Receipt::error(
-                "trace",
-                "",
-                FAST_EGRESS_URL,
-                now(),
-                "invalid_proxy",
-                "CLI代理未通过受限回环校验",
+            return (
+                Receipt::error(
+                    "trace",
+                    "",
+                    FAST_EGRESS_URL,
+                    now(),
+                    "invalid_proxy",
+                    "CLI代理未通过受限回环校验",
+                ),
+                true,
             );
         }
         let mut client = self.clone();
@@ -958,7 +991,7 @@ impl<T: Transport> NetworkClient<T> {
                 {
                     let mut out = receipt;
                     out.data = Some(parsed);
-                    return out;
+                    return (out, false);
                 }
                 last = Receipt::error(
                     "trace",
@@ -989,7 +1022,7 @@ impl<T: Transport> NetworkClient<T> {
         }
         // Overseas keyless fallback when the tunnel is alive (`!local_proxy_refused`)
         // but the exit ISP blocks `cloudflare.com` (zero domestic traffic sent over proxy).
-        if proxy.is_some() && !local_proxy_refused {
+        if allow_geojs_fallback && proxy.is_some() && !local_proxy_refused {
             let mut geojs_client = client.clone();
             geojs_client.timeout = Duration::from_millis(2200);
             let geo_receipt = geojs_client.request("trace", "", GEOJS_COUNTRY_URL.into());
@@ -1001,11 +1034,11 @@ impl<T: Transport> NetworkClient<T> {
                 ) {
                     let mut out = geo_receipt;
                     out.data = Some(parsed);
-                    return out;
+                    return (out, false);
                 }
             }
         }
-        last
+        (last, local_proxy_refused)
     }
 
     /// Overseas-only uncached direct socket probe for pure-TUN (`utun*`) external VPNs without a
@@ -1057,7 +1090,7 @@ fn parse_loopback_proxy_port(raw: &str) -> Option<u16> {
 fn broker_privileged_egress_receipt(
     proxy_port: Option<u16>,
     interface: Option<&str>,
-) -> Option<Receipt> {
+) -> std::result::Result<Receipt, String> {
     let started = now();
     let resp = agent_watch_system::launchd_gateway::send_gateway_tun_request(
         &agent_watch_system::pf_broker::GatewayTunRequest::ProbeEgress {
@@ -1065,13 +1098,22 @@ fn broker_privileged_egress_receipt(
             interface: interface.filter(|s| !s.is_empty()).map(str::to_owned),
         },
     )
-    .ok()?;
+    .map_err(|err| format!("ipc:{err}"))?;
     if !resp.ok {
-        return None;
+        let code = resp.error_code.as_deref().unwrap_or("broker_rejected");
+        let detail = resp.detail.as_deref().unwrap_or("");
+        return Err(if detail.is_empty() {
+            code.to_string()
+        } else {
+            format!("{code}:{detail}")
+        });
     }
-    let raw = resp.detail?;
+    let raw = resp
+        .detail
+        .ok_or_else(|| "broker_missing_detail".to_string())?;
     let finished = now();
-    let mut parsed = parse_direct_egress_payload(FAST_EGRESS_URL, &raw, finished)?;
+    let mut parsed = parse_direct_egress_payload(FAST_EGRESS_URL, &raw, finished)
+        .ok_or_else(|| "broker_invalid_egress_payload".to_string())?;
     if let Some(ref geo_str) = resp.geo_json {
         if let Ok(geo_val) = serde_json::from_str::<Value>(geo_str) {
             if geo_val.is_object() {
@@ -1079,7 +1121,7 @@ fn broker_privileged_egress_receipt(
             }
         }
     }
-    Some(Receipt {
+    Ok(Receipt {
         kind: "trace".into(),
         query: String::new(),
         source_url: FAST_EGRESS_URL.into(),

@@ -145,7 +145,9 @@ struct FirstRunView: View {
         .font(WatchTypography.body)
         .preferredColorScheme(themePrefs.preferredColorScheme)
         .frame(minWidth: 900, minHeight: 660)
-        .navigationTitle("Agent Watch · 首次初始化")
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .background(MainWindowLayoutNormalizer())
         .onChange(of: initialization.approval?.id) {
             if initialization.approval == nil { showingApproval = nil; lastPresentedApproval = nil }
             else { presentApprovalIfNeeded() }
@@ -356,6 +358,7 @@ struct FirstRunView: View {
                     preferredInitialTab: .managed
                 )
                 .padding(.horizontal, 24)
+                .padding(.top, 16)
                 .padding(.bottom, 24)
             }
             .background(p.background)

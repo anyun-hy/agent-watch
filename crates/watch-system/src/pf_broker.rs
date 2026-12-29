@@ -2478,6 +2478,8 @@ fn format_captured_stderr_snippet(captured: &Arc<Mutex<Vec<u8>>>) -> String {
 }
 
 fn run_privileged_egress_probe(proxy_port: Option<u16>, interface: Option<&str>) -> GatewayTunResponse {
+    // Shared overall deadline strictly below the 12s broker IPC timeout.
+    let total_deadline = Instant::now() + Duration::from_secs(9);
     let route_args: Vec<String> = if let Some(port) = proxy_port {
         if port < 1024 {
             return GatewayTunResponse::err(
@@ -2506,11 +2508,24 @@ fn run_privileged_egress_probe(proxy_port: Option<u16>, interface: Option<&str>)
         "https://1.1.1.1/cdn-cgi/trace",
         "https://1.0.0.1/cdn-cgi/trace",
     ] {
+        let remaining = total_deadline.saturating_duration_since(Instant::now());
+        if remaining < Duration::from_millis(500) {
+            break;
+        }
+        let attempt_budget = remaining.min(Duration::from_millis(3500));
+        let max_time_secs = attempt_budget.as_secs().clamp(1, 3);
+        let connect_timeout_secs = max_time_secs.min(2);
         let mut cmd = Command::new("/usr/bin/curl");
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("LC_ALL", "C")
-            .args(["-sS", "--max-time", "3", "--connect-timeout", "2"])
+            .args([
+                "-sS",
+                "--max-time",
+                &max_time_secs.to_string(),
+                "--connect-timeout",
+                &connect_timeout_secs.to_string(),
+            ])
             .args(&route_args)
             .arg(url)
             .stdin(Stdio::null())
@@ -2527,7 +2542,7 @@ fn run_privileged_egress_probe(proxy_port: Option<u16>, interface: Option<&str>)
             }
             String::from_utf8_lossy(&buf).into_owned()
         });
-        let deadline = Instant::now() + Duration::from_millis(3500);
+        let deadline = Instant::now() + attempt_budget;
         let mut succeeded = false;
         loop {
             match child.try_wait() {
@@ -2552,11 +2567,22 @@ fn run_privileged_egress_probe(proxy_port: Option<u16>, interface: Option<&str>)
         }
         let body = reader.join().unwrap_or_default();
         if succeeded && body.contains("ip=") && body.contains("loc=") {
-            let geo_json = body
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("ip="))
-                .and_then(|raw_ip| raw_ip.trim().parse::<std::net::IpAddr>().ok())
-                .and_then(|valid_ip| fetch_privileged_ipinfo_geo(&route_args, &valid_ip.to_string()));
+            let geo_json = if total_deadline.saturating_duration_since(Instant::now())
+                >= Duration::from_millis(1500)
+            {
+                body.lines()
+                    .find_map(|l| l.trim().strip_prefix("ip="))
+                    .and_then(|raw_ip| raw_ip.trim().parse::<std::net::IpAddr>().ok())
+                    .and_then(|valid_ip| {
+                        fetch_privileged_ipinfo_geo_with_deadline(
+                            &route_args,
+                            &valid_ip.to_string(),
+                            Some(total_deadline),
+                        )
+                    })
+            } else {
+                None
+            };
             return GatewayTunResponse {
                 ok: true,
                 running: false,
@@ -2870,8 +2896,31 @@ fn run_curl_text_bounded(
 }
 
 fn fetch_privileged_ipinfo_geo(route_args: &[String], verified_ip: &str) -> Option<String> {
+    fetch_privileged_ipinfo_geo_with_deadline(route_args, verified_ip, None)
+}
+
+fn fetch_privileged_ipinfo_geo_with_deadline(
+    route_args: &[String],
+    verified_ip: &str,
+    total_deadline: Option<Instant>,
+) -> Option<String> {
+    let budget_for_attempt = |default_max: u64, default_conn: u64| -> Option<(u64, u64)> {
+        match total_deadline {
+            Some(dl) => {
+                let rem = dl.saturating_duration_since(Instant::now());
+                if rem < Duration::from_millis(1500) {
+                    return None;
+                }
+                let max_s = (rem.saturating_sub(Duration::from_millis(500)).as_secs())
+                    .clamp(1, default_max);
+                Some((max_s, max_s.min(default_conn)))
+            }
+            None => Some((default_max, default_conn)),
+        }
+    };
+    let (ipinfo_max, ipinfo_conn) = budget_for_attempt(4, 3)?;
     let ipinfo_url = format!("https://ipinfo.io/{verified_ip}/json");
-    if let Some(text) = run_curl_text_bounded(route_args, &ipinfo_url, 4, 3) {
+    if let Some(text) = run_curl_text_bounded(route_args, &ipinfo_url, ipinfo_max, ipinfo_conn) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             let valid_cc = v
                 .get("country")
@@ -2885,8 +2934,9 @@ fn fetch_privileged_ipinfo_geo(route_args: &[String], verified_ip: &str) -> Opti
             }
         }
     }
+    let (ipquery_max, ipquery_conn) = budget_for_attempt(4, 3)?;
     let ipquery_url = format!("https://api.ipquery.io/{verified_ip}?format=json");
-    if let Some(text) = run_curl_text_bounded(route_args, &ipquery_url, 4, 3) {
+    if let Some(text) = run_curl_text_bounded(route_args, &ipquery_url, ipquery_max, ipquery_conn) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             let cc = v
                 .pointer("/location/country_code")

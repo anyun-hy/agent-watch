@@ -305,33 +305,38 @@ struct SwitcherPage: View {
     }
 
     private var headerTitleColumn: some View {
-        HStack(alignment: .center, spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text(tr(section.rawValue))
+                    .font(WatchTypography.pageTitle)
+                    .accessibilityAddTraits(.isHeader)
+                if section == .environment && store.readingEnvironment {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(tr(store.activity.isEmpty ? "正在取证…" : store.activity))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.blue)
+                            .lineLimit(1)
+                        Button(tr("取消")) {
+                            store.cancelCurrentDetection()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(p.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(p.blue.opacity(0.08), in: Capsule())
+                } else if section != .environment && store.busy && !autoSavingPolicy {
+                    Label(tr(store.activity.isEmpty ? "正在读取…" : store.activity), systemImage: "hourglass")
+                        .font(WatchTypography.caption)
+                        .foregroundStyle(p.blue)
+                }
+            }
             Text(tr(section.caption))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if section == .environment && store.readingEnvironment {
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini)
-                    Text(tr(store.activity.isEmpty ? "正在取证…" : store.activity))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.blue)
-                        .lineLimit(1)
-                    Button(tr("取消")) {
-                        store.cancelCurrentDetection()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(WatchTypography.small.weight(.semibold))
-                    .foregroundStyle(p.secondary)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(p.blue.opacity(0.08), in: Capsule())
-            } else if section != .environment && store.busy && !autoSavingPolicy {
-                Label(tr(store.activity.isEmpty ? "正在读取…" : store.activity), systemImage: "hourglass")
-                    .font(WatchTypography.caption)
-                    .foregroundStyle(p.blue)
-            }
         }
     }
 
@@ -1931,38 +1936,49 @@ struct SwitcherPage: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tr("物理网卡局域网隔离档位"))
-                            .font(WatchTypography.smallStrong)
-                        Text(tr("明文 DNS (:53/:853/:5353) 始终置顶焊死；推荐使用「仅局域网 SSH (:22)」兼顾内网运维与防局域网指纹探测。"))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        ForEach(["ssh_only", "strict_closed", "subnet_dev"], id: \.self) { modeKey in
-                            let modeTitle = modeKey == "strict_closed"
-                                ? "全封闭零局域网"
-                                : (modeKey == "subnet_dev" ? "本子网开发直连" : "仅局域网 SSH (:22)")
-                            let active = lanPolicy == modeKey
-                            Button {
-                                guard !store.busy else { return }
-                                store.choice(Setting.pfLanPolicy).wrappedValue = modeKey
-                                schedulePolicyAutoSave(immediate: true)
-                            } label: {
-                                Text(tr(modeTitle))
-                                    .font(active ? WatchTypography.smallStrong : WatchTypography.small)
-                                    .foregroundStyle(active ? p.text : p.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(active ? p.surface : Color.clear, in: Capsule())
-                            }
-                            .buttonStyle(WatchPressButtonStyle())
+                let lanPolicyPicker = HStack(spacing: 4) {
+                    ForEach(["ssh_only", "strict_closed", "subnet_dev"], id: \.self) { modeKey in
+                        let modeTitle = modeKey == "strict_closed"
+                            ? "全封闭零局域网"
+                            : (modeKey == "subnet_dev" ? "本子网开发直连" : "仅局域网 SSH (:22)")
+                        let active = lanPolicy == modeKey
+                        Button {
+                            guard !store.busy else { return }
+                            store.choice(Setting.pfLanPolicy).wrappedValue = modeKey
+                            schedulePolicyAutoSave(immediate: true)
+                        } label: {
+                            Text(tr(modeTitle))
+                                .font(active ? WatchTypography.smallStrong : WatchTypography.small)
+                                .foregroundStyle(active ? p.text : p.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(active ? p.surface : Color.clear, in: Capsule())
                         }
+                        .buttonStyle(WatchPressButtonStyle())
                     }
-                    .padding(2)
-                    .background(p.controlFill, in: Capsule())
+                }
+                .padding(2)
+                .background(p.controlFill, in: Capsule())
+                let lanPolicyHeading = VStack(alignment: .leading, spacing: 2) {
+                    Text(tr("物理网卡局域网隔离档位"))
+                        .font(WatchTypography.smallStrong)
+                    Text(tr("明文 DNS (:53/:853/:5353) 始终置顶焊死；推荐使用「仅局域网 SSH (:22)」兼顾内网运维与防局域网指纹探测。"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 10) {
+                        lanPolicyHeading
+                        Spacer(minLength: 8)
+                        lanPolicyPicker
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        lanPolicyHeading
+                        lanPolicyPicker
+                    }
                 }
 
                 Divider()

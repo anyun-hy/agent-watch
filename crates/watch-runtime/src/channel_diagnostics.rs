@@ -137,20 +137,35 @@ impl DiagnosticFailure {
 pub struct ChannelDiagnostic {
     pub component: String,
     pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub producer_boot_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub executor_boot_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub flow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_version: Option<PolicyVersion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permit_generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_observed_at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<DiagnosticFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub log_health: Option<ChannelLogHealth>,
 }
 impl ChannelDiagnostic {
@@ -240,8 +255,9 @@ impl ChannelDiagnostics {
         let worker_health = health.clone();
         let writer_boot_id = format!("log-writer-{}", uuid::Uuid::new_v4());
         let worker = thread::Builder::new().name("channel-diagnostic-writer".into()).spawn(move || {
-            let mut last_health = None;
+            let mut last_health: Option<ChannelLogHealth> = None;
             let mut last_loss_record = (0, 0, 0, 0);
+            let mut last_written_losses = (0, 0, 0, 0);
             let mut last_health_write = std::time::Instant::now();
             let mut deadline = Some(last_health_write);
             loop {
@@ -272,8 +288,10 @@ impl ChannelDiagnostics {
                 }
                 deadline = (last_loss_record != losses).then(|| std::time::Instant::now() + Duration::from_millis(500));
                 if last_health.as_ref() != Some(&snapshot) {
-                    let flush_at = last_health_write + Duration::from_secs(1);
-                    if !disconnected && last_health.is_some() && losses == (0, 0, 0, 0) && std::time::Instant::now() < flush_at {
+                    let failure_changed = losses != last_written_losses
+                        || last_health.as_ref().is_none_or(|prev| prev.last_failure != snapshot.last_failure);
+                    let flush_at = last_health_write + Duration::from_secs(60);
+                    if !disconnected && last_health.is_some() && !failure_changed && std::time::Instant::now() < flush_at {
                         deadline = Some(flush_at);
                         continue;
                     }
@@ -284,7 +302,11 @@ impl ChannelDiagnostics {
                         worker_health.health_failed.fetch_add(1, Ordering::Relaxed);
                         worker_health.error(&error);
                         deadline = Some(std::time::Instant::now() + Duration::from_millis(500));
-                    } else { last_health = Some(snapshot); last_health_write = std::time::Instant::now(); }
+                    } else {
+                        last_written_losses = losses;
+                        last_health = Some(snapshot);
+                        last_health_write = std::time::Instant::now();
+                    }
                 }
                 if disconnected { break; }
             }
