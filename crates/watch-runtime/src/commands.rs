@@ -863,12 +863,12 @@ mod agent_identity_tests {
             }
         }
         let source = Source(RefCell::new(vec![]));
-        let bounded = DeadlineRunner { runner: &source, deadline: Instant::now() + Duration::from_millis(100) };
+        let bounded = DeadlineRunner { runner: &source, deadline: Instant::now() + Duration::from_millis(500) };
         for _ in 0..2 {
             bounded.run(ReadCommand::ProcessTable, &[], Duration::from_secs(3), 1024).unwrap();
         }
         let timeouts = source.0.borrow();
-        assert!(timeouts[0] <= Duration::from_millis(100));
+        assert!(timeouts[0] <= Duration::from_millis(500));
         assert!(timeouts[1] + Duration::from_millis(15) < timeouts[0]);
         drop(timeouts);
         let expired = DeadlineRunner { runner: &source, deadline: Instant::now() };

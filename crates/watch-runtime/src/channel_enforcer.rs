@@ -1004,7 +1004,7 @@ impl LocalTunnelEnforcer {
                 state.last_error_code = Some("local_proxy_not_ready".into());
                 state.last_updated_at = now;
             }
-        } else if guard.sandbox_ready {
+        } else if guard.pf_kernel_ready || guard.sandbox_ready {
             guard.interception_active = true;
             guard.direct_fallback_blocked = true;
             guard.activation_error_code = None;
@@ -1940,11 +1940,14 @@ impl LocalTunnelEnforcer {
             let now = guard.execution_now(|| now);
             guard.local_proxy_ready = true;
             guard.gateway_endpoint_protection = protection;
-            // A listener alone cannot prove that clients entered the controlled sandbox.
-            guard.interception_active = guard.sandbox_ready;
-            guard.direct_fallback_blocked = guard.sandbox_ready;
-            guard.activation_error_code = if guard.sandbox_ready {
+            // A listener alone cannot prove that clients entered the controlled backend.
+            let backend_ready = guard.pf_kernel_ready || guard.sandbox_ready;
+            guard.interception_active = backend_ready;
+            guard.direct_fallback_blocked = backend_ready;
+            guard.activation_error_code = if backend_ready {
                 None
+            } else if guard.backend == NetworkBackendKind::PfKernel {
+                Some("pf_kernel_backend_not_ready".into())
             } else {
                 Some("sandbox_backend_not_ready".into())
             };

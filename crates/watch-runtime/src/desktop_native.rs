@@ -2069,7 +2069,7 @@ mod controlled_entry_backend_tests {
         for (config, expected) in [
             (serde_json::json!({"schema":1}), &["legacy_config_migration_required"][..]),
             (serde_json::json!({"schema":2,"network_backend":"network_extension"}), &["legacy_config_migration_required"][..]),
-            (serde_json::json!({"schema":3,"network_backend":"pf_kernel"}), &["pf_kernel_not_armed", "pf_process_probe_failed"][..]),
+            (serde_json::json!({"schema":3,"network_backend":"pf_kernel"}), &["pf_guard_disabled", "pf_kernel_not_armed", "pf_process_probe_failed"][..]),
         ] {
             storage.atomic_json(&storage.paths.config(), &config).unwrap();
             let desk_code = runtime.open_desktop().unwrap_err().code;

@@ -109,6 +109,8 @@ pub struct GatewayFlowLogger {
     tx: SyncSender<GatewayFlowRecord>,
     dropped: Arc<AtomicU64>,
     failed: Arc<AtomicU64>,
+    #[cfg(test)]
+    worker: Arc<std::sync::Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 impl GatewayFlowLogger {
@@ -130,7 +132,7 @@ impl GatewayFlowLogger {
         let failed_worker = failed.clone();
         let max_bytes = max_bytes.max(1024);
 
-        thread::Builder::new()
+        let _handle = thread::Builder::new()
             .name("gateway-flow-log".into())
             .spawn(move || {
                 let mut writer = RotatingFlowWriter::new(storage, active_path, previous_path, max_bytes);
@@ -156,6 +158,8 @@ impl GatewayFlowLogger {
             tx,
             dropped,
             failed,
+            #[cfg(test)]
+            worker: Arc::new(std::sync::Mutex::new(Some(_handle))),
         })
     }
 
@@ -364,7 +368,9 @@ mod tests {
                 duration_ms: 25,
             });
         }
+        let handle = logger.worker.lock().unwrap().take().unwrap();
         drop(logger);
+        handle.join().unwrap();
 
         let active = paths.base().join(GATEWAY_FLOW_LOG_FILE);
         let prev = paths.base().join(GATEWAY_FLOW_LOG_PREVIOUS_FILE);

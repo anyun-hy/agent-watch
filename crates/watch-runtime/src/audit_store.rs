@@ -1250,16 +1250,16 @@ mod hard_cutoff_recovery_contracts {
                 "evidence_network_bound": true,
                 "timezone": "Asia/Tokyo",
                 "locale": "ja_JP",
-                "language": "ja-JP",
-                "app_language": ["ja-JP"],
+                "language": "en-US",
+                "app_language": ["en-US"],
             }))
         }
         fn online(&mut self, _config: &Config, _local: &Value) -> Result<Value> {
             Ok(json!({
                 "egress_via_privileged_broker": true,
-                "trace": {"ip": "203.0.113.10", "loc": "JP"},
+                "trace": {"ip": "1.1.1.1", "loc": "JP"},
                 "geo": {
-                    "ip": "203.0.113.10",
+                    "ip": "1.1.1.1",
                     "country": "JP",
                     "timezone": "Asia/Tokyo",
                     "org": "AS2516 KDDI CORPORATION"
@@ -1307,7 +1307,7 @@ mod hard_cutoff_recovery_contracts {
                     "context": "ctx-previous",
                     "context_id": "ctx-previous",
                     "provider": "native",
-                    "network_egress_ip": "203.0.113.10",
+                    "network_egress_ip": "1.1.1.1",
                     "comparison": {"state": "ok"}
                 }),
             )
