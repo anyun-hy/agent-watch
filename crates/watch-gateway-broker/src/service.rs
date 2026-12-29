@@ -11,7 +11,11 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
+
+const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 const PLIST: &str = "/Library/LaunchDaemons/io.local.watchpanel.gateway.plist";
 const LEGACY_PLIST: &str = "/Library/LaunchDaemons/io.local.claudewatch.gateway.plist";
@@ -357,18 +361,60 @@ fn read_transaction(paths: &Paths, id: &str, uid: u32, engine: &str) -> io::Resu
     Ok(tx)
 }
 fn stop<H: Host>(paths: &Paths, host: &mut H) -> io::Result<()> {
+    stop_with_policy(paths, host, STOP_WAIT_TIMEOUT, STOP_POLL_INTERVAL)
+}
+fn stop_with_policy<H: Host>(
+    paths: &Paths,
+    host: &mut H,
+    timeout: Duration,
+    poll_interval: Duration,
+) -> io::Result<()> {
     if paths.owner == 0 && exists(&paths.root.join("owner.json")) {
         agent_watch_system::launchd_gateway::require_gateway_owner_gone()?;
     }
-    if loaded(host, paths)? {
-        let (status, _) = host.launchctl(&["bootout", &format!("system/{SERVICE_LABEL}")])?;
-        if status != 0 || loaded(host, paths)? {
-            return Err(invalid(
-                "gateway service did not stop; installation remains pending",
-            ));
-        }
+    if !loaded(host, paths)? {
+        return Ok(());
     }
-    Ok(())
+    let (status, output) = host.launchctl(&["bootout", &format!("system/{SERVICE_LABEL}")])?;
+    let transient = matches!(status, 0 | 36 | 113)
+        || output
+            .to_ascii_lowercase()
+            .contains("operation now in progress");
+    if !transient {
+        if !loaded(host, paths)? {
+            return Ok(());
+        }
+        let detail: String = output
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect();
+        return Err(invalid(&if detail.is_empty() {
+            format!(
+                "gateway service did not stop (bootout exit {status}); installation remains pending"
+            )
+        } else {
+            format!(
+                "gateway service did not stop (bootout exit {status}: {detail}); installation remains pending"
+            )
+        }));
+    }
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !loaded(host, paths)? {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(invalid(&format!(
+                "gateway service did not stop within {}ms (bootout exit {status}); installation remains pending",
+                timeout.as_millis()
+            )));
+        }
+        std::thread::sleep(poll_interval.min(deadline.saturating_duration_since(now)));
+    }
 }
 fn start<H: Host>(paths: &Paths, host: &mut H) -> io::Result<()> {
     let (status, text) = host.launchctl(&[
@@ -1039,20 +1085,39 @@ mod tests {
         fail_start: bool,
         calls: Vec<Vec<String>>,
         bad_signature: bool,
+        bootout_status: i32,
+        bootout_output: String,
+        active_polls_after_bootout: usize,
+        bootout_invoked: bool,
     }
     impl Host for Fake {
         fn launchctl(&mut self, args: &[&str]) -> io::Result<(i32, String)> {
             self.calls
                 .push(args.iter().map(|s| s.to_string()).collect());
             match args[0] {
-                "print" if self.active => Ok((
-                    0,
-                    format!("program = {BROKER_PATH}\npath = {}\n", self.plist.display()),
-                )),
-                "print" => Ok((113, "missing".into())),
+                "print" => {
+                    if self.bootout_invoked && self.active {
+                        if self.active_polls_after_bootout == 0 {
+                            self.active = false;
+                        } else {
+                            self.active_polls_after_bootout -= 1;
+                        }
+                    }
+                    if self.active {
+                        Ok((
+                            0,
+                            format!("program = {BROKER_PATH}\npath = {}\n", self.plist.display()),
+                        ))
+                    } else {
+                        Ok((113, "missing".into()))
+                    }
+                }
                 "bootout" => {
-                    self.active = false;
-                    Ok((0, String::new()))
+                    self.bootout_invoked = true;
+                    if self.active_polls_after_bootout == 0 && matches!(self.bootout_status, 0 | 36 | 113) {
+                        self.active = false;
+                    }
+                    Ok((self.bootout_status, self.bootout_output.clone()))
                 }
                 "bootstrap" if self.fail_start => {
                     self.fail_start = false;
@@ -1060,6 +1125,7 @@ mod tests {
                 }
                 "bootstrap" => {
                     self.active = true;
+                    self.bootout_invoked = false;
                     Ok((0, String::new()))
                 }
                 _ => panic!("unexpected system action"),
@@ -1129,6 +1195,10 @@ mod tests {
             fail_start: false,
             calls: vec![],
             bad_signature: false,
+            bootout_status: 0,
+            bootout_output: String::new(),
+            active_polls_after_bootout: 0,
+            bootout_invoked: false,
         };
         Fixture {
             dir,
@@ -1483,5 +1553,70 @@ mod tests {
             .contains("still running"));
         drop(first);
         assert!(service_lock(&f.paths).is_ok());
+    }
+    #[test]
+    fn stop_waits_for_async_bootout_until_service_unloads() {
+        let mut f = fixture();
+        f.host.active = true;
+        f.host.active_polls_after_bootout = 3;
+        stop_with_policy(
+            &f.paths,
+            &mut f.host,
+            Duration::from_millis(200),
+            Duration::from_millis(2),
+        )
+        .unwrap();
+        assert!(!f.host.active);
+        let prints = f.host.calls.iter().filter(|c| c[0] == "print").count();
+        assert!(prints >= 5, "expected initial + retry prints, got {prints}");
+    }
+    #[test]
+    fn stop_tolerates_bootout_einprogress_and_missing_codes() {
+        for status in [36, 113] {
+            let mut f = fixture();
+            f.host.active = true;
+            f.host.bootout_status = status;
+            f.host.bootout_output = "Operation now in progress".into();
+            f.host.active_polls_after_bootout = 2;
+            stop_with_policy(
+                &f.paths,
+                &mut f.host,
+                Duration::from_millis(200),
+                Duration::from_millis(2),
+            )
+            .unwrap();
+            assert!(!f.host.active, "status={status}");
+        }
+    }
+    #[test]
+    fn stop_fails_with_bootout_details_on_timeout_or_hard_error() {
+        let mut f = fixture();
+        f.host.active = true;
+        f.host.active_polls_after_bootout = 999;
+        let timeout_err = stop_with_policy(
+            &f.paths,
+            &mut f.host,
+            Duration::from_millis(20),
+            Duration::from_millis(2),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(timeout_err.contains("did not stop within"));
+        assert!(timeout_err.contains("bootout exit 0"));
+
+        let mut f = fixture();
+        f.host.active = true;
+        f.host.bootout_status = 5;
+        f.host.bootout_output = "Input/output\nerror".into();
+        f.host.active_polls_after_bootout = 999;
+        let hard_err = stop_with_policy(
+            &f.paths,
+            &mut f.host,
+            Duration::from_millis(20),
+            Duration::from_millis(2),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(hard_err.contains("bootout exit 5: Input/output error"));
     }
 }
