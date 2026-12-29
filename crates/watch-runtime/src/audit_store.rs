@@ -1250,6 +1250,14 @@ mod hard_cutoff_recovery_contracts {
                 "evidence_network_bound": true,
                 "timezone": "Asia/Tokyo",
                 "locale": "ja_JP",
+                "date_format": {
+                    "state": "available",
+                    "configured_locale": "ja_JP",
+                    "patterns": {"short": "y/MM/dd", "medium": "y/MM/dd", "long": "y年M月d日"},
+                    "reference_patterns": {
+                        "ja_JP": {"short": "y/MM/dd", "medium": "y/MM/dd", "long": "y年M月d日"}
+                    }
+                },
                 "language": "en-US",
                 "app_language": ["en-US"],
             }))
@@ -1265,6 +1273,10 @@ mod hard_cutoff_recovery_contracts {
                     "org": "AS2516 KDDI CORPORATION"
                 },
                 "service": {"state": "ok", "http_status": 200},
+                "service_responses": {
+                    "claude": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": self.now},
+                    "api": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": self.now}
+                },
                 "stun": {"status": "blocked_or_matched", "ips": []}
             }))
         }
