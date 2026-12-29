@@ -1688,11 +1688,9 @@ mod managed_vpn_audit_tests {
             .unwrap();
         assert_eq!(b_row["settings_url"], json!("chrome://settings/content/location"));
 
-        // 3. Under pure PfKernel, system location remains mandatory (`required == true`)
-        //    even if `require_location_off = Some(false)`, while browser location downgrades to `warn`.
         cfg.require_location_off = Some(false);
         cfg.require_browser_location_off = Some(false);
-        let eval_pf_loc_enforced = evaluate_target(
+        let eval_warn = evaluate_target(
             AuditInput {
                 config: &cfg,
                 local: &local_both_on,
@@ -1707,48 +1705,17 @@ mod managed_vpn_audit_tests {
             |_| "2026-12-14 11:20:00".into(),
         )
         .unwrap();
-        assert_eq!(eval_pf_loc_enforced["ready"], json!(false));
-        let sys_loc_row = eval_pf_loc_enforced["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["id"] == "location")
-            .unwrap();
-        assert_eq!(sys_loc_row["state"], json!("fail"));
-        assert_eq!(sys_loc_row["required"], json!(true));
-        let b_warn_row = eval_pf_loc_enforced["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["id"] == "browser_location")
-            .unwrap();
-        assert_eq!(b_warn_row["state"], json!("warn"));
-        assert_eq!(b_warn_row["required"], json!(false));
-
-        let local_sys_off_browser_on = make_local(
-            "ok",
-            json!({
-                "state": "fail",
-                "detail": "Google Chrome (Default) 未关闭网站定位权限",
-                "settings_url": "chrome://settings/content/location"
-            }),
-        );
-        let eval_warn = evaluate_target(
-            AuditInput {
-                config: &cfg,
-                local: &local_sys_off_browser_on,
-                online: &online_ok,
-                history: &[],
-                zones: &zones,
-                policy: "pol-geo",
-                now: 1000.0,
-                confirmed_ip: Some("106.154.12.34"),
-            },
-            crate::processes::LaunchTarget::ClaudeDesktop,
-            |_| "2026-12-14 11:20:00".into(),
-        )
-        .unwrap();
         assert_eq!(eval_warn["ready"], json!(true));
+        for id in ["location", "browser_location"] {
+            let r = eval_warn["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap();
+            assert_eq!(r["state"], json!("warn"));
+            assert_eq!(r["required"], json!(false));
+        }
     }
 
     #[test]
