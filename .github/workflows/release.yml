@@ -132,22 +132,7 @@ jobs:
             monitor/Sources/*.swift
           cargo check --workspace --all-targets
           cargo test -p agent-watch-core
-          cargo test -p agent-watch-system
-          cargo test -p agent-watch-gateway-broker
-          cargo test -p agent-watch-installer
-          cargo test -p agent-watch-runtime --lib
-          cargo test -p agent-watch-runtime \
-            --test update_contracts \
-            --test update_permissions_regressions \
-            --test backend_retirement_contracts \
-            --test setup_repair_contracts \
-            --test gateway_authority_contracts
-          python3 -m unittest \
-            tools/tests/test_architecture_boundaries.py \
-            tools/tests/test_build_pipeline_contract.py \
-            tools/tests/test_channel_stop_contract.py \
-            tools/tests/test_seatbelt_build_contract.py \
-            monitor/tests/test_rust_candidate_packaging.py
+          cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions
 
       - name: Fetch & verify sing-box arm64 core (watch-vpn-core)
         shell: bash

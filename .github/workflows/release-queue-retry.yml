@@ -19,7 +19,7 @@ jobs:
   retry-unacquired-macos-runner:
     name: Auto-Retry Unacquired Hosted macOS Runner
     if: >-
-      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.run_attempt < 4 &&
       github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -30,6 +30,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          CURRENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
 
@@ -53,7 +54,7 @@ jobs:
             [[ "$unacquired" == "true" ]]
           }
 
-          for next_attempt in 2 3 4; do
+          for (( next_attempt = CURRENT_ATTEMPT + 1; next_attempt <= 4; next_attempt++ )); do
             if ! is_unacquired_macos_runner; then
               echo "Run ${RUN_ID} did not fail due to hosted macOS runner acquisition timeout; stopping retry supervisor."
               exit 0

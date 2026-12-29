@@ -190,8 +190,11 @@ pub fn run_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn closed_stdout_leaves_only_exit_or_cancellation_to_wake_the_reader() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         WAIT_CALLS.set(0);
         let result = run_json(Command::new("/bin/sh").args(["-c", "printf '{}'; exec 1>&-; sleep 0.2; exit 7"]),
             &serde_json::json!({}), Instant::now() + Duration::from_secs(3), &AuditCancellation::default());
@@ -202,6 +205,7 @@ mod tests {
     }
     #[test]
     fn worker_error_retains_original_code_and_exit_status() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for (script, code, detail) in [
             (r#"cat >/dev/null; printf '%s' '{"schema":1,"status":"error","code":"evidence_response_failed","message":"probe failed"}'; exit 4"#,
                 "evidence_response_failed", "exit status: 4"),
@@ -220,6 +224,7 @@ mod tests {
 
     #[test]
     fn audit_deadline_reaps_owned_work_and_next_audit_can_execute() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cancel = AuditCancellation::default();
         let started = Instant::now();
         let marker = std::env::temp_dir().join(format!("cw-late-audit-{}", uuid::Uuid::new_v4()));
@@ -227,12 +232,12 @@ mod tests {
             Command::new("/bin/sh")
                 .args([
                     "-c",
-                    "cat >/dev/null; (sleep 0.4; echo late > \"$1\") & wait",
+                    "cat >/dev/null; (sleep 0.6; echo late > \"$1\") & wait",
                     "--",
                 ])
                 .arg(&marker),
             &serde_json::json!({}),
-            started + Duration::from_millis(100),
+            started + Duration::from_millis(250),
             &cancel,
         );
         assert_eq!(result.unwrap_err().code, "audit_cancelled");
@@ -245,7 +250,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(next["completed"], true);
-        std::thread::sleep(Duration::from_millis(450));
+        std::thread::sleep(Duration::from_millis(650));
         assert!(
             !marker.exists(),
             "timed-out helper must not publish a late result"
