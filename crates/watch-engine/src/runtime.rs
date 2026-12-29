@@ -238,7 +238,7 @@ fn session_view_for_family_from_frame(
     let unmanaged_reason = || {
         json!({
             "code": "unmanaged_existing_processes",
-            "detail": "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」",
+            "detail": "检测到尚未纳入 PF 内核双死锁保护作用域的客户端进程；请检查特权守护与 PF 内核锚点状态",
             "source": "channel_supervisor",
             "observed_at": now,
         })
@@ -365,21 +365,13 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     "运行组件不是 arm64",
                 ));
             }
-            let mut required = vec![
+            let required = [
                 "watch-engine",
                 "watch-native-observer",
                 "watch-process-control",
                 "watch-admin.sh",
                 "watch-native-collector.zsh",
             ];
-            if manifest["NetworkBackend"] == "seatbelt"
-                || manifest["RuntimeHashes"]["watch-sandbox-launcher"].is_string()
-            {
-                required.push("watch-sandbox-launcher");
-            }
-            if manifest["RuntimeHashes"]["ControlledEntry"].is_string() {
-                required.push("ControlledEntry");
-            }
             for name in required {
                 let path = resources.join(name);
                 let metadata = std::fs::symlink_metadata(&path)
@@ -694,10 +686,6 @@ pub(crate) fn native_desktop_for_request<R: agent_watch_runtime::commands::ReadR
         }
     }
     Ok(desktop)
-}
-#[allow(dead_code)]
-pub fn managed_entry_bundle_id(target: agent_watch_core::processes::LaunchTarget) -> &'static str {
-    agent_watch_runtime::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(target)
 }
 fn check_antigravity_egress_gate(
     storage_for_gate: &StateStore,
@@ -1372,12 +1360,6 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
         Authority::ReadOnly
     };
     let process_helper = process_component()?;
-    #[cfg(all(test, target_os = "macos"))]
-    if request.command == "launch" && super::entry_ready_fixture::is_fixture_child() {
-        return super::entry_ready_fixture::fixture_launch(
-            request, &storage, host.runner.clone(), process_helper, authority,
-        ).map(Some);
-    }
     let mut desktop = native_desktop_for_request(request, &storage, host.runner.clone(), process_helper, authority)?;
     if account_action && request.value("product") == Some("antigravity") {
         use agent_watch_runtime::accounts::antigravity::{

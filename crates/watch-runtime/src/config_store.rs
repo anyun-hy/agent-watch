@@ -24,10 +24,10 @@ impl ResolvedRuntimeConfig {
         }
         match self.packaged_backend {
             None => return Some("packaged_network_backend_missing".into()),
-            Some(NetworkBackendKind::NetworkExtension) => {
+            Some(NetworkBackendKind::NetworkExtension | NetworkBackendKind::Seatbelt) => {
                 return Some("legacy_network_backend_removed".into());
             }
-            Some(NetworkBackendKind::Seatbelt) => {}
+            Some(NetworkBackendKind::PfKernel) => {}
         }
         if self.legacy_migration_required {
             return Some("legacy_config_migration_required".into());
@@ -50,20 +50,17 @@ impl ConfigStore {
         )
     }
 
-    /// Resolves a configuration for the only supported execution backend.
-    /// Old documents remain readable and require an explicit save/migration;
-    /// missing or retired package metadata never selects another backend.
     pub fn resolve_runtime_config(
         &self,
         packaged_backend: Option<NetworkBackendKind>,
     ) -> Result<(Config, bool)> {
         match packaged_backend {
-            Some(NetworkBackendKind::Seatbelt) => {}
-            Some(NetworkBackendKind::NetworkExtension) => {
-                return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展后端已移除"));
+            Some(NetworkBackendKind::PfKernel) => {}
+            Some(NetworkBackendKind::NetworkExtension | NetworkBackendKind::Seatbelt) => {
+                return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展与沙箱后端已移除"));
             }
             None => {
-                return Err(CoreError::new("packaged_network_backend_missing", "运行组件缺少有效的 Seatbelt 后端信息"));
+                return Err(CoreError::new("packaged_network_backend_missing", "运行组件缺少有效的受支持网络后端信息"));
             }
         }
         if !self.storage.paths.config().exists() {
@@ -86,7 +83,7 @@ impl ConfigStore {
                 config: Config::default_for_new_install(),
                 packaged_backend,
                 legacy_migration_required: false,
-                package_mismatch: packaged_backend.is_some_and(|pkg| !pkg.is_sandbox()),
+                package_mismatch: packaged_backend.is_some_and(|pkg| !pkg.is_supported()),
                 config_error: None,
             };
         }
@@ -94,7 +91,7 @@ impl ConfigStore {
             Ok(config) => {
                 let legacy_migration_required = config.requires_backend_migration_setup();
                 let package_mismatch = !legacy_migration_required
-                    && packaged_backend.is_some_and(|pkg| !pkg.is_sandbox());
+                    && packaged_backend.is_some_and(|pkg| !pkg.is_supported());
                 ResolvedRuntimeConfig {
                     config,
                     packaged_backend,
@@ -117,6 +114,56 @@ impl ConfigStore {
         self.save_with_force_confirmation(value, None)
     }
 
+    /// Deterministically pauses `guard_enabled` (and `managed_vpn.enabled` if present)
+    /// for `pf-release --apply`, bypassing pending recovery transaction locks and
+    /// falling back to direct atomic replacement if a stalled command holds `operation.lock`.
+    pub fn emergency_pause_guard(&self) -> Result<()> {
+        let mut maintenance_lock = None;
+        for attempt in 0..10 {
+            match self.storage.lock("operation", Some("maintenance")) {
+                Ok(lock) => {
+                    maintenance_lock = Some(lock);
+                    break;
+                }
+                Err(_) if attempt < 9 => {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
+        let _held = maintenance_lock;
+        let cfg_path = self.storage.paths.config();
+        match self.load() {
+            Ok(mut cfg) => {
+                cfg.guard_enabled = false;
+                if let Some(ref mut mvpn) = cfg.managed_vpn {
+                    mvpn.enabled = false;
+                }
+                cfg.schema = cfg.schema.max(3);
+                cfg.network_backend = Some(NetworkBackendKind::PfKernel);
+                self.storage.atomic_json(&cfg_path, &cfg.value()?)
+            }
+            Err(_) => {
+                let mut raw = self
+                    .storage
+                    .read_json(&cfg_path, serde_json::json!({}))
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = raw.as_object_mut() {
+                    obj.insert("guard_enabled".into(), serde_json::json!(false));
+                    if let Some(mvpn) = obj
+                        .get_mut("managed_vpn")
+                        .and_then(Value::as_object_mut)
+                    {
+                        mvpn.insert("enabled".into(), serde_json::json!(false));
+                    }
+                    self.storage.atomic_json(&cfg_path, &raw)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
     /// Save an explicitly user-confirmed `VpnExpectation` into `config.json`
     /// and update `PolicyVersion` (`policy_digest` + `guard_policy_digest`).
     /// Never overwrites `vpn_expectation` from background observations without
@@ -134,11 +181,29 @@ impl ConfigStore {
         }
         expectation.configured = true;
         expectation.validate()?;
+        if expectation.proxy_mode != "managed-vpn" {
+            if !expectation
+                .running_mode
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("global"))
+            {
+                return Err(CoreError::new(
+                    "pf_requires_global_mode",
+                    "V5 PF 内核原生模式强制要求外部 VPN 监督预期为 Global（全局）模式",
+                ));
+            }
+            if expectation.require_tun == Some(false) {
+                return Err(CoreError::new(
+                    "pf_tun_disabled_in_controller",
+                    "V5 PF 内核原生模式强制要求外部 VPN 开启系统 TUN 虚拟网卡",
+                ));
+            }
+            expectation.require_tun = Some(true);
+        }
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
-        current.schema = current.schema.max(2);
-        // This user-confirmed save is the explicit migration boundary.
-        current.network_backend = Some(NetworkBackendKind::Seatbelt);
+        current.schema = current.schema.max(3);
+        current.network_backend = Some(NetworkBackendKind::PfKernel);
         if !expectation.proxy_mode.is_empty() {
             current.proxy_mode = expectation.proxy_mode.clone();
         }
@@ -163,13 +228,16 @@ impl ConfigStore {
     }
 
     pub fn save_network_backend(&self, backend: NetworkBackendKind) -> Result<Config> {
-        if !backend.is_sandbox() {
-            return Err(CoreError::new("legacy_network_backend_removed", "只能保存 Seatbelt 网络后端"));
+        if !backend.is_supported() {
+            return Err(CoreError::new(
+                "legacy_network_backend_removed",
+                "v5.0 仅支持 PF 内核网络后端，旧网络扩展与沙箱后端已退役",
+            ));
         }
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
-        current.schema = current.schema.max(2);
-        current.network_backend = Some(backend);
+        current.schema = current.schema.max(3);
+        current.network_backend = Some(NetworkBackendKind::PfKernel);
         let validated = Config::from_value(current.value()?)?;
         self.storage
             .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
@@ -182,12 +250,26 @@ impl ConfigStore {
     ) -> Result<Config> {
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
-        current.schema = current.schema.max(2);
-        current.network_backend = Some(NetworkBackendKind::Seatbelt);
+        current.schema = current.schema.max(3);
+        current.network_backend = Some(NetworkBackendKind::PfKernel);
         current.vpn_source_mode = Some(mode);
         let mut managed = current.managed_vpn.clone().unwrap_or_default();
         managed.enabled = mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
+        managed.relay_via_host_vpn = false;
         current.managed_vpn = Some(managed);
+        if mode == agent_watch_core::vpn_profile::VpnSourceMode::External {
+            if current.proxy_mode == "managed-vpn" {
+                current.proxy_mode = "tag".into();
+                current.proxy_url = "http://127.0.0.1:7890".into();
+            }
+            if current
+                .vpn_expectation
+                .as_ref()
+                .is_some_and(|e| e.proxy_mode == "managed-vpn")
+            {
+                current.vpn_expectation = None;
+            }
+        }
         let validated = Config::from_value(current.value()?)?;
         self.storage
             .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
@@ -195,10 +277,16 @@ impl ConfigStore {
     }
 
     pub fn set_managed_vpn_relay_via_host_vpn(&self, relay_via_host_vpn: bool) -> Result<Config> {
+        if relay_via_host_vpn {
+            return Err(CoreError::new(
+                "managed_vpn_host_relay_retired",
+                "V5 全局 Root TUN 架构已退役本地端口借道选项（防止默认路由自环死锁）；内置 Root TUN 统一直绑物理网卡，如需使用外部代理请切换至外部 Global+TUN 模式",
+            ));
+        }
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
         let mut managed = current.managed_vpn.clone().unwrap_or_default();
-        managed.relay_via_host_vpn = relay_via_host_vpn;
+        managed.relay_via_host_vpn = false;
         current.managed_vpn = Some(managed);
         let validated = Config::from_value(current.value()?)?;
         self.storage
@@ -235,8 +323,8 @@ impl ConfigStore {
         node.validate()?;
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
-        current.schema = current.schema.max(2);
-        current.network_backend = Some(NetworkBackendKind::Seatbelt);
+        current.schema = current.schema.max(3);
+        current.network_backend = Some(NetworkBackendKind::PfKernel);
         let mut managed = current.managed_vpn.clone().unwrap_or_default();
         managed.selected_node_id = Some(node.id.clone());
         managed.selected_node_name = node.name.clone();
@@ -330,8 +418,8 @@ impl ConfigStore {
         }
         let new_install_defaults = Config::default_for_new_install();
         if !config_existed
-            && incoming.get("schema").and_then(Value::as_u64).is_some_and(|s| s >= 2)
-            && incoming.get("network_backend").and_then(Value::as_str) == Some("seatbelt")
+            && incoming.get("schema").and_then(Value::as_u64).is_some_and(|s| s >= 3)
+            && incoming.get("network_backend").and_then(Value::as_str) == Some("pf_kernel")
             && incoming.get("gpt_force_approved_v1")
                 == Some(&serde_json::json!(new_install_defaults.gpt_force_approved_v1))
         {
@@ -390,17 +478,32 @@ impl ConfigStore {
             serde_json::json!(approved.into_iter().collect::<Vec<_>>()),
         );
         let mut validated = Config::from_value(value)?;
-        if validated.network_backend == Some(NetworkBackendKind::NetworkExtension) {
+        if !validated.network_backend.is_some_and(NetworkBackendKind::is_supported) {
             if config_existed
-                && previous.network_backend == Some(NetworkBackendKind::NetworkExtension)
+                && matches!(
+                    previous.network_backend,
+                    Some(NetworkBackendKind::NetworkExtension | NetworkBackendKind::Seatbelt)
+                )
             {
-                validated.schema = validated.schema.max(2);
-                validated.network_backend = Some(NetworkBackendKind::Seatbelt);
-            } else {
+                validated.schema = validated.schema.max(3);
+                validated.network_backend = Some(NetworkBackendKind::PfKernel);
+            } else if validated.network_backend.is_some() {
                 return Err(CoreError::new(
                     "legacy_network_backend_removed",
-                    "旧网络扩展配置只可读取并迁移，不能重新启用",
+                    "旧网络扩展与沙箱配置只可读取并迁移，不能重新启用",
                 ));
+            }
+        }
+        if validated.network_backend.is_some_and(NetworkBackendKind::is_supported) {
+            validated.schema = validated.schema.max(3);
+        }
+        if !previous.guard_enabled
+            && validated.guard_enabled
+            && validated.effective_vpn_source_mode()
+                == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+        {
+            if let Some(ref mut mvpn) = validated.managed_vpn {
+                mvpn.enabled = true;
             }
         }
         self.storage
@@ -614,11 +717,11 @@ mod cli_settings_contracts {
         let config = Config::default();
         assert_eq!(
             policy_digest(&config.value().unwrap()).unwrap(),
-            "50388bf1e0b6796c7f2450bb85bede4ca88f2889f320f9ed537a887025d8634d"
+            "77ce058c9f8567892dcae58be37308286f8af07be54ffc4b5fe2c08337d25bdf"
         );
         assert_eq!(
             guard_policy_digest(&config).unwrap(),
-            "1f73e0795a642e08e9de2c9be18fc42f8c472c94605ae9ab2fa41d416c8d9282"
+            "a9d0d246b8b62fe1057e182327a74e2bc5edc677b9575bcc1ba0787d10c97e0c"
         );
     }
     #[test]
@@ -647,8 +750,8 @@ mod cli_settings_contracts {
         echoed["require_residential_asn"] = serde_json::json!(true);
         let saved = store.save(echoed).unwrap();
         assert!(saved.require_residential_asn);
-        assert_eq!(saved.schema, 2);
-        assert_eq!(saved.network_backend, Some(NetworkBackendKind::Seatbelt));
+        assert_eq!(saved.schema, 3);
+        assert_eq!(saved.network_backend, Some(NetworkBackendKind::PfKernel));
         assert_eq!(saved.country, "JP");
 
         // Partial `config set` patch preserves existing settings while toggling `require_residential_asn`.
@@ -673,5 +776,46 @@ mod cli_settings_contracts {
         assert_eq!(values[0]["HTTP_PROXY"], "http://127.0.0.1:7890");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn emergency_pause_guard_bypasses_stalled_lock_and_reenables_managed_vpn_on_guard_resume() {
+        let root = std::env::temp_dir().join(format!("cfg-emg-pause-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = StateStore::new(crate::storage::Paths::new(&root).unwrap());
+        let store = ConfigStore {
+            storage: storage.clone(),
+        };
+        let mut initial = Config::default_for_new_install();
+        initial.enabled = true;
+        initial.guard_enabled = true;
+        initial.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
+        initial.managed_vpn = Some(agent_watch_core::vpn_profile::ManagedVpnConfig {
+            enabled: true,
+            selected_node_id: Some("p1".into()),
+            ..Default::default()
+        });
+        storage
+            .atomic_json(&storage.paths.config(), &initial.value().unwrap())
+            .unwrap();
+
+        let _held_lock = storage.lock("operation", None).unwrap();
+        store.emergency_pause_guard().unwrap();
+        let paused = store.load().unwrap();
+        assert!(!paused.guard_enabled);
+        assert!(!paused.managed_vpn.as_ref().unwrap().enabled);
+        drop(_held_lock);
+
+        let resumed = store
+            .save(serde_json::json!({"guard_enabled": true}))
+            .unwrap();
+        assert!(resumed.guard_enabled);
+        assert!(resumed.managed_vpn.as_ref().unwrap().enabled);
+
+        std::fs::write(storage.paths.config(), b"{corrupt_json").unwrap();
+        store.emergency_pause_guard().unwrap();
+        let recovered = store.load().unwrap();
+        assert!(!recovered.guard_enabled);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

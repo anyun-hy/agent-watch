@@ -311,7 +311,7 @@ final class FirstRunInitialization: ObservableObject {
         case .accessibility:
             rows[index].detail = "正在请求辅助功能授权，请在系统设置中确认…"
         case .runtimeInstall:
-            rows[index].detail = "正在安装后台采集服务与本地 Seatbelt 网关，请在系统弹窗中输入一次管理员密码…"
+            rows[index].detail = "正在安装后台采集服务与 PF 内核特权守护，请在系统弹窗中输入一次管理员密码…"
         case .environment, .protection:
             rows[index].detail = SetupProgressPhase.verifyEgress.detail
         }

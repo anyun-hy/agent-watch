@@ -11,7 +11,7 @@ struct TargetDiscoveryTests {
         let wire = try decoder.decode(Wire.self, from: data)
         require(wire.discovery.complete && wire.monitor.targetDiscovery?.complete == true, "accepted discovery status lost")
         require(wire.discovery.revision == wire.monitor.targetDiscovery?.revision, "sampler revision differs from accepted catalog")
-        require(wire.monitor.processes.count == 3, "three supported desktop identities missing")
+        require(wire.monitor.processes.count == 5, "five supported desktop identities missing")
         for row in wire.monitor.processes {
             require(row.matchReason == "verified_bundle" && row.discoveryExplanation == "应用包身份", "dynamic installation classification lost")
             require(row.protection?.state != "protected", "discovery became network protection")
@@ -23,16 +23,6 @@ struct TargetDiscoveryTests {
         let row = pending.processes[0]
         require(row.matchReason == "installation_pending" && row.discoveryExplanation == "已发现，安装证据待确认", "installation pending explanation lost")
         require(row.protection?.state != "protected", "unreadable installation appears protected")
-        let staging = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3]))) as! [String: Any]
-        let info = staging["entry_info"] as! [String: Any]
-        let request = staging["request"] as! [String: Any]
-        let path = info["CWTargetBundlePath"] as! String
-        require(path.contains(" & ") && path.contains("'Renamed'"), "staging fixture must exercise custom path escaping")
-        let arguments = ControlledEntryLaunchBinding.arguments(target: "claude-desktop", bundlePath: path)
-        require(arguments == ["launch", "--target", "claude-desktop", "--apply", "--target-bundle", path], "production wrapper dropped or split selected source")
-        require(info["CWTargetExecutable"] as? String == request["target_executable"] as? String, "staged and prepared executables differ")
-        require(staging["i03_ready"] as? Bool == false, "fixture cannot establish I03")
-        require(ControlledEntryLaunchBinding.arguments(target: "claude-desktop", bundlePath: "") == ["launch", "--target", "claude-desktop", "--apply"], "legacy wrapper compatibility lost")
         var object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         var monitor = object["monitor"] as! [String: Any]
         monitor.removeValue(forKey: "targetDiscovery")

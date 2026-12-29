@@ -821,7 +821,10 @@ pub fn dispatch(args: &[String]) -> io::Result<()> {
         }
         if installed(&paths, &mut host, uid, engine)?.is_some() {
             stop(&paths, &mut host)?;
+            agent_watch_system::pf_broker::uninstall_cleanup_for_uid(uid);
             remove_known_files(&paths)?;
+        } else {
+            agent_watch_system::pf_broker::uninstall_cleanup_for_uid(uid);
         }
         retire_legacy_gateway_if_present(&mut host, uid)?;
         println!("{}", json!({"status":"ok","action":"remove"}));
@@ -1113,6 +1116,7 @@ mod tests {
             engine_cdhash: "a".repeat(40),
             broker_sha256: hash(&prepared.join("watch-gateway-broker")).unwrap(),
             broker_cdhash: "a".repeat(40),
+            vpn_core_sha256: None,
         };
         fs::write(
             prepared.join("config.json"),

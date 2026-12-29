@@ -10,6 +10,16 @@ private enum IdentityAssets {
     }
 }
 
+extension MonitoredProduct {
+    var brand: ServiceBrand {
+        switch self {
+        case .claude: return .claude
+        case .openAI: return .chatgpt
+        case .antigravity: return .antigravity
+        }
+    }
+}
+
 struct BrandLogo: View {
     let brand: ServiceBrand
     var size: CGFloat = 20

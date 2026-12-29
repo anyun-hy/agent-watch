@@ -334,6 +334,8 @@ pub fn operation(args: &[String]) -> Option<&'static str> {
         Some("--service-commit") => Some("service_commit"),
         Some("--service-rollback") => Some("service_rollback"),
         Some("--service-remove") => Some("service_remove"),
+        Some("--emergency-unlock") => Some("emergency_unlock"),
+        Some("--emergency-restore") => Some("emergency_restore"),
         _ => None,
     }
 }

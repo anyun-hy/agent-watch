@@ -1,6 +1,7 @@
 use crate::channel::NetworkBackendKind;
 use crate::error::{CoreError, Result};
 use crate::network::public_unicast;
+use crate::pf_policy::{PfDirectAllowEntry, PfLanPolicy, MACOS_STAFF_GID};
 use crate::policy::PolicyCatalog;
 use crate::processes::Provider;
 use crate::vpn::VpnExpectation;
@@ -89,6 +90,14 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_backend: Option<NetworkBackendKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pf_lan_policy: Option<PfLanPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pf_lan_allow_targets: Vec<PfDirectAllowEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pf_exempt_gid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pf_keep_windows_on_cutoff: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vpn_expectation: Option<VpnExpectation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vpn_source_mode: Option<VpnSourceMode>,
@@ -149,6 +158,10 @@ impl Default for Config {
             policy_actions: PolicyCatalog::default_actions(),
             gpt_force_approved_v1: Vec::new(),
             network_backend: None,
+            pf_lan_policy: None,
+            pf_lan_allow_targets: Vec::new(),
+            pf_exempt_gid: None,
+            pf_keep_windows_on_cutoff: None,
             vpn_expectation: None,
             vpn_source_mode: None,
             managed_vpn: None,
@@ -172,8 +185,8 @@ fn invalid(detail: &str) -> CoreError {
 impl Config {
     pub fn default_for_new_install() -> Self {
         let mut cfg = Self {
-            schema: 2,
-            network_backend: Some(NetworkBackendKind::Seatbelt),
+            schema: 3,
+            network_backend: Some(NetworkBackendKind::PfKernel),
             ..Self::default()
         };
         let mut approved = Vec::with_capacity(4);
@@ -190,7 +203,18 @@ impl Config {
     }
 
     pub fn effective_network_backend(&self) -> NetworkBackendKind {
-        self.network_backend.unwrap_or(NetworkBackendKind::Seatbelt)
+        match self.network_backend {
+            Some(NetworkBackendKind::PfKernel) => NetworkBackendKind::PfKernel,
+            _ => NetworkBackendKind::PfKernel,
+        }
+    }
+
+    pub fn effective_pf_lan_policy(&self) -> PfLanPolicy {
+        self.pf_lan_policy.unwrap_or_default()
+    }
+
+    pub fn effective_pf_keep_windows_on_cutoff(&self) -> bool {
+        self.pf_keep_windows_on_cutoff.unwrap_or(true)
     }
 
     pub fn requires_backend_migration_setup(&self) -> bool {
@@ -199,7 +223,13 @@ impl Config {
     }
 
     pub fn effective_vpn_source_mode(&self) -> VpnSourceMode {
-        self.vpn_source_mode.unwrap_or(VpnSourceMode::External)
+        self.vpn_source_mode.unwrap_or_else(|| {
+            if self.proxy_mode == "managed-vpn" {
+                VpnSourceMode::Managed
+            } else {
+                VpnSourceMode::External
+            }
+        })
     }
 
     pub fn managed_relays_via_host_vpn(&self) -> bool {
@@ -322,6 +352,10 @@ impl Config {
         // empty default document, keeping legacy policy digests stable.
         merged.insert("gpt_force_approved_v1".into(), serde_json::json!([]));
         merged.insert("network_backend".into(), Value::Null);
+        merged.insert("pf_lan_policy".into(), Value::Null);
+        merged.insert("pf_lan_allow_targets".into(), serde_json::json!([]));
+        merged.insert("pf_exempt_gid".into(), Value::Null);
+        merged.insert("pf_keep_windows_on_cutoff".into(), Value::Null);
         merged.insert("vpn_expectation".into(), Value::Null);
         merged.insert("vpn_source_mode".into(), Value::Null);
         merged.insert("managed_vpn".into(), Value::Null);
@@ -370,6 +404,7 @@ impl Config {
                     | "auto_adopt_claude_desktop"
                     | "auto_adopt_openai_desktop"
                     | "auto_adopt_antigravity_desktop"
+                    | "pf_keep_windows_on_cutoff"
             ) {
                 if !value.is_null() && !value.is_boolean() {
                     return Err(invalid(&format!("{key} 必须是布尔值")));
@@ -419,7 +454,7 @@ impl Config {
         }
         let mut result: Self =
             serde_json::from_value(defaults).map_err(|_| invalid("配置字段类型无效"))?;
-        if !matches!(result.schema, 1 | 2)
+        if !matches!(result.schema, 1..=3)
             || !matches!(
                 result.proxy_mode.as_str(),
                 "tag"
@@ -438,8 +473,43 @@ impl Config {
         if let Some(ref managed) = result.managed_vpn {
             managed.validate()?;
         }
-        if result.schema == 2 && result.network_backend.is_none() {
-            result.network_backend = Some(NetworkBackendKind::Seatbelt);
+        if result.pf_lan_allow_targets.len() > 32 {
+            return Err(invalid("PF 局域网连接白名单条目超出 32 条上限"));
+        }
+        for entry in &result.pf_lan_allow_targets {
+            entry.validate()?;
+        }
+        if let Some(gid) = result.pf_exempt_gid {
+            if gid < 590 || gid == MACOS_STAFF_GID {
+                return Err(invalid("PF 应用反向豁免组 GID 必须 >= 590 且不能与普通登录用户或 staff(20) 重合"));
+            }
+        }
+        if result.schema >= 2
+            && matches!(
+                result.network_backend,
+                None | Some(NetworkBackendKind::Seatbelt)
+            )
+        {
+            let was_legacy_seatbelt = result.schema == 2
+                || result.network_backend == Some(NetworkBackendKind::Seatbelt);
+            if was_legacy_seatbelt
+                && result.guard_enabled
+                && result.effective_vpn_source_mode() == VpnSourceMode::External
+            {
+                let compatible_global_tun = result.vpn_expectation.as_ref().is_some_and(|exp| {
+                    exp.configured
+                        && exp
+                            .running_mode
+                            .as_deref()
+                            .is_some_and(|m| m.eq_ignore_ascii_case("global"))
+                        && exp.require_tun == Some(true)
+                });
+                if !compatible_global_tun {
+                    result.guard_enabled = false;
+                }
+            }
+            result.schema = 3;
+            result.network_backend = Some(NetworkBackendKind::PfKernel);
         }
         if let Some(ref mut expectation) = result.vpn_expectation {
             if expectation.proxy_url.is_empty() && !result.proxy_url.is_empty() {
@@ -980,7 +1050,7 @@ mod protection_tests {
     #[test]
     fn new_install_defaults_both_claude_and_openai_to_force_across_all_residence_drift_codes() {
         let new_install = Config::default_for_new_install();
-        assert_eq!(new_install.schema, 2);
+        assert_eq!(new_install.schema, 3);
         for code in [
             "egress_ip_changed",
             "egress_country_cn",

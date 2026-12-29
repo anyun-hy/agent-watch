@@ -20,6 +20,7 @@ pub mod ip_intel;
 pub mod json_value;
 pub mod network;
 pub mod observation;
+pub mod pf_policy;
 pub mod presentation;
 pub mod policy;
 pub mod process_roots;

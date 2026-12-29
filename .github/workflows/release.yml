@@ -129,17 +129,24 @@ jobs:
             -module-cache-path "${RUNNER_TEMP}/watch-swift-module-cache" \
             -framework SwiftUI -framework AppKit -framework WebKit -framework MapKit \
             monitor/Sources/*.swift
-          xcrun swiftc -typecheck -swift-version 5 -parse-as-library \
-            -target "arm64-apple-macosx${MIN_MACOS}" \
-            -sdk "$SDK_PATH" \
-            -module-cache-path "${RUNNER_TEMP}/watch-swift-module-cache" \
-            -framework AppKit -framework Foundation \
-            monitor/Sources/BoundedDiagnosticLog.swift \
-            monitor/Sources/MonitorPublicationObserver.swift \
-            monitor/ControlledEntry/ControlledEntryApp.swift
           cargo check --workspace --all-targets
           cargo test -p agent-watch-core
-          cargo test -p agent-watch-runtime --test update_contracts --test update_permissions_regressions
+          cargo test -p agent-watch-system
+          cargo test -p agent-watch-gateway-broker
+          cargo test -p agent-watch-installer
+          cargo test -p agent-watch-runtime --lib
+          cargo test -p agent-watch-runtime \
+            --test update_contracts \
+            --test update_permissions_regressions \
+            --test backend_retirement_contracts \
+            --test setup_repair_contracts \
+            --test gateway_authority_contracts
+          python3 -m unittest \
+            tools/tests/test_architecture_boundaries.py \
+            tools/tests/test_build_pipeline_contract.py \
+            tools/tests/test_channel_stop_contract.py \
+            tools/tests/test_seatbelt_build_contract.py \
+            monitor/tests/test_rust_candidate_packaging.py
 
       - name: Fetch & verify sing-box arm64 core (watch-vpn-core)
         shell: bash
@@ -147,12 +154,12 @@ jobs:
           set -euo pipefail
           /bin/bash tools/fetch-vpn-core.sh --output "${RUNNER_TEMP}/watch-vpn-core"
 
-      - name: Build .app and DMG (Seatbelt arm64)
+      - name: Build .app and DMG (XNU PF Kernel arm64)
         shell: bash
         env:
           APP_VERSION: ${{ steps.meta.outputs.app_version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
-          CW_NETWORK_BACKEND: seatbelt
+          CW_NETWORK_BACKEND: pf_kernel
           CW_BUILD_ARCH: arm64
           CW_VPN_CORE_BIN: ${{ runner.temp }}/watch-vpn-core
         run: |

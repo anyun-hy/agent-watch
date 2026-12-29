@@ -21,19 +21,19 @@ class SeatbeltBuildContract(unittest.TestCase):
         return subprocess.run(["/bin/bash", "-c", prefix, str(BUILD_PATH)], env=env,
                               text=True, capture_output=True, timeout=5)
 
-    def test_default_and_nono_alias_require_no_paid_identity(self):
-        for settings in ({}, {"CW_NETWORK_BACKEND": "seatbelt"}, {"CW_NETWORK_BACKEND": "nono"}):
+    def test_default_and_pf_aliases_require_no_paid_identity(self):
+        for settings in ({}, {"CW_NETWORK_BACKEND": "pf_kernel"}, {"CW_NETWORK_BACKEND": "pf"}):
             with self.subTest(settings=settings):
                 result = self.preflight(settings)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), "resolved:seatbelt|-")
+                self.assertEqual(result.stdout.strip(), "resolved:pf_kernel|-")
 
-    def test_retired_or_unknown_backend_never_silently_builds_seatbelt(self):
-        for backend in ("network-extension", "network_extension", "ne", "legacy_ne", "unknown"):
+    def test_retired_or_unknown_backend_never_silently_builds(self):
+        for backend in ("seatbelt", "nono", "network-extension", "network_extension", "ne", "legacy_ne", "unknown"):
             with self.subTest(backend=backend):
                 result = self.preflight({"CW_NETWORK_BACKEND": backend})
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("only nono/Seatbelt is available", result.stderr)
+                self.assertIn("only XNU PF Kernel (pf_kernel) is available", result.stderr)
                 self.assertNotIn("resolved:", result.stdout)
 
     def test_retired_entitlement_and_profile_options_are_rejected(self):
@@ -52,7 +52,7 @@ class SeatbeltBuildContract(unittest.TestCase):
         for alias in ("CW_SIGNING_IDENTITY", "CW_CODESIGN_IDENTITY", "CW_SIGN_IDENTITY"):
             result = self.preflight({alias: "Fixture identity"})
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "resolved:seatbelt|Fixture identity")
+            self.assertEqual(result.stdout.strip(), "resolved:pf_kernel|Fixture identity")
         conflict = self.preflight({"CW_SIGNING_IDENTITY": "one", "CW_CODESIGN_IDENTITY": "two"})
         self.assertNotEqual(conflict.returncode, 0)
         self.assertIn("Conflicting signing", conflict.stderr)

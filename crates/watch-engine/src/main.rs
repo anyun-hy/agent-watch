@@ -3,7 +3,6 @@ mod channel_audit;
 mod coffee_dispatch;
 mod daemon_run;
 mod evidence_run;
-mod entry_dispatch;
 mod diagnostics_dispatch;
 mod diagnostic_queue;
 mod dns_dispatch;
@@ -18,9 +17,6 @@ mod runtime;
 mod setup_dispatch;
 mod update_dispatch;
 mod vpn_dispatch;
-#[cfg(all(test, target_os = "macos"))]
-#[path = "../tests/support/ready_entry_fixture.rs"]
-mod entry_ready_fixture;
 use agent_watch_core::error::{CoreError, Result};
 use agent_watch_runtime::{
     commands::SystemRunner,
@@ -146,6 +142,54 @@ fn export_new(path: &Path, data: &[u8]) -> Result<()> {
     }
     result
 }
+fn maybe_reexec_pinned_runtime(
+    paths: &Paths,
+    request: &agent_watch_core::cli::Request,
+    uid: u32,
+) {
+    use std::os::unix::{fs::MetadataExt, process::CommandExt};
+    if uid == 0 || std::env::var_os("CW_SKIP_PINNED_REEXEC").is_some() {
+        return;
+    }
+    if matches!(
+        request.command.as_str(),
+        "app-install" | "app-uninstall" | "reinstall" | "daemon"
+    ) || (request.command == "update" && request.flag("install-staged"))
+    {
+        return;
+    }
+    let pinned = paths.watch().join("runtime/watch-engine");
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(cur_meta) = std::fs::symlink_metadata(&current) else {
+        return;
+    };
+    let Ok(pin_meta) = std::fs::symlink_metadata(&pinned) else {
+        return;
+    };
+    if pin_meta.file_type().is_symlink()
+        || !pin_meta.is_file()
+        || pin_meta.uid() != uid
+        || (pin_meta.mode() & 0o022) != 0
+    {
+        return;
+    }
+    if cur_meta.dev() == pin_meta.dev() && cur_meta.ino() == pin_meta.ino() {
+        return;
+    }
+    let Some(cur_sha) = agent_watch_system::sha256_file_hex(&current) else {
+        return;
+    };
+    if agent_watch_system::sha256_file_hex(&pinned).as_deref() != Some(cur_sha.as_str()) {
+        return;
+    }
+    let _ = std::process::Command::new(&pinned)
+        .args(std::env::args_os().skip(1))
+        .env("CW_SKIP_PINNED_REEXEC", "1")
+        .exec();
+}
+
 fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Result<Option<Value>> {
     use agent_watch_runtime::{
         accounts::AccountStore, config_store::ConfigStore, events::EventStore, storage::StateStore,
@@ -439,8 +483,6 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 .record_guard_diagnostic(&input, agent_watch_runtime::native::now())?;
             Ok(Some(json!({"status":"ok","recorded":recorded})))
         }
-        ("entry", Some("preview" | "activate" | "status" | "deactivate" | "auto-adopt")) =>
-            entry_dispatch::dispatch(request, storage).map(Some),
         _ => Ok(None),
     }
 }
@@ -532,9 +574,6 @@ fn run() -> Result<EngineOutput> {
             "native_observer": agent_watch_runtime::native::built_observer_path(),
             "process_control": agent_watch_runtime::native::built_process_control_path(),
         });
-        if let Some(sandbox_launcher) = agent_watch_runtime::native::built_sandbox_launcher_path() {
-            paths["sandbox_launcher"] = json!(sandbox_launcher);
-        }
         if let Some(gateway_broker) = std::env::current_exe().ok()
             .and_then(|path| path.parent().map(|parent| parent.join("watch-gateway-broker")))
             .filter(|path| path.is_file()) {
@@ -594,14 +633,13 @@ fn run() -> Result<EngineOutput> {
         home.ok_or_else(|| CoreError::new("home_unavailable", "当前用户目录不可读取"))?,
     )?;
     paths.require_owner(uid)?;
+    maybe_reexec_pinned_runtime(&paths, &request, uid);
     // Process control shares the read-only sampler, without listener workers,
     // socket/TAG probes or mutation-oriented dispatch.
     if request.command == "observe" && request.flag("processes-only") {
         let mut sampler = Sampler::new(runtime::runner()?, paths);
         return Ok(EngineOutput::json(process_inventory::value(&sampler.processes()?), 0));
     }
-    #[cfg(all(test, target_os = "macos"))]
-    entry_ready_fixture::validate_child(&request, &paths)?;
     runtime::initialize_native_listener(&request)?;
     if let Some(value) = install_dispatch::dispatch(&request, paths.clone(), uid)? {
         return Ok(EngineOutput::json(value, 0));
@@ -773,11 +811,6 @@ fn emit(output: EngineOutput, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
 }
 fn main() {
-    #[cfg(all(test, target_os = "macos"))]
-    if !entry_ready_fixture::is_fixture_child() {
-        entry_ready_fixture::run_contract();
-        return;
-    }
     match run() {
         Ok(output) => {
             let code = emit(output, &mut std::io::stdout(), &mut std::io::stderr());

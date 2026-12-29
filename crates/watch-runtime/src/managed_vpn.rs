@@ -1,13 +1,6 @@
-//! Managed isolated VPN core (`watch-vpn-core`, bundled `sing-box` arm64) lifecycle,
-//! cryptographic verification, stdin config feeding, runtime state publication,
-//! authoritative `VpnObservation` synthesis, and node connectivity probing.
-//!
-//! Security & isolation invariants:
-//! - Never enables TUN, never modifies macOS system proxy, never alters system DNS.
-//! - Never pins a fixed hardware interface (follows macOS routing across Wi-Fi/Ethernet/Hotspot).
-//! - Feeds compiled JSON config strictly via stdin pipe (no plaintext temp config files,
-//!   zero credentials in process argv).
-//! - Verifies `watch-vpn-core` against `BuildInfo.plist["ManagedVpnCoreHash"]` before exec.
+//! Managed built-in VPN core (`watch-vpn-core`, bundled `sing-box` arm64) lifecycle:
+//! runs as a root-owned `utun` tunnel via `watch-gateway-broker` with zero-disk-secret
+//! stdin config delivery, dual-TUN mutex protection, and root-pinned binary verification.
 
 use crate::{
     native,
@@ -24,9 +17,13 @@ use agent_watch_core::{
     },
     vpn_profile::{
         compile_singbox_batch_probe_config_with_route, compile_singbox_config_with_route,
-        valid_physical_interface_name, valid_tunnel_interface_name, ManagedOutboundRoute,
-        NodeProbeStats, NormalizedOutboundNode,
+        compile_singbox_tun_config_with_route, valid_physical_interface_name,
+        valid_tunnel_interface_name, ManagedOutboundRoute, NodeProbeStats, NormalizedOutboundNode,
     },
+};
+use agent_watch_system::{
+    launchd_gateway::send_gateway_tun_request,
+    pf_broker::GatewayTunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -72,6 +69,8 @@ pub struct ManagedVpnRuntimeState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utun_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbound_interface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_relay_target: Option<String>,
@@ -95,16 +94,34 @@ pub fn runtime_state_path(storage: &StateStore) -> PathBuf {
     storage.paths.watch().join("state/managed-vpn-state.json")
 }
 
-/// Authoritative check for whether local TUN state satisfies transport prerequisites.
-/// Managed built-in VPN routes traffic via local loopback proxy + Seatbelt without a host TUN interface.
 pub fn local_tun_satisfied(local: &Value) -> bool {
     local["tun"] == "ok"
-        || (local["mode"] == MANAGED_VPN_SOURCE && local["tun"] == "not_required")
 }
 
-/// Authoritative projection of `(node_name, endpoint, tag_json)` for Managed Built-in VPN so
-/// `macos::local_facts` (`receipts::tag_signature`) and `monitor_snapshot::managed_proxy_snapshot`
-/// (`LeakCheckStore` `expected_context`) share one exact wire representation.
+pub fn resolved_local_tun_interface(local: &Value) -> Option<String> {
+    if local.get("tun").and_then(Value::as_str) != Some("ok")
+        && !local.get("tun").is_some_and(Value::is_object)
+    {
+        return None;
+    }
+    for candidate in [
+        local
+            .pointer("/network_identity/managed_utun")
+            .and_then(Value::as_str),
+        local.pointer("/tun/interface").and_then(Value::as_str),
+        local.get("interface").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let trimmed = candidate.trim();
+        if agent_watch_core::pf_policy::valid_pf_utun_name(trimmed) {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
 pub fn managed_tag_projection(
     cfg: &agent_watch_core::config::Config,
     st: &ManagedVpnRuntimeState,
@@ -171,10 +188,6 @@ pub fn read_runtime_state(storage: &StateStore) -> ManagedVpnRuntimeState {
     }
 }
 
-/// Sweep any orphaned `watch-vpn-core` left behind by an unclean daemon crash (`SIGKILL`).
-/// Uses kernel-bound `ProcessKernelIdentity` (`uid`, `start_seconds`, `start_microseconds`,
-/// `audit_token`, and `executable_path` ending in `watch-vpn-core`) so a recycled PID
-/// belonging to another process can never be signaled.
 pub fn sweep_orphan_managed_vpn(storage: &StateStore) -> bool {
     let st = read_runtime_state(storage);
     let Some(ref identity) = st.kernel_identity else {
@@ -188,6 +201,13 @@ pub fn sweep_orphan_managed_vpn(storage: &StateStore) -> bool {
         return false;
     }
     let mut swept = false;
+    if identity.uid == 0 {
+        if let Ok(resp) = send_gateway_tun_request(&GatewayTunRequest::StopTun) {
+            if resp.ok {
+                swept = true;
+            }
+        }
+    }
     match agent_watch_system::terminate_bound_process(identity) {
         agent_watch_system::BoundSignalResult::Sent => {
             swept = true;
@@ -473,6 +493,53 @@ pub fn detect_active_tunnel_interface() -> Option<String> {
     None
 }
 
+pub(crate) fn parse_scutil_loopback_proxy_ports(text: &str) -> Vec<u16> {
+    let mut http_en = false;
+    let mut http_lo = false;
+    let mut http_port: Option<u16> = None;
+    let mut https_en = false;
+    let mut https_lo = false;
+    let mut https_port: Option<u16> = None;
+    let mut socks_en = false;
+    let mut socks_lo = false;
+    let mut socks_port: Option<u16> = None;
+    let is_lo = |v: &str| matches!(v.trim_matches(['[', ']']), "127.0.0.1" | "localhost" | "::1");
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "HTTPEnable" => http_en = val == "1",
+                "HTTPProxy" => http_lo = is_lo(val),
+                "HTTPPort" => http_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+                "HTTPSEnable" => https_en = val == "1",
+                "HTTPSProxy" => https_lo = is_lo(val),
+                "HTTPSPort" => https_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+                "SOCKSEnable" => socks_en = val == "1",
+                "SOCKSProxy" => socks_lo = is_lo(val),
+                "SOCKSPort" => socks_port = val.parse::<u16>().ok().filter(|&p| p > 0),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (en, lo, p) in [
+        (http_en, http_lo, http_port),
+        (https_en, https_lo, https_port),
+        (socks_en, socks_lo, socks_port),
+    ] {
+        if en && lo {
+            if let Some(port) = p {
+                if !out.contains(&port) {
+                    out.push(port);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn parse_scutil_http_loopback_proxy_port(text: &str) -> Option<u16> {
     let mut enabled = false;
     let mut is_loopback = false;
@@ -587,11 +654,6 @@ pub fn detect_active_host_relay_summary(storage: &StateStore) -> Option<String> 
     detect_active_tunnel_interface().map(|iface| format!("TUN ({iface})"))
 }
 
-/// Authoritative route resolver for `watch-vpn-core` (both daemon tunnel and batch speed probes).
-/// - When `relay_via_host_vpn == false`: binds directly to the active physical NIC (`en0`).
-/// - When `relay_via_host_vpn == true`: chains through the host VPN software's local proxy port
-///   (`detour`), falling back to an active host system TUN (`utun*`), or failing closed when
-///   no external host VPN is running so bare residential nodes are NEVER dialed directly over `en0`.
 pub fn resolve_managed_outbound_route(
     storage: &StateStore,
     exclude_port: Option<u16>,
@@ -606,7 +668,10 @@ pub fn resolve_managed_outbound_route(
         if let Some((port, label)) = detect_active_host_proxy_detour(storage, exclude_port) {
             return Ok(ManagedOutboundRoute::HostProxyDetour { port, label });
         }
-        if let Some(tun_iface) = detect_active_tunnel_interface() {
+        let own_utun = read_runtime_state(storage).utun_interface;
+        if let Some(tun_iface) =
+            detect_active_tunnel_interface().filter(|iface| Some(iface.as_str()) != own_utun.as_deref())
+        {
             return Ok(ManagedOutboundRoute::HostSystemTun(tun_iface));
         }
         Err(CoreError::new(
@@ -624,21 +689,47 @@ pub fn resolve_managed_outbound_route(
     }
 }
 
-/// Resolves the desired outbound physical interface for `watch-vpn-core` according to
-/// `managed_vpn.relay_via_host_vpn` (`false` => single-hop physical NIC; `true` => `None`).
 pub fn resolve_outbound_interface(storage: &StateStore) -> Option<String> {
     resolve_managed_outbound_route(storage, None)
         .ok()
         .and_then(|r| r.physical_interface().map(str::to_owned))
 }
 
-/// Running isolated `watch-vpn-core` (`sing-box`) child process bound strictly to
-/// an ephemeral `127.0.0.1` loopback port. Automatically terminated and reaped on Drop.
+pub fn resolve_managed_root_tun_route(
+    _storage: &StateStore,
+    _exclude_port: Option<u16>,
+    own_utun: Option<&str>,
+) -> Result<ManagedOutboundRoute> {
+    if let Some(ext_tun) = detect_active_tunnel_interface()
+        .filter(|iface| Some(iface.as_str()) != own_utun)
+    {
+        return Err(CoreError::new(
+            "managed_vpn_external_tun_conflict",
+            &format!(
+                "检测到外部代理软件已开启系统 TUN 网卡（{ext_tun}）；为防止双 TUN 抢路由冲突，请先关闭外部 TUN 或切换至外部 VPN 模式"
+            ),
+        ));
+    }
+    match detect_active_physical_interface() {
+        Some(iface) => Ok(ManagedOutboundRoute::PhysicalInterface(iface)),
+        None => Err(CoreError::new(
+            "managed_vpn_physical_nic_missing",
+            "未检测到可用的物理硬件网卡（如 en0），请检查本机网络连接",
+        )),
+    }
+}
+
+enum ManagedProcessBacking {
+    LocalChild(Child),
+    BrokerRootTun,
+}
+
 pub struct ManagedVpnProcess {
-    child: Child,
+    backing: ManagedProcessBacking,
     pid: u32,
     kernel_identity: Option<agent_watch_system::ProcessKernelIdentity>,
     port: u16,
+    utun_interface: Option<String>,
     node_id: String,
     node_name: String,
     node_revision: String,
@@ -665,8 +756,8 @@ impl ManagedVpnProcess {
         core: &VerifiedCoreBinary,
         node: &NormalizedOutboundNode,
     ) -> Result<Self> {
-        let route = resolve_managed_outbound_route(storage, None)?;
-        Self::start_with_route(core, node, Some(route))
+        let route = resolve_managed_root_tun_route(storage, None, None)?;
+        Self::start_root_tun_with_route(core, node, route)
     }
 
     pub fn start_on_interface(
@@ -676,6 +767,66 @@ impl ManagedVpnProcess {
     ) -> Result<Self> {
         let route = outbound_interface.map(ManagedOutboundRoute::PhysicalInterface);
         Self::start_with_route(core, node, route)
+    }
+
+    pub fn start_root_tun_with_route(
+        core: &VerifiedCoreBinary,
+        node: &NormalizedOutboundNode,
+        route: ManagedOutboundRoute,
+    ) -> Result<Self> {
+        let port = allocate_managed_tunnel_port()?;
+        let config_json = compile_singbox_tun_config_with_route(node, port, Some(&route))?;
+        let config_str = serde_json::to_string(&config_json).map_err(|_| {
+            CoreError::new("managed_vpn_config_encode", "内置 Root TUN 配置序列化失败")
+        })?;
+        let resp = send_gateway_tun_request(&GatewayTunRequest::StartTun {
+            binary_path: core.path.display().to_string(),
+            expected_sha256: core.sha256.clone(),
+            listen_port: port,
+            node_id: node.id.clone(),
+            config_json: config_str,
+        })
+        .map_err(|e| {
+            CoreError::new(
+                "managed_vpn_broker_unavailable",
+                &format!("无法连接特权守护启动内置 Root TUN（请确认系统守护已升级至 v5.0）：{e}"),
+            )
+        })?;
+        if !resp.ok || !resp.running {
+            let code = resp
+                .error_code
+                .unwrap_or_else(|| "managed_vpn_start_failed".into());
+            let detail = resp
+                .detail
+                .unwrap_or_else(|| "特权守护未能拉起内置 Root TUN".into());
+            return Err(CoreError::new(&code, &detail));
+        }
+        let pid = resp.pid.unwrap_or(0);
+        let utun_interface = resp.utun_interface.filter(|s| !s.is_empty()).ok_or_else(|| {
+            let _ = send_gateway_tun_request(&GatewayTunRequest::StopTun);
+            CoreError::new(
+                "managed_vpn_utun_missing",
+                "内置 Root TUN 未返回有效虚拟网卡名称，已关闭拒绝放行",
+            )
+        })?;
+        let kernel_identity = (pid > 0).then(|| agent_watch_system::inspect_process_identity(pid)).flatten();
+        Ok(Self {
+            backing: ManagedProcessBacking::BrokerRootTun,
+            pid,
+            kernel_identity,
+            port,
+            utun_interface: Some(utun_interface),
+            node_id: node.id.clone(),
+            node_name: node.name.clone(),
+            node_revision: node.fingerprint_digest(),
+            protocol_label: node.protocol_label(),
+            provider_kind: node.provider_kind.as_str().to_string(),
+            outbound_interface: route.physical_interface().map(str::to_owned),
+            outbound_route: Some(route),
+            started_at: native::now(),
+            verified_egress_ip: None,
+            verified_country: None,
+        })
     }
 
     pub fn start_with_route(
@@ -720,7 +871,6 @@ impl ManagedVpnProcess {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(stdin_payload);
             let _ = stdin.flush();
-            // Explicitly drop stdin so sing-box observes EOF on `-c stdin`.
         }
 
         let pid = child.id();
@@ -742,10 +892,11 @@ impl ManagedVpnProcess {
             }
             if TcpStream::connect_timeout(&addr, Duration::from_millis(40)).is_ok() {
                 return Ok(Self {
-                    child,
+                    backing: ManagedProcessBacking::LocalChild(child),
                     pid,
                     kernel_identity,
                     port,
+                    utun_interface: None,
                     node_id: node.id.clone(),
                     node_name: node.name.clone(),
                     node_revision: node.fingerprint_digest(),
@@ -778,6 +929,10 @@ impl ManagedVpnProcess {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn utun_interface(&self) -> Option<&str> {
+        self.utun_interface.as_deref()
     }
 
     pub fn node_id(&self) -> &str {
@@ -823,13 +978,34 @@ impl ManagedVpnProcess {
     }
 
     pub fn is_healthy(&mut self) -> bool {
-        if self.child.try_wait().ok().flatten().is_some() {
-            return false;
+        match self.backing {
+            ManagedProcessBacking::LocalChild(ref mut child) => {
+                if child.try_wait().ok().flatten().is_some() {
+                    return false;
+                }
+                let Ok(addr) = format!("127.0.0.1:{}", self.port).parse::<SocketAddr>() else {
+                    return false;
+                };
+                TcpStream::connect_timeout(&addr, TCP_PROBE_TIMEOUT).is_ok()
+            }
+            ManagedProcessBacking::BrokerRootTun => {
+                let Ok(resp) = send_gateway_tun_request(&GatewayTunRequest::RenewTun {
+                    listen_port: self.port,
+                    node_id: self.node_id.clone(),
+                }) else {
+                    return false;
+                };
+                if !resp.ok || !resp.running {
+                    return false;
+                }
+                if let Some(ref utun) = self.utun_interface {
+                    if detect_active_tunnel_interface().as_deref() != Some(utun.as_str()) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
-        let Ok(addr) = format!("127.0.0.1:{}", self.port).parse::<SocketAddr>() else {
-            return false;
-        };
-        TcpStream::connect_timeout(&addr, TCP_PROBE_TIMEOUT).is_ok()
     }
 
     pub fn to_runtime_state(&self, now: f64) -> ManagedVpnRuntimeState {
@@ -842,6 +1018,7 @@ impl ManagedVpnProcess {
             node_id: Some(self.node_id.clone()),
             node_name: Some(self.node_name.clone()),
             protocol_label: Some(self.protocol_label.clone()),
+            utun_interface: self.utun_interface.clone(),
             outbound_interface: self.outbound_interface.clone(),
             host_relay_target: self.host_relay_target(),
             upstream_endpoint: Some(self.upstream_endpoint()),
@@ -867,7 +1044,7 @@ impl ManagedVpnProcess {
             upstream_endpoint: Some(self.upstream_endpoint()),
             upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
             running_mode: ObservedField::Known("global".into()),
-            tun_enabled: ObservedField::Known(false),
+            tun_enabled: ObservedField::Known(true),
             system_proxy_enabled: ObservedField::Known(false),
             selected_group: ObservedField::Known(self.provider_kind.clone()),
             selected_node: ObservedField::Known(self.node_name.clone()),
@@ -886,7 +1063,42 @@ impl ManagedVpnProcess {
     /// Perform bounded end-to-end tunnel verification through this local loopback
     /// proxy before declaring the managed VPN active (`running`) or eligible to
     /// pass traffic. Rejects non-public / loopback egress IPs.
+    /// When `000.watchpanel.cutoff` is in `HardCutoff` (blocking user-UID loopback
+    /// ports `18970:18977`), BrokerRootTun falls back to privileged `ProbeEgress` (`uid = 0`).
     pub fn verify_tunnel_connectivity(&mut self) -> Result<(String, Option<String>)> {
+        if matches!(self.backing, ManagedProcessBacking::BrokerRootTun) {
+            for req in [
+                GatewayTunRequest::ProbeEgress {
+                    proxy_port: Some(self.port),
+                    interface: None,
+                },
+                GatewayTunRequest::ProbeEgress {
+                    proxy_port: None,
+                    interface: self.utun_interface.clone(),
+                },
+            ] {
+                if matches!(
+                    req,
+                    GatewayTunRequest::ProbeEgress {
+                        proxy_port: None,
+                        interface: None
+                    }
+                ) {
+                    continue;
+                }
+                if let Ok(resp) = send_gateway_tun_request(&req) {
+                    if resp.ok {
+                        if let Some((ip, country)) =
+                            resp.detail.as_deref().and_then(parse_cf_trace_text)
+                        {
+                            self.verified_egress_ip = Some(ip.clone());
+                            self.verified_country = country.clone();
+                            return Ok((ip, country));
+                        }
+                    }
+                }
+            }
+        }
         let ep = self.upstream_endpoint();
         let (ip, country) = verify_egress_via_proxy_bounded(&ep, Duration::from_secs(5))?;
         self.verified_egress_ip = Some(ip.clone());
@@ -903,8 +1115,15 @@ impl ManagedVpnProcess {
     }
 
     pub fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match self.backing {
+            ManagedProcessBacking::LocalChild(ref mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            ManagedProcessBacking::BrokerRootTun => {
+                let _ = send_gateway_tun_request(&GatewayTunRequest::StopTun);
+            }
+        }
     }
 }
 
@@ -971,7 +1190,7 @@ pub fn build_managed_expectation_for_observation(
         proxy_url: endpoint,
         proxy_group: String::new(),
         running_mode: Some("global".into()),
-        require_tun: Some(false),
+        require_tun: Some(true),
         require_system_proxy: Some(false),
         expected_node,
         expected_chain: Vec::new(),
@@ -1273,13 +1492,14 @@ fn probe_single_endpoint_fast(proxy_url: &str, checked_at: f64) -> NodeProbeStat
 }
 
 struct BatchVpnProcess {
-    child: Child,
+    probe_id: String,
 }
 
 impl Drop for BatchVpnProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = send_gateway_tun_request(&GatewayTunRequest::StopBatchProbe {
+            probe_id: self.probe_id.clone(),
+        });
     }
 }
 
@@ -1290,43 +1510,31 @@ impl BatchVpnProcess {
         outbound_route: Option<&ManagedOutboundRoute>,
     ) -> Result<Self> {
         let compiled = compile_singbox_batch_probe_config_with_route(entries, outbound_route)?;
-        let json_bytes = serde_json::to_vec(&compiled)
+        let json_str = serde_json::to_string(&compiled)
             .map_err(|_| CoreError::new("managed_vpn_compile_failed", "序列化批量测速配置失败"))?;
-        let mut child = Command::new(&core.path)
-            .args(["run", "-c", "stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| CoreError::new("managed_vpn_spawn_failed", "无法启动内置批量测速内核"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&json_bytes);
-            let _ = stdin.flush();
-        }
         let first_port = entries[0].0;
-        let addr: SocketAddr = format!("127.0.0.1:{first_port}")
-            .parse()
-            .map_err(|_| CoreError::new("managed_vpn_port_invalid", "批量测速端口无效"))?;
-        let deadline = Instant::now() + STARTUP_WAIT_BUDGET;
-        thread::sleep(Duration::from_millis(8));
-        while Instant::now() < deadline {
-            if let Ok(Some(status)) = child.try_wait() {
-                let stderr_snippet = read_bounded_stderr(&mut child);
-                let detail = if stderr_snippet.is_empty() {
-                    format!("批量测速内核启动即退出（退出码 {:?}）", status.code())
-                } else {
-                    format!("批量测速内核启动失败：{stderr_snippet}")
-                };
-                return Err(CoreError::new("managed_vpn_start_failed", &detail));
+
+        let resp = send_gateway_tun_request(&GatewayTunRequest::StartBatchProbe {
+            binary_path: core.path.display().to_string(),
+            expected_sha256: core.sha256.clone(),
+            first_port,
+            config_json: json_str,
+        })
+        .map_err(|e| {
+            CoreError::new(
+                "managed_vpn_broker_unavailable",
+                &format!("无法连接特权守护启动批量测速内核（请先同步升级 v5.0 系统守护）：{e}"),
+            )
+        })?;
+        if resp.ok && resp.running {
+            if let Some(probe_id) = resp.probe_id {
+                return Ok(Self { probe_id });
             }
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(40)).is_ok() {
-                return Ok(Self { child });
-            }
-            thread::sleep(Duration::from_millis(8));
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(CoreError::new("managed_vpn_start_timeout", "批量测速内核启动超时"))
+        Err(CoreError::new(
+            resp.error_code.as_deref().unwrap_or("managed_vpn_start_failed"),
+            resp.detail.as_deref().unwrap_or("特权守护未能启动批量测速内核"),
+        ))
     }
 }
 
@@ -1607,14 +1815,17 @@ fn allocate_managed_tunnel_port() -> Result<u16> {
 }
 
 fn allocate_ephemeral_probe_listener() -> Result<(TcpListener, u16)> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| {
-        CoreError::new("managed_vpn_port_unavailable", "无法分配本地测速回环端口")
-    })?;
-    let port = listener
-        .local_addr()
-        .map_err(|_| CoreError::new("managed_vpn_port_unavailable", "无法读取本地测速回环端口"))?
-        .port();
-    Ok((listener, port))
+    for port in agent_watch_core::pf_policy::BATCH_PROBE_PORT_MIN
+        ..=agent_watch_core::pf_policy::BATCH_PROBE_PORT_MAX
+    {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return Ok((listener, port));
+        }
+    }
+    Err(CoreError::new(
+        "managed_vpn_port_unavailable",
+        "受控批量测速回环端口池（18978–19105）均被占用，请稍后重试",
+    ))
 }
 
 fn read_bounded_stderr(child: &mut Child) -> String {
@@ -1705,7 +1916,7 @@ client-fingerprint: chrome
             upstream_endpoint: Some("http://127.0.0.1:49999".into()),
             upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
             running_mode: ObservedField::Known("global".into()),
-            tun_enabled: ObservedField::Known(false),
+            tun_enabled: ObservedField::Known(true),
             system_proxy_enabled: ObservedField::Known(false),
             selected_group: ObservedField::Known("custom".into()),
             selected_node: ObservedField::Known(node.name.clone()),
@@ -1720,7 +1931,7 @@ client-fingerprint: chrome
             epoch: VpnEpoch::new("boot-1", 1),
         };
         let exp = build_managed_expectation_for_observation(&node.id, &node.name, &obs).unwrap();
-        assert_eq!(exp.require_tun, Some(false));
+        assert_eq!(exp.require_tun, Some(true));
         assert_eq!(exp.require_system_proxy, Some(false));
         assert_eq!(compare_vpn(&exp, &obs, now), VpnMatch::Matched);
 
@@ -1806,10 +2017,11 @@ client-fingerprint: chrome
         let local_doc = json!({
             "mode": MANAGED_VPN_SOURCE,
             "proxy": "ok",
-            "tun": "not_required",
+            "tun": "ok",
             "tag": tag_json,
         });
         assert!(local_tun_satisfied(&local_doc));
+        assert!(!local_tun_satisfied(&json!({"mode": MANAGED_VPN_SOURCE, "tun": "not_required"})));
         assert_eq!(
             agent_watch_core::receipts::tag_signature(&local_doc),
             "http://127.0.0.1:17890|global|🇯🇵 日本家宽 11 | 3x JP|🇯🇵 日本家宽 11 | 3x JP"

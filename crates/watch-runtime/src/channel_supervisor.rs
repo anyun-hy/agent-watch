@@ -177,10 +177,10 @@ mod logging_tests {
         let external = BoundProcessToken::with_system_identity(7201, 501, 900, 1, ProcessRole::Cli)
             .with_audit_token([501, 501, 20, 501, 20, 7201, 0, 9]);
         let scope: BackendCoverageScope = serde_json::from_value(json!({
-            "backend":"seatbelt", "configured_entries":["openai"], "protected_pids":[],
-            "unprotected_pids":[7201], "uncovered_boundaries":["direct_launch_outside_controlled_entry"],
+            "backend":"pf_kernel", "configured_entries":["openai"], "protected_pids":[],
+            "unprotected_pids":[7201], "uncovered_boundaries":[],
             "server_identity_verified":true, "gateway_endpoint_protection_verified":true,
-            "gateway_endpoint_protection_method":"fixture"
+            "gateway_endpoint_protection_method":"xnu_pf_dual_anchor_broker_verified"
         })).unwrap();
         supervisor.set_family_coverage_scope("openai", Some(scope.clone()), now);
         supervisor.handle_event(SupervisionEvent::ProcessInventoryUpdated {
@@ -554,7 +554,7 @@ mod logging_tests {
                 .with_audit_token([501, 501, 20, 501, 20, 7200, 0, 9]),
         ];
         supervisor.coverage_scopes.insert("claude".into(), BackendCoverageScope {
-            backend: NetworkBackendKind::Seatbelt, configured_entries: vec!["graph-fixture".into()],
+            backend: NetworkBackendKind::PfKernel, configured_entries: vec!["graph-fixture".into()],
             protected_pids: vec![7200], server_identity_verified: true, ..Default::default()
         });
         supervisor.issue_family_command("claude", Some(&session), ChannelPermitState::Revoked,
@@ -752,7 +752,7 @@ mod logging_tests {
             "policy_version": policy_version,
             "context_id": "ctx-v4",
             "via_controlled_path": true,
-            "backend": "seatbelt",
+            "backend": "pf_kernel",
             "vpn_epoch": vpn_epoch,
         });
         // Feed valid controlled egress before binding processes so the active
@@ -1201,24 +1201,12 @@ mod logging_tests {
                 disp_tx,
             )
             .unwrap();
-        let registry = Arc::new(crate::sandbox_launch::SandboxLaunchRegistry::new(
-            "receipt-fixture",
-            supervisor.saved_policy_version().clone(),
-            agent_watch_system::SandboxPeerVerifier {
-                expected_uid: self_id.uid,
-                expected_helper_executable: "/fixture/helper".into(),
-                expected_helper_sha256: "a".repeat(64),
-                expected_helper_cdhash: "b".repeat(40),
-            },
-            Some(supervisor.storage.clone()),
-        ));
         supervisor.register_executor_handshake("receipt-fixture", now);
         supervisor.install_process_disposition_dispatcher(dispatcher);
-        supervisor.set_process_disposition_registry(registry);
         supervisor.latest_environment_at = Some(now);
 
         let scope = BackendCoverageScope {
-            backend: NetworkBackendKind::Seatbelt,
+            backend: NetworkBackendKind::PfKernel,
             configured_entries: vec!["antigravity".into()],
             protected_pids: vec![self_id.pid],
             unprotected_pids: vec![999_991],
@@ -1570,7 +1558,6 @@ pub struct ChannelSupervisor {
     latest_local_guard_at: Option<f64>,
     latest_environment_at: Option<f64>,
     process_dispatcher: Option<crate::process_disposition::ProcessDispositionDispatcher>,
-    process_registry: Option<Arc<crate::sandbox_launch::SandboxLaunchRegistry>>,
     latest_vpn_observation: Option<VpnObservation>,
     latest_vpn_match: Option<VpnMatch>,
     latest_vpn_unavailable_reason: Option<String>,
@@ -1619,7 +1606,7 @@ impl ChannelSupervisor {
         audit_tx: Option<AuditRequestSender>,
     ) -> Result<Self> {
         let saved_policy_version = Self::compute_policy_version(&config)?;
-        let upstream_endpoint = if let Some(ep) = config
+        let mut upstream_endpoint = if let Some(ep) = config
             .vpn_expectation
             .as_ref()
             .filter(|e| e.configured && !e.proxy_url.trim().is_empty())
@@ -1629,6 +1616,11 @@ impl ChannelSupervisor {
         } else {
             config.proxy_url.trim().to_string()
         };
+        if upstream_endpoint.is_empty() && config.effective_network_backend().is_pf_kernel() {
+            if let Ok((Some(utun), _)) = crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces() {
+                upstream_endpoint = format!("tun://{utun}");
+            }
+        }
         let expected_executor_boot_id = enforcer
             .as_ref()
             .and_then(|e| e.boot_id().ok())
@@ -1664,7 +1656,6 @@ impl ChannelSupervisor {
             latest_local_guard_at: None,
             latest_environment_at: None,
             process_dispatcher: None,
-            process_registry: None,
             latest_vpn_observation: None,
             latest_vpn_match: None,
             latest_vpn_unavailable_reason: None,
@@ -2214,7 +2205,7 @@ impl ChannelSupervisor {
         }
     }
 
-    fn publish(&mut self, snapshot: &ChannelMonitorSnapshot) {
+    pub fn publish(&mut self, snapshot: &ChannelMonitorSnapshot) {
         let now = snapshot.captured_at;
         let mut value = json!(snapshot);
         value["executor_boot_id"] = json!(self.expected_executor_boot_id);
@@ -2382,14 +2373,6 @@ impl ChannelSupervisor {
         self.process_dispatcher = Some(dispatcher);
     }
 
-    pub fn set_process_disposition_registry(&mut self, registry: Arc<crate::sandbox_launch::SandboxLaunchRegistry>) {
-        if self.process_registry.as_ref().is_some_and(|old| Arc::ptr_eq(old, &registry)) { return; }
-        for track in self.tracks.values_mut() {
-            track.end_process_authority();
-        }
-        self.process_registry = Some(registry);
-    }
-
     fn cancel_process_intent(&mut self, family: &str, now: f64) {
         if let Some(track) = self.tracks.get_mut(family) {
             let changed = track.end_process_authority();
@@ -2432,15 +2415,29 @@ impl ChannelSupervisor {
             return;
         };
         let Some(provider) = PolicyCatalog::family(family).and_then(|spec| spec.providers.first().copied()) else { return; };
-        let (Some(dispatcher), Some(registry), Some(executor), Some(permit)) = (
-            self.process_dispatcher.as_ref(), self.process_registry.as_ref(), self.expected_executor_boot_id.as_ref(), track.current_permit.as_ref(),
+        let (Some(dispatcher), Some(executor), Some(permit)) = (
+            self.process_dispatcher.as_ref(), self.expected_executor_boot_id.as_ref(), track.current_permit.as_ref(),
         ) else { return; };
         let action = if unprotected_only && risk == "vpn_expectation_mismatched" {
             self.config.close_action("egress_ip_changed", provider)
         } else {
             self.config.close_action(risk, provider)
         };
+        let pf_keep_windows_verified = self.config.effective_network_backend().is_pf_kernel()
+            && self.config.effective_pf_keep_windows_on_cutoff()
+            && track.latest_receipt.as_ref().is_some_and(|r| {
+                r.backend == NetworkBackendKind::PfKernel
+                    && r.interception_active
+                    && r.direct_fallback_blocked
+                    && matches!(
+                        r.enforcement_state,
+                        ChannelEnforcementState::Blocked | ChannelEnforcementState::Disconnecting
+                    )
+                    && r.new_connections_blocked
+                    && r.active_flows_closed
+            });
         if !self.config.enabled || !self.config.guard_enabled || self.config_blocking_reason.is_some()
+            || pf_keep_windows_verified
             || !matches!(action.as_str(), "close" | "force")
             || permit.state != ChannelPermitState::Revoked || permit.session_id.as_deref() != Some(session.session_id.as_str())
             || permit.policy_version != self.saved_policy_version || permit.permit_generation != track.permit_generation
@@ -2453,23 +2450,28 @@ impl ChannelSupervisor {
         track.pending_process_results.retain(|_, (expires, fence)|
             now <= *expires && fence.may_deliver_result());
         if track.pending_process_results.len() >= MAX_PROCESS_BATCH_RECORDS { return; }
-        let verified = registry.verified_family_tokens(family, now);
         let scoped = match SessionStore::channel_processes(session) {
             Ok(Some(tokens)) => tokens,
             Ok(None) => {
                 let Ok(desktops) = session.desktop_members() else { return; };
-                let instances = registry.instances();
-                verified.iter().filter(|token| instances.iter().any(|instance|
-                    desktops.iter().any(|desktop| desktop.pid == instance.pid && desktop.start_seconds == instance.start_seconds
-                        && desktop.start_microseconds == instance.start_microseconds)
-                        && (instance.pid == token.pid || instance.controlled_subtree_pids.contains(&token.pid))))
-                    .cloned().collect()
+                track
+                    .processes
+                    .iter()
+                    .filter(|token| {
+                        desktops.iter().any(|desktop| {
+                            desktop.pid == token.pid
+                                && desktop.start_seconds == token.start_seconds
+                                && desktop.start_microseconds == token.start_microseconds
+                        })
+                    })
+                    .cloned()
+                    .collect()
             }
             Err(_) => return,
         };
         let mut target_identities = Vec::new();
         let mut target_executables = BTreeMap::new();
-        let mut target_instances = BTreeMap::new();
+        let target_instances = BTreeMap::new();
         let mut targets: Vec<_> = scoped
             .iter()
             .filter(|token| {
@@ -2488,23 +2490,14 @@ impl ChannelSupervisor {
                 let Some((ref protected_pids, ref unprotected_pids)) = maybe_scope else {
                     continue;
                 };
-                if protected_pids.contains(&token.pid)
-                    || !unprotected_pids.contains(&token.pid)
-                    || verified.iter().any(|candidate| candidate.same_verified_kernel_identity(token))
-                {
+                if protected_pids.contains(&token.pid) || !unprotected_pids.contains(&token.pid) {
                     continue;
                 }
             }
             let Some(actual) = agent_watch_system::inspect_process_identity(token.pid) else { continue; };
-            if !token.matches_process(actual.pid, actual.uid, actual.start_seconds, actual.start_microseconds, Some(&actual.audit_token)) { continue; }
-            if let Some(instance) = registry.disposition_instance_id(family, token) {
-                if unprotected_only
-                    || !verified.iter().any(|candidate| candidate.same_verified_kernel_identity(token))
-                {
-                    continue;
-                }
-                target_instances.insert(token.pid, instance);
-            } else if !registry.external_disposition_target_current(token, &actual) {
+            if actual.uid != agent_watch_system::effective_uid()
+                || !token.matches_process(actual.pid, actual.uid, actual.start_seconds, actual.start_microseconds, Some(&actual.audit_token))
+            {
                 continue;
             }
             target_executables.insert(token.pid, actual.executable_path);
@@ -2512,11 +2505,9 @@ impl ChannelSupervisor {
         }
         if target_identities.is_empty() || target_identities.len() > MAX_TARGETS { return; }
         let valid_until = (now + INTENT_TTL).min(evidence_deadline);
-        let instance_id = target_instances.values().next().filter(|first|
-            target_instances.values().all(|id| id == *first)).cloned();
         let intent = ProcessDispositionIntent {
             intent_id: uuid::Uuid::new_v4().to_string(), family: family.into(), risk_code: risk.into(), action,
-            instance_id, session_id: session.session_id.clone(), policy_version: self.saved_policy_version.clone(),
+            instance_id: None, session_id: session.session_id.clone(), policy_version: self.saved_policy_version.clone(),
             producer_boot_id: self.producer_boot_id.clone(), executor_boot_id: executor.clone(),
             permit_generation: track.permit_generation, command_seq: track.command_seq, target_identities, target_executables, target_instances,
             created_at: now, valid_until,
@@ -2525,7 +2516,7 @@ impl ChannelSupervisor {
         let fence = ProcessIntentFence::default();
         if !fence.install(intent.clone()) { return; }
         let intent_id = intent.intent_id.clone();
-        let job = ProcessDispositionJob { intent, fence: fence.clone(), registry: registry.clone(),
+        let job = ProcessDispositionJob { intent, fence: fence.clone(),
             deadline: Instant::now() + Duration::from_secs_f64(valid_until - now) };
         if dispatcher.submit(job) {
             track.pending_process_results.insert(intent_id, (valid_until + RESULT_COMPLETION_GRACE + RECEIPT_TTL, fence.clone()));
@@ -3050,6 +3041,19 @@ impl ChannelSupervisor {
                     self.upstream_endpoint = ep.clone();
                 } else if !config.proxy_url.trim().is_empty() {
                     self.upstream_endpoint = config.proxy_url.clone();
+                } else if config.effective_network_backend().is_pf_kernel() {
+                    if let Some(ep) = self
+                        .latest_vpn_observation
+                        .as_ref()
+                        .and_then(|o| o.upstream_endpoint.clone())
+                        .filter(|ep| !ep.trim().is_empty())
+                    {
+                        self.upstream_endpoint = ep;
+                    } else if let Ok((Some(utun), _)) =
+                        crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces()
+                    {
+                        self.upstream_endpoint = format!("tun://{utun}");
+                    }
                 }
                 let version_changed =
                     new_version != self.saved_policy_version || vpn_mode_changed;
@@ -3420,8 +3424,8 @@ impl ChannelSupervisor {
             };
             return Some(compare_vpn(&exp, obs, now));
         }
-        let is_sandbox_backend = self.config.effective_network_backend().is_sandbox();
-        let vpn_gate_active = is_sandbox_backend
+        let is_active_backend = self.config.effective_network_backend().is_supported();
+        let vpn_gate_active = is_active_backend
             || self.config.vpn_expectation.is_some()
             || self.latest_vpn_observation.is_some()
             || self.latest_vpn_unavailable_reason.is_some();
@@ -3457,7 +3461,7 @@ impl ChannelSupervisor {
                 }
             }
             (None, None) => {
-                if is_sandbox_backend {
+                if is_active_backend {
                     let mut reasons = vec!["vpn_expectation_unconfigured".into()];
                     if let Some(ref r) = self.latest_vpn_unavailable_reason {
                         if r != "vpn_expectation_unconfigured" {

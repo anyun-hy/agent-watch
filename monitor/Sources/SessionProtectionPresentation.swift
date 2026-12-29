@@ -23,11 +23,16 @@ struct SessionProtectionEvidence {
             guardService?.healthy == true)
         let backendAlive = (receipt.backend_alive ?? receipt.guard_backend_healthy) == true
         let rawDetail = guardService?.detail.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let pendingTitle: String? = (!backendReady && backendAlive && guardService?.state == "pending")
-            ? "运行中 · 保护待核验"
-            : nil
+        let isGuardPaused = guardService?.state == "inactive" || guardService?.desired == false
+        let pendingTitle: String? = isGuardPaused
+            ? "后台守护已暂停"
+            : ((!backendReady && backendAlive && guardService?.state == "pending")
+                ? "运行中 · 保护待核验"
+                : nil)
         let pendingDetail: String? = !backendReady
-            ? (rawDetail.isEmpty ? (pendingTitle != nil ? "保护后台运行中，正在等待有效保护证据" : nil) : rawDetail)
+            ? (isGuardPaused
+                ? "自动守护与 PF 内核网络锁当前已暂停；重新开启守护后恢复实时断流保护。"
+                : (rawDetail.isEmpty ? (pendingTitle != nil ? "保护后台运行中，正在等待有效保护证据" : nil) : rawDetail))
             : nil
         return .init(
             session: session,
@@ -122,8 +127,8 @@ struct SessionProtectionPresentation {
             return .init(title: "等待受控启动", detail: "使用“启动 \(launchName)”受控启动时自动建立会话，无需手动配置。", symbol: "shield", tone: "info")
         case "unmanaged":
             return .init(
-                title: "外部直接启动 · 未纳入沙箱",
-                detail: session.reason?.detail ?? "检测到从外部直接启动的 \(appName) 进程，未纳入 Seatbelt 受控沙箱；请关闭后使用「受控启动」，或在专属配置中开启「Dock 原版图标点击自动进 Seatbelt 沙箱」。",
+                title: "进程待纳入 PF 保护作用域",
+                detail: session.reason?.detail ?? "检测到尚未纳入 PF 内核双死锁保护作用域的 \(appName) 进程；请检查特权守护与 PF 内核锚点状态。",
                 symbol: "exclamationmark.shield",
                 tone: "warning"
             )

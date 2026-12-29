@@ -151,18 +151,17 @@ def build_level_plan(level: int) -> tuple[list[Step], dict]:
         scope = "Level 1: pure in-memory Rust policy contracts only"
     elif level == 2:
         cases = [
-            ("rust.native_gateway", "i02_and_p01_live_loopback_tcp_socket_attribution_and_protocol_relay"),
-            ("rust.native_seatbelt", "p01_child_process_seatbelt_profile_blocks_direct_tcp_vpn_udp_and_unix_relays_while_allowing_gateway"),
+            ("rust.pf_package_authority", "missing_or_retired_package_metadata_blocks_without_selecting_legacy_or_writing_config"),
+            ("rust.pf_v4_migration", "legacy_documents_require_explicit_migration_and_v4_seatbelt_auto_upgrades_to_pf_kernel"),
         ]
         steps = [toolchain] + [Step(sid, "test",
             [["cargo", "test", "--locked", "--message-format=json", "-p", "agent-watch-runtime",
-              "--test", "sandbox_gateway_contracts", case, "--", "--exact", "--nocapture", "--test-threads=1"]],
-            dependencies=["rust.toolchain"], test_files=["crates/watch-runtime/tests/sandbox_gateway_contracts.rs"],
+              "--test", "backend_retirement_contracts", case, "--", "--exact", "--nocapture", "--test-threads=1"]],
+            dependencies=["rust.toolchain"], test_files=["crates/watch-runtime/tests/backend_retirement_contracts.rs"],
             success_markers=["test result: ok. 1 passed; 0 failed"], timeout_seconds=300,
-            notes=["Owned loopback sockets, temporary files and standalone test children only; no app bundle, root or launchd.",
-                   "Kernel/Seatbelt unavailability is a failure, not a pass or automatic fallback."])
+            notes=["Verifies V5.0 pure PF Kernel authority and complete retirement of legacy Seatbelt/NE backends."])
             for sid, case in cases]
-        scope = "Level 2: selected unprivileged native gateway/Seatbelt boundaries; not installed-service acceptance"
+        scope = "Level 2: V5.0 PF Kernel backend authority and retirement boundaries; not installed-service acceptance"
     elif level == 3:
         steps = [Step("acceptance.root_gateway", "excluded", excluded_reason="Requires separate authorization for temporary root launchd setup and cleanup.",
             notes=["Existing tests: launchd_gateway::tests::gateway_launchd_activation_diagnostic and gateway_cross_uid_server_fixture / gateway_cross_uid_client_fixture.",
@@ -204,23 +203,18 @@ def build_plan(run_dir: Path) -> tuple[list[Step], dict]:
         Step("rust.engine", "prerequisite", [[variables["engine"], "--component-paths"]], dependencies=["rust.build"], prepare=[
             {"kind": "require_file", "path": "{engine}"}]),
         Step("rust.monitor_coverage_fixture", "prerequisite", dependencies=["rust.workspace"], prepare=[
-            {"kind": "require_file", "path": "{run_dir}/artifacts/monitor-coverage-wire.json"},
-            {"kind": "require_file", "path": "{run_dir}/artifacts/managed-cli-unlinked-visible.json"}],
+            {"kind": "require_file", "path": "{run_dir}/artifacts/monitor-coverage-wire.json"}],
              notes=["Exported by the workspace test; no duplicate test run."]),
         Step("rust.process_protection_fixture", "prerequisite", dependencies=["rust.workspace"], prepare=[
-            {"kind": "require_file", "path": "{run_dir}/artifacts/process-protection-deadlines.json"}],
+            {"kind": "require_file", "path": "{run_dir}/artifacts/process-protection-deadlines.json"},
+            {"kind": "require_file", "path": "{run_dir}/artifacts/graph-block-deadline.json"}],
              notes=["Exported by the workspace process projection test; no duplicate test run."]),
         Step("rust.mechanism_review_fixtures", "prerequisite", dependencies=["rust.workspace"], prepare=[
-            {"kind": "require_file", "path": "{run_dir}/artifacts/" + name}
-            for name in ("process-disposition-wire.json", "process-disposition-partial.json",
-                         "process-disposition-network-failure.json", "script-gateway-wire.json",
-                         "entry-product-wire.json", "process-disposition-delivery.json",
-                         "process-disposition-deadline.json")],
+            {"kind": "require_file", "path": "{run_dir}/artifacts/process-disposition-partial.json"}],
              notes=["Production payloads from targeted owned fixtures in the Rust workspace tests."]),
         Step("rust.target_discovery_fixture", "prerequisite", dependencies=["rust.workspace"], prepare=[
             {"kind": "require_file", "path": "{run_dir}/artifacts/target-discovery-wire.json"},
-            {"kind": "require_file", "path": "{run_dir}/artifacts/target-discovery-pending.json"},
-            {"kind": "require_file", "path": "{run_dir}/artifacts/target-discovery-staging.json"}],
+            {"kind": "require_file", "path": "{run_dir}/artifacts/target-discovery-pending.json"}],
              notes=["Exported by the workspace runtime/engine discovery tests; no duplicate Cargo invocation."]),
         Step("python.tools", "test", [[sys.executable, "-m", "unittest", "discover", "-s", "tools/tests",
               "-p", "test_*.py", "-v"]], test_files=sorted(str(p.relative_to(ROOT)) for p in (ROOT / "tools/tests").glob("test_*.py"))),
@@ -558,7 +552,7 @@ class Runner:
         if argv[1:] == ["--component-paths"] and Path(argv[0]).name in ("agent-watch-engine", "watch-engine"):
             try:
                 paths = json.loads(text)
-                for key in ("native_observer", "process_control", "sandbox_launcher", "gateway_broker"):
+                for key in ("native_observer", "process_control", "gateway_broker"):
                     if isinstance(paths.get(key), str) and paths[key]:
                         capture(paths[key], "engine_component_path", component_key=key)
             except (ValueError, AttributeError):
@@ -583,7 +577,7 @@ class Runner:
                         invocation_observed=str(Path(executable).resolve()) in invoked)
             elif item.get("reason") == "build-script-executed":
                 for key, value in item.get("env", []):
-                    if key in ("CW_NATIVE_OBSERVER_BUILD_PATH", "CW_PROCESS_CONTROL_BUILD_PATH", "CW_SANDBOX_LAUNCHER_BUILD_PATH") and value:
+                    if key in ("CW_NATIVE_OBSERVER_BUILD_PATH", "CW_PROCESS_CONTROL_BUILD_PATH") and value:
                         capture(value, "cargo_build_script_component", component_key=key)
         return list(artifacts.values())
 

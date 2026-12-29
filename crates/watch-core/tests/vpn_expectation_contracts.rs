@@ -199,22 +199,22 @@ fn compare_vpn_enforces_freshness_consistency_and_all_expected_fields() {
 }
 
 #[test]
-fn config_supports_schema_2_seatbelt_backend_and_validated_vpn_expectation() {
+fn config_supports_schema_3_pf_kernel_backend_and_auto_upgrades_schema_2_seatbelt() {
     let legacy = Config::from_value(json!({})).unwrap();
     assert_eq!(legacy.schema, 1);
     assert_eq!(legacy.network_backend, None);
     assert_eq!(legacy.vpn_expectation, None);
     assert_eq!(
         legacy.effective_network_backend(),
-        NetworkBackendKind::Seatbelt
+        NetworkBackendKind::PfKernel
     );
     assert!(legacy.requires_backend_migration_setup());
 
     let new_install = Config::default_for_new_install();
-    assert_eq!(new_install.schema, 2);
+    assert_eq!(new_install.schema, 3);
     assert_eq!(
         new_install.effective_network_backend(),
-        NetworkBackendKind::Seatbelt
+        NetworkBackendKind::PfKernel
     );
     assert!(!new_install.requires_backend_migration_setup());
 
@@ -228,9 +228,10 @@ fn config_supports_schema_2_seatbelt_backend_and_validated_vpn_expectation() {
         "vpn_expectation": exp,
     }))
     .unwrap();
+    assert_eq!(configured.schema, 3);
     assert_eq!(
         configured.network_backend,
-        Some(NetworkBackendKind::Seatbelt)
+        Some(NetworkBackendKind::PfKernel)
     );
     assert_eq!(configured.vpn_expectation, Some(sample_expectation()));
 
@@ -261,7 +262,7 @@ fn channel_permit_and_supervision_enforce_backend_and_vpn_epoch_binding() {
     let epoch1 = sample_epoch(1);
     let epoch2 = sample_epoch(2);
     let scope = BackendCoverageScope {
-        backend: NetworkBackendKind::Seatbelt,
+        backend: NetworkBackendKind::PfKernel,
         configured_entries: vec!["entry-claude-desktop".into()],
         protected_pids: vec![100],
         unprotected_pids: vec![],
@@ -283,7 +284,7 @@ fn channel_permit_and_supervision_enforce_backend_and_vpn_epoch_binding() {
         context_id: Some("ctx-1".into()),
         baseline_ip: Some("1.1.1.1".into()),
         members: vec![],
-        backend: NetworkBackendKind::Seatbelt,
+        backend: NetworkBackendKind::PfKernel,
         vpn_epoch: Some(epoch1.clone()),
         coverage_scope: Some(scope.clone()),
     };
@@ -318,7 +319,7 @@ fn channel_permit_and_supervision_enforce_backend_and_vpn_epoch_binding() {
         blocked_new_connections: 0,
         observed_at: 1005.0,
         error_code: None,
-        backend: NetworkBackendKind::Seatbelt,
+        backend: NetworkBackendKind::PfKernel,
         vpn_epoch: Some(epoch1.clone()),
         coverage_scope: Some(scope),
         sandbox_ready: true,
@@ -376,7 +377,7 @@ fn channel_permit_and_supervision_enforce_backend_and_vpn_epoch_binding() {
         "observed_at": 1006.0,
         "source": "fixture",
         "via_controlled_path": true,
-            "backend": "seatbelt",
+            "backend": "pf_kernel",
         "family": "claude",
         "upstream_endpoint": "127.0.0.1:7890",
         "context_id": "ctx-2",
@@ -454,7 +455,7 @@ fn controlled_launch_and_evidence_types_roundtrip_and_validate() {
     };
     let ev = SandboxLaunchEvidence {
         applied: true,
-        backend: NetworkBackendKind::Seatbelt,
+        backend: NetworkBackendKind::PfKernel,
         policy_version: policy.clone(),
         allowed_gateway_endpoint: "127.0.0.1:18888".into(),
         direct_network_blocked: true,
@@ -512,7 +513,7 @@ fn controlled_launch_and_evidence_types_roundtrip_and_validate() {
         context_id: "ctx-1".into(),
         policy_version: policy.clone(),
         observed_at: 1001.0,
-        backend: NetworkBackendKind::Seatbelt,
+        backend: NetworkBackendKind::PfKernel,
         vpn_epoch: Some(sample_epoch(1)),
         executor_boot_id: Some("boot-1".into()),
     };

@@ -165,15 +165,15 @@ fn onboarding_uses_the_installed_backend_manifest_without_silent_legacy_migratio
     use agent_watch_runtime::onboarding::{self, OnboardingSystem};
     let home = Home::new();
     let host = home.host("surge", None);
-    host.storage.atomic_json(&host.storage.paths.watch().join("runtime/components.json"), &json!({"network_backend":"seatbelt"})).unwrap();
-    assert_eq!(host.packaged_backend(), Some(NetworkBackendKind::Seatbelt));
-    assert_eq!(onboarding::setup_config(&host.storage, &host).unwrap().schema, 2);
+    host.storage.atomic_json(&host.storage.paths.watch().join("runtime/components.json"), &json!({"network_backend":"pf_kernel"})).unwrap();
+    assert_eq!(host.packaged_backend(), Some(NetworkBackendKind::PfKernel));
+    assert_eq!(onboarding::setup_config(&host.storage, &host).unwrap().schema, 3);
     assert!(!host.storage.paths.config().exists());
     host.storage.atomic_json(&host.storage.paths.config(), &Config::default().value().unwrap()).unwrap();
     assert_eq!(onboarding::setup_config(&host.storage, &host).unwrap().schema, 1);
     assert!(onboarding::setup_config(&host.storage, &host).unwrap().network_backend.is_none());
     host.storage.atomic_json(&host.storage.paths.watch().join("runtime/components.json"), &json!({"network_backend":"unknown"})).unwrap();
-    host.storage.atomic_json(&host.storage.paths.base().join("bin/components.json"), &json!({"network_backend":"seatbelt"})).unwrap();
+    host.storage.atomic_json(&host.storage.paths.base().join("bin/components.json"), &json!({"network_backend":"pf_kernel"})).unwrap();
     assert_eq!(host.packaged_backend(), None, "an unknown active runtime cannot silently select another backend");
 }
 impl Transport for NoNetwork {

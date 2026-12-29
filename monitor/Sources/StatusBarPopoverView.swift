@@ -548,10 +548,55 @@ struct StatusBarPopoverView: View {
         )
     }
 
+    private var isGuardPausedInConfig: Bool {
+        switcher.isSavedGuardPaused
+    }
+
+    private var emergencyPfReleasePillButton: some View {
+        Button {
+            Task {
+                _ = await switcher.emergencyReleasePfLock()
+                await store.managedVpn.refresh()
+                store.refresh(manual: true)
+            }
+        } label: {
+            HStack(spacing: 3.5) {
+                if switcher.releasingPfLock {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 9, height: 9)
+                } else {
+                    Image(systemName: "lock.open.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                Text(tr(switcher.releasingPfLock ? "解锁中…" : "解除 PF 锁"))
+                    .font(WatchTypography.custom(10.5, weight: .semibold))
+            }
+            .foregroundStyle(p.amber)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+        }
+        .buttonStyle(
+            PopoverPillButtonStyle(
+                cornerRadius: 4.5,
+                baseFill: p.amber.opacity(0.11),
+                hoverFill: p.amber.opacity(0.20),
+                activeStroke: p.amber.opacity(0.36)
+            )
+        )
+        .fixedSize()
+        .disabled(switcher.releasingPfLock)
+        .help(tr("一键暂停自动守护、清空 PF 内核双锚点并归还账号槽位权限"))
+    }
+
     private var firstRunBanner: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(tr("首次初始化尚未完成"))
-                .font(WatchTypography.captionStrong)
+            HStack(spacing: 6) {
+                Text(tr("首次初始化尚未完成"))
+                    .font(WatchTypography.captionStrong)
+                Spacer(minLength: 4)
+                emergencyPfReleasePillButton
+            }
             Text(tr("请打开主窗口完成环境与权限核对后启用完整守护。"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
@@ -615,9 +660,6 @@ struct StatusBarPopoverView: View {
         let canQuickAdopt = store.managedVpn.mode == .external
             && (isExternalVpnSupervisionMismatched || store.vpnSupervision?.requires_migration == true)
         let hasHeartbeatIssue = store.error != nil || (!store.live && store.snapshot != nil)
-        let gatewayPort = store.channelState(for: .claude)?.local_proxy_port
-            ?? store.channelState(for: .openAI)?.local_proxy_port
-            ?? 1023
 
         return VStack(alignment: .leading, spacing: 5) {
             // Top Hero Line: Flag + Monospace IP + Copy + Score/ASN tag
@@ -745,43 +787,47 @@ struct StatusBarPopoverView: View {
                 }
             }
 
-            // Sub-row B: Seatbelt :1023 + Daemon Heartbeat
-            Button {
-                onOpenHeartbeat()
-            } label: {
-                HStack(spacing: 5.5) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(store.live ? p.mint : p.amber)
-                    Text("Seatbelt :\(gatewayPort)")
-                        .font(WatchTypography.monoMicro)
-                        .foregroundStyle(p.secondary)
-                    Text("·")
-                        .foregroundStyle(p.tertiary)
-                    HeartbeatSummaryLabel(
-                        sampleClock: store.sampleClock,
-                        hasError: store.error != nil,
-                        fallbackCapturedAt: store.snapshot?.capturedAt,
-                        live: store.live,
-                        color: store.live ? p.secondary : p.amber
-                    )
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(p.tertiary)
+            // Sub-row B: PF Dual-Anchor + Daemon Heartbeat + 1-Click Emergency PF Release
+            HStack(spacing: 4) {
+                Button {
+                    onOpenHeartbeat()
+                } label: {
+                    HStack(spacing: 5.5) {
+                        Image(systemName: isGuardPausedInConfig ? "pause.circle" : "waveform.path.ecg")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isGuardPausedInConfig ? p.secondary : (store.live ? p.mint : p.amber))
+                        Text(isGuardPausedInConfig ? tr("PF 守护已暂停") : "PF 000.cutoff + 005.nic")
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(p.secondary)
+                        Text("·")
+                            .foregroundStyle(p.tertiary)
+                        HeartbeatSummaryLabel(
+                            sampleClock: store.sampleClock,
+                            hasError: store.error != nil,
+                            fallbackCapturedAt: store.snapshot?.capturedAt,
+                            live: store.live,
+                            color: store.live ? p.secondary : p.amber
+                        )
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(p.tertiary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-            }
-            .buttonStyle(
-                PopoverPillButtonStyle(
-                    cornerRadius: 5,
-                    baseFill: .clear,
-                    hoverFill: p.hover
+                .buttonStyle(
+                    PopoverPillButtonStyle(
+                        cornerRadius: 5,
+                        baseFill: .clear,
+                        hoverFill: p.hover
+                    )
                 )
-            )
-            .help(tr(hasHeartbeatIssue ? "查看事件记录与异常详情" : "查看实时连接拓扑与受控进程"))
+                .help(tr(hasHeartbeatIssue ? "查看事件记录与异常详情" : "查看实时连接拓扑与受控进程"))
+
+                emergencyPfReleasePillButton
+            }
         }
         .padding(7)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
@@ -940,20 +986,24 @@ struct StatusBarPopoverView: View {
     }
 
     private func productStatus(count: Int, channel: FamilyChannelMonitorState?) -> (label: String, color: Color) {
-        let port = channel?.local_proxy_port ?? 1023
+        if isGuardPausedInConfig || channel?.reason_code == "guard_disabled" {
+            return count > 0
+                ? ("守护已暂停 · \(count) 进程", p.amber)
+                : ("守护已暂停 · 未挂载 PF 锁", p.secondary)
+        }
         if let channel {
             let hasActiveSession = channel.session_id?.isEmpty == false
             if count == 0 && (!hasActiveSession || channel.reason_code == "idle_no_process") {
                 if channel.vpn_match?.verdict == "mismatched" {
-                    return ("网关闭锁 (:\(port)) · VPN 偏离", p.amber)
+                    return ("PF 闭锁 · VPN 偏离", p.amber)
                 }
-                return ("网关待命 (:\(port))", p.secondary)
+                return ("PF 双死锁待命", p.secondary)
             }
             switch channel.display_state {
             case .forwarding:
-                return (count > 0 ? "受控守护 · \(count) 进程 (:\(port))" : "通道获准转发 (:\(port))", p.mint)
+                return (count > 0 ? "PF 守护 · \(count) 进程" : "通道获准转发", p.mint)
             case .blocked:
-                return ("已熔断断流 (:\(port))", p.red)
+                return ("PF 已熔断断流", p.red)
             case .disconnecting:
                 return ("正在断开连接", p.amber)
             case .failed:
@@ -965,7 +1015,7 @@ struct StatusBarPopoverView: View {
         if count > 0 {
             return ("运行中 · \(count) 进程", p.blue)
         }
-        return ("网关待命 (:1023)", p.secondary)
+        return ("PF 双死锁待命", p.secondary)
     }
 
     // MARK: - 4. 5-Page Quick Jump Grid

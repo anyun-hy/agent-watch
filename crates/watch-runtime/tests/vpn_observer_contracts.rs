@@ -707,7 +707,7 @@ fn mid_switch_inconsistency_between_two_phase_reads_fails_closed_as_unknown() {
 #[test]
 fn vpn_read_only_boundary_blocks_all_proxy_and_tun_mutations_and_omits_from_repair_plan() {
     let cfg = Config::default_for_new_install();
-    assert_eq!(cfg.effective_network_backend(), NetworkBackendKind::Seatbelt);
+    assert_eq!(cfg.effective_network_backend(), NetworkBackendKind::PfKernel);
     assert!(cfg.vpn_is_read_only());
 
     for action in ["start_proxy", "reload_proxy", "enable_tun", "rules"] {

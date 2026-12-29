@@ -18,7 +18,7 @@ class BuildPipelineContract(unittest.TestCase):
         component_loops = re.findall(r'(?m)^for key in (\([^\n]+\)):$', APP_BUILD)
         self.assertEqual(len(component_loops), 1)
         self.assertEqual(ast.literal_eval(component_loops[0]),
-                         ("engine", "native_observer", "process_control", "sandbox_launcher", "gateway_broker"))
+                         ("engine", "native_observer", "process_control", "gateway_broker"))
         self.assertIn("shutil.copy2(source, destination)", APP_BUILD)
         self.assertIn('destination.chmod(0o700)', APP_BUILD)
 
@@ -38,7 +38,7 @@ class BuildPipelineContract(unittest.TestCase):
                        if '/bin/bash "$ROOT/build.sh"' in line]
         self.assertEqual(len(invocations), 1)
         self.assertEqual(invocations[0], ["APP_VERSION=$APP_VERSION", "BUILD_NUMBER=$BUILD_NUMBER",
-                                         "CW_NETWORK_BACKEND=${CW_NETWORK_BACKEND:-seatbelt}",
+                                         "CW_NETWORK_BACKEND=${CW_NETWORK_BACKEND:-pf_kernel}",
                                          "/bin/bash", "$ROOT/build.sh"])
         self.assertIn('ACTUAL_BUILD', PACKAGE)
         self.assertIn('ACTUAL_VERSION', PACKAGE)

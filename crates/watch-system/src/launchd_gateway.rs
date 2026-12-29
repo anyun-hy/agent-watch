@@ -26,12 +26,91 @@ pub const LEGACY_SERVICE_LABEL: &str = "io.local.claudewatch.gateway";
 const WIRE_MAGIC: &[u8; 8] = b"CWGW0001";
 const COMMIT_MAGIC: &[u8; 8] = b"CWGWCMT1";
 const ADMIN_MAGIC: &[u8; 8] = b"CWGWADM1";
+const PF_MAGIC: &[u8; 8] = b"CWGWPF01";
+const VAULT_MAGIC: &[u8; 8] = b"CWGWVLT1";
+const TUN_MAGIC: &[u8; 8] = b"CWGWTUN1";
 const REPLY_OK: &[u8; 3] = b"OK\n";
 const REPLY_ERR: &[u8; 3] = b"ER\n";
 const MAX_ADMIN_PAYLOAD: usize = 1024;
+const MAX_STRUCTURED_IPC_PAYLOAD: usize = 256 * 1024;
 const MAX_CONFIG_BYTES: u64 = 16 * 1024;
+const NORMAL_WORKER_POOL_CAP: usize = 8;
+const PROBE_WORKER_POOL_CAP: usize = 4;
+const EMERGENCY_WORKER_POOL_CAP: usize = 16;
+pub const BUNDLED_APP_ENGINE_PATH: &str =
+    "/Applications/Agent Watch.app/Contents/Resources/watch-engine";
 #[cfg(target_os = "macos")]
 pub(crate) use platform::verify_code as verify_hardened_peer_code;
+
+pub fn is_approved_engine_executable_path(actual_path: &str, pinned_executable: &str) -> bool {
+    !actual_path.is_empty()
+        && (actual_path == pinned_executable || actual_path == BUNDLED_APP_ENGINE_PATH)
+}
+
+pub fn is_emergency_pf_request(req: &crate::pf_broker::GatewayPfRequest) -> bool {
+    matches!(
+        req,
+        crate::pf_broker::GatewayPfRequest::ApplyAnchors { .. }
+            | crate::pf_broker::GatewayPfRequest::InspectAndRenew { .. }
+            | crate::pf_broker::GatewayPfRequest::ReleaseAll
+    )
+}
+
+pub fn is_emergency_vault_request(req: &crate::pf_broker::GatewayVaultRequest) -> bool {
+    matches!(
+        req,
+        crate::pf_broker::GatewayVaultRequest::RestoreAllToUser { .. }
+    )
+}
+
+pub fn is_emergency_tun_request(req: &crate::pf_broker::GatewayTunRequest) -> bool {
+    matches!(
+        req,
+        crate::pf_broker::GatewayTunRequest::StopTun
+            | crate::pf_broker::GatewayTunRequest::InspectTun
+    )
+}
+
+pub fn is_slow_probe_tun_request(req: &crate::pf_broker::GatewayTunRequest) -> bool {
+    matches!(
+        req,
+        crate::pf_broker::GatewayTunRequest::ProbeEgress { .. }
+            | crate::pf_broker::GatewayTunRequest::ProbeServiceStatus { .. }
+            | crate::pf_broker::GatewayTunRequest::ProbeDnsEcho { .. }
+    )
+}
+
+struct WorkerPoolSlot<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for WorkerPoolSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn try_acquire_counter_slot<'a>(
+    counter: &'a std::sync::atomic::AtomicUsize,
+    cap: usize,
+) -> Option<WorkerPoolSlot<'a>> {
+    if counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= cap {
+        counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        None
+    } else {
+        Some(WorkerPoolSlot(counter))
+    }
+}
+
+fn try_acquire_worker_slot<'a>(
+    normal_in_flight: &'a std::sync::atomic::AtomicUsize,
+    emergency_in_flight: &'a std::sync::atomic::AtomicUsize,
+    is_emergency: bool,
+) -> Option<WorkerPoolSlot<'a>> {
+    if is_emergency {
+        try_acquire_counter_slot(emergency_in_flight, EMERGENCY_WORKER_POOL_CAP)
+    } else {
+        try_acquire_counter_slot(normal_in_flight, NORMAL_WORKER_POOL_CAP)
+    }
+}
 
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
 fn denied(message: &str) -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied, message) }
@@ -75,6 +154,8 @@ pub struct GatewayInstallConfig {
     pub engine_cdhash: String,
     pub broker_sha256: String,
     pub broker_cdhash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_core_sha256: Option<String>,
 }
 impl GatewayInstallConfig {
     pub fn endpoint(&self) -> SocketAddr { SocketAddr::from((Ipv4Addr::LOCALHOST, self.gateway_port)) }
@@ -86,7 +167,8 @@ impl GatewayInstallConfig {
             || self.engine_executable.chars().any(char::is_control)
             || engine.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
             || !hex(&self.engine_sha256, 64) || !hex(&self.broker_sha256, 64)
-            || !hex(&self.engine_cdhash, 40) || !hex(&self.broker_cdhash, 40) {
+            || !hex(&self.engine_cdhash, 40) || !hex(&self.broker_cdhash, 40)
+            || self.vpn_core_sha256.as_deref().is_some_and(|h| !hex(h, 64)) {
             return Err(invalid("invalid protected gateway installation configuration"));
         }
         Ok(())
@@ -348,6 +430,136 @@ pub fn run_gateway_admin_action(args: &[String]) -> io::Result<()> {
     }
 }
 
+pub fn send_gateway_pf_request(
+    request: &crate::pf_broker::GatewayPfRequest,
+) -> io::Result<crate::pf_broker::GatewayPfResponse> {
+    let payload = serde_json::to_vec(request).map_err(|_| invalid("pf request encode failed"))?;
+    if payload.is_empty() || payload.len() > MAX_STRUCTURED_IPC_PAYLOAD {
+        return Err(invalid("pf request payload out of bounds"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    return Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "launchd gateway requires macOS",
+    ));
+    #[cfg(target_os = "macos")]
+    {
+        let (mut stream, config, broker) = connect_authenticated_broker(Duration::from_secs(10))?;
+        stream.write_all(PF_MAGIC)?;
+        stream.write_all(&(payload.len() as u32).to_be_bytes())?;
+        stream.write_all(&payload)?;
+        let mut len_bytes = [0u8; 4];
+        stream.read_exact(&mut len_bytes)?;
+        let resp_len = u32::from_be_bytes(len_bytes) as usize;
+        if resp_len == 0 || resp_len > MAX_STRUCTURED_IPC_PAYLOAD {
+            return Err(invalid("pf response payload out of bounds"));
+        }
+        let mut resp_buf = vec![0u8; resp_len];
+        stream.read_exact(&mut resp_buf)?;
+        let after = platform::verify_broker_peer(
+            &stream,
+            BROKER_PATH,
+            &config.broker_sha256,
+            &config.broker_cdhash,
+        )?;
+        if after != broker {
+            return Err(denied("broker identity changed during pf request"));
+        }
+        drop(stream);
+        serde_json::from_slice(&resp_buf).map_err(|_| invalid("invalid pf response json"))
+    }
+}
+
+pub fn send_gateway_vault_request(
+    request: &crate::pf_broker::GatewayVaultRequest,
+) -> io::Result<crate::pf_broker::GatewayVaultResponse> {
+    let payload =
+        serde_json::to_vec(request).map_err(|_| invalid("vault request encode failed"))?;
+    if payload.is_empty() || payload.len() > MAX_STRUCTURED_IPC_PAYLOAD {
+        return Err(invalid("vault request payload out of bounds"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    return Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "launchd gateway requires macOS",
+    ));
+    #[cfg(target_os = "macos")]
+    {
+        let (mut stream, config, broker) = connect_authenticated_broker(Duration::from_secs(10))?;
+        stream.write_all(VAULT_MAGIC)?;
+        stream.write_all(&(payload.len() as u32).to_be_bytes())?;
+        stream.write_all(&payload)?;
+        let mut len_bytes = [0u8; 4];
+        stream.read_exact(&mut len_bytes)?;
+        let resp_len = u32::from_be_bytes(len_bytes) as usize;
+        if resp_len == 0 || resp_len > MAX_STRUCTURED_IPC_PAYLOAD {
+            return Err(invalid("vault response payload out of bounds"));
+        }
+        let mut resp_buf = vec![0u8; resp_len];
+        stream.read_exact(&mut resp_buf)?;
+        let after = platform::verify_broker_peer(
+            &stream,
+            BROKER_PATH,
+            &config.broker_sha256,
+            &config.broker_cdhash,
+        )?;
+        if after != broker {
+            return Err(denied("broker identity changed during vault request"));
+        }
+        drop(stream);
+        serde_json::from_slice(&resp_buf).map_err(|_| invalid("invalid vault response json"))
+    }
+}
+
+pub fn send_gateway_tun_request(
+    request: &crate::pf_broker::GatewayTunRequest,
+) -> io::Result<crate::pf_broker::GatewayTunResponse> {
+    let payload = serde_json::to_vec(request).map_err(|_| invalid("tun request encode failed"))?;
+    if payload.is_empty() || payload.len() > MAX_STRUCTURED_IPC_PAYLOAD {
+        return Err(invalid("tun request payload out of bounds"));
+    }
+    #[cfg(not(target_os = "macos"))]
+    return Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "launchd gateway requires macOS",
+    ));
+    #[cfg(target_os = "macos")]
+    {
+        let (mut stream, config, broker) = connect_authenticated_broker(Duration::from_secs(12))?;
+        stream.write_all(TUN_MAGIC)?;
+        stream.write_all(&(payload.len() as u32).to_be_bytes())?;
+        stream.write_all(&payload)?;
+        let mut len_bytes = [0u8; 4];
+        stream.read_exact(&mut len_bytes)?;
+        let resp_len = u32::from_be_bytes(len_bytes) as usize;
+        if resp_len == 0 || resp_len > MAX_STRUCTURED_IPC_PAYLOAD {
+            return Err(invalid("tun response payload out of bounds"));
+        }
+        let mut resp_buf = vec![0u8; resp_len];
+        stream.read_exact(&mut resp_buf)?;
+        let after = platform::verify_broker_peer(
+            &stream,
+            BROKER_PATH,
+            &config.broker_sha256,
+            &config.broker_cdhash,
+        )?;
+        if after != broker {
+            return Err(denied("broker identity changed during tun request"));
+        }
+        drop(stream);
+        serde_json::from_slice(&resp_buf).map_err(|_| invalid("invalid tun response json"))
+    }
+}
+
+fn finish_structured_reply(stream: &mut UnixStream, json_bytes: &[u8], wait_timeout: Duration) {
+    let len = (json_bytes.len() as u32).to_be_bytes();
+    let _ = stream.write_all(&len);
+    let _ = stream.write_all(json_bytes);
+    let _ = stream.set_read_timeout(Some(wait_timeout));
+    let mut done = [0u8; 1];
+    let _ = stream.read(&mut done);
+}
+
 /// Writes a fixed 3-byte control reply and keeps the server end of the Unix
 /// domain socket open until the client finishes its post-reply kernel identity
 /// recheck (`LOCAL_PEERTOKEN`) and closes the connection. Dropping the server
@@ -601,6 +813,29 @@ pub struct GatewayBrokerEvent {
 pub struct GatewayControlHandlers<'a> {
     pub on_commit: Option<&'a (dyn Fn(&str, &GatewayInstallConfig) -> io::Result<()> + Sync)>,
     pub on_admin: Option<&'a (dyn Fn(&[String]) -> io::Result<()> + Sync)>,
+    pub on_pf: Option<
+        &'a (dyn Fn(
+            &ProcessKernelIdentity,
+            crate::pf_broker::GatewayPfRequest,
+        ) -> crate::pf_broker::GatewayPfResponse
+             + Sync),
+    >,
+    pub on_vault: Option<
+        &'a (dyn Fn(
+            u32,
+            crate::pf_broker::GatewayVaultRequest,
+        ) -> crate::pf_broker::GatewayVaultResponse
+             + Sync),
+    >,
+    pub on_tun: Option<
+        &'a (dyn Fn(
+            &ProcessKernelIdentity,
+            &GatewayInstallConfig,
+            crate::pf_broker::GatewayTunRequest,
+        ) -> crate::pf_broker::GatewayTunResponse
+             + Sync),
+    >,
+    pub on_shutdown: Option<&'a (dyn Fn() + Sync)>,
 }
 
 impl Default for GatewayControlHandlers<'_> {
@@ -608,6 +843,10 @@ impl Default for GatewayControlHandlers<'_> {
         Self {
             on_commit: None,
             on_admin: None,
+            on_pf: None,
+            on_vault: None,
+            on_tun: None,
+            on_shutdown: None,
         }
     }
 }
@@ -624,9 +863,18 @@ pub fn run_gateway_broker_with_handlers(
     events: &dyn Fn(GatewayBrokerEvent),
     handlers: &GatewayControlHandlers<'_>,
 ) -> io::Result<()> {
+    let never_stop = std::sync::atomic::AtomicBool::new(false);
+    run_gateway_broker_until_stopped(&never_stop, events, handlers)
+}
+
+pub fn run_gateway_broker_until_stopped(
+    stop: &std::sync::atomic::AtomicBool,
+    events: &dyn Fn(GatewayBrokerEvent),
+    handlers: &GatewayControlHandlers<'_>,
+) -> io::Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (events, handlers);
+        let _ = (stop, events, handlers);
         return Err(io::Error::new(io::ErrorKind::Unsupported, "launchd gateway requires macOS"));
     }
     #[cfg(target_os = "macos")]
@@ -649,17 +897,45 @@ pub fn run_gateway_broker_with_handlers(
         let control = at_stage("gateway_control_bind", || bind_control_listener(Path::new(CONTROL_PATH)))?;
         at_stage("gateway_control_listener", || validate_control_listener(&control, Path::new(CONTROL_PATH)))?;
         at_stage("gateway_control_path", || verify_protected_path(Path::new(CONTROL_PATH), true))?;
+        control.set_nonblocking(true)?;
         events(GatewayBrokerEvent { operation: "listener_activation", result: "verified", reason: "protected_listeners_verified" });
         let admin_in_flight = std::sync::atomic::AtomicBool::new(false);
+        let structured_in_flight = std::sync::atomic::AtomicUsize::new(0);
+        let probe_in_flight = std::sync::atomic::AtomicUsize::new(0);
+        let emergency_in_flight = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| -> io::Result<()> {
-            for connection in control.incoming() {
-                let mut stream = match connection {
-                    Ok(stream) => stream,
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let mut pfd = libc::pollfd {
+                    fd: control.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ready = unsafe { libc::poll(&mut pfd, 1, 250) };
+                if stop.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                if ready == 0 {
+                    continue;
+                }
+                if ready < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                let mut stream = match control.accept() {
+                    Ok((stream, _)) => {
+                        if stream.set_nonblocking(false).is_err() {
+                            continue;
+                        }
+                        stream
+                    }
                     Err(err)
                         if matches!(
                             err.raw_os_error(),
                             Some(libc::EINTR | libc::ECONNABORTED | libc::EAGAIN)
-                        ) =>
+                        ) || err.kind() == io::ErrorKind::WouldBlock =>
                     {
                         continue;
                     }
@@ -799,12 +1075,217 @@ pub fn run_gateway_broker_with_handlers(
                         });
                         return Ok(());
                     }
+                    if request == *PF_MAGIC {
+                        operation = "pf_control";
+                        success_reason = "pf_control_completed";
+                        failure_reason = "pf_payload_invalid";
+                        let mut len_bytes = [0u8; 4];
+                        stream.read_exact(&mut len_bytes)?;
+                        let len = u32::from_be_bytes(len_bytes) as usize;
+                        if len == 0 || len > MAX_STRUCTURED_IPC_PAYLOAD {
+                            return Err(invalid("pf payload out of bounds"));
+                        }
+                        let mut buf = vec![0u8; len];
+                        stream.read_exact(&mut buf)?;
+                        let req: crate::pf_broker::GatewayPfRequest =
+                            serde_json::from_slice(&buf).map_err(|_| invalid("invalid pf json"))?;
+                        failure_reason = "peer_identity_changed";
+                        let after = platform::verify_peer(
+                            &stream,
+                            config.engine_uid,
+                            &config.engine_executable,
+                            &config.engine_sha256,
+                            &config.engine_cdhash,
+                        )?;
+                        if after != peer {
+                            return Err(denied("engine identity changed during pf request"));
+                        }
+                        failure_reason = "pf_handler_unavailable";
+                        let Some(handler) = handlers.on_pf else {
+                            return Err(denied("pf handler unavailable"));
+                        };
+                        let is_emergency = is_emergency_pf_request(&req);
+                        let Some(slot) = try_acquire_worker_slot(
+                            &structured_in_flight,
+                            &emergency_in_flight,
+                            is_emergency,
+                        ) else {
+                            failure_reason = "pf_pool_saturated";
+                            if let Ok(encoded) =
+                                serde_json::to_vec(&crate::pf_broker::GatewayPfResponse {
+                                    ok: false,
+                                    armed: false,
+                                    error: Some("pf_broker_pool_saturated".into()),
+                                    ..Default::default()
+                                })
+                            {
+                                finish_structured_reply(
+                                    &mut stream,
+                                    &encoded,
+                                    Duration::from_millis(500),
+                                );
+                            }
+                            return Err(denied("pf broker worker pool saturated"));
+                        };
+                        let mut worker_stream = stream.try_clone()?;
+                        scope.spawn(move || {
+                            let _slot = slot;
+                            let resp = handler(&peer, req);
+                            if let Ok(encoded) = serde_json::to_vec(&resp) {
+                                finish_structured_reply(&mut worker_stream, &encoded, Duration::from_secs(2));
+                            }
+                        });
+                        return Ok(());
+                    }
+                    if request == *VAULT_MAGIC {
+                        operation = "vault_custody";
+                        success_reason = "vault_custody_completed";
+                        failure_reason = "vault_payload_invalid";
+                        let mut len_bytes = [0u8; 4];
+                        stream.read_exact(&mut len_bytes)?;
+                        let len = u32::from_be_bytes(len_bytes) as usize;
+                        if len == 0 || len > MAX_STRUCTURED_IPC_PAYLOAD {
+                            return Err(invalid("vault payload out of bounds"));
+                        }
+                        let mut buf = vec![0u8; len];
+                        stream.read_exact(&mut buf)?;
+                        let req: crate::pf_broker::GatewayVaultRequest =
+                            serde_json::from_slice(&buf)
+                                .map_err(|_| invalid("invalid vault json"))?;
+                        failure_reason = "peer_identity_changed";
+                        let after = platform::verify_peer(
+                            &stream,
+                            config.engine_uid,
+                            &config.engine_executable,
+                            &config.engine_sha256,
+                            &config.engine_cdhash,
+                        )?;
+                        if after != peer {
+                            return Err(denied("engine identity changed during vault request"));
+                        }
+                        failure_reason = "vault_handler_unavailable";
+                        let Some(handler) = handlers.on_vault else {
+                            return Err(denied("vault handler unavailable"));
+                        };
+                        let is_emergency = is_emergency_vault_request(&req);
+                        let Some(slot) = try_acquire_worker_slot(
+                            &structured_in_flight,
+                            &emergency_in_flight,
+                            is_emergency,
+                        ) else {
+                            failure_reason = "vault_pool_saturated";
+                            if let Ok(encoded) =
+                                serde_json::to_vec(&crate::pf_broker::GatewayVaultResponse {
+                                    ok: false,
+                                    error: Some("vault_broker_pool_saturated".into()),
+                                    ..Default::default()
+                                })
+                            {
+                                finish_structured_reply(
+                                    &mut stream,
+                                    &encoded,
+                                    Duration::from_millis(500),
+                                );
+                            }
+                            return Err(denied("vault broker worker pool saturated"));
+                        };
+                        let mut worker_stream = stream.try_clone()?;
+                        let approved_uid = config.engine_uid;
+                        scope.spawn(move || {
+                            let _slot = slot;
+                            let resp = handler(approved_uid, req);
+                            if let Ok(encoded) = serde_json::to_vec(&resp) {
+                                finish_structured_reply(&mut worker_stream, &encoded, Duration::from_secs(2));
+                            }
+                        });
+                        return Ok(());
+                    }
+                    if request == *TUN_MAGIC {
+                        operation = "tun_control";
+                        success_reason = "tun_control_completed";
+                        failure_reason = "tun_payload_invalid";
+                        let mut len_bytes = [0u8; 4];
+                        stream.read_exact(&mut len_bytes)?;
+                        let len = u32::from_be_bytes(len_bytes) as usize;
+                        if len == 0 || len > MAX_STRUCTURED_IPC_PAYLOAD {
+                            return Err(invalid("tun payload out of bounds"));
+                        }
+                        let mut buf = vec![0u8; len];
+                        stream.read_exact(&mut buf)?;
+                        let req: crate::pf_broker::GatewayTunRequest =
+                            serde_json::from_slice(&buf)
+                                .map_err(|_| invalid("invalid tun json"))?;
+                        failure_reason = "peer_identity_changed";
+                        let after = platform::verify_peer(
+                            &stream,
+                            config.engine_uid,
+                            &config.engine_executable,
+                            &config.engine_sha256,
+                            &config.engine_cdhash,
+                        )?;
+                        if after != peer {
+                            return Err(denied("engine identity changed during tun request"));
+                        }
+                        failure_reason = "tun_handler_unavailable";
+                        let Some(handler) = handlers.on_tun else {
+                            return Err(denied("tun handler unavailable"));
+                        };
+                        let is_emergency = is_emergency_tun_request(&req);
+                        let is_probe = is_slow_probe_tun_request(&req);
+                        let slot_opt = if is_probe {
+                            try_acquire_counter_slot(&probe_in_flight, PROBE_WORKER_POOL_CAP)
+                        } else {
+                            try_acquire_worker_slot(
+                                &structured_in_flight,
+                                &emergency_in_flight,
+                                is_emergency,
+                            )
+                        };
+                        let Some(slot) = slot_opt else {
+                            failure_reason = "tun_pool_saturated";
+                            if let Ok(encoded) =
+                                serde_json::to_vec(&crate::pf_broker::GatewayTunResponse {
+                                    ok: false,
+                                    running: false,
+                                    pid: None,
+                                    utun_interface: None,
+                                    listen_port: None,
+                                    probe_id: None,
+                                    error_code: Some("tun_broker_pool_saturated".into()),
+                                    detail: Some("特权守护工作线程繁忙，请稍后重试".into()),
+                                    geo_json: None,
+                                    http_status: None,
+                                    cf_mitigated: None,
+                                })
+                            {
+                                finish_structured_reply(
+                                    &mut stream,
+                                    &encoded,
+                                    Duration::from_millis(500),
+                                );
+                            }
+                            return Err(denied("tun broker worker pool saturated"));
+                        };
+                        let mut worker_stream = stream.try_clone()?;
+                        let install_cfg = config.clone();
+                        scope.spawn(move || {
+                            let _slot = slot;
+                            let resp = handler(&peer, &install_cfg, req);
+                            if let Ok(encoded) = serde_json::to_vec(&resp) {
+                                finish_structured_reply(&mut worker_stream, &encoded, Duration::from_secs(2));
+                            }
+                        });
+                        return Ok(());
+                    }
                     Err(invalid("unsupported gateway handoff protocol"))
                 })();
                 events(match result {
                     Ok(()) => GatewayBrokerEvent { operation, result: "completed", reason: success_reason },
                     Err(_) => GatewayBrokerEvent { operation, result: "rejected", reason: failure_reason },
                 });
+            }
+            if let Some(shutdown) = handlers.on_shutdown {
+                shutdown();
             }
             Ok(())
         })
@@ -1039,6 +1520,10 @@ mod platform {
             Ok(())
         })?;
         at_stage("gateway_broker_executable_digest", || {
+            let meta = fs::symlink_metadata(Path::new(executable))?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(denied("gateway broker executable must be a regular non-symlink file"));
+            }
             if crate::sha256_file_hex(Path::new(executable)).as_deref() != Some(sha256) {
                 return Err(denied("unapproved gateway broker executable digest"));
             }
@@ -1070,7 +1555,16 @@ mod platform {
         let token = peer_token(stream)?;
         if token[1] != uid { return Err(denied("unapproved gateway peer UID")); }
         let before = inspect_token(token)?;
-        if before.executable_path != executable || crate::sha256_file_hex(Path::new(executable)).as_deref() != Some(sha256) {
+        if !super::is_approved_engine_executable_path(&before.executable_path, executable) {
+            return Err(denied("unapproved gateway peer executable"));
+        }
+        let actual_path = Path::new(&before.executable_path);
+        let peer_meta = fs::symlink_metadata(actual_path)
+            .map_err(|_| denied("unapproved gateway peer executable"))?;
+        if peer_meta.file_type().is_symlink()
+            || !peer_meta.is_file()
+            || crate::sha256_file_hex(actual_path).as_deref() != Some(sha256)
+        {
             return Err(denied("unapproved gateway peer executable"));
         }
         verify_code(token, cdhash)?;
@@ -1170,6 +1664,51 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn emergency_exit_requests_bypass_saturated_normal_worker_pool() {
+        let normal = std::sync::atomic::AtomicUsize::new(0);
+        let emergency = std::sync::atomic::AtomicUsize::new(0);
+
+        let mut held_normal = Vec::new();
+        for _ in 0..NORMAL_WORKER_POOL_CAP {
+            held_normal.push(
+                try_acquire_worker_slot(&normal, &emergency, false)
+                    .expect("normal pool should accept up to cap"),
+            );
+        }
+        assert!(
+            try_acquire_worker_slot(&normal, &emergency, false).is_none(),
+            "9th normal ProbeEgress/Inspect request must be rejected cleanly"
+        );
+
+        assert!(is_emergency_pf_request(
+            &crate::pf_broker::GatewayPfRequest::ReleaseAll
+        ));
+        assert!(!is_emergency_pf_request(
+            &crate::pf_broker::GatewayPfRequest::InspectAndRenew { renew_lease: true }
+        ));
+        assert!(is_emergency_vault_request(
+            &crate::pf_broker::GatewayVaultRequest::RestoreAllToUser {
+                restore_user_key_path: None
+            }
+        ));
+        assert!(is_emergency_tun_request(
+            &crate::pf_broker::GatewayTunRequest::StopTun
+        ));
+
+        let release_slot = try_acquire_worker_slot(&normal, &emergency, true)
+            .expect("ReleaseAll must succeed even when all 8 normal slots are full");
+        let restore_slot = try_acquire_worker_slot(&normal, &emergency, true)
+            .expect("RestoreAllToUser must succeed even when all 8 normal slots are full");
+        let stop_tun_slot = try_acquire_worker_slot(&normal, &emergency, true)
+            .expect("StopTun must succeed even when all 8 normal slots are full");
+
+        drop((release_slot, restore_slot, stop_tun_slot));
+        assert_eq!(emergency.load(std::sync::atomic::Ordering::Acquire), 0);
+        drop(held_normal);
+        assert_eq!(normal.load(std::sync::atomic::Ordering::Acquire), 0);
+    }
+
     #[test]
     fn gateway_failures_keep_stage_errno_and_original_rejection() {
         let error = at_stage("gateway_control_path", || -> io::Result<()> {
@@ -1468,7 +2007,8 @@ mod tests {
     fn gateway_configuration_rejects_untrusted_contract_fields() {
         let mut config = GatewayInstallConfig { schema_version: 1, gateway_port: 1021, engine_uid: 501,
             engine_executable: "/Applications/Watch.app/Contents/Resources/watch-engine".into(),
-            engine_sha256: "1".repeat(64), engine_cdhash: "2".repeat(40), broker_sha256: "3".repeat(64), broker_cdhash: "4".repeat(40) };
+            engine_sha256: "1".repeat(64), engine_cdhash: "2".repeat(40), broker_sha256: "3".repeat(64), broker_cdhash: "4".repeat(40),
+            vpn_core_sha256: None };
         config.validate().unwrap();
         config.gateway_port = 18789; assert!(config.validate().is_err()); config.gateway_port = 1021;
         config.engine_uid = 0; assert!(config.validate().is_err()); config.engine_uid = 501;

@@ -839,10 +839,10 @@ fn blocked_guard_fixture(fixture: &Fixture, mut permit: ChannelPermit) -> (Chann
         family: permit.family.clone(), session_id: permit.session_id.clone(), policy_version: permit.policy_version.clone(),
         permit_generation: permit.permit_generation, command_seq: permit.command_seq, executor_boot_id: "fixture-executor".into(),
         receipt_seq: 1, permit_state: ChannelPermitState::Revoked, enforcement_state: ChannelEnforcementState::Blocked,
-        interception_active: true, local_proxy_ready: true, system_extension_active: false, new_connections_blocked: true,
+        interception_active: true, local_proxy_ready: false, system_extension_active: false, new_connections_blocked: true,
         active_flows_closed: true, direct_fallback_blocked: true, active_flows_count: 0, terminated_flows_count: 0,
         blocked_new_connections: 0, observed_at: permit.issued_at, error_code: None, backend: permit.backend,
-        vpn_epoch: permit.vpn_epoch.clone(), coverage_scope: permit.coverage_scope.clone(), sandbox_ready: true,
+        vpn_epoch: permit.vpn_epoch.clone(), coverage_scope: permit.coverage_scope.clone(), sandbox_ready: false,
     };
     (permit, receipt)
 }
@@ -879,7 +879,7 @@ fn channel_collector_fixture(fixture: &Fixture) -> (Value, ChannelPermit, Channe
     let permit = ChannelPermit { family:"claude".into(), session_id:Some("collector-channel".into()),
         context_id:None, policy_version:PolicyVersion { policy_digest: String::new(), guard_policy_digest: String::new() }, permit_generation:3, command_seq:41,
         state:ChannelPermitState::Revoked, reason_code:"egress_ip_changed".into(), issued_at:1000., valid_until:1030.,
-        baseline_ip:None, members:vec![], backend:NetworkBackendKind::Seatbelt, vpn_epoch:None, coverage_scope:None };
+        baseline_ip:None, members:vec![], backend:NetworkBackendKind::PfKernel, vpn_epoch:None, coverage_scope:None };
     let (permit, receipt) = blocked_guard_fixture(fixture, permit);
     (session, permit, receipt)
 }

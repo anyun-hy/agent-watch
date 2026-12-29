@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd -P)
 source "$ROOT/network-backend.sh"
-cw_require_seatbelt_backend
+cw_require_pf_kernel_backend
 # Version and build number always come from the caller (the engine's reinstall
 # command or an explicit command line); no built-in default may go stale.
 : "${APP_VERSION:?Set APP_VERSION (for example 3.0.0)}"
@@ -44,7 +44,7 @@ if [[ -e "$DMG" || -e "$SHA_FILE" ]]; then
   exit 1
 fi
 
-APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" CW_NETWORK_BACKEND="${CW_NETWORK_BACKEND:-seatbelt}" /bin/bash "$ROOT/build.sh"
+APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" CW_NETWORK_BACKEND="${CW_NETWORK_BACKEND:-pf_kernel}" /bin/bash "$ROOT/build.sh"
 [[ -d "$APP" ]] || { printf 'Build did not produce: %s\n' "$APP" >&2; exit 1; }
 ACTUAL_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
 ACTUAL_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")

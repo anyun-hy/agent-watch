@@ -11,6 +11,7 @@ struct VpnNodesPage: View {
     var channelState: (MonitoredProduct) -> FamilyChannelMonitorState?
     var vpnSupervision: VpnSupervisionSnapshotModel? = nil
     var openEnvironmentSettings: (() -> Void)? = nil
+    var preferredInitialTab: ManagedVpnMode? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var vpnModeNamespace
@@ -115,7 +116,7 @@ struct VpnNodesPage: View {
         .padding(.top, 16)
         .onAppear {
             if !didInitializeTab {
-                workspaceTab = store.mode
+                workspaceTab = preferredInitialTab ?? store.mode
                 didInitializeTab = true
             }
         }
@@ -179,28 +180,24 @@ struct VpnNodesPage: View {
     private var pageHeader: some View {
         let badge = activeModeHeaderBadge
         return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 10) {
-                        Text(tr(Page.vpn.sidebarTitle)).font(WatchTypography.pageTitle)
-                        Badge(text: badge.text, color: badge.color)
-                    }
-                    Text(tr("切换复用本机外部 VPN（TAG / FlClash / Mihomo）或启用仅接管受控 AI 流量的独立内置 sing-box 隧道。"))
+            HStack(alignment: .center, spacing: 12) {
+                HStack(spacing: 8) {
+                    Badge(text: badge.text, color: badge.color)
+                    Text(tr("切换复用本机外部 VPN 或独立内置 sing-box 隧道，管理多节点订阅与实时测速。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 10)
                 modeSegmentedControl
             }
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 10) {
-                        Text(tr(Page.vpn.sidebarTitle)).font(WatchTypography.pageTitle)
-                        Badge(text: badge.text, color: badge.color)
-                    }
-                    Text(tr("切换复用本机外部 VPN（TAG / FlClash / Mihomo）或启用仅接管受控 AI 流量的独立内置 sing-box 隧道。"))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Badge(text: badge.text, color: badge.color)
+                    Text(tr("切换复用本机外部 VPN 或独立内置 sing-box 隧道，管理多节点订阅与实时测速。"))
                         .font(WatchTypography.caption)
                         .foregroundStyle(p.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 modeSegmentedControl
             }
@@ -240,7 +237,7 @@ struct VpnNodesPage: View {
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .controlSize(.small)
                 .disabled(store.busy)
             }
@@ -434,12 +431,12 @@ struct VpnNodesPage: View {
         if let nodeDiff = vpnSupervision?.differences.first(where: { $0.field == "expected_node" }) {
             let exp = ManagedVpnNode.normalizeEscapedUnicode(nodeDiff.expected)
             let obs = ManagedVpnNode.normalizeEscapedUnicode(nodeDiff.observed)
-            return "检测到外部节点漂移：当前实际节点「\(obs)」≠ 已核准基准「\(exp)」，Seatbelt 受控网关已 0 字节挂起防漏。"
+            return "检测到外部节点漂移：当前实际节点「\(obs)」≠ 已核准基准「\(exp)」，PF 内核双死锁已 1ms 瞬断挂起防漏。"
         }
         if let chainDiff = vpnSupervision?.differences.first(where: { $0.field == "expected_chain" }) {
             let obs = ManagedVpnNode.normalizeEscapedUnicode(chainDiff.observed)
             let exp = ManagedVpnNode.normalizeEscapedUnicode(chainDiff.expected)
-            return "检测到代理链路漂移：实测链「\(obs)」≠ 已核准基准链「\(exp)」，受控网关已挂起保护。"
+            return "检测到代理链路漂移：实测链「\(obs)」≠ 已核准基准链「\(exp)」，PF 内核守护已断流挂起保护。"
         }
         if let expected = savedApprovedBaselineNode,
            let actual = liveExternalActiveNode,
@@ -451,17 +448,17 @@ struct VpnNodesPage: View {
                 let items = sup.differences.map { diff in
                     "\(diff.field): 预期 \(ManagedVpnNode.normalizeEscapedUnicode(diff.expected)) ≠ 实测 \(ManagedVpnNode.normalizeEscapedUnicode(diff.observed))"
                 }
-                return "外部 VPN 运行态偏离监督基准（" + items.joined(separator: "；") + "），受控网关已断流保护。"
+                return "外部 VPN 运行态偏离监督基准（" + items.joined(separator: "；") + "），PF 内核守护已断流保护。"
             }
             if sup.requires_migration == true {
-                return "外部 VPN 监督基准待迁移核准，确认后立即放行 Seatbelt 受控网关。"
+                return "外部 VPN 监督基准待迁移核准，确认后立即放行 PF 内核隧道通道。"
             }
         }
         let saved = switcher.savedVpnExpectationModel
         if !saved.expected_chain.isEmpty || saved.expected_rules_digest != nil {
             return "已保存基线包含旧版代理链或规则摘要约束，与当前客户端运行态不一致。"
         }
-        return "外部 VPN 实时状态偏离已核准监督基准，Seatbelt 受控网关已 0 字节挂起保护。"
+        return "外部 VPN 实时状态偏离已核准监督基准，PF 内核双死锁已 1ms 瞬断挂起保护。"
     }
 
     private func approveCurrentNodeAsNewBaseline() {
@@ -837,17 +834,7 @@ struct VpnNodesPage: View {
     // MARK: - External Supervision Gate Pickers & Baseline Controls
 
     private var selectedRunningMode: String {
-        let raw = (switcher.vpnExpectationDraft.running_mode ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        if raw == "global" || raw == "rule" {
-            return raw
-        }
-        if let live = store.externalController?.current_mode?.lowercased(),
-           live == "global" || live == "rule" {
-            return live
-        }
-        return "rule"
+        "global"
     }
 
     private var selectedProxyGroup: String {
@@ -942,81 +929,43 @@ struct VpnNodesPage: View {
 
     private func syncDraftFromLiveExternal() {
         if let ext = store.externalController, ext.available {
-            let mode = (ext.current_mode?.lowercased() == "global") ? "global" : "rule"
-            let group: String = {
-                if mode == "global" { return "GLOBAL" }
-                if let active = ext.active_group, !active.isEmpty { return active }
-                return ext.groups.first(where: { $0.name != "GLOBAL" })?.name ?? "GLOBAL"
-            }()
+            let group = "GLOBAL"
             let matchedGroup = ext.groups.first(where: { $0.name == group })
             let node = matchedGroup?.resolved_leaf ?? ext.active_node ?? matchedGroup?.nodes.first ?? ""
-            let tun = ext.tun_enabled ?? true
             switcher.updateVpnExpectationDraft(
                 proxyGroup: group,
-                runningMode: mode,
+                runningMode: "global",
                 expectedNode: node,
-                requireTun: .some(tun)
+                requireTun: .some(true)
             )
             return
         }
-        if let api = switcher.currentEnvironment?.display_facts?.local?.tag?.api,
-           let rawMode = api.mode, !rawMode.isEmpty {
-            let mode = rawMode.lowercased() == "global" ? "global" : "rule"
-            let group = mode == "global" ? "GLOBAL" : selectedProxyGroup
-            let node = (mode == "global" ? api.global_node : api.selected_node) ?? ""
-            let tunOk = switcher.currentEnvironment?.rows.first(where: { $0.id == "tun" })?.state == "ok"
+        if let api = switcher.currentEnvironment?.display_facts?.local?.tag?.api {
+            let node = (api.global_node ?? api.selected_node) ?? ""
             switcher.updateVpnExpectationDraft(
-                proxyGroup: group,
-                runningMode: mode,
+                proxyGroup: "GLOBAL",
+                runningMode: "global",
                 expectedNode: node,
-                requireTun: .some(tunOk)
+                requireTun: .some(true)
             )
         }
     }
 
-    private func handleRunningModeSelection(_ newMode: String) {
-        if newMode == "global" {
-            let globalGroup = store.externalController?.groups.first(where: { $0.name == "GLOBAL" })
-            let curNode = switcher.vpnExpectationDraft.expected_node ?? ""
-            let nextNode: String?
-            if let globalGroup, !globalGroup.nodes.isEmpty, !globalGroup.nodes.contains(curNode) {
-                nextNode = globalGroup.resolved_leaf ?? store.externalController?.active_node ?? globalGroup.nodes.first
-            } else {
-                nextNode = nil
-            }
-            switcher.updateVpnExpectationDraft(
-                proxyGroup: "GLOBAL",
-                runningMode: "global",
-                expectedNode: nextNode
-            )
+    private func handleRunningModeSelection(_: String) {
+        let globalGroup = store.externalController?.groups.first(where: { $0.name == "GLOBAL" })
+        let curNode = switcher.vpnExpectationDraft.expected_node ?? ""
+        let nextNode: String?
+        if let globalGroup, !globalGroup.nodes.isEmpty, !globalGroup.nodes.contains(curNode) {
+            nextNode = globalGroup.resolved_leaf ?? store.externalController?.active_node ?? globalGroup.nodes.first
         } else {
-            let curGroup = switcher.vpnExpectationDraft.proxy_group.trimmingCharacters(in: .whitespacesAndNewlines)
-            let nextGroup: String
-            if curGroup.isEmpty || curGroup == "GLOBAL" {
-                if let ext = store.externalController,
-                   let preferred = (ext.active_group != nil && ext.active_group != "GLOBAL" ? ext.active_group : nil)
-                       ?? ext.groups.first(where: { $0.name != "GLOBAL" })?.name {
-                    nextGroup = preferred
-                } else {
-                    nextGroup = curGroup.isEmpty ? "GLOBAL" : curGroup
-                }
-            } else {
-                nextGroup = curGroup
-            }
-            let grpObj = store.externalController?.groups.first(where: { $0.name == nextGroup })
-            let curNode = switcher.vpnExpectationDraft.expected_node ?? ""
-            let nextNode: String?
-            if let grpObj, !grpObj.nodes.isEmpty, !grpObj.nodes.contains(curNode) {
-                nextNode = grpObj.resolved_leaf ?? grpObj.nodes.first
-            } else {
-                nextNode = nil
-            }
-            switcher.updateVpnExpectationDraft(
-                proxyGroup: nextGroup,
-                runningMode: "rule",
-                expectedNode: nextNode
-            )
+            nextNode = nil
         }
+        switcher.updateVpnExpectationDraft(
+            proxyGroup: "GLOBAL",
+            runningMode: "global",
+            expectedNode: nextNode,
+            requireTun: .some(true)
+        )
     }
 
     private func handleProxyGroupSelection(_ newGroup: String) {
@@ -1028,21 +977,21 @@ struct VpnNodesPage: View {
         } else {
             nextNode = nil
         }
-        let nextMode: String? = (newGroup != "GLOBAL" && selectedRunningMode == "global") ? "rule" : nil
         switcher.updateVpnExpectationDraft(
             proxyGroup: newGroup,
-            runningMode: nextMode,
-            expectedNode: nextNode
+            runningMode: "global",
+            expectedNode: nextNode,
+            requireTun: .some(true)
         )
     }
 
     private var externalGateControlsSection: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 8) {
-                Text(tr("受控网关监督门禁基线"))
+                Text(tr("PF 内核监督门禁基线"))
                     .font(WatchTypography.captionStrong)
                     .foregroundStyle(p.text)
-                Text(tr("· 外部代理偏离以下门禁时，Seatbelt 受控网关 (:1023) 自动 0 字节挂起防漏"))
+                Text(tr("· 外部代理偏离以下门禁时，PF 内核双死锁 (000.cutoff) 自动 1ms 瞬断防漏"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(1)
@@ -1064,7 +1013,7 @@ struct VpnNodesPage: View {
                     Text(tr("核准当前节点为新基准"))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(hasExternalNodeOrChainDrift ? p.mint : p.blue)
+                .tint(hasExternalNodeOrChainDrift ? p.mintFill : p.accentFill)
                 .controlSize(.small)
                 .disabled(switcher.busy || !canSyncFromLiveExternal)
                 .help(tr("一键将当前外部客户端模式、策略组、生效节点及出口 IP 同步核准为最新守护基准"))
@@ -1083,10 +1032,10 @@ struct VpnNodesPage: View {
                         set: { handleRunningModeSelection($0) }
                     )) {
                         Text(tr("GLOBAL（全局单出口）")).tag("global")
-                        Text(tr("RULE（规则表分流）")).tag("rule")
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .disabled(true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
@@ -1126,16 +1075,14 @@ struct VpnNodesPage: View {
             }
 
             HStack(alignment: .center, spacing: 10) {
-                Toggle(isOn: Binding(
-                    get: { switcher.vpnExpectationDraft.require_tun == true },
-                    set: { switcher.updateVpnExpectationDraft(requireTun: .some($0)) }
-                )) {
+                Toggle(isOn: .constant(true)) {
                     Text(tr("强制要求外部 TUN 虚拟网卡处于开启状态（防止子进程非 HTTP / DNS 流量旁路）"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.text)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
+                .disabled(true)
 
                 Spacer(minLength: 8)
 
@@ -1171,7 +1118,7 @@ struct VpnNodesPage: View {
             Image(systemName: "shippingbox")
                 .font(.system(size: 11))
                 .foregroundStyle(p.secondary)
-            Text(tr("内置 sing-box 私密凭据库：\(store.subscriptions.count) 个订阅源 · \(store.nodes.count) 个节点就绪（仅接管受控 AI，不影响宿主机网络）"))
+            Text(tr("内置 sing-box 私密凭据库：\(store.subscriptions.count) 个订阅源 · \(store.nodes.count) 个节点就绪（Root TUN 独立接管全局路由）"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
             Spacer(minLength: 8)
@@ -1207,57 +1154,24 @@ struct VpnNodesPage: View {
     }
 
     private func outboundRouteMenuPill(physIface: String?) -> some View {
-        let missingHostVpn = store.relayViaHostVpn && store.activeHostRelay == nil
-        let tint: Color = missingHostVpn ? p.amber : (store.relayViaHostVpn ? p.blue : p.mint)
-        let title: String = {
-            if store.relayViaHostVpn {
-                if let relay = store.activeHostRelay, !relay.isEmpty {
-                    return "链式借道 · \(relay)"
-                }
-                return "链式借道 · 前置未就绪"
-            }
-            return "单跳直出\(physIface.map { " (\($0))" } ?? "")"
-        }()
+        let tint: Color = p.mint
+        let utunSuffix = store.runtime?.utun_interface.flatMap { $0.isEmpty ? nil : " → \($0)" } ?? ""
+        let title = "单跳直出\(physIface.map { " (\($0))" } ?? "")\(utunSuffix)"
 
-        return Menu {
-            Button {
-                Task { await store.setRelayViaHostVpn(false) }
-            } label: {
-                Label(
-                    tr("物理网卡单跳直出（推荐 · 零二次中转）"),
-                    systemImage: store.relayViaHostVpn ? "circle" : "checkmark.circle.fill"
-                )
-            }
-            Button {
-                Task { await store.setRelayViaHostVpn(true) }
-            } label: {
-                Label(
-                    tr("经宿主机外部 VPN 链式中继（Dialer-Proxy · 仅纯海外裸家宽使用）"),
-                    systemImage: store.relayViaHostVpn ? "checkmark.circle.fill" : "circle"
-                )
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 5.5, height: 5.5)
-                Text(title)
-                    .font(WatchTypography.monoSmall.weight(.medium))
-                    .foregroundStyle(tint)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(tint.opacity(0.85))
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(tint.opacity(0.12), in: Capsule())
-            .overlay(Capsule().strokeBorder(tint.opacity(0.3), lineWidth: 0.5))
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(tint)
+                .frame(width: 5.5, height: 5.5)
+            Text(title)
+                .font(WatchTypography.monoSmall.weight(.medium))
+                .foregroundStyle(tint)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(tint.opacity(0.12), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.3), lineWidth: 0.5))
         .fixedSize()
-        .disabled(store.busy)
-        .help(tr("切换 watch-vpn-core (sing-box) 出站路径：物理网卡直出 vs 宿主机前置代理链式中继"))
+        .help(tr("物理网卡单跳直出（推荐 · 零二次中转）"))
     }
 
     private var managedConsoleCard: some View {
@@ -1303,8 +1217,9 @@ struct VpnNodesPage: View {
                             rttBadgeView(probe: node.probe, probing: selectedProbing)
                         }
 
-                        if let ip = node?.probe?.egress_ip, !ip.isEmpty {
-                            Text(tr("出口 \(ip)") + (node?.probe?.country.map { " [\($0)]" } ?? ""))
+                        if let ip = (store.runtime?.verified_egress_ip ?? node?.probe?.egress_ip), !ip.isEmpty {
+                            let cc = store.runtime?.verified_country ?? node?.probe?.country
+                            Text(tr("出口 \(ip)") + (cc.map { " [\($0)]" } ?? ""))
                                 .font(WatchTypography.monoSmall)
                                 .foregroundStyle(p.mint)
                                 .lineLimit(1)
@@ -1379,10 +1294,6 @@ struct VpnNodesPage: View {
                     Text(tr(err))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.red)
-                } else if store.relayViaHostVpn && store.activeHostRelay == nil {
-                    Text(tr("已开启「经宿主机外部 VPN 链式中继」，但未检测到外部 VPN 运行；已 0 字节阻断物理直出以保护纯海外裸家宽节点。"))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.amber)
                 }
             }
         }

@@ -44,7 +44,7 @@ fn command(state: ChannelPermitState, seq: u64, now: f64) -> ChannelEnforcementC
             context_id: Some("new-network".into()),
             baseline_ip: Some("1.1.1.1".into()),
             members: vec![],
-            backend: NetworkBackendKind::Seatbelt,
+            backend: NetworkBackendKind::PfKernel,
             vpn_epoch: None,
             coverage_scope: None,
         },
@@ -52,9 +52,8 @@ fn command(state: ChannelPermitState, seq: u64, now: f64) -> ChannelEnforcementC
 }
 fn enforcer() -> LocalTunnelEnforcer {
     let e = LocalTunnelEnforcer::new("boot");
+    e.activate_interception(100.).unwrap();
     e.set_strict_peer_verification(true);
-    e.set_local_proxy_ready(true, 100.).unwrap();
-    e.configure_seatbelt_backend(true, 100.).unwrap();
     e
 }
 #[test]
@@ -295,19 +294,21 @@ fn unchanged_observation_does_not_outrun_acknowledgements_but_identity_change_do
 
 
 #[test]
-fn legacy_command_cannot_mutate_or_replace_seatbelt_authority() {
+fn legacy_command_cannot_mutate_or_replace_pf_kernel_authority() {
     let e = enforcer();
     let cmd = command(ChannelPermitState::Permitted, 1, 100.);
     let before = e.apply_command(&cmd, 100.).unwrap();
-    let mut legacy = command(ChannelPermitState::Permitted, 2, 101.);
-    legacy.permit.backend = NetworkBackendKind::NetworkExtension;
-    assert_eq!(e.apply_command(&legacy, 101.).unwrap_err().code, "legacy_network_backend_removed");
+    for retired in [NetworkBackendKind::NetworkExtension, NetworkBackendKind::Seatbelt] {
+        let mut legacy = command(ChannelPermitState::Permitted, 2, 101.);
+        legacy.permit.backend = retired;
+        assert_eq!(e.apply_command(&legacy, 101.).unwrap_err().code, "legacy_network_backend_removed");
+    }
     let after = e.receipt_for("claude", 101.).unwrap().unwrap();
     assert_eq!(after.command_seq, before.command_seq);
-    assert_eq!(after.backend, NetworkBackendKind::Seatbelt);
+    assert_eq!(after.backend, NetworkBackendKind::PfKernel);
     assert!(!after.system_extension_active);
     let coverage = e.protocol_coverage_boundaries();
-    assert_eq!(coverage["backend"], "seatbelt");
-    assert_eq!(coverage["unmanaged_processes"]["disposition"], "outside_protected_scope");
+    assert_eq!(coverage["backend"], "pf_kernel");
+    assert_eq!(coverage["unmanaged_processes"]["disposition"], "covered_by_kernel_uid_anchor");
     assert!(coverage.get("system_extension_active").is_none());
 }

@@ -37,148 +37,6 @@ private enum TopologyVisualTone: Equatable {
     case idleDashed
 }
 
-/// Read-only entry status footer for the monitoring graph; configuration lives solely in Background Protection.
-struct ManagedEntryReadonlyStrip: View {
-    @ObservedObject var control: ManagedEntryControl
-    let product: MonitoredProduct
-    var hasUnmanagedRunning: Bool = false
-    let p: Palette
-    let onOpenProtection: () -> Void
-    private var state: ManagedEntryControl.State { control.state(for: product) }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            let active = state.report?.activation_configured == true || state.report?.entry_generated == true
-            Image(systemName: active ? "shield.checkered" : "shield")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(hasUnmanagedRunning ? p.amber : (active ? p.mint : p.secondary))
-            Text(tr("受控桌面入口")).font(WatchTypography.small.weight(.medium))
-            if let report = state.report {
-                Badge(text: report.activation_configured ? "官方图标已接管" : (report.entry_generated ? "已生成" : "未生成"),
-                      color: (report.activation_configured || report.entry_generated) ? p.mint : p.secondary)
-                if hasUnmanagedRunning {
-                    Badge(text: "检测到未受控实例", color: p.amber)
-                }
-                Text("· " + tr(report.status_label))
-                    .font(WatchTypography.small).foregroundStyle(p.secondary)
-                    .lineLimit(1)
-            } else {
-                Badge(text: state.busy ? "读取中" : "状态待读取", color: p.secondary)
-            }
-            Spacer(minLength: 8)
-            PageLink(title: hasUnmanagedRunning ? "核对并重新同步入口" : "前往保护与设置", p: p, action: onOpenProtection)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 7)
-        .background(p.surface)
-        .task(id: product) { await control.refresh(for: product) }
-    }
-}
-
-/// Observe the entry controller itself: MonitorStore does not forward its changes.
-struct ManagedEntryPanel: View {
-    @ObservedObject var control: ManagedEntryControl
-    let product: MonitoredProduct
-    let p: Palette
-    @State private var showingConfirmation = false
-    @State private var refreshID = UUID()
-    @State private var mutation: Task<Void, Never>?
-
-    private var state: ManagedEntryControl.State { control.state(for: product) }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: state.report?.activation_configured == true ? "shield.checkered" : "shield")
-                    .foregroundStyle(state.report?.activation_configured == true ? p.mint : p.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(tr("自动接管官方图标启动 (Opt-in)")).font(WatchTypography.caption.weight(.medium))
-                        if let report = state.report {
-                            Badge(text: report.activation_configured ? "已开启" : "默认关闭",
-                                  color: report.activation_configured ? p.mint : p.secondary)
-                        } else {
-                            Badge(text: state.busy ? "等待回执" : "状态未知", color: p.secondary)
-                        }
-                    }
-                    Text(tr(state.errorMessage ?? state.report?.status_label ?? "关闭时不生成额外图标；开启后直接点击官方原版图标即可自动纳入保护（自动清理旧版 Controlled 入口）。"))
-                        .font(WatchTypography.small).foregroundStyle(state.errorMessage == nil ? p.secondary : p.amber)
-                }
-                Spacer(minLength: 12)
-                if state.busy {
-                    ProgressView().controlSize(.small)
-                } else if let report = state.report {
-                    Toggle(tr("自动接管官方图标启动"), isOn: Binding(
-                        get: { report.activation_configured },
-                        set: { enable in
-                            if enable { showingConfirmation = true } else { apply(false) }
-                        }
-                    )).toggleStyle(.switch).controlSize(.small).labelsHidden()
-                } else {
-                    Button(tr("重新读取")) { refreshID = UUID() }.controlSize(.small)
-                }
-            }
-            .padding(.horizontal, 23).padding(.vertical, 6)
-            .background(p.elevated.opacity(0.25))
-            if state.candidateSources.count > 1 { multipleSourcesBanner }
-        }
-        .task(id: refreshID) { await control.refresh(for: product) }
-        .onDisappear { mutation?.cancel() }
-        .confirmationDialog(tr("开启 \(product.graphDesktopTitle) 官方图标自动接管？"),
-                            isPresented: $showingConfirmation, titleVisibility: .visible) {
-            Button(tr("确认开启")) { apply(true) }
-            Button(tr("取消"), role: .cancel) {}
-        } message: {
-            Text(tr("不再生成第二个 Controlled 应用图标。开启后从 Dock 或 Spotlight 直接点击官方原版图标启动时，后台将自动按当前底座模式纳入会话保护（并自动移除旧版遗留包装入口）。"))
-        }
-    }
-
-    private func apply(_ enable: Bool) {
-        mutation = Task { _ = await control.setEnabled(enable, for: product) }
-    }
-
-    private var multipleSourcesBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(p.amber)
-                .font(.system(size: 14))
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(tr("检测到系统中存在多个 \(product.graphDesktopTitle) 安装来源"))
-                        .font(WatchTypography.caption.weight(.semibold))
-                        .foregroundStyle(p.amber)
-                    Badge(text: "共 \(state.candidateSources.count) 个安装", color: p.amber)
-                }
-                Text(tr("以下为发现的候选路径，不代表已选用。实际启动来源由后台核验。"))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(state.candidateSources, id: \.self) { path in
-                        HStack(spacing: 6) {
-                            Text("•")
-                                .font(WatchTypography.small.weight(.medium))
-                                .foregroundStyle(p.secondary)
-                            Text(path)
-                                .font(WatchTypography.small)
-                                .foregroundStyle(p.text)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                .padding(.top, 2)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(p.amber.opacity(0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.5))
-        .padding(.horizontal, 23)
-        .padding(.vertical, 4)
-    }
-}
-
 /// Compact Always-Lit 2D Interactive Connection Topology Graph with click-to-filter linkage.
 struct ConnectionGraphView: View {
     @ObservedObject var store: MonitorStore
@@ -262,7 +120,8 @@ struct ConnectionGraphView: View {
         if hasDesktop { return "Antigravity" }
         return selectedProduct.graphDesktopTitle
     }
-    private var gatewayNodeTitle: String { "Seatbelt 受控网关" }
+    private var isPfKernelBackend: Bool { true }
+    private var gatewayNodeTitle: String { "PF 内核双死锁" }
     private var targetServiceIdleTitle: String { selectedProduct.serverTitle }
     private var targetServiceIdleHost: String {
         switch selectedProduct {
@@ -303,8 +162,12 @@ struct ConnectionGraphView: View {
         return "1023"
     }
 
+    private var isGuardPaused: Bool {
+        channelState?.reason_code == "guard_disabled" || store.switcher.isSavedGuardPaused
+    }
+
     private var isGatewayBlocked: Bool {
-        if display.isHistorical { return false }
+        if display.isHistorical || isGuardPaused { return false }
         if display.safetyBlocked || store.isConfirmedFlowBlocked(for: selectedProduct) { return true }
         if let cs = channelState {
             if cs.scopedDisplayState == .blocked || cs.scopedDisplayState == .failed { return true }
@@ -320,18 +183,16 @@ struct ConnectionGraphView: View {
     }
 
     private var seatbeltInfraReady: Bool {
-        if display.isHistorical { return false }
-        if channelState?.sandbox_ready == false { return false }
-        if let cs = channelState {
-            if cs.local_proxy_ready || cs.backend == "seatbelt" || cs.managedMemberCount > 0 {
-                return store.live
-            }
+        if display.isHistorical || isGuardPaused { return false }
+        guard let cs = channelState else { return false }
+        if cs.coverage_scope?.hasVerifiedEndpoint == true || cs.managedMemberCount > 0 {
+            return store.live
         }
-        return store.live
+        return false
     }
 
     private var isGatewayForwarding: Bool {
-        guard !display.isHistorical, !isGatewayBlocked else { return false }
+        guard !display.isHistorical, !isGuardPaused, !isGatewayBlocked else { return false }
         if display.phase == .live { return true }
         if let cs = channelState, cs.managedMemberCount > 0, cs.scopedDisplayState == .forwarding, cs.isPermitted {
             return true
@@ -342,49 +203,43 @@ struct ConnectionGraphView: View {
     private var gatewayTone: TopologyVisualTone {
         if isGatewayBlocked { return .cutoffRed }
         if display.isHistorical { return graph.gatewayState == .mismatch ? .warningAmber : .historicalBlue }
-        if channelState?.sandbox_ready == false || channelState?.hasUnmanagedMembers == true { return .warningAmber }
-        if isGatewayForwarding { return .litConfirmed }
-        if seatbeltInfraReady { return .litConfirmed }
-        return .idleDashed
+        if isGuardPaused { return .idleDashed }
+        if channelState?.hasUnmanagedMembers == true { return .warningAmber }
+        if isGatewayForwarding || seatbeltInfraReady { return .litConfirmed }
+        return .warningAmber
     }
 
     private var gatewayBadgeText: String {
         if isGatewayBlocked { return "已熔断阻断" }
         if display.isHistorical { return "历史记录" }
-        if channelState?.sandbox_ready == false { return "门禁待就绪" }
+        if isGuardPaused { return "已暂停解锁" }
         if isGatewayForwarding { return "放行中" }
-        if seatbeltInfraReady { return "网关待命" }
-        return "待就绪"
+        if seatbeltInfraReady { return "内核锁在位" }
+        return "锚点待就绪"
     }
 
     private var gatewayEndpointLine: String {
-        if display.isHistorical {
-            let ep = graph.gatewayEndpoint.replacingOccurrences(of: "http://", with: "")
-            return ep == "—" ? "127.0.0.1:\(seatbeltPort)" : ep
+        if !display.isHistorical {
+            return isGuardPaused ? "PF 双锚点已卸载" : "000.cutoff + 005.nic"
         }
-        if graph.routePresentation == "tun", !graph.gatewayEndpoint.isEmpty, graph.gatewayEndpoint != "—" {
-            return "127.0.0.1:\(seatbeltPort) · \(graph.gatewayEndpoint)"
-        }
-        return "127.0.0.1:\(seatbeltPort)"
+        let ep = graph.gatewayEndpoint.replacingOccurrences(of: "http://", with: "")
+        return ep == "—" ? "000.cutoff + 005.nic" : ep
     }
 
     private var gatewaySubtitleLine: String {
-        if isGatewayBlocked {
-            return "0ms 断流锁存 · QUIC/UDP 已封死"
-        }
         if display.isHistorical {
             return "\(graph.gatewayTitle) · 仅供回看"
         }
-        if channelState?.sandbox_ready == false {
-            return "沙箱门禁待核验 · 默认闭锁"
+        if isGuardPaused {
+            return "自动守护已暂停 · PF 双锚点与槽位锁已解除"
         }
-        if let cs = channelState, cs.active_flows_count > 0 {
-            return "QUIC/UDP 已封死 · \(cs.active_flows_count) 活动流"
+        if isGatewayBlocked {
+            return "1ms RST 隧道瞬断 · 物理网卡已焊死"
         }
         if seatbeltInfraReady {
-            return "Seatbelt 就绪 · QUIC/UDP 已封死"
+            return "原生无沙箱 · TCP/UDP 全通 · 网卡已焊死"
         }
-        return "等待后台守护回执"
+        return "需外部 Global+TUN 或内置 Root TUN 激活双锚点"
     }
 
     private var proxyInfraOnline: Bool {
@@ -451,8 +306,9 @@ struct ConnectionGraphView: View {
         if isManagedVpnActive {
             let proto = store.managedVpn.selectedNode?.compactProtocolLabel
                 ?? store.managedVpn.runtime?.protocol_label
-                ?? "TUN/Proxy"
-            return "\(proto) · 仅受控 AI 流量"
+                ?? "Root TUN"
+            let utun = store.managedVpn.runtime?.utun_interface ?? "TUN"
+            return "\(proto) · \(utun) 全局隧道"
         }
         let modeUpper = (liveProxy?.mode ?? store.managedVpn.externalController?.current_mode ?? "").uppercased()
         let hasTun = store.managedVpn.externalController?.tun_enabled == true || graph.routePresentation == "tun"
@@ -643,9 +499,9 @@ struct ConnectionGraphView: View {
             if sup.requires_migration == true {
                 parts.append("配置待迁移确认")
             }
-            if channelState?.sandbox_ready == false {
-                let reason = sup.unavailable_reason ?? "I03_server_identity_unverified"
-                parts.append("沙箱门禁未就绪（\(reason)）")
+            if !isGuardPaused, !seatbeltInfraReady {
+                let reason = channelState?.reason_code ?? sup.unavailable_reason ?? "pf_kernel_pending"
+                parts.append("PF 内核锚点待就绪（\(reason)）")
             }
             if !sup.differences.isEmpty {
                 let diffText = sup.differences.map { "\($0.field): 预期 \($0.expected) ≠ 实际 \($0.observed)" }.joined(separator: "；")
@@ -662,7 +518,7 @@ struct ConnectionGraphView: View {
             }
             return "\(selectedProduct.title) (\(liveProcesses.count) 进程 / \(allProductFlows.count) 连接)"
         }()
-        let gwPart = "Seatbelt :\(seatbeltPort) (\(gatewayBadgeText))"
+        let gwPart = "PF 双死锁 (\(gatewayBadgeText))"
         let proxyShort: String = {
             if isManagedVpnActive { return "内置隧道 (\(proxyModeBadgeText))" }
             let port = (liveProxy?.endpoint ?? "127.0.0.1:7890").split(separator: ":").last.map(String.init) ?? "7890"
@@ -710,18 +566,6 @@ struct ConnectionGraphView: View {
                     Divider().opacity(0.5)
                     archivedPath(archived)
                 }
-            }
-
-            if showsEntryStrip {
-                Divider().opacity(0.65)
-                ManagedEntryReadonlyStrip(
-                    control: store.managedEntryControl,
-                    product: selectedProduct,
-                    hasUnmanagedRunning: !store.unmanagedPids(for: selectedProduct).isEmpty,
-                    p: p,
-                    onOpenProtection: { store.page = .protection }
-                )
-                .id(selectedProduct)
             }
         }
         .watchCardSurface(p, cornerRadius: 16)
@@ -946,7 +790,7 @@ struct ConnectionGraphView: View {
             HStack(spacing: 5) {
                 Image(systemName: "laptopcomputer")
                     .font(.system(size: 11, weight: .medium))
-                Text(tr("本机 Mac · 受控沙箱与分流底座")).font(WatchTypography.small)
+                Text(tr("本机 Mac · PF 内核防漏与分流底座")).font(WatchTypography.small)
             }
             .foregroundStyle(p.secondary)
             .offset(x: 10, y: 5)
@@ -1206,7 +1050,7 @@ struct ConnectionGraphView: View {
                 return seatbeltInfraReady ? "底座链路常亮待命" : "等待受控启动"
             }
             if store.isProcessUnmanaged(proc) {
-                return roleFlowCount > 0 ? "\(roleFlowCount) 条连接 · 未进沙箱" : "外部启动 · 未受控"
+                return roleFlowCount > 0 ? "\(roleFlowCount) 条连接 · 未受控" : "外部启动 · 未受控"
             }
             if roleFlowCount > 0 {
                 return "\(roleFlowCount) 条活跃连接 · 受控中"
@@ -1286,7 +1130,7 @@ struct ConnectionGraphView: View {
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }
         .buttonStyle(WatchPressButtonStyle())
-        .help(tr("点击查看 Seatbelt 受控网关取证并筛选经网关连接"))
+        .help(tr("点击查看 PF 内核双死锁锚点取证并筛选受控连接"))
     }
 
     private func proxyHubCard(width: CGFloat) -> some View {
@@ -1499,7 +1343,7 @@ struct ConnectionGraphView: View {
             let pidsSummary = pids.isEmpty ? "当前未运行 (0 PID)" : "PID \(pids.prefix(4).joined(separator: ",")) (共 \(cliProcesses.count) 个)"
             let flowItems = allProductFlows.filter { f in cliProcesses.contains(where: { $0.pid == f.pid }) }
             let localSocket = codeGraph?.sourceLocal ?? flowItems.first?.local ?? "待建连"
-            return "[\(codeTitle)] \(pidsSummary) · 活跃流 \(flowItems.count) 条 · 本地 socket=\(localSocket) · 受控入口=127.0.0.1:\(seatbeltPort)"
+            return "[\(codeTitle)] \(pidsSummary) · 活跃流 \(flowItems.count) 条 · 本地 socket=\(localSocket) · 内核锚点=000.cutoff+005.nic"
 
         case .desktop, .managed:
             let list = selectedNode == .managed ? (managedProcess.map { [$0] } ?? []) : desktopProcesses
@@ -1507,9 +1351,13 @@ struct ConnectionGraphView: View {
             let unmanagedCount = list.filter { store.isProcessUnmanaged($0) }.count
             let flowItems = allProductFlows.filter { f in list.contains(where: { $0.pid == f.pid }) }
             let label = selectedNode == .managed ? "Codex 托管后台" : desktopNodeTitle
-            return "[\(label)] \(mainPid) · 进程树 \(list.count) 个 (未受控 \(unmanagedCount)) · 活跃流 \(flowItems.count) 条 · 受控入口=127.0.0.1:\(seatbeltPort)"
+            return "[\(label)] \(mainPid) · 进程树 \(list.count) 个 (未受控 \(unmanagedCount)) · 活跃流 \(flowItems.count) 条 · 内核锚点=000.cutoff+005.nic"
 
         case .gateway:
+            if isPfKernelBackend {
+                let gen = channelState?.permit_generation ?? 0
+                return "[\(gatewayNodeTitle)] com.apple/000.watchpanel.cutoff + 005.watchpanel.nic · backend=pf_kernel · 状态=\(gatewayBadgeText) · permit_gen=\(gen) · 原生无沙箱 · TCP/UDP 全通 · 物理网卡已焊死"
+            }
             if let cs = channelState {
                 let backendName = cs.backend ?? "seatbelt"
                 return "[\(gatewayNodeTitle)] 127.0.0.1:\(seatbeltPort) · backend=\(backendName) · 状态=\(gatewayBadgeText) · permit_gen=\(cs.permit_generation) · 活动流=\(cs.active_flows_count) 断开=\(cs.terminated_flows_count) 拒绝=\(cs.blocked_new_connections) · QUIC/UDP 已封死"
@@ -1520,9 +1368,10 @@ struct ConnectionGraphView: View {
             if isManagedVpnActive {
                 let rt = store.managedVpn.runtime
                 let pidText = rt?.pid.map { "PID \($0)" } ?? "内置守护"
-                let ep = rt?.upstream_endpoint ?? liveProxy?.endpoint ?? "127.0.0.1:2080"
+                let utun = rt?.utun_interface.flatMap { $0.isEmpty ? nil : $0 } ?? "utun"
+                let phys = rt?.outbound_interface ?? store.managedVpn.activePhysicalInterface ?? "en0"
                 let state = rt?.state ?? (proxyInfraOnline ? "running" : "idle")
-                return "[\(proxyHubTitle)] sing-box (\(pidText)) · 入口=\(ep) · state=\(state) · 作用域=仅受控 AI 进程独立出站"
+                return "[\(proxyHubTitle)] sing-box Root TUN (\(pidText)) · 接口=\(utun) · 物理直出=\(phys) · state=\(state) · 全局路由与 PF 物理网卡锁保护"
             }
             let pSnap = liveProxy ?? proxy
             let ep = pSnap?.endpoint ?? "127.0.0.1:7890"

@@ -1,0 +1,1265 @@
+use crate::storage::StateStore;
+use agent_watch_core::{
+    config::Config,
+    error::{CoreError, Result},
+    pf_policy::{
+        compile_pf_anchors, is_global_tun_route_destination, valid_pf_lan_interface_name,
+        valid_pf_utun_name, verify_kernel_anchor_output, PfCutoffMode, PfKernelPolicySpec,
+    },
+    processes::LaunchTarget,
+    vpn::{ObservedField, VpnObservation},
+    vpn_profile::VpnSourceMode,
+};
+use agent_watch_system::{
+    launchd_gateway::{
+        send_gateway_pf_request, send_gateway_tun_request, send_gateway_vault_request,
+    },
+    pf_broker::{
+        lookup_passwd_home_and_gid, GatewayPfRequest, GatewayTunRequest, GatewayVaultRequest,
+    },
+};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    process::Command,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PfSyncReceipt {
+    pub armed: bool,
+    pub tunnel_ready: bool,
+    pub cutoff_mode: PfCutoffMode,
+    pub vpn_utun: Option<String>,
+    pub lan_interface: Option<String>,
+    pub cutoff_digest: String,
+    pub nic_digest: String,
+    pub prerequisite_error: Option<String>,
+}
+
+fn pf_err(code: &str, detail: &str) -> CoreError {
+    CoreError::new(code, detail)
+}
+
+pub fn lookup_packaged_network_backend(
+    manifest_dir: &Path,
+) -> Option<agent_watch_core::channel::NetworkBackendKind> {
+    use agent_watch_core::channel::NetworkBackendKind;
+    let build_info = manifest_dir.join("BuildInfo.plist");
+    if build_info.is_file() {
+        let output = Command::new("/usr/bin/plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(&build_info)
+            .output()
+            .ok()?;
+        if output.status.success() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&output.stdout) {
+                if let Some(raw) = val.get("NetworkBackend").and_then(Value::as_str) {
+                    return NetworkBackendKind::parse_wire(raw);
+                }
+            }
+        }
+    }
+    let components_json = manifest_dir.join("components.json");
+    if components_json.is_file() {
+        if let Ok(bytes) = fs::read(&components_json) {
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(raw) = val
+                    .get("network_backend")
+                    .or_else(|| val.get("NetworkBackend"))
+                    .and_then(Value::as_str)
+                {
+                    return NetworkBackendKind::parse_wire(raw);
+                }
+                if val.get("kind").and_then(Value::as_str) == Some("rust-candidate") {
+                    return Some(NetworkBackendKind::PfKernel);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Inspects the macOS IPv4 kernel routing table (`netstat -rn -f inet`) to identify:
+/// 1. The single authoritative route-bearing VPN `utunX` interface (rejecting multi-TUN collisions);
+/// 2. The active physical default-gateway LAN interface (e.g. `en0`).
+pub fn resolve_kernel_tunnel_and_lan_interfaces() -> Result<(Option<String>, Option<String>)> {
+    let out = Command::new("/usr/sbin/netstat")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .args(["-rn", "-f", "inet"])
+        .output()
+        .map_err(|_| pf_err("pf_route_probe_failed", "无法读取内核 IPv4 路由表"))?;
+    if !out.status.success() {
+        return Err(pf_err("pf_route_probe_failed", "读取内核 IPv4 路由表返回失败"));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_ipv4_routing_table(&text)
+}
+
+pub fn parse_ipv4_routing_table(text: &str) -> Result<(Option<String>, Option<String>)> {
+    let mut global_utuns = BTreeSet::new();
+    let mut lan_default_if: Option<String> = None;
+
+    for raw_line in text.lines() {
+        let cols: Vec<&str> = raw_line.split_whitespace().collect();
+        if cols.len() < 4 {
+            continue;
+        }
+        let dest = cols[0];
+        let flags = cols[2];
+        // On macOS `netstat -rn -f inet`, Netif is column 3 (0-indexed: Destination Gateway Flags Netif [Expire]).
+        let iface = cols[3];
+        if !flags.contains('U') {
+            continue;
+        }
+        if dest == "default" || dest == "0.0.0.0/0" {
+            if valid_pf_utun_name(iface) {
+                global_utuns.insert(iface.to_string());
+            } else if lan_default_if.is_none() && valid_pf_lan_interface_name(iface) {
+                lan_default_if = Some(iface.to_string());
+            }
+            continue;
+        }
+        if valid_pf_utun_name(iface) && is_global_tun_route_destination(dest) {
+            global_utuns.insert(iface.to_string());
+        }
+    }
+
+    if global_utuns.len() > 1 {
+        return Err(pf_err(
+            "pf_multiple_tun_conflict",
+            &format!(
+                "检测到多个全局 TUN 隧道同时抢占路由（{}），请先关闭多余的 VPN 隧道",
+                global_utuns.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
+
+    Ok((global_utuns.into_iter().next(), lan_default_if))
+}
+
+/// Verifies that the active external proxy packet-forwarding core runs with a privileged/system `euid`
+/// distinct from `target_uid`, rejecting any setup where a user-UID forwarding core is active even if
+/// an idle root helper LaunchDaemon coexists.
+pub fn verify_external_proxy_core_is_root(proxy_mode: &str, target_uid: u32) -> Result<()> {
+    let out = Command::new("/bin/ps")
+        .env_clear()
+        .env("PATH", "/bin:/usr/bin")
+        .env("LC_ALL", "C")
+        .args(["-axo", "uid=,comm="])
+        .output()
+        .map_err(|_| pf_err("pf_process_probe_failed", "无法枚举系统进程核验外部代理 UID"))?;
+    if !out.status.success() {
+        return Err(pf_err("pf_process_probe_failed", "读取代理核心进程 UID 失败"));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    check_proxy_core_uid_rows(&text, proxy_mode, target_uid)
+}
+
+fn is_packet_forwarding_core_binary(comm_lower: &str) -> bool {
+    let base = comm_lower.rsplit('/').next().unwrap_or(comm_lower);
+    base.contains("mihomo")
+        || base.contains("flclashcore")
+        || base.contains("sing-box")
+        || base.contains("clash-meta")
+        || base == "clash"
+        || base.contains("packettunnel")
+        || base.contains("surge-nse")
+        || (base.contains("surge") && !comm_lower.contains(".app/contents/macos/surge"))
+}
+
+pub fn check_proxy_core_uid_rows(text: &str, proxy_mode: &str, target_uid: u32) -> Result<()> {
+    let mode_norm = proxy_mode.trim().to_ascii_lowercase();
+    let mut saw_privileged_forwarding_core = false;
+    let mut saw_same_uid_forwarding_core = false;
+    let mut saw_same_uid_gui_only = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let Some(uid_s) = parts.next() else {
+            continue;
+        };
+        let Ok(uid) = uid_s.trim().parse::<u32>() else {
+            continue;
+        };
+        let comm = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        if comm.is_empty() || comm.contains("watch-vpn-core") || comm.contains("agentwatch") {
+            continue;
+        }
+        let matched = match mode_norm.as_str() {
+            "tag" => {
+                comm.contains("mihomo")
+                    || comm.contains("tag-service")
+                    || comm.contains("clash")
+                    || comm.ends_with("/tag")
+            }
+            "clash-verge" | "flclash" | "clashx" => {
+                comm.contains("mihomo") || comm.contains("flclash") || comm.contains("clash")
+            }
+            "sing-box" => comm.contains("sing-box"),
+            "surge" => comm.contains("surge"),
+            "shadowrocket" => comm.contains("shadowrocket") || comm.contains("packettunnel"),
+            _ => {
+                comm.contains("mihomo")
+                    || comm.contains("flclash")
+                    || comm.contains("clash")
+                    || comm.contains("sing-box")
+                    || comm.contains("surge")
+                    || comm.contains("packettunnel")
+            }
+        };
+        if !matched {
+            continue;
+        }
+        // GUI wrapper apps (e.g. `/Applications/TAG.app/Contents/MacOS/TAG`) run as `target_uid`,
+        // while the actual tunnel service (`mihomo` / `FlClashCore`) runs as `uid = 0` or system UID.
+        let is_forwarding_core = is_packet_forwarding_core_binary(&comm);
+        if is_forwarding_core {
+            if uid == target_uid {
+                saw_same_uid_forwarding_core = true;
+            } else {
+                saw_privileged_forwarding_core = true;
+            }
+        } else if uid == target_uid {
+            saw_same_uid_gui_only = true;
+        }
+    }
+
+    if saw_same_uid_forwarding_core {
+        return Err(pf_err(
+            "pf_external_core_not_root",
+            "检测到外部代理转发核心以当前普通用户权限运行；开启 PF 物理网卡硬锁前请先切至代理软件的 Root 服务模式，防止全机断网",
+        ));
+    }
+    if saw_privileged_forwarding_core {
+        Ok(())
+    } else if saw_same_uid_gui_only {
+        Err(pf_err(
+            "pf_external_core_not_root",
+            "仅检测到代理客户端界面进程而未发现 Root 转发核心，请先在代理软件中启用服务模式与 TUN",
+        ))
+    } else {
+        Err(pf_err(
+            "pf_external_core_missing",
+            "未检测到正在运行的 Root 外部代理隧道内核，请确认 TAG / 代理服务与 TUN 已启动",
+        ))
+    }
+}
+
+pub fn verify_pf_external_tunnel_prerequisites(
+    store: &StateStore,
+    config: &Config,
+    now: f64,
+) -> Result<(String, Option<String>)> {
+    let (maybe_utun, lan_if) = resolve_kernel_tunnel_and_lan_interfaces()?;
+    let Some(vpn_utun) = maybe_utun else {
+        return Err(pf_err(
+            "pf_tun_route_missing",
+            "内核路由表未检测到在线的全局 TUN 虚拟网卡（如 utun6），拒绝在无隧道保护下放行原生进程",
+        ));
+    };
+
+    if config.effective_vpn_source_mode() == VpnSourceMode::Managed {
+        let managed_rt = crate::managed_vpn::read_runtime_state(store);
+        if managed_rt.state != "running" {
+            return Err(pf_err(
+                "pf_managed_tun_not_running",
+                "内置独立 VPN 原生 Root TUN 当前未运行，拒绝在无隧道保护下放行原生进程",
+            ));
+        }
+        let Some(ref expected_utun) = managed_rt.utun_interface else {
+            return Err(pf_err(
+                "pf_managed_tun_unverified",
+                "内置独立 VPN 缺少已核验的 Root TUN 虚拟网卡身份",
+            ));
+        };
+        if expected_utun != &vpn_utun {
+            return Err(pf_err(
+                "pf_managed_tun_route_mismatch",
+                &format!(
+                    "内核当前主路由 TUN（{vpn_utun}）与内置 Root TUN（{expected_utun}）不一致，已拒绝放行"
+                ),
+            ));
+        }
+        if is_real_process_user_home(&store.paths.home) {
+            match agent_watch_system::launchd_gateway::send_gateway_tun_request(
+                &agent_watch_system::pf_broker::GatewayTunRequest::InspectTun,
+            ) {
+                Ok(resp) if resp.ok && resp.running => {
+                    if resp.utun_interface.as_deref() != Some(vpn_utun.as_str()) {
+                        return Err(pf_err(
+                            "pf_managed_tun_route_mismatch",
+                            "特权守护回报的内置 Root TUN 网卡与当前系统主路由不一致，已拒绝放行",
+                        ));
+                    }
+                }
+                Ok(resp) => {
+                    let code = resp
+                        .error_code
+                        .unwrap_or_else(|| "pf_managed_core_exited".into());
+                    let detail = resp
+                        .detail
+                        .unwrap_or_else(|| "内置独立 VPN Root TUN 进程当前未在线".into());
+                    return Err(pf_err(&code, &detail));
+                }
+                Err(err) => {
+                    return Err(pf_err(
+                        "pf_broker_ipc_failed",
+                        &format!("无法连接特权网关核验内置 Root TUN 运行状态：{err}"),
+                    ));
+                }
+            }
+        }
+        return Ok((vpn_utun, lan_if));
+    }
+
+    let target_uid = agent_watch_system::effective_uid();
+    verify_external_proxy_core_is_root(&config.proxy_mode, target_uid)?;
+
+    let obs_path = store.paths.base().join("vpn-observation.json");
+    let raw = store
+        .read_json(&obs_path, Value::Null)
+        .map_err(|_| pf_err("pf_vpn_observation_unavailable", "尚未采集到有效的外部 VPN 状态观测，拒绝在未核验 Global+TUN 前放行"))?;
+    if raw.is_null() {
+        return Err(pf_err(
+            "pf_vpn_observation_unavailable",
+            "外部 VPN 状态观测尚未就绪，拒绝在未核验 Global+TUN 前放行",
+        ));
+    }
+    let obs: VpnObservation = serde_json::from_value(raw).map_err(|_| {
+        pf_err(
+            "pf_vpn_observation_invalid",
+            "外部 VPN 状态观测记录损坏，拒绝在未核验 Global+TUN 前放行",
+        )
+    })?;
+    if !obs.is_fresh(now) {
+        return Err(pf_err(
+            "pf_vpn_observation_stale",
+            "外部 VPN 状态观测已过期，请等待后台刷新 Global+TUN 状态后再放行",
+        ));
+    }
+    match obs.running_mode {
+        ObservedField::Known(ref mode) if mode.eq_ignore_ascii_case("global") => {}
+        ObservedField::Known(ref mode) => {
+            return Err(pf_err(
+                "pf_requires_global_mode",
+                &format!(
+                    "PF 内核原生模式强制要求外部代理处于 Global（全局）模式以防直连分流泄漏（当前为 {mode}）"
+                ),
+            ));
+        }
+        _ => {
+            return Err(pf_err(
+                "pf_requires_global_mode",
+                "未能确认外部代理处于 Global（全局）模式，已拒绝放行",
+            ));
+        }
+    }
+    if obs.tun_enabled != ObservedField::Known(true) {
+        return Err(pf_err(
+            "pf_tun_disabled_in_controller",
+            "外部代理控制器未确认 TUN 虚拟网卡处于开启状态，请先开启 TUN",
+        ));
+    }
+
+    Ok((vpn_utun, lan_if))
+}
+
+fn extract_loopback_port(url: &str) -> Option<u16> {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .or_else(|| trimmed.strip_prefix("socks5://"))
+        .or_else(|| trimmed.strip_prefix("socks5h://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or("");
+    let (host, port_s) = authority.rsplit_once(':')?;
+    let host_clean = host.trim_matches(['[', ']']);
+    if !matches!(host_clean, "127.0.0.1" | "localhost" | "::1") {
+        return None;
+    }
+    port_s.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+fn collect_cutoff_loopback_ports(store: Option<&StateStore>, config: &Config) -> Vec<u16> {
+    let mut ports = BTreeSet::new();
+    if let Some(p) = extract_loopback_port(&config.proxy_url) {
+        ports.insert(p);
+    }
+    if let Some(ref exp) = config.vpn_expectation {
+        if let Some(p) = extract_loopback_port(&exp.proxy_url) {
+            ports.insert(p);
+        }
+    }
+    if let Some(store) = store {
+        let obs_path = store.paths.base().join("vpn-observation.json");
+        if let Ok(raw) = store.read_json(&obs_path, Value::Null) {
+            if let Ok(obs) = serde_json::from_value::<VpnObservation>(raw) {
+                if let Some(ref ep) = obs.upstream_endpoint {
+                    if let Some(p) = extract_loopback_port(ep) {
+                        ports.insert(p);
+                    }
+                }
+            }
+        }
+        if let Ok(out) = Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for p in crate::managed_vpn::parse_scutil_loopback_proxy_ports(&text) {
+                    ports.insert(p);
+                }
+            }
+        }
+    }
+    let primary_ports: Vec<u16> = ports.iter().copied().collect();
+    for p in primary_ports {
+        if p == 7890 {
+            ports.insert(7891);
+            ports.insert(7892);
+        } else if p == 7897 {
+            ports.insert(7898);
+            ports.insert(7899);
+        } else if p == 6152 {
+            ports.insert(6153);
+        }
+    }
+    if ports.is_empty() {
+        ports.insert(7890);
+        ports.insert(7891);
+    }
+    ports.into_iter().take(16).collect()
+}
+
+pub fn build_pf_spec(
+    config: &Config,
+    target_uid: u32,
+    vpn_utun: Option<String>,
+    lan_interface: Option<String>,
+    cutoff_mode: PfCutoffMode,
+) -> PfKernelPolicySpec {
+    build_pf_spec_with_store(None, config, target_uid, vpn_utun, lan_interface, cutoff_mode)
+}
+
+fn build_pf_spec_with_store(
+    store: Option<&StateStore>,
+    config: &Config,
+    target_uid: u32,
+    vpn_utun: Option<String>,
+    lan_interface: Option<String>,
+    cutoff_mode: PfCutoffMode,
+) -> PfKernelPolicySpec {
+    PfKernelPolicySpec {
+        target_uid,
+        vpn_utun,
+        lan_interface,
+        lan_policy: config.effective_pf_lan_policy(),
+        custom_lan_allows: config.pf_lan_allow_targets.clone(),
+        exempt_gid: config.pf_exempt_gid,
+        cutoff_mode,
+        cutoff_loopback_ports: collect_cutoff_loopback_ports(store, config),
+    }
+}
+
+fn resolve_effective_pf_target_state(
+    store: &StateStore,
+    config: &Config,
+    requested_cutoff: PfCutoffMode,
+    strict_require_tunnel_when_permitted: bool,
+    now: f64,
+) -> Result<(Option<String>, Option<String>, PfCutoffMode, bool, Option<String>)> {
+    if requested_cutoff == PfCutoffMode::Permitted {
+        match verify_pf_external_tunnel_prerequisites(store, config, now) {
+            Ok((utun, lan)) => Ok((Some(utun), lan, PfCutoffMode::Permitted, true, None)),
+            Err(err) if strict_require_tunnel_when_permitted => Err(err),
+            Err(err) => {
+                let (maybe_utun, lan) =
+                    resolve_kernel_tunnel_and_lan_interfaces().unwrap_or((None, None));
+                Ok((
+                    maybe_utun,
+                    lan,
+                    PfCutoffMode::HardCutoff,
+                    false,
+                    Some(err.code),
+                ))
+            }
+        }
+    } else {
+        let (maybe_utun, lan) = resolve_kernel_tunnel_and_lan_interfaces().unwrap_or((None, None));
+        let tunnel_ready = verify_pf_external_tunnel_prerequisites(store, config, now).is_ok();
+        Ok((maybe_utun, lan, requested_cutoff, tunnel_ready, None))
+    }
+}
+
+/// Atomically applies both PF anchors through the kernel-authenticated root `watch-gateway-broker`
+/// and verifies live kernel `pfctl -sr` readback before returning success.
+/// When `strict_require_tunnel` is `false` (daemon steady-state guard), physical NIC lock
+/// `005.watchpanel.nic` stays armed and lease-renewed even when TAG is offline or in `Rule` mode.
+pub fn sync_pf_anchors_via_broker(
+    store: &StateStore,
+    config: &Config,
+    cutoff_mode: PfCutoffMode,
+    claim_lease: bool,
+    now: f64,
+) -> Result<PfSyncReceipt> {
+    sync_pf_anchors_via_broker_inner(store, config, cutoff_mode, claim_lease, false, now)
+}
+
+fn has_live_supervised_ai_processes(store: &StateStore) -> bool {
+    let frame = crate::channel_policy_status::read_frame(store);
+    frame["families"]
+        .as_object()
+        .is_some_and(|fams| {
+            fams.values().any(|f| {
+                f["active_members"]
+                    .as_array()
+                    .is_some_and(|m| !m.is_empty())
+            })
+        })
+}
+
+fn sync_pf_anchors_via_broker_inner(
+    store: &StateStore,
+    config: &Config,
+    cutoff_mode: PfCutoffMode,
+    claim_lease: bool,
+    strict_require_tunnel: bool,
+    now: f64,
+) -> Result<PfSyncReceipt> {
+    let target_uid = agent_watch_system::effective_uid();
+    let (vpn_utun, lan_if, effective_cutoff, tunnel_ready, prereq_err) =
+        resolve_effective_pf_target_state(
+            store,
+            config,
+            cutoff_mode,
+            strict_require_tunnel,
+            now,
+        )?;
+
+    if prereq_err.as_deref() == Some("pf_external_core_not_root")
+        && !strict_require_tunnel
+        && !has_live_supervised_ai_processes(store)
+    {
+        let _ = release_pf_anchors_with_retry();
+        return Ok(PfSyncReceipt {
+            armed: false,
+            tunnel_ready: false,
+            cutoff_mode: PfCutoffMode::Permitted,
+            vpn_utun,
+            lan_interface: lan_if,
+            cutoff_digest: String::new(),
+            nic_digest: String::new(),
+            prerequisite_error: prereq_err,
+        });
+    }
+
+    let spec = build_pf_spec_with_store(
+        Some(store),
+        config,
+        target_uid,
+        vpn_utun.clone(),
+        lan_if.clone(),
+        effective_cutoff,
+    );
+    let compiled = compile_pf_anchors(&spec)?;
+
+    let resp = send_gateway_pf_request(&GatewayPfRequest::ApplyAnchors {
+        claim_lease,
+        cutoff_rules: compiled.cutoff_rules,
+        nic_rules: compiled.nic_rules,
+        kill_states_interface: compiled.kill_states_interface,
+    })
+    .map_err(|err| {
+        pf_err(
+            "pf_broker_ipc_failed",
+            &format!("无法连接特权网关守护更新内核 PF 锚点（请确认已安装最新后台组件）：{err}"),
+        )
+    })?;
+
+    if !resp.ok || !resp.armed {
+        return Err(pf_err(
+            "pf_broker_apply_rejected",
+            resp.error
+                .as_deref()
+                .unwrap_or("特权网关守护拒绝挂载 PF 内核锚点"),
+        ));
+    }
+
+    if let Err(mismatch) =
+        verify_kernel_anchor_output(&spec, &resp.live_cutoff_sr, &resp.live_nic_sr)
+    {
+        return Err(pf_err(
+            mismatch,
+            &format!("内核 PF 锚点实读校验未通过（{mismatch}）"),
+        ));
+    }
+
+    Ok(PfSyncReceipt {
+        armed: true,
+        tunnel_ready,
+        cutoff_mode: effective_cutoff,
+        vpn_utun,
+        lan_interface: lan_if,
+        cutoff_digest: compiled.cutoff_digest,
+        nic_digest: compiled.nic_digest,
+        prerequisite_error: prereq_err,
+    })
+}
+
+/// Reads back live kernel `pfctl -sr` rules on every heartbeat and idempotently
+/// re-hydrates both anchors if an external `pfctl -f /etc/pf.conf` reload flushed them.
+pub fn inspect_or_heal_pf_anchors(
+    store: &StateStore,
+    config: &Config,
+    expected_cutoff: PfCutoffMode,
+    renew_lease: bool,
+    now: f64,
+) -> Result<PfSyncReceipt> {
+    inspect_or_heal_pf_anchors_inner(store, config, expected_cutoff, renew_lease, false, now)
+}
+
+fn inspect_or_heal_pf_anchors_inner(
+    store: &StateStore,
+    config: &Config,
+    expected_cutoff: PfCutoffMode,
+    renew_lease: bool,
+    strict_require_tunnel: bool,
+    now: f64,
+) -> Result<PfSyncReceipt> {
+    let target_uid = agent_watch_system::effective_uid();
+    let (vpn_utun, lan_if, effective_cutoff, tunnel_ready, prereq_err) =
+        resolve_effective_pf_target_state(
+            store,
+            config,
+            expected_cutoff,
+            strict_require_tunnel,
+            now,
+        )?;
+
+    let spec = build_pf_spec_with_store(
+        Some(store),
+        config,
+        target_uid,
+        vpn_utun.clone(),
+        lan_if.clone(),
+        effective_cutoff,
+    );
+    let compiled = compile_pf_anchors(&spec)?;
+
+    if let Ok(resp) = send_gateway_pf_request(&GatewayPfRequest::InspectAndRenew { renew_lease }) {
+        if resp.ok
+            && resp.armed
+            && verify_kernel_anchor_output(&spec, &resp.live_cutoff_sr, &resp.live_nic_sr).is_ok()
+        {
+            return Ok(PfSyncReceipt {
+                armed: true,
+                tunnel_ready,
+                cutoff_mode: effective_cutoff,
+                vpn_utun,
+                lan_interface: lan_if,
+                cutoff_digest: compiled.cutoff_digest,
+                nic_digest: compiled.nic_digest,
+                prerequisite_error: prereq_err,
+            });
+        }
+    }
+
+    sync_pf_anchors_via_broker_inner(
+        store,
+        config,
+        expected_cutoff,
+        renew_lease,
+        strict_require_tunnel,
+        now,
+    )
+}
+
+/// Ensures PF dual-anchor protection AND external Global+TUN prerequisites are strictly
+/// satisfied and the target slot directory is unfrozen before launching a native target.
+pub fn ensure_pf_ready_for_native_launch(
+    store: &StateStore,
+    config: &Config,
+    target: LaunchTarget,
+    explicit_slot: Option<&str>,
+    now: f64,
+) -> Result<PfSyncReceipt> {
+    if !config.enabled || !config.guard_enabled {
+        return Err(pf_err(
+            "pf_guard_disabled",
+            "守护与 PF 内核保护当前已暂停；请先重新开启保护后再执行受控启动",
+        ));
+    }
+    if is_real_process_user_home(&store.paths.home) {
+        match store.lock("daemon", None) {
+            Ok(free_lock) => {
+                drop(free_lock);
+                return Err(pf_err(
+                    "pf_daemon_not_running",
+                    "后台守护进程未运行，已拒绝在无守护续租下单独挂载临时 PF 锁；请先启动或修复后台守护",
+                ));
+            }
+            Err(err) if err.code == "busy" => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let family = agent_watch_core::policy::PolicyCatalog::family_for(target.provider())
+        .map(|f| f.id)
+        .unwrap_or("claude");
+    let mut active_families = BTreeSet::new();
+    active_families.insert(family.to_string());
+    sync_slot_directory_custody(store, &active_families, Some((family, explicit_slot)))?;
+    inspect_or_heal_pf_anchors_inner(store, config, PfCutoffMode::Permitted, false, true, now)
+}
+
+/// Fast O(1) stat guard: if `dir` is currently frozen as `root:wheel` (`uid == 0`),
+/// requests authenticated unfreezing from `watch-gateway-broker` for the `watch-engine` caller.
+pub fn unfreeze_webcache_dir_if_frozen(store: &StateStore, dir: &Path) {
+    if !is_real_process_user_home(&store.paths.home) {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if meta.uid() != 0 {
+        return;
+    }
+    let Some(path_str) = dir.to_str().map(str::to_owned) else {
+        return;
+    };
+    let _ = send_gateway_vault_request(&GatewayVaultRequest::SyncSlotDirectoryFreeze {
+        freeze_dirs: Vec::new(),
+        unfreeze_dirs: vec![path_str],
+    });
+}
+
+/// Freezes inactive slot directories under `root:wheel 0700` while any AI process is running,
+/// always keeping each platform's active selected slot and live slot-browser profiles unfrozen,
+/// and unfreezing all slots when zero supervised processes are active.
+pub fn sync_slot_directory_custody(
+    store: &StateStore,
+    active_families: &BTreeSet<String>,
+    launching: Option<(&str, Option<&str>)>,
+) -> Result<()> {
+    if !is_real_process_user_home(&store.paths.home) {
+        return Ok(());
+    }
+    let guard_active = (crate::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .ok()
+    .is_some_and(|c| c.enabled && c.guard_enabled);
+    if !guard_active {
+        unfreeze_all_slots_temporarily_for_switch(store);
+        return Ok(());
+    }
+    let home = &store.paths.home;
+    let any_active = !active_families.is_empty() || launching.is_some();
+    if !any_active {
+        unfreeze_all_slots_temporarily_for_switch(store);
+        return Ok(());
+    }
+
+    let mut freeze_dirs = Vec::new();
+    let mut unfreeze_dirs = Vec::new();
+
+    let active_claude_slot = crate::accounts::active_claude_slot_for_home(home)
+        .unwrap_or_else(|| "A".into());
+    let journal_claude_slot = store
+        .read_json(&store.paths.journal(), Value::Null)
+        .ok()
+        .and_then(|j| j.get("target").and_then(Value::as_str).map(|s| s.trim().to_ascii_uppercase()));
+    let launching_claude_slot = launching
+        .and_then(|(fam, slot)| (fam == "claude").then_some(slot).flatten())
+        .map(|s| s.trim().to_ascii_uppercase());
+
+    for (slot, rel) in [
+        ("A", ".cache/io.darwin.webcache/claude/a"),
+        ("B", ".cache/io.darwin.webcache/claude/b"),
+        ("C", ".cache/io.darwin.webcache/claude/c"),
+        ("D", ".cache/io.darwin.webcache/claude/d"),
+        ("A", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/A"),
+        ("B", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/B"),
+        ("C", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/C"),
+        ("D", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/D"),
+    ] {
+        let dir = home.join(rel);
+        if fs::symlink_metadata(&dir).is_ok() {
+            if let Some(s) = dir.to_str() {
+                if slot == active_claude_slot
+                    || journal_claude_slot.as_deref() == Some(slot)
+                    || launching_claude_slot.as_deref() == Some(slot)
+                {
+                    unfreeze_dirs.push(s.to_owned());
+                } else {
+                    freeze_dirs.push(s.to_owned());
+                }
+            }
+        }
+    }
+
+    let agy_profiles_root = home.join(".cache/io.darwin.webcache/antigravity/cli_profiles");
+    if let Ok(entries) = fs::read_dir(&agy_profiles_root) {
+        let active_agy_dir = crate::accounts::antigravity::active_isolated_cli_profile_dir(store);
+        let live_agy_dirs = crate::accounts::antigravity::live_isolated_cli_profile_dirs(store);
+        let launching_agy_dir = launching
+            .and_then(|(fam, slot)| (fam == "antigravity").then_some(slot).flatten())
+            .and_then(|slot_id| {
+                crate::accounts::antigravity::isolated_cli_profile_dir_for_slot(store, slot_id)
+            });
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(s) = path.to_str() {
+                let is_active = active_agy_dir.as_deref() == Some(path.as_path())
+                    || launching_agy_dir.as_deref() == Some(path.as_path())
+                    || live_agy_dirs.contains(path.as_path());
+                if is_active {
+                    unfreeze_dirs.push(s.to_owned());
+                } else {
+                    freeze_dirs.push(s.to_owned());
+                }
+            }
+        }
+    }
+
+    let active_openai_slot = crate::accounts::chatgpt_bundle::read_bundle_state(store)
+        .active_slot
+        .or_else(|| {
+            crate::accounts::chatgpt::selection(store)
+                .ok()
+                .flatten()
+                .map(|s| s.slot.label().to_string())
+        })
+        .unwrap_or_else(|| "A".into());
+    let launching_openai_slot = launching
+        .and_then(|(fam, slot)| (fam == "openai").then_some(slot).flatten())
+        .map(|s| s.trim().to_ascii_uppercase());
+    for (slot, rel) in [
+        ("B", ".cache/io.darwin.webcache/openai-legacy/p1"),
+        ("C", ".cache/io.darwin.webcache/openai-legacy/p2"),
+        ("D", ".cache/io.darwin.webcache/openai-legacy/p3"),
+        ("A", ".cache/io.darwin.prefetch/codex-ws/a"),
+        ("B", ".cache/io.darwin.prefetch/codex-ws/b"),
+        ("C", ".cache/io.darwin.prefetch/codex-ws/c"),
+        ("D", ".cache/io.darwin.prefetch/codex-ws/d"),
+        ("A", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/A"),
+        ("B", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/B"),
+        ("C", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/C"),
+        ("D", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/D"),
+    ] {
+        let dir = home.join(rel);
+        if fs::symlink_metadata(&dir).is_ok() {
+            if let Some(s) = dir.to_str() {
+                if slot == active_openai_slot
+                    || launching_openai_slot.as_deref() == Some(slot)
+                {
+                    unfreeze_dirs.push(s.to_owned());
+                } else {
+                    freeze_dirs.push(s.to_owned());
+                }
+            }
+        }
+    }
+
+    let (_, live_browser_profiles) =
+        crate::controlled_browser::active_pf_slot_browser_tokens_and_profiles(store);
+    for ns in ["claude", "openai", "antigravity"] {
+        let ns_dir = home.join(".cache/io.darwin.webcache").join(ns);
+        if let Ok(entries) = fs::read_dir(&ns_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_s) = name.to_str() else {
+                    continue;
+                };
+                if !name_s.starts_with("slot-") {
+                    continue;
+                }
+                let path = entry.path();
+                if let Some(s) = path.to_str() {
+                    if live_browser_profiles.contains(s) {
+                        unfreeze_dirs.push(s.to_owned());
+                    } else {
+                        freeze_dirs.push(s.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    if freeze_dirs.is_empty() && unfreeze_dirs.is_empty() {
+        return Ok(());
+    }
+
+    let resp = send_gateway_vault_request(&GatewayVaultRequest::SyncSlotDirectoryFreeze {
+        freeze_dirs,
+        unfreeze_dirs,
+    })
+    .map_err(|err| {
+        pf_err(
+            "pf_slot_freeze_ipc_failed",
+            &format!("无法连接特权网关同步账号槽位隔离权限：{err}"),
+        )
+    })?;
+    if !resp.ok {
+        return Err(pf_err(
+            "pf_slot_freeze_rejected",
+            resp.error
+                .as_deref()
+                .unwrap_or("特权网关同步账号槽位隔离权限失败"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn unfreeze_all_slots_temporarily_for_switch(store: &StateStore) {
+    if !is_real_process_user_home(&store.paths.home) {
+        return;
+    }
+    let home = &store.paths.home;
+    let mut unfreeze_dirs = Vec::new();
+    for rel in [
+        ".cache/io.darwin.webcache/claude/a",
+        ".cache/io.darwin.webcache/claude/b",
+        ".cache/io.darwin.webcache/claude/c",
+        ".cache/io.darwin.webcache/claude/d",
+        ".cache/io.darwin.webcache/openai-legacy/p1",
+        ".cache/io.darwin.webcache/openai-legacy/p2",
+        ".cache/io.darwin.webcache/openai-legacy/p3",
+        ".cache/io.darwin.prefetch/codex-ws/a",
+        ".cache/io.darwin.prefetch/codex-ws/b",
+        ".cache/io.darwin.prefetch/codex-ws/c",
+        ".cache/io.darwin.prefetch/codex-ws/d",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/A",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/B",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/C",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/D",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/A",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/B",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/C",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/D",
+    ] {
+        let p = home.join(rel);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0) {
+            if let Some(s) = p.to_str() {
+                unfreeze_dirs.push(s.to_owned());
+            }
+        }
+    }
+    let agy_profiles_root = home.join(".cache/io.darwin.webcache/antigravity/cli_profiles");
+    if let Ok(entries) = fs::read_dir(&agy_profiles_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0) {
+                if let Some(s) = p.to_str().map(str::to_owned) {
+                    unfreeze_dirs.push(s);
+                }
+            }
+        }
+    }
+    for ns in ["claude", "openai", "antigravity"] {
+        let ns_dir = home.join(".cache/io.darwin.webcache").join(ns);
+        if let Ok(entries) = fs::read_dir(&ns_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if entry.file_name().to_str().is_some_and(|n| n.starts_with("slot-"))
+                    && fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0)
+                {
+                    if let Some(s) = p.to_str().map(str::to_owned) {
+                        unfreeze_dirs.push(s);
+                    }
+                }
+            }
+        }
+    }
+    if !unfreeze_dirs.is_empty() {
+        let _ = send_gateway_vault_request(&GatewayVaultRequest::SyncSlotDirectoryFreeze {
+            freeze_dirs: Vec::new(),
+            unfreeze_dirs,
+        });
+    }
+}
+
+pub fn release_pf_anchors_with_retry() -> bool {
+    for attempt in 0..3 {
+        if let Ok(resp) = send_gateway_pf_request(&GatewayPfRequest::ReleaseAll) {
+            if resp.ok && !resp.armed {
+                return true;
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        }
+    }
+    false
+}
+
+pub fn release_pf_and_restore_user_vault_detailed(store: &StateStore) -> (bool, bool) {
+    if !is_real_process_user_home(&store.paths.home) {
+        return (true, true);
+    }
+    let pf_ok = release_pf_anchors_with_retry();
+    let m0_path = store
+        .paths
+        .home
+        .join(".cache/io.darwin.prefetch/.m0")
+        .to_str()
+        .map(str::to_owned);
+    let mut vault_ok = false;
+    for attempt in 0..3 {
+        if let Ok(resp) = send_gateway_vault_request(&GatewayVaultRequest::RestoreAllToUser {
+            restore_user_key_path: m0_path.clone(),
+        }) {
+            if resp.ok {
+                vault_ok = true;
+                break;
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+        }
+    }
+    crate::encrypted_vault::clear_cached_broker_master_key();
+    (pf_ok, vault_ok)
+}
+
+pub fn release_pf_and_restore_user_vault(store: &StateStore) -> bool {
+    let (pf_ok, vault_ok) = release_pf_and_restore_user_vault_detailed(store);
+    pf_ok && vault_ok
+}
+
+pub const EMERGENCY_PF_UNLOCK_SCRIPT_PATH: &str =
+    "/Applications/Agent Watch.app/Contents/Resources/emergency-pf-unlock.sh";
+
+pub fn emergency_release_pf_and_restore_all(
+    store: &StateStore,
+    pause_guard_in_config: bool,
+) -> Result<Value> {
+    if pause_guard_in_config {
+        let cfg_store = crate::config_store::ConfigStore {
+            storage: store.clone(),
+        };
+        let _ = cfg_store.emergency_pause_guard();
+    }
+
+    let is_real_home = is_real_process_user_home(&store.paths.home);
+    let mut pf_released = if is_real_home {
+        release_pf_anchors_with_retry()
+    } else {
+        true
+    };
+
+    let mut tun_stopped = !is_real_home;
+    if is_real_home {
+        for attempt in 0..2 {
+            if let Ok(resp) = send_gateway_tun_request(&GatewayTunRequest::StopTun) {
+                if resp.ok && !resp.running {
+                    tun_stopped = true;
+                    break;
+                }
+            }
+            if attempt == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        }
+        let mut rt = crate::managed_vpn::read_runtime_state(store);
+        if rt.state != "inactive" {
+            rt.state = "inactive".into();
+            rt.pid = None;
+            rt.utun_interface = None;
+            rt.updated_at = crate::native::now();
+            let _ = crate::managed_vpn::write_runtime_state(store, &rt);
+        }
+    }
+
+    let (pf_second, vault_restored) = release_pf_and_restore_user_vault_detailed(store);
+    pf_released = pf_released || pf_second;
+    if !vault_restored {
+        unfreeze_all_slots_temporarily_for_switch(store);
+    }
+    crate::native::notify_channel_update();
+
+    let terminal_fallback = format!("sudo /bin/bash \"{EMERGENCY_PF_UNLOCK_SCRIPT_PATH}\"");
+    if pf_released && vault_restored {
+        Ok(json!({
+            "status": "ok",
+            "pf_released": true,
+            "vault_restored": true,
+            "tun_stopped": tun_stopped,
+            "guard_paused": pause_guard_in_config,
+            "emergency_script": EMERGENCY_PF_UNLOCK_SCRIPT_PATH,
+            "terminal_command": terminal_fallback,
+            "message": if pause_guard_in_config {
+                "已暂停自动守护、解除 PF 内核网络锁并归还所有账号槽位权限。"
+            } else {
+                "已解除 PF 内核网络锁并归还所有账号槽位权限。"
+            }
+        }))
+    } else {
+        Ok(json!({
+            "status": "partial",
+            "pf_released": pf_released,
+            "vault_restored": vault_restored,
+            "tun_stopped": tun_stopped,
+            "guard_paused": pause_guard_in_config,
+            "emergency_script": EMERGENCY_PF_UNLOCK_SCRIPT_PATH,
+            "terminal_command": terminal_fallback,
+            "message": format!(
+                "已暂停守护配置，但特权网关暂未完整确认释放；可在终端执行应急解锁命令：{terminal_fallback}"
+            )
+        }))
+    }
+}
+
+pub fn is_real_process_user_home(home: &Path) -> bool {
+    let uid = agent_watch_system::effective_uid();
+    let Ok((pw_home, _)) = lookup_passwd_home_and_gid(uid) else {
+        return std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|env_home| env_home == home);
+    };
+    let lhs = fs::canonicalize(&pw_home).unwrap_or(pw_home);
+    let rhs = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    lhs == rhs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_live_macos_routing_table_and_detects_multi_tun_conflicts() {
+        let sample = "\
+Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            10.198.255.254     UGScg                 en0
+1                  198.18.0.1         UGSc                utun6
+8/5                198.18.0.1         UGSc                utun6
+128.0/1            198.18.0.1         UGSc                utun6
+198.18.0.1         198.18.0.1         UH                  utun6
+";
+        let (utun, lan) = parse_ipv4_routing_table(sample).unwrap();
+        assert_eq!(utun.as_deref(), Some("utun6"));
+        assert_eq!(lan.as_deref(), Some("en0"));
+
+        let conflict = format!("{sample}0/1                198.19.0.1         UGSc                utun7\n");
+        assert_eq!(
+            parse_ipv4_routing_table(&conflict).unwrap_err().code,
+            "pf_multiple_tun_conflict"
+        );
+    }
+
+    #[test]
+    fn verifies_root_proxy_core_and_rejects_same_uid_core_even_with_idle_root_helper() {
+        let ok_ps = "  501 /Applications/TAG.app/Contents/MacOS/TAG\n    0 /Library/PrivilegedHelperTools/tag-mihomo\n";
+        assert!(check_proxy_core_uid_rows(ok_ps, "tag", 501).is_ok());
+
+        let bad_user_ps = "  501 /Users/tester/clash-verge/verge-mihomo\n";
+        assert_eq!(
+            check_proxy_core_uid_rows(bad_user_ps, "clash-verge", 501)
+                .unwrap_err()
+                .code,
+            "pf_external_core_not_root"
+        );
+
+        let mixed_idle_helper_and_user_core = "    0 /Library/PrivilegedHelperTools/io.clash.helper\n  501 /Applications/FlClash.app/Contents/Resources/FlClashCore\n";
+        assert_eq!(
+            check_proxy_core_uid_rows(mixed_idle_helper_and_user_core, "flclash", 501)
+                .unwrap_err()
+                .code,
+            "pf_external_core_not_root"
+        );
+    }
+
+    #[test]
+    fn parses_scutil_loopback_proxy_ports_and_rejects_launch_when_guard_paused() {
+        let scutil_sample = "\
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7891
+  SOCKSProxy : localhost
+}
+";
+        assert_eq!(
+            crate::managed_vpn::parse_scutil_loopback_proxy_ports(scutil_sample),
+            vec![7890, 7891]
+        );
+
+        let home = std::env::temp_dir().join(format!("cw-pf-paused-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&home).unwrap();
+        let store = StateStore::new(crate::storage::Paths::new(&home).unwrap());
+        let mut cfg = Config::default();
+        cfg.guard_enabled = false;
+        let err = ensure_pf_ready_for_native_launch(
+            &store,
+            &cfg,
+            LaunchTarget::ClaudeCli,
+            None,
+            1_800_000_000.0,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "pf_guard_disabled");
+
+        let receipt = emergency_release_pf_and_restore_all(&store, true).unwrap();
+        assert_eq!(receipt["status"], "ok");
+        assert_eq!(receipt["guard_paused"], true);
+        let reloaded = (crate::config_store::ConfigStore {
+            storage: store.clone(),
+        })
+        .load()
+        .unwrap();
+        assert!(!reloaded.guard_enabled);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn gateway_config_admin_upgrade_detects_changed_broker_engine_or_vpn_core_hashes() {
+        let cfg = agent_watch_system::launchd_gateway::GatewayInstallConfig {
+            schema_version: 1,
+            gateway_port: 1023,
+            engine_uid: 501,
+            engine_executable: "/Users/test/Library/Application Support/AgentWatch/runtime/watch-engine".into(),
+            engine_sha256: "a".repeat(64),
+            engine_cdhash: "b".repeat(40),
+            broker_sha256: "c".repeat(64),
+            broker_cdhash: "d".repeat(40),
+            vpn_core_sha256: Some("e".repeat(64)),
+        };
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("runtime/watch-engine".into(), "a".repeat(64));
+        files.insert("runtime/watch-gateway-broker".into(), "c".repeat(64));
+        files.insert("runtime/watch-vpn-core".into(), "e".repeat(64));
+        let mut rel = crate::update::Release {
+            version: "5.0.0".into(),
+            build: Some(600),
+            archive_url: "https://example.invalid/update.zip".into(),
+            archive_sha256: "1".repeat(64),
+            architecture: "arm64".into(),
+            files,
+        };
+        assert!(!crate::release_native::gateway_config_requires_admin_upgrade(&cfg, &rel));
+
+        rel.files.insert("runtime/watch-vpn-core".into(), "f".repeat(64));
+        assert!(crate::release_native::gateway_config_requires_admin_upgrade(&cfg, &rel));
+    }
+}

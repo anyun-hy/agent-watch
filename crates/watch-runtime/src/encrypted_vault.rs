@@ -54,23 +54,120 @@ fn master_key_path(store: &StateStore) -> PathBuf {
     container_root(store).join(".m0")
 }
 
+static CACHED_BROKER_MASTER_KEY: std::sync::OnceLock<
+    std::sync::Mutex<Option<(PathBuf, [u8; KEY_LEN])>>,
+> = std::sync::OnceLock::new();
+
+pub fn clear_cached_broker_master_key() {
+    if let Some(lock) = CACHED_BROKER_MASTER_KEY.get() {
+        if let Ok(mut guard) = lock.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn vault_has_existing_encrypted_blobs(store: &StateStore) -> bool {
+    fs::read_dir(blobs_dir(store)).ok().is_some_and(|entries| {
+        entries.flatten().any(|e| {
+            e.path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                == Some("dat")
+        })
+    })
+}
+
+fn try_load_broker_master_key(
+    store: &StateStore,
+    key_path: &Path,
+    pf_custody_active: bool,
+    local_missing: bool,
+    has_blobs: bool,
+) -> Option<[u8; KEY_LEN]> {
+    if !crate::pf_enforcer::is_real_process_user_home(&store.paths.home) {
+        return None;
+    }
+    if !pf_custody_active && !local_missing {
+        return None;
+    }
+    let cache = CACHED_BROKER_MASTER_KEY.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ref cached_home, key)) = *guard {
+            if cached_home == &store.paths.home {
+                return Some(key);
+            }
+        }
+    }
+    if !pf_custody_active && !(local_missing && has_blobs) {
+        return None;
+    }
+    let req = agent_watch_system::pf_broker::GatewayVaultRequest::AcquireMasterKey {
+        migrate_user_key_path: pf_custody_active
+            .then(|| key_path.to_str().map(str::to_owned))
+            .flatten(),
+        scrub_user_key: pf_custody_active,
+    };
+    for attempt in 0..3 {
+        if let Ok(resp) = agent_watch_system::launchd_gateway::send_gateway_vault_request(&req) {
+            if resp.ok {
+                if let Some(decoded) = resp
+                    .master_key_hex
+                    .as_deref()
+                    .and_then(agent_watch_system::pf_broker::decode_hex_32)
+                {
+                    if let Ok(mut guard) = cache.lock() {
+                        *guard = Some((store.paths.home.clone(), decoded));
+                    }
+                    return Some(decoded);
+                }
+            }
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+    }
+    None
+}
+
 fn load_or_init_keys(store: &StateStore) -> Result<DerivedKeys> {
     let root = container_root(store);
     store.private_dir(&root)?;
     store.private_dir(&blobs_dir(store))?;
     let key_path = master_key_path(store);
-    let raw_master = match store.read_bytes(&key_path, 64)? {
-        Some(bytes) if bytes.len() == KEY_LEN => {
-            let mut arr = [0u8; KEY_LEN];
-            arr.copy_from_slice(&bytes);
-            arr
-        }
-        _ => {
-            let mut fresh = [0u8; KEY_LEN];
-            getrandom::fill(&mut fresh)
-                .map_err(|_| vault_err("vault_rng_failed", "本地安全随机数生成失败"))?;
-            store.atomic_bytes(&key_path, &fresh, 0o600)?;
-            fresh
+    let pf_custody_active = (crate::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .ok()
+    .is_some_and(|c| c.enabled && c.guard_enabled && c.effective_network_backend().is_pf_kernel());
+    let local_missing = !key_path.is_file();
+    let has_blobs = vault_has_existing_encrypted_blobs(store);
+    let is_real_home = crate::pf_enforcer::is_real_process_user_home(&store.paths.home);
+
+    let raw_master = if let Some(broker_key) =
+        try_load_broker_master_key(store, &key_path, pf_custody_active, local_missing, has_blobs)
+    {
+        broker_key
+    } else {
+        match store.read_bytes(&key_path, 64)? {
+            Some(bytes) if bytes.len() == KEY_LEN => {
+                let mut arr = [0u8; KEY_LEN];
+                arr.copy_from_slice(&bytes);
+                arr
+            }
+            _ if (is_real_home && pf_custody_active) || has_blobs => {
+                return Err(vault_err(
+                    "vault_master_key_custodian_unavailable",
+                    "特权金库守护暂不可达且本地主密钥已托管，已拒绝生成新密钥覆盖既有加密存档",
+                ));
+            }
+            _ => {
+                let mut fresh = [0u8; KEY_LEN];
+                getrandom::fill(&mut fresh)
+                    .map_err(|_| vault_err("vault_rng_failed", "本地安全随机数生成失败"))?;
+                store.atomic_bytes(&key_path, &fresh, 0o600)?;
+                fresh
+            }
         }
     };
 
@@ -687,6 +784,34 @@ mod tests {
             fs::read(restored.join("Default/Local Storage/leveldb.ldb")).unwrap(),
             b"STATSIG_STABLE_ID_12345"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_master_key_with_existing_dat_blobs_fails_closed_without_generating_new_key() {
+        let root = std::env::temp_dir().join(format!("cw-evault-guard-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+
+        write_blob_json(&store, "claude:meta:A", &json!({ "email": "alice@example.com" })).unwrap();
+        assert!(vault_has_existing_encrypted_blobs(&store));
+
+        let m0 = master_key_path(&store);
+        let original_key = fs::read(&m0).unwrap();
+        fs::remove_file(&m0).unwrap();
+
+        let err = read_blob_json::<Value>(&store, "claude:meta:A").unwrap_err();
+        assert_eq!(err.code, "vault_master_key_custodian_unavailable");
+        assert!(!m0.exists(), "must never overwrite or invent a random .m0 when .dat blobs exist");
+
+        let write_err = write_blob_json(&store, "claude:meta:B", &json!({ "email": "bob@example.com" })).unwrap_err();
+        assert_eq!(write_err.code, "vault_master_key_custodian_unavailable");
+        assert!(!m0.exists());
+
+        store.atomic_bytes(&m0, &original_key, 0o600).unwrap();
+        let recovered: Value = read_blob_json(&store, "claude:meta:A").unwrap().unwrap();
+        assert_eq!(recovered["email"], "alice@example.com");
 
         let _ = fs::remove_dir_all(&root);
     }

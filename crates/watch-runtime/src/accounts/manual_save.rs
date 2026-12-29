@@ -1552,6 +1552,7 @@ fn copy_regular_tree_readonly(src: &Path, dst: &Path) -> Result<()> {
 pub fn ensure_claude_slot_cli_bucket_prepared(store: &StateStore, slot: &str) -> Result<PathBuf> {
     let target_slot_dir = claude_slot_config_dir(&store.paths.home, slot)
         .ok_or_else(|| err("invalid_account", "仅接受账号槽位 A、B、C 或 D"))?;
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &target_slot_dir);
     if slot != "A"
         && !claude_slot_a_config_dir(&store.paths.home)
             .join(".migrated_v1")
@@ -1791,25 +1792,30 @@ pub fn inspect_claude_slot_cli(
 ) -> ClaudeSlotCliReading {
     let mut slot_has_token = false;
     if let Some(slot_dir) = claude_slot_config_dir(&store.paths.home, slot) {
-        let cli_json = slot_dir.join(".claude.json");
-        let creds_file = slot_dir.join(".credentials.json");
-        let has_creds = store.guarded(&creds_file).is_ok()
-            && fs::metadata(&creds_file).is_ok_and(|m| m.is_file() && m.len() > 2);
-        slot_has_token = has_creds || probe_slot_cli_keychain_exists(store, &slot_dir);
-        if cli_json.is_file() && store.guarded(&cli_json).is_ok() {
-            if let Ok(Some(bytes)) = store.read_bytes(&cli_json, 2 * 1024 * 1024) {
-                if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
-                    return parse_cli_reading_from_json_value(&doc, slot_has_token);
+        let slot_frozen = fs::symlink_metadata(&slot_dir).is_ok_and(|m| m.uid() == 0);
+        if !slot_frozen {
+            let cli_json = slot_dir.join(".claude.json");
+            let creds_file = slot_dir.join(".credentials.json");
+            let has_creds = store.guarded(&creds_file).is_ok()
+                && fs::metadata(&creds_file).is_ok_and(|m| m.is_file() && m.len() > 2);
+            slot_has_token = has_creds || probe_slot_cli_keychain_exists(store, &slot_dir);
+            if cli_json.is_file() && store.guarded(&cli_json).is_ok() {
+                if let Ok(Some(bytes)) = store.read_bytes(&cli_json, 2 * 1024 * 1024) {
+                    if let Ok(doc) = serde_json::from_slice::<Value>(&bytes) {
+                        return parse_cli_reading_from_json_value(&doc, slot_has_token);
+                    }
                 }
+            } else if slot_has_token {
+                return ClaudeSlotCliReading {
+                    logged_in: true,
+                    has_token: true,
+                    ..Default::default()
+                };
             }
-        } else if slot_has_token {
-            return ClaudeSlotCliReading {
-                logged_in: true,
-                has_token: true,
-                ..Default::default()
-            };
+        } else {
+            slot_has_token = probe_slot_cli_keychain_exists(store, &slot_dir);
         }
-        if slot == "A" && !slot_dir.join(".migrated_v1").exists() {
+        if !slot_frozen && slot == "A" && !slot_dir.join(".migrated_v1").exists() {
             let outer = store.paths.home.join(".claude.json");
             if outer.is_file() && store.guarded(&outer).is_ok() {
                 if let Ok(Some(bytes)) = store.read_bytes(&outer, 2 * 1024 * 1024) {

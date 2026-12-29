@@ -373,11 +373,10 @@ fn install_mode<E: FixedCommandExecutor>(
             return Err(err("runtime_missing", "缺少原生运行组件校验项"));
         }
     }
-    if manifest["NetworkBackend"] == "seatbelt" && !hashes.contains_key("watch-sandbox-launcher") {
-        return Err(err("runtime_missing", "缺少沙盒启动组件校验项"));
-    }
-    if manifest["NetworkBackend"] == "seatbelt" && !hashes.contains_key("watch-gateway-broker") {
-        return Err(err("runtime_missing", "缺少系统托管网关组件校验项（安装运行组件不等于加载系统服务）"));
+    if matches!(manifest["NetworkBackend"].as_str(), Some("pf_kernel" | "seatbelt"))
+        && !hashes.contains_key("watch-gateway-broker")
+    {
+        return Err(err("runtime_missing", "缺少系统特权守护组件校验项（安装运行组件不等于加载系统服务）"));
     }
     let stage = store
         .paths
@@ -401,11 +400,7 @@ fn install_mode<E: FixedCommandExecutor>(
             store.atomic_bytes(
                 &stage.join(rel),
                 &bytes,
-                if COMPONENTS.contains(&name.as_str())
-                    || name == "watch-sandbox-launcher"
-                    || name == "watch-gateway-broker"
-                    || name == "ControlledEntry"
-                {
+                if COMPONENTS.contains(&name.as_str()) || name == "watch-gateway-broker" {
                     0o700
                 } else {
                     0o600

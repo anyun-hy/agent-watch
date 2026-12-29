@@ -16,7 +16,7 @@ struct RuntimeVersionMismatch: Equatable {
         let target = "\(appVersion) (Build \(appBuild))"
         if let rv = runtimeVersion, !rv.isEmpty {
             let rb = runtimeBuild.map { " (Build \($0))" } ?? ""
-            return "应用已更新至 \(target)，但后台采集与 Seatbelt 网关仍为 \(rv)\(rb)。"
+            return "应用已更新至 \(target)，但后台采集与 PF 内核特权守护仍为 \(rv)\(rb)。"
         }
         return "应用已更新至 \(target)，但后台运行组件版本较旧或不完整，建议立即同步。"
     }
@@ -45,7 +45,15 @@ enum RuntimeVersionSync {
         }
         let runtime = readDirectoryIdentity(directory: runtimeDir)
         if let runtime, identitiesMatch(app: app, runtime: runtime) {
-            return nil
+            if isPrivilegedBrokerSynced(bundle: bundle) {
+                return nil
+            }
+            return RuntimeVersionMismatch(
+                appVersion: app.version,
+                appBuild: app.build,
+                runtimeVersion: nil,
+                runtimeBuild: nil
+            )
         }
         return RuntimeVersionMismatch(
             appVersion: app.version,
@@ -53,6 +61,40 @@ enum RuntimeVersionSync {
             runtimeVersion: runtime?.version,
             runtimeBuild: runtime?.build
         )
+    }
+
+    static func isPrivilegedBrokerSynced(
+        bundle: Bundle = .main,
+        brokerConfigPath: String = "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/config.json"
+    ) -> Bool {
+        guard let plistURL = bundle.url(forResource: "BuildInfo", withExtension: "plist"),
+              let plistData = try? Data(contentsOf: plistURL), plistData.count <= 64 * 1024,
+              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] else {
+            return true
+        }
+        guard let cfgData = try? Data(contentsOf: URL(fileURLWithPath: brokerConfigPath)),
+              cfgData.count <= 32 * 1024,
+              let cfg = try? JSONSerialization.jsonObject(with: cfgData) as? [String: Any] else {
+            return false
+        }
+        let runtimeHashes = plist["RuntimeHashes"] as? [String: Any]
+        if let expectedBroker = nonEmptyString(runtimeHashes?["watch-gateway-broker"]),
+           let installedBroker = nonEmptyString(cfg["broker_sha256"]),
+           expectedBroker.lowercased() != installedBroker.lowercased() {
+            return false
+        }
+        if let expectedEngine = nonEmptyString(runtimeHashes?["watch-engine"]),
+           let installedEngine = nonEmptyString(cfg["engine_sha256"]),
+           expectedEngine.lowercased() != installedEngine.lowercased() {
+            return false
+        }
+        if let expectedVpnCore = nonEmptyString(plist["ManagedVpnCoreHash"]) {
+            guard let installedVpnCore = nonEmptyString(cfg["vpn_core_sha256"]),
+                  expectedVpnCore.lowercased() == installedVpnCore.lowercased() else {
+                return false
+            }
+        }
+        return true
     }
 
     static func identitiesMatch(app: Identity, runtime: Identity) -> Bool {

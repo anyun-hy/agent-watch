@@ -74,6 +74,7 @@ def production_models() -> str:
         (SWITCHER, "EnvironmentTagEvidence"),
         (SWITCHER, "EnvironmentRulesEvidence"),
         (SWITCHER, "EnvironmentLocalFacts"),
+        (SWITCHER, "EnvironmentAsnFacts"),
         (SWITCHER, "EnvironmentTraceFacts"),
         (SWITCHER, "EnvironmentGeoFacts"),
         (SWITCHER, "EnvironmentOnlineFacts"),
@@ -208,11 +209,11 @@ struct RustSwiftReceiptContract {
             terminated_flows_count: 0,
             blocked_new_connections: 0,
             updated_at: 1000.0,
-            backend: "seatbelt",
+            backend: "pf_kernel",
             vpn_epoch: VpnEpochModel(observer_boot_id: "vpn-1", change_generation: 3),
             coverage_scope: BackendCoverageScopeModel(
-                backend: "seatbelt",
-                configured_entries: ["claude-cli"],
+                backend: "pf_kernel",
+                configured_entries: ["claude"],
                 protected_pids: [1001],
                 unprotected_pids: [2002],
                 uncovered_boundaries: ["unmanaged_existing_processes"],
@@ -321,15 +322,15 @@ struct RustSwiftReceiptContract {
             terminated_flows_count: 4,
             blocked_new_connections: 1,
             updated_at: 1007.0,
-            backend: "seatbelt",
-            coverage_scope: BackendCoverageScopeModel(backend:"seatbelt", configured_entries:["claude"], protected_pids:[1001], unprotected_pids:[], uncovered_boundaries:[], server_identity_verified:true, gateway_endpoint_protection_verified:true, gateway_endpoint_protection_method:"fixture")
+            backend: "pf_kernel",
+            coverage_scope: BackendCoverageScopeModel(backend:"pf_kernel", configured_entries:["claude"], protected_pids:[1001], unprotected_pids:[], uncovered_boundaries:[], server_identity_verified:true, gateway_endpoint_protection_verified:true, gateway_endpoint_protection_method:"fixture")
         )
         require(blockedConfirmed.isConfirmedFlowBlocked == true, "U01: current identity and coverage with an applied blocking receipt must report isConfirmedFlowBlocked")
 
         // Verify VpnSupervisionSnapshotModel diffs & unknown/stale reasons
         let vpnSnap = VpnSupervisionSnapshotModel(
             captured_at: 1007.0,
-            network_backend: "seatbelt",
+            network_backend: "pf_kernel",
             requires_migration: false,
             expectation: VpnExpectationModel(configured: true, proxy_mode: "tag", proxy_url: "http://127.0.0.1:7890", proxy_group: "TAG", expected_node: "JP-01"),
             unavailable_reason: nil,

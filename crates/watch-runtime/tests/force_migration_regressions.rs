@@ -222,8 +222,8 @@ fn fresh_new_install_schema2_defaults_save_cleanly_while_forged_partial_markers_
         forged
             .store
             .save(json!({
-                "schema": 2,
-                "network_backend": "seatbelt",
+                "schema": 3,
+                "network_backend": "pf_kernel",
                 "gpt_close_ip": "force",
                 "gpt_force_approved_v1": ["gpt_close_ip"]
             }))
@@ -237,7 +237,7 @@ fn fresh_new_install_schema2_defaults_save_cleanly_while_forged_partial_markers_
         .store
         .save(Config::default_for_new_install().value().unwrap())
         .unwrap();
-    assert_eq!(saved.schema, 2);
+    assert_eq!(saved.schema, 3);
     assert_eq!(saved.close_action("egress_ip_changed", Provider::Codex), "force");
     assert_eq!(saved.close_action("egress_country_changed", Provider::Chatgpt), "force");
     assert_eq!(saved.close_action("egress_ip_changed", Provider::Claude), "force");

@@ -1047,7 +1047,17 @@ impl Controller {
             ));
         }
         Self::require_launch_backend(system)?;
-        let (cli_audit, cli_egress) = self.observation_audit(system, &owner, None)?;
+        let env_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let explicit_cli_slot = (target == agent_watch_core::processes::LaunchTarget::AntigravityCli)
+            .then(|| {
+                crate::accounts::antigravity::resolve_isolated_cli_slot_from_env_home(
+                    &self.storage.paths.home,
+                    env_home.as_deref(),
+                )
+            })
+            .flatten();
+        let (cli_audit, cli_egress) =
+            self.observation_audit(system, &owner, explicit_cli_slot.as_deref())?;
         system.prepare_cli()?;
         if let Some(code) = system.cli_interrupted() {
             return Ok(CliOutcome {

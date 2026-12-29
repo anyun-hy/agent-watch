@@ -23,12 +23,12 @@ fn rust_monitor_coverage_snapshot_and_events_match_wire_contract() {
     let mut supervisor = ChannelSupervisor::new_with_config(store.clone(), agent_watch_core::config::Config::default_for_new_install(), None, None, None).unwrap();
     let at = 1_790_000_000.;
     let scope = BackendCoverageScope {
-        backend: NetworkBackendKind::Seatbelt,
-        configured_entries: vec!["claude-cli".into()],
+        backend: NetworkBackendKind::PfKernel,
+        configured_entries: vec!["claude".into()],
         protected_pids: vec![4101], unprotected_pids: vec![4102],
-        uncovered_boundaries: vec!["unmanaged_existing_processes".into(), "direct_launch_outside_controlled_entry".into()],
-        server_identity_verified: false, gateway_endpoint_protection_verified: true,
-        gateway_endpoint_protection_method: Some("system_launchd_socket".into()),
+        uncovered_boundaries: vec![],
+        server_identity_verified: true, gateway_endpoint_protection_verified: true,
+        gateway_endpoint_protection_method: Some("xnu_pf_dual_anchor_broker_verified".into()),
     };
     supervisor.set_family_coverage_scope("claude", Some(scope.clone()), at);
     supervisor.set_family_unmanaged_pids("claude", vec![4102], at);

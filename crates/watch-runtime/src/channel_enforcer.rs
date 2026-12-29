@@ -529,6 +529,10 @@ struct EnforcerInner {
     boot_id: String,
     backend: NetworkBackendKind,
     sandbox_ready: bool,
+    pf_kernel_ready: bool,
+    pf_broker_managed: bool,
+    pf_cutoff_mode: agent_watch_core::pf_policy::PfCutoffMode,
+    pf_vpn_utun: Option<String>,
     local_proxy_ready: bool,
     interception_active: bool,
     direct_fallback_blocked: bool,
@@ -636,8 +640,12 @@ impl LocalTunnelEnforcer {
             inner: Arc::new(Mutex::new(EnforcerInner {
                 lease_watchdog: None,
                 boot_id: boot_id.into(),
-                backend: NetworkBackendKind::Seatbelt,
+                backend: NetworkBackendKind::PfKernel,
                 sandbox_ready: false,
+                pf_kernel_ready: false,
+                pf_broker_managed: false,
+                pf_cutoff_mode: agent_watch_core::pf_policy::PfCutoffMode::Permitted,
+                pf_vpn_utun: None,
                 local_proxy_ready: false,
                 interception_active: false,
                 direct_fallback_blocked: false,
@@ -692,62 +700,284 @@ impl LocalTunnelEnforcer {
         Ok(self.lock()?.sandbox_ready)
     }
 
-    /// Configures Seatbelt (`nono`) sandbox backend state without pretending
-    /// that processes outside controlled launches are protected.
-    pub fn configure_seatbelt_backend(&self, sandbox_ready: bool, now: f64) -> Result<String> {
+    pub fn configure_seatbelt_backend(&self, ready: bool, now: f64) -> Result<String> {
         let mut guard = self.lock()?;
         let now = guard.execution_now(|| now);
-        guard.backend = NetworkBackendKind::Seatbelt;
-        guard.sandbox_ready = sandbox_ready;
-        guard.interception_active = sandbox_ready && guard.local_proxy_ready;
-        guard.direct_fallback_blocked = sandbox_ready;
+        guard.backend = NetworkBackendKind::PfKernel;
+        guard.pf_kernel_ready = ready;
+        guard.sandbox_ready = false;
+        guard.interception_active = ready;
+        guard.direct_fallback_blocked = ready;
         guard.seed_wall_clock(now);
-        if sandbox_ready && guard.local_proxy_ready {
+        if ready {
             guard.activation_error_code = None;
-        } else if !sandbox_ready && guard.activation_error_code.is_none() {
-            guard.activation_error_code = Some("sandbox_backend_not_ready".into());
+        } else if guard.activation_error_code.is_none() {
+            guard.activation_error_code = Some("pf_kernel_backend_not_ready".into());
         }
         Ok(guard.boot_id.clone())
     }
 
-    /// Production Seatbelt (`nono`) backend gate: evaluates `SandboxGatewayIdentityReport::can_enable_production_backend()`
-    /// and keeps `sandbox_ready = false` (recording the exact blocker code such as `gateway_server_identity_unverified_i03`)
-    /// whenever any of `I01`–`I04` is unverified.
-    pub fn configure_seatbelt_backend_with_identity_gate(
-        &self,
-        report: &crate::sandbox_launch::SandboxGatewayIdentityReport,
-        now: f64,
-    ) -> Result<bool> {
-        let can_enable = report.can_enable_production_backend();
-        let mut guard = self.lock()?;
-        let now = guard.execution_now(|| now);
-        guard.backend = NetworkBackendKind::Seatbelt;
-        guard.sandbox_ready = can_enable;
-        guard.interception_active = can_enable && guard.local_proxy_ready;
-        guard.direct_fallback_blocked = can_enable;
-        guard.seed_wall_clock(now);
-        if can_enable && guard.local_proxy_ready {
-            guard.activation_error_code = None;
-        } else if !can_enable {
-            guard.activation_error_code = Some(
-                report
-                    .blocker_code
-                    .clone()
-                    .unwrap_or_else(|| "sandbox_identity_gate_blocked".into()),
-            );
-        }
-        Ok(can_enable)
+    pub fn pf_kernel_ready(&self) -> Result<bool> {
+        Ok(self.lock()?.pf_kernel_ready)
     }
 
-    /// Sets up an in-memory executor fixture. Production strict mode must use
-    /// the verified Seatbelt identity gate and a real listener instead.
+    pub fn set_pf_broker_managed(&self, managed: bool) {
+        if let Ok(mut guard) = self.lock() {
+            guard.pf_broker_managed = managed;
+        }
+    }
+
+    /// Deterministically disarms XNU Kernel PF anchors, unfreezes all managed account
+    /// slot directories, and transitions the executor out of armed interception when
+    /// user protection (`enabled` or `guard_enabled`) is toggled off.
+    pub fn disarm_pf_kernel_backend(
+        &self,
+        store: &crate::storage::StateStore,
+        now: f64,
+    ) -> Result<()> {
+        {
+            let mut guard = self.lock()?;
+            let now = guard.execution_now(|| now);
+            guard.backend = NetworkBackendKind::PfKernel;
+            guard.pf_broker_managed = false;
+            guard.pf_kernel_ready = false;
+            guard.sandbox_ready = false;
+            guard.interception_active = false;
+            guard.direct_fallback_blocked = false;
+            guard.pf_cutoff_mode = agent_watch_core::pf_policy::PfCutoffMode::Permitted;
+            guard.pf_vpn_utun = None;
+            guard.activation_error_code = Some("guard_disabled".into());
+            guard.seed_wall_clock(now);
+        }
+        crate::pf_enforcer::unfreeze_all_slots_temporarily_for_switch(store);
+        let _ = crate::pf_enforcer::release_pf_anchors_with_retry();
+        Ok(())
+    }
+
+    /// Synchronizes XNU Kernel PF dual-anchor protection (`000.watchpanel.cutoff` + `005.watchpanel.nic`)
+    /// through the authenticated root `watch-gateway-broker` and updates live executor state.
+    pub fn configure_pf_kernel_backend(
+        &self,
+        store: &crate::storage::StateStore,
+        config: &agent_watch_core::config::Config,
+        claim_lease: bool,
+        now: f64,
+    ) -> Result<bool> {
+        let desired_cutoff = {
+            let mut guard = self.lock()?;
+            Self::desired_pf_cutoff_locked(&mut guard)
+        };
+        let sync_res = crate::pf_enforcer::inspect_or_heal_pf_anchors(
+            store,
+            config,
+            desired_cutoff,
+            claim_lease,
+            now,
+        );
+        let (outcome, refreshed_receipts) = {
+            let mut guard = self.lock()?;
+            let now = guard.execution_now(|| now);
+            guard.backend = NetworkBackendKind::PfKernel;
+            guard.pf_broker_managed = true;
+            guard.sandbox_ready = false;
+            guard.seed_wall_clock(now);
+            match sync_res {
+                Ok(receipt) => {
+                    guard.pf_kernel_ready = receipt.armed;
+                    guard.pf_cutoff_mode = receipt.cutoff_mode;
+                    guard.pf_vpn_utun = receipt.vpn_utun;
+                    guard.interception_active = receipt.armed;
+                    guard.direct_fallback_blocked = receipt.armed;
+                    guard.upstream_healthy = receipt.tunnel_ready;
+                    guard.activation_error_code = receipt.prerequisite_error.clone();
+                    let mut receipts = Vec::new();
+                    if receipt.armed {
+                        let fam_keys: Vec<String> = guard.families.keys().cloned().collect();
+                        for fam in fam_keys {
+                            let should_republish =
+                                if let Some(st) = guard.families.get_mut(&fam) {
+                                    if st.enforcement_state == ChannelEnforcementState::Failed {
+                                        st.last_error_code = receipt.prerequisite_error.clone();
+                                        if let Some(ref cmd) = st.command {
+                                            let (eff, _) = cmd.permit.effective_state_with_clock(
+                                                now,
+                                                None,
+                                                false,
+                                                &cmd.policy_version,
+                                            );
+                                            st.enforcement_state = match eff {
+                                                ChannelPermitState::Permitted
+                                                    if receipt.tunnel_ready
+                                                        && st.local_revoke_reason.is_none() =>
+                                                {
+                                                    ChannelEnforcementState::Forwarding
+                                                }
+                                                ChannelPermitState::PendingVerification
+                                                    if st.active_flows.is_empty() =>
+                                                {
+                                                    ChannelEnforcementState::PendingVerification
+                                                }
+                                                _ => ChannelEnforcementState::Blocked,
+                                            };
+                                        } else {
+                                            st.enforcement_state =
+                                                ChannelEnforcementState::PendingVerification;
+                                        }
+                                        st.last_updated_at = now;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                };
+                            if should_republish {
+                                if let Ok(r) = Self::build_receipt_locked(&guard, &fam, now) {
+                                    receipts.push(r);
+                                }
+                            }
+                        }
+                    }
+                    (Ok(receipt.armed && receipt.tunnel_ready), receipts)
+                }
+                Err(err) => {
+                    guard.pf_kernel_ready = false;
+                    guard.interception_active = false;
+                    guard.direct_fallback_blocked = false;
+                    guard.activation_error_code = Some(err.code);
+                    (Ok(false), Vec::new())
+                }
+            }
+        };
+        for r in &refreshed_receipts {
+            let _ = self.publish_current_receipt(r);
+        }
+        outcome
+    }
+
+    fn desired_pf_cutoff_locked(guard: &mut EnforcerInner) -> agent_watch_core::pf_policy::PfCutoffMode {
+        use agent_watch_core::pf_policy::PfCutoffMode;
+        let hold_active = guard.active_transition_hold_reason().is_some();
+        let family_has_live_members = |st: &FamilyEnforcerState| {
+            !st.active_flows.is_empty()
+                || st.command.as_ref().is_some_and(|c| {
+                    !c.allowed_processes.is_empty() || !c.permit.members.is_empty()
+                })
+        };
+        if !guard.families.values().any(&family_has_live_members) {
+            return if hold_active {
+                PfCutoffMode::TransientFreeze
+            } else {
+                PfCutoffMode::Permitted
+            };
+        }
+        if !guard.upstream_healthy {
+            return PfCutoffMode::HardCutoff;
+        }
+        let any_active_revoked = guard
+            .families
+            .values()
+            .filter(|st| family_has_live_members(st))
+            .any(|st| {
+                st.local_revoke_reason.is_some()
+                    || matches!(
+                        st.enforcement_state,
+                        ChannelEnforcementState::Disconnecting | ChannelEnforcementState::Blocked
+                    )
+                    || st
+                        .command
+                        .as_ref()
+                        .is_some_and(|c| c.permit.state == ChannelPermitState::Revoked)
+            });
+        let any_active_pending = guard
+            .families
+            .values()
+            .filter(|st| family_has_live_members(st))
+            .any(|st| {
+                matches!(
+                    st.enforcement_state,
+                    ChannelEnforcementState::PendingVerification
+                ) || st.command.as_ref().is_some_and(|c| {
+                    c.permit.state == ChannelPermitState::PendingVerification
+                })
+            });
+        if any_active_revoked {
+            PfCutoffMode::HardCutoff
+        } else if any_active_pending || hold_active {
+            PfCutoffMode::TransientFreeze
+        } else {
+            PfCutoffMode::Permitted
+        }
+    }
+
+    fn sync_pf_cutoff_if_needed(&self, now: f64) {
+        let current_route_utun = crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces()
+            .ok()
+            .and_then(|(u, _)| u);
+        let maybe_sync = {
+            let Ok(mut guard) = self.lock() else {
+                return;
+            };
+            if guard.backend != NetworkBackendKind::PfKernel || !guard.pf_broker_managed {
+                return;
+            }
+            let Some(store) = guard.event_store.clone() else {
+                return;
+            };
+            let desired = Self::desired_pf_cutoff_locked(&mut guard);
+            let utun_matches = match (&guard.pf_vpn_utun, &current_route_utun) {
+                (Some(prev), Some(curr)) => prev == curr,
+                (None, Some(_)) if desired == agent_watch_core::pf_policy::PfCutoffMode::Permitted => false,
+                _ => true,
+            };
+            if guard.pf_kernel_ready && guard.pf_cutoff_mode == desired && utun_matches {
+                None
+            } else {
+                Some((store, desired))
+            }
+        };
+        let Some((store, desired)) = maybe_sync else {
+            return;
+        };
+        let sync_outcome = (crate::config_store::ConfigStore {
+            storage: store.clone(),
+        })
+        .load()
+        .and_then(|cfg| crate::pf_enforcer::sync_pf_anchors_via_broker(&store, &cfg, desired, false, now));
+
+        if let Ok(mut guard) = self.lock() {
+            if guard.backend == NetworkBackendKind::PfKernel {
+                match sync_outcome {
+                    Ok(receipt) => {
+                        guard.pf_kernel_ready = receipt.armed;
+                        guard.pf_cutoff_mode = receipt.cutoff_mode;
+                        guard.pf_vpn_utun = receipt.vpn_utun;
+                        guard.interception_active = receipt.armed;
+                        guard.direct_fallback_blocked = receipt.armed;
+                        guard.upstream_healthy = receipt.tunnel_ready;
+                        guard.activation_error_code = receipt.prerequisite_error;
+                    }
+                    Err(err) => {
+                        guard.pf_kernel_ready = false;
+                        guard.interception_active = false;
+                        guard.direct_fallback_blocked = false;
+                        guard.activation_error_code = Some(err.code);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn activate_interception(&self, now: f64) -> Result<String> {
         let mut guard = self.lock()?;
         if guard.strict_peer_verification {
-            return Err(CoreError::new("fixture_activation_forbidden", "生产执行器必须使用受控启动与网关身份核验"));
+            return Err(CoreError::new("fixture_activation_forbidden", "生产执行器必须使用 PF 内核特权守护核验"));
         }
         let now = guard.execution_now(|| now);
-        guard.sandbox_ready = true;
+        guard.backend = NetworkBackendKind::PfKernel;
+        guard.pf_kernel_ready = true;
+        guard.pf_broker_managed = false;
+        guard.sandbox_ready = false;
         guard.local_proxy_ready = true;
         guard.interception_active = true;
         guard.direct_fallback_blocked = true;
@@ -987,12 +1217,23 @@ impl LocalTunnelEnforcer {
                 }
             }
         }
+        if guard.backend == NetworkBackendKind::PfKernel {
+            drop(guard);
+            self.sync_pf_cutoff_if_needed(now);
+            return Ok(cut);
+        }
         Ok(cut)
     }
 
     pub fn clear_transition_hold(&self) -> Result<()> {
-        let mut guard = self.lock()?;
-        guard.transition_hold = None;
+        let is_pf = {
+            let mut guard = self.lock()?;
+            guard.transition_hold = None;
+            guard.backend == NetworkBackendKind::PfKernel
+        };
+        if is_pf {
+            self.sync_pf_cutoff_if_needed(crate::native::now());
+        }
         Ok(())
     }
 
@@ -1212,22 +1453,29 @@ impl LocalTunnelEnforcer {
     /// `Disconnecting` while flows are closing, never jumping straight to
     /// `Blocked` before termination is confirmed).
     pub fn mark_upstream_unhealthy(&self, now: f64) -> Result<Vec<String>> {
-        let (closing_flows, receipts) = {
+        let (closing_flows, families, is_pf, exec_now) = {
             let mut guard = self.lock()?;
             let now = guard.execution_now(|| now);
             guard.upstream_healthy = false;
+            let is_pf = guard.backend == NetworkBackendKind::PfKernel;
             let families: Vec<String> = guard.families.keys().cloned().collect();
             let mut closing_flows = Vec::new();
-            let mut receipts = Vec::new();
-            for family in families {
+            for family in &families {
                 let ids =
-                    Self::begin_autonomous_revoke_locked(&mut guard, &family, "tag_upstream_unhealthy", now);
+                    Self::begin_autonomous_revoke_locked(&mut guard, family, "tag_upstream_unhealthy", now);
                 closing_flows.extend(ids);
-                if let Ok(r) = Self::build_receipt_locked(&guard, &family, now) {
-                    receipts.push(r);
-                }
             }
-            (closing_flows, receipts)
+            (closing_flows, families, is_pf, now)
+        };
+        if is_pf {
+            self.sync_pf_cutoff_if_needed(exec_now);
+        }
+        let receipts: Vec<ChannelEnforcementReceipt> = {
+            let guard = self.lock()?;
+            families
+                .iter()
+                .filter_map(|family| Self::build_receipt_locked(&guard, family, exec_now).ok())
+                .collect()
         };
         for r in &receipts {
             self.publish_current_receipt(r)?;
@@ -1236,8 +1484,14 @@ impl LocalTunnelEnforcer {
     }
 
     pub fn mark_upstream_healthy(&self) -> Result<()> {
-        let mut guard = self.lock()?;
-        guard.upstream_healthy = true;
+        let is_pf = {
+            let mut guard = self.lock()?;
+            guard.upstream_healthy = true;
+            guard.backend == NetworkBackendKind::PfKernel
+        };
+        if is_pf {
+            self.sync_pf_cutoff_if_needed(crate::native::now());
+        }
         Ok(())
     }
 
@@ -1245,18 +1499,29 @@ impl LocalTunnelEnforcer {
     /// immediately blocks new connections and closes all active flows for `family` while
     /// keeping the supervised processes alive.
     pub fn revoke_family(&self, family: &str, reason: &str, now: f64) -> Result<Option<ChannelEnforcementReceipt>> {
-        let receipt = {
+        let (already_same, is_pf, exec_now) = {
             let mut guard = self.lock()?;
             let now = guard.execution_now(|| now);
             let Some(state) = guard.families.get(family) else {
                 return Ok(None);
             };
             if state.local_revoke_reason.as_deref() == Some(reason) {
-                return Self::build_receipt_locked(&guard, family, now).map(Some);
+                (true, guard.backend == NetworkBackendKind::PfKernel, now)
+            } else {
+                Self::begin_autonomous_revoke_locked(&mut guard, family, reason, now);
+                (false, guard.backend == NetworkBackendKind::PfKernel, now)
             }
-            Self::begin_autonomous_revoke_locked(&mut guard, family, reason, now);
-            Self::build_receipt_locked(&guard, family, now)?
         };
+        if !already_same && is_pf {
+            self.sync_pf_cutoff_if_needed(exec_now);
+        }
+        let receipt = {
+            let guard = self.lock()?;
+            Self::build_receipt_locked(&guard, family, exec_now)?
+        };
+        if already_same {
+            return Ok(Some(receipt));
+        }
         let receipt = self.publish_current_receipt(&receipt)?;
         Ok(Some(receipt))
     }
@@ -3182,7 +3447,7 @@ impl LocalTunnelEnforcer {
             let post_dial_now = guard.execution_now(|| dial_checked_at + dial_started_at.elapsed().as_secs_f64());
             let post_hold_reason = guard.active_transition_hold_reason();
             let interception_ok = guard.interception_active && guard.direct_fallback_blocked
-                && guard.sandbox_ready;
+                && (guard.pf_kernel_ready || guard.sandbox_ready);
             let upstream_ok = guard.upstream_healthy;
             let last_wall = guard.last_wall_now;
             let strict = guard.strict_peer_verification;
@@ -3336,6 +3601,7 @@ impl LocalTunnelEnforcer {
                     let Ok(mut guard) = enforcer.lock() else { return; };
                     let mut emitted = Vec::new();
                     let mut wait = None;
+                    let mut pf_sync_now = None;
                     let started = Instant::now();
                     if guard.next_deadline().is_some() {
                         let now = guard.execution_now(&mut clock);
@@ -3343,9 +3609,15 @@ impl LocalTunnelEnforcer {
                         if let Ok(mut timeouts) = Self::check_disconnect_timeouts_locked(&mut guard, now) {
                             emitted.append(&mut timeouts);
                         }
+                        if !emitted.is_empty() && guard.backend == NetworkBackendKind::PfKernel {
+                            pf_sync_now = Some(now);
+                        }
                         wait = guard.next_deadline().and_then(|at| Duration::try_from_secs_f64((at - now).max(0.)).ok());
                     }
                     drop(guard);
+                    if let Some(sync_at) = pf_sync_now {
+                        enforcer.sync_pf_cutoff_if_needed(sync_at);
+                    }
                     for receipt in emitted {
                         let _ = enforcer.publish_current_receipt(&receipt);
                     }
@@ -3545,25 +3817,22 @@ impl LocalTunnelEnforcer {
             coverage_scope: cmd.permit.coverage_scope.clone(),
             sandbox_ready: guard.sandbox_ready,
         };
-        {
-            receipt.backend = NetworkBackendKind::Seatbelt;
-            receipt.system_extension_active = false;
-            receipt.sandbox_ready = guard.sandbox_ready;
-            receipt.interception_active = guard.interception_active && guard.sandbox_ready && guard.local_proxy_ready;
-            receipt.direct_fallback_blocked = guard.direct_fallback_blocked && guard.sandbox_ready;
-            if !receipt.interception_active || !receipt.direct_fallback_blocked {
-                receipt.enforcement_state = ChannelEnforcementState::Failed;
-                receipt.new_connections_blocked = false;
-                if receipt.error_code.is_none() {
-                    receipt.error_code = Some(
-                        if !guard.sandbox_ready {
-                            "sandbox_backend_not_ready"
-                        } else {
-                            "local_proxy_not_ready"
-                        }
-                        .into(),
-                    );
-                }
+        receipt.backend = NetworkBackendKind::PfKernel;
+        receipt.system_extension_active = false;
+        receipt.sandbox_ready = false;
+        receipt.local_proxy_ready = false;
+        receipt.interception_active = guard.interception_active && guard.pf_kernel_ready;
+        receipt.direct_fallback_blocked = guard.direct_fallback_blocked && guard.pf_kernel_ready;
+        if !receipt.interception_active || !receipt.direct_fallback_blocked {
+            receipt.enforcement_state = ChannelEnforcementState::Failed;
+            receipt.new_connections_blocked = false;
+            if receipt.error_code.is_none() {
+                receipt.error_code = Some(
+                    guard
+                        .activation_error_code
+                        .clone()
+                        .unwrap_or_else(|| "pf_kernel_backend_not_ready".into()),
+                );
             }
         }
         Ok(receipt)
@@ -3730,6 +3999,12 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
 
     fn is_ready(&self) -> Result<bool> {
         let guard = self.lock()?;
+        if guard.backend == NetworkBackendKind::PfKernel {
+            return Ok(guard.interception_active
+                && guard.direct_fallback_blocked
+                && guard.pf_kernel_ready
+                && guard.upstream_healthy);
+        }
         let backend_ready = guard.sandbox_ready;
         Ok(guard.interception_active
             && guard.direct_fallback_blocked
@@ -3743,8 +4018,8 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
         command: &ChannelEnforcementCommand,
         now: f64,
     ) -> Result<ChannelEnforcementReceipt> {
-        if !command.permit.backend.is_sandbox() {
-            return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展命令不能在 Seatbelt 网关执行"));
+        if !command.permit.backend.is_supported() {
+            return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展命令不能在当前受控通道执行"));
         }
         if !command.policy_version.valid() || !command.permit.policy_version.valid() {
             return Err(CoreError::new(
@@ -3758,7 +4033,7 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                 "命令策略版本与许可策略版本不一致，已拒绝",
             ));
         }
-        let (receipt, event_store, flushed_summary) = {
+        let (exec_now, event_store, flushed_summary, is_pf_cmd) = {
             let mut guard = self.lock()?;
             let mut flushed_summary = None;
 
@@ -3942,6 +4217,13 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
                             .take()
                             .map(|w| (command.family.clone(), w.into_summary(now), now));
                     }
+                } else if effective_state == ChannelPermitState::PendingVerification
+                    && !has_active_flows
+                {
+                    if let Some(state) = guard.families.get_mut(&command.family) {
+                        state.enforcement_state = ChannelEnforcementState::PendingVerification;
+                        state.last_error_code = None;
+                    }
                 } else {
                     Self::begin_revoke_locked(&mut guard, &command.family, revocation_reason, now);
                 }
@@ -3984,10 +4266,18 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
             }
             guard.wake_lease_watchdog();
             let event_store = guard.event_store.clone();
-            let receipt = Self::build_receipt_locked(&guard, &command.family, now)?;
-            (receipt, event_store, flushed_summary)
+            let is_pf_cmd =
+                command.permit.backend == NetworkBackendKind::PfKernel || guard.backend == NetworkBackendKind::PfKernel;
+            (now, event_store, flushed_summary, is_pf_cmd)
         };
         Self::emit_gateway_block_summary(event_store.as_ref(), flushed_summary);
+        if is_pf_cmd {
+            self.sync_pf_cutoff_if_needed(exec_now);
+        }
+        let receipt = {
+            let guard = self.lock()?;
+            Self::build_receipt_locked(&guard, &command.family, exec_now)?
+        };
         // The caller ingests this result inline. Only autonomous executor
         // transitions go through the event sink.
         Ok(receipt)
@@ -4012,9 +4302,22 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
         now: f64,
         woke_from_sleep: bool,
     ) -> Result<Vec<ChannelEnforcementReceipt>> {
-        let mut guard = self.lock()?;
-        let now = guard.execution_now(|| now);
-        Self::enforce_active_deadlines_locked(&mut guard, now, woke_from_sleep)
+        let (mut receipts, is_pf, exec_now) = {
+            let mut guard = self.lock()?;
+            let now = guard.execution_now(|| now);
+            let is_pf = guard.backend == NetworkBackendKind::PfKernel;
+            let initial = Self::enforce_active_deadlines_locked(&mut guard, now, woke_from_sleep)?;
+            (initial, is_pf, now)
+        };
+        if is_pf && !receipts.is_empty() {
+            self.sync_pf_cutoff_if_needed(exec_now);
+            let guard = self.lock()?;
+            receipts = receipts
+                .into_iter()
+                .filter_map(|r| Self::build_receipt_locked(&guard, &r.family, exec_now).ok())
+                .collect();
+        }
+        Ok(receipts)
     }
 
     fn local_proxy_port(&self) -> Option<u16> {
@@ -4134,28 +4437,38 @@ impl LocalTunnelEnforcer {
         hops
     }
 
-    /// Reports only the controlled-instance network boundary; no system-wide capture is claimed.
     pub fn publish_protocol_coverage(&self, store: &crate::storage::StateStore) -> Result<()> {
         let _lock = store.lock("channel-protocol-coverage", None)?;
         store.atomic_json(&store.paths.watch().join("state/channel-protocol-coverage.json"), &self.protocol_coverage_boundaries())
     }
     pub fn protocol_coverage_boundaries(&self) -> serde_json::Value {
         let ready = self.is_ready().unwrap_or(false);
-        let local_proxy_ready = self.local_proxy_ready().unwrap_or(false);
-        let sandbox_ready = self.sandbox_ready().unwrap_or(false);
-        let proxy_addr = self.lock().ok().and_then(|g| g.local_listener_addr.clone());
+        let (backend, pf_ready, pf_utun, proxy_addr) = self
+            .lock()
+            .map(|g| {
+                (
+                    g.backend,
+                    g.pf_kernel_ready,
+                    g.pf_vpn_utun.clone(),
+                    g.local_listener_addr.clone(),
+                )
+            })
+            .unwrap_or((NetworkBackendKind::PfKernel, false, None, None));
+        let _ = (backend, proxy_addr);
         json!({
-            "backend": "seatbelt",
-            "coverage_scope": "controlled_instance_tree",
+            "backend": "pf_kernel",
+            "coverage_scope": "kernel_uid_all_processes",
             "enforcer_ready": ready,
-            "local_proxy_ready": local_proxy_ready,
-            "sandbox_ready": sandbox_ready,
-            "local_proxy_addr": proxy_addr,
-            "tcp_ipv4": {"disposition": "gateway_only_or_block"},
-            "tcp_ipv6": {"disposition": "gateway_only_or_block"},
-            "udp_quic": {"disposition": "blocked_by_sandbox"},
-            "dns": {"disposition": "direct_dns_blocked_proxy_resolves_destination"},
-            "unmanaged_processes": {"disposition": "outside_protected_scope"}
+            "pf_kernel_ready": pf_ready,
+            "vpn_utun": pf_utun,
+            "local_proxy_ready": false,
+            "sandbox_ready": false,
+            "local_proxy_addr": serde_json::Value::Null,
+            "tcp_ipv4": {"disposition": "verified_utun_only_or_kernel_drop"},
+            "tcp_ipv6": {"disposition": "verified_utun_only_or_kernel_drop"},
+            "udp_quic": {"disposition": "verified_utun_native_forwarding"},
+            "dns": {"disposition": "non_root_physical_nic_dns_mdns_blocked_above_lan"},
+            "unmanaged_processes": {"disposition": "covered_by_kernel_uid_anchor"}
         })
     }
 }
@@ -4180,7 +4493,7 @@ mod control_rpc_contracts {
                 state: ChannelPermitState::Permitted, reason_code: "fixture".into(),
                 issued_at: 100., valid_until: 200., context_id: Some("fixture".into()),
                 baseline_ip: Some("1.1.1.1".into()), members: vec![],
-                backend: NetworkBackendKind::Seatbelt, vpn_epoch: None, coverage_scope: None,
+                backend: NetworkBackendKind::PfKernel, vpn_epoch: None, coverage_scope: None,
             },
         }
     }
@@ -4868,6 +5181,73 @@ mod control_rpc_contracts {
         assert_eq!(summary.total_blocked, 6);
         assert_eq!(summary.targets.get("chatgpt.com:443").copied(), Some(3));
         assert_eq!(summary.targets.get("ab.chatgpt.com:443").copied(), Some(3));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pf_kernel_revocation_arms_hard_cutoff_for_live_members_and_stays_permitted_when_idle() {
+        let root = std::env::temp_dir().join(format!("cw-pf-enforcer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::storage::StateStore::new(crate::storage::Paths::new(&root).unwrap());
+        let mut cfg = agent_watch_core::config::Config::default_for_new_install();
+        cfg.network_backend = Some(NetworkBackendKind::PfKernel);
+        store
+            .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+            .unwrap();
+
+        let enforcer = Arc::new(LocalTunnelEnforcer::new("publication-boot"));
+        enforcer.set_event_store(store).unwrap();
+        {
+            let mut g = enforcer.lock().unwrap();
+            g.backend = NetworkBackendKind::PfKernel;
+            g.pf_kernel_ready = true;
+            g.pf_broker_managed = true;
+            g.pf_cutoff_mode = agent_watch_core::pf_policy::PfCutoffMode::Permitted;
+            g.interception_active = true;
+            g.direct_fallback_blocked = true;
+            g.upstream_healthy = true;
+        }
+
+        let mut idle_cmd = publication_command();
+        idle_cmd.allowed_processes.clear();
+        idle_cmd.permit.members.clear();
+        idle_cmd.permit.backend = NetworkBackendKind::PfKernel;
+        idle_cmd.permit.state = ChannelPermitState::Revoked;
+        idle_cmd.permit.reason_code = "vpn_observation_stale".into();
+
+        {
+            let mut g = enforcer.lock().unwrap();
+            g.families.insert("claude".into(), FamilyEnforcerState::new(100.0));
+            g.families.get_mut("claude").unwrap().command = Some(idle_cmd);
+            assert_eq!(
+                LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
+                agent_watch_core::pf_policy::PfCutoffMode::Permitted
+            );
+            g.families.clear();
+        }
+
+        let mut cmd = publication_command();
+        cmd.permit.backend = NetworkBackendKind::PfKernel;
+        cmd.permit.state = ChannelPermitState::Revoked;
+        cmd.permit.reason_code = "egress_country_cn".into();
+
+        {
+            let mut g = enforcer.lock().unwrap();
+            g.families.insert("claude".into(), FamilyEnforcerState::new(100.0));
+            g.families.get_mut("claude").unwrap().command = Some(cmd.clone());
+            assert_eq!(
+                LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
+                agent_watch_core::pf_policy::PfCutoffMode::HardCutoff
+            );
+            g.families.clear();
+        }
+
+        let receipt = enforcer.apply_command(&cmd, 100.0).unwrap();
+        assert_eq!(receipt.backend, NetworkBackendKind::PfKernel);
+        assert_eq!(receipt.enforcement_state, ChannelEnforcementState::Failed);
+        assert!(!receipt.interception_active);
+        assert!(!receipt.direct_fallback_blocked);
 
         let _ = std::fs::remove_dir_all(root);
     }

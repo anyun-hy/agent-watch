@@ -59,7 +59,7 @@ struct WatchedProcess: Decodable, Identifiable, Sendable {
               state.policy_sync_state == .applied,
               let until = proof.valid_until, until.isFinite, until > now,
               state.coverage_scope?.hasRequiredFacts == true, state.coverage_scope?.hasVerifiedEndpoint == true,
-              state.backend == "seatbelt", state.coverage_scope?.backend == state.backend,
+              state.backend == "pf_kernel", state.coverage_scope?.backend == state.backend,
               state.coverage_scope?.protected_pids.contains(UInt32(max(0, pid))) == true else {
             return pending
         }
@@ -190,7 +190,7 @@ struct ProcessProtectionModel: Codable, Equatable, Sendable {
         case "execution_failed": return "未保护：执行失败"
         case "forwarding_verified": return "已保护：当前身份获准转发"
         case "blocked_verified": return "已保护：已确认断流，进程保留"
-        case "sandbox_identity_pending_or_stale": return "待验证：沙箱或执行身份尚未确认"
+        case "sandbox_identity_pending_or_stale": return "待验证：内核执行身份尚未确认"
         default: return state == "unprotected" ? "未保护：\(reason_code)" : "保护未知：\(reason_code)"
         }
     }
@@ -211,13 +211,6 @@ enum MonitoredProduct: String, CaseIterable, Identifiable, Sendable, Hashable {
         case .claude: return "Claude"
         case .openAI: return "ChatGPT / Codex"
         case .antigravity: return "Antigravity"
-        }
-    }
-    var brand: ServiceBrand {
-        switch self {
-        case .claude: return .claude
-        case .openAI: return .chatgpt
-        case .antigravity: return .antigravity
         }
     }
     var familyID: String {
@@ -465,7 +458,7 @@ struct BackendCoverageScopeModel: Codable, Equatable, Sendable {
 
     /// Coverage is an observed set, separate from backend capabilities and permits.
     var allDiscoveredProtected: Bool {
-        hasRequiredFacts && backend == "seatbelt"
+        hasRequiredFacts && backend == "pf_kernel"
             && hasVerifiedEndpoint && !configured_entries.isEmpty && !protected_pids.isEmpty && unprotected_pids.isEmpty
     }
 }
@@ -618,7 +611,7 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
 
     /// Registration and an empty gateway do not establish an application scope.
     var managedMemberCount: Int {
-        guard session_id?.isEmpty == false, backend == "seatbelt",
+        guard session_id?.isEmpty == false, backend == "pf_kernel",
               let scope = coverage_scope, scope.backend == backend,
               scope.hasRequiredFacts, scope.hasVerifiedEndpoint,
               !scope.configured_entries.isEmpty else { return 0 }
@@ -627,14 +620,12 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
     }
 
     var protectionScopeLabel: String {
+        if reason_code == "guard_disabled" { return "守护已暂停 · PF 内核锁已解除" }
         if hasExpiredSubscription { return "受控范围与通道状态待核验" }
         guard managedMemberCount > 0 else {
-            if reason_code == "unmanaged_existing_processes" || (session_id == nil && hasUnmanagedMembers) {
-                return "外部启动 · 未纳入沙箱"
-            }
             if supervisedMemberCount > 0 { return "已纳入监管 · 保护待核验" }
             if session_id?.isEmpty == false { return "接管范围待核验" }
-            return hasUnmanagedMembers ? "发现但未接管" : "受控网关待命"
+            return hasUnmanagedMembers ? "发现但未接管" : "PF 内核守护待命"
         }
         if display_state == .blocked && !isConfirmedFlowBlocked { return "受控通道待核验" }
         if reason_code == "async_audit_retry_wait" { return "受控通道：\(display_state.labelZh) · 恢复检查待重试" }
@@ -647,6 +638,9 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
 
     /// True gateway readiness badge reflecting actual VPN gate verdict alongside scope.
     var headerGatewayBadge: (text: String, tone: ChannelReadinessTone) {
+        if reason_code == "guard_disabled" {
+            return ("守护已暂停 · PF 内核锁已解除", .neutral)
+        }
         if hasExpiredSubscription {
             return ("受控范围与通道状态待核验", .warning)
         }
@@ -659,9 +653,6 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
             }
             return (protectionScopeLabel, .warning)
         }
-        if reason_code == "unmanaged_existing_processes" || (session_id == nil && hasUnmanagedMembers) {
-            return ("外部启动 · 未纳入沙箱", .warning)
-        }
         if supervisedMemberCount > 0 {
             return ("已纳入监管 · 保护待核验", .warning)
         }
@@ -670,9 +661,14 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
         }
         switch vpn_match?.verdict {
         case "matched":
+            if backend == "pf_kernel" {
+                return (coverage_scope?.hasVerifiedEndpoint == true || local_proxy_ready)
+                    ? ("PF 内核双死锁待命 · VPN 已核验", .ready)
+                    : ("PF 内核双死锁 · 锚点待就绪", .warning)
+            }
             return local_proxy_ready
-                ? ("受控网关待命 · VPN 已核验", .ready)
-                : ("受控网关待命 · 本地代理待就绪", .warning)
+                ? ("PF 内核守护待命 · VPN 已核验", .ready)
+                : ("PF 内核守护待命 · 隧道待就绪", .warning)
         case "mismatched":
             return ("网关闭锁 · VPN 偏离预期（未放行）", .blocked)
         case "unknown", "stale":
@@ -698,8 +694,8 @@ struct FamilyChannelMonitorState: Codable, Equatable, Sendable {
 
     var gatewayCountsLabel: String {
         hasExpiredSubscription
-            ? "受控网关当前连接数待核验 · 上次累计断开 \(terminated_flows_count) / 拒绝 \(blocked_new_connections)"
-            : "受控网关活动连接 \(active_flows_count) · 累计断开 \(terminated_flows_count) / 拒绝 \(blocked_new_connections)"
+            ? "PF 内核守护当前连接数待核验 · 上次累计断开 \(terminated_flows_count) / 拒绝 \(blocked_new_connections)"
+            : "PF 内核守护活动连接 \(active_flows_count) · 累计断开 \(terminated_flows_count) / 拒绝 \(blocked_new_connections)"
     }
 
     /// True only when a real executor flow-termination receipt has been applied

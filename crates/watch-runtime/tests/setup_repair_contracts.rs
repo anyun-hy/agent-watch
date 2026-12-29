@@ -135,7 +135,7 @@ fn fake() -> Fake {
         vpn: None,
         vpn_after_baseline: None,
         now: 100.0,
-        local: json!({"proxy":"ok","tun":"ok","backend_healthy":true,"guard_backend_healthy":true,"mode":"tag","context":"same","timezone":"America/New_York","locale":"en_US","language":"zh-CN","app_language":["zh-CN"],"ipv6":"ok","processes":[{"pid":7,"executable":"/TAG","uid":501,"start_stamp":"s"}],"tag":{"entry":{"state":"verified","public_listener":false,"owners":[{"pid":7,"executable":"/TAG","uid":501,"stamp":"s"}]},"api":{"state":"available","covers_7890":true,"mode":"rule"}}}),
+        local: json!({"proxy":"ok","tun":"ok","backend_healthy":true,"guard_backend_healthy":true,"mode":"tag","context":"same","timezone":"America/New_York","locale":"en_US","language":"zh-CN","app_language":["zh-CN"],"ipv6":"ok","processes":[{"pid":7,"executable":"/TAG","uid":501,"start_stamp":"s"}],"tag":{"entry":{"state":"verified","public_listener":false,"owners":[{"pid":7,"executable":"/TAG","uid":501,"stamp":"s"}]},"api":{"state":"available","covers_7890":true,"mode":"global"}}}),
         applied: vec![],
         fail_action: None,
         restore_ok: true,
@@ -156,13 +156,13 @@ fn fake() -> Fake {
 fn seatbelt_fake() -> Fake {
     use agent_watch_core::{channel::NetworkBackendKind, vpn::*};
     let mut f = fake();
-    f.packaged_backend = Some(NetworkBackendKind::Seatbelt);
+    f.packaged_backend = Some(NetworkBackendKind::PfKernel);
     f.local["tag"]["expected_group"] = json!("AI");
     f.local["tag"]["api"]["selected_node"] = json!("JP-1");
     f.vpn = Some(VpnObservation {
         source: "tag".into(), source_instance: Some("pid:7:10:0".into()), source_revision: Some("r1".into()),
         upstream_endpoint: Some("http://127.0.0.1:7890".into()), upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
-        running_mode: ObservedField::Known("rule".into()), tun_enabled: ObservedField::Known(true), system_proxy_enabled: ObservedField::Known(false),
+        running_mode: ObservedField::Known("global".into()), tun_enabled: ObservedField::Known(true), system_proxy_enabled: ObservedField::Known(false),
         selected_group: ObservedField::Known("AI".into()), selected_node: ObservedField::Known("JP-1".into()),
         proxy_chain: ObservedField::Known(vec!["AI".into(), "JP-1".into()]), rules_digest: ObservedField::Known("a".repeat(64)),
         sample_started_at: 99.0, observed_at: 99.2, valid_until: 102.5, consistency: ObservationConsistency::BoundaryVerified,
@@ -311,17 +311,17 @@ fn seatbelt_setup_saves_backend_and_confirmed_vpn_in_one_transaction_without_vpn
     let c = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
     assert!(!store.paths.config().exists(), "detection cannot save or migrate configuration");
     assert_eq!(c["vpn_observation"]["observed_at"], 99.2, "retain actual source time");
-    assert_eq!(c["vpn_expectation"]["require_system_proxy"], false);
+    assert!(c["vpn_expectation"]["require_system_proxy"].is_null());
     let options = settings_only_options();
     let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
-    assert_eq!(p["desired_config"]["schema"], 2);
-    assert_eq!(p["desired_config"]["network_backend"], "seatbelt");
+    assert_eq!(p["desired_config"]["schema"], 3);
+    assert_eq!(p["desired_config"]["network_backend"], "pf_kernel");
     assert!(p["confirmation_lines"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("不修改 VPN")));
     assert!(p["actions"].as_array().unwrap().iter().all(|v| matches!(v["id"].as_str(), Some("watchdog" | "updater"))));
     onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, p["id"].as_str().unwrap(), None).unwrap();
     let saved = agent_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap();
-    assert_eq!(saved.schema, 2);
-    assert_eq!(saved.network_backend, Some(agent_watch_core::channel::NetworkBackendKind::Seatbelt));
+    assert_eq!(saved.schema, 3);
+    assert_eq!(saved.network_backend, Some(agent_watch_core::channel::NetworkBackendKind::PfKernel));
     assert_eq!(saved.vpn_expectation.unwrap().expected_node.as_deref(), Some("JP-1"));
     assert!(f.applied.iter().all(|v| matches!(v["id"].as_str(), Some("watchdog" | "updater"))));
     let repeated = onboarding::detect(&store, &f, "auto", true, &agent_watch_runtime::region_catalog::load_system_catalog()).unwrap();
@@ -387,7 +387,7 @@ fn seatbelt_setup_legacy_migration_requires_the_explicit_current_plan() {
     assert_eq!(onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, "unapproved", None).unwrap_err().code, "stale_plan");
     assert_eq!(fs::read(store.paths.config()).unwrap(), before);
     onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, p["id"].as_str().unwrap(), None).unwrap();
-    assert_eq!(agent_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap().schema, 2);
+    assert_eq!(agent_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap().schema, 3);
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -606,6 +606,7 @@ fn initialization_real_transport_faults_block_before_any_egress_probe() {
         ("/tag/entry/public_listener", json!(true)),
         ("/tag/api/state", json!("unavailable")),
         ("/tag/api/covers_7890", json!(false)),
+        ("/tag/api/mode", json!("rule")),
         ("/tag/entry/owners/0/stamp", json!("reused-pid")),
         ("/tag/entry/owners/0/uid", json!(999)),
     ] {
@@ -635,6 +636,21 @@ fn initialization_real_transport_faults_block_before_any_egress_probe() {
         onboarding::require_transport(&missing.local).is_err(),
         "sampling health cannot substitute for missing native liveness"
     );
+
+    let (rule_home, rule_store) = store();
+    let mut rule_tag = seatbelt_fake();
+    *rule_tag.local.pointer_mut("/tag/api/mode").unwrap() = json!("rule");
+    if let Some(obs) = rule_tag.vpn.as_mut() {
+        obs.running_mode = agent_watch_core::vpn::ObservedField::Known("rule".into());
+    }
+    assert_eq!(
+        onboarding::detect(&rule_store, &rule_tag, "auto", true, &zones)
+            .unwrap_err()
+            .code,
+        "pf_requires_global_mode"
+    );
+    assert_eq!(rule_tag.egress_reads.get(), 0);
+    fs::remove_dir_all(rule_home).unwrap();
 }
 
 #[test]
@@ -683,7 +699,7 @@ fn auto_detection_still_pins_node_when_observed_proxy_is_tag() {
     let zones: ZoneCatalog = serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap();
     let mut f = seatbelt_fake();
     let c = onboarding::detect(&store, &f, "auto", true, &zones).unwrap();
-    assert_eq!(c["values"]["runtime_mode"], "rule");
+    assert_eq!(c["values"]["runtime_mode"], "global");
     let options = json!({"apply_environment":false,"enable_policy":true,"guard_enabled":true,"timezone_watchdog":false,"auto_update":false});
     let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
     onboarding::apply(
@@ -719,7 +735,7 @@ fn non_tag_transport_never_writes_node_pin() {
     let (home, store) = store();
     let zones: ZoneCatalog = serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap();
     let mut f = fake();
-    f.packaged_backend = Some(agent_watch_core::channel::NetworkBackendKind::Seatbelt);
+    f.packaged_backend = Some(agent_watch_core::channel::NetworkBackendKind::PfKernel);
     f.local["mode"] = json!("clashx");
     f.local["tag"] = Value::Null;
     let error = onboarding::detect(&store, &f, "clashx", true, &zones).unwrap_err();

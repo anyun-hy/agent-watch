@@ -262,7 +262,7 @@ impl SandboxLaunchEvidence {
             .parse::<SocketAddr>()
             .is_ok_and(|addr| addr.ip().is_loopback() && addr.port() > 0);
         self.applied
-            && self.backend == NetworkBackendKind::Seatbelt
+            && self.backend.is_supported()
             && self.direct_network_blocked
             && self.unix_relay_blocked
             && self.verified_helper_origin

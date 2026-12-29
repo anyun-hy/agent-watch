@@ -504,7 +504,7 @@ fn fixture_egress(now: f64, ip: &str, country: &str) -> Value {
         "upstream_endpoint": upstream,
         "policy_version": policy_ver,
         "context_id": "ctx",
-        "backend": "seatbelt", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": true
+        "backend": "pf_kernel", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": true
     })
 }
 
@@ -1443,7 +1443,7 @@ fn mid_dial_policy_session_or_revocation_change_aborts_connection_and_shuts_down
                 start_seconds: 900,
                 start_microseconds: 1,
             }],
-            backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
+            backend: agent_watch_core::channel::NetworkBackendKind::PfKernel,
             vpn_epoch: None,
             coverage_scope: None,
         },
@@ -1485,7 +1485,7 @@ fn mid_dial_policy_session_or_revocation_change_aborts_connection_and_shuts_down
                         start_seconds: 900,
                         start_microseconds: 1,
                     }],
-                    backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
+                    backend: agent_watch_core::channel::NetworkBackendKind::PfKernel,
                     vpn_epoch: None,
                     coverage_scope: None,
                 },
@@ -1556,7 +1556,7 @@ fn out_of_order_or_conflicting_commands_do_not_mutate_state_and_duplicate_comman
                     context_id: Some("ctx".into()),
                     baseline_ip: Some("1.1.1.1".into()),
                     members: vec![],
-                    backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
+                    backend: agent_watch_core::channel::NetworkBackendKind::PfKernel,
                     vpn_epoch: None,
                     coverage_scope: None,
                 },
@@ -1894,7 +1894,7 @@ fn receiver_clock_and_executor_boot_id_handshake_reject_delayed_or_pre_restart_r
         error_code: None,
         executor_boot_id: "boot-old-0".into(),
         observed_at: now + 0.2,
-        backend: agent_watch_core::channel::NetworkBackendKind::Seatbelt,
+        backend: agent_watch_core::channel::NetworkBackendKind::PfKernel,
         vpn_epoch: None,
         coverage_scope: None,
         sandbox_ready: true,
@@ -2116,7 +2116,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
         "ip": "1.1.1.1",
         "country": "JP",
         "observed_at": now,
-        "backend": "seatbelt", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": true,
+        "backend": "pf_kernel", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": true,
         "family": "claude",
         "upstream_endpoint": upstream_endpoint,
         "policy_version": policy_ver,
@@ -2161,7 +2161,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
         "ip": "1.1.1.1",
         "country": "JP",
         "observed_at": now + 1.0,
-        "backend": "seatbelt", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": false,
+        "backend": "pf_kernel", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": false,
         "family": "claude",
         "upstream_endpoint": upstream_endpoint.clone(),
         "policy_version": policy_ver,
@@ -2191,7 +2191,7 @@ fn controlled_path_evidence_and_authoritative_permit_are_hard_requirements() {
         "ip": "1.1.1.1",
         "country": "JP",
         "observed_at": now + 2.0,
-        "backend": "seatbelt", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": true
+        "backend": "pf_kernel", "vpn_epoch": fixture_vpn_epoch(), "via_controlled_path": true
     });
     supervisor
         .handle_event(SupervisionEvent::EnvironmentUpdated {
@@ -2867,7 +2867,7 @@ fn controlled_browser_token_supervision_permits_when_desktop_closed_and_cuts_0ms
     supervisor.set_family_coverage_scope(
         "claude",
         Some(BackendCoverageScope {
-            backend: NetworkBackendKind::Seatbelt,
+            backend: NetworkBackendKind::PfKernel,
             configured_entries: vec!["claude".into()],
             protected_pids: vec![browser_main.pid, browser_net_helper.pid],
             unprotected_pids: vec![],

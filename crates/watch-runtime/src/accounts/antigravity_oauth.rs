@@ -18,10 +18,8 @@ use crate::{
     audit_store::{AuditOptions, AuditStore, AuditSystem},
     commands::ReadRunner,
     config_store::ConfigStore,
-    controlled_browser::{self, SeatbeltLaunchContext},
-    desktop_native,
+    controlled_browser,
     macos::{Macos, Mutator},
-    managed_entry::DesktopManagedEntrySpec,
     native,
     network_client::{NetworkClient, Transport},
     receipt_store::ReceiptStore,
@@ -33,12 +31,12 @@ use crate::{
 };
 use agent_watch_core::{
     channel::BoundProcessToken,
-    controlled_launch::{loader_startup_input, ControlledLaunchRequest, ProxyAdaptationKind},
+    controlled_launch::loader_startup_input,
     error::{CoreError, Result},
     processes::{LaunchTarget, ProcessRole},
     session,
 };
-use agent_watch_system::{inspect_process_identity, sha256_file_hex};
+use agent_watch_system::inspect_process_identity;
 use serde_json::{json, Value};
 use std::{
     fs::{self, DirBuilder},
@@ -281,80 +279,28 @@ fn verify_agy_version(binary: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build_sandboxed_agy_command(
-    storage: &StateStore,
-    ctx: &SeatbeltLaunchContext,
-    block_external_bypasses: bool,
-    deny_ports: &[u16],
+fn build_native_pf_agy_command(
     canon_binary: &Path,
-    binary_sha: &str,
-    norm_slot: &str,
     temp_home: &Path,
     mode: OAuthLoginMode,
     args: &[&str],
-) -> Result<Command> {
-    let mut extra_deny_read_write_paths =
-        DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
-            LaunchTarget::AntigravityCli,
-            false,
-            &storage.paths.home,
-            Some(norm_slot),
-        );
-    for rel in super::antigravity::SHARED_CREDENTIAL_DENY_RELS {
-        let candidate = storage.paths.home.join(rel);
-        if canon_binary.starts_with(&candidate) {
-            continue;
-        }
-        if let Some(s) = candidate.to_str() {
-            if s.starts_with('/')
-                && !s.chars().any(char::is_control)
-                && !s.contains(['"', '\\'])
-                && !extra_deny_read_write_paths.iter().any(|e| e == s)
-            {
-                extra_deny_read_write_paths.push(s.to_owned());
-            }
-        }
-    }
-    let req = ControlledLaunchRequest {
-        entry_id: DesktopManagedEntrySpec::entry_bundle_id_for(LaunchTarget::AntigravityCli)
-            .to_string(),
-        target: LaunchTarget::AntigravityCli,
-        target_executable: canon_binary.to_string_lossy().into_owned(),
-        target_fingerprint: binary_sha.to_string(),
-        args: args.iter().map(|s| (*s).to_string()).collect(),
-        cwd: Some(temp_home.to_string_lossy().into_owned()),
-        proxy_adaptation: ProxyAdaptationKind::EnvOnly,
-        gateway_endpoint: ctx.gateway_endpoint.clone(),
-        policy_version: ctx.policy_version.clone(),
-        vpn_epoch: ctx.vpn_epoch.clone(),
-        launch_nonce: format!("agy-oauth-nonce-{}", Uuid::new_v4()),
-        executor_boot_id: ctx.executor_boot_id.clone(),
-        script_entry: None,
-        script_fingerprint: None,
-        interpreter: None,
-        interpreter_fingerprint: None,
-        script_source: None,
-        desktop_sandbox_compat_no_sandbox: false,
-        extra_deny_read_write_paths,
-        block_external_bypasses,
-        allow_loopback_oauth_callback: true,
-        isolated_browser_profile_dir: None,
-    };
-    req.validate()?;
-    let req_json = serde_json::to_string(&req)
-        .map_err(|_| CoreError::new("serialize_launch_request_failed", "序列化 agy 授权启动请求失败"))?;
-
-    let mut cmd = Command::new(&ctx.launcher_bin);
+) -> Command {
+    let mut cmd = Command::new(canon_binary);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(loader_startup_input) {
             cmd.env_remove(key);
         }
     }
-    let shim_oauth_dir = DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
-        LaunchTarget::AntigravityCli,
-        &storage.paths.home,
-        Some(norm_slot),
-    );
+    for proxy_var in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        cmd.env_remove(proxy_var);
+    }
     cmd.current_dir(temp_home)
         .env("HOME", temp_home)
         .env("USERPROFILE", temp_home)
@@ -372,17 +318,8 @@ fn build_sandboxed_agy_command(
         .env_remove("AGY_ADC_AUTH")
         .env_remove("GOOGLE_GEMINI_BASE_URL")
         .env_remove("CLOUD_CODE_URL")
-        .arg("--launch-json")
-        .arg(&req_json)
-        .arg("--registration-socket")
-        .arg(&ctx.registration_socket);
-    if let Some(ref oauth_dir) = shim_oauth_dir {
-        cmd.arg("--shim-oauth-dir").arg(oauth_dir);
-    }
-    for port in deny_ports {
-        cmd.arg("--deny-port").arg(port.to_string());
-    }
-    Ok(cmd)
+        .args(args);
+    cmd
 }
 
 fn confirm_exec_and_bind_agy_session(
@@ -506,15 +443,11 @@ where
     Ok((audit, egress, now))
 }
 
-fn run_sandboxed_agy_status_bounded<R, T, P>(
+fn run_native_pf_agy_status_bounded<R, T, P>(
     storage: &StateStore,
     host: &mut Macos<R, T, P>,
     network: &NetworkClient<T>,
-    ctx: &SeatbeltLaunchContext,
-    block_external_bypasses: bool,
-    deny_ports: &[u16],
     canon_binary: &Path,
-    binary_sha: &str,
     norm_slot: &str,
     temp_home: &Path,
     mode: OAuthLoginMode,
@@ -547,18 +480,7 @@ where
         native::notify_channel_update();
     }
 
-    let mut cmd = build_sandboxed_agy_command(
-        storage,
-        ctx,
-        block_external_bypasses,
-        deny_ports,
-        canon_binary,
-        binary_sha,
-        norm_slot,
-        temp_home,
-        mode,
-        &["login", "--status"],
-    )?;
+    let mut cmd = build_native_pf_agy_command(canon_binary, temp_home, mode, &["login", "--status"]);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1047,16 +969,17 @@ where
     let canon_binary = fs::canonicalize(&binary).map_err(|_| {
         CoreError::new("agy_cli_missing", "无法解析官方 agy CLI 实际路径")
     })?;
-    let binary_sha = sha256_file_hex(&canon_binary).ok_or_else(|| {
-        CoreError::new("agy_fingerprint_failed", "无法读取 agy CLI 文件指纹")
-    })?;
     let config = (ConfigStore {
         storage: storage.clone(),
     })
     .load()?;
-    let ctx = controlled_browser::resolve_seatbelt_context(storage, &config)?;
-    let deny_ports =
-        desktop_native::configured_local_proxy_deny_ports(storage, &config, &ctx.gateway_endpoint);
+    crate::pf_enforcer::ensure_pf_ready_for_native_launch(
+        storage,
+        &config,
+        LaunchTarget::AntigravityCli,
+        Some(&norm_slot),
+        native::now(),
+    )?;
     let (audit, egress, evidence_at) =
         collect_agy_oauth_launch_evidence(storage, host, network, &norm_slot)?;
     let receipts = ReceiptStore {
@@ -1082,27 +1005,8 @@ where
         }
     };
 
-    let mut cmd = match build_sandboxed_agy_command(
-        storage,
-        &ctx,
-        config.block_external_bypasses,
-        &deny_ports,
-        &canon_binary,
-        &binary_sha,
-        &norm_slot,
-        &temp_home.path,
-        mode,
-        &["login", "--no-browser"],
-    ) {
-        Ok(c) => c,
-        Err(err) => {
-            if let Some(ref sid) = prearmed_sid {
-                sessions.cancel_prearmed_launch(sid, evidence_at);
-                native::notify_channel_update();
-            }
-            return Err(err);
-        }
-    };
+    let mut cmd =
+        build_native_pf_agy_command(&canon_binary, &temp_home.path, mode, &["login", "--no-browser"]);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1116,7 +1020,7 @@ where
             }
             return Err(CoreError::new(
                 "agy_spawn_failed",
-                "无法通过 watch-sandbox-launcher 启动受控 agy login --no-browser",
+                "无法在 PF 内核受控保护下启动 agy login --no-browser",
             ));
         }
     };
@@ -1190,8 +1094,8 @@ where
             format!(": {trimmed}")
         };
         return Err(CoreError::new(
-            "sandbox_launch_rejected",
-            &format!("未能确认受控 agy 登录进程完成 Seatbelt 沙箱启动与登记{suffix}"),
+            "agy_launch_unconfirmed",
+            &format!("未能确认受控 agy 登录进程完成启动与会话绑定{suffix}"),
         ));
     }
 
@@ -1448,15 +1352,11 @@ where
             emit_event(out, json!({"event": "cancelled"}));
             return Ok(());
         }
-        let (ok, out_bytes, err_bytes) = run_sandboxed_agy_status_bounded(
+        let (ok, out_bytes, err_bytes) = run_native_pf_agy_status_bounded(
             storage,
             host,
             network,
-            &ctx,
-            config.block_external_bypasses,
-            &deny_ports,
             &canon_binary,
-            &binary_sha,
             &norm_slot,
             temp_home_path,
             mode,

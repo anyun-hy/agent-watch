@@ -265,7 +265,8 @@ fn clean_municipality_display(raw: &str) -> String {
         (" City", ""),
     ] {
         if trimmed.len() > suffix.len()
-            && trimmed[trimmed.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            && trimmed.as_bytes()[trimmed.len() - suffix.len()..]
+                .eq_ignore_ascii_case(suffix.as_bytes())
         {
             let base = trimmed[..trimmed.len() - suffix.len()].trim();
             if !base.is_empty() {

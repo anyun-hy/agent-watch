@@ -14,17 +14,23 @@ struct BackendCoverageScopeTests {
         let decoder = JSONDecoder()
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let wire = try decoder.decode(Wire.self, from: data)
-        let unlinked = try decoder.decode(WatchedProcess.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        let unlinkedData: Data
+        if CommandLine.arguments.count > 2 {
+            unlinkedData = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+        } else {
+            unlinkedData = Data(#"{"id":"unlinked-4109","pid":4109,"started":"100.1","kind":"code","matchReason":"retained_lifetime","startSeconds":100,"startMicroseconds":1,"uid":501,"protection":{"state":"unprotected","reason_code":"executable_evidence_changed","observed_at":1790000000}}"#.utf8)
+        }
+        let unlinked = try decoder.decode(WatchedProcess.self, from: unlinkedData)
         require(unlinked.matchReason == "retained_lifetime" && unlinked.startSeconds != nil && unlinked.uid != nil, "unlinked live identity lost")
         require(unlinked.protection?.state == "unprotected" && unlinked.protection?.reason_code == "executable_evidence_changed", "unlinked image appears protected")
         require(unlinked.protectionExplanation(state:nil, executorBootId:nil, now:unlinked.protection!.observed_at, live:true).hasPrefix("未保护"), "real unlinked row explanation lost")
         let scope = wire.snapshot.families["claude"]!.coverage_scope!
-        require(scope.backend == "seatbelt", "backend lost")
-        require(scope.configured_entries == ["claude-cli"], "configured entries lost")
+        require(scope.backend == "pf_kernel", "backend lost")
+        require(scope.configured_entries == ["claude"], "configured entries lost")
         require(scope.protected_pids == [4101] && scope.unprotected_pids == [4102], "mixed coverage lost")
-        require(scope.uncovered_boundaries.count == 2, "boundaries lost")
-        require(!scope.server_identity_verified && scope.gateway_endpoint_protection_verified, "endpoint facts lost")
-        require(scope.gateway_endpoint_protection_method == "system_launchd_socket", "endpoint method lost")
+        require(scope.uncovered_boundaries.isEmpty, "boundaries lost")
+        require(scope.server_identity_verified && scope.gateway_endpoint_protection_verified, "endpoint facts lost")
+        require(scope.gateway_endpoint_protection_method == "xnu_pf_dual_anchor_broker_verified", "endpoint method lost")
         require(!scope.allDiscoveredProtected, "mixed scope cannot claim full coverage")
         require(wire.events.last!.family_state.coverage_scope == scope, "event wire differs")
         require(wire.monitor.channelSupervision!.families["claude"]!.coverage_scope == scope, "outer projection differs")
@@ -62,9 +68,13 @@ struct BackendCoverageScopeTests {
         facts["protected_pids"] = []
         require(try !familyWithScope(facts).coverage_scope!.allDiscoveredProtected, "empty means all")
         facts["protected_pids"] = [4101]
+        facts["server_identity_verified"] = false
         facts["gateway_endpoint_protection_verified"] = false
         require(try !familyWithScope(facts).coverage_scope!.allDiscoveredProtected, "missing endpoint proof")
+        facts["server_identity_verified"] = true
         facts["gateway_endpoint_protection_verified"] = true
+        facts["backend"] = "seatbelt"
+        require(try !familyWithScope(facts).coverage_scope!.allDiscoveredProtected, "retired seatbelt backend")
         facts["backend"] = "future_backend"
         require(try !familyWithScope(facts).coverage_scope!.allDiscoveredProtected, "unknown backend")
         facts["protected_pids"] = "corrupt"
@@ -76,7 +86,7 @@ struct BackendCoverageScopeTests {
         let token = BoundProcessTokenModel(pid: 4101, uid: 501, start_seconds: 100, start_microseconds: 1,
                                           role: "cli", audit_token: [501,501,20,501,20,4101,0,9])
         var familyJSON = (original["families"] as! [String: Any])["claude"] as! [String: Any]
-        familyJSON["backend"] = "seatbelt"
+        familyJSON["backend"] = "pf_kernel"
         familyJSON["policy_sync_state"] = "applied"
         familyJSON["applied_policy_version"] = familyJSON["saved_policy_version"]
         familyJSON["display_state"] = "forwarding"

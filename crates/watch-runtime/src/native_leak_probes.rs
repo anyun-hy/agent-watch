@@ -1230,9 +1230,6 @@ pub fn collect_webrtc<T: Transport>(network: &NetworkClient<T>) -> Value {
     collect_webrtc_for_mode(network, None)
 }
 
-/// Mode-aware WebRTC probe: under Managed Built-in VPN (`managed_loopback: Some(_)`),
-/// never probe raw host UDP STUN sockets (which would wrongly test the Mac's external VPN);
-/// verify loopback sandbox isolation + managed tunnel HTTP egress directly.
 pub fn collect_webrtc_for_mode<T: Transport>(
     network: &NetworkClient<T>,
     managed_loopback: Option<SocketAddr>,
@@ -1241,18 +1238,16 @@ pub fn collect_webrtc_for_mode<T: Transport>(
     let is_managed = managed_loopback.is_some();
     let interfaces = agent_watch_system::active_interface_addresses();
 
-    let (trace_res, srflx_rows) = if is_managed {
-        (fetch_http_trace(network), Vec::new())
-    } else {
-        thread::scope(|scope| {
-            let trace_job = scope.spawn(|| fetch_http_trace(network));
-            let stun_job = scope.spawn(|| collect_stun_srflx_quorum(&STUN_SERVERS, STUN_TOTAL_BUDGET));
-            (
-                trace_job.join().unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
-                stun_job.join().unwrap_or_default(),
-            )
-        })
-    };
+    let (trace_res, srflx_rows) = thread::scope(|scope| {
+        let trace_job = scope.spawn(|| fetch_http_trace(network));
+        let stun_job = scope.spawn(|| collect_stun_srflx_quorum(&STUN_SERVERS, STUN_TOTAL_BUDGET));
+        (
+            trace_job
+                .join()
+                .unwrap_or_else(|_| Err(("error".into(), "HTTP 线程异常".into()))),
+            stun_job.join().unwrap_or_default(),
+        )
+    });
 
     let mut errors = Vec::new();
     let mut public_ips = BTreeSet::new();
@@ -1390,7 +1385,7 @@ pub fn collect_webrtc_for_mode<T: Transport>(
         "finishedAt": finished,
         "stunBlocked": stun_blocked_clean,
         "scope": if is_managed {
-            "独立内置 VPN 隧道 + 本地环回沙箱 UDP 隔离核对"
+            "独立内置 VPN Root TUN + 并发 UDP / STUN 候选核对"
         } else {
             "原生本机双栈网卡与并发 UDP / STUN 候选核对"
         },
@@ -1398,14 +1393,12 @@ pub fn collect_webrtc_for_mode<T: Transport>(
         "errors": errors,
         "contextChanged": false,
         "details": [
-            if is_managed {
-                "当前处于「独立内置 VPN」模式，受控 AI 进程运行在仅允许本地环回代理的 Seatbelt 沙箱内，直连 UDP/STUN 已被强制阻断，绝不使用本机外部 VPN 网卡进行错位采样。"
-            } else if stun_blocked_clean {
-                "已完成 3 路并发 STUN 探测，UDP 公网反射已被节点/虚拟网卡或防火墙阻断（0 公网候选），且本机网卡无公网直连地址（零泄漏）。"
+            if stun_blocked_clean {
+                "已完成并发 STUN 探测，UDP 公网反射已被虚拟网卡或 PF 内核防火墙阻断（0 公网候选），且本机网卡无公网直连地址（零泄漏）。"
             } else {
                 "直接扫描本机活跃网卡直连地址（host）并向多组 Anycast STUN 并发采集反射地址（srflx）。"
             },
-            "与同轮代理公网 HTTP 出口比对；受控 AI 进程在 Seatbelt 沙箱内默认进一步阻断直连 UDP。"
+            "与同轮受控隧道公网 HTTP 出口比对；XNU PF 内核双锚点阻断一切非受控虚拟网卡的直连 TCP / UDP 流量。"
         ],
         "externalJSON": Value::Array(external_geo_rows).to_string(),
     })

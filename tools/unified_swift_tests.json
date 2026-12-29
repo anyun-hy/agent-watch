@@ -90,8 +90,7 @@
         "UI_REVIEW"
       ],
       "args": [
-        "{run_dir}/artifacts/monitor-coverage-wire.json",
-        "{run_dir}/artifacts/managed-cli-unlinked-visible.json"
+        "{run_dir}/artifacts/monitor-coverage-wire.json"
       ],
       "frameworks": [
         "SwiftUI",
@@ -111,17 +110,14 @@
         "monitor/tests/TargetDiscoveryTests.swift"
       ],
       "sources": [
-        "monitor/Sources/*.swift",
-        "monitor/ControlledEntry/ControlledEntryApp.swift"
+        "monitor/Sources/*.swift"
       ],
       "defines": [
-        "UI_REVIEW",
-        "CONTROLLED_ENTRY_BINDING_TESTS"
+        "UI_REVIEW"
       ],
       "args": [
         "{run_dir}/artifacts/target-discovery-wire.json",
-        "{run_dir}/artifacts/target-discovery-pending.json",
-        "{run_dir}/artifacts/target-discovery-staging.json"
+        "{run_dir}/artifacts/target-discovery-pending.json"
       ],
       "frameworks": [
         "SwiftUI",
@@ -144,21 +140,13 @@
       ],
       "sources": [
         "monitor/Sources/*.swift",
-        "monitor/tests/ChannelHistoryEvent.swift",
-        "monitor/ControlledEntry/ControlledEntryApp.swift"
+        "monitor/tests/ChannelHistoryEvent.swift"
       ],
       "defines": [
-        "UI_REVIEW",
-        "CONTROLLED_ENTRY_BINDING_TESTS"
+        "UI_REVIEW"
       ],
       "args": [
-        "{run_dir}/artifacts/process-disposition-wire.json",
-        "{run_dir}/artifacts/process-disposition-partial.json",
-        "{run_dir}/artifacts/process-disposition-network-failure.json",
-        "{run_dir}/artifacts/script-gateway-wire.json",
-        "{run_dir}/artifacts/entry-product-wire.json",
-        "{run_dir}/artifacts/process-disposition-delivery.json",
-        "{run_dir}/artifacts/process-disposition-deadline.json"
+        "{run_dir}/artifacts/process-disposition-partial.json"
       ],
       "frameworks": [
         "SwiftUI",
@@ -232,27 +220,6 @@
         }
       ],
       "safety_notes": "Decodes only the committed normal review fixture extracted into this run's artifact directory; no installed status or live environment collection."
-    },
-    {
-      "id": "swift.CoffeeRequestDeadlineTests",
-      "kind": "swift",
-      "test_files": [
-        "monitor/tests/CoffeeRequestDeadlineTests.swift"
-      ],
-      "sources": [
-        "monitor/Sources/IdentityPresentation.swift",
-        "monitor/Sources/BundledBackendVariant.swift",
-        "monitor/Sources/LeakCheckModels.swift",
-        "monitor/Sources/NetCoffeeModels.swift"
-      ],
-      "defines": [],
-      "args": [],
-      "frameworks": [
-        "Foundation"
-      ],
-      "dependencies": [],
-      "fixture_only": true,
-      "safety_notes": "Creates an owned temporary watch-engine shell that execs /bin/sleep; deadline cancellation terminates/reaps that child only. No network."
     },
     {
       "id": "swift.ConnectionInventoryTests",

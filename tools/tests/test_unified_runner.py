@@ -309,7 +309,7 @@ class UnifiedRunnerTests(unittest.TestCase):
                     self.assertEqual(ids, {"rust.toolchain", "rust.contracts"})
                     self.assertEqual(commands, [["cargo", "test", "--locked", "--message-format=json"]])
                 else:
-                    source = (ROOT / "crates/watch-runtime/tests/sandbox_gateway_contracts.rs").read_text()
+                    source = (ROOT / "crates/watch-runtime/tests/backend_retirement_contracts.rs").read_text()
                     self.assertEqual(len(commands), 2)
                     for step in plan["steps"][1:]:
                         cmd = step["commands"][0]

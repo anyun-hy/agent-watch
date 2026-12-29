@@ -157,21 +157,21 @@ struct MonitorView: View {
                             Button(tr("恢复未完成变更…")) { confirmRecoveryAction = .setup }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
-                                .tint(p.amber)
+                                .tint(p.amberFill)
                                 .disabled(switcher.busy)
                         }
                         if switcher.updateRecoveryRequired {
                             Button(tr("恢复未完成升级…")) { confirmRecoveryAction = .update }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
-                                .tint(p.amber)
+                                .tint(p.amberFill)
                                 .disabled(switcher.busy)
                         }
                         if accountRecoveryRequired {
                             Button(tr("恢复未完成账号切换…")) { confirmRecoveryAction = .account }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
-                                .tint(p.amber)
+                                .tint(p.amberFill)
                                 .disabled(switcher.busy)
                         }
                     }
@@ -191,7 +191,7 @@ struct MonitorView: View {
                     deckPageContent(for: activeSlot)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 22)
-                        .padding(.top, 16)
+                        .padding(.top, 12)
                         .padding(.bottom, 20)
                 }
                 .watchScrollEdgeEffect()
@@ -333,7 +333,7 @@ struct MonitorView: View {
         case .protection:
             taskPage(.protection)
         case .network, .events:
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 pageHeader
                 RuntimeConnectionsAndEventsPage(
                     store: store,
@@ -396,7 +396,7 @@ struct MonitorView: View {
             store.ipIntel.focusAndQuery(ip)
             selectPage(.environment)
         }, channelState: store.channelState(for:), leakChecks: store.leakChecks,
-        ipIntel: store.ipIntel, managedEntryControl: store.managedEntryControl, finished: { selectPage(.environment) })
+        ipIntel: store.ipIntel, finished: { selectPage(.environment) })
     }
 
     private func sidebarPill(for page: Page) -> (text: String, alertTint: Color?)? {
@@ -676,16 +676,10 @@ struct MonitorView: View {
 
     private var pageHeader: some View {
         let showingEvents = store.page == .events || store.networkSubtab == .events
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(tr(Page.network.sidebarTitle))
-                .font(WatchTypography.pageTitle)
-                .accessibilityAddTraits(.isHeader)
-            Text(tr(showingEvents ? Page.events.caption : Page.network.caption))
-                .font(WatchTypography.caption)
-                .foregroundStyle(p.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.bottom, 2)
+        return Text(tr(showingEvents ? Page.events.caption : Page.network.caption))
+            .font(WatchTypography.caption)
+            .foregroundStyle(p.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var footer: some View {

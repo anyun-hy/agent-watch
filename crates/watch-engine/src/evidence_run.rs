@@ -146,9 +146,17 @@ impl EvidenceSystem for NativeEvidence {
         if local["evidence_network_bound"] == true {
             let (probe_proxy, _, _) = self.resolve_probe_proxy(Some(config), Some(&local))?;
             let egress = if let Some(ref proxy) = probe_proxy {
-                self.host.network.fast_egress_via(Some(proxy.as_str()))
+                self.host.network.fast_egress_for_controlled_upstream(proxy.as_str())
             } else if local["tun"] == "ok" {
-                self.host.network.fast_egress_overseas_direct()
+                if let Some(utun) =
+                    agent_watch_runtime::managed_vpn::resolved_local_tun_interface(&local)
+                {
+                    self.host
+                        .network
+                        .fast_egress_for_controlled_upstream(&format!("tun://{utun}"))
+                } else {
+                    self.host.network.fast_egress_overseas_direct()
+                }
             } else {
                 return Err(CoreError::new(
                     "evidence_context_unconfirmed",

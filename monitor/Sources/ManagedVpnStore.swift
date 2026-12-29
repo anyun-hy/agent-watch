@@ -10,7 +10,7 @@ enum ManagedVpnMode: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .external: return "复用本机 VPN"
-        case .managed: return "独立内置 VPN（不影响本机）"
+        case .managed: return "独立内置 VPN（原生 Root TUN）"
         }
     }
 }
@@ -31,9 +31,12 @@ struct ManagedVpnRuntimeInfo: Codable, Equatable {
     let node_id: String?
     let node_name: String?
     let protocol_label: String?
+    var utun_interface: String? = nil
     var outbound_interface: String? = nil
     var host_relay_target: String? = nil
     let upstream_endpoint: String?
+    var verified_egress_ip: String? = nil
+    var verified_country: String? = nil
     let started_at: Double?
     let updated_at: Double?
     let error_code: String?
@@ -301,9 +304,7 @@ final class ManagedVpnStore: ObservableObject {
     let isFixture: Bool
 
     @Published private(set) var mode: ManagedVpnMode = .external
-    @Published private(set) var relayViaHostVpn: Bool = false
     @Published private(set) var activePhysicalInterface: String? = nil
-    @Published private(set) var activeHostRelay: String? = nil
     @Published private(set) var runtime: ManagedVpnRuntimeInfo?
     @Published private(set) var core: ManagedVpnCoreStatus?
     @Published private(set) var service: ManagedVpnServiceSummary?
@@ -769,46 +770,12 @@ final class ManagedVpnStore: ObservableObject {
         }
     }
 
-    func setRelayViaHostVpn(_ enabled: Bool) async {
-        guard !isFixture else {
-            relayViaHostVpn = enabled
-            await onConfigurationPersisted?()
-            return
-        }
-        refreshGeneration &+= 1
-        busy = true
-        errorMessage = nil
-        defer { busy = false }
-        do {
-            var args = ["vpn", "egress-route", "--apply"]
-            if enabled {
-                args.append("--relay-via-host-vpn")
-            }
-            let data = try await runCommand(args)
-            let msg = extractMessage(from: data) ?? (enabled ? "已切换为借道本机前置隧道" : "已切换为硬件网卡单跳直出")
-            setStatusMessage(
-                msg,
-                warning: msg.contains("尚未检测到外部 VPN")
-            )
-            await refresh()
-            await onConfigurationPersisted?()
-        } catch {
-            errorMessage = extractErrorMessage(error)
-        }
-    }
-
     func applyStatus(_ payload: ManagedVpnStatusPayload) {
         let nextMode = ManagedVpnMode(rawValue: payload.mode) ?? .external
         if mode != nextMode { mode = nextMode }
 
-        let nextRelay = payload.managed_config?.relay_via_host_vpn ?? false
-        if relayViaHostVpn != nextRelay { relayViaHostVpn = nextRelay }
-
         let nextPhys = payload.runtime.outbound_interface ?? payload.active_physical_interface
         if activePhysicalInterface != nextPhys { activePhysicalInterface = nextPhys }
-
-        let nextHostRelay = payload.runtime.host_relay_target ?? payload.active_host_relay
-        if activeHostRelay != nextHostRelay { activeHostRelay = nextHostRelay }
 
         if runtime != payload.runtime { runtime = payload.runtime }
         if core != payload.core { core = payload.core }

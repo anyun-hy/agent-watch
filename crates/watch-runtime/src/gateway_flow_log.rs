@@ -343,6 +343,7 @@ mod tests {
             "aw-flow-log-test-{}",
             uuid::Uuid::new_v4()
         ));
+        std::fs::create_dir_all(&root).unwrap();
         let paths = Paths::new(&root).unwrap();
         let store = StateStore::new(paths.clone());
         let logger = GatewayFlowLogger::start_with_max_bytes(store, 1024).unwrap();

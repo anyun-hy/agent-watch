@@ -2062,12 +2062,19 @@ fn is_watch_shim(path: &Path, home: &Path, shim: Option<&Path>) -> bool {
 #[derive(Clone)]
 pub struct DiscoveryHandle(pub Arc<Mutex<DiscoveryCache>>, Arc<dyn ApplicationRegistry>, Arc<ObservationState>);
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedCliSource {
+    pub entry_path: String,
+    pub target: LaunchTarget,
+    pub executable: String,
+    pub fingerprint: String,
+}
+
 pub struct ApprovedDiscoveryManifest {
     pub revision: String,
-    pub desktop_specs: Vec<crate::managed_entry::DesktopManagedEntrySpec>,
     pub targets: BTreeMap<String, String>,
     pub children: BTreeMap<String, String>,
-    pub cli_sources: Vec<crate::sandbox_launch::ApprovedCliSource>,
+    pub cli_sources: Vec<ApprovedCliSource>,
     pub script_combos: Vec<agent_watch_core::controlled_launch::ApprovedScriptCombo>,
     pub selection_issues: Vec<String>,
     pub needs_verification_retry: bool,
@@ -2277,16 +2284,6 @@ impl DiscoveryHandle {
     pub fn cancel_pending_when(&self, stop: Arc<AtomicBool>) {
         self.0.lock().unwrap().cancellation = Some(stop);
     }
-    pub fn managed_spec(
-        &self,
-        snapshot: &DiscoverySnapshot,
-        record: &DiscoveredTarget,
-        target: LaunchTarget,
-    ) -> Result<crate::managed_entry::DesktopManagedEntrySpec> {
-        let mut cache = self.0.lock().unwrap();
-        ensure_current(&cache, snapshot, record)?;
-        make_spec(&mut cache, record, target)
-    }
     pub fn select_desktop<R: ReadRunner + ?Sized>(
         &self,
         reader: &R,
@@ -2419,7 +2416,6 @@ impl DiscoveryHandle {
         ensure_snapshot_current(&cache, snapshot)?;
         let mut manifest = ApprovedDiscoveryManifest {
             revision: snapshot.revision.clone(),
-            desktop_specs: vec![],
             targets: BTreeMap::new(),
             children: BTreeMap::new(),
             cli_sources: vec![],
@@ -2458,18 +2454,15 @@ impl DiscoveryHandle {
                 ensure_current(&cache, snapshot, record)?;
                 let path = record.executable.as_ref().unwrap();
                 let sha = cache.fingerprint(path)?;
-                let spec = if target.cli() { None } else {
-                    Some(make_spec(&mut cache, record, target)?)
-                };
                 let script_combo = make_script_combo(&mut cache, snapshot, record, &sha)?;
                 let mut children = BTreeMap::new();
                 for child in &record.child_executables {
                     children.insert(child.to_string_lossy().into_owned(), cache.fingerprint(child)?);
                 }
                 ensure_current(&cache, snapshot, record)?;
-                Ok::<_, CoreError>((path.to_string_lossy().into_owned(), sha, spec, children, script_combo))
+                Ok::<_, CoreError>((path.to_string_lossy().into_owned(), sha, children, script_combo))
             })();
-            let (text, sha, spec, children, script_combo) = match prepared {
+            let (text, sha, children, script_combo) = match prepared {
                 Ok(values) => values,
                 Err(error) => {
                     manifest.selection_issues.push(format!("{}:{}", target.as_str(), error.code));
@@ -2484,16 +2477,13 @@ impl DiscoveryHandle {
                 manifest.children.insert(text.clone(), sha.clone());
             }
             if target.cli() {
-                manifest
-                    .cli_sources
-                    .push(crate::sandbox_launch::ApprovedCliSource {
-                        entry_path: record.entry_path.to_string_lossy().into_owned(),
-                        target,
-                        executable: text,
-                        fingerprint: sha,
-                    });
-            } else if let Some(spec) = spec {
-                manifest.desktop_specs.push(spec);
+                manifest.cli_sources.push(ApprovedCliSource {
+                    entry_path: record.entry_path.to_string_lossy().into_owned(),
+                    target,
+                    executable: text,
+                    fingerprint: sha,
+                });
+            } else {
                 manifest.children.extend(children);
             }
             cache
@@ -2865,42 +2855,6 @@ fn ensure_current(
     }
     Ok(())
 }
-fn make_spec(
-    cache: &mut DiscoveryCache,
-    record: &DiscoveredTarget,
-    target: LaunchTarget,
-) -> Result<crate::managed_entry::DesktopManagedEntrySpec> {
-    use crate::managed_entry::DesktopManagedEntrySpec as Spec;
-    use agent_watch_core::controlled_launch::ProxyAdaptationKind;
-    let executable = record
-        .executable
-        .as_ref()
-        .ok_or_else(|| CoreError::new("target_executable_missing", "安装文件缺失"))?;
-    Ok(Spec {
-        entry_bundle_id: Spec::entry_bundle_id_for(target).into(),
-        target,
-        target_bundle_path: record
-            .bundle
-            .clone()
-            .ok_or_else(|| CoreError::new("target_bundle_missing", "应用包缺失"))?,
-        target_bundle_id: record.bundle_id.clone().unwrap_or_default(),
-        target_executable: executable.clone(),
-        target_fingerprint: cache.fingerprint(executable)?,
-        proxy_adaptation: if matches!(
-            target,
-            LaunchTarget::ClaudeDesktop
-                | LaunchTarget::CodexDesktop
-                | LaunchTarget::ChatgptDesktop
-                | LaunchTarget::AntigravityDesktop
-                | LaunchTarget::AntigravityIde
-        ) {
-            ProxyAdaptationKind::EnvAndElectronSwitches
-        } else {
-            ProxyAdaptationKind::EnvOnly
-        },
-    })
-}
-
 fn unescape_xml_entities(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;

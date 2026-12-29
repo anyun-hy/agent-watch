@@ -34,7 +34,7 @@ struct AppUpdateCenterSheet: View {
               !raw.isEmpty else {
             return [
                 tr("通过固定 RSA-2048 发布公钥完成离线清单与整包 SHA-256 签名核验"),
-                tr("同步升级前端原生监控界面、Rust 权威守护进程与 Seatbelt 受控网关组件"),
+                tr("同步升级前端原生监控界面、Rust 权威守护进程与 XNU PF 内核特权守护组件"),
                 tr("完整保留已登录的 Claude / ChatGPT 多账号槽位、专属 IP 通行证与内置 VPN 订阅")
             ]
         }
@@ -259,7 +259,7 @@ struct AppUpdateCenterSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .disabled(isLocked || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
             } else {
                 Button {
@@ -279,7 +279,7 @@ struct AppUpdateCenterSheet: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .disabled(isLocked || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
             }
         }

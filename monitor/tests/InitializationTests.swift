@@ -519,7 +519,6 @@ struct InitializationTests {
                "first-run snapshot polling updates shared context without starting independent diagnostic jobs")
         let recovery = MonitorStore(leakChecks: LeakCheckStore(isFixture: true), aiChecks: AIProbeStore(isFixture: true), switcher: SwitcherStore(isFixture: true))
         recovery.beginInitialization(startSnapshotPolling: false)
-        recovery.automatic = false
         recovery.leakChecks.fixtureDelayNanoseconds = 1_000_000
         let base = Date()
         // The outer snapshot is current; only its independently sampled proxy

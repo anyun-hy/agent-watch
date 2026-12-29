@@ -23,12 +23,13 @@ pub const CLOCK_ROLLBACK_TOLERANCE_SECONDS: f64 = 0.05;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkBackendKind {
-    /// Historical wire value only: never a selectable execution backend.
     #[serde(alias = "network-extension", alias = "ne", alias = "legacy_ne")]
     NetworkExtension,
-    #[default]
     #[serde(rename = "seatbelt", alias = "sandbox", alias = "nono")]
     Seatbelt,
+    #[default]
+    #[serde(rename = "pf_kernel", alias = "pf", alias = "pf-kernel", alias = "kernel_pf")]
+    PfKernel,
 }
 
 impl NetworkBackendKind {
@@ -36,11 +37,20 @@ impl NetworkBackendKind {
         match self {
             Self::NetworkExtension => "network_extension",
             Self::Seatbelt => "seatbelt",
+            Self::PfKernel => "pf_kernel",
         }
     }
 
+    pub fn is_supported(self) -> bool {
+        matches!(self, Self::PfKernel)
+    }
+
     pub fn is_sandbox(self) -> bool {
-        matches!(self, Self::Seatbelt)
+        false
+    }
+
+    pub fn is_pf_kernel(self) -> bool {
+        matches!(self, Self::PfKernel)
     }
 
     pub fn parse_wire(raw: &str) -> Option<Self> {
@@ -49,6 +59,7 @@ impl NetworkBackendKind {
                 Some(Self::NetworkExtension)
             }
             "seatbelt" | "sandbox" | "nono" => Some(Self::Seatbelt),
+            "pf_kernel" | "pf-kernel" | "pf" | "kernel_pf" => Some(Self::PfKernel),
             _ => None,
         }
     }
@@ -237,7 +248,7 @@ impl ControlledPathEvidence {
         now: f64,
         ttl: f64,
     ) -> std::result::Result<(), &'static str> {
-        if !self.backend.is_sandbox() {
+        if !self.backend.is_supported() {
             return Err("legacy_network_backend_removed");
         }
         if !self.via_controlled_path {
@@ -446,7 +457,7 @@ impl ChannelPermit {
         current_policy: &PolicyVersion,
         current_vpn_epoch: Option<&VpnEpoch>,
     ) -> (ChannelPermitState, &'static str) {
-        if !self.backend.is_sandbox() {
+        if !self.backend.is_supported() {
             return (ChannelPermitState::Revoked, "legacy_network_backend_removed");
         }
         if !self.policy_version.valid() || &self.policy_version != current_policy {
@@ -548,7 +559,7 @@ impl ChannelPermit {
                 .map(|s| s.baseline.ip.clone())
                 .filter(|s| !s.is_empty()),
             members,
-            backend: NetworkBackendKind::Seatbelt,
+            backend: NetworkBackendKind::PfKernel,
             vpn_epoch: None,
             coverage_scope: None,
         })
@@ -586,8 +597,8 @@ pub struct AuthenticatedCommandEnvelope {
 
 impl AuthenticatedCommandEnvelope {
     pub fn verify_target_executor(&self, actual_executor_boot_id: &str) -> Result<()> {
-        if !self.backend.is_sandbox() || !self.command.permit.backend.is_sandbox() {
-            return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展后端已移除，命令必须来自当前 Seatbelt 后端"));
+        if !self.backend.is_supported() || !self.command.permit.backend.is_supported() {
+            return Err(CoreError::new("legacy_network_backend_removed", "旧网络扩展后端已移除，命令必须来自当前受支持后端"));
         }
         if self.target_executor_boot_id.trim().is_empty()
             || actual_executor_boot_id.trim().is_empty()
@@ -705,7 +716,7 @@ pub fn evaluate_channel_supervision_with_boot_id(
     expected_executor_boot_id: Option<&str>,
     receiver_now: f64,
 ) -> ChannelSupervisionVerdict {
-    if !permit.backend.is_sandbox() || receipt.is_some_and(|r| !r.backend.is_sandbox()) {
+    if !permit.backend.is_supported() || receipt.is_some_and(|r| !r.backend.is_supported()) {
         return ChannelSupervisionVerdict::EnforcementFailed {
             code: "legacy_network_backend_removed".into(),
             status_label_zh: "保护不可用".into(),
@@ -784,7 +795,7 @@ pub fn evaluate_channel_supervision_with_boot_id(
             status_label_zh: "执行失败".into(),
         };
     }
-    if permit.backend.is_sandbox() && receipt.system_extension_active {
+    if permit.backend.is_supported() && receipt.system_extension_active {
         return ChannelSupervisionVerdict::EnforcementFailed {
             code: "sandbox_receipt_claims_system_extension".into(),
             status_label_zh: "执行失败".into(),
@@ -906,8 +917,8 @@ pub fn verify_channel_recovery(
     now: f64,
     ttl: f64,
 ) -> Result<ChannelPermit> {
-    if !previous.backend.is_sandbox() {
-        return Err(CoreError::new("legacy_network_backend_removed", "旧后端许可不能通过恢复审计转换为 Seatbelt 许可"));
+    if !previous.backend.is_supported() {
+        return Err(CoreError::new("legacy_network_backend_removed", "旧后端许可不能通过恢复审计转换为当前受支持许可"));
     }
     if !current_policy.valid() || audit_policy != current_policy {
         return Err(CoreError::new(
@@ -1245,7 +1256,7 @@ mod tests {
                 start_seconds: 900,
                 start_microseconds: 1,
             }],
-            backend: NetworkBackendKind::Seatbelt,
+            backend: NetworkBackendKind::PfKernel,
             vpn_epoch: None,
             coverage_scope: None,
         }
@@ -1268,7 +1279,7 @@ mod tests {
             enforcement_state,
             interception_active: true,
             local_proxy_ready: true,
-            system_extension_active: !permit.backend.is_sandbox(),
+            system_extension_active: !permit.backend.is_supported(),
             new_connections_blocked: permit.state != ChannelPermitState::Permitted,
             active_flows_closed,
             direct_fallback_blocked: true,
@@ -1407,7 +1418,7 @@ mod tests {
             "observed_at": 1005.0,
             "source": "fixture",
             "via_controlled_path": true,
-            "backend": "seatbelt",
+            "backend": "pf_kernel",
             "family": "claude",
             "upstream_endpoint": "127.0.0.1:7890",
             "context_id": "ctx-2",
@@ -1596,11 +1607,11 @@ mod tests {
 
     #[test]
     fn retired_backend_and_unlabelled_wire_cannot_authorize_or_confirm_protection() {
-        assert_eq!(NetworkBackendKind::default(), NetworkBackendKind::Seatbelt);
+        assert_eq!(NetworkBackendKind::default(), NetworkBackendKind::PfKernel);
         let version = policy("current");
         let current = sample_permit(ChannelPermitState::Permitted, version.clone());
         let current_receipt = sample_receipt(&current, ChannelEnforcementState::Forwarding, false, 1);
-        for legacy_wire in [Some("network_extension"), Some("ne"), None] {
+        for legacy_wire in [Some("network_extension"), Some("ne"), Some("seatbelt"), None] {
             let mut value = serde_json::to_value(&current).unwrap();
             if let Some(backend) = legacy_wire {
                 value["backend"] = json!(backend);
@@ -1613,7 +1624,7 @@ mod tests {
             assert!(matches!(evaluate_channel_supervision(&legacy, Some(&current_receipt), &version, 1002.0),
                 ChannelSupervisionVerdict::EnforcementFailed { code, .. } if code == "legacy_network_backend_removed"));
         }
-        for legacy_wire in [Some("network_extension"), None] {
+        for legacy_wire in [Some("network_extension"), Some("seatbelt"), None] {
             let mut value = serde_json::to_value(&current_receipt).unwrap();
             if let Some(backend) = legacy_wire { value["backend"] = json!(backend); }
             else { value.as_object_mut().unwrap().remove("backend"); }

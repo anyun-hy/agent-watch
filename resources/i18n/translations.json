@@ -1,6 +1,102 @@
 {
   "version": 1,
   "exact": {
+    "PF 物理网卡锁：已启用": {
+      "zh-Hant": "PF 物理網卡鎖：已啟用",
+      "en": "PF Physical NIC Lock: Armed",
+      "ja": "PF 物理 NIC ロック：有効",
+      "ko": "PF 물리 NIC 잠금: 활성화됨"
+    },
+    "PF 物理网卡锁：已暂停": {
+      "zh-Hant": "PF 物理網卡鎖：已暫停",
+      "en": "PF Physical NIC Lock: Paused",
+      "ja": "PF 物理 NIC ロック：一時停止",
+      "ko": "PF 물리 NIC 잠금: 일시 중지됨"
+    },
+    "PF 内核守护待命": {
+      "zh-Hant": "PF 內核守護待命",
+      "en": "PF Kernel Guard Standby",
+      "ja": "PF カーネルガード待機中",
+      "ko": "PF 커널 가드 대기 중"
+    },
+    "PF 内核守护待命 · VPN 已核验": {
+      "zh-Hant": "PF 內核守護待命 · VPN 已核驗",
+      "en": "PF Kernel Guard Standby · VPN Verified",
+      "ja": "PF カーネルガード待機中 · VPN 検証済み",
+      "ko": "PF 커널 가드 대기 · VPN 검증됨"
+    },
+    "PF 内核守护待命 · 隧道待就绪": {
+      "zh-Hant": "PF 內核守護待命 · 隧道待就緒",
+      "en": "PF Kernel Guard Standby · Tunnel Pending",
+      "ja": "PF カーネルガード待機中 · トンネル準備待ち",
+      "ko": "PF 커널 가드 대기 · 터널 준비 대기"
+    },
+    "PF 内核监督门禁基线": {
+      "zh-Hant": "PF 內核監督門禁基線",
+      "en": "PF Kernel Supervision Gate Baseline",
+      "ja": "PF カーネル監視ゲートベースライン",
+      "ko": "PF 커널 감독 게이트 기준선"
+    },
+    "已在 PF 内核保护下拉起本槽位隔离浏览器；完成 Google 登录后请点击网页「Copy to clipboard」复制授权码粘贴到下方。": {
+      "zh-Hant": "已在 PF 內核保護下拉起本槽位隔離瀏覽器；完成 Google 登入後請點擊網頁「Copy to clipboard」複製授權碼貼上到下方。",
+      "en": "Launched this Slot's isolated browser under PF kernel protection; after Google sign-in, click \"Copy to clipboard\" and paste the authorization code below.",
+      "ja": "PF カーネル保護下で当スロットの隔離ブラウザを起動しました。Google ログイン完了後に「Copy to clipboard」をクリックし、認証コードを下欄に貼り付けてください。",
+      "ko": "PF 커널 보호 아래 해당 슬롯의 격리 브라우저를 실행했습니다. Google 로그인 후 웹페이지에서 \"Copy to clipboard\"를 클릭해 인증 코드를 아래에 붙여넣으세요."
+    },
+    "已在 PF 内核保护下拉起本槽位隔离浏览器。": {
+      "zh-Hant": "已在 PF 內核保護下拉起本槽位隔離瀏覽器。",
+      "en": "Launched this Slot's isolated browser under PF kernel protection.",
+      "ja": "PF カーネル保護下で当スロットの隔離ブラウザを起動しました。",
+      "ko": "PF 커널 보호 아래 해당 슬롯의 격리 브라우저를 실행했습니다."
+    },
+    "正在通过加密隧道换取令牌、校验邮箱并加密入槽…": {
+      "zh-Hant": "正在透過加密隧道換取權杖、校驗信箱並加密入槽…",
+      "en": "Exchanging token over encrypted tunnel, verifying email, and encrypting into Slot…",
+      "ja": "暗号化トンネル経由でトークンを交換し、メールアドレスを検証して暗号化保存しています…",
+      "ko": "암호화된 터널을 통해 토큰을 교환하고 이메일을 검증하여 슬롯에 암호화 저장하는 중…"
+    },
+    "流量经独立内置 sing-box Root TUN 隧道承载且 AI 端点连通已核验，PF 物理网卡锁防漏已生效": {
+      "zh-Hant": "流量經獨立內建 sing-box Root TUN 隧道承載且 AI 端點連通已核驗，PF 物理網卡鎖防漏已生效",
+      "en": "Traffic routed through built-in sing-box Root TUN with AI endpoint connectivity verified and PF physical NIC leak lock active",
+      "ja": "通信は独立内蔵 sing-box Root TUN で中継され、AI エンドポイント疎通検証済み・PF 物理 NIC 漏洩防止ロック有効",
+      "ko": "트래픽이 내장 sing-box Root TUN을 통해 전달되며 AI 엔드포인트 연결 검증 및 PF 물리 NIC 누출 방지 잠금이 활성화됨"
+    },
+    "同步升级前端原生监控界面、Rust 权威守护进程与 XNU PF 内核特权守护组件": {
+      "zh-Hant": "同步升級前端原生監控介面、Rust 權威守護行程與 XNU PF 內核特權守護組件",
+      "en": "Upgrade the native monitor UI, authoritative Rust daemon, and XNU PF kernel privileged broker together",
+      "ja": "ネイティブ監視 UI、Rust 権威デーモン、XNU PF カーネル特権コンポーネントを同期アップグレードします",
+      "ko": "네이티브 모니터링 UI, Rust 권한 데몬 및 XNU PF 커널 특권 구성 요소를 함께 업그레이드합니다"
+    },
+    "② XNU 内核 PF 双锚点与 Root 凭据保险箱": {
+      "zh-Hant": "② XNU 內核 PF 雙錨點與 Root 憑據保險箱",
+      "en": "② XNU Kernel PF Dual-Anchor & Root Credential Vault",
+      "ja": "② XNU カーネル PF デュアルアンカーと Root 資格情報ボールト",
+      "ko": "② XNU 커널 PF 이중 앵커 및 Root 자격 증명 금고"
+    },
+    "管理桌面与 CLI 路径、默认终端启动器，并查看当前 PF 内核保护策略摘要。": {
+      "zh-Hant": "管理桌面與 CLI 路徑、預設終端啟動器，並查看當前 PF 內核保護策略摘要。",
+      "en": "Manage desktop and CLI paths, default terminal launcher, and inspect the active PF kernel protection policy summary.",
+      "ja": "デスクトップと CLI のパス、既定のターミナルランチャーを管理し、現在の PF カーネル保護ポリシー概要を確認します。",
+      "ko": "데스크톱 및 CLI 경로와 기본 터미널 런처를 관리하고 현재 PF 커널 보호 정책 요약을 확인합니다."
+    },
+    "01 · 守护与内核锁": {
+      "zh-Hant": "01 · 守護與內核鎖",
+      "en": "01 · Guard & Kernel Lock",
+      "ja": "01 · ガードとカーネルロック",
+      "ko": "01 · 가드 및 커널 잠금"
+    },
+    "XNU 内核 PF 双锚点（000.cutoff + 005.nic）统一焊死物理网卡防回落、守护外部 Global+TUN 与内置 Root TUN 双隧道 1ms 瞬断；Claude、Codex 与 Antigravity 以 100% 原生无沙箱形态运行，直点 Dock 图标或任意终端启动均自动受控。": {
+      "zh-Hant": "XNU 內核 PF 雙錨點（000.cutoff + 005.nic）統一焊死物理網卡防回落、守護外部 Global+TUN 與內建 Root TUN 雙隧道 1ms 瞬斷；Claude、Codex 與 Antigravity 以 100% 原生無沙箱形態運行，直點 Dock 圖示或任意終端啟動均自動受控。",
+      "en": "XNU kernel PF dual-anchors (000.cutoff + 005.nic) lock physical NICs against fallback leaks and enforce 1ms instant cutoff across both external Global+TUN and built-in Root TUN tunnels; Claude, Codex, and Antigravity run 100% natively without sandboxing, automatically protected from Dock or any terminal.",
+      "ja": "XNU カーネル PF デュアルアンカー（000.cutoff + 005.nic）が物理 NIC のフォールバック漏れを封鎖し、外部 Global+TUN と内蔵 Root TUN の双方で 1ms 瞬断保護を実行します。Claude、Codex、Antigravity は 100% ネイティブ非サンドボックスで動作し、Dock や任意のターミナル起動でも自動保護されます。",
+      "ko": "XNU 커널 PF 이중 앵커(000.cutoff + 005.nic)가 물리 NIC 폴백 누출을 원천 차단하고 외부 Global+TUN과 내장 Root TUN 양쪽에서 1ms 즉시 차단을 수행합니다. Claude, Codex, Antigravity는 100% 네이티브 무샌드박스로 실행되며 Dock 또는 모든 터미널 실행 시 자동으로 보호됩니다."
+    },
+    "展开旧版 Seatbelt 受控入口与 CLI 包装停用管理": {
+      "zh-Hant": "展開舊版 Seatbelt 受控入口與 CLI 包裝停用管理",
+      "en": "Expand Legacy Seatbelt Controlled Entry & CLI Wrapper Deactivation",
+      "ja": "旧版 Seatbelt 制御エントリと CLI ラッパーの無効化管理を展開",
+      "ko": "기존 Seatbelt 제어 진입점 및 CLI 래퍼 비활성화 관리 펼치기"
+    },
     "\n仅预览，尚未导入或停用旧后台。": {
       "zh-Hant": "\n僅預覽，尚未匯入或停用舊後台。",
       "en": "\nPreview only; legacy service not yet imported or disabled.",
@@ -34356,6 +34452,984 @@
       "en": "Unified allowlist credential-bundle switching: same-slot Desktop & CLI account sync, automatic rotated-token write-back, and hard session isolation.",
       "ja": "統一ホワイトリスト資格情報バンドル切替：同一スロットのデスクトップ＆CLI同期、ローテーション済みトークン自動書き戻し、セッション完全分離。",
       "ko": "통합 화이트리스트 자격 증명 번들 전환: 동일 슬롯 데스크톱·CLI 동기화, 회전 토큰 자동 저장 및 세션 격리."
+    },
+    "底层网络防漏引擎": {
+      "zh-Hant": "底層網路防漏引擎",
+      "en": "Network Leak-Prevention Engine",
+      "ja": "ネットワーク漏洩防止エンジン",
+      "ko": "네트워크 유출 방지 엔진"
+    },
+    "XNU 内核 PF 双锚点焊死物理网卡防回落、盯死外部 Global+TUN 隧道 1ms 瞬断；Claude、Codex 与 Antigravity 以 100% 原生无沙箱形态运行，直点 Dock 图标或任意终端启动均自动受控。": {
+      "zh-Hant": "XNU 核心 PF 雙錨點焊死實體網卡防回落、盯死外部 Global+TUN 隧道 1ms 瞬斷；Claude、Codex 與 Antigravity 以 100% 原生無沙箱形態執行，直點 Dock 圖示或任意終端啟動均自動受控。",
+      "en": "XNU Kernel PF dual anchors lock physical NICs against direct fallback and sever external Global+TUN tunnels in 1ms on drift. Claude, Codex, and Antigravity run 100% natively without Seatbelt, including direct Dock clicks and terminal launches.",
+      "ja": "XNU カーネル PF デュアルアンカーが物理 NIC へのフォールバックを遮断し、外部 Global+TUN トンネル逸脱時は 1ms で瞬時遮断します。Claude、Codex、Antigravity は 100% ネイティブ（サンドボックスなし）で動作し、Dock やターミナルからの直接起動も自動で保護されます。",
+      "ko": "XNU 커널 PF 이중 앵커가 물리 NIC 폴백을 차단하고 외부 Global+TUN 터널 이탈 시 1ms 내에 즉시 차단합니다. Claude, Codex, Antigravity가 100% 네이티브 무샌드박스로 실행되며 Dock 아이콘이나 터미널 직접 실행도 자동 보호됩니다."
+    },
+    "进程级 Seatbelt 系统调用沙箱强制流量经本地 127.0.0.1:1023 HTTP 网关，无需开启全机 Global TUN，但会封禁 UDP/QUIC 与嵌套沙箱。": {
+      "zh-Hant": "程序級 Seatbelt 系統呼叫沙箱強制流量經本機 127.0.0.1:1023 HTTP 閘道，無需開啟全機 Global TUN，但會封鎖 UDP/QUIC 與巢狀沙箱。",
+      "en": "Process-level Seatbelt syscall sandbox routes traffic through local 127.0.0.1:1023 HTTP gateway without requiring full-host Global TUN, at the cost of blocking UDP/QUIC and nested sandboxes.",
+      "ja": "プロセス単位の Seatbelt サンドボックスにより通信をローカル 127.0.0.1:1023 HTTP ゲートウェイへ強制します。ホスト全体の Global TUN は不要ですが、UDP/QUIC とネストされたサンドボックスは制限されます。",
+      "ko": "프로세스 수준 Seatbelt 샌드박스가 트래픽을 로컬 127.0.0.1:1023 HTTP 게이트웨이로 강제합니다. 전체 Global TUN이 필요 없지만 UDP/QUIC 및 중첩 샌드박스가 제한됩니다."
+    },
+    "PF 内核原生模式第一阶段需搭配外部 TAG（Global + TUN）；请先切换至外部 VPN 模式。": {
+      "zh-Hant": "PF 核心原生模式第一階段需搭配外部 TAG（Global + TUN）；請先切換至外部 VPN 模式。",
+      "en": "PF Kernel Native Mode currently requires external TAG (Global + TUN); switch to External VPN mode first.",
+      "ja": "PF カーネルネイティブモードの第一段階は外部 TAG（Global + TUN）が必要です。先に外部 VPN モードへ切り替えてください。",
+      "ko": "PF 커널 네이티브 모드 1단계는 외부 TAG(Global + TUN)가 필요합니다. 먼저 외부 VPN 모드로 전환하세요."
+    },
+    "物理网卡局域网隔离档位": {
+      "zh-Hant": "實體網卡區域網路隔離檔位",
+      "en": "Physical NIC LAN Isolation Tier",
+      "ja": "物理 NIC LAN 分離レベル",
+      "ko": "물리 NIC LAN 격리 단계"
+    },
+    "明文 DNS (:53/:853/:5353) 始终置顶焊死；推荐使用「仅局域网 SSH (:22)」兼顾内网运维与防局域网指纹探测。": {
+      "zh-Hant": "明文 DNS (:53/:853/:5353) 始終置頂焊死；推薦使用「僅區域網路 SSH (:22)」兼顧內網維運與防區域網路指紋探測。",
+      "en": "Plaintext DNS (:53/:853/:5353) is always blocked at top priority. \"LAN SSH Only (:22)\" is recommended to allow local SSH while preventing LAN router/device fingerprinting.",
+      "ja": "平文 DNS (:53/:853/:5353) は常に最優先で遮断されます。ローカル SSH を維持しつつ LAN フィンガープリント探索を防ぐ「LAN SSH のみ (:22)」を推奨します。",
+      "ko": "평문 DNS(:53/:853/:5353)는 항상 최우선 차단됩니다. 내부 SSH 운영과 LAN 지문 탐색 방지를 모두 만족하는 \"LAN SSH 전용(:22)\"을 권장합니다."
+    },
+    "异常熔断时保留窗口与代码现场（推荐开启）": {
+      "zh-Hant": "異常熔斷時保留視窗與程式碼現場（推薦開啟）",
+      "en": "Preserve App Windows on Tunnel Cutoff (Recommended)",
+      "ja": "緊急遮断時にウィンドウと作業状態を保持（推奨）",
+      "ko": "비상 차단 시 창 및 작업 현장 유지 (권장)"
+    },
+    "当出口发生漂移时，内核 000.cutoff 已在 1ms 内掐断隧道确保 0 字节泄漏；开启后默认不强杀 Claude / Codex / IDE 窗口。": {
+      "zh-Hant": "當出口發生漂移時，核心 000.cutoff 已在 1ms 內掐斷隧道確保 0 位元組洩漏；開啟後預設不強殺 Claude / Codex / IDE 視窗。",
+      "en": "When egress drifts, kernel 000.cutoff severs the tunnel within 1ms with zero byte leakage; keeping this on preserves unsaved work in Claude, Codex, and IDE windows.",
+      "ja": "出口ドリフト発生時、カーネル 000.cutoff が 1ms 以内にトンネルを遮断して 0 バイト漏洩を保証します。有効時は Claude / Codex / IDE ウィンドウを強制終了せず保持します。",
+      "ko": "출구 이탈 시 커널 000.cutoff가 1ms 내에 터널을 차단하여 0바이트 유출을 보장합니다. 활성화 시 Claude / Codex / IDE 창을 강제 종료하지 않고 보존합니다."
+    },
+    "PF 内核无沙箱": {
+      "zh-Hant": "PF 核心無沙箱",
+      "en": "PF Kernel Native",
+      "ja": "PF カーネルネイティブ",
+      "ko": "PF 커널 네이티브"
+    },
+    "Seatbelt 沙箱": {
+      "zh-Hant": "Seatbelt 沙箱",
+      "en": "Seatbelt Sandbox",
+      "ja": "Seatbelt サンドボックス",
+      "ko": "Seatbelt 샌드박스"
+    },
+    "PF 内核原生无沙箱": {
+      "zh-Hant": "PF 核心原生無沙箱",
+      "en": "PF Kernel Native (Unsandboxed)",
+      "ja": "PF カーネルネイティブ（非サンドボックス）",
+      "ko": "PF 커널 네이티브 (무샌드박스)"
+    },
+    "Seatbelt 进程沙箱": {
+      "zh-Hant": "Seatbelt 程序沙箱",
+      "en": "Seatbelt Process Sandbox",
+      "ja": "Seatbelt プロセスサンドボックス",
+      "ko": "Seatbelt 프로세스 샌드박스"
+    },
+    "仅局域网 SSH (:22)": {
+      "zh-Hant": "僅區域網路 SSH (:22)",
+      "en": "LAN SSH Only (:22)",
+      "ja": "LAN SSH のみ (:22)",
+      "ko": "LAN SSH 전용 (:22)"
+    },
+    "全封闭零局域网": {
+      "zh-Hant": "全封閉零區域網路",
+      "en": "Strict Zero-LAN",
+      "ja": "LAN 完全遮断",
+      "ko": "LAN 완전 차단"
+    },
+    "本子网开发直连": {
+      "zh-Hant": "本子網開發直連",
+      "en": "Local Subnet Dev",
+      "ja": "同一サブネット開発直結",
+      "ko": "동일 서브넷 개발 직결"
+    },
+    "PF 内核双死锁": {
+      "zh-Hant": "PF 核心雙死鎖",
+      "en": "PF Kernel Dual-Lock",
+      "ja": "PF カーネル二重ロック",
+      "ko": "PF 커널 이중 잠금"
+    },
+    "PF 内核双死锁 (000.cutoff + 005.nic)": {
+      "zh-Hant": "PF 核心雙死鎖 (000.cutoff + 005.nic)",
+      "en": "PF Kernel Dual-Lock (000.cutoff + 005.nic)",
+      "ja": "PF カーネル二重ロック (000.cutoff + 005.nic)",
+      "ko": "PF 커널 이중 잠금 (000.cutoff + 005.nic)"
+    },
+    "后台守护、PF 内核双死锁与原生无沙箱保护": {
+      "zh-Hant": "後台守護、PF 核心雙死鎖與原生無沙箱保護",
+      "en": "Daemon, PF Kernel Dual-Lock & Native Unsandboxed Protection",
+      "ja": "デーモン・PF カーネル二重ロック・ネイティブ保護",
+      "ko": "데몬, PF 커널 이중 잠금 및 네이티브 무샌드박스 보호"
+    },
+    "PF 内核双死锁待命 · VPN 已核验": {
+      "zh-Hant": "PF 核心雙死鎖待命 · VPN 已核驗",
+      "en": "PF Dual-Lock Armed · VPN Verified",
+      "ja": "PF 二重ロック待機中 · VPN 検証済",
+      "ko": "PF 이중 잠금 대기 중 · VPN 검증됨"
+    },
+    "PF 内核双死锁 · 锚点待就绪": {
+      "zh-Hant": "PF 核心雙死鎖 · 錨點待就緒",
+      "en": "PF Dual-Lock · Anchors Pending",
+      "ja": "PF 二重ロック · アンカー準備待ち",
+      "ko": "PF 이중 잠금 · 앵커 준비 대기"
+    },
+    "内核锁在位": {
+      "zh-Hant": "核心鎖在位",
+      "en": "Armed",
+      "ja": "ロック有効",
+      "ko": "잠금 활성"
+    },
+    "锚点待就绪": {
+      "zh-Hant": "錨點待就緒",
+      "en": "Pending",
+      "ja": "準備待ち",
+      "ko": "대기 중"
+    },
+    "1ms RST 隧道瞬断 · 物理网卡已焊死": {
+      "zh-Hant": "1ms RST 隧道瞬斷 · 實體網卡已焊死",
+      "en": "1ms RST Tunnel Cutoff · Physical NICs Locked",
+      "ja": "1ms RST トンネル瞬時遮断 · 物理 NIC ロック済",
+      "ko": "1ms RST 터널 즉시 차단 · 물리 NIC 잠금됨"
+    },
+    "原生无沙箱 · TCP/UDP 全通 · 网卡已焊死": {
+      "zh-Hant": "原生無沙箱 · TCP/UDP 全通 · 網卡已焊死",
+      "en": "Native Unsandboxed · TCP/UDP Native · NICs Locked",
+      "ja": "ネイティブ · TCP/UDP 全通 · 物理 NIC ロック済",
+      "ko": "네이티브 무샌드박스 · TCP/UDP 허용 · NIC 잠금됨"
+    },
+    "需外部 Global+TUN (Root) 激活双锚点": {
+      "zh-Hant": "需外部 Global+TUN (Root) 啟動雙錨點",
+      "en": "Requires External Global+TUN (Root) to Arm Anchors",
+      "ja": "外部 Global+TUN (Root) でアンカー有効化",
+      "ko": "외부 Global+TUN(Root) 활성화 필요"
+    },
+    "受控门禁 / PF 内核锁": {
+      "zh-Hant": "受控門禁 / PF 核心鎖",
+      "en": "Controlled Gate / PF Kernel Lock",
+      "ja": "制御ゲート / PF カーネルロック",
+      "ko": "제어 게이트 / PF 커널 잠금"
+    },
+    "PF 内核受控 ✓": {
+      "zh-Hant": "PF 核心受控 ✓",
+      "en": "PF Kernel Protected ✓",
+      "ja": "PF カーネル保護 ✓",
+      "ko": "PF 커널 보호 ✓"
+    },
+    "XNU PF 内核双死锁 (000.cutoff + 005.nic) 与上游分流底座保持常亮待命；启动应用后，此处将实时列出 TCP/UDP 流与内核 audit_token 进程树。": {
+      "zh-Hant": "XNU PF 內核雙死鎖 (000.cutoff + 005.nic) 與上游分流底座保持常亮待命；啟動應用後，此處將即時列出 TCP/UDP 流與內核 audit_token 程序樹。",
+      "en": "XNU PF kernel dual-anchor lock (000.cutoff + 005.nic) and upstream routing stay on standby; once an app starts, active TCP/UDP flows and kernel audit_token process trees appear here in real time.",
+      "ja": "XNU PF カーネルデュアルロック (000.cutoff + 005.nic) と上流ルーティング基盤が常時待機しています。アプリ起動後、TCP/UDP フローとカーネル audit_token プロセスツリーがリアルタイムに表示されます。",
+      "ko": "XNU PF 커널 이중 잠금(000.cutoff + 005.nic)과 상위 라우팅 기반이 상시 대기 중입니다. 앱 실행 후 활성 TCP/UDP 흐름과 커널 audit_token 프로세스 트리가 실시간으로 표시됩니다."
+    },
+    "内核保护状态": {
+      "zh-Hant": "內核保護狀態",
+      "en": "Kernel Protection",
+      "ja": "カーネル保護状態",
+      "ko": "커널 보호 상태"
+    },
+    "核验 Antigravity、Antigravity IDE、agy CLI、设备指纹独立性与 PF 内核双死锁": {
+      "zh-Hant": "核驗 Antigravity、Antigravity IDE、agy CLI、裝置指紋獨立性與 PF 內核雙死鎖",
+      "en": "Verify Antigravity, Antigravity IDE, agy CLI, device fingerprint isolation, and PF kernel dual-anchor lock",
+      "ja": "Antigravity、Antigravity IDE、agy CLI、デバイス指紋の独立性、PF カーネルデュアルロックを検証します",
+      "ko": "Antigravity, Antigravity IDE, agy CLI, 기기 지문 독립성 및 PF 커널 이중 잠금을 검증합니다"
+    },
+    "受控重启 Antigravity": {
+      "zh-Hant": "受控重啟 Antigravity",
+      "en": "Relaunch Antigravity Protected",
+      "ja": "保護下で Antigravity を再起動",
+      "ko": "보호 모드로 Antigravity 재실행"
+    },
+    "先核验出口与环境门禁，再在 PF 内核原生无沙箱保护下启动 Antigravity 桌面端": {
+      "zh-Hant": "先核驗出口與環境門禁，再在 PF 內核原生無沙箱保護下啟動 Antigravity 桌面端",
+      "en": "Verify egress and environment gates first, then launch Antigravity Desktop natively under PF kernel protection",
+      "ja": "出口と環境ゲートを検証してから、PF カーネルのネイティブ非サンドボックス保護下で Antigravity デスクトップ版を起動します",
+      "ko": "출구 및 환경 게이트를 먼저 검증한 뒤 PF 커널 네이티브 무샌드박스 보호 아래 Antigravity 데스크톱을 실행합니다"
+    },
+    "受控重启 IDE": {
+      "zh-Hant": "受控重啟 IDE",
+      "en": "Relaunch IDE Protected",
+      "ja": "保護下で IDE を再起動",
+      "ko": "보호 모드로 IDE 재실행"
+    },
+    "先核验出口与环境门禁，再在 PF 内核原生无沙箱保护下启动 Antigravity IDE": {
+      "zh-Hant": "先核驗出口與環境門禁，再在 PF 內核原生無沙箱保護下啟動 Antigravity IDE",
+      "en": "Verify egress and environment gates first, then launch Antigravity IDE natively under PF kernel protection",
+      "ja": "出口と環境ゲートを検証してから、PF カーネルのネイティブ非サンドボックス保護下で Antigravity IDE を起動します",
+      "ko": "출구 및 환경 게이트를 먼저 검증한 뒤 PF 커널 네이티브 무샌드박스 보호 아래 Antigravity IDE를 실행합니다"
+    },
+    "通过受控门禁启动隔离 agy 登录并在本槽位独立隔离浏览器打开 Google 授权页": {
+      "zh-Hant": "透過受控門禁啟動隔離 agy 登入並在本槽位獨立隔離瀏覽器開啟 Google 授權頁",
+      "en": "Start isolated agy sign-in after gate checks and open Google authorization in this slot's isolated browser",
+      "ja": "保護ゲート経由で隔離 agy ログインを開始し、このスロット専用の隔離ブラウザで Google 認証ページを開きます",
+      "ko": "보호 게이트를 통해 격리된 agy 로그인을 시작하고 이 슬롯 전용 격리 브라우저에서 Google 인증 페이지를 엽니다"
+    },
+    "在本槽位专属独立 Cookie 隔离 Chromium 浏览器中打开授权页": {
+      "zh-Hant": "在本槽位專屬獨立 Cookie 隔離 Chromium 瀏覽器中開啟授權頁",
+      "en": "Open the authorization page in this slot's dedicated cookie-isolated Chromium browser",
+      "ja": "このスロット専用の Cookie 隔離 Chromium ブラウザで認証ページを開きます",
+      "ko": "이 슬롯 전용 쿠키 격리 Chromium 브라우저에서 인증 페이지를 엽니다"
+    },
+    "接管重启桌面端": {
+      "zh-Hant": "接管重啟桌面端",
+      "en": "Relaunch Desktop Protected",
+      "ja": "保護下でデスクトップ版を再起動",
+      "ko": "보호 모드로 데스크톱 재실행"
+    },
+    "离线核验凭据轮换回写、双端同步、设备指纹独立性、PF 内核双死锁与断流策略。": {
+      "zh-Hant": "離線核驗憑據輪換回寫、雙端同步、裝置指紋獨立性、PF 內核雙死鎖與斷流策略。",
+      "en": "Offline verification of credential writeback, Desktop/CLI sync, device fingerprint isolation, PF kernel dual-anchor lock, and cutoff policy.",
+      "ja": "資格情報の書き戻し、デスクトップ/CLI 同期、デバイス指紋の独立性、PF カーネルデュアルロック、遮断ポリシーをオフラインで検証します。",
+      "ko": "자격 증명 순환 저장, 데스크톱/CLI 동기화, 기기 지문 독립성, PF 커널 이중 잠금 및 차단 정책을 오프라인으로 검증합니다."
+    },
+    "全局 6 维 PF 内核锁与拦截防线核验": {
+      "zh-Hant": "全域 6 維 PF 內核鎖與攔截防線核驗",
+      "en": "Global 6-Dimension PF Kernel Lock & Cutoff Verification",
+      "ja": "グローバル 6 次元 PF カーネルロック・防衛線検証",
+      "ko": "전역 6차원 PF 커널 잠금 및 차단 방어선 검증"
+    },
+    "外部浏览器与虚拟化旁路拦截（推荐拒绝）": {
+      "zh-Hant": "外部瀏覽器與虛擬化旁路攔截（推薦拒絕）",
+      "en": "Block External Browser & Virtualization Bypasses (Recommended)",
+      "ja": "外部ブラウザ・仮想化バイパスの遮断（拒否推奨）",
+      "ko": "외부 브라우저 및 가상화 우회 차단 (차단 권장)"
+    },
+    "风险警告：强烈建议拒绝外部旁路": {
+      "zh-Hant": "風險警告：強烈建議拒絕外部旁路",
+      "en": "Risk Warning: Blocking External Bypasses Is Strongly Recommended",
+      "ja": "リスク警告：外部バイパスの拒否を強く推奨します",
+      "ko": "위험 경고: 외부 우회 차단을 강력히 권장합니다"
+    },
+    "外部旁路：已拦截": {
+      "zh-Hant": "外部旁路：已攔截",
+      "en": "External Bypass: Blocked",
+      "ja": "外部バイパス：遮断中",
+      "ko": "외부 우회: 차단됨"
+    },
+    "外部旁路：已放行": {
+      "zh-Hant": "外部旁路：已放行",
+      "en": "External Bypass: Allowed",
+      "ja": "外部バイパス：許可中",
+      "ko": "외부 우회: 허용됨"
+    },
+    "本机 Mac · PF 内核防漏与分流底座": {
+      "zh-Hant": "本機 Mac · PF 內核防漏與分流底座",
+      "en": "Local Mac · PF Kernel Leak Guard & Routing Base",
+      "ja": "ローカル Mac · PF カーネル漏洩防止とルーティング基盤",
+      "ko": "로컬 Mac · PF 커널 누출 방지 및 라우팅 기반"
+    },
+    "点击查看 PF 内核双死锁锚点取证并筛选受控连接": {
+      "zh-Hant": "點擊查看 PF 內核雙死鎖錨點取證並篩選受控連接",
+      "en": "Click to inspect PF kernel dual-anchor forensics and filter protected connections",
+      "ja": "クリックして PF カーネルデュアルアンカーの証跡を確認し、保護対象接続を絞り込みます",
+      "ko": "클릭하여 PF 커널 이중 앵커 포렌식을 확인하고 보호 연결을 필터링합니다"
+    },
+    "· 外部代理偏离以下门禁时，PF 内核双死锁 (000.cutoff) 自动 1ms 瞬断防漏": {
+      "zh-Hant": "· 外部代理偏離以下門禁時，PF 內核雙死鎖 (000.cutoff) 自動 1ms 瞬斷防漏",
+      "en": "· When the external proxy drifts from these gates, PF kernel lock (000.cutoff) cuts traffic within 1ms",
+      "ja": "· 外部プロキシが以下の条件から逸脱すると、PF カーネルロック (000.cutoff) が 1ms で即座に通信を遮断します",
+      "ko": "· 외부 프록시가 아래 조건에서 벗어나면 PF 커널 잠금(000.cutoff)이 1ms 내 즉시 트래픽을 차단합니다"
+    },
+    "解锁中…": {
+      "zh-Hant": "解鎖中…",
+      "en": "Unlocking…",
+      "ja": "解除中…",
+      "ko": "잠금 해제 중…"
+    },
+    "解除 PF 锁": {
+      "zh-Hant": "解除 PF 鎖",
+      "en": "Unlock PF",
+      "ja": "PF ロック解除",
+      "ko": "PF 잠금 해제"
+    },
+    "一键暂停自动守护、清空 PF 内核双锚点并归还账号槽位权限": {
+      "zh-Hant": "一鍵暫停自動守護、清空 PF 內核雙錨點並歸還帳號槽位權限",
+      "en": "Pause automatic guard, flush PF kernel dual-anchors, and restore account slot ownership in one click",
+      "ja": "ワンクリックで自動ガードを一時停止し、PF カーネルアンカーを消去してスロット権限を返還します",
+      "ko": "원클릭으로 자동 가드를 일시 중지하고 PF 커널 이중 앵커를 비운 뒤 계정 슬롯 권한을 복원합니다"
+    },
+    "紧急退锁与离线恢复保险": {
+      "zh-Hant": "緊急退鎖與離線恢復保險",
+      "en": "Emergency PF Unlock & Offline Recovery Safeguard",
+      "ja": "緊急 PF ロック解除とオフライン復旧セーフガード",
+      "ko": "긴급 PF 잠금 해제 및 오프라인 복구 안전장치"
+    },
+    "需要临时停用代理或排查网络时，可一键暂停自动守护、清空 PF 内核双锚点、停止内置 Root TUN 并归还全部槽位目录权限。": {
+      "zh-Hant": "需要臨時停用代理或排查網路時，可一鍵暫停自動守護、清空 PF 內核雙錨點、停止內建 Root TUN 並歸還全部槽位目錄權限。",
+      "en": "When pausing your proxy or troubleshooting networking, click once to pause the guard, flush PF kernel anchors, stop built-in Root TUN, and restore all slot directory permissions.",
+      "ja": "プロキシの一時停止やネットワーク診断の際、ワンクリックで自動ガード停止、PF アンカー消去、内蔵 Root TUN 停止、全スロット権限の返還を実行できます。",
+      "ko": "프록시를 일시 중지하거나 네트워크를 점검할 때 원클릭으로 자동 가드 일시 중지, PF 커널 앵커 초기화, 내장 Root TUN 중지 및 모든 슬롯 디렉터리 권한 복원을 수행합니다."
+    },
+    "正在解除 PF 网络锁…": {
+      "zh-Hant": "正在解除 PF 網路鎖…",
+      "en": "Releasing PF Lock…",
+      "ja": "PF ネットワークロックを解除中…",
+      "ko": "PF 네트워크 잠금 해제 중…"
+    },
+    "暂停保护并解除 PF 网络锁": {
+      "zh-Hant": "暫停保護並解除 PF 網路鎖",
+      "en": "Pause Guard & Release PF Lock",
+      "ja": "保護を一時停止して PF ロックを解除",
+      "ko": "보호 일시 중지 및 PF 잠금 해제"
+    },
+    "终端离线应急命令：": {
+      "zh-Hant": "終端離線應急命令：",
+      "en": "Offline Emergency Terminal Command:",
+      "ja": "ターミナル緊急復旧コマンド：",
+      "ko": "터미널 오프라인 긴급 명령어:"
+    },
+    "复制命令": {
+      "zh-Hant": "複製命令",
+      "en": "Copy Command",
+      "ja": "コマンドをコピー",
+      "ko": "명령어 복사"
+    },
+    "PF 原生受控运行中": {
+      "zh-Hant": "PF 原生受控運行中",
+      "en": "PF Native Protected",
+      "ja": "PF ネイティブ保護中",
+      "ko": "PF 네이티브 보호 실행 중"
+    },
+    "未受控进程": {
+      "zh-Hant": "未受控程序",
+      "en": "Unmanaged Process",
+      "ja": "管理外プロセス",
+      "ko": "비제어 프로세스"
+    },
+    "XNU PF 内核双锚点与 Root 金库": {
+      "zh-Hant": "XNU PF 內核雙錨點與 Root 金庫",
+      "en": "XNU PF Dual-Anchor & Root Vault",
+      "ja": "XNU PF デュアルアンカーと Root 金庫",
+      "ko": "XNU PF 이중 앵커 및 Root 금고"
+    },
+    "000.cutoff + 005.nic · 原生无沙箱全通": {
+      "zh-Hant": "000.cutoff + 005.nic · 原生無沙箱全通",
+      "en": "000.cutoff + 005.nic · Native Non-Sandboxed Full Access",
+      "ja": "000.cutoff + 005.nic · ネイティブ非サンドボックス全通",
+      "ko": "000.cutoff + 005.nic · 네이티브 무샌드박스 전체 허용"
+    },
+    "Dock 原版图标与任意终端原生保护": {
+      "zh-Hant": "Dock 原版圖示與任意終端原生保護",
+      "en": "Native Protection for Original Dock Icons & Any Terminal",
+      "ja": "標準 Dock アイコンと任意のターミナルのネイティブ保護",
+      "ko": "순정 Dock 아이콘 및 모든 터미널 네이티브 보호"
+    },
+    "直点官方图标或任意终端启动均自动受控": {
+      "zh-Hant": "直點官方圖示或任意終端啟動均自動受控",
+      "en": "Automatically protected when launched from official icons or any terminal",
+      "ja": "公式アイコンや任意のターミナルからの起動でも自動的に保護されます",
+      "ko": "공식 아이콘 클릭 또는 어떤 터미널에서 실행하든 자동으로 보호됩니다"
+    },
+    "已暂停自动守护、解除 PF 内核网络锁并归还所有账号槽位权限。": {
+      "zh-Hant": "已暫停自動守護、解除 PF 內核網路鎖並歸還所有帳號槽位權限。",
+      "en": "Paused automatic guard, released PF kernel network lock, and restored all account slot permissions.",
+      "ja": "自動ガードを一時停止し、PF カーネルネットワークロックを解除して全アカウントスロットの権限を返還しました。",
+      "ko": "자동 가드를 일시 중지하고 PF 커널 네트워크 잠금을 해제한 뒤 모든 계정 슬롯 권한을 복원했습니다."
+    },
+    "已解除 PF 内核网络锁并归还所有账号槽位权限。": {
+      "zh-Hant": "已解除 PF 內核網路鎖並歸還所有帳號槽位權限。",
+      "en": "Released PF kernel network lock and restored all account slot permissions.",
+      "ja": "PF カーネルネットワークロックを解除し、全アカウントスロットの権限を返還しました。",
+      "ko": "PF 커널 네트워크 잠금을 해제하고 모든 계정 슬롯 권한을 복원했습니다."
+    },
+    "已暂停自动守护并请求解除 PF 内核网络锁。": {
+      "zh-Hant": "已暫停自動守護並請求解除 PF 內核網路鎖。",
+      "en": "Paused automatic guard and requested PF kernel network lock release.",
+      "ja": "自動ガードを一時停止し、PF カーネルネットワークロックの解除を要求しました。",
+      "ko": "자동 가드를 일시 중지하고 PF 커널 네트워크 잠금 해제를 요청했습니다."
+    },
+    "预览：暂停自动守护、卸载 PF 内核锚点、停止内置 Root TUN 并归还账号槽位权限": {
+      "zh-Hant": "預覽：暫停自動守護、卸載 PF 內核錨點、停止內建 Root TUN 並歸還帳號槽位權限",
+      "en": "Preview: Pause automatic guard, flush PF kernel anchors, stop built-in Root TUN, and restore account slot permissions",
+      "ja": "プレビュー：自動ガード停止、PF カーネルアンカー解除、内蔵 Root TUN 停止、スロット権限の返還",
+      "ko": "미리보기: 자동 가드 일시 중지, PF 커널 앵커 해제, 내장 Root TUN 중지 및 계정 슬롯 권한 복원"
+    },
+    "守护与 PF 内核保护当前已暂停；请先重新开启保护后再执行受控启动": {
+      "zh-Hant": "守護與 PF 內核保護當前已暫停；請先重新開啟保護後再執行受控啟動",
+      "en": "Guard and PF kernel protection are currently paused; re-enable protection before running a controlled launch",
+      "ja": "ガードと PF カーネル保護は現在一時停止中です。保護を再度有効にしてから起動してください",
+      "ko": "가드 및 PF 커널 보호가 현재 일시 중지되어 있습니다. 보호를 다시 활성화한 후 제어 실행을 진행하세요"
+    },
+    "后台守护进程未运行，已拒绝在无守护续租下单独挂载临时 PF 锁；请先启动或修复后台守护": {
+      "zh-Hant": "背景守護行程未運行，已拒絕在無守護續租下單獨掛載臨時 PF 鎖；請先啟動或修復背景守護",
+      "en": "Background daemon is not running; refused to arm an orphan PF lease without daemon renewal. Start or repair the daemon first",
+      "ja": "バックグラウンドデーモンが動作していないため、リース更新なしの単独 PF ロック適用を拒否しました。先にデーモンを起動または修復してください",
+      "ko": "백그라운드 데몬이 실행 중이지 않아 데몬 갱신 없는 임시 PF 잠금 마운트를 거부했습니다. 먼저 데몬을 시작하거나 복구하세요"
+    },
+    "特权网关或内置隧道内核需要管理员升级；整包尚未应用": {
+      "zh-Hant": "特權閘道或內建隧道內核需要管理員升級；整包尚未應用",
+      "en": "Privileged gateway or built-in tunnel core requires an administrator upgrade; bundle has not been applied yet",
+      "ja": "特権ゲートウェイまたは内蔵トンネルコアの管理者アップグレードが必要です。パッケージはまだ適用されていません",
+      "ko": "특권 게이트웨이 또는 내장 터널 코어에 관리자 업그레이드가 필요합니다. 패키지가 아직 적용되지 않았습니다"
+    },
+    "后台守护与 PF 特权网关安装未确认，请重试。": {
+      "zh-Hant": "背景守護與 PF 特權閘道安裝未確認，請重試。",
+      "en": "Background daemon and PF privileged gateway installation could not be confirmed; please retry.",
+      "ja": "バックグラウンドデーモンと PF 特権ゲートウェイのインストールを確認できませんでした。再試行してください。",
+      "ko": "백그라운드 데몬 및 PF 특권 게이트웨이 설치가 확인되지 않았습니다. 다시 시도해 주세요."
+    },
+    "正在实时核验网络出口、防漏探针与 PF 内核锚点…": {
+      "zh-Hant": "正在即時核驗網路出口、防漏探針與 PF 內核錨點…",
+      "en": "Verifying network egress, leak probes, and PF kernel anchors in real time…",
+      "ja": "ネットワーク出口、漏洩プローブ、PF カーネルアンカーをリアルタイム検証中…",
+      "ko": "네트워크 출구, 누출 프로브 및 PF 커널 앵커를 실시간 검증하는 중…"
+    },
+    "检测到未纳入受控会话的冲突进程，请先点击「优雅退出冲突进程并重检」。": {
+      "zh-Hant": "檢測到未納入受控工作階段的衝突程序，請先點擊「優雅退出衝突程序並重檢」。",
+      "en": "Conflicting unmanaged processes detected; click \"Quit Conflicting Processes Gracefully & Recheck\" first.",
+      "ja": "管理対象外の競合プロセスが検出されました。「競合プロセスを正常終了して再検証」を先にクリックしてください。",
+      "ko": "제어 세션에 포함되지 않은 충돌 프로세스가 감지되었습니다. 먼저 '충돌 프로세스 정상 종료 후 재검사'를 클릭하세요."
+    },
+    "待验证：内核执行身份尚未确认": {
+      "zh-Hant": "待驗證：內核執行身份尚未確認",
+      "en": "Pending Verification: Kernel execution identity not yet confirmed",
+      "ja": "検証待ち：カーネル実行アイデンティティ未確認",
+      "ko": "검증 대기: 커널 실행 신원이 아직 확인되지 않음"
+    },
+    "外部 VPN 监督基准待迁移核准，确认后立即放行 PF 内核隧道通道。": {
+      "zh-Hant": "外部 VPN 監督基準待遷移核准，確認後立即放行 PF 內核隧道通道。",
+      "en": "External VPN supervision baseline awaits migration approval; PF kernel tunnel traffic will resume immediately once confirmed.",
+      "ja": "外部 VPN 監視基準の移行承認待ちです。承認後すぐに PF カーネルトンネル通信を許可します。",
+      "ko": "외부 VPN 감독 기준 마이그레이션 승인 대기 중입니다. 확인 즉시 PF 커널 터널 채널을 허용합니다."
+    },
+    "外部 VPN 实时状态偏离已核准监督基准，PF 内核双死锁已 1ms 瞬断挂起保护。": {
+      "zh-Hant": "外部 VPN 即時狀態偏離已核准監督基準，PF 內核雙死鎖已 1ms 瞬斷掛起保護。",
+      "en": "External VPN live state drifted from the approved baseline; PF kernel dual-anchor lock cut traffic within 1ms.",
+      "ja": "外部 VPN の状態が承認済み基準から逸脱したため、PF カーネルデュアルロックが 1ms で通信を遮断し保護しています。",
+      "ko": "외부 VPN 실시간 상태가 승인된 기준에서 벗어나 PF 커널 이중 잠금이 1ms 내 즉시 트래픽을 차단하여 보호 중입니다."
+    },
+    "若外部代理未开启 IPv6 接管，公网 IPv6 可能产生旁路风险；Watch PF 内核物理网卡硬锁已默认封死物理网卡 IPv6 直连。": {
+      "zh-Hant": "若外部代理未開啟 IPv6 接管，公網 IPv6 可能產生旁路風險；Watch PF 內核物理網卡硬鎖已預設封死物理網卡 IPv6 直連。",
+      "en": "If your external proxy does not capture IPv6, public IPv6 may risk bypasses; Watch's PF physical NIC lock blocks direct physical NIC IPv6 by default.",
+      "ja": "外部プロキシで IPv6 制御が無効な場合、グローバル IPv6 バイパスの恐れがありますが、Watch の PF 物理 NIC ロックは既定で物理 NIC の IPv6 直結を封鎖しています。",
+      "ko": "외부 프록시가 IPv6 인수를 활성화하지 않으면 공인 IPv6 우회 위험이 있을 수 있으나, Watch PF 물리 NIC 잠금이 기본적으로 물리 NIC의 IPv6 직접 연결을 차단합니다."
+    },
+    "未暴露公网 UDP 反射地址（或已被防火墙/PF 内核锁阻断）": {
+      "zh-Hant": "未暴露公網 UDP 反射位址（或已被防火牆/PF 內核鎖阻斷）",
+      "en": "No public UDP reflexive address exposed (or blocked by firewall / PF kernel lock)",
+      "ja": "グローバル UDP 反射アドレスの露出なし（またはファイアウォール／PF カーネルロックにより遮断済み）",
+      "ko": "공인 UDP 반사 주소 노출 없음 (또는 방화벽 / PF 커널 잠금에 의해 차단됨)"
+    },
+    "Agent Watch：已拦截外部旁路请求": {
+      "zh-Hant": "Agent Watch：已攔截外部旁路請求",
+      "en": "Agent Watch: Blocked External Bypass Request",
+      "ja": "Agent Watch：外部バイパス要求を遮断しました",
+      "ko": "Agent Watch: 외부 우회 요청 차단됨"
+    },
+    "Dock 原版图标与终端 100% 原生无沙箱覆盖": {
+      "zh-Hant": "Dock 原版圖示與終端 100% 原生無沙箱覆蓋",
+      "en": "100% native sandbox-free protection across original Dock icons and terminals",
+      "ja": "Dock 公式アイコンとターミナルを 100% ネイティブ非サンドボックスで保護",
+      "ko": "Dock 원본 아이콘 및 터미널 100% 네이티브 무샌드박스 보호"
+    },
+    "PF 内核原生模式下目标桌面应用启动后异常退出": {
+      "zh-Hant": "PF 內核原生模式下目標桌面應用啟動後異常退出",
+      "en": "Target desktop app exited unexpectedly after launching under native PF kernel protection",
+      "ja": "PF カーネルネイティブ保護下で対象デスクトップアプリが起動後に異常終了しました",
+      "ko": "PF 커널 네이티브 모드에서 대상 데스크톱 앱이 실행 후 비정상 종료되었습니다"
+    },
+    "PF 内核原生模式强制要求外部代理切换为 Global（全局）模式以防分流直连泄漏；请先在外部代理切换为 Global 模式后重新检测": {
+      "zh-Hant": "PF 內核原生模式強制要求外部代理切換為 Global（全域）模式以防分流直連洩漏；請先在外部代理切換為 Global 模式後重新檢測",
+      "en": "Native PF kernel mode requires switching the external proxy to Global mode to prevent split-tunnel direct leaks; switch to Global mode first and re-detect",
+      "ja": "PF カーネルネイティブモードでは分流直結リークを防ぐため外部プロキシを Global モードに切り替える必要があります。Global に切り替えてから再検出してください",
+      "ko": "PF 커널 네이티브 모드는 분할 터널 직접 연결 유출을 방지하기 위해 외부 프록시를 Global 모드로 전환해야 합니다. 먼저 Global 모드로 전환한 뒤 다시 감지하세요"
+    },
+    "PF 内核原生模式要求 TAG 外部代理切换为 Global（全局）模式；请先切换为 Global 模式后再检测": {
+      "zh-Hant": "PF 內核原生模式要求 TAG 外部代理切換為 Global（全域）模式；請先切換為 Global 模式後再檢測",
+      "en": "Native PF kernel mode requires TAG external proxy to run in Global mode; switch TAG to Global mode before detecting",
+      "ja": "PF カーネルネイティブモードでは TAG 外部プロキシを Global モードにする必要があります。Global に切り替えてから検出してください",
+      "ko": "PF 커널 네이티브 모드는 TAG 외부 프록시가 Global 모드로 실행되어야 합니다. Global 모드로 전환한 후 감지하세요"
+    },
+    "PF 内核原生模式要求外部代理开启系统 TUN 虚拟网卡；请先开启 TUN 后重新检测": {
+      "zh-Hant": "PF 內核原生模式要求外部代理開啟系統 TUN 虛擬網卡；請先開啟 TUN 後重新檢測",
+      "en": "Native PF kernel mode requires enabling the system TUN virtual interface in the external proxy; enable TUN first and re-detect",
+      "ja": "PF カーネルネイティブモードでは外部プロキシのシステム TUN 仮想 NIC を有効にする必要があります。TUN を有効にしてから再検出してください",
+      "ko": "PF 커널 네이티브 모드는 외부 프록시에서 시스템 TUN 가상 인터페이스를 활성화해야 합니다. TUN을 켠 뒤 다시 감지하세요"
+    },
+    "PF 内核双死锁 (000.cutoff + 005.nic) 就绪 · 物理网卡防回落已焊死 · 原生无沙箱与 Root 保险箱核验通过": {
+      "zh-Hant": "PF 內核雙死鎖 (000.cutoff + 005.nic) 就緒 · 實體網卡防回落已焊死 · 原生無沙箱與 Root 保險箱核驗通過",
+      "en": "PF Kernel Dual-Lock (000.cutoff + 005.nic) Ready · Physical NIC Locked · Native Sandbox-Free & Root Vault Verified",
+      "ja": "PF カーネルデュアルロック (000.cutoff + 005.nic) 準備完了 · 物理 NIC フォールバック封鎖済 · ネイティブ非サンドボックス & Root ボールト検証済",
+      "ko": "PF 커널 이중 잠금 (000.cutoff + 005.nic) 준비 완료 · 물리 NIC 폴백 차단됨 · 네이티브 무샌드박스 및 Root 금고 검증 통과"
+    },
+    "PF 内核双死锁已就绪 · 原生无沙箱正在启动": {
+      "zh-Hant": "PF 內核雙死鎖已就緒 · 原生無沙箱正在啟動",
+      "en": "PF Kernel Dual-Lock Ready · Launching Natively Without Sandbox",
+      "ja": "PF カーネルデュアルロック準備完了 · ネイティブ非サンドボックス起動中",
+      "ko": "PF 커널 이중 잠금 준비 완료 · 네이티브 무샌드박스 실행 중"
+    },
+    "PF 内核双死锁已就绪 · 正在启动": {
+      "zh-Hant": "PF 內核雙死鎖已就緒 · 正在啟動",
+      "en": "PF Kernel Dual-Lock Ready · Launching",
+      "ja": "PF カーネルデュアルロック準備完了 · 起動中",
+      "ko": "PF 커널 이중 잠금 준비 완료 · 실행 중"
+    },
+    "PF 内核锁已暂停解除": {
+      "zh-Hant": "PF 內核鎖已暫停解除",
+      "en": "PF Kernel Lock Paused & Released",
+      "ja": "PF カーネルロック一時停止・解除済",
+      "ko": "PF 커널 잠금 일시 중지 및 해제됨"
+    },
+    "PF 双死锁待命": {
+      "zh-Hant": "PF 雙死鎖待命",
+      "en": "PF Dual-Lock Standby",
+      "ja": "PF デュアルロック待機中",
+      "ko": "PF 이중 잠금 대기 중"
+    },
+    "PF 双锚点已卸载": {
+      "zh-Hant": "PF 雙錨點已卸載",
+      "en": "PF Dual-Anchors Unloaded",
+      "ja": "PF デュアルアンカー解除済",
+      "ko": "PF 이중 앵커 언로드됨"
+    },
+    "PF 守护已暂停": {
+      "zh-Hant": "PF 守護已暫停",
+      "en": "PF Guard Paused",
+      "ja": "PF ガード一時停止中",
+      "ko": "PF 가드 일시 중지됨"
+    },
+    "PF 局域网连接白名单条目超出 32 条上限": {
+      "zh-Hant": "PF 區域網路連線白名單條目超出 32 條上限",
+      "en": "PF LAN direct-allow entries exceed the maximum limit of 32",
+      "ja": "PF LAN 接続ホワイトリスト項目が上限の 32 件を超えています",
+      "ko": "PF LAN 허용 목록 항목이 최대 한도인 32개를 초과했습니다"
+    },
+    "PF 已熔断断流": {
+      "zh-Hant": "PF 已熔斷斷流",
+      "en": "PF Cutoff Engaged",
+      "ja": "PF 瞬断遮断中",
+      "ko": "PF 즉시 차단 작동됨"
+    },
+    "PF 应用反向豁免组 GID 必须 >= 590 且不能与普通登录用户或 staff(20) 重合": {
+      "zh-Hant": "PF 應用反向豁免群組 GID 必須 >= 590 且不能與一般登入使用者或 staff(20) 重合",
+      "en": "PF reverse-exemption group GID must be >= 590 and cannot match a normal login UID or staff(20)",
+      "ja": "PF 逆除外グループ GID は 590 以上であり、通常ログインユーザーや staff(20) と重複できません",
+      "ko": "PF 예외 그룹 GID는 590 이상이어야 하며 일반 로그인 사용자 또는 staff(20)와 겹칠 수 없습니다"
+    },
+    "PF 闭锁 · VPN 偏离": {
+      "zh-Hant": "PF 閉鎖 · VPN 偏離",
+      "en": "PF Locked · VPN Drift",
+      "ja": "PF 閉鎖 · VPN 乖離",
+      "ko": "PF 잠금 · VPN 이탈"
+    },
+    "XNU PF 内核原生双死锁 (v5.0)": {
+      "zh-Hant": "XNU PF 內核原生雙死鎖 (v5.0)",
+      "en": "XNU PF Native Kernel Dual-Lock (v5.0)",
+      "ja": "XNU PF カーネルネイティブデュアルロック (v5.0)",
+      "ko": "XNU PF 네이티브 커널 이중 잠금 (v5.0)"
+    },
+    "XNU PF 内核引擎（已暂停）": {
+      "zh-Hant": "XNU PF 內核引擎（已暫停）",
+      "en": "XNU PF Kernel Engine (Paused)",
+      "ja": "XNU PF カーネルエンジン（一時停止中）",
+      "ko": "XNU PF 커널 엔진 (일시 중지됨)"
+    },
+    "XNU 内核 PF 双锚点与 Root 保险箱托管": {
+      "zh-Hant": "XNU 內核 PF 雙錨點與 Root 保險箱託管",
+      "en": "XNU Kernel PF Dual-Anchor & Root Vault Custody",
+      "ja": "XNU カーネル PF デュアルアンカーと Root ボールト管理",
+      "ko": "XNU 커널 PF 이중 앵커 및 Root 금고 보관"
+    },
+    "v5.0 仅支持 PF 内核网络后端，旧网络扩展与沙箱后端已退役": {
+      "zh-Hant": "v5.0 僅支援 PF 內核網路後端，舊網路擴充與沙箱後端已退役",
+      "en": "v5.0 supports only the PF kernel network backend; legacy NetworkExtension and Seatbelt backends have been retired",
+      "ja": "v5.0 は PF カーネルネットワークバックエンドのみをサポートし、旧 NetworkExtension および Seatbelt バックエンドは廃止されました",
+      "ko": "v5.0은 PF 커널 네트워크 백엔드만 지원하며 기존 NetworkExtension 및 Seatbelt 백엔드는 폐기되었습니다"
+    },
+    "全路径原生受控": {
+      "zh-Hant": "全路徑原生受控",
+      "en": "Full-Path Native Protection",
+      "ja": "全経路ネイティブ保護",
+      "ko": "전 경로 네이티브 제어"
+    },
+    "内置 Root TUN 必须绑定明确的物理出站网卡或前置回环端口以防路由回环": {
+      "zh-Hant": "內建 Root TUN 必須綁定明確的實體出站網卡或前置回環連接埠以防路由回環",
+      "en": "Built-in Root TUN must bind an explicit physical egress interface or upstream loopback port to prevent routing loops",
+      "ja": "内蔵 Root TUN はルーティングループ防止のため明示的な物理出力 NIC または前段ループバックポートにバインドする必要があります",
+      "ko": "내장 Root TUN은 라우팅 루프를 방지하기 위해 명시적인 물리 출구 NIC 또는 상위 루프백 포트에 바인딩해야 합니다"
+    },
+    "内置 Root TUN 未返回有效虚拟网卡名称，已关闭拒绝放行": {
+      "zh-Hant": "內建 Root TUN 未返回有效虛擬網卡名稱，已關閉拒絕放行",
+      "en": "Built-in Root TUN did not return a valid utun interface name; stopped and denied traffic",
+      "ja": "内蔵 Root TUN が有効な仮想 NIC 名を返さなかったため停止して通信を拒否しました",
+      "ko": "내장 Root TUN이 유효한 가상 NIC 이름을 반환하지 않아 종료하고 트래픽을 차단했습니다"
+    },
+    "内置 Root TUN 配置序列化失败": {
+      "zh-Hant": "內建 Root TUN 設定序列化失敗",
+      "en": "Failed to serialize built-in Root TUN configuration",
+      "ja": "内蔵 Root TUN 設定のシリアライズに失敗しました",
+      "ko": "내장 Root TUN 구성 직렬화에 실패했습니다"
+    },
+    "内置 Root TUN 配置结构无效": {
+      "zh-Hant": "內建 Root TUN 設定結構無效",
+      "en": "Invalid built-in Root TUN configuration structure",
+      "ja": "内蔵 Root TUN 設定構造が無効です",
+      "ko": "내장 Root TUN 구성 구조가 유효하지 않습니다"
+    },
+    "内置独立 VPN Root TUN 尚未就绪；请先导入并选定可用节点后重试": {
+      "zh-Hant": "內建獨立 VPN Root TUN 尚未就緒；請先匯入並選定可用節點後重試",
+      "en": "Built-in VPN Root TUN is not ready yet; import and select an active node before retrying",
+      "ja": "内蔵独立 VPN Root TUN の準備ができていません。利用可能なノードをインポート・選択してから再試行してください",
+      "ko": "내장 독립 VPN Root TUN이 아직 준비되지 않았습니다. 사용 가능한 노드를 가져오고 선택한 뒤 다시 시도하세요"
+    },
+    "内置独立 VPN Root TUN 观测未通过复核，请确认节点在线后重新检测": {
+      "zh-Hant": "內建獨立 VPN Root TUN 觀測未通過復核，請確認節點在線後重新檢測",
+      "en": "Built-in VPN Root TUN observation failed verification; confirm the node is online and re-detect",
+      "ja": "内蔵独立 VPN Root TUN の観測検証に失敗しました。ノードがオンラインであることを確認して再検出してください",
+      "ko": "내장 독립 VPN Root TUN 관측 검증에 실패했습니다. 노드가 온라인인지 확인한 후 다시 감지하세요"
+    },
+    "同步升级后台采集与 PF 内核特权守护": {
+      "zh-Hant": "同步升級後台採集與 PF 內核特權守護",
+      "en": "Sync Background Collector & PF Kernel Privileged Broker",
+      "ja": "バックグラウンド収集と PF カーネル特権デーモンを同期アップグレード",
+      "ko": "백그라운드 수집기 및 PF 커널 특권 브로커 동기화 업그레이드"
+    },
+    "后台守护、XNU PF 内核双死锁与原生无沙箱保护": {
+      "zh-Hant": "後台守護、XNU PF 內核雙死鎖與原生無沙箱保護",
+      "en": "Background Guard, XNU PF Kernel Dual-Lock & Native Sandbox-Free Protection",
+      "ja": "バックグラウンドガード、XNU PF カーネルデュアルロックとネイティブ非サンドボックス保護",
+      "ko": "백그라운드 가드, XNU PF 커널 이중 잠금 및 네이티브 무샌드박스 보호"
+    },
+    "后台守护已暂停": {
+      "zh-Hant": "後台守護已暫停",
+      "en": "Background Guard Paused",
+      "ja": "バックグラウンドガード一時停止中",
+      "ko": "백그라운드 가드 일시 중지됨"
+    },
+    "后台采集与 PF 内核特权守护同步升级未确认，请重试。": {
+      "zh-Hant": "後台採集與 PF 內核特權守護同步升級未確認，請重試。",
+      "en": "Upgrade of background collector and PF kernel privileged broker could not be verified; please retry.",
+      "ja": "バックグラウンド収集と PF カーネル特権デーモンの同期アップグレードを確認できませんでした。再試行してください。",
+      "ko": "백그라운드 수집기 및 PF 커널 특권 브로커 업그레이드를 확인하지 못했습니다. 다시 시도해 주세요."
+    },
+    "后台采集服务与 PF 内核特权守护已安装并就绪；已保留辅助功能授权、账号及配置。": {
+      "zh-Hant": "後台採集服務與 PF 內核特權守護已安裝並就緒；已保留輔助使用授權、帳號及設定。",
+      "en": "Background collector and PF kernel privileged broker are installed and ready; Accessibility permission, accounts, and settings were preserved.",
+      "ja": "バックグラウンド収集サービスと PF カーネル特権デーモンがインストールされ準備完了しました。アクセシビリティ権限、アカウント、設定は保持されています。",
+      "ko": "백그라운드 수집 서비스와 PF 커널 특권 브로커가 설치되어 준비되었습니다. 손쉬운 사용 권한, 계정 및 설정이 유지되었습니다."
+    },
+    "启动窗口内未确认受控浏览器主进程就绪；未授予会话许可": {
+      "zh-Hant": "啟動視窗內未確認受控瀏覽器主行程就緒；未授予會話許可",
+      "en": "Controlled browser main process was not confirmed ready within the launch window; session permit denied",
+      "ja": "起動ウィンドウ内に制御ブラウザのメインプロセス準備を確認できなかったため、セッション許可を付与しませんでした",
+      "ko": "실행 시간 내에 제어 브라우저 메인 프로세스 준비가 확인되지 않아 세션 허가가 부여되지 않았습니다"
+    },
+    "守护已暂停 · PF 内核锁已解除": {
+      "zh-Hant": "守護已暫停 · PF 內核鎖已解除",
+      "en": "Guard Paused · PF Kernel Lock Released",
+      "ja": "ガード一時停止中 · PF カーネルロック解除済",
+      "ko": "가드 일시 중지됨 · PF 커널 잠금 해제됨"
+    },
+    "守护已暂停 · 未挂载 PF 锁": {
+      "zh-Hant": "守護已暫停 · 未掛載 PF 鎖",
+      "en": "Guard Paused · PF Lock Disarmed",
+      "ja": "ガード一時停止中 · PF ロック未適用",
+      "ko": "가드 일시 중지됨 · PF 잠금 해제 상태"
+    },
+    "安装后台采集与 PF 内核特权守护": {
+      "zh-Hant": "安裝後台採集與 PF 內核特權守護",
+      "en": "Install Background Collector & PF Kernel Privileged Broker",
+      "ja": "バックグラウンド収集と PF カーネル特権デーモンをインストール",
+      "ko": "백그라운드 수집기 및 PF 커널 특권 브로커 설치"
+    },
+    "已开启「借道本机前置隧道」，但外部前置端口未就绪或内置 Root TUN 尚未建立": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但外部前置連接埠未就緒或內建 Root TUN 尚未建立",
+      "en": "\"Relay via Host Upstream Tunnel\" is enabled, but the external upstream port is not ready or built-in Root TUN is not established yet",
+      "ja": "「ホスト前段トンネル経由」が有効ですが、外部前段ポートが未準備か内蔵 Root TUN が確立されていません",
+      "ko": "\"호스트 상위 터널 경유\"가 활성화되어 있으나 외부 상위 포트가 준비되지 않았거나 내장 Root TUN이 아직 설정되지 않았습니다"
+    },
+    "已开启「借道本机前置隧道」，但未检测到外部 VPN 本地代理端口（如 127.0.0.1:7890，需关闭外部 TUN 仅开端口）。请先开启外部前置端口，或切回「单跳直出」": {
+      "zh-Hant": "已開啟「借道本機前置隧道」，但未檢測到外部 VPN 本地代理連接埠（如 127.0.0.1:7890，需關閉外部 TUN 僅開連接埠）。請先開啟外部前置連接埠，或切回「單跳直出」",
+      "en": "\"Relay via Host Upstream Tunnel\" is enabled, but no external local proxy port (e.g. 127.0.0.1:7890 with external TUN off) was detected. Enable the external port first or switch back to Direct Single-Hop",
+      "ja": "「ホスト前段トンネル経由」が有効ですが、外部 VPN のローカルプロキシポート（127.0.0.1:7890 など、外部 TUN はオフ）が検出されません。外部ポートを開くか「シングルホップ直出」に戻してください",
+      "ko": "\"호스트 상위 터널 경유\"가 활성화되었지만 외부 VPN 로컬 프록시 포트(예: 127.0.0.1:7890, 외부 TUN 끔)가 감지되지 않았습니다. 외부 포트를 먼저 켜거나 \"단일 홉 직출\"로 전환하세요"
+    },
+    "已挂载 · 非活跃槽已封存": {
+      "zh-Hant": "已掛載 · 非活躍槽已封存",
+      "en": "Armed · Inactive Slots Sealed",
+      "ja": "適用済 · 非アクティブスロット封印済",
+      "ko": "마운트됨 · 비활성 슬롯 봉인됨"
+    },
+    "已暂停解锁": {
+      "zh-Hant": "已暫停解鎖",
+      "en": "Paused & Unlocked",
+      "ja": "一時停止・解除済",
+      "ko": "일시 중지 및 해제됨"
+    },
+    "待挂载": {
+      "zh-Hant": "待掛載",
+      "en": "Pending Mount",
+      "ja": "適用待機中",
+      "ko": "마운트 대기 중"
+    },
+    "无法启动受控隔离浏览器进程": {
+      "zh-Hant": "無法啟動受控隔離瀏覽器行程",
+      "en": "Unable to launch controlled isolated browser process",
+      "ja": "制御隔離ブラウザプロセスを起動できません",
+      "ko": "제어 격리 브라우저 프로세스를 시작할 수 없습니다"
+    },
+    "无法在 PF 内核原生模式下启动目标桌面应用": {
+      "zh-Hant": "無法在 PF 內核原生模式下啟動目標桌面應用",
+      "en": "Unable to launch target desktop application under native PF kernel protection",
+      "ja": "PF カーネルネイティブ保護下で対象デスクトップアプリを起動できません",
+      "ko": "PF 커널 네이티브 모드에서 대상 데스크톱 애플리케이션을 실행할 수 없습니다"
+    },
+    "无法在 PF 内核受控保护下启动 agy login --no-browser": {
+      "zh-Hant": "無法在 PF 內核受控保護下啟動 agy login --no-browser",
+      "en": "Unable to start agy login --no-browser under PF kernel protection",
+      "ja": "PF カーネル保護下で agy login --no-browser を起動できません",
+      "ko": "PF 커널 보호 하에 agy login --no-browser를 시작할 수 없습니다"
+    },
+    "旧后端许可不能通过恢复审计转换为当前受支持许可": {
+      "zh-Hant": "舊後端許可不能透過恢復審計轉換為當前受支援許可",
+      "en": "Legacy backend permits cannot be converted into supported permits via recovery audit",
+      "ja": "旧バックエンドの許可は復旧監査を通じて現在のサポート対象許可に変換できません",
+      "ko": "레거시 백엔드 허가는 복구 감사를 통해 현재 지원되는 허가로 변환할 수 없습니다"
+    },
+    "旧网络扩展与沙箱后端已移除": {
+      "zh-Hant": "舊網路擴充與沙箱後端已移除",
+      "en": "Legacy NetworkExtension and Seatbelt backends have been removed",
+      "ja": "旧 NetworkExtension および Seatbelt バックエンドは削除されました",
+      "ko": "기존 NetworkExtension 및 Seatbelt 백엔드가 제거되었습니다"
+    },
+    "旧网络扩展与沙箱配置只可读取并迁移，不能重新启用": {
+      "zh-Hant": "舊網路擴充與沙箱設定只可讀取並遷移，不能重新啟用",
+      "en": "Legacy NetworkExtension and Seatbelt configs can only be read for migration and cannot be re-enabled",
+      "ja": "旧 NetworkExtension および Seatbelt 設定は移行用の読み取り専用であり、再有効化できません",
+      "ko": "기존 NetworkExtension 및 Seatbelt 구성은 마이그레이션용으로만 읽을 수 있으며 다시 활성화할 수 없습니다"
+    },
+    "旧网络扩展后端已移除，命令必须来自当前受支持后端": {
+      "zh-Hant": "舊網路擴充後端已移除，命令必須來自當前受支援後端",
+      "en": "Legacy NetworkExtension backend was removed; commands must use the currently supported backend",
+      "ja": "旧 NetworkExtension バックエンドは削除されました。コマンドは現在のサポート対象バックエンドから発行される必要があります",
+      "ko": "기존 NetworkExtension 백엔드가 제거되었으며 명령은 현재 지원되는 백엔드에서 와야 합니다"
+    },
+    "旧网络扩展命令不能在当前受控通道执行": {
+      "zh-Hant": "舊網路擴充命令不能在當前受控通道執行",
+      "en": "Legacy NetworkExtension commands cannot run on the active controlled channel",
+      "ja": "旧 NetworkExtension コマンドは現在の制御チャネルで実行できません",
+      "ko": "기존 NetworkExtension 명령은 현재 제어 채널에서 실행할 수 없습니다"
+    },
+    "旧网络配置须先完成迁移确认，不能绕过 PF 内核受控保护启动 CLI": {
+      "zh-Hant": "舊網路設定須先完成遷移確認，不能繞過 PF 內核受控保護啟動 CLI",
+      "en": "Legacy network config requires migration confirmation before launching CLI under PF kernel protection",
+      "ja": "旧ネットワーク設定は先に移行確認を完了する必要があり、PF カーネル保護を迂回して CLI を起動できません",
+      "ko": "기존 네트워크 구성은 먼저 마이그레이션 확인을 완료해야 하며 PF 커널 보호를 우회하여 CLI를 실행할 수 없습니다"
+    },
+    "旧网络配置须先完成迁移确认，不能绕过 PF 内核受控保护启动桌面应用": {
+      "zh-Hant": "舊網路設定須先完成遷移確認，不能繞過 PF 內核受控保護啟動桌面應用",
+      "en": "Legacy network config requires migration confirmation before launching desktop apps under PF kernel protection",
+      "ja": "旧ネットワーク設定は先に移行確認を完了する必要があり、PF カーネル保護を迂回してデスクトップアプリを起動できません",
+      "ko": "기존 네트워크 구성은 먼저 마이그레이션 확인을 완료해야 하며 PF 커널 보호를 우회하여 데스크톱 앱을 실행할 수 없습니다"
+    },
+    "未找到受控启动引擎 watch-engine，拒绝在 PF 内核受控链路外直接启动 agy": {
+      "zh-Hant": "未找到受控啟動引擎 watch-engine，拒絕在 PF 內核受控鏈路外直接啟動 agy",
+      "en": "Controlled engine watch-engine not found; refusing to launch agy outside PF kernel protection",
+      "ja": "制御起動エンジン watch-engine が見つからないため、PF カーネル保護外での agy 直接起動を拒否しました",
+      "ko": "제어 실행 엔진 watch-engine을 찾을 수 없어 PF 커널 보호 외부에서의 agy 직접 실행을 거부했습니다"
+    },
+    "查看和筛选关键运行事件、PF 内核保护记录与诊断导出包。": {
+      "zh-Hant": "查看和篩選關鍵運行事件、PF 內核保護記錄與診斷匯出包。",
+      "en": "View and filter key runtime events, PF kernel protection logs, and diagnostic bundles.",
+      "ja": "主要な実行イベント、PF カーネル保護記録、診断エクスポートパッケージを表示・絞り込みます。",
+      "ko": "주요 런타임 이벤트, PF 커널 보호 기록 및 진단 내보내기 패키지를 조회하고 필터링합니다."
+    },
+    "检测到尚未纳入 PF 内核保护作用域的运行进程，请点击下方一键优雅退出冲突进程并自动重检。": {
+      "zh-Hant": "檢測到尚未納入 PF 內核保護作用域的運行行程，請點擊下方一鍵優雅退出衝突行程並自動重檢。",
+      "en": "Detected running processes outside PF kernel protection scope; click below to gracefully quit conflicting processes and re-check.",
+      "ja": "PF カーネル保護スコープ外の実行中プロセスが検出されました。下をクリックして競合プロセスを安全に終了し自動再検査してください。",
+      "ko": "PF 커널 보호 범위 밖의 실행 중인 프로세스가 감지되었습니다. 아래 버튼을 눌러 충돌 프로세스를 안전하게 종료하고 자동 재검사하세요."
+    },
+    "检测到尚未纳入 PF 内核双死锁保护作用域的客户端进程；请检查特权守护与 PF 内核锚点状态": {
+      "zh-Hant": "檢測到尚未納入 PF 內核雙死鎖保護作用域的用戶端行程；請檢查特權守護與 PF 內核錨點狀態",
+      "en": "Detected client processes outside PF kernel dual-lock scope; check the privileged broker and PF kernel anchors",
+      "ja": "PF カーネルデュアルロック保護スコープ外のクライアントプロセスが検出されました。特権デーモンと PF アンカー状態を確認してください",
+      "ko": "PF 커널 이중 잠금 보호 범위 밖의 클라이언트 프로세스가 감지되었습니다. 특권 브로커와 PF 커널 앵커 상태를 확인하세요"
+    },
+    "检测到这是首次从「应用程序」启动，需一次性安装自有后台采集任务与本地 PF 内核特权守护。全程只需输入一次管理员密码，后续环境配置与日常使用均无需重复输密码。": {
+      "zh-Hant": "檢測到這是首次從「應用程式」啟動，需一次性安裝自有後台採集任務與本地 PF 內核特權守護。全程只需輸入一次管理員密碼，後續環境設定與日常使用均無需重複輸密碼。",
+      "en": "First launch from Applications detected: one-time installation of the background collector and local PF kernel privileged broker is required. You only enter your administrator password once; daily usage needs no further prompts.",
+      "ja": "「アプリケーション」からの初回起動を検出しました。バックグラウンド収集タスクとローカル PF カーネル特権デーモンの初回インストールが必要です。管理者パスワードの入力は一度だけで、以降の日常利用では不要です。",
+      "ko": "응용 프로그램 폴더에서의 첫 실행이 감지되었습니다. 백그라운드 수집 작업과 로컬 PF 커널 특권 브로커를 한 번 설치해야 합니다. 관리자 비밀번호는 한 번만 입력하면 되며 이후 일상 사용 시에는 다시 묻지 않습니다."
+    },
+    "正在安装后台采集服务与 PF 内核特权守护，请在系统弹窗中输入一次管理员密码…": {
+      "zh-Hant": "正在安裝後台採集服務與 PF 內核特權守護，請在系統彈窗中輸入一次管理員密碼…",
+      "en": "Installing background collector and PF kernel privileged broker; please enter your administrator password once in the system prompt…",
+      "ja": "バックグラウンド収集サービスと PF カーネル特権デーモンをインストール中です。システムダイアログで管理者パスワードを一度入力してください…",
+      "ko": "백그라운드 수집 서비스와 PF 커널 특권 브로커를 설치하는 중입니다. 시스템 창에서 관리자 비밀번호를 한 번 입력해 주세요…"
+    },
+    "正在核验独立内置 VPN 原生 Root TUN 虚拟网卡与出口连通状态": {
+      "zh-Hant": "正在核驗獨立內建 VPN 原生 Root TUN 虛擬網卡與出口連通狀態",
+      "en": "Verifying built-in VPN native Root TUN virtual interface and egress connectivity",
+      "ja": "内蔵独立 VPN ネイティブ Root TUN 仮想 NIC と出口疎通状態を検証中",
+      "ko": "독립 내장 VPN 네이티브 Root TUN 가상 인터페이스 및 출구 연결 상태를 검증하는 중"
+    },
+    "特权守护工作线程繁忙，请稍后重试": {
+      "zh-Hant": "特權守護工作執行緒繁忙，請稍後重試",
+      "en": "Privileged broker worker pool is busy; please retry shortly",
+      "ja": "特権デーモンのワーカースレッドが混雑しています。しばらくしてから再試行してください",
+      "ko": "특권 브로커 작업 스레드가 혼잡합니다. 잠시 후 다시 시도해 주세요"
+    },
+    "特权守护未能启动批量测速内核": {
+      "zh-Hant": "特權守護未能啟動批次測速內核",
+      "en": "Privileged broker failed to start the batch latency probe core",
+      "ja": "特権デーモンが一括速度測定コアを起動できませんでした",
+      "ko": "특권 브로커가 일괄 속도 측정 코어를 시작하지 못했습니다"
+    },
+    "特权守护未能拉起内置 Root TUN": {
+      "zh-Hant": "特權守護未能拉起內建 Root TUN",
+      "en": "Privileged broker failed to start built-in Root TUN",
+      "ja": "特権デーモンが内蔵 Root TUN を起動できませんでした",
+      "ko": "특권 브로커가 내장 Root TUN을 시작하지 못했습니다"
+    },
+    "特权网关配置不可读取": {
+      "zh-Hant": "特權閘道設定不可讀取",
+      "en": "Privileged gateway configuration is unreadable",
+      "ja": "特権ゲートウェイ設定を読み取れません",
+      "ko": "특권 게이트웨이 구성을 읽을 수 없습니다"
+    },
+    "特权网关配置不是合法文件": {
+      "zh-Hant": "特權閘道設定不是合法檔案",
+      "en": "Privileged gateway configuration is not a regular file",
+      "ja": "特権ゲートウェイ設定が通常のファイルではありません",
+      "ko": "특권 게이트웨이 구성이 일반 파일이 아닙니다"
+    },
+    "特权网关配置格式无效": {
+      "zh-Hant": "特權閘道設定格式無效",
+      "en": "Invalid privileged gateway configuration format",
+      "ja": "特権ゲートウェイ設定の形式が無効です",
+      "ko": "특권 게이트웨이 구성 형식이 유효하지 않습니다"
+    },
+    "特权金库守护暂不可达且本地主密钥已托管，已拒绝生成新密钥覆盖既有加密存档": {
+      "zh-Hant": "特權金庫守護暫不可達且本地主金鑰已託管，已拒絕生成新金鑰覆蓋既有加密存檔",
+      "en": "Privileged vault custodian is unreachable while the master key is under custody; refused to generate a new key over existing encrypted archives",
+      "ja": "特権ボールトデーモンに到達できずマスターキーが管理下にあるため、既存の暗号化アーカイブを上書きする新規鍵生成を拒否しました",
+      "ko": "특권 금고 브로커에 연결할 수 없고 마스터 키가 위탁 보관 중이므로 기존 암호화 아카이브를 덮어쓰는 새 키 생성을 거부했습니다"
+    },
+    "独立内置 VPN Root TUN 尚未启动或节点未选定": {
+      "zh-Hant": "獨立內建 VPN Root TUN 尚未啟動或節點未選定",
+      "en": "Built-in VPN Root TUN has not started or no node is selected",
+      "ja": "独立内蔵 VPN Root TUN が未起動かノードが選択されていません",
+      "ko": "독립 내장 VPN Root TUN이 시작되지 않았거나 노드가 선택되지 않았습니다"
+    },
+    "独立内置 VPN 原生 Root TUN 尚未就绪或与外部 TUN 冲突": {
+      "zh-Hant": "獨立內建 VPN 原生 Root TUN 尚未就緒或與外部 TUN 衝突",
+      "en": "Built-in VPN native Root TUN is not ready or conflicts with an external TUN interface",
+      "ja": "独立内蔵 VPN ネイティブ Root TUN が未準備か外部 TUN と競合しています",
+      "ko": "독립 내장 VPN 네이티브 Root TUN이 준비되지 않았거나 외부 TUN과 충돌합니다"
+    },
+    "独立内置 VPN 原生 Root TUN 虚拟网卡已就绪（内核 PF 双锚点护航）": {
+      "zh-Hant": "獨立內建 VPN 原生 Root TUN 虛擬網卡已就緒（內核 PF 雙錨點護航）",
+      "en": "Built-in VPN native Root TUN virtual interface is ready (guarded by kernel PF dual-anchors)",
+      "ja": "独立内蔵 VPN ネイティブ Root TUN 仮想 NIC 準備完了（カーネル PF デュアルアンカー保護）",
+      "ko": "독립 내장 VPN 네이티브 Root TUN 가상 인터페이스 준비 완료 (커널 PF 이중 앵커 보호)"
+    },
+    "独立内置 VPN（原生 Root TUN）": {
+      "zh-Hant": "獨立內建 VPN（原生 Root TUN）",
+      "en": "Built-in VPN (Native Root TUN)",
+      "ja": "独立内蔵 VPN（ネイティブ Root TUN）",
+      "ko": "독립 내장 VPN (네이티브 Root TUN)"
+    },
+    "独立内置节点": {
+      "zh-Hant": "獨立內建節點",
+      "en": "Built-in Node",
+      "ja": "独立内蔵ノード",
+      "ko": "독립 내장 노드"
+    },
+    "生产执行器必须使用 PF 内核特权守护核验": {
+      "zh-Hant": "生產執行器必須使用 PF 內核特權守護核驗",
+      "en": "Production enforcer requires verification through the PF kernel privileged broker",
+      "ja": "本番エンフォーサーは PF カーネル特権デーモンによる検証が必須です",
+      "ko": "프로덕션 실행기는 PF 커널 특권 브로커 검증을 사용해야 합니다"
+    },
+    "直接点击 Dock 原版图标或在任意终端运行 CLI 均由 XNU 内核 PF 双锚点自动覆盖，无需沙箱包装或重塞重启": {
+      "zh-Hant": "直接點擊 Dock 原版圖示或在任意終端運行 CLI 均由 XNU 內核 PF 雙錨點自動覆蓋，無需沙箱包裝或重塞重啟",
+      "en": "Launching directly from Dock or running CLI in any terminal is automatically covered by XNU kernel PF dual-anchors without sandbox wrappers or forced restarts",
+      "ja": "Dock の公式アイコンや任意のターミナルからの CLI 実行は XNU カーネル PF デュアルアンカーで自動的に保護され、サンドボックスラッパーや再起動は不要です",
+      "ko": "Dock 원본 아이콘 클릭이나 모든 터미널에서의 CLI 실행은 샌드박스 래퍼나 재시작 없이 XNU 커널 PF 이중 앵커로 자동 보호됩니다"
+    },
+    "等待内核锚点挂载": {
+      "zh-Hant": "等待內核錨點掛載",
+      "en": "Waiting for Kernel Anchor Mount",
+      "ja": "カーネルアンカー適用待機中",
+      "ko": "커널 앵커 마운트 대기 중"
+    },
+    "系统 PF 内核特权守护尚未安装；请点击顶部「同步升级后台与网关」完成授权（无需付费开发者签名）。": {
+      "zh-Hant": "系統 PF 內核特權守護尚未安裝；請點擊頂部「同步升級後台與閘道」完成授權（無需付費開發者簽章）。",
+      "en": "System PF kernel privileged broker is not installed yet; click \"Sync Background & Gateway\" at the top to authorize (no paid developer certificate required).",
+      "ja": "システム PF カーネル特権デーモンが未インストールです。上部の「バックグラウンドとゲートウェイを同期」をクリックして認証してください（有料開発者署名は不要）。",
+      "ko": "시스템 PF 커널 특권 브로커가 아직 설치되지 않았습니다. 상단의 \"백그라운드 및 게이트웨이 동기화\"를 클릭하여 승인하세요(유료 개발자 서명 불필요)."
+    },
+    "系统 PF 内核特权守护版本待升级或签名未同步；请点击顶部「同步升级后台与网关」同步至 v5.0 最新组件。": {
+      "zh-Hant": "系統 PF 內核特權守護版本待升級或簽章未同步；請點擊頂部「同步升級後台與閘道」同步至 v5.0 最新組件。",
+      "en": "System PF kernel privileged broker needs an upgrade or signature sync; click \"Sync Background & Gateway\" at the top to update to the latest v5.0 components.",
+      "ja": "システム PF カーネル特権デーモンの更新または署名同期が必要です。上部の「バックグラウンドとゲートウェイを同期」から v5.0 最新コンポーネントへ同期してください。",
+      "ko": "시스템 PF 커널 특권 브로커 버전 업그레이드 또는 서명 동기화가 필요합니다. 상단의 \"백그라운드 및 게이트웨이 동기화\"를 눌러 최신 v5.0 구성 요소로 동기화하세요."
+    },
+    "统一管理后台守护、XNU PF 内核双死锁、启动前门禁与运行中断流策略。": {
+      "zh-Hant": "統一管理後台守護、XNU PF 內核雙死鎖、啟動前門禁與運行中斷流策略。",
+      "en": "Centrally manage the background daemon, XNU PF kernel dual-lock, pre-launch gates, and runtime cutoff policies.",
+      "ja": "バックグラウンドデーモン、XNU PF カーネルデュアルロック、起動前ゲート、実行時遮断ポリシーを一元管理します。",
+      "ko": "백그라운드 데몬, XNU PF 커널 이중 잠금, 실행 전 게이트 및 런타임 차단 정책을 통합 관리합니다."
+    },
+    "缺少系统特权守护组件校验项（安装运行组件不等于加载系统服务）": {
+      "zh-Hant": "缺少系統特權守護組件校驗項（安裝運行組件不代表載入系統服務）",
+      "en": "Missing privileged broker verification digest (staging runtime files does not load system services)",
+      "ja": "システム特権デーモンコンポーネントの検証項目が不足しています（ランタイム配置だけではシステムサービスは読み込まれません）",
+      "ko": "시스템 특권 브로커 구성 요소 검증 항목이 누락되었습니다(런타임 설치만으로 시스템 서비스가 로드되지는 않습니다)"
+    },
+    "网络后端已统一升级为 XNU 内核 PF 双锚点（pf_kernel）；旧 Seatbelt/NetworkExtension 构建选项已停用，未执行重装。": {
+      "zh-Hant": "網路後端已統一升級為 XNU 內核 PF 雙錨點（pf_kernel）；舊 Seatbelt/NetworkExtension 建置選項已停用，未執行重裝。",
+      "en": "Network backend has unified around XNU kernel PF dual-anchors (pf_kernel); legacy Seatbelt/NetworkExtension build flags are retired and reinstall was aborted.",
+      "ja": "ネットワークバックエンドは XNU カーネル PF デュアルアンカー（pf_kernel）に統合されました。旧 Seatbelt/NetworkExtension ビルド指定は廃止され、再インストールは中止されました。",
+      "ko": "네트워크 백엔드가 XNU 커널 PF 이중 앵커(pf_kernel)로 통합되었습니다. 기존 Seatbelt/NetworkExtension 빌드 옵션은 폐기되어 재설치를 중단했습니다."
+    },
+    "自动守护与 PF 内核网络锁当前已暂停；重新开启守护后恢复实时断流保护。": {
+      "zh-Hant": "自動守護與 PF 內核網路鎖當前已暫停；重新開啟守護後恢復即時斷流保護。",
+      "en": "Automatic guard and PF kernel network lock are currently paused; re-enable guard to resume real-time cutoff protection.",
+      "ja": "自動ガードと PF カーネルネットワークロックは現在一時停止中です。ガードを再度有効にするとリアルタイム遮断保護が再開されます。",
+      "ko": "자동 가드와 PF 커널 네트워크 잠금이 현재 일시 중지되어 있습니다. 가드를 다시 켜면 실시간 차단 보호가 복원됩니다."
+    },
+    "自动守护已暂停 · PF 双锚点与槽位锁已解除": {
+      "zh-Hant": "自動守護已暫停 · PF 雙錨點與槽位鎖已解除",
+      "en": "Automatic Guard Paused · PF Dual-Anchors & Slot Locks Released",
+      "ja": "自動ガード一時停止中 · PF デュアルアンカーとスロットロック解除済",
+      "ko": "자동 가드 일시 중지됨 · PF 이중 앵커 및 슬롯 잠금 해제됨"
+    },
+    "运行组件缺少有效的受支持网络后端信息": {
+      "zh-Hant": "運行組件缺少有效的受支援網路後端資訊",
+      "en": "Runtime components are missing valid supported network backend metadata",
+      "ja": "ランタイムコンポーネントに有効なサポート対象ネットワークバックエンド情報がありません",
+      "ko": "런타임 구성 요소에 유효한 지원 네트워크 백엔드 정보가 없습니다"
+    },
+    "进程待纳入 PF 保护作用域": {
+      "zh-Hant": "行程待納入 PF 保護作用域",
+      "en": "Process Pending PF Protection Scope",
+      "ja": "PF 保護スコープ組込待ちプロセス",
+      "ko": "PF 보호 범위 편입 대기 프로세스"
+    },
+    "通过一次 macOS 管理员授权同步更新本地 PF 内核特权守护（io.local.watchpanel.gateway）与系统辅助组件": {
+      "zh-Hant": "透過一次 macOS 管理員授權同步更新本地 PF 內核特權守護（io.local.watchpanel.gateway）與系統輔助組件",
+      "en": "Update the local PF kernel privileged broker (io.local.watchpanel.gateway) and system helper components with a single macOS administrator prompt",
+      "ja": "一度の macOS 管理者認証でローカル PF カーネル特権デーモン（io.local.watchpanel.gateway）とシステム補助コンポーネントを同期更新します",
+      "ko": "한 번의 macOS 관리자 승인으로 로컬 PF 커널 특권 브로커(io.local.watchpanel.gateway)와 시스템 보조 구성 요소를 동기화 업데이트합니다"
+    },
+    "通过一次 macOS 管理员授权安装并固定本地 PF 内核特权守护（io.local.watchpanel.gateway）与系统辅助组件": {
+      "zh-Hant": "透過一次 macOS 管理員授權安裝並固定本地 PF 內核特權守護（io.local.watchpanel.gateway）與系統輔助組件",
+      "en": "Install and pin the local PF kernel privileged broker (io.local.watchpanel.gateway) and system helper components with a single macOS administrator prompt",
+      "ja": "一度の macOS 管理者認証でローカル PF カーネル特権デーモン（io.local.watchpanel.gateway）とシステム補助コンポーネントをインストール・固定します",
+      "ko": "한 번의 macOS 관리자 승인으로 로컬 PF 커널 특권 브로커(io.local.watchpanel.gateway)와 시스템 보조 구성 요소를 설치하고 고정합니다"
+    },
+    "部分安装文件待重新验证，其他目标已分别更新": {
+      "zh-Hant": "部分安裝檔案待重新驗證，其他目標已分別更新",
+      "en": "Some installation files need re-verification; other targets were updated individually",
+      "ja": "一部のインストールファイルは再検証が必要ですが、他のターゲットは個別に更新されました",
+      "ko": "일부 설치 파일은 재검증이 필요하며 다른 대상은 개별적으로 업데이트되었습니다"
+    },
+    "需外部 Global+TUN 或内置 Root TUN 激活双锚点": {
+      "zh-Hant": "需外部 Global+TUN 或內建 Root TUN 啟動雙錨點",
+      "en": "Requires External Global+TUN or Built-in Root TUN to Arm Dual-Anchors",
+      "ja": "デュアルアンカー有効化には外部 Global+TUN または内蔵 Root TUN が必要です",
+      "ko": "이중 앵커 활성화에는 외부 Global+TUN 또는 내장 Root TUN이 필요합니다"
     }
   },
   "templates": [
@@ -40359,6 +41433,14 @@
       "swift_interp": true
     },
     {
+      "zh": "内置 sing-box 私密凭据库：{0} 个订阅源 · {1} 个节点就绪（Root TUN 独立接管全局路由）",
+      "zh-Hant": "內建 sing-box 私密憑據庫：{0} 個訂閱源 · {1} 個節點就緒（Root TUN 獨立接管全域路由）",
+      "en": "Built-in sing-box private credential vault: {0} subscriptions · {1} nodes ready (Root TUN global routing)",
+      "ja": "内蔵 sing-box 秘密資格情報ボールト：{0} 件のサブスクリプション · {1} ノード準備完了（Root TUN グローバルルーティング）",
+      "ko": "내장 sing-box 보안 자격 증명 보관소: 구독 소스 {0}개 · 노드 {1}개 준비됨 (Root TUN 전역 라우팅)",
+      "swift_interp": true
+    },
+    {
       "zh": "内置隧道 ({0})",
       "zh-Hant": "內建隧道 ({0})",
       "en": "Built-in Tunnel ({0})",
@@ -41854,6 +42936,310 @@
       "en": "Read-only observation of official client native identifier (never spoofed or altered: {0})",
       "ja": "公式クライアントのネイティブ識別子を読み取り専用で観測（偽装・変更なし：{0}）",
       "ko": "공식 클라이언트 네이티브 식별자 읽기 전용 관측(위조·변경 없음: {0})"
+    },
+    {
+      "zh": "当前受控 AI 通道运行于「独立内置 VPN 隧道」 · 节点：{0}",
+      "zh-Hant": "當前受控 AI 通道運行於「獨立內建 VPN 隧道」 · 節點：{0}",
+      "en": "Protected AI channels are running on the Built-in Isolated VPN Tunnel · Node: {0}",
+      "ja": "現在の保護対象 AI チャネルは「独立内蔵 VPN トンネル」で稼働中 · ノード：{0}",
+      "ko": "현재 보호 대상 AI 채널이 '독립 내장 VPN 터널'에서 실행 중 · 노드: {0}",
+      "swift_interp": true
+    },
+    {
+      "zh": "核验 {0} A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护",
+      "zh-Hant": "核驗 {0} A–D 四槽憑據輪換回寫、雙端同步、裝置指紋獨立性與 PF 內核保護",
+      "en": "Verify {0} Slots A–D credential writeback, Desktop/CLI sync, device fingerprint isolation, and PF kernel protection",
+      "ja": "{0} のスロット A–D 資格情報書き戻し、双方向同期、デバイス指紋の独立性、PF カーネル保護を検証します",
+      "ko": "{0} 슬롯 A–D 자격 증명 순환 저장, 데스크톱/CLI 동기화, 기기 지문 독립성 및 PF 커널 보호를 검증합니다",
+      "swift_interp": true
+    },
+    {
+      "zh": "先核验出口与环境门禁，再挂载当前槽位凭据，最后在 PF 内核原生无沙箱保护下启动 {0} 桌面端",
+      "zh-Hant": "先核驗出口與環境門禁，再掛載當前槽位憑據，最後在 PF 內核原生無沙箱保護下啟動 {0} 桌面端",
+      "en": "Verify egress and environment gates first, mount current slot credentials, and launch {0} Desktop natively under PF kernel protection",
+      "ja": "出口と環境ゲートを検証し、現在のスロット資格情報をマウントしてから、PF カーネルのネイティブ保護下で {0} デスクトップ版を起動します",
+      "ko": "출구 및 환경 게이트를 먼저 검증하고 현재 슬롯 자격 증명을 마운트한 뒤 PF 커널 네이티브 무샌드박스 보호 아래 {0} 데스크톱을 실행합니다",
+      "swift_interp": true
+    },
+    {
+      "zh": "先核验环境门禁，再在 PF 内核保护与槽位 {0} 独立 Cookie 容器内启动隔离网页客户端（0 泄漏、零串号）",
+      "zh-Hant": "先核驗環境門禁，再在 PF 內核保護與槽位 {0} 獨立 Cookie 容器內啟動隔離網頁客戶端（0 洩漏、零串號）",
+      "en": "Verify environment gates first, then launch an isolated web client under PF kernel protection inside Slot {0}'s dedicated cookie container",
+      "ja": "環境ゲートを検証してから、PF カーネル保護とスロット {0} 専用 Cookie コンテナ内で隔離 Web クライアントを起動します",
+      "ko": "환경 게이트를 먼저 검증한 뒤 PF 커널 보호와 슬롯 {0} 전용 쿠키 컨테이너 안에서 격리 웹 클라이언트를 실행합니다",
+      "swift_interp": true
+    },
+    {
+      "zh": "OAuth 网页授权锁定在 PF 内核保护与槽位 {0} 独立 Cookie 容器内，杜绝宿主机浏览器泄漏真实 IP 或多号串 Cookie。",
+      "zh-Hant": "OAuth 網頁授權鎖定在 PF 內核保護與槽位 {0} 獨立 Cookie 容器內，杜絕宿主機瀏覽器洩漏真實 IP 或多號串 Cookie。",
+      "en": "OAuth web sign-in stays locked under PF kernel protection inside Slot {0}'s isolated cookie container, preventing host browser IP leaks or cookie mixing.",
+      "ja": "OAuth Web 認証は PF カーネル保護とスロット {0} の独立 Cookie コンテナ内に固定され、ホストブラウザからの実 IP 漏洩や複数アカウント間の Cookie 混在を防ぎます。",
+      "ko": "OAuth 웹 인증을 PF 커널 보호 및 슬롯 {0} 독립 쿠키 컨테이너 안에 고정하여 호스트 브라우저의 실제 IP 노출이나 다중 계정 쿠키 혼용을 방지합니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "检测到外部节点漂移：当前实际节点「{0}」≠ 已核准基准「{1}」，PF 内核双死锁已 1ms 瞬断挂起防漏。",
+      "zh-Hant": "檢測到外部節點漂移：當前實際節點「{0}」≠ 已核准基準「{1}」，PF 內核雙死鎖已 1ms 瞬斷掛起防漏。",
+      "en": "External node drift detected: live node \"{0}\" != approved baseline \"{1}\"; PF kernel dual-anchor lock cut traffic within 1ms.",
+      "ja": "外部ノードの逸脱を検出：現在のノード「{0}」≠ 承認済み基準「{1}」。PF カーネルデュアルロックが 1ms で通信を遮断しました。",
+      "ko": "외부 노드 이탈 감지: 현재 노드 '{0}' ≠ 승인 기준 '{1}', PF 커널 이중 잠금이 1ms 내 즉시 트래픽을 차단했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "{0} 条连接 · 未受控",
+      "zh-Hant": "{0} 條連接 · 未受控",
+      "en": "{0} flows · Unmanaged",
+      "ja": "{0} 件の接続 · 管理外",
+      "ko": "{0}개 연결 · 비제어",
+      "swift_interp": true
+    },
+    {
+      "zh": "目标账号：{0} · Root 特权金库已内核级冻结非活动槽位并隔离跨产品凭据",
+      "zh-Hant": "目標帳號：{0} · Root 特權金庫已內核級凍結非活動槽位並隔離跨產品憑據",
+      "en": "Target account: {0} · Root vault freezes inactive slots at kernel level and isolates cross-product credentials",
+      "ja": "対象アカウント：{0} · Root 特権金庫が非アクティブスロットをカーネルレベルで凍結し、製品間の資格情報を隔離します",
+      "ko": "대상 계정: {0} · Root 특권 금고가 비활성 슬롯을 커널 수준에서 동결하고 제품 간 자격 증명을 격리합니다",
+      "swift_interp": true
+    },
+    {
+      "zh": "已在 PF 内核受控保护下启动 {0} 槽位 {1} 专属隔离浏览器。",
+      "zh-Hant": "已在 PF 內核受控保護下啟動 {0} 槽位 {1} 專屬隔離瀏覽器。",
+      "en": "Launched {0} Slot {1} dedicated isolated browser under PF kernel protection.",
+      "ja": "PF カーネル保護下で {0} スロット {1} 専用の隔離ブラウザを起動しました。",
+      "ko": "PF 커널 보호 아래 {0} 슬롯 {1} 전용 격리 브라우저를 실행했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "已暂停守护配置，但特权网关暂未确认释放；可在终端执行应急解锁命令：{0}",
+      "zh-Hant": "已暫停守護配置，但特權閘道暫未確認釋放；可在終端執行應急解鎖命令：{0}",
+      "en": "Paused guard config, but privileged gateway release was not confirmed; run emergency unlock in Terminal: {0}",
+      "ja": "ガード設定を一時停止しましたが、特権ゲートウェイの解除を確認できませんでした。ターミナルで緊急解除コマンドを実行してください：{0}",
+      "ko": "가드 설정을 일시 중지했으나 특권 게이트웨이 해제가 확인되지 않았습니다. 터미널에서 긴급 해제 명령을 실행하세요: {0}",
+      "swift_interp": false
+    },
+    {
+      "zh": "{0} 未关闭网站定位权限",
+      "zh-Hant": "{0} 未關閉網站定位權限",
+      "en": "{0} has not disabled website geolocation permission",
+      "ja": "{0} でサイトの位置情報権限が無効化されていません",
+      "ko": "{0}에서 웹사이트 위치 권한이 꺼져 있지 않습니다",
+      "swift_interp": false
+    },
+    {
+      "zh": "PF 内核锚点待就绪（{0}）",
+      "zh-Hant": "PF 內核錨點待就緒（{0}）",
+      "en": "PF Kernel Anchors Pending ({0})",
+      "ja": "PF カーネルアンカー準備待ち（{0}）",
+      "ko": "PF 커널 앵커 준비 대기 중 ({0})",
+      "swift_interp": true
+    },
+    {
+      "zh": "PF 双死锁 ({0})",
+      "zh-Hant": "PF 雙死鎖 ({0})",
+      "en": "PF Dual-Lock ({0})",
+      "ja": "PF デュアルロック ({0})",
+      "ko": "PF 이중 잠금 ({0})",
+      "swift_interp": true
+    },
+    {
+      "zh": "守护已暂停 · {0} 进程",
+      "zh-Hant": "守護已暫停 · {0} 行程",
+      "en": "Guard Paused · {0} proc",
+      "ja": "ガード一時停止 · {0} プロセス",
+      "ko": "가드 일시 중지 · 프로세스 {0}개",
+      "swift_interp": true
+    },
+    {
+      "zh": "PF 守护 · {0} 进程",
+      "zh-Hant": "PF 守護 · {0} 行程",
+      "en": "PF Guarded · {0} proc",
+      "ja": "PF 保護中 · {0} プロセス",
+      "ko": "PF 보호 중 · 프로세스 {0}개",
+      "swift_interp": true
+    },
+    {
+      "zh": "[{0}] {1} · 活跃流 {2} 条 · 本地 socket={3} · 内核锚点=000.cutoff+005.nic",
+      "zh-Hant": "[{0}] {1} · 活躍流 {2} 條 · 本地 socket={3} · 內核錨點=000.cutoff+005.nic",
+      "en": "[{0}] {1} · {2} active flows · local socket={3} · kernel anchors=000.cutoff+005.nic",
+      "ja": "[{0}] {1} · アクティブフロー {2} 本 · ローカル socket={3} · カーネルアンカー=000.cutoff+005.nic",
+      "ko": "[{0}] {1} · 활성 플로우 {2}개 · 로컬 socket={3} · 커널 앵커=000.cutoff+005.nic",
+      "swift_interp": true
+    },
+    {
+      "zh": "[{0}] com.apple/000.watchpanel.cutoff + 005.watchpanel.nic · backend=pf_kernel · 状态={1} · permit_gen={2} · 原生无沙箱 · TCP/UDP 全通 · 物理网卡已焊死",
+      "zh-Hant": "[{0}] com.apple/000.watchpanel.cutoff + 005.watchpanel.nic · backend=pf_kernel · 狀態={1} · permit_gen={2} · 原生無沙箱 · TCP/UDP 全通 · 實體網卡已焊死",
+      "en": "[{0}] com.apple/000.watchpanel.cutoff + 005.watchpanel.nic · backend=pf_kernel · state={1} · permit_gen={2} · native sandbox-free · full TCP/UDP · physical NIC locked",
+      "ja": "[{0}] com.apple/000.watchpanel.cutoff + 005.watchpanel.nic · backend=pf_kernel · 状態={1} · permit_gen={2} · ネイティブ非サンドボックス · TCP/UDP 全通 · 物理 NIC ロック済",
+      "ko": "[{0}] com.apple/000.watchpanel.cutoff + 005.watchpanel.nic · backend=pf_kernel · 상태={1} · permit_gen={2} · 네이티브 무샌드박스 · TCP/UDP 전체 허용 · 물리 NIC 잠금",
+      "swift_interp": true
+    },
+    {
+      "zh": "[{0}] {1} · 进程树 {2} 个 (未受控 {3}) · 活跃流 {4} 条 · 内核锚点=000.cutoff+005.nic",
+      "zh-Hant": "[{0}] {1} · 行程樹 {2} 個 (未受控 {3}) · 活躍流 {4} 條 · 內核錨點=000.cutoff+005.nic",
+      "en": "[{0}] {1} · process tree {2} (unmanaged {3}) · {4} active flows · kernel anchors=000.cutoff+005.nic",
+      "ja": "[{0}] {1} · プロセスツリー {2} 個 (未制御 {3}) · アクティブフロー {4} 本 · カーネルアンカー=000.cutoff+005.nic",
+      "ko": "[{0}] {1} · 프로세스 트리 {2}개 (미제어 {3}) · 활성 플로우 {4}개 · 커널 앵커=000.cutoff+005.nic",
+      "swift_interp": true
+    },
+    {
+      "zh": "{0} 只需输入一次管理员密码即可完成后台组件与 PF 内核特权守护的同步升级。",
+      "zh-Hant": "{0} 只需輸入一次管理員密碼即可完成後台組件與 PF 內核特權守護的同步升級。",
+      "en": "{0} Enter your administrator password once to sync the background components and PF kernel privileged broker.",
+      "ja": "{0} 管理者パスワードを一度入力するだけでバックグラウンドコンポーネントと PF カーネル特権デーモンを同期アップグレードできます。",
+      "ko": "{0} 관리자 비밀번호를 한 번만 입력하면 백그라운드 구성 요소와 PF 커널 특권 브로커를 동기화 업그레이드할 수 있습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "主隧道 {0} · 000.watchpanel.cutoff 瞬断闸门 + 005.watchpanel.nic 网卡硬锁 · {1}",
+      "zh-Hant": "主隧道 {0} · 000.watchpanel.cutoff 瞬斷閘門 + 005.watchpanel.nic 網卡硬鎖 · {1}",
+      "en": "Primary Tunnel {0} · 000.watchpanel.cutoff Instant Gate + 005.watchpanel.nic NIC Lock · {1}",
+      "ja": "主要トンネル {0} · 000.watchpanel.cutoff 瞬断ゲート + 005.watchpanel.nic NIC ロック · {1}",
+      "ko": "주 터널 {0} · 000.watchpanel.cutoff 즉시 차단 게이트 + 005.watchpanel.nic NIC 하드 잠금 · {1}",
+      "swift_interp": false
+    },
+    {
+      "zh": "受控进程尝试调用外部 {0}（可能绕过隧道保护暴露真实网络；建议保持拒绝），已自动拦截。",
+      "zh-Hant": "受控行程嘗試呼叫外部 {0}（可能繞過隧道保護暴露真實網路；建議保持拒絕），已自動攔截。",
+      "en": "A supervised process attempted to invoke external {0} (which could bypass tunnel protection; keeping it blocked is recommended) and was automatically blocked.",
+      "ja": "保護対象プロセスが外部 {0} の呼び出しを試みました（トンネル保護を迂回する恐れがあるため拒否維持を推奨）。自動的に遮断しました。",
+      "ko": "보호 대상 프로세스가 외부 {0} 호출을 시도하여(터널 보호를 우회할 위험이 있으므로 차단 유지를 권장) 자동으로 차단했습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "受控隔离浏览器启动后异常退出 (exit={0}){1}",
+      "zh-Hant": "受控隔離瀏覽器啟動後異常退出 (exit={0}){1}",
+      "en": "Controlled isolated browser exited unexpectedly after launch (exit={0}){1}",
+      "ja": "制御隔離ブラウザが起動後に異常終了しました (exit={0}){1}",
+      "ko": "제어 격리 브라우저가 실행 후 비정상 종료되었습니다 (exit={0}){1}",
+      "swift_interp": false
+    },
+    {
+      "zh": "已为槽位 {0} ({1}) 生成 PF 内核受控独立容器 agy 启动命令",
+      "zh-Hant": "已為槽位 {0} ({1}) 生成 PF 內核受控獨立容器 agy 啟動命令",
+      "en": "Generated PF-kernel-protected isolated container agy launch command for Slot {0} ({1})",
+      "ja": "スロット {0} ({1}) 用の PF カーネル保護独立コンテナ agy 起動コマンドを生成しました",
+      "ko": "슬롯 {0} ({1})용 PF 커널 보호 독립 컨테이너 agy 실행 명령을 생성했습니다",
+      "swift_interp": false
+    },
+    {
+      "zh": "已在 PF 内核原生保护下启动 {0}。",
+      "zh-Hant": "已在 PF 內核原生保護下啟動 {0}。",
+      "en": "Launched {0} under native PF kernel protection.",
+      "ja": "PF カーネルネイティブ保護下で {0} を起動しました。",
+      "ko": "PF 커널 네이티브 보호 하에 {0}을(를) 실행했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "已在 PF 内核原生无沙箱保护下启动 {0}。",
+      "zh-Hant": "已在 PF 內核原生無沙箱保護下啟動 {0}。",
+      "en": "Launched {0} natively without sandboxing under PF kernel protection.",
+      "ja": "PF カーネルネイティブ非サンドボックス保護下で {0} を起動しました。",
+      "ko": "PF 커널 네이티브 무샌드박스 보호 하에 {0}을(를) 실행했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "已在槽位 {0} 专属隔离容器与 PF 内核双死锁保护中启动 {1}（PID {2}）。",
+      "zh-Hant": "已在槽位 {0} 專屬隔離容器與 PF 內核雙死鎖保護中啟動 {1}（PID {2}）。",
+      "en": "Launched {1} (PID {2}) inside Slot {0}'s isolated container under PF kernel dual-lock protection.",
+      "ja": "スロット {0} 専用隔離コンテナおよび PF カーネルデュアルロック保護下で {1}（PID {2}）を起動しました。",
+      "ko": "슬롯 {0} 전용 격리 컨테이너 및 PF 커널 이중 잠금 보호 하에 {1}(PID {2})을(를) 실행했습니다.",
+      "swift_interp": false
+    },
+    {
+      "zh": "已完成环境核验、切换至槽位 {0} ({1}) 并在 PF 内核原生无沙箱保护下启动 {2}",
+      "zh-Hant": "已完成環境核驗、切換至槽位 {0} ({1}) 並在 PF 內核原生無沙箱保護下啟動 {2}",
+      "en": "Environment verified, switched to Slot {0} ({1}), and launched {2} under native sandbox-free PF kernel protection",
+      "ja": "環境検証を完了し、スロット {0} ({1}) に切り替えて PF カーネルネイティブ非サンドボックス保護下で {2} を起動しました",
+      "ko": "환경 검증을 완료하고 슬롯 {0} ({1})(으)로 전환한 뒤 PF 커널 네이티브 무샌드박스 보호 하에 {2}을(를) 실행했습니다",
+      "swift_interp": false
+    },
+    {
+      "zh": "应用已更新至 {0}，但后台采集与 PF 内核特权守护仍为 {1}。",
+      "zh-Hant": "應用已更新至 {0}，但後台採集與 PF 內核特權守護仍為 {1}。",
+      "en": "App updated to {0}, but the background collector and PF kernel privileged broker are still at {1}.",
+      "ja": "アプリは {0} に更新されましたが、バックグラウンド収集と PF カーネル特権デーモンは {1} のままです。",
+      "ko": "앱은 {0}(으)로 업데이트되었지만 백그라운드 수집기와 PF 커널 특권 브로커는 아직 {1} 버전입니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "无法连接特权守护启动内置 Root TUN（请确认系统守护已升级至 v5.0）：{0}",
+      "zh-Hant": "無法連線特權守護啟動內建 Root TUN（請確認系統守護已升級至 v5.0）：{0}",
+      "en": "Cannot reach privileged broker to start built-in Root TUN (ensure system broker is upgraded to v5.0): {0}",
+      "ja": "特権デーモンに接続して内蔵 Root TUN を起動できません（システムデーモンが v5.0 に更新済みか確認してください）：{0}",
+      "ko": "특권 브로커에 연결하여 내장 Root TUN을 시작할 수 없습니다(시스템 브로커가 v5.0으로 업그레이드되었는지 확인하세요): {0}",
+      "swift_interp": false
+    },
+    {
+      "zh": "无法连接特权守护启动批量测速内核（请先同步升级 v5.0 系统守护）：{0}",
+      "zh-Hant": "無法連線特權守護啟動批次測速內核（請先同步升級 v5.0 系統守護）：{0}",
+      "en": "Cannot reach privileged broker to start batch probe core (upgrade system broker to v5.0 first): {0}",
+      "ja": "特権デーモンに接続して一括速度測定コアを起動できません（先に v5.0 システムデーモンへ同期更新してください）：{0}",
+      "ko": "특권 브로커에 연결하여 일괄 속도 측정 코어를 시작할 수 없습니다(먼저 v5.0 시스템 브로커로 동기화 업그레이드하세요): {0}",
+      "swift_interp": false
+    },
+    {
+      "zh": "未能确认受控 agy 登录进程完成启动与会话绑定{0}",
+      "zh-Hant": "未能確認受控 agy 登入行程完成啟動與會話綁定{0}",
+      "en": "Could not confirm controlled agy login process startup and session binding{0}",
+      "ja": "制御 agy ログインプロセスの起動とセッション紐付けを確認できませんでした{0}",
+      "ko": "제어 agy 로그인 프로세스의 시작 및 세션 바인딩을 확인하지 못했습니다{0}",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到外部代理软件已开启系统 TUN 网卡（{0}）；为防止双 TUN 抢路由冲突，请先关闭外部 TUN（可保留外部本地端口借道）或切换至外部 VPN 模式",
+      "zh-Hant": "檢測到外部代理軟體已開啟系統 TUN 網卡（{0}）；為防止雙 TUN 搶路由衝突，請先關閉外部 TUN（可保留外部本地連接埠借道）或切換至外部 VPN 模式",
+      "en": "External proxy already owns a system TUN interface ({0}); disable external TUN first (you may keep its local port for relay) or switch to External VPN mode to avoid dual-TUN route conflicts",
+      "ja": "外部プロキシが既にシステム TUN NIC（{0}）を有効にしています。二重 TUN ルート競合を防ぐため外部 TUN を閉じるか（ローカルポート中継は維持可）、外部 VPN モードへ切り替えてください",
+      "ko": "외부 프록시 소프트웨어가 이미 시스템 TUN 인터페이스({0})를 사용 중입니다. 이중 TUN 라우팅 충돌을 방지하려면 외부 TUN을 먼저 끄거나(로컬 포트 경유는 유지 가능) 외부 VPN 모드로 전환하세요",
+      "swift_interp": false
+    },
+    {
+      "zh": "检测到尚未纳入 PF 内核双死锁保护作用域的 {0} 进程；请检查特权守护与 PF 内核锚点状态。",
+      "zh-Hant": "檢測到尚未納入 PF 內核雙死鎖保護作用域的 {0} 行程；請檢查特權守護與 PF 內核錨點狀態。",
+      "en": "Detected {0} processes outside PF kernel dual-lock protection scope; inspect the privileged broker and PF kernel anchors.",
+      "ja": "PF カーネルデュアルロック保護スコープ外の {0} プロセスが検出されました。特権デーモンと PF カーネルアンカーの状態を確認してください。",
+      "ko": "PF 커널 이중 잠금 보호 범위 밖의 {0} 프로세스가 감지되었습니다. 특권 브로커 및 PF 커널 앵커 상태를 확인하세요.",
+      "swift_interp": true
+    },
+    {
+      "zh": "独立内置 VPN Root TUN（{0} · {1}）运行中",
+      "zh-Hant": "獨立內建 VPN Root TUN（{0} · {1}）運行中",
+      "en": "Built-in VPN Root TUN ({0} · {1}) Running",
+      "ja": "独立内蔵 VPN Root TUN（{0} · {1}）稼働中",
+      "ko": "독립 내장 VPN Root TUN ({0} · {1}) 실행 중",
+      "swift_interp": false
+    },
+    {
+      "zh": "独立内置 VPN Root TUN（{0}）运行中（前置 {1} → {2}）",
+      "zh-Hant": "獨立內建 VPN Root TUN（{0}）運行中（前置 {1} → {2}）",
+      "en": "Built-in VPN Root TUN ({0}) Running (Relay {1} → {2})",
+      "ja": "独立内蔵 VPN Root TUN（{0}）稼働中（前段 {1} → {2}）",
+      "ko": "독립 내장 VPN Root TUN ({0}) 실행 중 (상위 {1} → {2})",
+      "swift_interp": false
+    },
+    {
+      "zh": "PF 内核守护当前连接数待核验 · 上次累计断开 {0} / 拒绝 {1}",
+      "zh-Hant": "PF 內核守護目前連接數待核驗 · 上次累計斷開 {0} / 拒絕 {1}",
+      "en": "PF Kernel Guard live connections pending verification · Prior cumulative disconnected {0} / rejected {1}",
+      "ja": "PF カーネルガード現在接続数検証待ち · 前回累計切断 {0} / 拒否 {1}",
+      "ko": "PF 커널 가드 현재 연결 수 검증 대기 · 이전 누적 차단 {0} / 거부 {1}",
+      "swift_interp": true
+    },
+    {
+      "zh": "PF 内核守护活动连接 {0} · 累计断开 {1} / 拒绝 {2}",
+      "zh-Hant": "PF 內核守護活動連接 {0} · 累計斷開 {1} / 拒絕 {2}",
+      "en": "PF Kernel Guard active flows {0} · Cumulative disconnected {1} / rejected {2}",
+      "ja": "PF カーネルガードアクティブ接続 {0} · 累計切断 {1} / 拒否 {2}",
+      "ko": "PF 커널 가드 활성 연결 {0} · 누적 차단 {1} / 거부 {2}",
+      "swift_interp": true
+    },
+    {
+      "zh": "检测到代理链路漂移：实测链「{0}」≠ 已核准基准链「{1}」，PF 内核守护已断流挂起保护。",
+      "zh-Hant": "偵測到代理鏈路漂移：實測鏈「{0}」≠ 已核准基準鏈「{1}」，PF 內核守護已斷流掛起保護。",
+      "en": "Proxy chain drift detected: observed chain \"{0}\" ≠ approved baseline chain \"{1}\"; PF Kernel Guard suspended traffic for protection.",
+      "ja": "プロキシチェーンドリフトを検出：実測チェーン「{0}」≠ 承認済みベースラインチェーン「{1}」。PF カーネルガードが通信を遮断保護しました。",
+      "ko": "프록시 체인 드리프트 감지됨: 실측 체인 「{0}」 ≠ 승인된 기준선 체인 「{1}」, PF 커널 가드가 보호를 위해 트래픽을 차단했습니다.",
+      "swift_interp": true
     }
   ]
 }

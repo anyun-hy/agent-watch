@@ -1,22 +1,19 @@
-//! Controlled isolated Chromium browser launcher (`watch-engine browser-launch`).
+//! Isolated per-slot Chromium browser launcher (`watch-engine browser-launch`).
 //!
 //! Launches a verified local Chromium browser (`Google Chrome`, `Microsoft Edge`,
-//! or `Brave Browser`) strictly inside the `nono` Seatbelt network sandbox,
-//! routing 100% of browser traffic through `LocalTunnelEnforcer` and isolating
+//! or `Brave Browser`) under XNU Kernel PF dual-anchor enforcement, isolating
 //! cookies/storage per `(product, slot)` under `~/.cache/io.darwin.webcache/<ns>/slot-<hmac16>`
 //! without touching the user's personal host browser profile.
 
 use crate::{
     audit_store::{AuditOptions, AuditStore, AuditSystem},
     channel_enforcer::registered_production_enforcer,
-    config_store::{guard_policy_digest, policy_digest, ConfigStore},
+    config_store::ConfigStore,
     events::{EventFields, EventStore},
-    managed_entry::DesktopManagedEntrySpec,
     managed_vpn,
     network_client::{NetworkClient, Transport},
     receipt_store::ReceiptStore,
     region_catalog::load_system_catalog,
-    sandbox_launch,
     services::ServiceSystem,
     session_store::SessionStore,
     slot_passport_store::verify_launch_slot_passport_gate,
@@ -24,16 +21,12 @@ use crate::{
     target_discovery::select_controlled_browser,
 };
 use agent_watch_core::{
-    channel::{BoundProcessToken, PolicyVersion},
+    channel::BoundProcessToken,
     config::Config,
-    controlled_launch::{
-        loader_startup_input, ControlledLaunchRequest, ManagedInstanceState,
-        ManagedLaunchInstance, ProxyAdaptationKind,
-    },
+    controlled_launch::loader_startup_input,
     error::{CoreError, Result},
     processes::{LaunchTarget, ProcessRole},
     session::{self, Phase},
-    vpn::VpnObservation,
     vpn_profile::VpnSourceMode,
 };
 use agent_watch_system::{inspect_process_identity, list_descendant_pids};
@@ -48,7 +41,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use uuid::Uuid;
 
 const SLOT_KEY_LEN: usize = 32;
 
@@ -224,39 +216,113 @@ pub fn existing_slot_profile_dir_path(
     )
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct PfSlotBrowserRecord {
+    entry_id: String,
+    family: String,
+    slot: String,
+    profile_dir: String,
+    bundle_path: String,
+    executable: String,
+    pid: u32,
+    uid: u32,
+    start_seconds: u64,
+    start_microseconds: u32,
+}
+
+fn pf_slot_browsers_state_path(storage: &StateStore) -> PathBuf {
+    storage.paths.watch().join("state/pf-slot-browsers.json")
+}
+
+fn record_pf_slot_browser_instance(storage: &StateStore, rec: PfSlotBrowserRecord) {
+    let path = pf_slot_browsers_state_path(storage);
+    let mut list: Vec<PfSlotBrowserRecord> = storage
+        .read_json(&path, Value::Null)
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    list.retain(|item| {
+        item.entry_id != rec.entry_id
+            && inspect_process_identity(item.pid).is_some_and(|live| {
+                live.uid == item.uid
+                    && live.start_seconds == item.start_seconds
+                    && live.start_microseconds == item.start_microseconds
+            })
+    });
+    list.push(rec);
+    let _ = storage.atomic_json(&path, &json!(list));
+}
+
+pub fn active_pf_slot_browser_tokens_and_profiles(
+    storage: &StateStore,
+) -> (
+    std::collections::BTreeMap<String, Vec<BoundProcessToken>>,
+    std::collections::BTreeSet<String>,
+) {
+    let mut by_family: std::collections::BTreeMap<String, Vec<BoundProcessToken>> =
+        std::collections::BTreeMap::new();
+    let mut active_profiles = std::collections::BTreeSet::new();
+    let path = pf_slot_browsers_state_path(storage);
+    let Ok(raw) = storage.read_json(&path, Value::Null) else {
+        return (by_family, active_profiles);
+    };
+    let Ok(records) = serde_json::from_value::<Vec<PfSlotBrowserRecord>>(raw) else {
+        return (by_family, active_profiles);
+    };
+    for rec in records {
+        let Some(live) = inspect_process_identity(rec.pid) else {
+            continue;
+        };
+        if live.uid != rec.uid
+            || live.start_seconds != rec.start_seconds
+            || live.start_microseconds != rec.start_microseconds
+        {
+            continue;
+        }
+        active_profiles.insert(rec.profile_dir.clone());
+        let tree = collect_browser_tree_tokens(
+            rec.pid,
+            &rec.executable,
+            Path::new(&rec.bundle_path),
+        )
+        .unwrap_or_else(|| {
+            vec![BoundProcessToken::with_system_identity(
+                live.pid,
+                live.uid,
+                live.start_seconds,
+                live.start_microseconds,
+                ProcessRole::DesktopMain,
+            )
+            .with_audit_token(live.audit_token)]
+        });
+        let fam_vec = by_family.entry(rec.family).or_default();
+        for tok in tree {
+            if !fam_vec.iter().any(|t| t.pid == tok.pid) {
+                fam_vec.push(tok);
+            }
+        }
+    }
+    (by_family, active_profiles)
+}
+
 fn slot_browser_is_currently_running(storage: &StateStore, webcache_ns: &str, norm_slot: &str) -> bool {
     let entry_id = format!(
         "io.local.watchpanel.entry.{webcache_ns}-browser-slot-{}",
         norm_slot.to_ascii_lowercase()
     );
-    let path = storage
-        .paths
-        .watch()
-        .join("state/managed-launch-instances.json");
-    let Ok(raw) = storage.read_json(&path, Value::Null) else {
-        return false;
-    };
-    let Some(rows) = raw.as_array() else {
-        return false;
-    };
-    for row in rows {
-        let Ok(inst) = serde_json::from_value::<ManagedLaunchInstance>(row.clone()) else {
-            continue;
-        };
-        if inst.entry_id != entry_id
-            || matches!(
-                inst.state,
-                ManagedInstanceState::Exited | ManagedInstanceState::Failed
-            )
-        {
-            continue;
-        }
-        if let Some(live) = inspect_process_identity(inst.pid) {
-            if live.uid == inst.uid
-                && live.start_seconds == inst.start_seconds
-                && live.start_microseconds == inst.start_microseconds
-            {
-                return true;
+    if let Ok(raw_pf) = storage.read_json(&pf_slot_browsers_state_path(storage), Value::Null) {
+        if let Ok(pf_rows) = serde_json::from_value::<Vec<PfSlotBrowserRecord>>(raw_pf) {
+            for rec in pf_rows {
+                if rec.entry_id == entry_id {
+                    if let Some(live) = inspect_process_identity(rec.pid) {
+                        if live.uid == rec.uid
+                            && live.start_seconds == rec.start_seconds
+                            && live.start_microseconds == rec.start_microseconds
+                        {
+                            return true;
+                        }
+                    }
+                }
             }
         }
     }
@@ -287,6 +353,7 @@ pub fn purge_slot_browser_profile(storage: &StateStore, product: &str, slot: &st
     let Ok(dir) = slot_profile_dir_path(storage, spec.webcache_ns, &norm_slot) else {
         return;
     };
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(storage, &dir);
     if storage.guarded(&dir).is_ok()
         && fs::symlink_metadata(&dir).is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
     {
@@ -300,6 +367,7 @@ pub fn prepare_slot_profile_dir(
     slot: &str,
 ) -> Result<PathBuf> {
     let profile_dir = slot_profile_dir_path(storage, webcache_ns, slot)?;
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(storage, &profile_dir);
     let cache_parent = storage.paths.home.join(".cache");
     if !cache_parent.exists() {
         fs::DirBuilder::new()
@@ -367,111 +435,6 @@ pub fn cleanup_stale_chromium_singleton_locks(profile_dir: &Path) {
     }
 }
 
-pub(crate) struct SeatbeltLaunchContext {
-    pub(crate) launcher_bin: PathBuf,
-    pub(crate) registration_socket: PathBuf,
-    pub(crate) gateway_endpoint: String,
-    pub(crate) executor_boot_id: String,
-    pub(crate) policy_version: PolicyVersion,
-    pub(crate) vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
-}
-
-fn resolve_sandbox_launcher_binary(storage: &StateStore) -> Result<PathBuf> {
-    if let Some(override_bin) = std::env::var_os("CW_SANDBOX_LAUNCHER_BIN") {
-        let p = PathBuf::from(override_bin);
-        if let Ok(m) = fs::symlink_metadata(&p) {
-            if p.is_absolute() && m.is_file() && !m.file_type().is_symlink() {
-                return Ok(p);
-            }
-        }
-    }
-    let mut candidates = vec![storage.paths.watch().join("runtime/watch-sandbox-launcher")];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.join("watch-sandbox-launcher"));
-        }
-    }
-    for candidate in candidates {
-        if let Ok(m) = fs::symlink_metadata(&candidate) {
-            if candidate.is_absolute() && m.is_file() && !m.file_type().is_symlink() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(CoreError::new(
-        "sandbox_launcher_missing",
-        "缺少 watch-sandbox-launcher 受控沙箱启动组件",
-    ))
-}
-
-pub(crate) fn resolve_seatbelt_context(
-    storage: &StateStore,
-    config: &Config,
-) -> Result<SeatbeltLaunchContext> {
-    if config.requires_backend_migration_setup() || !config.effective_network_backend().is_sandbox()
-    {
-        return Err(CoreError::new(
-            "legacy_config_migration_required",
-            "旧网络配置须先迁移为 Seatbelt，不能绕过受控入口启动浏览器",
-        ));
-    }
-    let launcher_bin = resolve_sandbox_launcher_binary(storage)?;
-    let rt = sandbox_launch::read_runtime_state(storage)?;
-    if rt.is_null() {
-        return Err(CoreError::new(
-            "seatbelt_daemon_unavailable",
-            "Seatbelt 监管后台尚未就绪，拒绝绕过沙箱直接启动浏览器",
-        ));
-    }
-    if rt["sandbox_ready"] != Value::Bool(true) {
-        return Err(CoreError::new(
-            "seatbelt_identity_gate_blocked",
-            "Seatbelt 生产身份门禁未通过，拒绝启用沙箱启动浏览器",
-        ));
-    }
-    let gateway_endpoint = rt["gateway_endpoint"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| CoreError::new("seatbelt_gateway_unavailable", "Seatbelt 受控网关地址未就绪"))?
-        .to_string();
-    let registration_socket = rt["registration_socket"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            CoreError::new(
-                "seatbelt_registration_socket_unavailable",
-                "Seatbelt 注册通道地址未就绪",
-            )
-        })?;
-    let executor_boot_id = rt["executor_boot_id"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            CoreError::new("seatbelt_boot_id_unavailable", "Seatbelt 执行器 boot_id 未就绪")
-        })?
-        .to_string();
-    let policy_version = PolicyVersion {
-        policy_digest: policy_digest(&config.value()?)?,
-        guard_policy_digest: guard_policy_digest(config)?,
-    };
-    let obs_path = storage.paths.base().join("vpn-observation.json");
-    let vpn_epoch = storage
-        .read_json(&obs_path, Value::Null)
-        .ok()
-        .and_then(|v| serde_json::from_value::<VpnObservation>(v).ok())
-        .filter(|obs| obs.is_fresh(crate::native::now()) && obs.epoch.is_valid())
-        .map(|obs| obs.epoch);
-    Ok(SeatbeltLaunchContext {
-        launcher_bin,
-        registration_socket,
-        gateway_endpoint,
-        executor_boot_id,
-        policy_version,
-        vpn_epoch,
-    })
-}
-
 pub(crate) fn sample_launch_egress<T: Transport>(
     storage: &StateStore,
     network: &NetworkClient<T>,
@@ -484,7 +447,7 @@ pub(crate) fn sample_launch_egress<T: Transport>(
         let context_id = audit["context_id"].as_str().unwrap_or("");
         if let Ok((receipt, evidence)) =
             enforcer.probe_via_controlled_diagnostic_channel(family, context_id, now, |ep| {
-                let r = network.fast_egress_via(Some(ep));
+                let r = network.fast_egress_for_controlled_upstream(ep);
                 r.data.ok_or_else(|| CoreError::new("egress_probe_failed", "受控通道出口探测失败"))
             })
         {
@@ -552,50 +515,40 @@ fn find_live_slot_browser_token(
     entry_id: &str,
     expected_exe: &Path,
 ) -> Option<BoundProcessToken> {
-    let path = storage
-        .paths
-        .watch()
-        .join("state/managed-launch-instances.json");
-    let raw = storage.read_json(&path, Value::Null).ok()?;
-    let rows = raw.as_array()?;
     let canon_expected = fs::canonicalize(expected_exe)
         .unwrap_or_else(|_| expected_exe.to_path_buf())
         .to_string_lossy()
         .into_owned();
-    for row in rows {
-        let Ok(inst) = serde_json::from_value::<ManagedLaunchInstance>(row.clone()) else {
-            continue;
-        };
-        if inst.entry_id != entry_id
-            || matches!(
-                inst.state,
-                ManagedInstanceState::Exited | ManagedInstanceState::Failed
-            )
-        {
-            continue;
-        }
-        let Some(live) = inspect_process_identity(inst.pid) else {
-            continue;
-        };
-        let canon_live = fs::canonicalize(&live.executable_path)
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or(live.executable_path);
-        if live.uid == inst.uid
-            && live.start_seconds == inst.start_seconds
-            && live.start_microseconds == inst.start_microseconds
-            && canon_live == canon_expected
-        {
-            return Some(
-                BoundProcessToken::with_system_identity(
-                    live.pid,
-                    live.uid,
-                    live.start_seconds,
-                    live.start_microseconds,
-                    ProcessRole::DesktopMain,
-                )
-                .with_audit_token(live.audit_token),
-            );
+    if let Ok(raw_pf) = storage.read_json(&pf_slot_browsers_state_path(storage), Value::Null) {
+        if let Ok(pf_rows) = serde_json::from_value::<Vec<PfSlotBrowserRecord>>(raw_pf) {
+            for rec in pf_rows {
+                if rec.entry_id != entry_id {
+                    continue;
+                }
+                let Some(live) = inspect_process_identity(rec.pid) else {
+                    continue;
+                };
+                let canon_live = fs::canonicalize(&live.executable_path)
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(live.executable_path);
+                if live.uid == rec.uid
+                    && live.start_seconds == rec.start_seconds
+                    && live.start_microseconds == rec.start_microseconds
+                    && canon_live == canon_expected
+                {
+                    return Some(
+                        BoundProcessToken::with_system_identity(
+                            live.pid,
+                            live.uid,
+                            live.start_seconds,
+                            live.start_microseconds,
+                            ProcessRole::DesktopMain,
+                        )
+                        .with_audit_token(live.audit_token),
+                    );
+                }
+            }
         }
     }
     None
@@ -748,7 +701,13 @@ where
         storage: storage.clone(),
     })
     .load()?;
-    let ctx = resolve_seatbelt_context(storage, &config)?;
+    crate::pf_enforcer::ensure_pf_ready_for_native_launch(
+        storage,
+        &config,
+        spec.rep_target,
+        Some(norm_slot),
+        crate::native::now(),
+    )?;
     let browser = select_controlled_browser(&storage.paths.home)?;
 
     crate::setup_progress::emit(crate::setup_progress::Phase::CollectEvidence);
@@ -829,143 +788,10 @@ where
     cleanup_stale_chromium_singleton_locks(&profile_dir);
     crate::browser_geolocation::enforce_chromium_profile_geolocation_disabled(&profile_dir)?;
 
-    let mut deny_candidates: Vec<PathBuf> = Vec::with_capacity(24);
-    for sib_slot in agent_watch_core::account::ACCOUNT_SLOTS {
-        if sib_slot != norm_slot {
-            deny_candidates.push(slot_profile_dir_path(storage, spec.webcache_ns, sib_slot)?);
-        }
-    }
-    let ns_dir = storage
-        .paths
-        .home
-        .join(".cache/io.darwin.webcache")
-        .join(spec.webcache_ns);
-    if let Ok(entries) = fs::read_dir(&ns_dir) {
-        let active_dir_name = format!("slot-{}", norm_slot.to_ascii_lowercase());
-        for entry in entries.flatten() {
-            let fname = entry.file_name();
-            let fname_str = fname.to_string_lossy();
-            if fname_str.starts_with("slot-") && fname_str != active_dir_name {
-                let p = entry.path();
-                if !deny_candidates.contains(&p) {
-                    deny_candidates.push(p);
-                }
-            }
-        }
-    }
-    deny_candidates.extend([
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/Google/Chrome"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/Microsoft Edge"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/BraveSoftware"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/Claude"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/Codex"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/ChatGPT"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/Antigravity"),
-        storage
-            .paths
-            .home
-            .join("Library/Application Support/Antigravity IDE"),
-        storage.paths.home.join(".claude"),
-        storage.paths.home.join(".claude.json"),
-        storage.paths.home.join(".codex"),
-        storage.paths.home.join(".gemini"),
-        storage.paths.home.join(".antigravity"),
-        storage.paths.home.join(".cache/io.darwin.webcache/claude/a"),
-        storage.paths.home.join(".cache/io.darwin.webcache/claude/b"),
-        storage.paths.home.join(".cache/io.darwin.webcache/claude/c"),
-        storage.paths.home.join(".cache/io.darwin.webcache/claude/d"),
-    ]);
-
-    let mut extra_deny_read_write_paths =
-        DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
-            spec.rep_target,
-            true,
-            &storage.paths.home,
-            Some(norm_slot),
-        );
-    for extra_path in deny_candidates {
-        if let Some(s) = extra_path.to_str() {
-            if s != profile_dir_str
-                && s.starts_with('/')
-                && !s.chars().any(char::is_control)
-                && !s.contains(['"', '\\'])
-                && !extra_deny_read_write_paths.iter().any(|e| e == s)
-                && extra_deny_read_write_paths.len() < 128
-            {
-                extra_deny_read_write_paths.push(s.to_owned());
-            }
-        }
-    }
-
-    let args = vec![
-        format!("--user-data-dir={profile_dir_str}"),
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        "--disable-quic".to_string(),
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
-        "--lang=en-US".to_string(),
-        "--new-window".to_string(),
-        target_url.clone(),
-    ];
-
     let canon_browser_exe = fs::canonicalize(&browser.executable)
         .unwrap_or_else(|_| browser.executable.clone())
         .to_string_lossy()
         .into_owned();
-    let deny_ports =
-        crate::desktop_native::configured_local_proxy_deny_ports(storage, &config, &ctx.gateway_endpoint);
-    let req = ControlledLaunchRequest {
-        entry_id,
-        target: spec.rep_target,
-        target_executable: canon_browser_exe.clone(),
-        target_fingerprint: browser.fingerprint.clone(),
-        args,
-        cwd: None,
-        proxy_adaptation: ProxyAdaptationKind::EnvAndElectronSwitches,
-        gateway_endpoint: ctx.gateway_endpoint,
-        policy_version: ctx.policy_version,
-        vpn_epoch: ctx.vpn_epoch,
-        launch_nonce: format!("browser-nonce-{}", Uuid::new_v4()),
-        executor_boot_id: ctx.executor_boot_id,
-        script_entry: None,
-        script_fingerprint: None,
-        interpreter: None,
-        interpreter_fingerprint: None,
-        script_source: None,
-        desktop_sandbox_compat_no_sandbox: true,
-        extra_deny_read_write_paths,
-        block_external_bypasses: true,
-        allow_loopback_oauth_callback: true,
-        isolated_browser_profile_dir: Some(profile_dir_str),
-    };
-    req.validate()?;
-    let req_json = serde_json::to_string(&req).map_err(|_| {
-        CoreError::new(
-            "serialize_launch_request_failed",
-            "序列化受控浏览器启动请求失败",
-        )
-    })?;
 
     crate::setup_progress::emit(crate::setup_progress::Phase::OpenApplication);
     let prearm_sessions = SessionStore::for_family(storage.clone(), spec.family);
@@ -987,11 +813,30 @@ where
     if short_tmp_valid {
         let _ = fs::set_permissions(&short_chromium_tmp, fs::Permissions::from_mode(0o700));
     }
-    let mut command = Command::new(&ctx.launcher_bin);
+    let pf_args = vec![
+        format!("--user-data-dir={profile_dir_str}"),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+        "--lang=en-US".to_string(),
+        "--new-window".to_string(),
+        target_url.clone(),
+    ];
+    let mut command = Command::new(&canon_browser_exe);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(loader_startup_input) {
             command.env_remove(key);
         }
+    }
+    for proxy_var in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        command.env_remove(proxy_var);
     }
     if short_tmp_valid {
         command
@@ -1001,14 +846,8 @@ where
     if !config.timezone.trim().is_empty() {
         command.env("TZ", config.timezone.trim());
     }
-    command
-        .arg("--launch-json")
-        .arg(&req_json)
-        .arg("--registration-socket")
-        .arg(&ctx.registration_socket);
-    for port in &deny_ports {
-        command.arg("--deny-port").arg(port.to_string());
-    }
+    command.args(&pf_args);
+
     let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1022,8 +861,8 @@ where
                 crate::native::notify_channel_update();
             }
             return Err(CoreError::new(
-                "sandbox_launcher_spawn_failed",
-                "无法启动 watch-sandbox-launcher",
+                "browser_spawn_failed",
+                "无法启动受控隔离浏览器进程",
             ));
         }
     };
@@ -1049,9 +888,9 @@ where
                     crate::native::notify_channel_update();
                 }
                 return Err(CoreError::new(
-                    "sandbox_launch_rejected",
+                    "browser_launch_rejected",
                     &format!(
-                        "watch-sandbox-launcher 拒绝或中止了受控浏览器启动 (exit={}){suffix}",
+                        "受控隔离浏览器启动后异常退出 (exit={}){suffix}",
                         status.code().unwrap_or(1)
                     ),
                 ));
@@ -1061,8 +900,6 @@ where
         if collect_browser_tree_tokens(child_pid, &canon_browser_exe, &browser.bundle_path)
             .is_some()
         {
-            // Allow Chromium a brief window to spawn its Network Service helper child
-            // so initial `channel_processes_v1` and `SandboxLaunchRegistry` capture it immediately.
             thread::sleep(Duration::from_millis(120));
             verified_tokens =
                 collect_browser_tree_tokens(child_pid, &canon_browser_exe, &browser.bundle_path);
@@ -1078,11 +915,28 @@ where
         }
         return Err(CoreError::new(
             "browser_start_unconfirmed",
-            "启动窗口内未确认受控浏览器主进程完成沙箱 exec；未授予会话许可",
+            "启动窗口内未确认受控浏览器主进程就绪；未授予会话许可",
         ));
     };
 
     let bind_at = AuditSystem::now(system);
+    if let Some(root_tok) = initial_tokens.first() {
+        record_pf_slot_browser_instance(
+            storage,
+            PfSlotBrowserRecord {
+                entry_id,
+                family: spec.family.to_string(),
+                slot: norm_slot.to_string(),
+                profile_dir: profile_dir.to_string_lossy().into_owned(),
+                bundle_path: browser.bundle_path.to_string_lossy().into_owned(),
+                executable: canon_browser_exe,
+                pid: root_tok.pid,
+                uid: root_tok.uid,
+                start_seconds: root_tok.start_seconds,
+                start_microseconds: root_tok.start_microseconds,
+            },
+        );
+    }
     bind_or_begin_browser_session(
         storage,
         spec.family,
@@ -1118,7 +972,7 @@ where
         "url": target_url,
         "already_running": false,
         "message": format!(
-            "已在槽位 {} 专属隔离容器与 Seatbelt 受控网关中启动 {}（PID {}）。",
+            "已在槽位 {} 专属隔离容器与 PF 内核双死锁保护中启动 {}（PID {}）。",
             norm_slot, browser.app_name, child_pid
         ),
     }))
@@ -1131,7 +985,7 @@ mod tests {
 
     #[test]
     fn slot_profile_dirs_are_isolated_per_slot_and_product_with_0700_permissions() {
-        let root = std::env::temp_dir().join(format!("cw-browser-slot-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("cw-browser-slot-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
         store.initialize().unwrap();

@@ -8,10 +8,7 @@ import SwiftUI
 func ensureAccountSettingsReady(_ store: SwitcherStore) async {
     guard store.hasUnsavedSettings, !store.busy else { return }
     await store.save()
-    if store.failure || store.hasUnsavedSettings {
-        store.discardChanges()
-        store.dismissMessage()
-    } else {
+    if !store.failure && !store.hasUnsavedSettings {
         await store.refreshBackground()
     }
 }
@@ -263,7 +260,6 @@ struct CockpitAccountWorkspaceView: View {
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
     var presence: WorkspaceDesktopPresence? = nil
-    var managedEntryControl: ManagedEntryControl? = nil
     let p: Palette
     var onConfirmPruneClaude: ((AIProductVersionsInfo) -> Void)? = nil
     var onConfirmPruneChatGPT: ((AIProductVersionsInfo) -> Void)? = nil
@@ -304,7 +300,6 @@ struct CockpitAccountWorkspaceView: View {
                 store: store,
                 monitor: monitor,
                 presence: presence,
-                managedEntryControl: managedEntryControl,
                 p: p,
                 onOpenProtectionSettings: {
                     if let onOpenAntigravityProtectionSettings {
@@ -324,7 +319,6 @@ struct CockpitAccountWorkspaceView: View {
             store: store,
             monitor: monitor,
             presence: presence,
-            managedEntryControl: managedEntryControl,
             p: p,
             onConfirmPrune: { info in
                 if let onConfirmPruneClaude {
@@ -350,7 +344,6 @@ struct CockpitAccountWorkspaceView: View {
             store: store,
             monitor: monitor,
             presence: presence,
-            managedEntryControl: managedEntryControl,
             p: p,
             onConfirmPrune: { info in
                 if let onConfirmPruneChatGPT {
@@ -379,7 +372,6 @@ struct UnifiedProductAccountCard: View {
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
     var presence: WorkspaceDesktopPresence? = nil
-    var managedEntryControl: ManagedEntryControl? = nil
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
     var onOpenProtectionSettings: (() -> Void)? = nil
@@ -572,10 +564,10 @@ struct UnifiedProductAccountCard: View {
                 if let state = accountState, !state.accounts.isEmpty {
                     LazyVGrid(
                         columns: [
-                            GridItem(.flexible(), spacing: 10, alignment: .top),
-                            GridItem(.flexible(), spacing: 10, alignment: .top)
+                            GridItem(.flexible(), spacing: 12, alignment: .top),
+                            GridItem(.flexible(), spacing: 12, alignment: .top)
                         ],
-                        spacing: 10
+                        spacing: 12
                     ) {
                         ForEach(state.accounts) { slot in
                             CockpitSlotCard(
@@ -769,7 +761,6 @@ struct UnifiedProductAccountCard: View {
                 product: product,
                 store: store,
                 monitor: monitor,
-                managedEntryControl: managedEntryControl,
                 p: p,
                 onConfirmPrune: onConfirmPrune,
                 onOpenProtectionSettings: onOpenProtectionSettings,
@@ -1020,7 +1011,7 @@ struct UnifiedProductAccountCard: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help(tr("核验 \(moduleTitle) A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 Seatbelt 沙箱网关"))
+                .help(tr("核验 \(moduleTitle) A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护"))
 
                 Button {
                     showConfigSheet = true
@@ -1223,7 +1214,7 @@ struct UnifiedProductAccountCard: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(p.blue)
+                            .tint(p.accentFill)
                             .controlSize(.small)
                             .disabled(actionDisabled)
 
@@ -1264,7 +1255,7 @@ struct UnifiedProductAccountCard: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(p.blue)
+                            .tint(p.accentFill)
                             .controlSize(.small)
                             .disabled(actionDisabled)
                         }
@@ -1288,7 +1279,7 @@ struct UnifiedProductAccountCard: View {
                             Label(quittingProcesses ? "正在退出进程…" : "退出运行中进程", systemImage: "power")
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .controlSize(.small)
                         .disabled(quittingProcesses || store.busy || monitor?.processControl.busy == true)
                     }
@@ -1380,7 +1371,7 @@ struct UnifiedProductAccountCard: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .controlSize(.small)
                 .disabled(disabled)
             }
@@ -1804,15 +1795,15 @@ private struct CockpitSlotCard: View {
                 HStack(spacing: 4) {
                     Image(systemName: isDesktopRunningUnprotected ? "exclamationmark.triangle.fill" : (isDesktopRunning ? "checkmark.shield.fill" : (isTokenExpired ? "key.fill" : "play.fill")))
                         .font(.system(size: 10))
-                    Text(tr(isDesktopRunningUnprotected ? "重启桌面端入沙箱" : (isDesktopRunning ? "桌面端运行中" : (isTokenExpired ? "启动桌面端重登" : "启动 \(desktopBrandName) 桌面端"))))
+                    Text(tr(isDesktopRunningUnprotected ? "接管重启桌面端" : (isDesktopRunning ? "桌面端运行中" : (isTokenExpired ? "启动桌面端重登" : "启动 \(desktopBrandName) 桌面端"))))
                         .font(WatchTypography.captionStrong)
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amber : (isDesktopRunning ? p.secondary : p.accentFill))
+            .tint(isDesktopRunningUnprotected || (isTokenExpired && !isDesktopRunning) ? p.amberFill : (isDesktopRunning ? p.secondary : p.accentFill))
             .controlSize(.small)
             .disabled(isDesktopRunning || isLaunchBusy)
-            .help(tr("先核验出口与环境门禁，再挂载当前槽位凭据，最后在 Seatbelt 沙箱中启动 \(desktopBrandName) 桌面端"))
+            .help(tr("先核验出口与环境门禁，再挂载当前槽位凭据，最后在 PF 内核原生无沙箱保护下启动 \(desktopBrandName) 桌面端"))
 
             Button {
                 onLaunchActiveCLI()
@@ -1904,7 +1895,7 @@ private struct CockpitSlotCard: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
         .disabled(isBusy)
-        .help(tr("先核验环境门禁，再在 Seatbelt 受控网关与槽位 \(slot.id) 独立 Cookie 容器内启动隔离网页客户端（0 泄漏、零串号）"))
+        .help(tr("先核验环境门禁，再在 PF 内核保护与槽位 \(slot.id) 独立 Cookie 容器内启动隔离网页客户端（0 泄漏、零串号）"))
     }
 
     private var overflowMenu: some View {
@@ -2152,7 +2143,7 @@ struct MandatoryLaunchPreflightSheet: View {
 
     private var targetBlockReason: String? {
         if checking || store.readingEnvironment || store.busy || healingSystemEnv || confirmingBaseline {
-            return "正在实时核验网络出口、防漏探针与沙箱网关…"
+            return "正在实时核验网络出口、防漏探针与 PF 内核锚点…"
         }
         if store.hasUnsavedSettings {
             return "存在未保存的策略草稿，请点击上方按钮一键同步或放弃草稿。"
@@ -2161,7 +2152,7 @@ struct MandatoryLaunchPreflightSheet: View {
             return "上次会话因网络切换锁定，请点击下方「核准当前出口/节点为新基准并重检」一键解锁。"
         }
         if cockpitHasUnmanagedProcesses(product: product, store: store, monitor: monitor) {
-            return "检测到未纳入 Seatbelt 沙箱的冲突进程，请先点击「优雅退出冲突进程并重检」。"
+            return "检测到未纳入受控会话的冲突进程，请先点击「优雅退出冲突进程并重检」。"
         }
         guard let eval = activeEvaluation else {
             return store.detectionError.isEmpty
@@ -2303,7 +2294,7 @@ struct MandatoryLaunchPreflightSheet: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(p.amber)
+                    .tint(p.amberFill)
                     .controlSize(.small)
                     .disabled(isSelfHealingBusy)
                 }
@@ -2343,7 +2334,7 @@ struct MandatoryLaunchPreflightSheet: View {
                                 Badge(text: "新号登录推荐", color: p.mint)
                             }
                         }
-                        Text(tr("OAuth 网页授权锁定在 Seatbelt 网关与槽位 \(targetSlot) 独立 Cookie 容器内，杜绝宿主机浏览器泄漏真实 IP 或多号串 Cookie。"))
+                        Text(tr("OAuth 网页授权锁定在 PF 内核保护与槽位 \(targetSlot) 独立 Cookie 容器内，杜绝宿主机浏览器泄漏真实 IP 或多号串 Cookie。"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -2788,7 +2779,7 @@ struct MandatoryLaunchPreflightSheet: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(p.amber)
+                            .tint(p.amberFill)
                             .controlSize(.mini)
                             .disabled(isSelfHealingBusy)
                         }
@@ -2866,7 +2857,7 @@ struct MandatoryLaunchPreflightSheet: View {
 
         let detail: String = {
             if unmanagedConflict {
-                return "检测到未纳入 Seatbelt 沙箱的裸启进程正在运行，请点击下方一键优雅退出冲突进程并自动重检。"
+                return "检测到尚未纳入 PF 内核保护作用域的运行进程，请点击下方一键优雅退出冲突进程并自动重检。"
             }
             if isSessionLocked {
                 return "上次会话因网络风险锁定，请点击下方一键核准当前出口基准以解锁会话。"
@@ -2884,7 +2875,7 @@ struct MandatoryLaunchPreflightSheet: View {
             if eval != nil && claudeHeartbeatPending {
                 return "守护后台心跳尚未确认，可点击核准当前出口/节点基准或前往门禁与守护策略检查后台状态。"
             }
-            return "Seatbelt 受控网关 (127.0.0.1:1023) 就绪 · 已封禁 QUIC/UDP 直连旁路 · 客户端兼容核验通过"
+            return "PF 内核双死锁 (000.cutoff + 005.nic) 就绪 · 物理网卡防回落已焊死 · 原生无沙箱与 Root 保险箱核验通过"
         }()
 
         let guardDisabled = !store.isOn(Setting.guardEnabled) || !store.isOn(Setting.enabled)
@@ -2897,7 +2888,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(tr("② Seatbelt 内核沙箱与受控网关 (127.0.0.1:1023)")).font(WatchTypography.captionStrong)
+                    Text(tr("② XNU 内核 PF 双锚点与 Root 凭据保险箱")).font(WatchTypography.captionStrong)
                     Spacer()
                     Text(tr(eval == nil ? "核验中…" : (ok ? "✓ 就绪" : "待就地修复")))
                         .font(WatchTypography.monoSmall)
@@ -2915,7 +2906,7 @@ struct MandatoryLaunchPreflightSheet: View {
                                 Task { await quitConflictingProcessesAndRecheck() }
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(p.amber)
+                            .tint(p.amberFill)
                             .controlSize(.mini)
                             .disabled(isSelfHealingBusy)
                         }
@@ -2987,7 +2978,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
             }()
             return isManaged
-                ? "流量经独立内置 sing-box 隧道承载且 AI 端点连通已核验，零改动宿主机全局网络"
+                ? "流量经独立内置 sing-box Root TUN 隧道承载且 AI 端点连通已核验，PF 物理网卡锁防漏已生效"
                 : "本地代理监听与 AI 端点连通核验通过 · \(domainScope)分流全覆盖"
         }()
 
@@ -3019,7 +3010,7 @@ struct MandatoryLaunchPreflightSheet: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(p.amber)
+                            .tint(p.amberFill)
                             .controlSize(.mini)
                             .disabled(isSelfHealingBusy)
                         }
@@ -3116,7 +3107,7 @@ struct MandatoryLaunchPreflightSheet: View {
                             Text(tr(checking ? "正在重测…" : "立即重测 DNS 与 WebRTC"))
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .controlSize(.mini)
                         .disabled(isSelfHealingBusy)
 
@@ -3363,7 +3354,7 @@ struct MandatoryLaunchPreflightSheet: View {
                 title: "⑤ 挂载账号槽位与设备指纹隔离",
                 state: .ok,
                 summary: unconfiguredIP.isEmpty ? "✓ \(slotTag) · \(dev)" : "✓ \(unconfiguredIP) · \(slotTag) · \(dev)",
-                detail: "目标账号：\(label) · Seatbelt 已内核级封锁跨槽保险箱与跨产品凭据"
+                detail: "目标账号：\(label) · Root 特权金库已内核级冻结非活动槽位并隔离跨产品凭据"
             )
         )
     }
@@ -3433,7 +3424,7 @@ struct ProductHealthCheckSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("\(productTitle) 槽位隔离与拦截防线体检"))
                         .font(WatchTypography.section)
-                    Text(tr("离线核验凭据轮换回写、双端同步、设备指纹独立性、Seatbelt 沙箱网关与断流策略。"))
+                    Text(tr("离线核验凭据轮换回写、双端同步、设备指纹独立性、PF 内核双死锁与断流策略。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -3501,7 +3492,7 @@ struct ProductHealthCheckSheet: View {
                             Divider()
                         }
 
-                        Text(tr("全局 6 维沙箱网关与拦截防线核验"))
+                        Text(tr("全局 6 维 PF 内核锁与拦截防线核验"))
                             .font(WatchTypography.captionStrong)
 
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -3662,7 +3653,6 @@ struct ProductLaunchConfigSheet: View {
     let product: MonitoredProduct
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
-    var managedEntryControl: ManagedEntryControl? = nil
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
     var onOpenProtectionSettings: (() -> Void)? = nil
@@ -3692,7 +3682,7 @@ struct ProductLaunchConfigSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr("\(productTitle) 启动与入口配置"))
                         .font(WatchTypography.section)
-                    Text(tr("管理桌面与 CLI 路径、受控终端启动器、Dock 原版图标沙箱自动接管，并查看当前保护策略摘要。"))
+                    Text(tr("管理桌面与 CLI 路径、默认终端启动器，并查看当前 PF 内核保护策略摘要。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -3714,7 +3704,7 @@ struct ProductLaunchConfigSheet: View {
                             onConfirmPrune(info)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .controlSize(.mini)
                         .disabled(store.busy)
                     }
@@ -3760,19 +3750,14 @@ struct ProductLaunchConfigSheet: View {
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
 
-            // 3. Dock Native Icon Sandbox Auto-Adopt
-            if let entryControl = managedEntryControl {
-                DockAutoAdoptConfigRow(control: entryControl, product: product, p: p)
-            }
-
-            // 4. Read-Only Current Protection & Prelaunch Policy Summary
-            let bypassBlocked = store.isOn(Setting.blockExternalBypasses)
+            // 3. Read-Only Current Protection & Prelaunch Policy Summary
+            let pfLockArmed = store.isOn(Setting.enabled) && store.isOn(Setting.guardEnabled)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(tr("当前生效防漏与异常处置策略摘要（只读）")).font(WatchTypography.captionStrong)
                     Badge(
-                        text: bypassBlocked ? "沙箱外旁路：已拦截" : "沙箱外旁路：已放行",
-                        color: bypassBlocked ? p.mint : p.amber
+                        text: pfLockArmed ? "PF 物理网卡锁：已启用" : "PF 物理网卡锁：已暂停",
+                        color: pfLockArmed ? p.mint : p.amber
                     )
                     Spacer()
                 }
@@ -3936,121 +3921,6 @@ struct ProductLaunchConfigSheet: View {
             if !version.isEmpty {
                 Badge(text: version, color: p.blue)
             }
-        }
-    }
-}
-
-private struct DockAutoAdoptConfigRow: View {
-    @ObservedObject var control: ManagedEntryControl
-    let product: MonitoredProduct
-    let p: Palette
-
-    var body: some View {
-        let state = control.state(for: product)
-        let configured = state.report?.activation_configured == true
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(tr("Dock 原版图标点击自动进 Seatbelt 沙箱")).font(WatchTypography.captionStrong)
-                    Badge(text: configured ? "全模式已开启" : "建议开启", color: configured ? p.mint : p.amber)
-                }
-                Text(tr("开启后，无论外部 VPN 还是内置 VPN，直接点 Dock 原版图标都会在 1s 内自动转入受控网关（127.0.0.1:1023）。"))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let err = state.errorMessage, !err.isEmpty {
-                    Text(tr(err)).font(WatchTypography.small).foregroundStyle(p.amber)
-                }
-            }
-            Spacer()
-            if state.busy {
-                ProgressView().controlSize(.small)
-            }
-            Toggle("", isOn: Binding(
-                get: { configured },
-                set: { want in Task { _ = await control.setEnabled(want, for: product) } }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .disabled(state.busy || state.report == nil)
-        }
-        .padding(12)
-        .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
-        .task { await control.refresh(for: product) }
-    }
-}
-
-struct ExternalBypassProtectionRow: View {
-    @ObservedObject var store: SwitcherStore
-    var autoSave: Bool = false
-    let p: Palette
-
-    @State private var showDisableBypassAlert = false
-
-    private var isBlockingEnabled: Bool {
-        store.isOn(Setting.blockExternalBypasses)
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(tr("沙箱外浏览器与虚拟化旁路拦截（推荐拒绝）"))
-                        .font(WatchTypography.captionStrong)
-                    Badge(
-                        text: isBlockingEnabled ? "已拦截（安全默认）" : "已放行（高风险）",
-                        color: isBlockingEnabled ? p.mint : p.red
-                    )
-                }
-                Text(tr("内核级封禁 lsopen、AppleScript 及 Docker/虚拟机旁路调用，防止受控 AI 唤醒宿主机外部浏览器绕开受控网关暴露真实 IP；网页登录请使用槽位卡片上的「🌐 受控浏览器」。"))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Toggle("", isOn: Binding(
-                get: { isBlockingEnabled },
-                set: { want in
-                    if want {
-                        store.flag(Setting.blockExternalBypasses).wrappedValue = true
-                        if autoSave {
-                            Task {
-                                await store.save()
-                                await store.refreshBackground()
-                            }
-                        }
-                    } else {
-                        showDisableBypassAlert = true
-                    }
-                }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .disabled(store.busy || !store.loaded)
-        }
-        .padding(12)
-        .background(
-            isBlockingEnabled ? p.surface : p.red.opacity(0.06),
-            in: RoundedRectangle(cornerRadius: 9)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(isBlockingEnabled ? p.border.opacity(0.5) : p.red.opacity(0.45), lineWidth: isBlockingEnabled ? 0.5 : 0.8)
-        )
-        .alert(tr("风险警告：强烈建议拒绝沙箱外旁路"), isPresented: $showDisableBypassAlert) {
-            Button(tr("保持拒绝（推荐）"), role: .cancel) {}
-            Button(tr("知悉风险，仍要允许"), role: .destructive) {
-                store.flag(Setting.blockExternalBypasses).wrappedValue = false
-                if autoSave {
-                    Task {
-                        await store.save()
-                        await store.refreshBackground()
-                    }
-                }
-            }
-        } message: {
-            Text(tr("关闭后，受控 AI 或内部脚本可唤起宿主机外部浏览器、AppleScript 或外部容器，这些请求将绕开受控网关（尤其在仅开启内置独立 VPN 时会直接暴露本机真实 IP）。建议保持拒绝，并使用槽位卡片上的「🌐 受控浏览器」完成网页登录。"))
         }
     }
 }
@@ -4282,7 +4152,7 @@ struct SlotPassportBindSheet: View {
                     Text(saving ? "正在绑定…" : "绑定当前环境至槽位 \(slotID)")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .disabled(saving || (liveIP?.isEmpty != false && !store.isFixture))
             }
         }

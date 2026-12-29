@@ -287,13 +287,9 @@ fn present_rows(audit: &Value) -> Vec<Value> {
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .collect();
-                let managed_blocked = value["stun_probe"]["managed_sandbox_blocked"] == true
-                    || text(local, "mode") == crate::managed_vpn::MANAGED_VPN_SOURCE;
                 (
                     if candidates.is_empty() {
-                        if managed_blocked {
-                            "沙箱已阻断直连 UDP（零公网暴露）".into()
-                        } else if value["state"] == "ok" {
+                        if value["state"] == "ok" {
                             "UDP 已关闭/阻断（零公网暴露）".into()
                         } else {
                             "未取得公网 UDP 候选".into()
@@ -677,18 +673,18 @@ fn apply_session_rows(
     if state == "unmanaged" {
         let explanation = text(&session["reason"], "detail");
         let explanation = if explanation.is_empty() {
-            "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱".to_owned()
+            "检测到未经受控门禁核验的客户端进程，尚未完成 PF 内核双锚点保护核验".to_owned()
         } else {
             explanation
         };
         if let Some(row) = row(rows, "guard") {
             row["state"] = json!("warn");
             row["name"] = json!("会话保护");
-            row["current"] = json!("外部启动 · 未纳入沙箱");
+            row["current"] = json!("外部启动 · 待门禁核验");
             row["detail"] = json!(format!("{explanation}；守护后台心跳本身正常。"));
             row["required"] = json!(true);
-            row["reference"] = json!("受控启动或开启 Dock 自动进沙箱后全程受保护");
-            row["source"] = json!("Seatbelt 通道监管状态");
+            row["reference"] = json!("受控门禁核验通过且 PF 内核双锚点生效后全程受保护");
+            row["source"] = json!("PF 内核通道监管状态");
         }
         policy_message = Some(explanation);
     } else if is_locked || matches!(state.as_str(), "unknown" | "pending") {

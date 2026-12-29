@@ -52,13 +52,13 @@ with (root / "calls.jsonl").open("a") as out:
 if sys.argv[1:] == ["--component-paths"]:
     print(json.dumps({key:str(target/name) for key,name in {
         "native_observer":"watch-native-observer", "process_control":"watch-process-control",
-        "sandbox_launcher":"watch-sandbox-launcher", "gateway_broker":"watch-gateway-broker"}.items()}))
+        "gateway_broker":"watch-gateway-broker"}.items()}))
 else:
     assert sys.argv[1] == "reinstall" and "--dry-run" in sys.argv
     print('{"status":"preview","fixture":true}')
 ''') + r''')
 engine.chmod(0o700)
-for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-launcher", "watch-gateway-broker"):
+for name in ("watch-native-observer", "watch-process-control", "watch-gateway-broker"):
     p = target / name
     p.write_text("#!/bin/sh\nexit 0\n")
     p.chmod(0o700)
@@ -88,14 +88,15 @@ for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-la
         cargo = [call for call in calls if call["kind"] == "cargo"]
         self.assertEqual(len(cargo), 2)
         self.assertEqual(cargo[0], cargo[1], "bootstrap and packaging must resolve the same feature graph")
-        for name in ("agent-watch-engine", "agent-watch-sandbox-launcher", "agent-watch-gateway-broker"):
+        for name in ("agent-watch-engine", "agent-watch-gateway-broker"):
             self.assertIn(name, cargo[0]["args"])
+        self.assertNotIn("agent-watch-sandbox-launcher", cargo[0]["args"])
         self.assertIn("--locked", cargo[0]["args"])
         engine = [call for call in calls if call["kind"] == "engine"]
         self.assertEqual(engine[0]["args"], ["reinstall", "--version", "3.0.0", "--build", "378",
                                            "--project", str(self.root), "--dry-run"])
         manifest = json.loads((self.root / "staging/components.json").read_text())
-        self.assertEqual(len(manifest["components"]), 5)
+        self.assertEqual(len(manifest["components"]), 4)
         summaries = list((Path(self.env["HOME"]) / "Library/Logs/AgentWatchInstaller").glob("reinstall-*/run.json"))
         self.assertEqual(len(summaries), 1)
         summary = json.loads(summaries[0].read_text())
@@ -116,12 +117,14 @@ for name in ("watch-native-observer", "watch-process-control", "watch-sandbox-la
         self.assertIn("fixture compiler failure", (summaries[0].parent / "build.log").read_text())
 
     def test_retired_backend_stops_before_build_logging_or_installer(self):
-        self.env["CW_NETWORK_BACKEND"] = "network-extension"
-        result = self.run_script("monitor/reinstall.sh", "3.0.0", "378", "--dry-run")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("only nono/Seatbelt is available", result.stderr)
-        self.assertFalse(self.trace.exists(), "retired backend must not compile or invoke the installer")
-        self.assertFalse((Path(self.env["HOME"]) / "Library/Logs/AgentWatchInstaller").exists())
+        for retired in ("seatbelt", "network-extension"):
+            with self.subTest(retired=retired):
+                self.env["CW_NETWORK_BACKEND"] = retired
+                result = self.run_script("monitor/reinstall.sh", "3.0.0", "378", "--dry-run")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("only XNU PF Kernel (pf_kernel) is available", result.stderr)
+                self.assertFalse(self.trace.exists(), "retired backend must not compile or invoke the installer")
+                self.assertFalse((Path(self.env["HOME"]) / "Library/Logs/AgentWatchInstaller").exists())
 
     def test_retired_profile_stops_before_build_or_installer(self):
         self.env["CW_HOST_PROFILE"] = "/unused/fixture.profile"

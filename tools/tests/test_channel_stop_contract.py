@@ -14,7 +14,8 @@ class ChannelStopContract(unittest.TestCase):
         self.assertNotIn("signal_bound_process", PROJECTION)
 
     def test_supervisor_keeps_process_authority_separate_from_network_authority(self):
-        self.assertIn('self.config.close_action(risk, provider) != "force"', SUPERVISOR)
+        self.assertIn('self.config.close_action(risk, provider)', SUPERVISOR)
+        self.assertIn('!matches!(action.as_str(), "close" | "force")', SUPERVISOR)
         self.assertIn("dispatcher.submit(job)", SUPERVISOR)
         self.assertIn("authority.target_identities", SUPERVISOR)
         self.assertIn("now >= evidence_deadline", SUPERVISOR)

@@ -27,7 +27,6 @@ final class MonitorStore: ObservableObject {
     let aiChecks: AIProbeStore
     let ipIntel: IpIntelStore
     let processControl = AIProcessControl()
-    let managedEntryControl: ManagedEntryControl
     let managedVpn: ManagedVpnStore
     let switcher: SwitcherStore
     /// First-run owns diagnostic/mutation sequencing; publication events request readback.
@@ -121,7 +120,6 @@ final class MonitorStore: ObservableObject {
         self.aiChecks = aiChecks ?? AIProbeStore()
         self.switcher = switcher ?? SwitcherStore()
         let fixtureMode = self.switcher.isFixture || self.leakChecks.isFixture || self.aiChecks.isFixture
-        self.managedEntryControl = ManagedEntryControl(isFixture: fixtureMode)
         self.managedVpn = ManagedVpnStore(isFixture: fixtureMode)
         self.ipIntel = IpIntelStore(isFixture: fixtureMode)
         self.managedVpn.onConfigurationPersisted = { [weak self] in
@@ -129,19 +127,12 @@ final class MonitorStore: ObservableObject {
             if self.switcher.isFixture {
                 await self.switcher.reloadSavedConfig(fixturePatch: [
                     "vpn_source_mode": self.managedVpn.mode.rawValue,
-                    "managed_vpn": ["relay_via_host_vpn": self.managedVpn.relayViaHostVpn]
+                    "managed_vpn": ["relay_via_host_vpn": false]
                 ])
             } else {
                 await self.switcher.reloadSavedConfig()
                 self.latestChannelStore.markReconnected()
                 self.channelSubscription = self.latestChannelStore
-                self.refresh(manual: true)
-            }
-        }
-        self.managedEntryControl.onConfigurationPersisted = { [weak self] in
-            guard let self else { return }
-            if !self.switcher.isFixture {
-                await self.switcher.reloadSavedConfig()
                 self.refresh(manual: true)
             }
         }
@@ -369,7 +360,7 @@ final class MonitorStore: ObservableObject {
             guard parsed?["status"] as? String == "ok" else {
                 runtimeSyncError = (parsed?["error"] as? [String: Any])?["message"] as? String
                     ?? (parsed?["message"] as? String)
-                    ?? "后台采集与 Seatbelt 网关同步升级未确认，请重试。"
+                    ?? "后台采集与 PF 内核特权守护同步升级未确认，请重试。"
                 return
             }
             refreshRuntimeVersionSync()

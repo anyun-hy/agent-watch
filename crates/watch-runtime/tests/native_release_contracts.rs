@@ -370,8 +370,8 @@ fn reused_app_pid_is_not_signalled() {
 }
 
 #[test]
-fn seatbelt_bundle_requires_hashed_arm64_sandbox_launcher_and_gateway_broker() {
-    let app = std::env::temp_dir().join(format!("cw-seatbelt-release-{}.app", Uuid::new_v4()));
+fn pf_kernel_bundle_requires_hashed_arm64_gateway_broker() {
+    let app = std::env::temp_dir().join(format!("cw-pf-release-{}.app", Uuid::new_v4()));
     let resources = app.join("Contents/Resources");
     fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     fs::create_dir_all(&resources).unwrap();
@@ -382,7 +382,6 @@ fn seatbelt_bundle_requires_hashed_arm64_sandbox_launcher_and_gateway_broker() {
         "watch-process-control",
         "watch-admin.sh",
         "watch-native-collector.zsh",
-        "watch-sandbox-launcher",
         "watch-gateway-broker",
     ];
     for name in required {
@@ -393,10 +392,10 @@ fn seatbelt_bundle_requires_hashed_arm64_sandbox_launcher_and_gateway_broker() {
         .into_iter()
         .map(|name| (name.to_owned(), serde_json::json!(empty_hash)))
         .collect::<serde_json::Map<_, _>>();
-    let info = r#"{"CFBundleIdentifier":"io.local.watchpanel","CFBundleExecutable":"AgentWatch","CFBundleShortVersionString":"2.5.0","CFBundleVersion":"250"}"#;
+    let info = r#"{"CFBundleIdentifier":"io.local.watchpanel","CFBundleExecutable":"AgentWatch","CFBundleShortVersionString":"5.0.0","CFBundleVersion":"600"}"#;
     let manifest = serde_json::json!({
-        "Architecture":"arm64", "ProductVersion":"2.5.0", "BackendVariant":"rust-candidate",
-        "NetworkBackend":"seatbelt", "RuntimeSchema":2, "RuntimeHashes":hashes,
+        "Architecture":"arm64", "ProductVersion":"5.0.0", "BackendVariant":"rust-candidate",
+        "NetworkBackend":"pf_kernel", "RuntimeSchema":2, "RuntimeHashes":hashes,
     })
     .to_string();
     let replies = vec![
@@ -408,22 +407,13 @@ fn seatbelt_bundle_requires_hashed_arm64_sandbox_launcher_and_gateway_broker() {
         ok("arm64"),
         ok(&manifest),
         ok("arm64"),
-        ok("arm64"),
     ];
     let mut release = native(replies.clone());
-    assert_eq!(release.validate_bundle(&app).unwrap().version, "2.5.0");
-    assert!(release.executor.calls.iter().any(|call| {
-        call.program == Path::new("/usr/bin/lipo")
-            && call
-                .args
-                .last()
-                .is_some_and(|path| path.ends_with("watch-sandbox-launcher"))
-    }));
+    assert_eq!(release.validate_bundle(&app).unwrap().version, "5.0.0");
     assert!(release.executor.calls.iter().any(|call| {
         call.program == Path::new("/usr/bin/lipo")
             && call.args.last().is_some_and(|path| path.ends_with("watch-gateway-broker"))
     }));
-    // The extra runtime hash is accepted only when the actual broker matches.
     fs::write(resources.join("watch-gateway-broker"), b"changed").unwrap();
     assert_eq!(native(replies.clone()).validate_bundle(&app).unwrap_err().code, "release_identity_mismatch");
     fs::write(resources.join("watch-gateway-broker"), []).unwrap();
@@ -442,7 +432,7 @@ fn seatbelt_bundle_requires_hashed_arm64_sandbox_launcher_and_gateway_broker() {
 }
 
 #[test]
-fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted_dependencies() {
+fn packaged_pf_kernel_manifest_accepts_pinned_build_identity_and_rejects_unlisted_dependencies() {
     struct OwnedBundle(std::path::PathBuf);
     impl Drop for OwnedBundle {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
@@ -452,14 +442,12 @@ fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted
     fs::create_dir_all(app.0.join("Contents/MacOS")).unwrap();
     fs::create_dir_all(&resources).unwrap();
     fs::write(app.0.join("Contents/MacOS/AgentWatch"), b"owned fixture").unwrap();
-    // Full current build.sh contract: runtime schema 2, Seatbelt, background
-    // evidence v2, native controlled entry, and diagnostic build provenance.
     let required = [
         "watch-engine", "watch-native-observer", "watch-process-control", "watch-admin.sh",
         "watch-native-collector.zsh",
-        "watch-sandbox-launcher", "watch-gateway-broker", "ControlledEntry", "BuildIdentity.json",
+        "watch-gateway-broker", "BuildIdentity.json",
     ];
-    let identity = serde_json::json!({"schema":1,"app_version":"4.0.0","app_build":"400",
+    let identity = serde_json::json!({"schema":1,"app_version":"5.0.0","app_build":"600",
         "source_revision":"a".repeat(40),"source_dirty":false,"source_tree_digest":"b".repeat(64)}).to_string();
     let mut hashes = serde_json::Map::new();
     for name in required {
@@ -467,13 +455,13 @@ fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted
         fs::write(resources.join(name), content.as_bytes()).unwrap();
         hashes.insert(name.to_owned(), serde_json::json!(agent_watch_runtime::storage::sha256(content.as_bytes())));
     }
-    let manifest = serde_json::json!({"Architecture":"arm64","ProductVersion":"4.0.0",
-        "BackendVariant":"rust-candidate","NetworkBackend":"seatbelt","RuntimeSchema":2,
+    let manifest = serde_json::json!({"Architecture":"arm64","ProductVersion":"5.0.0",
+        "BackendVariant":"rust-candidate","NetworkBackend":"pf_kernel","RuntimeSchema":2,
         "RuntimeHashes":hashes});
-    let info = r#"{"CFBundleIdentifier":"io.local.watchpanel","CFBundleExecutable":"AgentWatch","CFBundleShortVersionString":"4.0.0","CFBundleVersion":"400"}"#;
+    let info = r#"{"CFBundleIdentifier":"io.local.watchpanel","CFBundleExecutable":"AgentWatch","CFBundleShortVersionString":"5.0.0","CFBundleVersion":"600"}"#;
     let validate = |manifest: &serde_json::Value| {
         let replies = vec![ok(info), ok(""), ok("arm64"), ok("arm64"), ok("arm64"), ok("arm64"),
-            ok(&manifest.to_string()), ok("arm64"), ok("arm64"), ok("arm64")];
+            ok(&manifest.to_string()), ok("arm64")];
         let mut release = native(replies);
         let result = release.validate_bundle(&app.0);
         assert!(release.executor.calls.iter().all(|call| matches!(call.program.to_str(),
@@ -482,8 +470,8 @@ fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted
         result
     };
     let accepted = validate(&manifest).expect("the current packaged manifest must be accepted");
-    assert_eq!(accepted.version, "4.0.0");
-    assert_eq!(accepted.build, "400");
+    assert_eq!(accepted.version, "5.0.0");
+    assert_eq!(accepted.build, "600");
 
     let build_identity = resources.join("BuildIdentity.json");
     fs::remove_file(&build_identity).unwrap();
@@ -510,5 +498,5 @@ fn packaged_seatbelt_manifest_accepts_pinned_build_identity_and_rejects_unlisted
     let mut legacy = manifest;
     legacy["RuntimeHashes"].as_object_mut().unwrap().remove("BuildIdentity.json");
     fs::remove_file(&build_identity).unwrap();
-    assert_eq!(validate(&legacy).unwrap().version, "4.0.0", "older bundles without diagnostic provenance remain inspectable");
+    assert_eq!(validate(&legacy).unwrap().version, "5.0.0", "older bundles without diagnostic provenance remain inspectable");
 }

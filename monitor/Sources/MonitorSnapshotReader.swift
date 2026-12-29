@@ -174,9 +174,9 @@ enum SnapshotRunner {
 
         // In external VPN mode, defer to watch-engine if managed-vpn mode needs live projection
         // that differs from the snapshot's proxy entrySource; in managed mode, runtime-snapshot
-        // already carries managed_proxy_snapshot, and we only bail out if managed-vpn-runtime.json
+        // already carries managed_proxy_snapshot, and we only bail out if managed-vpn-state.json
         // was updated more recently than snapshot.proxy.observedAt.
-        let managedRuntimeURL = watchRoot.appendingPathComponent("state/managed-vpn-runtime.json")
+        let managedRuntimeURL = watchRoot.appendingPathComponent("state/managed-vpn-state.json")
         if let runtimeBytes = readRegularFileBounded(at: managedRuntimeURL, maxBytes: 256 * 1024),
            let runtime = try? decoder.decode(ManagedVpnRuntimeEnvelope.self, from: runtimeBytes),
            runtime.mode == "managed",

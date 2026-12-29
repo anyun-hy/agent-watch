@@ -1,6 +1,9 @@
 import Foundation
 
-enum MonitoredProduct: String, Sendable { case claude, openAI }
+enum MonitoredProduct: String, Sendable {
+    case claude, openAI
+    var familyID: String { self == .claude ? "claude" : "openai" }
+}
 
 @main
 struct AIProcessExitEvidenceTests {

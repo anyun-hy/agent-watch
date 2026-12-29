@@ -55,6 +55,9 @@ pub trait UpdateOs {
             "更新适配器未提供系统组件状态",
         ))
     }
+    fn gateway_install_needs_admin_upgrade(&mut self, _release: &Release) -> Result<bool> {
+        Ok(false)
+    }
     fn should_reset_accessibility(&self, app: &Path) -> bool {
         app == Path::new("/Applications/Agent Watch.app")
     }
@@ -452,11 +455,9 @@ const REQUIRED_PARITY_COMPONENTS: [&str; 5] = [
     "BuildInfo.plist",
 ];
 
-const OPTIONAL_PARITY_COMPONENTS: [&str; 6] = [
-    "watch-sandbox-launcher",
+const OPTIONAL_PARITY_COMPONENTS: [&str; 4] = [
     "watch-gateway-broker",
     "watch-vpn-core",
-    "ControlledEntry",
     "watch-native-collector.zsh",
     "BuildIdentity.json",
 ];
@@ -1112,6 +1113,11 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
                     serde_json::json!({"status":"administrator_required","version":release.version,"build":release.build,"message":"系统组件需要管理员升级；整包尚未应用"}),
                 );
             }
+        }
+        if self.os.gateway_install_needs_admin_upgrade(&release)? {
+            return Ok(
+                serde_json::json!({"status":"administrator_required","version":release.version,"build":release.build,"message":"特权网关或内置隧道内核需要管理员升级；整包尚未应用"}),
+            );
         }
         self.apply_payload(&payload_dir, &release)?;
         let _ = fs::remove_dir_all(dir);

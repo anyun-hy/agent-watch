@@ -94,27 +94,25 @@ import Foundation
         expect(refresh.rows.first { $0.step == .dns }?.status == .failed, "automatic refresh failed as supplied")
         expect(refreshLog.report.contains("refresh_result") && refreshLog.report.contains("fixture_dns_timeout"), "automatic refresh results persisted")
 
-        // Actual production factory must write by default without the old
-        // CW_ENTRY_EVENT_LOG environment opt-in. It still uses an owned temp root.
+        // Actual production BoundedDiagnosticLog reads runtime BuildIdentity.json
+        // and enforces symlink and non-blocking flock invariants in an owned temp root.
         let runtime = root.appendingPathComponent("runtime")
         try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let build: [String: Any] = ["app_build": "381", "source_revision": String(repeating: "c", count: 40), "source_dirty": true,
                                     "source_tree_digest": String(repeating: "d", count: 64)]
         try JSONSerialization.data(withJSONObject: build).write(to: runtime.appendingPathComponent("BuildIdentity.json"))
-        let entry = ControlledEntryDiagnosticFields.logger(stateDirectory: root.appendingPathComponent("state").path)
-        let instance = "sandbox-inst-" + UUID().uuidString.lowercased()
-        let sanitized = ControlledEntryDiagnosticFields.sanitize([
-            "event": "forward_open_items", "status": "error", "files": ["/Users/private/secret.txt"],
-            "urls": ["https://private-user:private-password@private.example/?token=secret"], "detail": "private-password",
-            "message": "private-message", "instance_id": instance, "pid": Int32(42), "os_status": -1712,
-            "error": "apple_event_reply_timeout", "apple_event_reply_confirmed": false])
+        let entry = BoundedDiagnosticLog(component: "pf_guard_event", directory: logs, runtimeDirectory: runtime)
+        let instance = "pf-inst-" + UUID().uuidString.lowercased()
+        let sanitized: [String: Any] = [
+            "event": "pf_cutoff_armed", "status": "error", "file_count": 1, "url_count": 1,
+            "instance_id": instance, "pid": Int32(42), "os_status": -1712,
+            "error": "broker_timeout"]
         entry.append(sanitized)
-        let entryRows = try records(logs, prefix: "controlled-entry-")
+        let entryRows = try records(logs, prefix: "pf-guard-event-")
         let row = entryRows.first!
-        expect(row["file_count"] as? Int == 1 && row["url_count"] as? Int == 1, "desktop records counts only")
-        expect(row["os_status"] as? Int == -1712 && row["pid"] as? Int == 42 && row["instance_id"] as? String == instance, "desktop correlation and failure codes retained")
-        expect(row["app_build"] as? String == "381" && row["source_revision"] as? String == String(repeating: "c", count: 40), "entry reads runtime build identity")
-        expect(!entry.report.contains("private-password") && !entry.report.contains("secret.txt") && !entry.report.contains("private.example"), "default entry log excludes payloads")
+        expect(row["file_count"] as? Int == 1 && row["url_count"] as? Int == 1, "records structured counts only")
+        expect(row["os_status"] as? Int == -1712 && row["pid"] as? Int == 42 && row["instance_id"] as? String == instance, "correlation and failure codes retained")
+        expect(row["app_build"] as? String == "381" && row["source_revision"] as? String == String(repeating: "c", count: 40), "logger reads runtime build identity")
         // Rotation bounds total bytes and count, including repeated attempts.
         let rotation = root.appendingPathComponent("rotation")
         try FileManager.default.createDirectory(at: rotation, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -141,7 +139,7 @@ import Foundation
         try Data("unchanged".utf8).write(to: target)
         let fileLink = root.appendingPathComponent("entry-link.jsonl")
         try FileManager.default.createSymbolicLink(at: fileLink, withDestinationURL: target)
-        let rejectedFile = ControlledEntryDiagnosticFields.logger(stateDirectory: root.appendingPathComponent("state").path, overridePath: fileLink.path)
+        let rejectedFile = BoundedDiagnosticLog(component: "pf_guard_event", directory: logs, overrideFile: fileLink)
         rejectedFile.append(sanitized)
         let targetBytes = try String(contentsOf: target, encoding: .utf8)
         expect(!rejectedFile.writeError.isEmpty && targetBytes == "unchanged", "fixture override cannot follow a file symlink")
@@ -154,7 +152,7 @@ import Foundation
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
             _ = flock(lockFD, LOCK_UN); released.signal()
         }
-        let busy = ControlledEntryDiagnosticFields.logger(stateDirectory: root.appendingPathComponent("state").path, overridePath: lockedFile.path)
+        let busy = BoundedDiagnosticLog(component: "pf_guard_event", directory: logs, overrideFile: lockedFile)
         let began = Date()
         busy.append(sanitized)
         let elapsed = Date().timeIntervalSince(began)

@@ -5,7 +5,7 @@ enum TopologyNodeFilterMatcher {
         switch key {
         case "cli": return product.graphCLITitle
         case "desktop": return product.graphDesktopTitle
-        case "gateway": return "Seatbelt 受控网关 (:1023)"
+        case "gateway": return "受控门禁 / PF 内核锁"
         case "proxy": return "代理与隧道分流"
         case "node": return "落地代理节点"
         case "service": return product.serverTitle
@@ -79,7 +79,7 @@ enum TopologyNodeFilterMatcher {
             }
             return tokens.contains(where: { haystack.contains($0) })
         case "gateway":
-            return ["网关", "seatbelt", "1023", "permit", "audit_token", "断流", "阻断", "channel", "转发"].contains(where: { haystack.contains($0) })
+            return ["网关", "seatbelt", "pf", "utun", "anchor", "1023", "permit", "audit_token", "断流", "阻断", "channel", "转发"].contains(where: { haystack.contains($0) })
         case "proxy":
             return ["7890", "代理", "tag", "tun", "sing-box", "内置", "分流", "listener", "proxy"].contains(where: { haystack.contains($0) })
         case "node":
@@ -372,10 +372,10 @@ private struct FlowRecordRow: View {
             return ("本机回环", p.secondary)
         }
         if isUnmanaged {
-            return ("外部未进沙箱", p.amber)
+            return ("未受控进程", p.amber)
         }
         if owner?.authorized == true {
-            return ("Seatbelt 核验 ✓", p.mint)
+            return ("PF 内核受控 ✓", p.mint)
         }
         return ("身份待对齐", p.secondary)
     }

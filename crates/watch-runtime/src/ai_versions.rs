@@ -8,7 +8,6 @@
 
 use crate::{
     commands::ReadRunner,
-    managed_entry::DesktopManagedEntrySpec,
     native,
     storage::StateStore,
     target_discovery::{isolated_home, DiscoveredTarget, DiscoveryHandle, DiscoverySnapshot},
@@ -289,8 +288,7 @@ fn collect_desktop_versions(
         let version = record.app_version.clone().unwrap_or_default();
         let build_version = record.build_version.clone().unwrap_or_default();
         let selected = selected_bundle.as_ref() == Some(&bundle_path);
-        let sandbox_compat_mode = bundle_id == "com.openai.codex"
-            && DesktopManagedEntrySpec::bundle_has_aperitif_components(&bundle_path);
+        let sandbox_compat_mode = false;
 
         by_bundle
             .entry(bundle_path.clone())

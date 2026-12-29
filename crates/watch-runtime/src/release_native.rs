@@ -751,17 +751,16 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
             "watch-admin.sh",
             "watch-native-collector.zsh",
         ];
-        for component in ["watch-sandbox-launcher", "watch-gateway-broker"] {
-            if manifest["NetworkBackend"] != "seatbelt" && !hashes.contains_key(component) {
-                continue;
-            }
-            required.push(component);
+        if matches!(manifest["NetworkBackend"].as_str(), Some("pf_kernel" | "seatbelt"))
+            || hashes.contains_key("watch-gateway-broker")
+        {
+            required.push("watch-gateway-broker");
             let out = self.require(
                 "/usr/bin/lipo",
                 &[
                     "-archs".into(),
                     resources
-                        .join(component)
+                        .join("watch-gateway-broker")
                         .display()
                         .to_string(),
                 ],
@@ -769,23 +768,6 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
             )?;
             if out.stdout.split_whitespace().collect::<Vec<_>>() != ["arm64"] {
                 return Err(error("release_identity_mismatch", "受控网络组件不是arm64"));
-            }
-        }
-        if hashes.contains_key("ControlledEntry") {
-            required.push("ControlledEntry");
-            let out = self.require(
-                "/usr/bin/lipo",
-                &[
-                    "-archs".into(),
-                    resources
-                        .join("ControlledEntry")
-                        .display()
-                        .to_string(),
-                ],
-                Duration::from_secs(10),
-            )?;
-            if out.stdout.split_whitespace().collect::<Vec<_>>() != ["arm64"] {
-                return Err(error("release_identity_mismatch", "受控入口组件不是arm64"));
             }
         }
         // Diagnostic source identity is packaged by current builds. Older
@@ -861,7 +843,9 @@ impl<E: FixedCommandExecutor> LifecycleOs for NativeRelease<E> {
                 return Err(error("release_identity_mismatch", "内置独立 VPN 内核不是 arm64"));
             }
         }
-        if manifest["NetworkBackend"] == "seatbelt" {
+        if matches!(manifest["NetworkBackend"].as_str(), Some("pf_kernel" | "seatbelt"))
+            && hashes.contains_key("watch-gateway-broker")
+        {
             self.validated_gateway_pins = Some(crate::release_gateway::GatewayComponentPins {
                 engine_sha: hashes["watch-engine"].as_str().unwrap_or_default().to_owned(),
                 broker_sha: hashes["watch-gateway-broker"].as_str().unwrap_or_default().to_owned(),
@@ -1099,6 +1083,23 @@ impl<E: FixedCommandExecutor> UpdateOs for NativeRelease<E> {
         let bytes = fs::read(p).map_err(|_| error("root_helper_invalid", "系统组件不可读取"))?;
         Ok(Some(crate::storage::sha256(&bytes)))
     }
+    fn gateway_install_needs_admin_upgrade(&mut self, release: &crate::update::Release) -> Result<bool> {
+        let cfg_path = Path::new(agent_watch_system::launchd_gateway::CONFIG_PATH);
+        if !cfg_path.exists() {
+            return Ok(false);
+        }
+        let meta = fs::symlink_metadata(cfg_path)
+            .map_err(|_| error("gateway_config_invalid", "特权网关配置不可读取"))?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 16 * 1024 {
+            return Err(error("gateway_config_invalid", "特权网关配置不是合法文件"));
+        }
+        let bytes = fs::read(cfg_path)
+            .map_err(|_| error("gateway_config_invalid", "特权网关配置不可读取"))?;
+        let cfg: agent_watch_system::launchd_gateway::GatewayInstallConfig =
+            serde_json::from_slice(&bytes)
+                .map_err(|_| error("gateway_config_invalid", "特权网关配置格式无效"))?;
+        Ok(gateway_config_requires_admin_upgrade(&cfg, release))
+    }
     fn reset_accessibility(&mut self, app: &Path, bundle: &str) -> Result<()> {
         self.accessibility(app, bundle)
     }
@@ -1136,6 +1137,32 @@ impl<E: FixedCommandExecutor> UpdateOs for NativeRelease<E> {
             None => Ok(false),
         }
     }
+}
+
+pub fn gateway_config_requires_admin_upgrade(
+    cfg: &agent_watch_system::launchd_gateway::GatewayInstallConfig,
+    release: &crate::update::Release,
+) -> bool {
+    if let Some(new_engine) = release.files.get("runtime/watch-engine") {
+        if !cfg.engine_sha256.eq_ignore_ascii_case(new_engine) {
+            return true;
+        }
+    }
+    if let Some(new_broker) = release.files.get("runtime/watch-gateway-broker") {
+        if !cfg.broker_sha256.eq_ignore_ascii_case(new_broker) {
+            return true;
+        }
+    }
+    if let Some(new_vpn_core) = release.files.get("runtime/watch-vpn-core") {
+        if !cfg
+            .vpn_core_sha256
+            .as_deref()
+            .is_some_and(|old| old.eq_ignore_ascii_case(new_vpn_core))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

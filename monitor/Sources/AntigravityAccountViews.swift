@@ -7,7 +7,6 @@ struct AntigravityAccountPanel: View {
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
     var presence: WorkspaceDesktopPresence? = nil
-    var managedEntryControl: ManagedEntryControl? = nil
     let p: Palette
     var onOpenProtectionSettings: (() -> Void)? = nil
     var onFinishedSwitch: (() -> Void)? = nil
@@ -207,10 +206,10 @@ struct AntigravityAccountPanel: View {
 
                 LazyVGrid(
                     columns: [
-                        GridItem(.flexible(), spacing: 10, alignment: .top),
-                        GridItem(.flexible(), spacing: 10, alignment: .top)
+                        GridItem(.flexible(), spacing: 12, alignment: .top),
+                        GridItem(.flexible(), spacing: 12, alignment: .top)
                     ],
-                    spacing: 10
+                    spacing: 12
                 ) {
                     ForEach(resolvedSlots) { item in
                         AntigravitySlotCard(
@@ -465,7 +464,6 @@ struct AntigravityAccountPanel: View {
                 product: .antigravity,
                 store: store,
                 monitor: monitor,
-                managedEntryControl: managedEntryControl,
                 p: p,
                 onConfirmPrune: nil,
                 onOpenProtectionSettings: onOpenProtectionSettings,
@@ -545,7 +543,7 @@ struct AntigravityAccountPanel: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help(tr("核验 Antigravity、Antigravity IDE、agy CLI、设备指纹独立性与 Seatbelt 沙箱网关"))
+                .help(tr("核验 Antigravity、Antigravity IDE、agy CLI、设备指纹独立性与 PF 内核双死锁"))
 
                 Button {
                     showConfigSheet = true
@@ -651,7 +649,7 @@ struct AntigravityAccountPanel: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(p.blue)
+                    .tint(p.accentFill)
                     .controlSize(.small)
                     .disabled(savingCurrent || store.busy)
 
@@ -712,7 +710,7 @@ struct AntigravityAccountPanel: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .controlSize(.small)
                 .disabled(importingCockpit || store.busy)
 
@@ -1323,15 +1321,15 @@ private struct AntigravitySlotCard: View {
                         Image(systemName: "play.fill")
                             .font(.system(size: 9.5, weight: .semibold))
                     }
-                    Text(tr(desktopUnmanaged ? "重启 Antigravity 入沙箱" : (desktopControlled ? "Antigravity 运行中" : "启动 Antigravity")))
+                    Text(tr(desktopUnmanaged ? "受控重启 Antigravity" : (desktopControlled ? "Antigravity 运行中" : "启动 Antigravity")))
                         .font(WatchTypography.captionStrong)
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(desktopUnmanaged ? p.amber : (desktopControlled ? p.secondary : p.accentFill))
+            .tint(desktopUnmanaged ? p.amberFill : (desktopControlled ? p.secondary : p.accentFill))
             .controlSize(.small)
             .disabled(desktopControlled || isLaunchBusy)
-            .help(tr("先核验出口与环境门禁，再在 Seatbelt 受控网关 (:1023) 中启动 Antigravity 桌面端"))
+            .help(tr("先核验出口与环境门禁，再在 PF 内核原生无沙箱保护下启动 Antigravity 桌面端"))
 
             let ideUnmanaged = isAntigravityIDERunning && isIdeUnmanaged
             let ideControlled = isAntigravityIDERunning && !isIdeUnmanaged
@@ -1340,7 +1338,7 @@ private struct AntigravitySlotCard: View {
             } label: {
                 HStack(spacing: 4) {
                     BrandLogo(brand: .antigravityIDE, size: 12)
-                    Text(tr(ideUnmanaged ? "重启 IDE 入沙箱" : (ideControlled ? "IDE 运行中" : "启动 IDE")))
+                    Text(tr(ideUnmanaged ? "受控重启 IDE" : (ideControlled ? "IDE 运行中" : "启动 IDE")))
                         .font(WatchTypography.captionStrong)
                 }
             }
@@ -1348,7 +1346,7 @@ private struct AntigravitySlotCard: View {
             .tint(ideUnmanaged ? p.amber : nil)
             .controlSize(.small)
             .disabled(ideControlled || isLaunchBusy)
-            .help(tr("先核验出口与环境门禁，再在 Seatbelt 受控网关 (:1023) 中启动 Antigravity IDE"))
+            .help(tr("先核验出口与环境门禁，再在 PF 内核原生无沙箱保护下启动 Antigravity IDE"))
 
             Button {
                 onLaunchActiveClient(.cli)
@@ -1420,7 +1418,7 @@ private struct AntigravitySlotCard: View {
             }
             .buttonStyle(WatchSoftAccentButtonStyle(p: p))
             .disabled(isBusy)
-            .help(tr("通过受控网关启动隔离 agy 登录并在本槽位 Seatbelt 隔离浏览器打开 Google 授权页"))
+            .help(tr("通过受控门禁启动隔离 agy 登录并在本槽位独立隔离浏览器打开 Google 授权页"))
 
             Button {
                 onSwitchAndLaunchClient(slot.slot, .desktop, true)
@@ -1642,7 +1640,7 @@ struct AntigravityTokenImportSheet: View {
                     Text(tr(importing ? "正在导入…" : "加密导入字母槽位"))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .disabled(importing || rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }

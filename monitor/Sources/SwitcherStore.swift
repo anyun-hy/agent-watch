@@ -1386,8 +1386,11 @@ final class SwitcherReadCancellation: @unchecked Sendable {
         try task.run(); process = task
     }
     func cancel() {
-        lock.lock(); cancelled = true; let task = process; lock.unlock()
+        lock.lock()
+        cancelled = true
+        let task = process
         if task?.isRunning == true { task?.terminate() }
+        lock.unlock()
     }
 }
 
@@ -1430,6 +1433,8 @@ final class SwitcherStore: ObservableObject {
     private var cachedSlotPassportVerdicts: [String: CachedSlotPassportVerdict] = [:]
     @Published private(set) var launchingBrowserSlot: String?
     @Published private(set) var lastBrowserLaunchAlreadyRunning = false
+    @Published private(set) var releasingPfLock = false
+    @Published private(set) var pfReleaseNotice: String? = nil
     private var chatGPTAccountRevision = 0
     @Published private(set) var manualAccounts: [MonitoredProduct: DesktopAccountCapture] = [:]
     @Published private(set) var accountFeedback: [MonitoredProduct: String] = [:]
@@ -1490,6 +1495,12 @@ final class SwitcherStore: ObservableObject {
     @Published var setupApplyEnvironment = true { didSet { setupPlan = nil } }
     @Published var setupEnablePolicy = true { didSet { setupPlan = nil } }
     @Published var setupGuard = false { didSet { setupPlan = nil } }
+    @Published var pfReleaseEpoch = 0
+
+    var isSavedGuardPaused: Bool {
+        (savedSettings[Setting.guardEnabled.key] as? Bool == false)
+            || (savedSettings[Setting.enabled.key] as? Bool == false)
+    }
     @Published var setupWatchdog = false { didSet { setupPlan = nil } }
     @Published var setupUpdater = false { didSet { setupPlan = nil } }
     /// 代理客户端检测模式；换档即作废旧候选，避免跨模式误用。
@@ -1804,6 +1815,7 @@ final class SwitcherStore: ObservableObject {
     }
     private static let defaultTrueFlagKeys: Set<String> = [
         Setting.blockExternalBypasses.key,
+        Setting.pfKeepWindowsOnCutoff.key,
         Setting.requireLocationOff.key,
         Setting.gptRequireLocationOff.key,
         Setting.agyRequireLocationOff.key,
@@ -1961,7 +1973,14 @@ final class SwitcherStore: ObservableObject {
             }
             if rhs == nil {
                 if let s = lhs as? String {
-                    let expectedDefault = (key == Setting.networkBackend.key) ? Setting.networkBackend.fallback : ""
+                    let expectedDefault: String
+                    if key == Setting.networkBackend.key {
+                        expectedDefault = Setting.networkBackend.fallback
+                    } else if key == Setting.pfLanPolicy.key {
+                        expectedDefault = Setting.pfLanPolicy.fallback
+                    } else {
+                        expectedDefault = ""
+                    }
                     if s != expectedDefault { return true }
                     continue
                 }
@@ -2244,21 +2263,15 @@ final class SwitcherStore: ObservableObject {
             previewCandidate = candidate
         }
         if let ext = external, ext.available {
-            let mode = (ext.current_mode?.lowercased() == "global") ? "global" : "rule"
-            let group: String = {
-                if mode == "global" { return "GLOBAL" }
-                if let active = ext.active_group, !active.isEmpty { return active }
-                return ext.groups.first(where: { $0.name != "GLOBAL" })?.name ?? "GLOBAL"
-            }()
+            let group = "GLOBAL"
             let matchedGroup = ext.groups.first(where: { $0.name == group })
             let node = (matchedGroup?.resolved_leaf ?? ext.active_node ?? matchedGroup?.nodes.first ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let tun = ext.tun_enabled ?? true
             vpnExpectationDraft.proxy_group = group
             settings["proxy_group"] = group
-            vpnExpectationDraft.running_mode = mode
+            vpnExpectationDraft.running_mode = "global"
             vpnExpectationDraft.expected_node = node.isEmpty ? nil : node
-            vpnExpectationDraft.require_tun = tun
+            vpnExpectationDraft.require_tun = true
             if let candidate = previewCandidate {
                 if !candidate.proxy_mode.isEmpty {
                     vpnExpectationDraft.proxy_mode = candidate.proxy_mode
@@ -2271,23 +2284,15 @@ final class SwitcherStore: ObservableObject {
             }
         } else if let api = currentEnvironment?.display_facts?.local?.tag?.api,
                   let rawMode = api.mode, !rawMode.isEmpty {
-            let mode = (rawMode.lowercased() == "global") ? "global" : "rule"
-            let curGroup = vpnExpectationDraft.proxy_group.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallbackGroup = (currentEnvironment?.display_facts?.local?.tag?.expected_group ?? "")
+            let _ = rawMode
+            let group = "GLOBAL"
+            let node = ((api.global_node ?? api.selected_node) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let group = mode == "global"
-                ? "GLOBAL"
-                : (!curGroup.isEmpty ? curGroup : (!fallbackGroup.isEmpty ? fallbackGroup : "GLOBAL"))
-            let node = ((mode == "global" ? api.global_node : api.selected_node) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let tunOk = currentEnvironment?.rows.first(where: { $0.id == "tun" }).map { $0.state == "ok" }
             vpnExpectationDraft.proxy_group = group
             settings["proxy_group"] = group
-            vpnExpectationDraft.running_mode = mode
+            vpnExpectationDraft.running_mode = "global"
             vpnExpectationDraft.expected_node = node.isEmpty ? nil : node
-            if let tunOk {
-                vpnExpectationDraft.require_tun = tunOk
-            }
+            vpnExpectationDraft.require_tun = true
             if let candidate = previewCandidate {
                 if !candidate.proxy_mode.isEmpty {
                     vpnExpectationDraft.proxy_mode = candidate.proxy_mode
@@ -2307,11 +2312,11 @@ final class SwitcherStore: ObservableObject {
                 vpnExpectationDraft.proxy_url = candidate.proxy_url
                 settings["proxy_url"] = candidate.proxy_url
             }
-            vpnExpectationDraft.proxy_group = candidate.proxy_group
-            settings["proxy_group"] = candidate.proxy_group
-            vpnExpectationDraft.running_mode = candidate.running_mode
+            vpnExpectationDraft.proxy_group = candidate.proxy_group.isEmpty ? "GLOBAL" : candidate.proxy_group
+            settings["proxy_group"] = vpnExpectationDraft.proxy_group
+            vpnExpectationDraft.running_mode = "global"
             vpnExpectationDraft.expected_node = candidate.expected_node
-            vpnExpectationDraft.require_tun = candidate.require_tun
+            vpnExpectationDraft.require_tun = true
         }
 
         if vpnExpectationDraft.proxy_mode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -2434,15 +2439,27 @@ final class SwitcherStore: ObservableObject {
         if automaticCheck { _ = await detectCurrentEnvironment() }
     }
     func save() async {
-        guard !busy else { return }
+        guard !busy, !releasingPfLock else { return }
+        let startReleaseEpoch = pfReleaseEpoch
         do {
-            let mergedSettings = try mergedVpnConfiguration()
+            var mergedSettings = try mergedVpnConfiguration()
+            if releasingPfLock || pfReleaseEpoch != startReleaseEpoch {
+                mergedSettings[Setting.guardEnabled.key] = false
+            }
             let data = try JSONSerialization.data(withJSONObject: mergedSettings, options: [.sortedKeys])
             let approved = pendingOpenAIForceKeys.filter { settings[$0] as? String == "force" }.sorted()
             var args = ["config", "set", "--apply"]
             if !approved.isEmpty { args += ["--confirm-force", approved.joined(separator: ",")] }
+            guard !releasingPfLock, pfReleaseEpoch == startReleaseEpoch else { return }
             await perform(args, input: data)
-            if !failure { pendingOpenAIForceKeys.removeAll() }
+            if pfReleaseEpoch != startReleaseEpoch {
+                settings[Setting.guardEnabled.key] = false
+                savedSettings[Setting.guardEnabled.key] = false
+                setupGuard = false
+                recomputeUnsavedSettings()
+            } else if !failure {
+                pendingOpenAIForceKeys.removeAll()
+            }
         } catch {
             failure = true
             message = error.localizedDescription
@@ -2833,6 +2850,11 @@ final class SwitcherStore: ObservableObject {
             }
         }
 
+        let isManagedConfig = (settings["vpn_source_mode"] as? String) == "managed"
+            || (settings["proxy_mode"] as? String) == "managed-vpn"
+        if isManagedConfig && monitor?.managedVpn.runtime?.state != "running" {
+            return false
+        }
         if let monitor {
             if !monitor.unmanagedPids(for: product).isEmpty {
                 return false
@@ -2849,15 +2871,13 @@ final class SwitcherStore: ObservableObject {
                     }
                 }
                 if let ch = monitor.channelState(for: product) {
-                    if ch.sandbox_ready == false { return false }
+                    if ch.backend != "pf_kernel" { return false }
+                    if ch.coverage_scope?.hasVerifiedEndpoint != true { return false }
                     if ch.display_state == .blocked || ch.display_state == .failed || ch.display_state == .disconnecting {
                         return false
                     }
                     if let verdict = ch.vpn_match?.verdict,
                        ["mismatched", "mismatch", "unknown", "stale"].contains(verdict) {
-                        return false
-                    }
-                    if !ch.local_proxy_ready && ch.session_id?.isEmpty == false {
                         return false
                     }
                 }
@@ -3510,8 +3530,8 @@ final class SwitcherStore: ObservableObject {
                     .init(id: "credential_health", title: "会话凭证与自动回写", status: "ok", summary: "正常 · 已就绪", detail: "白名单凭据包 · 切走自动回写已开启"),
                     .init(id: "desktop_cli_sync", title: "Desktop 与 CLI 同步", status: "ok", summary: "双端一致", detail: "桌面端与命令行共享当前槽位身份"),
                     .init(id: "device_id_isolation", title: "A–D 四槽设备指纹硬隔离", status: "ok", summary: "独立隔离", detail: "各槽位拥有独立设备标识"),
-                    .init(id: "sandbox_gateway", title: "Seatbelt 沙箱网关与子进程白名单", status: "ok", summary: "已就绪", detail: "127.0.0.1:1023 · 已禁 QUIC/UDP"),
-                    .init(id: "dock_auto_adopt", title: "Dock 原版图标沙箱自动接管", status: "ok", summary: "全模式已开启", detail: "外部与内置 VPN 下均自动转入受控网关"),
+                    .init(id: "sandbox_gateway", title: "XNU PF 内核双锚点与 Root 金库", status: "ok", summary: "已就绪", detail: "000.cutoff + 005.nic · 原生无沙箱全通"),
+                    .init(id: "dock_auto_adopt", title: "Dock 原版图标与任意终端原生保护", status: "ok", summary: "全模式已开启", detail: "直点官方图标或任意终端启动均自动受控"),
                     .init(id: "cutoff_policy", title: "异常断流与分流规则覆盖", status: "ok", summary: "立即强杀 (SIGKILL)", detail: "毫秒级断流 + 核心域名全覆盖")
                 ]
             )
@@ -3911,7 +3931,7 @@ final class SwitcherStore: ObservableObject {
             let raw = (try? JSONSerialization.jsonObject(with: checked) as? [String: Any]) ?? [:]
             lastBrowserLaunchAlreadyRunning = (raw["already_running"] as? Bool) == true
             let okMsg = (raw["message"] as? String)
-                ?? "已在 Seatbelt 受控网关中启动 \(displayTitle) 槽位 \(slot) 专属隔离浏览器。"
+                ?? "已在 PF 内核受控保护下启动 \(displayTitle) 槽位 \(slot) 专属隔离浏览器。"
             failure = false
             message = okMsg
             accountFeedback[product] = okMsg
@@ -3929,6 +3949,74 @@ final class SwitcherStore: ObservableObject {
         if launchedOK {
             await refreshBackground()
             onConfigUpdated?()
+        }
+    }
+
+    static let emergencyPfUnlockCommand = "sudo /bin/bash \"/Applications/Agent Watch.app/Contents/Resources/emergency-pf-unlock.sh\""
+
+    /// Priority escape hatch that bypasses normal `busy` locks to disarm PF anchors,
+    /// stop Managed Root TUN, pause `guard_enabled`, and restore account slot ownership.
+    @discardableResult
+    func emergencyReleasePfLock() async -> Bool {
+        guard !releasingPfLock else { return false }
+        releasingPfLock = true
+        pfReleaseEpoch += 1
+        defer { releasingPfLock = false }
+
+        let applyLocalGuardPauseDraft = {
+            self.settings[Setting.guardEnabled.key] = false
+            self.savedSettings[Setting.guardEnabled.key] = false
+            if var mvpn = self.settings["managed_vpn"] as? [String: Any] {
+                mvpn["enabled"] = false
+                self.settings["managed_vpn"] = mvpn
+            }
+            if var savedMvpn = self.savedSettings["managed_vpn"] as? [String: Any] {
+                savedMvpn["enabled"] = false
+                self.savedSettings["managed_vpn"] = savedMvpn
+            }
+            self.setupGuard = false
+            self.recomputeUnsavedSettings()
+        }
+
+        if isFixture {
+            applyLocalGuardPauseDraft()
+            let msg = tr("已暂停自动守护、解除 PF 内核网络锁并归还所有账号槽位权限。")
+            if !hasUnsavedSettings { failure = false }
+            message = msg
+            pfReleaseNotice = msg
+            await refreshBackground(maximumAge: 0)
+            onConfigUpdated?()
+            return true
+        }
+
+        do {
+            applyLocalGuardPauseDraft()
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["pf-release", "--apply"])
+            }.value
+            let raw = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            let status = (raw["status"] as? String) ?? "error"
+            let msg = (raw["message"] as? String).map { tr($0) }
+                ?? tr("已暂停自动守护并请求解除 PF 内核网络锁。")
+            let ok = status == "ok"
+            await reloadSavedConfig()
+            applyLocalGuardPauseDraft()
+            if !ok {
+                failure = true
+            } else if !hasUnsavedSettings {
+                failure = false
+            }
+            message = msg
+            pfReleaseNotice = msg
+            await refreshBackground(maximumAge: 0)
+            onConfigUpdated?()
+            return ok
+        } catch {
+            let errMsg = error.localizedDescription
+            failure = true
+            message = errMsg
+            pfReleaseNotice = errMsg
+            return false
         }
     }
 
@@ -3959,7 +4047,9 @@ final class SwitcherStore: ObservableObject {
             ]))
         }
         let escapedEngine = "'" + engineURL.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        let shellCmd = "clear; printf '\\033[1;32m[Agent Watch]\\033[0m Seatbelt 受控网关已挂载 · 正在启动 \(displayCLI)...\\n\\n'; exec \(escapedEngine) launch --target \(targetName) --apply"
+        let isPfMode = (settings[Setting.networkBackend.key] as? String ?? Setting.networkBackend.fallback) == "pf_kernel"
+        let bannerText = isPfMode ? "PF 内核双死锁已就绪 · 原生无沙箱正在启动" : "PF 内核双死锁已就绪 · 正在启动"
+        let shellCmd = "clear; printf '\\033[1;32m[Agent Watch]\\033[0m \(bannerText) \(displayCLI)...\\n\\n'; exec \(escapedEngine) launch --target \(targetName) --apply"
 
         let fileManager = FileManager.default
         let resolvedTerminal: String = {
@@ -4008,8 +4098,6 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    /// Launches `Antigravity.app` (`antigravity-desktop`) or `Antigravity IDE.app` (`antigravity-ide`)
-    /// through Agent Watch's native Seatbelt `:1023` controlled gateway launcher.
     func launchControlledAntigravityDesktopClient(_ client: String) async -> Result<String, Error> {
         let isIDE = (client == "antigravity_ide")
         let targetName = isIDE ? "antigravity-ide" : "antigravity-desktop"
@@ -4031,7 +4119,11 @@ final class SwitcherStore: ObservableObject {
             accountFeedback[.antigravity] = errText
             return .failure(NSError(domain: "Switcher", code: 2, userInfo: [NSLocalizedDescriptionKey: errText]))
         }
-        let okMsg = message.isEmpty ? "已在 Seatbelt 受控网关 (:1023) 中启动 \(displayName)。" : message
+        let isPfMode = (settings[Setting.networkBackend.key] as? String ?? Setting.networkBackend.fallback) == "pf_kernel"
+        let fallbackOk = isPfMode
+            ? "已在 PF 内核原生无沙箱保护下启动 \(displayName)。"
+            : "已在 PF 内核原生保护下启动 \(displayName)。"
+        let okMsg = message.isEmpty ? fallbackOk : message
         antigravityFeedback = okMsg
         accountFeedback[.antigravity] = okMsg
         return .success(okMsg)
@@ -4432,6 +4524,28 @@ final class SwitcherStore: ObservableObject {
 
     func perform(_ args: [String], input: Data? = nil, refresh: Bool = true, setupProgress: SetupProgressObserver? = nil) async {
         guard !busy else { return }
+        let startReleaseEpoch = pfReleaseEpoch
+        let mutatesGuardPolicy = args.starts(with: ["config", "set"])
+            || args.starts(with: ["protection", "apply"])
+            || args.starts(with: ["setup", "apply"])
+        let enforceEmergencyReleasePauseInMemory = {
+            self.settings[Setting.guardEnabled.key] = false
+            self.savedSettings[Setting.guardEnabled.key] = false
+            if var mvpn = self.settings["managed_vpn"] as? [String: Any] {
+                mvpn["enabled"] = false
+                self.settings["managed_vpn"] = mvpn
+            }
+            if var savedMvpn = self.savedSettings["managed_vpn"] as? [String: Any] {
+                savedMvpn["enabled"] = false
+                self.savedSettings["managed_vpn"] = savedMvpn
+            }
+            self.setupGuard = false
+            self.recomputeUnsavedSettings()
+        }
+        if mutatesGuardPolicy && releasingPfLock {
+            enforceEmergencyReleasePauseInMemory()
+            return
+        }
         if args.starts(with: ["account", "switch"]) || args.starts(with: ["account", "reconcile"]) || args.starts(with: ["account", "sync-legacy"]) || args.starts(with: ["account", "recover"]) || (args.starts(with: ["account", "import"]) && args.contains("--apply")) {
             forgetManualAccount(args.contains("chatgpt") ? .openAI : .claude)
         }
@@ -4452,12 +4566,16 @@ final class SwitcherStore: ObservableObject {
             }
             return
         }
+        if mutatesGuardPolicy && (releasingPfLock || pfReleaseEpoch != startReleaseEpoch) {
+            enforceEmergencyReleasePauseInMemory()
+            return
+        }
         updateActivity(args.first == "checkdetail" ? "按已接受策略检查启动条件…" : "正在核对并完成操作…", token: activityToken)
         do {
             if isFixture && (args.starts(with: ["config", "set"]) || args.starts(with: ["config", "vpn-expectation-save"])) {
                 guard let input else { throw NSError(domain: "Switcher", code: 8) }
                 let vpnOnly = args.starts(with: ["config", "vpn-expectation-save"])
-                let raw: [String: Any]
+                var raw: [String: Any]
                 if let configurationCommandFixture {
                     let data = try await configurationCommandFixture(args, input)
                     raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -4472,7 +4590,21 @@ final class SwitcherStore: ObservableObject {
                 }
                 failure = raw["status"] as? String != "ok" || raw["config"] as? [String: Any] == nil
                 message = raw["message"] as? String ?? (failure ? "配置保存失败，草稿已保留。" : "隔离配置保存回执。")
-                if !failure { acceptConfigurationSave(raw, vpnOnly: vpnOnly) }
+                if !failure {
+                    if mutatesGuardPolicy && (releasingPfLock || pfReleaseEpoch != startReleaseEpoch),
+                       var cfg = raw["config"] as? [String: Any] {
+                        cfg[Setting.guardEnabled.key] = false
+                        if var mvpn = cfg["managed_vpn"] as? [String: Any] {
+                            mvpn["enabled"] = false
+                            cfg["managed_vpn"] = mvpn
+                        }
+                        raw["config"] = cfg
+                    }
+                    acceptConfigurationSave(raw, vpnOnly: vpnOnly)
+                    if mutatesGuardPolicy && (releasingPfLock || pfReleaseEpoch != startReleaseEpoch) {
+                        enforceEmergencyReleasePauseInMemory()
+                    }
+                }
             } else if isFixture {
                 if args.first == "checkdetail" {
                     audit = Self.fixtureAudit()
@@ -4493,15 +4625,21 @@ final class SwitcherStore: ObservableObject {
                 }
                 else if fullInitializationFixture && args.starts(with: ["setup", "apply"]) {
                     settings[Setting.enabled.key] = setupEnablePolicy
-                    settings[Setting.guardEnabled.key] = setupGuard
+                    settings[Setting.guardEnabled.key] = (releasingPfLock || pfReleaseEpoch != startReleaseEpoch) ? false : setupGuard
                     settings[Setting.timezoneWatchdog.key] = setupWatchdog
                     settings[Setting.autoUpdate.key] = setupUpdater
                     savedSettings = settings; hasUnsavedSettings = false; fixtureInitialized = true
+                    if releasingPfLock || pfReleaseEpoch != startReleaseEpoch {
+                        enforceEmergencyReleasePauseInMemory()
+                    }
                 }
                 else if args.starts(with: ["protection", "apply"]), let protectionChanges {
                     for (key, value) in protectionChanges { settings[key] = value }
                     if protectionChanges[Setting.guardEnabled.key] == true { settings[Setting.enabled.key] = true }
                     savedSettings = settings
+                    if releasingPfLock || pfReleaseEpoch != startReleaseEpoch {
+                        enforceEmergencyReleasePauseInMemory()
+                    }
                 }
                 else if args.first == "logs" { operationLog = "隔离记录：没有访问真实操作日志。" }
                 else if args.starts(with: ["account", "prune-cli"]) {
@@ -4599,17 +4737,38 @@ final class SwitcherStore: ObservableObject {
                     }
                     updateStatus = decoded
                 }
+                let releaseIntervened = mutatesGuardPolicy && (releasingPfLock || pfReleaseEpoch != startReleaseEpoch)
+                if releaseIntervened {
+                    _ = try? await Task.detached(priority: .userInitiated) {
+                        try SwitcherCommandRunner.run(["pf-release", "--apply"])
+                    }.value
+                }
                 if (args.starts(with: ["config", "set"]) || args.starts(with: ["config", "vpn-expectation-save"])) && !failure {
-                    guard raw["config"] is [String: Any] else {
+                    guard var cfg = raw["config"] as? [String: Any] else {
                         throw NSError(domain: "Switcher", code: 8, userInfo: [NSLocalizedDescriptionKey:
                             "保存回执缺少配置，未确认保存成功；草稿已保留。"])
                     }
-                    acceptConfigurationSave(raw, vpnOnly: args.starts(with: ["config", "vpn-expectation-save"]))
+                    var nextRaw = raw
+                    if releaseIntervened {
+                        cfg[Setting.guardEnabled.key] = false
+                        if var mvpn = cfg["managed_vpn"] as? [String: Any] {
+                            mvpn["enabled"] = false
+                            cfg["managed_vpn"] = mvpn
+                        }
+                        nextRaw["config"] = cfg
+                    }
+                    acceptConfigurationSave(nextRaw, vpnOnly: args.starts(with: ["config", "vpn-expectation-save"]))
+                }
+                if releaseIntervened {
+                    enforceEmergencyReleasePauseInMemory()
                 }
                 if refresh && !(args.first == "config" && failure) {
                     setupProgress?(.verifySettings)
                     let state = try await Task.detached { try SwitcherCommandRunner.run(["status"]) }.value
                     try consumeStatus(state)
+                    if releaseIntervened {
+                        enforceEmergencyReleasePauseInMemory()
+                    }
                 }
             }
         } catch {

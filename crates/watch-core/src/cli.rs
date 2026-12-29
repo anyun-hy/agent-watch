@@ -142,6 +142,7 @@ impl Request {
                 &["plan-id", "allow-country", "country", "timezone"],
             ),
             "restore-settings" => (&[], &["apply"], &[]),
+            "pf-release" => (&[], &["apply", "keep-guard-setting"], &[]),
             "services" => (
                 &[
                     "update-on",
@@ -167,11 +168,6 @@ impl Request {
             "proxy-check" => (&[], &[], &[]),
             "dns-check" => (&[], &["online"], &[]),
             "launch-desktop" => (&[], &["apply"], &[]),
-            "entry" => (
-                &["preview", "activate", "status", "deactivate", "auto-adopt"],
-                &["apply", "enable", "disable"],
-                &["target", "target-bundle", "shims-dir", "applications-dir", "shell"],
-            ),
             "uninstall" => (
                 &[],
                 &[
@@ -547,6 +543,7 @@ impl Request {
                 "confirm-data-removal",
                 "remove-managed-rules",
             ],
+            "pf-release" => &["apply", "keep-guard-setting"],
             _ => &[],
         };
         for key in boolean_defaults {
@@ -795,6 +792,18 @@ mod cli_target_contracts {
             missing_apply.require_apply().unwrap_err().code,
             "explicit_apply_required"
         );
+
+        let pf_rel_preview = parse(&["pf-release"]).unwrap();
+        assert_eq!(
+            pf_rel_preview.require_apply().unwrap_err().code,
+            "explicit_apply_required"
+        );
+        let pf_rel_apply = parse(&["pf-release", "--apply", "--keep-guard-setting"]).unwrap();
+        pf_rel_apply.require_apply().unwrap();
+        assert!(pf_rel_apply.flag("keep-guard-setting"));
+        assert_eq!(pf_rel_apply.namespace()["apply"], true);
+        assert_eq!(pf_rel_apply.namespace()["keep_guard_setting"], true);
+        assert!(parse(&["pf-release", "extra", "--apply"]).is_err());
 
         for bad in [
             &["account", "oauth-login", "--product", "antigravity", "--apply"][..],

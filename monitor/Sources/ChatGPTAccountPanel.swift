@@ -235,7 +235,6 @@ struct ChatGPTAccountPanel: View {
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
     var presence: WorkspaceDesktopPresence? = nil
-    var managedEntryControl: ManagedEntryControl? = nil
     let p: Palette
     var onConfirmPrune: ((AIProductVersionsInfo) -> Void)? = nil
     var onOpenProtectionSettings: (() -> Void)? = nil
@@ -248,7 +247,6 @@ struct ChatGPTAccountPanel: View {
             store: store,
             monitor: monitor,
             presence: presence,
-            managedEntryControl: managedEntryControl,
             p: p,
             onConfirmPrune: onConfirmPrune,
             onOpenProtectionSettings: onOpenProtectionSettings,
@@ -439,7 +437,7 @@ private struct ProductVersionsDetailBody: View {
                             onConfirmPrune(info)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .controlSize(.small)
                         .disabled(disabled)
                     }

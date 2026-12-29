@@ -1,10 +1,5 @@
 import Foundation
 
-/// A typed handle for one configuration key.
-///
-/// A key is declared once here and referenced by handle everywhere else, so a
-/// call site cannot misspell a name and a rename cannot leave a stale literal
-/// behind. Reading is a table lookup, never a chain of comparisons on an id.
 struct FlagSetting: Hashable {
     let key: String
 }
@@ -13,8 +8,6 @@ struct TextSetting: Hashable {
     let key: String
 }
 
-/// A three-state action. The fallback is the value assumed when the key is
-/// absent, and it belongs to the service the key belongs to.
 struct ChoiceSetting: Hashable {
     let key: String
     let fallback: String
@@ -46,19 +39,15 @@ enum Setting {
     static let agyRequireLocationOff = FlagSetting(key: "agy_require_location_off")
     static let agyRequireBrowserLocationOff = FlagSetting(key: "agy_require_browser_location_off")
     static let requireResidentialASN = FlagSetting(key: "require_residential_asn")
-    static let requireResidentialAsn = requireResidentialASN
-    static let require_residential_asn = requireResidentialASN
     static let updateURL = TextSetting(key: "update_url")
     static let updatePublicKey = TextSetting(key: "update_public_key")
     static let country = TextSetting(key: "country")
     static let locale = TextSetting(key: "locale")
-    static let networkBackend = ChoiceSetting(key: "network_backend", fallback: "seatbelt")
+    static let networkBackend = ChoiceSetting(key: "network_backend", fallback: "pf_kernel")
+    static let pfLanPolicy = ChoiceSetting(key: "pf_lan_policy", fallback: "ssh_only")
+    static let pfKeepWindowsOnCutoff = FlagSetting(key: "pf_keep_windows_on_cutoff")
 }
 
-/// How one background service is presented and which setting its switch owns.
-///
-/// The services differ, and the difference is declared here: a lookup by id
-/// replaces comparisons against `service.id` scattered through the view.
 enum BackgroundServiceCatalog {
     struct Descriptor {
         let symbol: String

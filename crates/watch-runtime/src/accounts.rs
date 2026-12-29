@@ -642,7 +642,9 @@ impl<O: AccountOs> AccountStore<O> {
         Ok((recorded_anchor, active_mutated))
     }
     pub(crate) fn claude_runtime_cache_dir(&self, slot: &str) -> PathBuf {
-        self.storage.paths.base().join("runtime-cache/claude").join(slot)
+        let dir = self.storage.paths.base().join("runtime-cache/claude").join(slot);
+        crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(&self.storage, &dir);
+        dir
     }
 
     /// Sweeps stale hidden staging directories (`.reconcile-*`, `.sync-*`, `.save-*`, `.transaction-*`)
@@ -1360,6 +1362,7 @@ impl<O: AccountOs> AccountStore<O> {
         purge_product_slot_runtime_cache(&self.storage, "claude", target);
         if !is_current {
             if let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, target) {
+                crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(&self.storage, &slot_cli);
                 self.delete_slot_cli_keychain_if_live_host(&slot_cli);
                 if self.storage.guarded(&slot_cli).is_ok()
                     && fs::symlink_metadata(&slot_cli)
@@ -1420,6 +1423,7 @@ impl<O: AccountOs> AccountStore<O> {
         let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, slot) else {
             return;
         };
+        crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(&self.storage, &slot_cli);
         self.delete_slot_cli_keychain_if_live_host(&slot_cli);
         let creds = slot_cli.join(".credentials.json");
         if self.storage.guarded(&creds).is_ok()
@@ -1477,6 +1481,7 @@ impl<O: AccountOs> AccountStore<O> {
             ));
         }
         if let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, target) {
+            crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(&self.storage, &slot_cli);
             self.delete_slot_cli_keychain_if_live_host(&slot_cli);
             let creds = slot_cli.join(".credentials.json");
             if self.storage.guarded(&creds).is_ok()
@@ -1606,6 +1611,8 @@ impl<O: AccountOs> AccountStore<O> {
             && match initial_reading.as_ref() {
                 Some(r) if r.login_state == "logged_in" => {
                     self.active_differs_from_stored_slot(target, r)
+                        || (allow_overwrite
+                            && !self.active_positively_matches_stored_slot(target, Some(r)))
                 }
                 _ => allow_overwrite,
             };
@@ -2946,6 +2953,7 @@ fn is_inside_local_agent_sessions(root: &Path, entry: &Path) -> bool {
 
 pub(crate) fn purge_product_slot_runtime_cache(store: &StateStore, product: &str, slot: &str) {
     let dir = store.paths.base().join("runtime-cache").join(product).join(slot);
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &dir);
     if store.guarded(&dir).is_ok()
         && fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
     {

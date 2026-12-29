@@ -92,7 +92,7 @@ pub fn dispatch(request: &Request, paths: Paths, uid: u32) -> Result<Option<Valu
             "architecture": identity.architecture,
             "gateway_cleanup_pending": os.gateway_cleanup_warning().is_some(),
             "gateway_cleanup_warning": os.gateway_cleanup_warning(),
-            "message": "后台采集服务与本地 Seatbelt 网关已安装并就绪；已保留辅助功能授权、账号及配置。"
+            "message": "后台采集服务与 PF 内核特权守护已安装并就绪；已保留辅助功能授权、账号及配置。"
         })));
     }
     if !matches!(request.command.as_str(), "app-install" | "app-uninstall") {
@@ -130,7 +130,12 @@ pub fn dispatch(request: &Request, paths: Paths, uid: u32) -> Result<Option<Valu
             "gateway_cleanup_warning":lifecycle.os.gateway_cleanup_warning(),
             "message":"应用与自有后台已更新；账号、代理和保护设置保留。打开新版后按 macOS 提示重新授权。"})
     } else {
+        // Stop user LaunchAgent first so no live daemon tick can re-migrate `.m0` or re-freeze slots.
         let previous = lifecycle.uninstall()?;
+        let _ = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+            &agent_watch_system::pf_broker::GatewayTunRequest::StopTun,
+        );
+        let _ = agent_watch_runtime::pf_enforcer::release_pf_and_restore_user_vault(&store);
         json!({"status":"ok","engine":"rust","action":"app-uninstall","previous":previous,
             "message":"应用与自有后台任务已移入废纸篓；账号、配置和原版保镖保留。"})
     };

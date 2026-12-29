@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use serde::Deserialize;
 use std::time::Duration;
 
-pub const VERSION: &str = "3.0.0";
+pub const VERSION: &str = "5.0.0";
 pub const MONITORED: [&str; 5] = [
     "claude",
     "codex",
@@ -181,111 +181,6 @@ pub fn process_rows(round: &ProcessRound, active: &[u32]) -> Vec<Value> {
 }).collect()
 }
 
-fn append_live_failed_instances(
-    store: &StateStore,
-    authority: &Value,
-    round: &ProcessRound,
-    rows: &mut Vec<Value>,
-    now: f64,
-    registry_input: &std::cell::OnceCell<crate::channel_policy_status::ProcessRegistry>,
-) {
-    use agent_watch_core::{
-        controlled_launch::ManagedInstanceState,
-        processes::{Kind, LaunchTarget},
-    };
-    if !crate::channel_policy_status::producer_is_current(authority)
-        || !authority["captured_at"]
-            .as_f64()
-            .is_some_and(|at| now.is_finite() && now >= at - 1.0 && now - at < 10.0)
-    {
-        return;
-    }
-    let (raw, parsed) =
-        registry_input.get_or_init(|| crate::channel_policy_status::read_process_registry(store));
-    let Some(raw_arr) = raw.as_array() else {
-        return;
-    };
-    for (idx, value) in raw_arr.iter().enumerate() {
-        let parsed_owned;
-        let instance = if let Some(inst) = parsed.as_ref().and_then(|list| list.get(idx)) {
-            inst
-        } else if let Ok(inst) =
-            serde_json::from_value::<agent_watch_core::controlled_launch::ManagedLaunchInstance>(
-                value.clone(),
-            )
-        {
-            parsed_owned = inst;
-            &parsed_owned
-        } else {
-            continue;
-        };
-        if instance.uid != round.uid
-            || authority["executor_boot_id"].as_str() != Some(instance.executor_boot_id.as_str())
-        {
-            continue;
-        }
-        let visibility = &value["process_visibility"];
-        let Some(at) = visibility["observed_at"]
-            .as_f64()
-            .filter(|at| at.is_finite() && now >= *at - 1.0 && now - *at < 10.0)
-        else {
-            continue;
-        };
-        let root_kind = match instance.target {
-            LaunchTarget::ClaudeDesktop => Kind::ClaudeMain,
-            LaunchTarget::CodexDesktop => Kind::CodexMain,
-            LaunchTarget::ChatgptDesktop => Kind::ChatgptMain,
-            LaunchTarget::AntigravityDesktop => Kind::AntigravityMain,
-            LaunchTarget::AntigravityIde => Kind::AntigravityIdeMain,
-            LaunchTarget::ClaudeCli => Kind::ClaudeCode,
-            LaunchTarget::CodexCli => Kind::CodexCli,
-            LaunchTarget::AntigravityCli => Kind::AntigravityCli,
-        };
-        for member in visibility["members"].as_array().into_iter().flatten() {
-            if member["currently_verified"] == true && instance.state != ManagedInstanceState::Failed
-            {
-                continue;
-            }
-            let Some(pid) = member["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
-                continue;
-            };
-            let Some(seconds) = member["start_seconds"].as_u64() else {
-                continue;
-            };
-            let Some(micros) = member["start_microseconds"]
-                .as_u64()
-                .and_then(|v| u32::try_from(v).ok())
-            else {
-                continue;
-            };
-            if member["uid"] != instance.uid || rows.iter().any(|row| row["pid"] == pid) {
-                continue;
-            }
-            let Some(digest) = member["audit_identity_digest"].as_str() else {
-                continue;
-            };
-            if !agent_watch_system::process_lifetime_audit_digest_matches(
-                pid,
-                instance.uid,
-                seconds,
-                micros,
-                digest,
-            ) {
-                continue;
-            }
-            let kind = if pid == instance.pid {
-                root_kind
-            } else {
-                root_kind.child()
-            };
-            rows.push(json!({"id":format!("{pid}|{seconds}:{micros}"),"pid":pid,
-                "started":format!("{seconds}.{micros:06}"),"kind":kind,"authorized":false,
-                "uid":instance.uid,"startSeconds":seconds,"startMicroseconds":micros,
-                "matchReason":"retained_lifetime","matchRootReason":"launcher_seed",
-                "protection":{"state":"unprotected","reason_code":instance.error_code.as_deref().unwrap_or("member_identity_or_file_evidence_changed"),"observed_at":at}}));
-        }
-    }
-}
 fn guard_phase_summary(name: &str, phase: &crate::guard_diagnostics::GuardPhase) -> String {
     let decision = match phase.decision.as_str() {
         "ok" => "已确认",
@@ -881,7 +776,6 @@ pub(crate) fn assemble_with_active(
     let mut channel_supervision = crate::channel_history::runtime_frame(store);
     let mut rows = process_rows(round, active);
     let policy_cache = std::cell::OnceCell::new();
-    let registry_cache = std::cell::OnceCell::new();
     for (row, target) in rows.iter_mut().zip(&round.targets) {
         row["protection"] = crate::channel_policy_status::process_protection_in_snapshot(
             store,
@@ -890,17 +784,8 @@ pub(crate) fn assemble_with_active(
             target.kind,
             at,
             &policy_cache,
-            &registry_cache,
         );
     }
-    append_live_failed_instances(
-        store,
-        &channel_supervision,
-        round,
-        &mut rows,
-        at,
-        &registry_cache,
-    );
     let (channel_events, vpn_supervision) = channel_supervision
         .as_object_mut()
         .map(|frame| {

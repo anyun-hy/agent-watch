@@ -235,6 +235,62 @@ impl AuditStore {
             Some(probe),
         )
     }
+    /// Background channel adoption/recovery audit invoked exclusively by the live
+    /// `ChannelSupervisor` worker (`channel_audit.rs`) while a channel is in
+    /// `PendingVerification` or `Revoked` (`HardCutoff`).
+    pub fn collect_channel_recovery_with_probe<S, P, T>(
+        &self,
+        system: &mut S,
+        zones: &ZoneCatalog,
+        target: agent_watch_core::processes::LaunchTarget,
+        probe: P,
+    ) -> Result<(Value, Option<T>)>
+    where
+        S: AuditSystem,
+        P: FnOnce() -> T + Send,
+        T: Send,
+    {
+        self.collect_inner_with_probe_and_stun_mode(
+            system,
+            zones,
+            AuditScope::Full,
+            target,
+            AuditOptions {
+                online: true,
+                persist: false,
+                launch: true,
+            },
+            None,
+            false,
+            false,
+            true,
+            Some(probe),
+        )
+    }
+    pub fn collect_channel_recovery<S: AuditSystem>(
+        &self,
+        system: &mut S,
+        zones: &ZoneCatalog,
+        target: agent_watch_core::processes::LaunchTarget,
+    ) -> Result<Value> {
+        self.collect_inner_with_probe_and_stun_mode(
+            system,
+            zones,
+            AuditScope::Full,
+            target,
+            AuditOptions {
+                online: true,
+                persist: false,
+                launch: true,
+            },
+            None,
+            false,
+            false,
+            true,
+            None::<fn()>,
+        )
+        .map(|(audit, _)| audit)
+    }
     pub fn collect_launch_preview<S: AuditSystem>(
         &self, system: &mut S, zones: &ZoneCatalog, target: LaunchTarget, options: AuditOptions,
     ) -> Result<Value> {
@@ -351,10 +407,42 @@ impl AuditStore {
         zones: &ZoneCatalog,
         scope: AuditScope,
         target: agent_watch_core::processes::LaunchTarget,
+        options: AuditOptions,
+        guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
+        preview: bool,
+        force_refresh_stun: bool,
+        probe: Option<P>,
+    ) -> Result<(Value, Option<T>)>
+    where
+        S: AuditSystem,
+        P: FnOnce() -> T + Send,
+        T: Send,
+    {
+        self.collect_inner_with_probe_and_stun_mode(
+            system,
+            zones,
+            scope,
+            target,
+            options,
+            guard_capture,
+            preview,
+            force_refresh_stun,
+            false,
+            probe,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn collect_inner_with_probe_and_stun_mode<S, P, T>(
+        &self,
+        system: &mut S,
+        zones: &ZoneCatalog,
+        scope: AuditScope,
+        target: agent_watch_core::processes::LaunchTarget,
         mut options: AuditOptions,
         mut guard_capture: Option<&mut crate::guard_diagnostics::GuardCapture>,
         preview: bool,
         force_refresh_stun: bool,
+        channel_recovery: bool,
         probe: Option<P>,
     ) -> Result<(Value, Option<T>)>
     where
@@ -492,11 +580,13 @@ impl AuditStore {
                 }
             }
         }
+        let pf_cutoff_blocked_user_uid = online["egress_via_privileged_broker"] == true;
         let dns_refresh_requested = (options.launch || scope == AuditScope::Dns)
             && options.online
             && config.online_enabled
             && transport
-            && !reusable_launch_leaks;
+            && !reusable_launch_leaks
+            && !pf_cutoff_blocked_user_uid;
         let mut dns_refresh_error = None;
         if dns_refresh_requested {
             match system.refresh_leaks(&bound_before, scope == AuditScope::Full && options.launch) {
@@ -575,6 +665,16 @@ impl AuditStore {
         }
         before["context_transition"] = transition.clone();
         before["context_changed"] = json!(transition["state"] == "changed");
+        if channel_recovery
+            && after_config.enabled
+            && after_config.guard_enabled
+            && before["guard_backend_healthy"] == true
+            && before["guard_backend_native"] == true
+            && after["guard_backend_healthy"] == true
+            && after["guard_backend_native"] == true
+        {
+            before["channel_recovery_active"] = json!(true);
+        }
         let context = before
             .get("context_id")
             .or_else(|| before.get("context"))
@@ -584,6 +684,99 @@ impl AuditStore {
         if scope != AuditScope::Proxy {
             online["dns"] =
                 receipts.dns_status_for_network(&context, online["trace"]["ip"].as_str(), options.launch, now, |v| format!("{v:.0}"));
+            if channel_recovery
+                && pf_cutoff_blocked_user_uid
+                && online["dns"]["state"] == "unknown"
+            {
+                if let Some(verified_ip) = online["trace"]["ip"]
+                    .as_str()
+                    .and_then(agent_watch_core::network::public_unicast)
+                {
+                    let (dns_receipt, _) = receipts.probe_receipts();
+                    let finished = dns_receipt
+                        .get("finished_at")
+                        .or_else(|| dns_receipt.get("sampled_at"))
+                        .and_then(Value::as_f64);
+                    let within_ttl = finished.is_some_and(|at| {
+                        (0.0..=agent_watch_core::receipts::NETWORK_REUSE_LAUNCH_MAX_AGE)
+                            .contains(&(now - at))
+                    });
+                    if dns_receipt["schema"] == 1
+                        && dns_receipt["status"] == "complete"
+                        && dns_receipt["comparison"]["state"] == "ok"
+                        && within_ttl
+                        && dns_receipt["network_egress_ip"].as_str() == Some(verified_ip.as_str())
+                    {
+                        online["dns"] = json!({
+                            "state": "ok",
+                            "detail": "PF 断流恢复期间已复用有效期内同一公网出口 IP 的零泄漏 DNS 回执",
+                            "receipt": dns_receipt,
+                        });
+                    } else {
+                        let proxy_port = online["controlled_proxy_port"]
+                            .as_u64()
+                            .and_then(|p| u16::try_from(p).ok());
+                        let utun_if = online["controlled_utun"].as_str();
+                        let exit_cc = online["geo"]["country"]
+                            .as_str()
+                            .or_else(|| online["trace"]["loc"].as_str())
+                            .map(|c| c.trim().to_ascii_uppercase())
+                            .filter(|c| c.len() == 2);
+                        if let Some((resolver_ip, resolver_cc)) =
+                            crate::network_client::broker_privileged_dns_echo_probe(
+                                proxy_port, utun_if,
+                            )
+                        {
+                            let effective_cc = resolver_cc.or_else(|| {
+                                (resolver_ip == verified_ip)
+                                    .then(|| exit_cc.clone())
+                                    .flatten()
+                            });
+                            if let Some(cc) = effective_cc.filter(|c| c != "CN") {
+                                let fresh_receipt = json!({
+                                    "schema": 1,
+                                    "status": "complete",
+                                    "observed_at": now,
+                                    "recorded_at": now,
+                                    "started_at": now,
+                                    "finished_at": now,
+                                    "sampled_at": now,
+                                    "display_expires_at": now + agent_watch_core::receipts::DNS_DISPLAY_TTL,
+                                    "launch_expires_at": now + agent_watch_core::receipts::DNS_LAUNCH_TTL,
+                                    "context": context,
+                                    "context_id": context,
+                                    "provider": "native",
+                                    "network_egress_ip": verified_ip,
+                                    "dns": {
+                                        "egress_ips": [resolver_ip],
+                                        "countries": [cc],
+                                        "source": "特权网关受控隧道权威 DNS 回显"
+                                    },
+                                    "http": {
+                                        "egress_ips": [verified_ip],
+                                        "countries": exit_cc.map(|e| vec![e]).unwrap_or_default(),
+                                        "source": "特权网关受控隧道 HTTP 参考"
+                                    },
+                                    "comparison": {"state": "ok"},
+                                    "observations": [],
+                                    "errors": [],
+                                    "query_error": Value::Null,
+                                    "scope": "PF 断流恢复特权隧道 DNS 递归出口核验"
+                                });
+                                let _ = self.storage.atomic_json(
+                                    &self.storage.paths.base().join("dns-leak-receipt.json"),
+                                    &fresh_receipt,
+                                );
+                                online["dns"] = json!({
+                                    "state": "ok",
+                                    "detail": "PF 断流恢复期间已通过特权网关核验新出口 DNS 零泄漏",
+                                    "receipt": fresh_receipt,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
         if scope == AuditScope::Full {
             online["webrtc"] = receipts.webrtc_status_for_network(&context, online["trace"]["ip"].as_str(), now);
@@ -1022,5 +1215,115 @@ pub fn scrub_ip_history_for_confirmed_baseline(
         ]
     } else {
         vec![json!({"time": stamp, "ip": clean_ip})]
+    }
+}
+
+#[cfg(test)]
+mod hard_cutoff_recovery_contracts {
+    use super::*;
+    use crate::region_catalog::load_system_catalog;
+    use crate::storage::Paths;
+
+    struct HardCutoffFixture {
+        now: f64,
+    }
+
+    impl AuditSystem for HardCutoffFixture {
+        fn now(&self) -> f64 {
+            self.now
+        }
+        fn network(&self) -> Result<Value> {
+            Ok(json!({"service":"Wi-Fi","interface":"en0"}))
+        }
+        fn local(&self, _config: &Config) -> Result<Value> {
+            Ok(json!({
+                "proxy": "ok",
+                "tun": "ok",
+                "ipv6": "ok",
+                "guard": false,
+                "guard_backend_healthy": true,
+                "guard_backend_native": true,
+                "backend_healthy": true,
+                "mode": "tag",
+                "context": "ctx-cutoff",
+                "context_id": "ctx-cutoff",
+                "evidence_network_bound": true,
+                "timezone": "Asia/Tokyo",
+                "locale": "ja_JP",
+                "language": "ja-JP",
+                "app_language": ["ja-JP"],
+            }))
+        }
+        fn online(&mut self, _config: &Config, _local: &Value) -> Result<Value> {
+            Ok(json!({
+                "egress_via_privileged_broker": true,
+                "trace": {"ip": "203.0.113.10", "loc": "JP"},
+                "geo": {
+                    "ip": "203.0.113.10",
+                    "country": "JP",
+                    "timezone": "Asia/Tokyo",
+                    "org": "AS2516 KDDI CORPORATION"
+                },
+                "service": {"state": "ok", "http_status": 200},
+                "stun": {"status": "blocked_or_matched", "ips": []}
+            }))
+        }
+        fn refresh_leaks(
+            &mut self,
+            _local: &Value,
+            _include_webrtc: bool,
+        ) -> Result<(Option<Value>, Option<Value>)> {
+            Err(agent_watch_core::error::CoreError::new(
+                "pf_hard_cutoff_user_uid_blocked",
+                "user UID leak worker is blocked while 000.watchpanel.cutoff is armed",
+            ))
+        }
+    }
+
+    #[test]
+    fn channel_recovery_succeeds_under_hard_cutoff_without_deadlocking_protected_desktop_target() {
+        let root = std::env::temp_dir().join(format!("cw-cutoff-rec-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = StateStore::new(Paths::new(&root).unwrap());
+        let mut cfg = Config::default_for_new_install();
+        cfg.enabled = true;
+        cfg.guard_enabled = true;
+        cfg.country = "JP".into();
+        cfg.timezone = "Asia/Tokyo".into();
+        cfg.locale = "ja_JP".into();
+        cfg.require_dns = true;
+        storage
+            .atomic_json(&storage.paths.config(), &cfg.value().unwrap())
+            .unwrap();
+        let now = 1_800_000_100.0;
+        storage
+            .atomic_json(
+                &storage.paths.base().join("dns-leak-receipt.json"),
+                &json!({
+                    "schema": 1,
+                    "status": "complete",
+                    "finished_at": now - 600.0,
+                    "recorded_at": now - 600.0,
+                    "context": "ctx-previous",
+                    "context_id": "ctx-previous",
+                    "provider": "native",
+                    "network_egress_ip": "203.0.113.10",
+                    "comparison": {"state": "ok"}
+                }),
+            )
+            .unwrap();
+
+        let store = AuditStore { storage };
+        let zones = load_system_catalog();
+        let mut system = HardCutoffFixture { now };
+        let report = store
+            .collect_channel_recovery(&mut system, &zones, LaunchTarget::ClaudeDesktop)
+            .unwrap();
+        assert_eq!(
+            report["ready"],
+            json!(true),
+            "recovery audit report failed under HardCutoff: {report}"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

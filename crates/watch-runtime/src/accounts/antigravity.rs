@@ -1325,11 +1325,95 @@ pub fn record_isolated_cli_pid(iso_home: &Path, pid: u32) {
         let marker = iso_home.join(".isolated_cli.pid");
         let content = format!("{}:{}\n", live.pid, live.start_seconds);
         let _ = atomic_write_0600(&marker, content.as_bytes());
+        if let Some(user_home) = iso_home.ancestors().nth(4) {
+            if let Ok(paths) = crate::storage::Paths::new(user_home) {
+                let store = StateStore::new(paths);
+                let lease_path = store.paths.watch().join("state/isolated-cli-leases.json");
+                let mut map = store
+                    .read_json(&lease_path, serde_json::json!({}))
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                if let Some(key) = iso_home.to_str() {
+                    map.insert(
+                        key.to_owned(),
+                        serde_json::Value::String(format!("{}:{}", live.pid, live.start_seconds)),
+                    );
+                    let _ = store.atomic_json(&lease_path, &serde_json::Value::Object(map));
+                }
+            }
+        }
     }
+}
+
+pub fn live_isolated_cli_profile_dirs(store: &StateStore) -> BTreeSet<PathBuf> {
+    let mut dirs = BTreeSet::new();
+    let lease_path = store.paths.watch().join("state/isolated-cli-leases.json");
+    if let Ok(serde_json::Value::Object(mut map)) = store.read_json(&lease_path, serde_json::json!({})) {
+        let before_len = map.len();
+        map.retain(|dir_str, val| {
+            let Some(stamp) = val.as_str() else {
+                return false;
+            };
+            let Some((pid_s, start_s)) = stamp.trim().split_once(':') else {
+                return false;
+            };
+            let (Ok(pid), Ok(start_secs)) = (pid_s.parse::<u32>(), start_s.parse::<u64>()) else {
+                return false;
+            };
+            let alive = agent_watch_system::inspect_process_identity(pid)
+                .is_some_and(|live| live.start_seconds == start_secs);
+            if alive {
+                dirs.insert(PathBuf::from(dir_str));
+            }
+            alive
+        });
+        if map.len() != before_len {
+            let _ = store.atomic_json(&lease_path, &serde_json::Value::Object(map));
+        }
+    }
+    let root = isolated_cli_profiles_root(store);
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let dir_path = entry.path();
+            let marker = dir_path.join(".isolated_cli.pid");
+            let Ok(raw) = fs::read_to_string(&marker) else {
+                continue;
+            };
+            let Some((pid_s, start_s)) = raw.trim().split_once(':') else {
+                continue;
+            };
+            let (Ok(pid), Ok(start_secs)) = (pid_s.parse::<u32>(), start_s.parse::<u64>()) else {
+                continue;
+            };
+            if agent_watch_system::inspect_process_identity(pid)
+                .is_some_and(|live| live.start_seconds == start_secs)
+            {
+                dirs.insert(dir_path);
+            } else {
+                let _ = fs::remove_file(&marker);
+            }
+        }
+    }
+    dirs
 }
 
 fn active_isolated_cli_pids(store: &StateStore) -> BTreeSet<u32> {
     let mut out = BTreeSet::new();
+    let lease_path = store.paths.watch().join("state/isolated-cli-leases.json");
+    if let Ok(serde_json::Value::Object(map)) = store.read_json(&lease_path, serde_json::json!({})) {
+        for val in map.values() {
+            if let Some((pid_s, start_s)) = val.as_str().and_then(|s| s.trim().split_once(':')) {
+                if let (Ok(pid), Ok(start_secs)) = (pid_s.parse::<u32>(), start_s.parse::<u64>()) {
+                    if agent_watch_system::inspect_process_identity(pid)
+                        .is_some_and(|live| live.start_seconds == start_secs)
+                    {
+                        out.insert(pid);
+                    }
+                }
+            }
+        }
+    }
     let root = isolated_cli_profiles_root(store);
     let Ok(entries) = fs::read_dir(&root) else {
         return out;
@@ -2983,6 +3067,27 @@ fn isolated_cli_home_dir(store: &StateStore, account_id: &str) -> PathBuf {
     isolated_cli_profiles_root(store).join(digest)
 }
 
+pub fn active_isolated_cli_profile_dir(store: &StateStore) -> Option<PathBuf> {
+    let doc = load_vault_readonly(store);
+    let active_id = doc.current_account_id.as_deref()?;
+    if active_id.trim().is_empty() {
+        return None;
+    }
+    Some(isolated_cli_home_dir(store, active_id))
+}
+
+pub fn isolated_cli_profile_dir_for_slot(store: &StateStore, slot: &str) -> Option<PathBuf> {
+    let clean = slot.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let doc = load_vault_readonly(store);
+    doc.accounts
+        .iter()
+        .find(|a| a.slot.trim().eq_ignore_ascii_case(clean) || a.id == clean)
+        .map(|a| isolated_cli_home_dir(store, &a.id))
+}
+
 fn legacy_isolated_cli_home_dir(store: &StateStore, account_id: &str) -> PathBuf {
     let digest = sha256(account_id.as_bytes());
     encrypted_vault::container_root(store)
@@ -3027,6 +3132,7 @@ fn prepare_isolated_cli_profile(
     let agy_cache = webcache_base.join("antigravity");
     let profiles_root = isolated_cli_profiles_root(store);
     let iso_home = isolated_cli_home_dir(store, &account.id);
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &iso_home);
     let gemini = iso_home.join(".gemini");
     let cli_profile = gemini.join("antigravity-cli");
 
@@ -3066,6 +3172,7 @@ fn remove_isolated_cli_tokens(store: &StateStore, account_id: &str) {
         isolated_cli_home_dir(store, account_id),
         legacy_isolated_cli_home_dir(store, account_id),
     ] {
+        crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &home_dir);
         let cli_profile = home_dir.join(".gemini/antigravity-cli");
         if fs::symlink_metadata(&cli_profile).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
             for name in [CLI_TOKEN_FILE, CLI_UNIFIED_TOKEN_FILE, CLI_UNIFIED_SESSION_FILE] {
@@ -3361,7 +3468,7 @@ fn build_cli_shell_command(
     let engine = resolve_watch_engine_exe(watch_home).ok_or_else(|| {
         agy_err(
             "watch_engine_unavailable",
-            "未找到受控启动引擎 watch-engine，拒绝在 Seatbelt 沙盒外直接启动 agy",
+            "未找到受控启动引擎 watch-engine，拒绝在 PF 内核受控链路外直接启动 agy",
         )
     })?;
     let extra_args = parse_safe_agy_extra_args(agy_binary, custom_command);
@@ -3699,7 +3806,7 @@ pub fn switch_account(
             st["copied_command"] = json!(cmd_str);
             st["client"] = json!("cli");
             st["message"] = json!(format!(
-                "已为槽位 {} ({}) 生成 Seatbelt 受控独立容器 agy 启动命令",
+                "已为槽位 {} ({}) 生成 PF 内核受控独立容器 agy 启动命令",
                 target_account.slot, target_account.email
             ));
             return Ok(st);
@@ -3955,7 +4062,7 @@ pub fn switch_account(
             st["client"] = json!(opts.client.as_str());
             st["launch_receipt"] = launch_receipt;
             st["message"] = json!(format!(
-                "已完成环境核验、切换至槽位 {} ({}) 并在 Seatbelt 受控网关中启动 {}",
+                "已完成环境核验、切换至槽位 {} ({}) 并在 PF 内核原生无沙箱保护下启动 {}",
                 target_account.slot,
                 target_account.email,
                 opts.client.display_name()
@@ -4079,14 +4186,7 @@ mod tests {
             resolve_isolated_cli_slot_from_env_home(&temp_home, Some(&iso_b)).as_deref(),
             Some("B")
         );
-        let denies = crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
-            agent_watch_core::processes::LaunchTarget::AntigravityCli,
-            false,
-            &temp_home,
-            Some("B"),
-        );
-        assert!(denies.contains(&iso_a.to_string_lossy().into_owned()));
-        assert!(!denies.contains(&iso_b.to_string_lossy().into_owned()));
+        let _ = iso_a;
 
         let _ = fs::remove_dir_all(&temp_home);
     }

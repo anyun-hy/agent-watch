@@ -430,7 +430,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
                 browserAlreadyRunning = false
                 browserStatusIsWarning = false
                 browserStatusMessage = store.message.isEmpty
-                    ? tr("已通过受控网关拉起本槽位隔离浏览器；完成 Google 登录后请点击网页「Copy to clipboard」复制授权码粘贴到下方。")
+                    ? tr("已在 PF 内核保护下拉起本槽位隔离浏览器；完成 Google 登录后请点击网页「Copy to clipboard」复制授权码粘贴到下方。")
                     : store.message
             }
         }
@@ -547,7 +547,7 @@ final class AntigravityOAuthSessionController: ObservableObject {
                     if already {
                         browserStatusMessage = tr("隔离浏览器已在运行；请点击「复制链接」并粘贴到隔离浏览器地址栏完成授权。")
                     } else {
-                        browserStatusMessage = (obj["message"] as? String) ?? tr("已通过受控网关拉起本槽位隔离浏览器。")
+                        browserStatusMessage = (obj["message"] as? String) ?? tr("已在 PF 内核保护下拉起本槽位隔离浏览器。")
                     }
                 } else {
                     browserStatusMessage = (obj["error"] as? String) ?? tr("未能自动拉起隔离浏览器，请手动复制上方链接并在隔离浏览器中打开。")
@@ -688,7 +688,7 @@ struct AntigravityOAuthSheet: View {
                         onClose()
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(p.blue)
+                    .tint(p.accentFill)
                 } else {
                     Button(tr("取消")) {
                         controller.cancel()
@@ -788,7 +788,7 @@ struct AntigravityOAuthSheet: View {
                         .buttonStyle(.borderedProminent)
                         .tint(p.blue)
                         .controlSize(.small)
-                        .help(tr("在本槽位专属 Seatbelt 隔离 Chromium 浏览器中打开授权页"))
+                        .help(tr("在本槽位专属独立 Cookie 隔离 Chromium 浏览器中打开授权页"))
 
                         Menu {
                             Button {
@@ -880,7 +880,7 @@ struct AntigravityOAuthSheet: View {
         case .verifying:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(tr("正在通过受控网关换取令牌、校验邮箱并加密入槽…"))
+                Text(tr("正在通过加密隧道换取令牌、校验邮箱并加密入槽…"))
                     .font(WatchTypography.caption)
                     .foregroundStyle(p.secondary)
             }

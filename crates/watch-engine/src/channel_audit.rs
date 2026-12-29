@@ -4,7 +4,7 @@ use agent_watch_core::{
     vpn::VpnObservation,
 };
 use agent_watch_runtime::{
-    audit_store::{AuditOptions, AuditStore, AuditSystem},
+    audit_store::{AuditStore, AuditSystem},
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer},
     channel_supervisor::AsyncAuditRequest,
     config_store::ConfigStore,
@@ -207,16 +207,11 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
             .to_owned();
         let controlled_network = host.network.clone();
         let (audit, egress_receipt) =
-            AuditStore::new(StateStore::new(paths)).collect_target_with_probe(
+            AuditStore::new(StateStore::new(paths)).collect_channel_recovery_with_probe(
                 &mut host,
                 &load_system_catalog(),
                 target,
-                AuditOptions {
-                    online: true,
-                    persist: false,
-                    launch: true,
-                },
-                move || controlled_network.fast_egress_via(Some(&proxy)),
+                move || controlled_network.fast_egress_for_controlled_upstream(&proxy),
             )?;
         let latest = config_store.load()?;
         if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
@@ -238,15 +233,10 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
         return Ok(json!({"audit": audit, "egress": egress}));
     }
     if kind == "audit" {
-        let audit = AuditStore::new(StateStore::new(paths)).collect_target(
+        let audit = AuditStore::new(StateStore::new(paths)).collect_channel_recovery(
             &mut host,
             &load_system_catalog(),
             target,
-            AuditOptions {
-                online: true,
-                persist: false,
-                launch: true,
-            },
         )?;
         let latest = config_store.load()?;
         if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
@@ -278,7 +268,7 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
     let proxy = input["proxy"]
         .as_str()
         .ok_or_else(|| CoreError::new("invalid_audit_request", "缺少受控出口"))?;
-    let receipt = host.network.fast_egress_via(Some(proxy));
+    let receipt = host.network.fast_egress_for_controlled_upstream(proxy);
     let current = ConfigStore {
         storage: host.storage.clone(),
     }
@@ -337,8 +327,7 @@ mod tests {
         };
         let enforcer = LocalTunnelEnforcer::new("exec-boot-1");
         enforcer.set_clock(move || now).unwrap();
-        enforcer.configure_seatbelt_backend(true, now).unwrap();
-        enforcer.set_interception_active(true, now).unwrap();
+        enforcer.activate_interception(now).unwrap();
         enforcer
             .apply_command(
                 &ChannelEnforcementCommand {
@@ -359,7 +348,7 @@ mod tests {
                         context_id: None,
                         baseline_ip: None,
                         members: vec![],
-                        backend: NetworkBackendKind::Seatbelt,
+                        backend: NetworkBackendKind::PfKernel,
                         vpn_epoch: Some(vpn_epoch.clone()),
                         coverage_scope: None,
                     },

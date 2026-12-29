@@ -450,7 +450,7 @@ fn unmanaged_session_state_surfaces_explicit_unprotected_warning_instead_of_veri
         "sampled_at": NOW,
         "reason": {
             "code": "unmanaged_existing_processes",
-            "detail": "检测到从外部直接启动的客户端进程，未纳入 Seatbelt 受控沙箱",
+            "detail": "检测到未经受控门禁核验的客户端进程，尚未完成 PF 内核双锚点保护核验",
         }
     });
     let out = receipt(&store, audit(), unmanaged_session, false).unwrap();
@@ -461,7 +461,7 @@ fn unmanaged_session_state_surfaces_explicit_unprotected_warning_instead_of_veri
         .find(|row| row["id"] == "guard")
         .unwrap();
     assert_eq!(guard["state"], json!("warn"));
-    assert_eq!(guard["current"], json!("外部启动 · 未纳入沙箱"));
+    assert_eq!(guard["current"], json!("外部启动 · 待门禁核验"));
     assert_eq!(out["policy_evaluation"]["ready"], json!(false));
     assert!(out["policy_evaluation"]["blocked"]
         .as_array()

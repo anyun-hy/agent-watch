@@ -122,11 +122,11 @@ final class FirstRunChecks: InitializationChecking {
                     return .approval(.init(
                         id: "runtime-install",
                         action: .runtimeInstall,
-                        title: "同步升级后台采集与 Seatbelt 网关",
-                        detail: "\(mismatch.summary) 只需输入一次管理员密码即可完成后台组件与网关的同步升级。",
+                        title: "同步升级后台采集与 PF 内核特权守护",
+                        detail: "\(mismatch.summary) 只需输入一次管理员密码即可完成后台组件与 PF 内核特权守护的同步升级。",
                         changes: [
                             "同步最新原生运行组件并重启后台采集任务（io.local.watchpanel.agent）",
-                            "通过一次 macOS 管理员授权同步更新本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件",
+                            "通过一次 macOS 管理员授权同步更新本地 PF 内核特权守护（io.local.watchpanel.gateway）与系统辅助组件",
                             "保留已授予的辅助功能授权、账号及配置；不修改 Claude / ChatGPT / TAG 配置"
                         ]
                     ))
@@ -134,11 +134,11 @@ final class FirstRunChecks: InitializationChecking {
                 return .approval(.init(
                     id: "runtime-install",
                     action: .runtimeInstall,
-                    title: "安装后台采集与 Seatbelt 网关",
-                    detail: "检测到这是首次从「应用程序」启动，需一次性安装自有后台采集任务与本地 Seatbelt 网关。全程只需输入一次管理员密码，后续环境配置与日常使用均无需重复输密码。",
+                    title: "安装后台采集与 PF 内核特权守护",
+                    detail: "检测到这是首次从「应用程序」启动，需一次性安装自有后台采集任务与本地 PF 内核特权守护。全程只需输入一次管理员密码，后续环境配置与日常使用均无需重复输密码。",
                     changes: [
                         "复制原生运行组件并注册后台采集任务（io.local.watchpanel.agent）",
-                        "通过一次 macOS 管理员授权安装并固定本地 Seatbelt 网关（io.local.watchpanel.gateway）与系统辅助组件",
+                        "通过一次 macOS 管理员授权安装并固定本地 PF 内核特权守护（io.local.watchpanel.gateway）与系统辅助组件",
                         "保留已授予的辅助功能授权、账号及配置；不修改 Claude / ChatGPT / TAG 配置"
                     ]
                 ))
@@ -323,7 +323,7 @@ final class FirstRunChecks: InitializationChecking {
                 guard parsed?["status"] as? String == "ok" else {
                     let message = (parsed?["error"] as? [String: Any])?["message"] as? String
                         ?? (parsed?["message"] as? String)
-                        ?? "后台采集与 Seatbelt 网关安装未确认，请重试。"
+                        ?? "后台守护与 PF 特权网关安装未确认，请重试。"
                     return .failed(code: "runtime_install_failed", detail: message)
                 }
             } catch {
@@ -813,12 +813,7 @@ enum InitializationEnvironmentGate {
         let required: Set<String> = ["proxy", "tun", "egress", "ip_history", "timezone", "locale", "ipv6",
                                      "dns", "stun", "guard", "routing", "language", "asn", "reachability"]
         let optionalExtras: Set<String> = ["chatgpt_reachability", "location", "browser_location"]
-        var mandatory: Set<String> = ["proxy", "egress", "timezone", "locale", "guard", "reachability"]
-        let isManagedVpn = (settings["vpn_source_mode"] as? String) == "managed"
-        let relayViaHost = ((settings["managed_vpn"] as? [String: Any])?["relay_via_host_vpn"] as? Bool) == true
-        if !isManagedVpn || relayViaHost {
-            mandatory.insert("tun")
-        }
+        var mandatory: Set<String> = ["proxy", "tun", "egress", "timezone", "locale", "guard", "reachability"]
         // DNS and STUN rows are required only when their probes are explicitly
         // requested (require_dns / require_stun). Backend audit marks them
         // `required=false` otherwise; hardcoding them here would reject a valid

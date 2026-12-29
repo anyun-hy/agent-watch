@@ -140,7 +140,10 @@ enum AIProcessInventory {
         #if PROCESS_HELPER
         let uiLang = ProcessInfo.processInfo.environment["CW_UI_LANG"] ?? "zh-Hans"
         #else
-        let uiLang = WatchDisplayPreferences.shared.effectiveLanguage.rawValue
+        let uiLang = UserDefaults.standard.string(forKey: "watch.ui.language")
+            .flatMap { $0.isEmpty || $0 == "system" ? nil : $0 }
+            ?? ProcessInfo.processInfo.environment["CW_UI_LANG"]
+            ?? "zh-Hans"
         #endif
         task.environment = [
             "HOME": home,

@@ -876,6 +876,7 @@ struct Cache {
 pub struct NetworkClient<T: Transport> {
     transport: Arc<T>,
     proxy: Option<String>,
+    controlled_interface: Option<String>,
     timeout: Duration,
     connect_timeout: Option<Duration>,
     force_refresh: bool,
@@ -887,6 +888,7 @@ impl<T: Transport> Clone for NetworkClient<T> {
         Self {
             transport: self.transport.clone(),
             proxy: self.proxy.clone(),
+            controlled_interface: self.controlled_interface.clone(),
             timeout: self.timeout,
             connect_timeout: self.connect_timeout,
             force_refresh: self.force_refresh,
@@ -900,6 +902,30 @@ impl<T: Transport> NetworkClient<T> {
     /// and separate from Claude/API reachability probes.
     pub fn fast_egress(&self) -> Receipt {
         self.fast_egress_via(None)
+    }
+    pub fn fast_egress_for_controlled_upstream(&self, endpoint: &str) -> Receipt {
+        let ep = endpoint.trim();
+        if let Some(utun) = ep.strip_prefix("tun://") {
+            let direct = self.fast_egress_overseas_direct();
+            if direct.status == "complete" {
+                return direct;
+            }
+            if let Some(via_broker) = broker_privileged_egress_receipt(None, Some(utun.trim())) {
+                return via_broker;
+            }
+            direct
+        } else {
+            let via_proxy = self.fast_egress_via(Some(ep));
+            if via_proxy.status == "complete" {
+                return via_proxy;
+            }
+            if let Some(port) = parse_loopback_proxy_port(ep) {
+                if let Some(via_broker) = broker_privileged_egress_receipt(Some(port), None) {
+                    return via_broker;
+                }
+            }
+            via_proxy
+        }
     }
     pub fn fast_egress_via(&self, proxy: Option<&str>) -> Receipt {
         if proxy.is_some_and(|v| !valid_loopback_proxy(v)) {
@@ -1012,6 +1038,181 @@ impl<T: Transport> NetworkClient<T> {
         }
         last
     }
+}
+
+fn parse_loopback_proxy_port(raw: &str) -> Option<u16> {
+    let without_scheme = raw
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| raw.trim().strip_prefix("https://"))?;
+    let authority = without_scheme.split('/').next()?;
+    let (host, port_s) = authority.rsplit_once(':')?;
+    let host_clean = host.trim_matches(['[', ']']);
+    if !matches!(host_clean, "127.0.0.1" | "localhost" | "::1") {
+        return None;
+    }
+    port_s.parse::<u16>().ok().filter(|&p| p > 0)
+}
+
+fn broker_privileged_egress_receipt(
+    proxy_port: Option<u16>,
+    interface: Option<&str>,
+) -> Option<Receipt> {
+    let started = now();
+    let resp = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+        &agent_watch_system::pf_broker::GatewayTunRequest::ProbeEgress {
+            proxy_port,
+            interface: interface.filter(|s| !s.is_empty()).map(str::to_owned),
+        },
+    )
+    .ok()?;
+    if !resp.ok {
+        return None;
+    }
+    let raw = resp.detail?;
+    let finished = now();
+    let mut parsed = parse_direct_egress_payload(FAST_EGRESS_URL, &raw, finished)?;
+    if let Some(ref geo_str) = resp.geo_json {
+        if let Ok(geo_val) = serde_json::from_str::<Value>(geo_str) {
+            if geo_val.is_object() {
+                parsed["broker_geoip"] = geo_val;
+            }
+        }
+    }
+    Some(Receipt {
+        kind: "trace".into(),
+        query: String::new(),
+        source_url: FAST_EGRESS_URL.into(),
+        queried_at: started,
+        finished_at: finished,
+        status: "complete".into(),
+        http_status: Some(200),
+        raw,
+        data: Some(parsed),
+        error: None,
+        context_id: None,
+        measurement_at: Some(finished),
+        response_headers: HashMap::new(),
+        transport: "Privileged Broker Egress Probe".into(),
+        cache_state: "miss".into(),
+        cache_age: None,
+        retry_after: None,
+        last_good: None,
+    })
+}
+
+pub fn broker_geoip_receipt_from_egress(egress: &Receipt, expected_ip: &str) -> Option<Receipt> {
+    if expected_ip.is_empty() || egress.transport != "Privileged Broker Egress Probe" {
+        return None;
+    }
+    let geo_obj = egress.data.as_ref()?.get("broker_geoip")?.clone();
+    if !geo_obj.is_object() {
+        return None;
+    }
+    let raw = serde_json::to_string(&geo_obj).ok()?;
+    Some(Receipt {
+        kind: "geoip".into(),
+        query: expected_ip.to_string(),
+        source_url: format!("https://ipinfo.io/{expected_ip}/json"),
+        queried_at: egress.queried_at,
+        finished_at: egress.finished_at,
+        status: "complete".into(),
+        http_status: Some(200),
+        raw,
+        data: Some(geo_obj),
+        error: None,
+        context_id: None,
+        measurement_at: Some(egress.finished_at),
+        response_headers: HashMap::new(),
+        transport: "Privileged Broker GeoIP Probe".into(),
+        cache_state: "miss".into(),
+        cache_age: None,
+        retry_after: None,
+        last_good: None,
+    })
+}
+
+pub fn broker_privileged_dns_echo_probe(
+    proxy_port: Option<u16>,
+    interface: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    if proxy_port.is_none() && interface.filter(|s| !s.is_empty()).is_none() {
+        return None;
+    }
+    let resp = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+        &agent_watch_system::pf_broker::GatewayTunRequest::ProbeDnsEcho {
+            proxy_port,
+            interface: interface.filter(|s| !s.is_empty()).map(str::to_owned),
+        },
+    )
+    .ok()?;
+    if !resp.ok {
+        return None;
+    }
+    let raw = resp.detail?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    let resolver_ip = parsed
+        .get("resolver_ip")
+        .and_then(Value::as_str)
+        .and_then(agent_watch_core::network::public_unicast)?;
+    let resolver_country = parsed
+        .get("resolver_country")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_uppercase()));
+    Some((resolver_ip, resolver_country))
+}
+
+fn broker_privileged_service_probe_receipt(
+    kind: &str,
+    url: &str,
+    proxy_port: Option<u16>,
+    interface: Option<&str>,
+) -> Option<Receipt> {
+    if proxy_port.is_none() && interface.filter(|s| !s.is_empty()).is_none() {
+        return None;
+    }
+    let started = now();
+    let resp = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+        &agent_watch_system::pf_broker::GatewayTunRequest::ProbeServiceStatus {
+            url: url.to_string(),
+            proxy_port,
+            interface: interface.filter(|s| !s.is_empty()).map(str::to_owned),
+        },
+    )
+    .ok()?;
+    if !resp.ok {
+        return None;
+    }
+    let code = resp.http_status?;
+    let finished = now();
+    let mut response_headers = HashMap::new();
+    if let Some(cf) = resp.cf_mitigated.filter(|s| !s.is_empty()) {
+        response_headers.insert("cf-mitigated".into(), cf);
+    }
+    Some(Receipt {
+        kind: kind.into(),
+        query: String::new(),
+        source_url: url.to_string(),
+        queried_at: started,
+        finished_at: finished,
+        status: if code == 200 { "complete" } else { "error" }.into(),
+        http_status: Some(code),
+        raw: resp.detail.unwrap_or_default(),
+        data: None,
+        error: (code != 200).then(|| format!("HTTP {code}")),
+        context_id: None,
+        measurement_at: Some(finished),
+        response_headers,
+        transport: "Privileged Broker Service Probe".into(),
+        cache_state: "miss".into(),
+        cache_age: None,
+        retry_after: None,
+        last_good: None,
+    })
+}
+
+impl<T: Transport> NetworkClient<T> {
 
     /// Parallel Happy-Eyeballs direct host egress probe (`30~80ms` on Mainland China direct networks
     /// and `15~45ms` overseas) used ONLY when all external VPNs are confirmed off (`DirectHost`).
@@ -1133,6 +1334,7 @@ impl<T: Transport> NetworkClient<T> {
         Ok(Self {
             transport,
             proxy,
+            controlled_interface: None,
             timeout: Duration::from_secs(16),
             connect_timeout: Some(Duration::from_secs(5)),
             force_refresh: false,
@@ -1146,6 +1348,14 @@ impl<T: Transport> NetworkClient<T> {
     pub fn with_state_store(mut self, storage: StateStore) -> Self {
         self.storage = Some(storage);
         self
+    }
+
+    pub fn with_controlled_interface(&self, interface: Option<String>) -> Self {
+        let mut next = self.clone();
+        next.controlled_interface = interface
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        next
     }
 
     pub fn with_proxy(&self, proxy: Option<String>) -> Self {
@@ -1953,15 +2163,48 @@ impl<T: Transport> NetworkClient<T> {
         self.request_limited("ai_probe", "", url.into(), 32 * 1024)
     }
     fn request_service_probe(&self, kind: &str, url: &str, max_body: usize) -> Receipt {
+        let proxy_port = self
+            .proxy
+            .as_deref()
+            .and_then(parse_loopback_proxy_port);
+        let has_broker_route = proxy_port.is_some()
+            || self
+                .controlled_interface
+                .as_deref()
+                .is_some_and(|u| !u.is_empty());
+        let first_timeout = if has_broker_route {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_secs(12)
+        };
+        let first_connect = if has_broker_route {
+            Duration::from_millis(2500)
+        } else {
+            Duration::from_secs(9)
+        };
         let client = self
             .clone()
-            .with_timeout(Duration::from_secs(12))
-            .with_connect_timeout(Duration::from_secs(9));
-        let first = client.request_limited(kind, "", url.into(), max_body);
-        if first.status == "timeout" && client.proxy.is_some() {
-            return client.request_limited(kind, "", url.into(), max_body);
+            .with_timeout(first_timeout)
+            .with_connect_timeout(first_connect);
+        let mut result = client.request_limited(kind, "", url.into(), max_body);
+        if result.http_status.is_none() && has_broker_route {
+            if let Some(via_broker) = broker_privileged_service_probe_receipt(
+                kind,
+                url,
+                proxy_port,
+                client.controlled_interface.as_deref(),
+            ) {
+                return via_broker;
+            }
         }
-        first
+        if result.status == "timeout" && client.proxy.is_some() {
+            let retry_client = self
+                .clone()
+                .with_timeout(Duration::from_secs(10))
+                .with_connect_timeout(Duration::from_secs(7));
+            result = retry_client.request_limited(kind, "", url.into(), max_body);
+        }
+        result
     }
 
     pub fn service_metadata(&self, service: &str) -> Receipt {

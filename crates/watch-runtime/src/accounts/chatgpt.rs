@@ -265,6 +265,7 @@ impl Profile {
         };
         let secondary_root = secondary_root_for_slot(store, slot);
         if let Some(ref root) = secondary_root {
+            crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, root);
             store.private_dir(&root.join("codex"))?;
             store.private_dir(&root.join("user-data"))?;
         }
@@ -568,7 +569,10 @@ fn old_profile_occupied(store: &StateStore, physical: Slot) -> Result<bool> {
             store.paths.home.join("Library/Application Support/ChatGPT"),
             store.paths.home.join("Library/Application Support/Codex"),
         ],
-        Some(root) => vec![root.join("codex"), root.join("user-data")],
+        Some(root) => {
+            crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &root);
+            vec![root.join("codex"), root.join("user-data")]
+        }
     };
     for path in directories {
         if directory_has_data(store, &path)? {
@@ -672,6 +676,7 @@ pub(crate) fn clear_legacy_slot_unlocked(
     }
     if !is_active {
         if let Some(sec) = secondary_root_for_slot(store, target) {
+            crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &sec);
             if store.guarded(&sec).is_ok() && sec.exists() {
                 crate::encrypted_vault::scrub_and_remove_tree(&sec);
                 had_legacy = true;

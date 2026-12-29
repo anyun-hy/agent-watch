@@ -306,25 +306,13 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let saved = config_store.set_managed_vpn_relay_via_host_vpn(relay_via_host)?;
             native::notify_channel_update();
             let active_phys = managed_vpn::detect_active_physical_interface();
-            let active_relay = managed_vpn::detect_active_host_relay_summary(&storage);
-            let msg = if relay_via_host {
-                match active_relay {
-                    Some(ref target) => {
-                        format!("已切换为「借道本机前置隧道（已对接 {target}）」。")
-                    }
-                    None => {
-                        "已切换为「借道本机前置隧道」；当前尚未检测到外部 VPN 运行，请先启动外部前置 VPN（已阻断网卡直连）。".to_string()
-                    }
-                }
-            } else {
-                format!(
-                    "已切换为「直走硬件网卡{}单跳直出（绕开外置 TUN 零套娃）」。",
-                    active_phys
-                        .as_deref()
-                        .map(|i| format!(" ({i}) "))
-                        .unwrap_or_else(|| " ".into())
-                )
-            };
+            let msg = format!(
+                "已切换为「直走硬件网卡{}单跳直出（绕开外置 TUN 零套娃）」。",
+                active_phys
+                    .as_deref()
+                    .map(|i| format!(" ({i}) "))
+                    .unwrap_or_else(|| " ".into())
+            );
             Ok(Some(json!({
                 "status": "ok",
                 "managed_config": saved.managed_vpn,

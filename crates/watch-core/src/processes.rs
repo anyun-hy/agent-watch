@@ -82,7 +82,7 @@ pub fn is_watch_runtime_executable(executable: &str, runtime: &std::path::Path) 
     let executable = std::path::Path::new(executable);
     executable.parent() == Some(runtime)
         && matches!(executable.file_name().and_then(std::ffi::OsStr::to_str),
-            Some("watch-engine" | "watch-native-observer" | "watch-process-control" | "watch-sandbox-launcher"))
+            Some("watch-engine" | "watch-native-observer" | "watch-process-control"))
 }
 
 impl LaunchTarget {

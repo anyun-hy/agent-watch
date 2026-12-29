@@ -1,5 +1,6 @@
 //! Narrow, safe OS boundary. Runtime policy and state machines remain unsafe-free.
 pub mod network_events;
+pub mod pf_broker;
 pub mod process_events;
 pub mod launchd_gateway;
 pub mod application_locations;
@@ -192,7 +193,7 @@ fn send_bound_signal(expected: &ProcessKernelIdentity, signal: i32) -> BoundSign
         return BoundSignalResult::IdentityChanged;
     }
     if bound_lifetime_exited(expected) { return BoundSignalResult::AlreadyExited; }
-    let same = inspect_process_identity(expected.pid)
+    let same = inspect_own_uid_process_identity(expected.pid)
         .or_else(|| {
             inspect_unlinked_process_identity(
                 expected.pid,
@@ -412,6 +413,22 @@ pub fn inspect_process_identity(pid: u32) -> Option<ProcessKernelIdentity> {
     }
 }
 
+/// Inspects a live process owned by `effective_uid()`. When called by the root
+/// privileged broker (`effective_uid() == 0`), permits inspecting root-owned
+/// children (`uid == 0`) such as `watch-vpn-core`, while preserving the strict
+/// `uid != 0` rejection for all unprivileged callers.
+pub fn inspect_own_uid_process_identity(pid: u32) -> Option<ProcessKernelIdentity> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::inspect_own_uid_process(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Locale-independent `ps lstart` representation of an already verified birth
 /// time. Formatting does not discover processes or establish an identity.
 pub fn process_start_stamp(seconds: u64) -> Option<String> {
@@ -535,8 +552,38 @@ pub fn apply_macos_seatbelt_profile(profile_sbpl: &str) -> std::result::Result<(
 }
 
 pub fn sha256_file_hex(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(sha256_bytes_hex(&bytes))
+    use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_HASHABLE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    let mut file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_HASHABLE_FILE_BYTES {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > MAX_HASHABLE_FILE_BYTES {
+                    return None;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn sha256_bytes_hex(data: &[u8]) -> String {
@@ -993,6 +1040,18 @@ mod macos {
     }
 
     pub fn inspect_process(pid: u32) -> Option<super::ProcessKernelIdentity> {
+        inspect_process_inner(pid, false)
+    }
+
+    pub fn inspect_own_uid_process(pid: u32) -> Option<super::ProcessKernelIdentity> {
+        let euid = super::effective_uid();
+        inspect_process_inner(pid, euid == 0).filter(|id| id.uid == euid)
+    }
+
+    fn inspect_process_inner(
+        pid: u32,
+        allow_root_uid: bool,
+    ) -> Option<super::ProcessKernelIdentity> {
         let before = raw_process_token(pid)?;
         unsafe {
             let mut info: libc::proc_bsdinfo = std::mem::zeroed();
@@ -1007,7 +1066,10 @@ mod macos {
             {
                 return None;
             }
-            if info.pbi_uid == 0 || before[1] != info.pbi_uid || before[5] != pid {
+            if (!allow_root_uid && info.pbi_uid == 0)
+                || before[1] != info.pbi_uid
+                || before[5] != pid
+            {
                 return None;
             }
             let mut path = [0i8; 4096];

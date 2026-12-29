@@ -11,7 +11,7 @@ struct MonitorPublications: OptionSet {
     static let files: [String: Self] = [
         "state/runtime-snapshot.json": .snapshot,
         "state/channel-supervision.json": .snapshot,
-        "state/managed-vpn-runtime.json": .snapshot,
+        "state/managed-vpn-state.json": .snapshot,
         "switcher/ip-history.json": .snapshot,
         "state/guard-service-heartbeat.json": .service,
         "switcher/guard-heartbeat.json": .service,

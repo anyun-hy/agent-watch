@@ -171,20 +171,20 @@ final class WatchThemePreferences: ObservableObject, @unchecked Sendable {
 struct Palette: Equatable {
     let dark: Bool
 
-    /// Pure unified page canvas (`#FFFFFF` light / `#131316` dark) contrasting cleanly against the vibrancy sidebar.
-    var background: Color { color(0x131316, 0xFFFFFF) }
+    /// Low-glare cool slate-white page canvas (`#F5F7FA` light / `#111215` dark) letting pure `#FFFFFF` cards float cleanly without harsh borders.
+    var background: Color { color(0x111215, 0xF5F7FA) }
 
     /// Translucent sidebar fallback (live sidebar uses native macOS vibrancy/glass).
-    var sidebar: Color { dark ? Color(red: 0.149, green: 0.149, blue: 0.169, opacity: 0.78) : Color(red: 0.988, green: 0.988, blue: 0.996, opacity: 0.78) }
+    var sidebar: Color { dark ? Color(red: 0.141, green: 0.145, blue: 0.165, opacity: 0.80) : Color(red: 0.965, green: 0.973, blue: 0.988, opacity: 0.82) }
 
-    /// Pure solid content cards (`#FFFFFF` light / `#1D1D20` dark).
-    var surface: Color { color(0x1D1D20, 0xFFFFFF) }
+    /// Pure solid primary content cards (`#FFFFFF` light / `#1C1E22` dark).
+    var surface: Color { color(0x1C1E22, 0xFFFFFF) }
 
-    /// Subtle recessed cool-grey tray (`#F5F7FB` light / `#18191D` dark) for multi-card containers so `#FFFFFF` inner slot cards pop cleanly.
-    var containerTray: Color { color(0x18191D, 0xF5F7FB) }
+    /// Subtle recessed cool-slate tray (`#EEF2F7` light / `#16181C` dark) for multi-card workspaces.
+    var containerTray: Color { color(0x16181C, 0xEEF2F7) }
 
-    /// Crisp Apple cool-grey nested fill (`#EEF1F6` light / `#25262B` dark) for inner telemetry wells, tracks, and summary rows.
-    var elevated: Color { color(0x25262B, 0xEEF1F6) }
+    /// Soft cool-grey nested fill (`#F3F5F9` light / `#24272D` dark) for inner telemetry wells, tracks, and summary rows.
+    var elevated: Color { color(0x24272D, 0xF3F5F9) }
 
     /// Low-alpha control track / hover / input fill.
     var controlFill: Color {
@@ -205,26 +205,28 @@ struct Palette: Equatable {
     /// Unified solid surface for the topology card (eliminates muddy blue-grey tint slab).
     var graphBackground: Color { surface }
 
-    /// Crisp slate hairline (`0.8pt`, clearly defining white cards on pure white canvas).
+    /// Refined slate hairline (`0.8pt`, subtle on `#F5F7FA` canvas without harsh boxiness).
     var border: Color {
-        dark ? Color.white.opacity(0.12)
-             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.15)
+        dark ? Color.white.opacity(0.11)
+             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.09)
     }
 
     var borderStrong: Color {
-        dark ? Color.white.opacity(0.22)
-             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.25)
+        dark ? Color.white.opacity(0.20)
+             : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.18)
     }
 
-    var text: Color { color(0xF5F5F7, 0x1D1D1F) }
-    var secondary: Color { color(0xA3A3AA, 0x525259) }
-    var tertiary: Color { color(0x8E8E95, 0x6A6A72) }
+    var text: Color { color(0xF5F5F7, 0x0F172A) }
+    var secondary: Color { color(0xA3A6B0, 0x475569) }
+    var tertiary: Color { color(0x8E929C, 0x5E6C80) }
 
     var mint: Color { color(0x34D399, 0x047857) }
     var mintIndicator: Color { color(0x34D399, 0x10B981) }
+    var mintFill: Color { color(0x047857, 0x047857) }
     var blue: Color { color(0x38BDF8, 0x0369A1) }
-    var accentFill: Color { color(0x0284C7, 0x0369A1) }
+    var accentFill: Color { color(0x0273B0, 0x0369A1) }
     var amber: Color { color(0xFF9F0A, 0xB45309) }
+    var amberFill: Color { color(0xB45309, 0xB45309) }
     var red: Color { color(0xFF453A, 0xD70015) }
     var purple: Color { color(0xBF5AF2, 0x6D28D9) }
     var teal: Color { color(0x64D2FF, 0x0E7490) }
@@ -270,8 +272,8 @@ struct Surface<Content: View>: View {
 }
 
 extension View {
-    /// Unified Apple macOS card surface on pure white / dark canvas: opaque surface, continuous corners,
-    /// crisp `0.8pt` outline, and balanced ambient lift shadow.
+    /// Unified Apple macOS card surface on cool-slate / dark canvas: opaque surface, continuous corners,
+    /// subtle `0.75pt` outline, and soft ambient lift shadow.
     func watchCardSurface(_ p: Palette, cornerRadius: CGFloat = 16, fill: Color? = nil) -> some View {
         self
             .background(fill ?? p.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -279,13 +281,13 @@ extension View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         p.dark
-                            ? Color.white.opacity(0.11)
-                            : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.15),
-                        lineWidth: 0.8
+                            ? Color.white.opacity(0.10)
+                            : Color(red: 15/255, green: 23/255, blue: 42/255, opacity: 0.085),
+                        lineWidth: 0.75
                     )
             }
-            .shadow(color: Color.black.opacity(p.dark ? 0.36 : 0.036), radius: 1.5, x: 0, y: 1)
-            .shadow(color: Color.black.opacity(p.dark ? 0.24 : 0.046), radius: 9, x: 0, y: 3)
+            .shadow(color: Color.black.opacity(p.dark ? 0.34 : 0.028), radius: 1.5, x: 0, y: 1)
+            .shadow(color: Color.black.opacity(p.dark ? 0.22 : 0.038), radius: 8, x: 0, y: 2.5)
     }
 }
 
@@ -391,9 +393,9 @@ struct PlanTierBadge: View {
             case .pro, .team:
                 return .white
             case .starter:
-                return p.dark ? Palette.hex(0xFCA5A5) : Palette.hex(0xDC2626)
+                return p.dark ? Palette.hex(0xFECACA) : Palette.hex(0xB91C1C)
             case .standard:
-                return p.dark ? Palette.hex(0xCBD5E1) : Palette.hex(0x475569)
+                return p.dark ? Palette.hex(0xE2E8F0) : Palette.hex(0x334155)
             }
         }()
         let bg: Color = {
@@ -401,13 +403,13 @@ struct PlanTierBadge: View {
             case .ultra:
                 return Palette.hex(0xF59E0B)
             case .pro:
-                return p.dark ? Palette.hex(0x0284C7) : Palette.hex(0x0369A1)
+                return p.accentFill
             case .starter:
-                return p.dark ? Palette.hex(0x7F1D1D).opacity(0.62) : Palette.hex(0xFEE2E2)
+                return p.dark ? Palette.hex(0x7F1D1D) : Palette.hex(0xFEE2E2)
             case .team:
-                return Palette.hex(0x0D9488)
+                return Palette.hex(0x0F766E)
             case .standard:
-                return p.dark ? Color.white.opacity(0.12) : Palette.hex(0xE2E8F0)
+                return p.dark ? Color.white.opacity(0.14) : Palette.hex(0xE2E8F0)
             }
         }()
         let stroke: Color = {
@@ -415,11 +417,11 @@ struct PlanTierBadge: View {
             case .ultra:
                 return Palette.hex(0xD97706).opacity(0.55)
             case .pro:
-                return Palette.hex(0x0369A1).opacity(0.45)
+                return p.accentFill.opacity(0.45)
             case .starter:
                 return (p.dark ? Palette.hex(0xF87171) : Palette.hex(0xFCA5A5)).opacity(0.65)
             case .team:
-                return Palette.hex(0x0F766E).opacity(0.45)
+                return Palette.hex(0x0D9488).opacity(0.45)
             case .standard:
                 return p.dark ? Color.white.opacity(0.22) : Palette.hex(0xCBD5E1)
             }
@@ -504,27 +506,30 @@ struct WatchSoftAccentButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let activeHover = hovered && isEnabled
-        let fg = p.dark ? Palette.hex(0x38BDF8) : Palette.hex(0x0369A1)
-        let bg = p.dark
-            ? Palette.hex(0x0EA5E9).opacity(activeHover ? 0.24 : 0.14)
-            : Palette.hex(0x0284C7).opacity(activeHover ? 0.18 : 0.11)
-        let stroke = p.dark
-            ? Palette.hex(0x38BDF8).opacity(activeHover ? 0.44 : 0.28)
-            : Palette.hex(0x0284C7).opacity(activeHover ? 0.40 : 0.26)
+        let fg: Color = activeHover
+            ? (p.dark ? Palette.hex(0x38BDF8) : Palette.hex(0x0369A1))
+            : p.text
+        let bg: Color = activeHover
+            ? (p.dark ? Palette.hex(0x0EA5E9).opacity(0.20) : Palette.hex(0x0284C7).opacity(0.10))
+            : p.elevated
+        let stroke: Color = activeHover
+            ? (p.dark ? Palette.hex(0x38BDF8).opacity(0.42) : Palette.hex(0x0284C7).opacity(0.34))
+            : p.borderStrong
 
         configuration.label
             .foregroundStyle(fg)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .frame(minHeight: 22)
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 3.5)
+            .frame(minHeight: 23)
             .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(stroke, lineWidth: 0.8)
+                    .strokeBorder(stroke, lineWidth: 0.75)
             )
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.45)
             .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.985 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: activeHover)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
             .onHover { hovered = $0 }
     }

@@ -272,6 +272,56 @@ fn install_verified_app(
             "已校验的更新应用目录缺失",
         ));
     }
+    if agent_watch_runtime::pf_enforcer::is_real_process_user_home(&paths.home) {
+        let mut active_labels = std::collections::BTreeSet::new();
+        if let Ok(runner) = super::runtime::runner() {
+            let mut sampler =
+                agent_watch_runtime::sampler::Sampler::new(runner, paths.clone());
+            if let Ok(round) = sampler.processes() {
+                for target in agent_watch_runtime::process_exit::classified_roots(&round) {
+                    if let Some(fam) =
+                        agent_watch_core::policy::PolicyCatalog::family_for(target.kind.provider())
+                    {
+                        let label = match fam.id {
+                            "claude" => "Claude",
+                            "openai" => "ChatGPT / Codex",
+                            "antigravity" => "Antigravity",
+                            other => other,
+                        };
+                        active_labels.insert(format!("{label} (PID {})", target.identity.pid));
+                    }
+                }
+            }
+        }
+        let (browser_tokens, _) =
+            agent_watch_runtime::controlled_browser::active_pf_slot_browser_tokens_and_profiles(
+                storage,
+            );
+        for (_, toks) in browser_tokens {
+            if let Some(tok) = toks.first() {
+                active_labels.insert(format!("受控隔离浏览器 (PID {})", tok.pid));
+            }
+        }
+        if !active_labels.is_empty() {
+            let joined = active_labels.into_iter().collect::<Vec<_>>().join("、");
+            let msg = format!(
+                "检测到受控 AI 客户端仍在运行（{joined}）；为防止原地升级期间卸载 PF 内核锁造成直连裸奔，请先退出相关客户端后再点击「立即重启软件」完成升级"
+            );
+            record_update_progress(
+                storage,
+                &json!({
+                    "schema": 1,
+                    "phase": "staged",
+                    "percent": 100,
+                    "stage_dir": stage_dir.display().to_string(),
+                    "error_code": "running_ai_blocks_update",
+                    "updated_at": native::now(),
+                    "message": msg,
+                }),
+            );
+            return Err(CoreError::new("running_ai_blocks_update", &msg));
+        }
+    }
     let installed_app = PathBuf::from("/Applications").join(APP_NAME);
     let mut lifecycle = AppLifecycle {
         paths: LifecyclePaths {

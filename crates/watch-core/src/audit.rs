@@ -381,15 +381,25 @@ pub fn evaluate_target(
             )
         }
     } else if managed_vpn_mode {
-        (
-            if text(local, "proxy") == "ok" {
-                "ok"
-            } else {
-                "unknown"
-            },
-            "独立内置 VPN 经受控沙盒专属本地隧道出站，无需系统 TUN 网卡（不影响本机 VPN）".to_string(),
-            false,
-        )
+        if text(local, "tun") == "ok" && text(local, "proxy") == "ok" {
+            (
+                "ok",
+                "独立内置 VPN 原生 Root TUN 虚拟网卡已就绪（内核 PF 双锚点护航）".to_string(),
+                true,
+            )
+        } else if text(local, "tun") == "fail" {
+            (
+                "fail",
+                "独立内置 VPN 原生 Root TUN 尚未就绪或与外部 TUN 冲突".to_string(),
+                true,
+            )
+        } else {
+            (
+                "unknown",
+                "正在核验独立内置 VPN 原生 Root TUN 虚拟网卡与出口连通状态".to_string(),
+                true,
+            )
+        }
     } else {
         (
             text(local, "tun"),
@@ -759,32 +769,20 @@ pub fn evaluate_target(
     } else {
         BTreeSet::from([address.clone()])
     };
-    let all_stun_blocked_clean = stun["observations"]
-        .as_array()
-        .is_some_and(|rows| {
-            !rows.is_empty()
-                && rows.iter().all(|v| {
-                    v.is_object() && matches!(text(v, "status"), "timeout" | "network_error")
-                })
-        });
-    let managed_stun_isolated =
-        managed_vpn_mode || stun["managed_sandbox_blocked"] == true;
-    let (stun_state, stun_detail, sampled, observations, stun_required) = if managed_stun_isolated {
-        (
-            if text(local, "proxy") == "ok" && !reference.is_empty() {
-                "ok"
-            } else {
-                "unknown"
-            },
-            "独立内置 VPN 受控沙箱已强制阻断直连 UDP/STUN（零公网暴露）".to_string(),
-            p::number(&stun["finished_at"]).or(Some(now)),
-            json!([]),
-            false,
-        )
-    } else {
-        // Any observed public candidate outside the verified HTTP egress fails closed.
-        // When HTTP egress is verified and every STUN server timed out / failed at transport
-        // (0 public UDP candidates exposed because upstream disabled UDP), treat as zero-leak `ok`.
+    let all_stun_blocked_clean = observed_candidates.is_empty()
+        && (stun["status"] == "budget_exhausted"
+            || stun["observations"].as_array().is_some_and(|rows| {
+                !rows.is_empty()
+                    && rows.iter().all(|v| {
+                        v.is_object()
+                            && matches!(
+                                text(v, "status"),
+                                "timeout" | "network_error" | "budget_exhausted"
+                            )
+                    })
+            }));
+    let _ = managed_vpn_mode;
+    let (stun_state, stun_detail, sampled, observations, stun_required) = {
         let state = if reference.is_empty() {
             "unknown"
         } else if !observed_candidates.is_subset(&reference) {
@@ -819,7 +817,12 @@ pub fn evaluate_target(
         } else {
             "unknown"
         }
-    } else if truthy(&local["guard"]) {
+    } else if truthy(&local["guard"])
+        || (local["channel_recovery_active"] == true
+            && local["guard_state"] != "disabled"
+            && local["guard_backend_healthy"] == true
+            && local["guard_backend_native"] == true)
+    {
         "ok"
     } else if local["guard_state"] == "disabled" {
         "fail"
@@ -1136,7 +1139,7 @@ mod managed_vpn_audit_tests {
     use crate::vpn_profile::VpnSourceMode;
 
     #[test]
-    fn managed_vpn_mode_passes_preflight_without_host_tun_and_blocks_when_tunnel_down() {
+    fn managed_vpn_mode_requires_verified_root_tun_and_blocks_when_tunnel_down() {
         let mut cfg = Config::default_for_new_install();
         cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
         cfg.require_ipv6_off = false;
@@ -1151,7 +1154,7 @@ mod managed_vpn_audit_tests {
             "mode": "managed-vpn",
             "proxy": "ok",
             "proxy_detail": "独立内置 VPN 运行中（UK Test）",
-            "tun": "not_required",
+            "tun": "ok",
             "rules": {"state": "ok", "detail": "单节点强制出站"},
             "timezone": "Europe/London",
             "locale": "en_GB",
@@ -1207,7 +1210,7 @@ mod managed_vpn_audit_tests {
             .find(|r| r["id"] == "tun")
             .unwrap();
         assert_eq!(tun_row["state"], "ok");
-        assert_eq!(tun_row["required"], false);
+        assert_eq!(tun_row["required"], true);
 
         // When the managed tunnel is down (`proxy == "fail"`), preflight must block!
         let mut local_down = local_ok.clone();
@@ -1309,7 +1312,7 @@ mod managed_vpn_audit_tests {
             "mode": "managed-vpn",
             "proxy": "ok",
             "proxy_detail": "独立内置 VPN 运行中（JP Home）",
-            "tun": "not_required",
+            "tun": "ok",
             "rules": {"state": "ok", "detail": "单节点强制出站"},
             "timezone": "Asia/Tokyo",
             "locale": "ja_JP",
@@ -1605,7 +1608,7 @@ mod managed_vpn_audit_tests {
             json!({
                 "mode": "managed-vpn",
                 "proxy": "ok",
-                "tun": "not_required",
+                "tun": "ok",
                 "rules": {"state": "ok", "detail": "单节点强制出站"},
                 "timezone": "America/Los_Angeles",
                 "locale": "en_US",
@@ -1685,10 +1688,11 @@ mod managed_vpn_audit_tests {
             .unwrap();
         assert_eq!(b_row["settings_url"], json!("chrome://settings/content/location"));
 
-        // 3. Disabling both gates downgrades to `warn` and unblocks launch
+        // 3. Under pure PfKernel, system location remains mandatory (`required == true`)
+        //    even if `require_location_off = Some(false)`, while browser location downgrades to `warn`.
         cfg.require_location_off = Some(false);
         cfg.require_browser_location_off = Some(false);
-        let eval_warn = evaluate_target(
+        let eval_pf_loc_enforced = evaluate_target(
             AuditInput {
                 config: &cfg,
                 local: &local_both_on,
@@ -1703,17 +1707,48 @@ mod managed_vpn_audit_tests {
             |_| "2026-12-14 11:20:00".into(),
         )
         .unwrap();
+        assert_eq!(eval_pf_loc_enforced["ready"], json!(false));
+        let sys_loc_row = eval_pf_loc_enforced["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "location")
+            .unwrap();
+        assert_eq!(sys_loc_row["state"], json!("fail"));
+        assert_eq!(sys_loc_row["required"], json!(true));
+        let b_warn_row = eval_pf_loc_enforced["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "browser_location")
+            .unwrap();
+        assert_eq!(b_warn_row["state"], json!("warn"));
+        assert_eq!(b_warn_row["required"], json!(false));
+
+        let local_sys_off_browser_on = make_local(
+            "ok",
+            json!({
+                "state": "fail",
+                "detail": "Google Chrome (Default) 未关闭网站定位权限",
+                "settings_url": "chrome://settings/content/location"
+            }),
+        );
+        let eval_warn = evaluate_target(
+            AuditInput {
+                config: &cfg,
+                local: &local_sys_off_browser_on,
+                online: &online_ok,
+                history: &[],
+                zones: &zones,
+                policy: "pol-geo",
+                now: 1000.0,
+                confirmed_ip: Some("106.154.12.34"),
+            },
+            crate::processes::LaunchTarget::ClaudeDesktop,
+            |_| "2026-12-14 11:20:00".into(),
+        )
+        .unwrap();
         assert_eq!(eval_warn["ready"], json!(true));
-        for id in ["location", "browser_location"] {
-            let r = eval_warn["rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["id"] == id)
-                .unwrap();
-            assert_eq!(r["state"], json!("warn"));
-            assert_eq!(r["required"], json!(false));
-        }
     }
 
     #[test]
@@ -1735,7 +1770,7 @@ mod managed_vpn_audit_tests {
         let local_us = json!({
             "mode": "managed-vpn",
             "proxy": "ok",
-            "tun": "not_required",
+            "tun": "ok",
             "rules": {"state": "ok", "detail": "单节点强制出站"},
             "timezone": "America/Los_Angeles",
             "locale": "en_US",

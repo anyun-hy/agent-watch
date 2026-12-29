@@ -23,10 +23,10 @@ cw_resolve_signing_aliases() {
 }
 CW_SIGNING_IDENTITY=$(cw_resolve_signing_aliases CW_SIGNING_IDENTITY CW_CODESIGN_IDENTITY CW_SIGN_IDENTITY)
 CW_SIGNING_IDENTITY="${CW_SIGNING_IDENTITY:--}"
-# Only the nono/Seatbelt backend is supported. Reject retired command lines
-# before building anything; never silently switch a requested network backend.
+# Only the XNU PF Kernel (pf_kernel) backend is supported. Reject retired command
+# lines before building anything; never silently switch a requested network backend.
 source "$ROOT/network-backend.sh"
-cw_require_seatbelt_backend
+cw_require_pf_kernel_backend
 CW_SIGN_OPTIONS=()
 if [[ "$CW_SIGNING_IDENTITY" != - ]]; then
   CW_SIGN_OPTIONS=(--timestamp --options runtime)
@@ -80,7 +80,7 @@ try:
     data = json.loads(manifest.read_text(encoding="utf-8"))
     assert data["schema"] == 1 and data["architecture"] == "arm64" and data["kind"] == "rust-candidate"
     components = data["components"]
-    expected = {"engine", "native_observer", "process_control", "sandbox_launcher", "gateway_broker"}
+    expected = {"engine", "native_observer", "process_control", "gateway_broker"}
     assert set(components) == expected
     for key in expected:
         item = components[key]
@@ -105,41 +105,34 @@ for CW_TARGET_ARCH in $CW_TARGETS; do
     -sdk "$SDK" -module-cache-path "$ROOT/build/module-cache" \
     -framework SwiftUI -framework AppKit -framework WebKit -framework MapKit "$ROOT"/Sources/*.swift \
     -o "$ROOT/build/AgentWatch.$CW_TARGET_ARCH"
-
-  # Build the ControlledEntry desktop wrapper binary
-  "$SWIFTC" -swift-version 5 -O -parse-as-library \
-    -target "$CW_TARGET_ARCH-apple-macosx$CW_MACOS_MINIMUM" -sdk "$SDK" -module-cache-path "$ROOT/build/module-cache" \
-    -framework AppKit -framework Foundation "$ROOT/Sources/BoundedDiagnosticLog.swift" "$ROOT/Sources/MonitorPublicationObserver.swift" "$ROOT/ControlledEntry/ControlledEntryApp.swift" \
-    -o "$ROOT/build/ControlledEntry.$CW_TARGET_ARCH"
 done
 cp "$ROOT/build/AgentWatch.$CW_BUILD_ARCH" "$APP/Contents/MacOS/AgentWatch"
-cp "$ROOT/build/ControlledEntry.$CW_BUILD_ARCH" "$APP/Contents/Resources/ControlledEntry"
 
 # Remove retired components from a reused candidate output.
-rm -rf "$APP/Contents/Library/SystemExtensions"
-rm -f "$APP/Contents/embedded.provisionprofile"
+rm -rf "$APP/Contents/Library/SystemExtensions" "$APP/Contents/Resources/ThirdParty/nono"
+rm -f "$APP/Contents/embedded.provisionprofile" "$APP/Contents/Resources/ControlledEntry" "$APP/Contents/Resources/watch-sandbox-launcher"
 rm -f "$APP/Contents/Resources/webrtc_probe.html" "$APP/Contents/Resources/webrtc_probe.js"
 rm -f "$APP/Contents/Resources/watch-leak-worker" "$APP/Contents/Resources/netcoffee_probe."* "$APP/Contents/Resources/ipleak_probe."*
 cp "$ROOT/Resources/watch-admin.sh" "$APP/Contents/Resources/"
-mkdir -p "$APP/Contents/Resources/ThirdParty/ClaudeSwitcher" "$APP/Contents/Resources/ThirdParty/nono"
+cp "$ROOT/Resources/emergency-pf-unlock.sh" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Resources/ThirdParty/ClaudeSwitcher"
 cp "$ROOT/Resources/watch-native-collector.zsh" "$APP/Contents/Resources/"
-chmod 700 "$APP/Contents/Resources/watch-native-collector.zsh"
+chmod 700 "$APP/Contents/Resources/watch-native-collector.zsh" "$APP/Contents/Resources/emergency-pf-unlock.sh"
 cp "$ROOT/ThirdParty/ClaudeSwitcher/LICENSE" "$ROOT/ThirdParty/ClaudeSwitcher/UPSTREAM.json" "$APP/Contents/Resources/ThirdParty/ClaudeSwitcher/"
 cp "$ROOT/ThirdParty/ClaudeSwitcher/RUST_NOTICE.txt" "$APP/Contents/Resources/ThirdParty/ClaudeSwitcher/NOTICE.txt"
-cp "$ROOT/ThirdParty/nono/LICENSE" "$ROOT/ThirdParty/nono/UPSTREAM.json" "$APP/Contents/Resources/ThirdParty/nono/"
 python3 - "$RUST_COMPONENTS_DIR" "$RUST_COMPONENTS_MANIFEST" "$APP/Contents/Resources" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 root, manifest, resources = map(Path, sys.argv[1:])
 components = json.loads(manifest.read_text(encoding="utf-8"))["components"]
-for key in ("engine", "native_observer", "process_control", "sandbox_launcher", "gateway_broker"):
+for key in ("engine", "native_observer", "process_control", "gateway_broker"):
     item = components[key]
     source = root / item["bundle_name"]
     destination = resources / item["bundle_name"]
     shutil.copy2(source, destination)
     destination.chmod(0o700)
 PY
-chmod 700 "$APP/Contents/Resources/watch-process-control" "$APP/Contents/Resources/watch-sandbox-launcher" "$APP/Contents/Resources/ControlledEntry" "$APP/Contents/Resources/watch-admin.sh"
+chmod 700 "$APP/Contents/Resources/watch-process-control" "$APP/Contents/Resources/watch-gateway-broker" "$APP/Contents/Resources/watch-admin.sh"
 if [[ -n "${CW_VPN_CORE_BIN:-}" ]]; then
   [[ -f "$CW_VPN_CORE_BIN" && ! -L "$CW_VPN_CORE_BIN" ]] || { echo "Invalid CW_VPN_CORE_BIN: $CW_VPN_CORE_BIN" >&2; exit 1; }
   [[ "$(/usr/bin/lipo -archs "$CW_VPN_CORE_BIN" | /usr/bin/xargs)" == "arm64" ]] || { echo "CW_VPN_CORE_BIN must be arm64: $CW_VPN_CORE_BIN" >&2; exit 1; }
@@ -147,7 +140,7 @@ if [[ -n "${CW_VPN_CORE_BIN:-}" ]]; then
   chmod 700 "$APP/Contents/Resources/watch-vpn-core"
 fi
 if [[ "$CW_SIGNING_IDENTITY" != - ]]; then
-  for CW_COMPONENT in watch-engine watch-native-observer watch-process-control watch-sandbox-launcher watch-gateway-broker ControlledEntry; do
+  for CW_COMPONENT in watch-engine watch-native-observer watch-process-control watch-gateway-broker; do
     CW_COMPONENT_ID="io.local.watchpanel.$CW_COMPONENT"
     if [[ "$CW_COMPONENT" == watch-engine ]]; then CW_COMPONENT_ID=io.local.watchpanel.engine; fi
     /usr/bin/codesign --force --sign "$CW_SIGNING_IDENTITY" "${CW_SIGN_OPTIONS[@]}" --identifier "$CW_COMPONENT_ID" "$APP/Contents/Resources/$CW_COMPONENT"
@@ -158,19 +151,19 @@ if [[ "$CW_SIGNING_IDENTITY" != - ]]; then
   BACKEND_SHA256=$(/usr/bin/shasum -a 256 "$APP/Contents/Resources/watch-engine" | /usr/bin/awk '{print $1}')
 else
   /usr/bin/codesign --force --sign - "$APP/Contents/Resources/watch-process-control"
-  /usr/bin/codesign --force --sign - "$APP/Contents/Resources/ControlledEntry"
   if [[ -f "$APP/Contents/Resources/watch-vpn-core" ]]; then
     /usr/bin/codesign --force --sign - "$APP/Contents/Resources/watch-vpn-core"
   fi
 fi
-# The free local endpoint broker authenticates live engine code, including
-# hardened runtime/library validation. This is an ad-hoc-capable code signature,
-# not a Developer ID or NetworkExtension entitlement. Pinning happens later,
-# when --prepare reads these FINAL component signatures for admin review.
-if [[ "$CW_NETWORK_BACKEND" == seatbelt ]]; then
-  for CW_COMPONENT in watch-engine watch-gateway-broker watch-sandbox-launcher; do
-    /usr/bin/codesign --force --sign "$CW_SIGNING_IDENTITY" --options runtime,library "$APP/Contents/Resources/$CW_COMPONENT"
-  done
+if [[ "$CW_NETWORK_BACKEND" == pf_kernel ]]; then
+  if [[ "$CW_SIGNING_IDENTITY" != - ]]; then
+    /usr/bin/codesign --force --sign "$CW_SIGNING_IDENTITY" --timestamp --options runtime,library --identifier io.local.watchpanel.engine "$APP/Contents/Resources/watch-engine"
+    /usr/bin/codesign --force --sign "$CW_SIGNING_IDENTITY" --timestamp --options runtime,library --identifier io.local.watchpanel.gateway-broker "$APP/Contents/Resources/watch-gateway-broker"
+  else
+    for CW_COMPONENT in watch-engine watch-gateway-broker; do
+      /usr/bin/codesign --force --sign - --options runtime,library "$APP/Contents/Resources/$CW_COMPONENT"
+    done
+  fi
   BACKEND_SHA256=$(/usr/bin/shasum -a 256 "$APP/Contents/Resources/watch-engine" | /usr/bin/awk '{print $1}')
 fi
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/"
@@ -231,19 +224,13 @@ import hashlib, plistlib, subprocess, sys
 root = Path(sys.argv[1])
 manifest = root / "BuildInfo.plist"
 value = plistlib.loads(manifest.read_bytes())
-forbidden = [p for p in root.rglob("*") if p.suffix == ".py" or p.name in ("claude-watch.sh", "snapshot.sh", "switcher.py", "watch-leak-worker")]
+forbidden = [p for p in root.rglob("*") if p.suffix == ".py" or p.name in ("claude-watch.sh", "snapshot.sh", "switcher.py", "watch-leak-worker", "watch-sandbox-launcher", "ControlledEntry")]
 if forbidden: raise SystemExit("The bundle still contains retired backend resources")
-files = [root / n for n in ("watch-engine", "watch-native-observer", "watch-admin.sh", "watch-process-control", "watch-sandbox-launcher", "watch-gateway-broker", "ControlledEntry", "watch-native-collector.zsh", "BuildIdentity.json")]
+files = [root / n for n in ("watch-engine", "watch-native-observer", "watch-admin.sh", "watch-process-control", "watch-gateway-broker", "watch-native-collector.zsh", "BuildIdentity.json")]
 value["RuntimeHashes"] = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 vpn_core = root / "watch-vpn-core"
 if vpn_core.is_file() and not vpn_core.is_symlink():
     value["ManagedVpnCoreHash"] = hashlib.sha256(vpn_core.read_bytes()).hexdigest()
-helper = root / "watch-sandbox-launcher"
-signature = subprocess.run(["/usr/bin/codesign", "--display", "--verbose=4", helper], capture_output=True, text=True, check=True).stderr
-cdhash = next((line[7:] for line in signature.splitlines() if line.startswith("CDHash=")), "")
-if len(cdhash) != 40 or any(c not in "0123456789abcdef" for c in cdhash):
-    raise SystemExit("Missing final signed sandbox helper CDHash")
-value["RuntimeCDHashes"] = {"watch-sandbox-launcher": cdhash}
 manifest.write_bytes(plistlib.dumps(value))
 PY
 if [[ "$CW_SIGNING_IDENTITY" != - ]]; then

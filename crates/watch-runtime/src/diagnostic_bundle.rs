@@ -984,7 +984,8 @@ fn collect_with_broker(storage: &StateStore, broker: &Path) -> Value {
             "channel_diagnostics": "crates/watch-runtime/src/channel_diagnostics.rs",
             "diagnostic_bundle": "crates/watch-runtime/src/diagnostic_bundle.rs",
             "initialization": "monitor/Sources/FirstRunInitialization.swift",
-            "controlled_entry": "monitor/ControlledEntry/ControlledEntryApp.swift",
+            "pf_policy": "crates/watch-core/src/pf_policy.rs",
+            "pf_broker": "crates/watch-system/src/pf_broker.rs",
             "gateway_broker": "crates/watch-gateway-broker/src/main.rs",
             "reinstall": "monitor/reinstall.sh"
         }

@@ -15,12 +15,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const REMOVED_PREFIX: &str = "AgentWatch-removed-";
-const ALLOWED_SYSTEM_ENTRIES: [&str; 4] = [
+const ALLOWED_SYSTEM_ENTRIES: [&str; 8] = [
     "watch-admin.sh",
     "claude-watch-admin.sh",
     "timezone.target",
     "timezone.last-success",
+    "pf_lease.json",
+    "tun_lease.json",
+    "vault",
+    "vpn-core",
 ];
+const ALLOWED_SYSTEM_DIRS: [&str; 2] = ["vault", "vpn-core"];
 
 /// What the preflight learned about the machine, re-checked verbatim after the
 /// user confirms so a concurrent change cannot be executed against.
@@ -250,7 +255,14 @@ fn check_helper(layout: &Layout, runner: &dyn Runner, app_present: bool) -> Resu
     for entry in &entries {
         let info = std::fs::symlink_metadata(entry.path())
             .map_err(|_| blocked("Watch 系统辅助目录中有无法确认的文件。"))?;
-        if info.file_type().is_symlink() || info.uid() != layout.system_uid || !info.is_file() {
+        let name = entry.file_name();
+        let name_str = name.to_str().unwrap_or("");
+        let valid_type = if ALLOWED_SYSTEM_DIRS.contains(&name_str) {
+            info.is_dir()
+        } else {
+            info.is_file()
+        };
+        if info.file_type().is_symlink() || info.uid() != layout.system_uid || !valid_type {
             return Err(blocked("Watch 系统辅助目录中有无法确认的文件。"));
         }
     }
@@ -557,56 +569,244 @@ fn wait_for_watch_exit(
     )))
 }
 
-fn deactivate_owned_entries_before_data_reset(
+fn legacy_default_entry_destination(
     layout: &Layout,
-    runner: &dyn Runner,
-    uid: u32,
+    target: agent_watch_core::processes::LaunchTarget,
+) -> PathBuf {
+    use agent_watch_core::processes::LaunchTarget;
+    match target {
+        LaunchTarget::ClaudeDesktop => layout.home.join("Applications/Claude (Controlled).app"),
+        LaunchTarget::CodexDesktop => layout.home.join("Applications/Codex (Controlled).app"),
+        LaunchTarget::ChatgptDesktop => layout.home.join("Applications/ChatGPT (Controlled).app"),
+        LaunchTarget::AntigravityDesktop => {
+            layout.home.join("Applications/Antigravity (Controlled).app")
+        }
+        LaunchTarget::AntigravityIde => {
+            layout.home.join("Applications/Antigravity IDE (Controlled).app")
+        }
+        LaunchTarget::ClaudeCli => layout.base().join("shims/claude-cli/claude"),
+        LaunchTarget::CodexCli => layout.base().join("shims/codex-cli/codex"),
+        LaunchTarget::AntigravityCli => layout.base().join("shims/antigravity-cli/agy"),
+    }
+}
+
+fn verify_legacy_owned_entry_artifact(
+    target: agent_watch_core::processes::LaunchTarget,
+    dest: &Path,
 ) -> Result<()> {
+    let target_id = target.as_str();
+    let conflict = || {
+        blocked(format!(
+            "已登记的受控入口 {target_id} 内容或归属不匹配，保留数据目录以保护所有权记录：{}",
+            dest.display()
+        ))
+    };
+    if target.cli() {
+        let info = std::fs::symlink_metadata(dest).map_err(|_| conflict())?;
+        if !info.is_file() || info.len() > 16 * 1024 {
+            return Err(conflict());
+        }
+        let text = std::fs::read_to_string(dest).map_err(|_| conflict())?;
+        let has_header = text.starts_with("#!/bin/sh\n# AGENT WATCH MANAGED CLI ENTRY SHIM ")
+            || text.starts_with("#!/bin/sh\n# CLAUDE WATCH MANAGED CLI ENTRY SHIM ");
+        let matches_target = text.contains(&format!("--target '{target_id}' --apply"))
+            || text.contains(&format!("--target \"{target_id}\" --apply"))
+            || text.contains(&format!("--target {target_id} --apply"));
+        if !has_header || !matches_target {
+            return Err(conflict());
+        }
+        return Ok(());
+    }
+
+    if !is_directory(dest) {
+        return Err(conflict());
+    }
+    let only_allowed_children = |dir: &Path, allowed: &[&str]| -> Result<()> {
+        let entries = std::fs::read_dir(dir).map_err(|_| conflict())?;
+        for entry in entries {
+            let entry = entry.map_err(|_| conflict())?;
+            let entry_path = entry.path();
+            if path_is_symlink(&entry_path) {
+                return Err(conflict());
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                return Err(conflict());
+            };
+            if name_str != ".DS_Store" && !allowed.contains(&name_str) {
+                return Err(conflict());
+            }
+        }
+        Ok(())
+    };
+    only_allowed_children(dest, &["Contents"])?;
+    let contents = dest.join("Contents");
+    if !is_directory(&contents) || path_is_symlink(&contents) {
+        return Err(conflict());
+    }
+    only_allowed_children(&contents, &["Info.plist", "MacOS"])?;
+    let macos = contents.join("MacOS");
+    if !is_directory(&macos) || path_is_symlink(&macos) {
+        return Err(conflict());
+    }
+    only_allowed_children(&macos, &["ControlledEntry"])?;
+    let plist_path = contents.join("Info.plist");
+    let plist_meta = std::fs::symlink_metadata(&plist_path).map_err(|_| conflict())?;
+    if !plist_meta.is_file() || plist_meta.len() > 64 * 1024 {
+        return Err(conflict());
+    }
+    let plist_text = std::fs::read_to_string(&plist_path).map_err(|_| conflict())?;
+    let watch_bundle = format!("<string>io.local.watchpanel.entry.{target_id}</string>");
+    let legacy_bundle = format!("<string>io.local.claudewatch.entry.{target_id}</string>");
+    if (!plist_text.contains(&watch_bundle) && !plist_text.contains(&legacy_bundle))
+        || !plist_text.contains("<string>ControlledEntry</string>")
+    {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn strip_legacy_managed_cli_rc_blocks(
+    rc_path: &Path,
+    home: &Path,
+    uid: u32,
+    target_id: &str,
+) -> Result<()> {
+    if !exists(rc_path) {
+        return Ok(());
+    }
+    safe_user_path(rc_path, home, uid)?;
+    let bytes = std::fs::read(rc_path)
+        .map_err(|_| blocked(format!("无法读取 shell 配置文件：{}", rc_path.display())))?;
+    let watch_marker = format!("AGENT WATCH MANAGED CLI ({target_id})");
+    let legacy_marker = format!("CLAUDE WATCH MANAGED CLI ({target_id})");
+    let raw_check = String::from_utf8_lossy(&bytes);
+    if !raw_check.contains(&watch_marker) && !raw_check.contains(&legacy_marker) {
+        return Ok(());
+    }
+    let mut text = String::from_utf8(bytes)
+        .map_err(|_| blocked(format!("shell 配置文件编码无效：{}", rc_path.display())))?;
+    for brand in ["AGENT WATCH", "CLAUDE WATCH"] {
+        let begin = format!("# BEGIN {brand} MANAGED CLI ({target_id})\n");
+        let end = format!("# END {brand} MANAGED CLI ({target_id})\n");
+        let marker = format!("{brand} MANAGED CLI ({target_id})");
+        while text.contains(&marker) {
+            let Some(start_idx) = text.find(&begin) else {
+                return Err(blocked(format!(
+                    "shell 配置中受控 CLI 标记不完整，保留现有文件：{}",
+                    rc_path.display()
+                )));
+            };
+            let rest = &text[start_idx + begin.len()..];
+            let Some(rel_end) = rest.find(&end) else {
+                return Err(blocked(format!(
+                    "shell 配置中受控 CLI 结束标记缺失，保留现有文件：{}",
+                    rc_path.display()
+                )));
+            };
+            let remove_start = if start_idx > 0 && text.as_bytes()[start_idx - 1] == b'\n' {
+                start_idx - 1
+            } else {
+                start_idx
+            };
+            let remove_end = start_idx + begin.len() + rel_end + end.len();
+            text.replace_range(remove_start..remove_end, "");
+        }
+    }
+    let perms = std::fs::symlink_metadata(rc_path)
+        .map_err(|_| blocked(format!("无法读取 shell 配置权限：{}", rc_path.display())))?
+        .permissions();
+    let tmp_path = home.join(format!(
+        ".agent-watch-rc-cleanup.{}.{}.tmp",
+        target_id,
+        std::process::id()
+    ));
+    safe_user_path(&tmp_path, home, uid)?;
+    std::fs::write(&tmp_path, text.as_bytes())
+        .map_err(|_| blocked(format!("无法写入临时 shell 配置：{}", tmp_path.display())))?;
+    let _ = std::fs::set_permissions(&tmp_path, perms);
+    std::fs::rename(&tmp_path, rc_path).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp_path);
+        blocked(format!("无法原子更新 shell 配置：{}", rc_path.display()))
+    })?;
+    Ok(())
+}
+
+fn deactivate_owned_entries_before_data_reset(layout: &Layout, uid: u32) -> Result<()> {
     let ownership_dir = layout.base().join("entry-ownership");
     if !exists(&ownership_dir) {
         return Ok(());
     }
     safe_user_path(&ownership_dir, &layout.home, uid)?;
-    let mut targets = Vec::new();
     for target in agent_watch_core::processes::LaunchTarget::ALL {
         let target_id = target.as_str();
-        let record = ownership_dir.join(format!("{target_id}.json"));
-        if exists(&record) {
-            safe_user_path(&record, &layout.home, uid)?;
-            targets.push(target_id);
+        let record_path = ownership_dir.join(format!("{target_id}.json"));
+        if !exists(&record_path) {
+            continue;
         }
-    }
-    if targets.is_empty() {
-        return Ok(());
-    }
-    let engine = built_engine(layout);
-    require(
-        is_executable(&engine),
-        "缺少本轮构建的入口停用组件；保留现有受控入口与数据目录。",
-    )?;
-    for target in targets {
-        println!("正在停用已登记的受控入口：{target}");
-        let result = json_command(
-            runner,
-            &[
-                engine.display().to_string(),
-                "entry".to_string(),
-                "deactivate".to_string(),
-                "--target".to_string(),
-                target.to_string(),
-                "--apply".to_string(),
-            ],
-        )?;
-        let confirmed = result.get("status").and_then(Value::as_str) == Some("ok")
-            && result
-                .get("result")
-                .and_then(|r| r.get("target"))
-                .and_then(Value::as_str)
-                == Some(target);
+        safe_user_path(&record_path, &layout.home, uid)?;
+        println!("正在停用已登记的旧版受控入口：{target_id}");
+        let raw = std::fs::read_to_string(&record_path).map_err(|_| {
+            blocked(format!(
+                "无法读取受控入口所有权记录：{}",
+                record_path.display()
+            ))
+        })?;
+        let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
+            blocked(format!(
+                "受控入口所有权记录格式无效，保留数据目录：{}",
+                record_path.display()
+            ))
+        })?;
+        let schema_ok = parsed.get("schema").and_then(Value::as_u64) == Some(1);
+        let target_ok = parsed
+            .get("target")
+            .and_then(Value::as_str)
+            .is_none_or(|recorded| recorded == target_id);
         require(
-            confirmed,
-            &format!("已登记的受控入口 {target} 未能干净停用；保留数据目录以保护所有权记录。"),
+            schema_ok && target_ok,
+            &format!("已登记的受控入口 {target_id} 所有权记录不匹配；保留数据目录以保护所有权记录。"),
         )?;
+
+        let default_dest = legacy_default_entry_destination(layout, target);
+        let dest = match parsed.get("destination").and_then(Value::as_str) {
+            Some(custom) => {
+                let candidate = PathBuf::from(custom);
+                let expected_name = default_dest.file_name();
+                require(
+                    (!target.cli() && candidate == default_dest)
+                        || (target.cli() && candidate.file_name() == expected_name),
+                    &format!(
+                        "已登记的受控入口 {target_id} 路径超出受控范围；保留数据目录以保护所有权记录。"
+                    ),
+                )?;
+                candidate
+            }
+            None => default_dest,
+        };
+        safe_user_path(&dest, &layout.home, uid)?;
+        if exists(&dest) {
+            verify_legacy_owned_entry_artifact(target, &dest)?;
+        }
+
+        let fragment_path = ownership_dir.join(format!("{target_id}.sh"));
+        if exists(&fragment_path) {
+            safe_user_path(&fragment_path, &layout.home, uid)?;
+        }
+        if target.cli() || parsed.get("shell").is_some_and(|v| !v.is_null()) {
+            for rc_name in [".zshrc", ".bashrc"] {
+                let rc_path = layout.home.join(rc_name);
+                strip_legacy_managed_cli_rc_blocks(&rc_path, &layout.home, uid, target_id)?;
+            }
+        }
+
+        if exists(&dest) {
+            remove_if_present(&dest)?;
+        }
+        if exists(&fragment_path) {
+            remove_if_present(&fragment_path)?;
+        }
+        remove_if_present(&record_path)?;
     }
     Ok(())
 }
@@ -657,7 +857,7 @@ fn clean_data(
     check_transactions(layout)?;
     let trashed_app = trashed.map(|path| path.join("Agent Watch.app"));
     wait_for_watch_exit(layout, runner, uid, trashed_app.as_deref(), sleep)?;
-    deactivate_owned_entries_before_data_reset(layout, runner, uid)?;
+    deactivate_owned_entries_before_data_reset(layout, uid)?;
     let mut paths = layout.data_paths();
     // The launch agent plists are Watch's own files. Once the job is booted
     // out they are just leftovers, so a reset removes them rather than
@@ -890,10 +1090,10 @@ fn tag(runner: &dyn Runner) -> Result<String> {
 }
 
 fn validate_network_build_environment(env: &BTreeMap<String, String>) -> Result<()> {
-    let backend = env.get("CW_NETWORK_BACKEND").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("seatbelt");
+    let backend = env.get("CW_NETWORK_BACKEND").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("pf_kernel");
     require(
-        matches!(backend, "seatbelt" | "nono"),
-        "网络后端已统一为 nono/Seatbelt；旧 NetworkExtension 或未知构建选项不受支持，未执行重装。",
+        backend == "pf_kernel",
+        "网络后端已统一升级为 XNU 内核 PF 双锚点（pf_kernel）；旧 Seatbelt/NetworkExtension 构建选项已停用，未执行重装。",
     )?;
     require(
         env.get("CW_REQUIRE_ENTITLED_NETWORK_EXTENSION").map(String::as_str)
@@ -925,7 +1125,7 @@ fn package_environment(
         ("BUILD_NUMBER", build.to_string()),
         ("CW_BUILD_ARCH", "arm64".to_string()),
         ("CW_BACKEND_VARIANT", "rust-candidate".to_string()),
-        ("CW_NETWORK_BACKEND", "seatbelt".to_string()),
+        ("CW_NETWORK_BACKEND", "pf_kernel".to_string()),
         ("CW_CARGO_BIN", "cargo".to_string()),
         ("CW_APP_OUTPUT", app_out.display().to_string()),
         ("DMG_NAME", dmg_name.to_string()),
@@ -1283,17 +1483,22 @@ mod network_backend_tests {
 
     #[test]
     fn supported_network_options_preserve_free_signing_and_normalize_package_backend() {
-        for backend in [None, Some(""), Some("seatbelt"), Some("nono")] {
+        for backend in [None, Some(""), Some("pf_kernel")] {
             let mut env = BTreeMap::new();
             if let Some(value) = backend { env.insert("CW_NETWORK_BACKEND".into(), value.into()); }
             validate_network_build_environment(&env).unwrap();
-            let package = package_environment(&env, "3.0.0", "380", Path::new("/fixture/app"), "fixture.dmg");
-            assert_eq!(package["CW_NETWORK_BACKEND"], "seatbelt");
+            let package = package_environment(&env, "5.0.0", "600", Path::new("/fixture/app"), "fixture.dmg");
+            assert_eq!(package["CW_NETWORK_BACKEND"], "pf_kernel");
             assert!(!package.contains_key("CW_SIGNING_IDENTITY"), "default remains free ad-hoc in build.sh");
             env.insert("CW_SIGNING_IDENTITY".into(), "optional local identity".into());
             validate_network_build_environment(&env).unwrap();
-            let package = package_environment(&env, "3.0.0", "380", Path::new("/fixture/app"), "fixture.dmg");
+            let package = package_environment(&env, "5.0.0", "600", Path::new("/fixture/app"), "fixture.dmg");
             assert_eq!(package["CW_SIGNING_IDENTITY"], "optional local identity");
+        }
+        for retired in ["seatbelt", "nono", "network-extension"] {
+            let mut env = BTreeMap::new();
+            env.insert("CW_NETWORK_BACKEND".into(), retired.into());
+            assert!(validate_network_build_environment(&env).is_err());
         }
     }
 }

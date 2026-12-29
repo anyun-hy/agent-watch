@@ -355,7 +355,7 @@ struct RuntimeConnectionsAndEventsPage: View {
                     Spacer()
                     SnapshotSampleStamp(sampleClock: store.sampleClock, color: p.secondary)
                 }
-                Text(tr("Seatbelt 受控网关 (127.0.0.1:\(seatbeltPort)) 与上游分流底座保持常亮待命；点击上方「受控启动」或从「启动与账号」拉起应用后，此处将实时列出 TCP/UDP 流与内核 audit_token 进程树。"))
+                Text(tr("XNU PF 内核双死锁 (000.cutoff + 005.nic) 与上游分流底座保持常亮待命；启动应用后，此处将实时列出 TCP/UDP 流与内核 audit_token 进程树。"))
                     .font(WatchTypography.monoSmall)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -620,7 +620,7 @@ struct ProcessActivityPage: View {
                     VStack(spacing: 0) {
                         HStack(spacing: 12) {
                             Text(tr("应用组件与角色")).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(tr("沙箱保护状态")).frame(width: 138, alignment: .leading)
+                            Text(tr("内核保护状态")).frame(width: 138, alignment: .leading)
                             Text(tr("进程 PID")).frame(width: 110, alignment: .leading)
                         }
                         .font(WatchTypography.small.weight(.semibold))
@@ -673,13 +673,13 @@ private struct ProcessComponentRow: View {
     private var protectionBadge: (text: String, color: Color) {
         let unmanagedCount = records.filter { isUnmanaged($0) }.count
         if unmanagedCount == records.count {
-            return ("外部未进沙箱", p.amber)
+            return ("未受控进程", p.amber)
         }
         if unmanagedCount > 0 {
             return ("部分受控 (\(records.count - unmanagedCount)/\(records.count))", p.amber)
         }
         if records.allSatisfy({ $0.authorized == true }) {
-            return ("Seatbelt 受控 ✓", p.mint)
+            return ("PF 内核受控 ✓", p.mint)
         }
         return ("身份核验中", p.secondary)
     }

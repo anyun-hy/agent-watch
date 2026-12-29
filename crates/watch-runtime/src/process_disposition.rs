@@ -4,7 +4,6 @@ use crate::{
     channel_supervisor::{ChannelSupervisor, SupervisionEvent},
     config_store::ConfigStore,
     native,
-    sandbox_launch::SandboxLaunchRegistry,
     session_store::SessionStore,
     storage::StateStore,
 };
@@ -149,7 +148,6 @@ impl ProcessIntentFence {
 pub(crate) struct ProcessDispositionJob {
     pub intent: ProcessDispositionIntent,
     pub fence: ProcessIntentFence,
-    pub registry: Arc<SandboxLaunchRegistry>,
     pub deadline: Instant,
 }
 
@@ -250,6 +248,30 @@ fn current_policy_and_session(
             })
 }
 
+fn current_disposition_member(
+    token: &agent_watch_core::channel::BoundProcessToken,
+    target: &ProcessKernelIdentity,
+) -> bool {
+    if !token.has_verified_audit_token() || target.uid != agent_watch_system::effective_uid() {
+        return false;
+    }
+    let Some(actual) = agent_watch_system::inspect_process_identity(target.pid) else {
+        return false;
+    };
+    actual.uid == target.uid
+        && actual.start_seconds == target.start_seconds
+        && actual.start_microseconds == target.start_microseconds
+        && actual.audit_token == target.audit_token
+        && actual.executable_path == target.executable_path
+        && token.matches_process(
+            actual.pid,
+            actual.uid,
+            actual.start_seconds,
+            actual.start_microseconds,
+            Some(&actual.audit_token),
+        )
+}
+
 fn execute(
     storage: &StateStore,
     job: &ProcessDispositionJob,
@@ -260,10 +282,7 @@ fn execute(
         job,
         stop,
         |_| {},
-        |token, target, now| {
-            job.registry
-                .current_disposition_member(&job.intent, token, target, now)
-        },
+        |token, target, _now| current_disposition_member(token, target),
         agent_watch_system::bound_lifetime_exited,
     )
 }
@@ -419,10 +438,6 @@ pub(crate) fn result_state(results: &[TargetProcessDispositionResult]) -> &'stat
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-#[path = "../tests/support/process_disposition_delivery.rs"]
-mod delivery_contracts;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,17 +531,6 @@ mod tests {
             "reason":{"code":"egress_ip_changed","detail":"fixture","source":"fixture","observed_at":now},
             "channel_processes_v1":[token(&first_id),token(&second_id)],
         })).unwrap();
-        let registry = Arc::new(SandboxLaunchRegistry::new(
-            "owned-executor",
-            policy.clone(),
-            agent_watch_system::SandboxPeerVerifier {
-                expected_uid: first_id.uid,
-                expected_helper_executable: "/unused/fixture".into(),
-                expected_helper_sha256: "0".repeat(64),
-                expected_helper_cdhash: "0".repeat(40),
-            },
-            None,
-        ));
         let intent = ProcessDispositionIntent {
             intent_id: "owned-intent".into(),
             family: "claude".into(),
@@ -575,7 +579,6 @@ mod tests {
         let job = ProcessDispositionJob {
             intent,
             fence,
-            registry,
             deadline: Instant::now() + Duration::from_secs(5),
         };
         let receipt = execute_batch(

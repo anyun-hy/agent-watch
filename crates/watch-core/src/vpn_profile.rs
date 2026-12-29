@@ -974,6 +974,76 @@ pub fn compile_singbox_config_with_route(
     }))
 }
 
+pub fn compile_singbox_tun_config_with_route(
+    node: &NormalizedOutboundNode,
+    listen_port: u16,
+    route: Option<&ManagedOutboundRoute>,
+) -> Result<Value> {
+    if let Some(ManagedOutboundRoute::HostSystemTun(tun_iface)) = route {
+        return Err(CoreError::new(
+            "managed_vpn_external_tun_conflict",
+            &format!(
+                "检测到外部代理软件已开启系统 TUN 网卡（{tun_iface}）；为防止双 TUN 抢路由冲突，请先关闭外部 TUN（可保留外部本地端口借道）或切换至外部 VPN 模式"
+            ),
+        ));
+    }
+    if route.is_none() {
+        return Err(invalid("内置 Root TUN 必须绑定明确的物理出站网卡或前置回环端口以防路由回环"));
+    }
+    let mut base = compile_singbox_config_with_route(node, listen_port, route)?;
+    let Some(root) = base.as_object_mut() else {
+        return Err(invalid("内置 Root TUN 配置结构无效"));
+    };
+    root.insert(
+        "inbounds".into(),
+        json!([
+            {
+                "type": "mixed",
+                "tag": "watch-in",
+                "listen": "127.0.0.1",
+                "listen_port": listen_port,
+                "set_system_proxy": false
+            },
+            {
+                "type": "tun",
+                "tag": "watch-tun",
+                "address": ["198.18.0.1/30", "fdfe:dcba:9876::1/126"],
+                "mtu": 1400,
+                "auto_route": true,
+                "strict_route": true,
+                "stack": "gvisor"
+            }
+        ]),
+    );
+    root.insert(
+        "route".into(),
+        json!({
+            "rules": [
+                {
+                    "inbound": ["watch-tun"],
+                    "action": "sniff"
+                },
+                {
+                    "inbound": ["watch-tun"],
+                    "protocol": "dns",
+                    "action": "hijack-dns"
+                },
+                {
+                    "inbound": ["watch-tun"],
+                    "port": 53,
+                    "action": "hijack-dns"
+                },
+                {
+                    "inbound": ["watch-in", "watch-tun"],
+                    "outbound": "proxy-out"
+                }
+            ],
+            "final": "block"
+        }),
+    );
+    Ok(base)
+}
+
 /// Compile one isolated, non-TUN, multi-inbound `sing-box` config for bounded batch node probing.
 /// Each `(listen_port, node)` maps strictly 1:1 (`probe-in-i` -> `probe-out-i`), with `final: "block"`.
 pub fn compile_singbox_batch_probe_config(entries: &[(u16, &NormalizedOutboundNode)]) -> Result<Value> {
@@ -3177,5 +3247,21 @@ ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpzcy12Mi1wYXNzd29yZA@sg-edge.example.com:443?
         );
         // Rejects self-loop when listen_port == detour port
         assert!(compile_singbox_config_with_route(&nodes[0], 7890, Some(&detour_route)).is_err());
+
+        let phys_route = ManagedOutboundRoute::PhysicalInterface("en0".into());
+        let tun_cfg =
+            compile_singbox_tun_config_with_route(&nodes[0], 18970, Some(&phys_route)).unwrap();
+        assert_eq!(tun_cfg["inbounds"][0]["type"], "mixed");
+        assert_eq!(tun_cfg["inbounds"][1]["type"], "tun");
+        assert_eq!(tun_cfg["inbounds"][1]["auto_route"], true);
+        assert_eq!(tun_cfg["outbounds"][0]["bind_interface"], "en0");
+        assert_eq!(tun_cfg["route"]["rules"][1]["action"], "hijack-dns");
+
+        let conflict_route = ManagedOutboundRoute::HostSystemTun("utun6".into());
+        let conflict_err =
+            compile_singbox_tun_config_with_route(&nodes[0], 18970, Some(&conflict_route))
+                .unwrap_err();
+        assert_eq!(conflict_err.code, "managed_vpn_external_tun_conflict");
+        assert!(compile_singbox_tun_config_with_route(&nodes[0], 18970, None).is_err());
     }
 }

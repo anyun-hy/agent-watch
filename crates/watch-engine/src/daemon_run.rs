@@ -9,11 +9,13 @@ use agent_watch_core::{
 };
 #[cfg(test)]
 use agent_watch_core::channel::ChannelMonitorSnapshot;
+#[cfg(test)]
+use agent_watch_runtime::channel_enforcer::ChannelEnforcer;
 use agent_watch_runtime::{
     alert_gate::AlertGate,
     channel_enforcer::{
         register_production_enforcer, unregister_production_enforcer, BypassBlockedNotice,
-        ChannelEnforcer, LocalTunnelEnforcer,
+        LocalTunnelEnforcer,
     },
     channel_supervisor::{AsyncAuditRequest, ChannelSupervisor, SupervisionEvent},
     channel_diagnostics::ChannelDiagnostics,
@@ -25,11 +27,8 @@ use agent_watch_runtime::{
     macos::Authority,
     native::{self, Observer},
     native_notifications::{AlertDispatcher, NativeNotifier},
+    pf_enforcer::lookup_packaged_network_backend,
     sampler::{pinned_node, Sampler},
-    sandbox_launch::{
-        build_helper_verifier_from_manifest, default_registration_socket_path,
-        lookup_packaged_network_backend, SandboxLaunchRegistry,
-    },
     snapshot_publication::SnapshotPublisher,
     storage::{Paths, StateStore},
     vpn_observer::{
@@ -39,7 +38,6 @@ use agent_watch_runtime::{
 use agent_watch_system::network_events::{NetworkEventKind, NetworkEventWatcher};
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
     os::{fd::AsFd, unix::net::UnixStream},
     path::PathBuf,
     sync::{
@@ -51,8 +49,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A single ownership-transfer slot: newer producer rounds replace pending
-/// ones. Consumed rounds are never retained here or timestamped again.
 #[derive(Default)]
 struct ActiveGuardState {
     active_families: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -133,19 +129,10 @@ impl GuardRoundHandoff {
     }
 }
 
-#[cfg(test)]
-#[path = "../../watch-runtime/tests/support/hardened_helper.rs"]
-mod hardened_helper;
-
-#[cfg(all(test, target_os = "macos"))]
-#[path = "../tests/support/queued_channel_fixture.rs"]
-mod queued_channel_contracts;
-
 pub struct ProductionChannelStack {
     stop: Arc<AtomicBool>,
     pub packaged_backend: Option<NetworkBackendKind>,
     pub enforcer: Arc<LocalTunnelEnforcer>,
-    pub sandbox_registry: Option<Arc<SandboxLaunchRegistry>>,
     pub supervisor: ChannelSupervisor,
     #[allow(dead_code)]
     pub event_tx: Sender<SupervisionEvent>,
@@ -155,7 +142,6 @@ pub struct ProductionChannelStack {
     pub lease_watchdog: thread::JoinHandle<()>,
     pub async_audit_worker: agent_watch_runtime::channel_supervisor::AuditWorker,
     process_disposition_worker: Option<thread::JoinHandle<()>>,
-    pub sandbox_registration_worker: Option<agent_watch_system::ListenerWorker>,
     pub vpn_observer_worker: Option<thread::JoinHandle<()>>,
     mihomo_stream_worker: Option<thread::JoinHandle<()>>,
     egress_watch_handle: Option<Arc<agent_watch_runtime::egress_watch::EgressWatchHandle>>,
@@ -163,92 +149,77 @@ pub struct ProductionChannelStack {
     pre_dial_gate: Option<Arc<agent_watch_runtime::egress_watch::PreDialEgressGate>>,
     pub last_policy_version: Option<PolicyVersion>,
     activate_local_interception: bool,
-    local_proxy_worker: Option<agent_watch_system::ListenerWorker>,
     target_refresh_worker: Option<thread::JoinHandle<()>>,
     target_refresh_cancel: Option<UnixStream>,
     sampling_wake: Option<UnixStream>,
     backend_refresh_requested: bool,
     active_guard: Arc<ActiveGuardState>,
-    auto_adopt_handoff_seen: BTreeSet<(u32, u64, u32)>,
-    #[cfg(all(test, target_os = "macos"))]
-    private_loopback_backend: bool,
 }
 
-fn refresh_and_stage_production_targets(
-    storage: &StateStore,
-    resources_dir: Option<&std::path::Path>,
-    registry: &SandboxLaunchRegistry,
-    event_tx: &Sender<SupervisionEvent>,
-) -> Result<()> {
+fn refresh_and_publish_production_targets(storage: &StateStore) -> Result<()> {
     use agent_watch_runtime::target_discovery::DiscoveryHandle;
     let discovery = DiscoveryHandle::for_home(&storage.paths.home);
     let runner = super::runtime::runner()?;
     let snapshot = discovery.observation_snapshot(runner.as_ref(), native::now());
-    stage_discovery_snapshot(storage, resources_dir, registry, event_tx, &discovery, &snapshot)
+    publish_discovery_snapshot(storage, &discovery, &snapshot)
 }
 
-fn stage_discovery_snapshot(
-    storage: &StateStore, resources_dir: Option<&std::path::Path>, registry: &SandboxLaunchRegistry,
-    event_tx: &Sender<SupervisionEvent>, discovery: &agent_watch_runtime::target_discovery::DiscoveryHandle,
+fn publish_discovery_snapshot(
+    storage: &StateStore,
+    discovery: &agent_watch_runtime::target_discovery::DiscoveryHandle,
     snapshot: &agent_watch_runtime::target_discovery::DiscoverySnapshot,
 ) -> Result<()> {
-    use agent_watch_runtime::managed_entry::stage_deliverable_entries;
     let manifest = discovery.approved_manifest(snapshot)?;
-    for family in registry.replace_discovery_approvals(manifest.targets, manifest.children, manifest.cli_sources, manifest.script_combos) {
-        // Only Supervisor emits network commands. Identity loss precedes disk staging.
-        let _ = event_tx.send(SupervisionEvent::ProcessInventoryUnavailable { family, observed_at: native::now() });
-    }
-    let entries_root = storage.paths.watch().join("entries");
-    let discovered_specs = manifest.desktop_specs;
-    let watch_engine_bin = resources_dir
-        .map(|d| d.join("watch-engine"))
-        .filter(|p| p.is_file())
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| PathBuf::from("/usr/bin/true"));
-    let launcher_bin = resources_dir
-        .map(|d| d.join("watch-sandbox-launcher"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| watch_engine_bin.with_file_name("watch-sandbox-launcher"));
-    let controlled_entry_macho = resources_dir
-        .map(|d| d.join("ControlledEntry"))
-        .filter(|p| p.is_file());
-    let (approval_boot, script_approvals) = registry.script_launch_approval_view();
-    agent_watch_runtime::target_discovery::publish_runtime_snapshot(storage, snapshot,
-        &manifest.selection_issues, manifest.needs_verification_retry, &approval_boot, &script_approvals)?;
-    stage_deliverable_entries(
-        &entries_root,
-        &discovered_specs,
-        &watch_engine_bin,
-        &launcher_bin,
-        controlled_entry_macho.as_deref(),
+    agent_watch_runtime::target_discovery::publish_runtime_snapshot(
+        storage,
+        snapshot,
+        &manifest.selection_issues,
+        manifest.needs_verification_retry,
+        "",
+        &[],
     )?;
     if manifest.needs_verification_retry {
-        // Valid scopes and revocations above are already applied. Do not let
-        // the refresh worker cache this revision as fully staged: a temporary
-        // read failure can recover without any further metadata change.
-        return Err(CoreError::new("target_approval_pending", "部分安装文件待重新验证，其他目标已分别更新"));
+        return Err(CoreError::new(
+            "target_approval_pending",
+            "部分安装文件待重新验证，其他目标已分别更新",
+        ));
     }
     Ok(())
 }
 
-/// Shared discovery revision plus exact runtime components; no private second
-/// scanner and no content hashing on an unchanged refresh round.
 fn target_metadata_signature(storage: &StateStore, resources_dir: Option<&std::path::Path>) -> Vec<(PathBuf, Vec<i128>, Option<PathBuf>)> {
     use std::os::unix::fs::MetadataExt;
-    let discovery=agent_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
-    let revision=super::runtime::runner().map(|runner|discovery.observation_snapshot(runner.as_ref(),native::now()).revision.clone()).unwrap_or_default();
-    let mut out=vec![(storage.paths.watch().join("state/target-discovery-revision"),revision.bytes().map(i128::from).collect(),None)];
-    if let Some(resources)=resources_dir {
-        for name in ["watch-engine","watch-sandbox-launcher","ControlledEntry"] {
-            let path=resources.join(name);
-            let values=std::fs::metadata(&path).map(|m|vec![m.dev() as i128,m.ino() as i128,m.len() as i128,m.mtime() as i128,
-                m.mtime_nsec() as i128,m.ctime() as i128,m.ctime_nsec() as i128,m.mode() as i128]).unwrap_or_else(|_|vec![-1]);
-            out.push((path.clone(),values,std::fs::canonicalize(path).ok()));
-        }
+    let discovery = agent_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
+    let revision = super::runtime::runner()
+        .map(|runner| discovery.observation_snapshot(runner.as_ref(), native::now()).revision.clone())
+        .unwrap_or_default();
+    let mut out = vec![(
+        storage.paths.watch().join("state/target-discovery-revision"),
+        revision.bytes().map(i128::from).collect(),
+        None,
+    )];
+    if let Some(resources) = resources_dir {
+        let path = resources.join("watch-engine");
+        let values = std::fs::metadata(&path)
+            .map(|m| {
+                vec![
+                    m.dev() as i128,
+                    m.ino() as i128,
+                    m.len() as i128,
+                    m.mtime() as i128,
+                    m.mtime_nsec() as i128,
+                    m.ctime() as i128,
+                    m.ctime_nsec() as i128,
+                    m.mode() as i128,
+                ]
+            })
+            .unwrap_or_else(|_| vec![-1]);
+        out.push((path.clone(), values, std::fs::canonicalize(path).ok()));
     }
     out
 }
 
+#[cfg(test)]
 fn notify_sampling_wake(wake: &Option<UnixStream>) {
     if let Some(stream) = wake {
         use std::io::Write;
@@ -259,57 +230,34 @@ fn notify_sampling_wake(wake: &Option<UnixStream>) {
 fn spawn_target_refresh_worker(
     storage: StateStore,
     resources_dir: Option<PathBuf>,
-    registry: Arc<SandboxLaunchRegistry>,
     stop: Arc<AtomicBool>,
-    event_tx: Sender<SupervisionEvent>,
-    sampling_wake: Option<UnixStream>,
 ) -> Result<(thread::JoinHandle<()>, UnixStream)> {
     let error = |_| CoreError::new("target_refresh_worker_failed", "受控目标通知通道无法启动");
     let (cancel, cancellation) = UnixStream::pair().map_err(error)?;
     let discovery = agent_watch_runtime::target_discovery::DiscoveryHandle::for_home(&storage.paths.home);
     let mut publications = discovery.subscribe_publications().map_err(error)?;
-    let mut registrations = registry.subscribe_changes().map_err(error)?;
     let worker = thread::Builder::new().name("channel-target-refresh".into()).spawn(move || {
         let mut watcher = NetworkEventWatcher::new(&[]);
         let mut previous = None;
         while !stop.load(Ordering::Acquire) {
-            // Publish already-known identity/metadata loss before any slow content read.
-            registry.reconcile_process_trees(native::now());
-            for family in registry.take_invalidated_families() {
-                let _ = event_tx.send(SupervisionEvent::ProcessInventoryUnavailable { family, observed_at: native::now() });
-            }
             let current = target_metadata_signature(&storage, resources_dir.as_deref());
             let mut retry = false;
             if previous.as_ref() != Some(&current) {
-                if refresh_and_stage_production_targets(&storage, resources_dir.as_deref(), &registry, &event_tx).is_ok() {
+                if refresh_and_publish_production_targets(&storage).is_ok() {
                     let mut paths = discovery.installed_target_paths();
                     paths.extend(current.iter().skip(1).map(|(path, _, _)| path.clone()));
                     watcher.set_watched_files(paths);
                     previous = Some(current);
-                } else { retry = true; }
+                } else {
+                    retry = true;
+                }
             }
-            for family in registry.refresh_executable_verifications() {
-                let _ = event_tx.send(SupervisionEvent::ProcessInventoryUnavailable {
-                    family, observed_at: native::now(),
-                });
-            }
-            // A partially staged image needs an explicit retry. Live process
-            // identities have the same evidence budget as protection verdicts.
-            let interval = if retry {
-                Some(PROCESS_INTERVAL)
-            } else if registry.has_live_instances() {
-                Some(Duration::from_secs_f64(agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE / 2.0))
-            } else { None };
-            let (_, ready) = watcher.wait_with_readers(interval,
-                &[cancellation.as_fd(), publications.as_fd(), registrations.as_fd()]);
+            let interval = if retry { Some(PROCESS_INTERVAL) } else { None };
+            let (_, ready) = watcher.wait_with_readers(interval, &[cancellation.as_fd(), publications.as_fd()]);
             if ready == Some(0) { break; }
             let mut buffer = [0; 256];
             use std::io::Read;
             if ready == Some(1) { let _ = publications.read(&mut buffer); }
-            if ready == Some(2) {
-                let _ = registrations.read(&mut buffer);
-                notify_sampling_wake(&sampling_wake);
-            }
         }
     }).map_err(|_| CoreError::new("target_refresh_worker_failed", "受控目标刷新线程启动失败"))?;
     Ok((worker, cancel))
@@ -322,7 +270,7 @@ fn locate_runtime_resources_dir(storage: &StateStore) -> Option<PathBuf> {
     ] {
         if candidate.join("BuildInfo.plist").is_file()
             || candidate.join("components.json").is_file()
-            || candidate.join("watch-sandbox-launcher").is_file()
+            || candidate.join("watch-engine").is_file()
         {
             return Some(candidate);
         }
@@ -331,7 +279,6 @@ fn locate_runtime_resources_dir(storage: &StateStore) -> Option<PathBuf> {
         if let Some(parent) = exe.parent() {
             if parent.join("BuildInfo.plist").is_file()
                 || parent.join("components.json").is_file()
-                || parent.join("watch-sandbox-launcher").is_file()
             {
                 return Some(parent.to_path_buf());
             }
@@ -343,36 +290,53 @@ fn locate_runtime_resources_dir(storage: &StateStore) -> Option<PathBuf> {
 #[cfg(test)]
 mod m5_tests {
     use super::*;
-    use agent_watch_core::processes::{Identity,LaunchTarget};
-    use agent_watch_runtime::{commands::{ReadCommand,ReadRunner,ObserverAction,Output,SystemRunner},
-        managed_entry::{prepare_desktop_managed_launch,DesktopEntryPreparation},target_discovery::*};
-    use std::{fs,os::unix::fs::PermissionsExt,time::Duration};
+    use agent_watch_core::processes::{Identity, LaunchTarget};
+    use agent_watch_runtime::{
+        commands::{ObserverAction, Output, ReadCommand, ReadRunner, SystemRunner},
+        target_discovery::*,
+    };
+    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
     struct Registry(PathBuf);
     impl ApplicationRegistry for Registry {
-        fn locations(&self,id:&str)->Result<agent_watch_system::application_locations::ApplicationLocations> {
-            Ok(agent_watch_system::application_locations::ApplicationLocations { paths:if id==DESKTOP_IDS[0].0{vec![self.0.clone()]}else{vec![]},complete:true })
+        fn locations(&self, id: &str) -> Result<agent_watch_system::application_locations::ApplicationLocations> {
+            Ok(agent_watch_system::application_locations::ApplicationLocations {
+                paths: if id == DESKTOP_IDS[0].0 { vec![self.0.clone()] } else { vec![] },
+                complete: true,
+            })
         }
     }
-    struct Reader { metadata:SystemRunner, identity:Identity,bundle:PathBuf }
+    struct Reader {
+        metadata: SystemRunner,
+        identity: Identity,
+        bundle: PathBuf,
+    }
     impl ReadRunner for Reader {
-        fn run(&self,command:ReadCommand,input:&[u8],timeout:Duration,limit:usize)->Result<Output> {
-            let now=native::now();let mut value=json!({"schema":1,"status":"ok","uid":self.identity.uid,"started_at":now,"finished_at":now});
+        fn run(&self, command: ReadCommand, input: &[u8], timeout: Duration, limit: usize) -> Result<Output> {
+            let now = native::now();
+            let mut value = json!({"schema":1,"status":"ok","uid":self.identity.uid,"started_at":now,"finished_at":now});
             match command {
-                ReadCommand::Plist(path)=>return self.metadata.run(ReadCommand::Plist(path),input,timeout,limit),
-                ReadCommand::PlistXml(path)=>return self.metadata.run(ReadCommand::PlistXml(path),input,timeout,limit),
-                ReadCommand::Observer(ObserverAction::Inventory)=>{
-                    let mut row=json!(self.identity);row["bundle_path"]=json!(self.bundle);row["bundle_id"]=Value::Null;
-                    value["state"]=json!("ok");value["truncated"]=json!(false);value["requested_count"]=json!(1);
-                    value["processes"]=json!([row]);value["unavailable"]=json!([]);value["exited"]=json!([]);
+                ReadCommand::Plist(path) => return self.metadata.run(ReadCommand::Plist(path), input, timeout, limit),
+                ReadCommand::PlistXml(path) => return self.metadata.run(ReadCommand::PlistXml(path), input, timeout, limit),
+                ReadCommand::Observer(ObserverAction::Inventory) => {
+                    let mut row = json!(self.identity);
+                    row["bundle_path"] = json!(self.bundle);
+                    row["bundle_id"] = Value::Null;
+                    value["state"] = json!("ok");
+                    value["truncated"] = json!(false);
+                    value["requested_count"] = json!(1);
+                    value["processes"] = json!([row]);
+                    value["unavailable"] = json!([]);
+                    value["exited"] = json!([]);
                 }
-                ReadCommand::Observer(ObserverAction::Arguments)=>{
-                    let request:Value=serde_json::from_slice(input).unwrap();value["round_id"]=request["round_id"].clone();
-                    value["argument_prefixes"]=json!([{"pid":self.identity.pid,"state":"ok","identity":self.identity,
+                ReadCommand::Observer(ObserverAction::Arguments) => {
+                    let request: Value = serde_json::from_slice(input).unwrap();
+                    value["round_id"] = request["round_id"].clone();
+                    value["argument_prefixes"] = json!([{"pid":self.identity.pid,"state":"ok","identity":self.identity,
                         "arguments":[self.identity.executable],"cwd":"/fixture","truncated":false}]);
                 }
-                _=>panic!("M5 staging fixture must not run AI, user shell, VPN or process control"),
+                _ => panic!("M5 discovery fixture must not run AI, user shell, VPN or process control"),
             }
-            Ok(Output {status:0,stdout:serde_json::to_vec(&value).unwrap(),stderr:vec![]})
+            Ok(Output { status: 0, stdout: serde_json::to_vec(&value).unwrap(), stderr: vec![] })
         }
     }
 
@@ -418,57 +382,79 @@ mod m5_tests {
     }
 
     #[test]
-    fn shared_discovery_stages_custom_claude_and_binds_the_controlled_request() {
-        let root=PathBuf::from("/private/tmp").join(format!("cw-m5-stage-{}",uuid::Uuid::new_v4()));
-        let home=root.join("home");fs::create_dir_all(&home).unwrap();
-        let bundle=root.join("Custom & Sources/Claude 'Renamed'.app");fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
-        let executable=bundle.join("Contents/MacOS/Agent & Main");fs::write(&executable,b"private native discovery fixture").unwrap();
-        fs::set_permissions(&executable,fs::Permissions::from_mode(0o755)).unwrap();
-        fs::write(bundle.join("Contents/Info.plist"),r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>Agent &amp; Main</string></dict></plist>"#).unwrap();
-        let store=StateStore::new(Paths::new(&home).unwrap());
-        let reader=Reader {metadata:SystemRunner::new(native::built_observer_path().unwrap()).unwrap(),bundle:bundle.clone(),
-            identity:Identity {pid:4100,parent:1,uid:agent_watch_system::effective_uid(),executable:executable.to_string_lossy().into_owned(),
-                start_seconds:100,start_microseconds:1,start_stamp:"private-stage".into()} };
-        let mut inputs=DiscoveryInputs::for_home(&home);inputs.application_roots.clear();inputs.query_registry=true;
-        let discovery=DiscoveryHandle::with_registry(inputs,Arc::new(Registry(bundle.clone())));
-        discovery.observed_process_bundles([(bundle.clone(),None)]);
-        let snapshot=discovery.refresh(&reader,native::now());
-        let policy=PolicyVersion {policy_digest:"m5-policy".into(),guard_policy_digest:"m5-guard".into()};
-        let registry=SandboxLaunchRegistry::new("m5-boot",policy.clone(),agent_watch_system::SandboxPeerVerifier {
-            expected_uid:agent_watch_system::effective_uid(),expected_helper_executable:"/fixture/helper".into(),
-            expected_helper_sha256:"fixture".into(),expected_helper_cdhash:"0".repeat(40) },None);
-        let (tx,rx)=std::sync::mpsc::channel();
-        stage_discovery_snapshot(&store,None,&registry,&tx,&discovery,&snapshot).unwrap();
-        assert!(rx.try_recv().is_err());registry.refresh_executable_verifications();assert_eq!(registry.executable_verification_counts().1,1);
-        let mut desktop=NativeDesktop::new(&reader,native::built_process_control_path().unwrap().into(),Authority::ReadOnly).unwrap();
-        desktop.set_discovery(discovery.clone());desktop.select_target(LaunchTarget::ClaudeDesktop).unwrap();
-        let spec=desktop.build_managed_entry_spec().unwrap();assert_eq!(spec.target_executable,executable);
-        let request=match prepare_desktop_managed_launch(&spec,&[],&registry,"m5-boot",&policy,None,"127.0.0.1:1021".parse().unwrap(),vec![]).unwrap() {
-            DesktopEntryPreparation::ReadyToLaunch {request}=>request,other=>panic!("unexpected preparation: {other:?}"),
+    fn shared_discovery_selects_custom_claude_for_native_desktop_and_sampler() {
+        let root = PathBuf::from("/private/tmp").join(format!("cw-m5-stage-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let bundle = root.join("Custom & Sources/Claude 'Renamed'.app");
+        fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        let executable = bundle.join("Contents/MacOS/Agent & Main");
+        fs::write(&executable, b"private native discovery fixture").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>Agent &amp; Main</string></dict></plist>"#,
+        )
+        .unwrap();
+        let store = StateStore::new(Paths::new(&home).unwrap());
+        let reader = Reader {
+            metadata: SystemRunner::new(native::built_observer_path().unwrap()).unwrap(),
+            bundle: bundle.clone(),
+            identity: Identity {
+                pid: 4100,
+                parent: 1,
+                uid: agent_watch_system::effective_uid(),
+                executable: executable.to_string_lossy().into_owned(),
+                start_seconds: 100,
+                start_microseconds: 1,
+                start_stamp: "private-stage".into(),
+            },
         };
-        assert_eq!(request.target_executable,executable.to_string_lossy());assert_eq!(request.target_fingerprint,agent_watch_system::sha256_file_hex(&executable).unwrap());
-        let mut sampler=Sampler::new(&reader,store.paths.clone());sampler.set_discovery(discovery.clone());let round=sampler.processes().unwrap();
-        assert_eq!(round.targets.len(),1);assert_eq!(round.targets[0].identity.executable,request.target_executable);
-        assert_eq!(round.discovery.as_ref().unwrap()["revision"],snapshot.revision);
-        assert_eq!(desktop.desktops().unwrap().len(),1,"actual validated path works without NSRunningApplication bundle-id presentation");
-        let staged=store.paths.watch().join("entries/apps/Claude (Controlled).app");
-        let info=reader.run(ReadCommand::Plist(staged.join("Contents/Info.plist")),&[],Duration::from_secs(3),128*1024).unwrap();
-        let info:Value=serde_json::from_slice(&info.stdout).unwrap();
-        assert_eq!(info["CWTargetBundlePath"],json!(bundle));assert_eq!(info["CWTargetExecutable"],request.target_executable);
-        let script=fs::read_to_string(staged.join("Contents/MacOS/ControlledEntry")).unwrap();
-        assert!(script.contains("--target-bundle") && script.contains("'\\''Renamed'\\''"));
-        let parsed=agent_watch_core::cli::Request::parse(&["launch".into(),"--target".into(),"claude-desktop".into(),"--target-bundle".into(),bundle.to_string_lossy().into_owned(),"--apply".into()]).unwrap();
-        assert_eq!(parsed.value("target-bundle"),bundle.to_str());
-        for (target,path) in [("claude-cli",bundle.to_string_lossy().into_owned()),("claude-desktop","relative.app".into()),("claude-desktop","/tmp/control\n.app".into())] {
-            assert!(agent_watch_core::cli::Request::parse(&["launch".into(),"--target".into(),target.into(),"--target-bundle".into(),path,"--apply".into()]).is_err(),"bundle binding requires a desktop target and an absolute, non-control path");
+        let mut inputs = DiscoveryInputs::for_home(&home);
+        inputs.application_roots.clear();
+        inputs.query_registry = true;
+        let discovery = DiscoveryHandle::with_registry(inputs, Arc::new(Registry(bundle.clone())));
+        discovery.observed_process_bundles([(bundle.clone(), None)]);
+        let snapshot = discovery.refresh(&reader, native::now());
+        publish_discovery_snapshot(&store, &discovery, &snapshot).unwrap();
+        let mut desktop = NativeDesktop::new(&reader, native::built_process_control_path().unwrap().into(), Authority::ReadOnly).unwrap();
+        desktop.set_discovery(discovery.clone());
+        desktop.select_target(LaunchTarget::ClaudeDesktop).unwrap();
+        let mut sampler = Sampler::new(&reader, store.paths.clone());
+        sampler.set_discovery(discovery.clone());
+        let round = sampler.processes().unwrap();
+        assert_eq!(round.targets.len(), 1);
+        assert_eq!(round.targets[0].identity.executable, executable.to_string_lossy());
+        assert_eq!(round.discovery.as_ref().unwrap()["revision"], snapshot.revision);
+        assert_eq!(desktop.desktops().unwrap().len(), 1);
+        let parsed = agent_watch_core::cli::Request::parse(&[
+            "launch".into(),
+            "--target".into(),
+            "claude-desktop".into(),
+            "--target-bundle".into(),
+            bundle.to_string_lossy().into_owned(),
+            "--apply".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.value("target-bundle"), bundle.to_str());
+        for (target, path) in [
+            ("claude-cli", bundle.to_string_lossy().into_owned()),
+            ("claude-desktop", "relative.app".into()),
+            ("claude-desktop", "/tmp/control\n.app".into()),
+        ] {
+            assert!(
+                agent_watch_core::cli::Request::parse(&[
+                    "launch".into(),
+                    "--target".into(),
+                    target.into(),
+                    "--target-bundle".into(),
+                    path,
+                    "--apply".into()
+                ])
+                .is_err(),
+                "bundle binding requires a desktop target and an absolute, non-control path"
+            );
         }
-        let enforcer=LocalTunnelEnforcer::new("m5-boot");enforcer.configure_seatbelt_backend(false,native::now()).unwrap();
-        assert!(!enforcer.sandbox_ready().unwrap());assert!(registry.instances().is_empty(),"discovery/staging/preparation creates no sandbox or protected instance");
-        if let Some(dir)=std::env::var_os("CW_CHANNEL_CONTRACT_DIR") {
-            fs::create_dir_all(&dir).unwrap();fs::write(std::path::Path::new(&dir).join("target-discovery-staging.json"),
-                serde_json::to_vec_pretty(&json!({"snapshot":snapshot.as_ref(),"entry_info":info,"request":request,"i03_ready":false})).unwrap()).unwrap();
-        }
-        println!("M5 production vertical: registered custom renamed Claude -> production staging and content approval -> same NativeDesktop/Sampler revision -> bound controlled request; I03 remains closed");
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -684,16 +670,20 @@ fn spawn_vpn_observation_worker(
                         .unwrap_or_else(VpnExpectation::unconfigured);
                     let next_mode = resolved_cfg.config.effective_vpn_source_mode();
                     let next_managed = resolved_cfg.config.managed_vpn.clone().unwrap_or_default();
+                    let guard_switch_changed = resolved_cfg.config.enabled != last_pushed_cfg.enabled
+                        || resolved_cfg.config.guard_enabled != last_pushed_cfg.guard_enabled;
                     let vpn_changed = updated != expectation
                         || next_mode != active_vpn_mode
                         || next_managed != active_managed_cfg;
                     let cfg_changed = resolved_cfg.config != last_pushed_cfg;
-                    if vpn_changed {
+                    if vpn_changed || guard_switch_changed {
                         expectation = updated;
                         active_vpn_mode = next_mode;
                         active_managed_cfg = next_managed;
                         watch_configs(&mut watcher, &expectation);
-                        *invalidation = Some("vpn_expectation_changed".into());
+                        if vpn_changed {
+                            *invalidation = Some("vpn_expectation_changed".into());
+                        }
                         *refresh = true;
                     }
                     if cfg_changed && resolved_cfg.blocking_reason().is_none() {
@@ -753,9 +743,8 @@ fn spawn_vpn_observation_worker(
                         gate.invalidate();
                     }
                 }
-                // Managed isolated VPN mode (`watch-vpn-core` non-TUN loopback tunnel):
-                // supervise our own child process directly and publish authoritative
-                // `VpnObservation` into the exact same `ChannelSupervisor` pipeline.
+                // Managed isolated VPN mode (`watch-vpn-core` Root TUN via privileged broker):
+                // supervise the active Root TUN lease and publish authoritative `VpnObservation`.
                 if custom_reader.is_none()
                     && active_vpn_mode == agent_watch_core::vpn_profile::VpnSourceMode::Managed
                 {
@@ -767,6 +756,42 @@ fn spawn_vpn_observation_worker(
                     use agent_watch_runtime::vpn_vault::VpnVaultStore;
 
                     let now = native::now();
+                    let managed_allowed = last_pushed_cfg.enabled && active_managed_cfg.enabled;
+                    if !managed_allowed {
+                        let had_proc = managed_proc.take().is_some();
+                        watcher.set_watched_pids(&[]);
+                        let cur_rt = managed_vpn::read_runtime_state(&storage);
+                        if had_proc || cur_rt.state != "inactive" {
+                            let _ = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+                                &agent_watch_system::pf_broker::GatewayTunRequest::StopTun,
+                            );
+                            managed_vpn::write_runtime_state(
+                                &storage,
+                                &ManagedVpnRuntimeState {
+                                    schema: 1,
+                                    mode: "managed".into(),
+                                    state: "inactive".into(),
+                                    updated_at: now,
+                                    ..ManagedVpnRuntimeState::default()
+                                },
+                            );
+                        }
+                        if managed_last_err_code.as_deref() != Some("guard_disabled") {
+                            managed_epoch_gen = managed_epoch_gen.saturating_add(1).max(1);
+                            managed_sample_seq = managed_sample_seq.saturating_add(1);
+                            let obs = managed_vpn::build_managed_error_observation(
+                                "guard_disabled",
+                                now,
+                                managed_sample_seq,
+                                VpnEpoch::new(managed_boot_id.clone(), managed_epoch_gen),
+                            );
+                            send(obs);
+                            managed_last_obs_at = Some(now);
+                            managed_last_err_code = Some("guard_disabled".into());
+                        }
+                        retry_after = None;
+                        continue;
+                    }
                     if wake {
                         let _ = event_tx.send(SupervisionEvent::LeaseExpired {
                             observed_at: now,
@@ -871,9 +896,13 @@ fn spawn_vpn_observation_worker(
 
                     let desired_rev = node.fingerprint_digest();
                     let current_own_port = managed_proc.as_ref().map(ManagedVpnProcess::port);
-                    let desired_route = match managed_vpn::resolve_managed_outbound_route(
+                    let current_own_utun = managed_proc
+                        .as_ref()
+                        .and_then(ManagedVpnProcess::utun_interface);
+                    let desired_route = match managed_vpn::resolve_managed_root_tun_route(
                         &storage,
                         current_own_port,
+                        current_own_utun,
                     ) {
                         Ok(r) => r,
                         Err(err) => {
@@ -940,10 +969,10 @@ fn spawn_vpn_observation_worker(
                             ..ManagedVpnRuntimeState::default()
                         },
                     );
-                    match ManagedVpnProcess::start_with_route(
+                    match ManagedVpnProcess::start_root_tun_with_route(
                         &core,
                         &node,
-                        Some(desired_route.clone()),
+                        desired_route.clone(),
                     ) {
                         Ok(mut proc) => {
                             let pid = proc.pid();
@@ -959,6 +988,7 @@ fn spawn_vpn_observation_worker(
                                     node_id: Some(node.id.clone()),
                                     node_name: Some(node.name.clone()),
                                     protocol_label: Some(node.protocol_label()),
+                                    utun_interface: proc.utun_interface().map(str::to_owned),
                                     outbound_interface: proc.outbound_interface().map(str::to_owned),
                                     host_relay_target: proc.host_relay_target(),
                                     upstream_endpoint: Some(proc.upstream_endpoint()),
@@ -1512,11 +1542,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
     enforcer.set_event_store(storage.clone())?;
     enforcer.set_strict_peer_verification(activate_local_interception);
 
-    let sandbox_registry: Option<Arc<SandboxLaunchRegistry>> = None;
-    let sandbox_registration_worker: Option<agent_watch_system::ListenerWorker> = None;
-
     let now_ts = native::now();
-    enforcer.configure_seatbelt_backend(false, now_ts)?;
     if let Some(ref reason) = config_blocking_reason {
         enforcer.record_activation_failure(reason, now_ts)?;
     }
@@ -1550,7 +1576,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                 .with_state_store(trace_probe_store.clone())
                 .with_timeout(Duration::from_secs(3))
                 .with_connect_timeout(Duration::from_millis(1500));
-            let receipt = client.fast_egress_via(Some(proxy_url));
+            let receipt = client.fast_egress_for_controlled_upstream(proxy_url);
             let data = receipt
                 .data
                 .ok_or_else(|| CoreError::new("pre_dial_trace_failed", "拨号前出口快速核验未完成"))?;
@@ -1799,11 +1825,7 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
                         "外部代理未确认就绪，已拒绝绕过代理裸测宿主机直连公网 IP",
                     ));
                 }
-                let receipt = if target_endpoint.starts_with("tun://") {
-                    client.fast_egress_overseas_direct()
-                } else {
-                    client.fast_egress_via(Some(target_endpoint))
-                };
+                let receipt = client.fast_egress_for_controlled_upstream(target_endpoint);
                 let data = receipt
                     .data
                     .ok_or_else(|| CoreError::new("egress_watch_trace_failed", "出口采样未完成"))?;
@@ -1946,7 +1968,6 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         stop,
         packaged_backend,
         enforcer,
-        sandbox_registry,
         supervisor,
         event_tx,
         event_rx,
@@ -1955,7 +1976,6 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         lease_watchdog,
         async_audit_worker,
         process_disposition_worker,
-        sandbox_registration_worker,
         vpn_observer_worker,
         mihomo_stream_worker,
         egress_watch_handle,
@@ -1963,15 +1983,11 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
         pre_dial_gate,
         last_policy_version: Some(initial_policy_version),
         activate_local_interception,
-        local_proxy_worker: None,
         target_refresh_worker: None,
         target_refresh_cancel: None,
         sampling_wake,
         backend_refresh_requested: false,
         active_guard,
-        auto_adopt_handoff_seen: BTreeSet::new(),
-        #[cfg(all(test, target_os = "macos"))]
-        private_loopback_backend: false,
     };
     stack.reconcile_controlled_backend(now_ts)?;
     Ok(stack)
@@ -1979,21 +1995,60 @@ where F: Fn(&AsyncAuditRequest) -> Result<(Value, Value, f64)> + Send + Sync + '
 
 impl ProductionChannelStack {
     fn backend_workers_ready(&self) -> bool {
+        let guard_active = self.supervisor.config().enabled && self.supervisor.config().guard_enabled;
         self.supervisor.config_blocking_reason().is_none()
             && self.target_refresh_worker.as_ref().is_some_and(|worker| !worker.is_finished())
             && (!self.activate_local_interception
-                || (self.sandbox_registration_worker.as_ref().is_some_and(|worker| !worker.is_finished())
-                    && self.local_proxy_worker.as_ref().is_some_and(|worker| !worker.is_finished())))
+                || (!guard_active && !self.enforcer.pf_kernel_ready().unwrap_or(false))
+                || (guard_active && self.enforcer.pf_kernel_ready().unwrap_or(false)))
     }
 
-    fn listener_exit_notice(&self) -> impl FnOnce() + Send + 'static {
-        let stop = self.stop.clone();
-        let events = self.event_tx.clone();
-        move || {
-            if !stop.load(Ordering::Acquire) {
-                // Wake the authority to check the terminated component and review live leases.
-                let _ = events.send(SupervisionEvent::LeaseExpired { observed_at: native::now(), woke_from_sleep: false });
-            }
+    fn sync_all_family_coverage_scopes(&mut self, now: f64) {
+        let pf_ready = self.enforcer.pf_kernel_ready().unwrap_or(false);
+        let cur_uid = agent_watch_system::effective_uid();
+        let snap = self.supervisor.snapshot(now);
+        for (fam_id, fam_st) in &snap.families {
+            let mut protected_pids: Vec<u32> = if pf_ready {
+                fam_st
+                    .active_members
+                    .iter()
+                    .filter(|m| m.uid == cur_uid)
+                    .map(|m| m.pid)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            protected_pids.sort_unstable();
+            protected_pids.dedup();
+            let mut unprotected_pids: Vec<u32> = fam_st
+                .active_members
+                .iter()
+                .filter(|m| !protected_pids.contains(&m.pid))
+                .map(|m| m.pid)
+                .collect();
+            unprotected_pids.sort_unstable();
+            unprotected_pids.dedup();
+            self.supervisor
+                .set_family_unmanaged_pids(fam_id, unprotected_pids.clone(), now);
+            self.supervisor.set_family_coverage_scope(
+                fam_id,
+                Some(BackendCoverageScope {
+                    backend: NetworkBackendKind::PfKernel,
+                    configured_entries: vec![fam_id.clone()],
+                    protected_pids,
+                    unprotected_pids,
+                    uncovered_boundaries: if pf_ready {
+                        Vec::new()
+                    } else {
+                        vec!["pf_kernel_anchors_unarmed".into()]
+                    },
+                    server_identity_verified: pf_ready,
+                    gateway_endpoint_protection_verified: pf_ready,
+                    gateway_endpoint_protection_method: pf_ready
+                        .then(|| "xnu_pf_dual_anchor_broker_verified".into()),
+                }),
+                now,
+            );
         }
     }
 
@@ -2009,51 +2064,20 @@ impl ProductionChannelStack {
         Ok(())
     }
 
-    /// Initial assembly and later recovery share one registry and independent component state.
-    pub fn reconcile_controlled_backend(&mut self, now: f64) -> Result<()> {
-        #[cfg(all(test, target_os = "macos"))]
-        if self.private_loopback_backend {
-            return self.reconcile_controlled_backend_with_listeners(now,
-                |reg, path, stop| reg.start_registration_listener(path, stop),
-                |enforcer, stop, now| enforcer.start_local_proxy_listener("127.0.0.1:0", stop, now));
-        }
-        self.reconcile_controlled_backend_with_listeners(now,
-            |reg, path, stop| reg.start_registration_listener(path, stop),
-            |enforcer, stop, now| {
-                let verified = agent_watch_system::launchd_gateway::acquire_gateway_listener()
-                    .map_err(|error| CoreError::new("gateway_endpoint_unverified_i03", &format!("系统托管网关不可用：{error}")))?;
-                enforcer.start_verified_proxy_listener(verified, stop, now)
-            })
-    }
-
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn start_private_loopback_backend(&mut self) -> Result<()> {
-        if !super::entry_ready_fixture::is_private_fixture_home(&self.supervisor.storage.paths.home) {
-            return Err(CoreError::new("fixture_home_required", "只允许为本轮自有临时目录绑定回环端口"));
-        }
-        self.private_loopback_backend = true;
-        self.activate_local_interception = true;
-        self.enforcer.set_strict_peer_verification(true);
-        self.reconcile_controlled_backend(native::now())
-    }
-
     fn synchronize_runtime_policy(&mut self, config: agent_watch_core::config::Config, now: f64) -> Result<()> {
         let version = ChannelSupervisor::compute_policy_version(&config)?;
         if self.supervisor.saved_policy_version() != &version {
             self.supervisor.handle_event(SupervisionEvent::PolicyUpdated { config, observed_at: now })?;
         }
-        if let Some(reg) = &self.sandbox_registry { reg.update_policy_version(version.clone()); }
         self.last_policy_version = Some(version);
         Ok(())
     }
 
-    fn reconcile_controlled_backend_with_listeners<R, P>(&mut self, now: f64, start_registration: R, start_proxy: P) -> Result<()>
-    where R: FnOnce(&Arc<SandboxLaunchRegistry>, &std::path::Path, Arc<AtomicBool>) -> Result<agent_watch_system::ListenerWorker>,
-          P: FnOnce(&Arc<LocalTunnelEnforcer>, Arc<AtomicBool>, f64) -> Result<(std::net::SocketAddr, agent_watch_system::ListenerWorker)>,
-    {
+    pub fn reconcile_controlled_backend(&mut self, now: f64) -> Result<()> {
         let resolved = (ConfigStore { storage: self.supervisor.storage.clone() })
             .resolve_runtime_config_state(self.packaged_backend);
         if let Some(reason) = resolved.blocking_reason() {
+            let _ = self.enforcer.record_activation_failure(&reason, now);
             self.supervisor.set_config_blocking_reason(Some(reason), now)?;
             let _ = self.enforcer.publish_protocol_coverage(&self.supervisor.storage);
             return Ok(());
@@ -2061,31 +2085,6 @@ impl ProductionChannelStack {
         self.synchronize_runtime_policy(resolved.config, now)?;
         self.supervisor.set_config_blocking_reason(None, now)?;
         let resources = locate_runtime_resources_dir(&self.supervisor.storage);
-        if self.sandbox_registry.is_none() {
-            let verifier = resources.as_deref().ok_or_else(|| CoreError::new("helper_manifest_missing", "缺少受控运行组件目录"))
-                .and_then(|dir| build_helper_verifier_from_manifest(dir, &dir.join("watch-sandbox-launcher")));
-            let verifier = match verifier {
-                Ok(v) => v,
-                Err(err) => {
-                    self.enforcer.configure_seatbelt_backend(false, now)?;
-                    self.enforcer.record_activation_failure(&err.code, now)?;
-                    let _ = self.enforcer.publish_protocol_coverage(&self.supervisor.storage);
-                    return Ok(());
-                }
-            };
-            let reg = Arc::new(SandboxLaunchRegistry::new(self.enforcer.boot_id()?,
-                self.supervisor.saved_policy_version().clone(), verifier, Some(self.supervisor.storage.clone())));
-            let attribution_registry = Arc::clone(&reg);
-            self.enforcer.set_accepted_connection_attributor(move |ctx| attribution_registry.attribute_accepted_connection(ctx, native::now()))?;
-            let subtree_registry = Arc::clone(&reg);
-            self.enforcer.set_dynamic_subtree_verifier(move |family, allowed, candidate| {
-                subtree_registry.verifies_live_child_of_allowed(family, allowed, candidate)
-            })?;
-            // Retain this exact Arc even when only one listener starts successfully.
-            self.sandbox_registry = Some(reg);
-        }
-        let reg = self.sandbox_registry.as_ref().unwrap().clone();
-        self.supervisor.set_process_disposition_registry(reg.clone());
         if self.target_refresh_worker.as_ref().is_some_and(|h| h.is_finished()) {
             let _ = self.target_refresh_worker.take().unwrap().join();
         }
@@ -2093,287 +2092,120 @@ impl ProductionChannelStack {
             let (worker, cancel) = spawn_target_refresh_worker(
                 self.supervisor.storage.clone(),
                 resources,
-                reg.clone(),
                 self.stop.clone(),
-                self.event_tx.clone(),
-                self.sampling_wake.as_ref().and_then(|s| s.try_clone().ok()),
             )?;
             self.target_refresh_worker = Some(worker);
             self.target_refresh_cancel = Some(cancel);
         }
-        let mut component_error = None;
         if self.activate_local_interception {
-            if self.sandbox_registration_worker.as_ref().is_some_and(|h| h.is_finished()) {
-                let _ = self.sandbox_registration_worker.take().unwrap().join();
+            let cfg = self.supervisor.config().clone();
+            if !cfg.enabled || !cfg.guard_enabled {
+                let _ = self
+                    .enforcer
+                    .disarm_pf_kernel_backend(&self.supervisor.storage, now);
+            } else {
+                let _ = self.enforcer.configure_pf_kernel_backend(
+                    &self.supervisor.storage,
+                    &cfg,
+                    true,
+                    now,
+                )?;
             }
-            if self.local_proxy_worker.as_ref().is_some_and(|h| h.is_finished()) {
-                let _ = self.local_proxy_worker.take().unwrap().join();
-            }
-            if self.sandbox_registration_worker.is_none() {
-                match start_registration(&reg, &default_registration_socket_path(&self.supervisor.storage.paths.watch()), self.stop.clone()) {
-                    Ok(worker) => {
-                        worker.on_exit(self.listener_exit_notice());
-                        self.sandbox_registration_worker = Some(worker);
-                    }
-                    Err(err) => component_error = Some(err.code),
-                }
-            }
-            if self.local_proxy_worker.is_none() {
-                match start_proxy(&self.enforcer, self.stop.clone(), now) {
-                    Ok((_, worker)) => {
-                        worker.on_exit(self.listener_exit_notice());
-                        self.local_proxy_worker = Some(worker);
-                    }
-                    Err(err) => component_error = Some(err.code),
-                }
-            }
+            self.sync_all_family_coverage_scopes(now);
+            let snap = self.supervisor.snapshot(now);
+            self.supervisor.publish(&snap);
         }
-        let components_ready = self.sandbox_registration_worker.as_ref().is_some_and(|worker| !worker.is_finished())
-            && self.local_proxy_worker.as_ref().is_some_and(|worker| !worker.is_finished());
-        reg.set_gateway_endpoint_protection(self.enforcer.gateway_endpoint_protection()?);
-        // The kernel attribution callback was installed on this same registry
-        // above. Individual connections still require their own live evidence.
-        let report = reg.identity_report(true, components_ready, true);
-        let sandbox_ready = self.apply_backend_identity_gate(&report, components_ready, now)?;
-        if let Some(code) = component_error { self.enforcer.record_activation_failure(&code, now)?; }
         let _ = self.enforcer.publish_protocol_coverage(&self.supervisor.storage);
-        // Configuration/registration metadata is not an execution receipt or an applied policy.
-        reg.publish_runtime_state(self.supervisor.saved_policy_version(), self.enforcer.local_proxy_port(),
-            components_ready, components_ready && sandbox_ready && self.enforcer.sandbox_ready()?, &report, now)?;
         Ok(())
     }
 
-    fn apply_backend_identity_gate(
-        &self, report: &agent_watch_runtime::sandbox_launch::SandboxGatewayIdentityReport,
-        _components_ready: bool, now: f64,
-    ) -> Result<bool> {
-        #[cfg(all(test, target_os = "macos"))]
-        if self.private_loopback_backend {
-            // The loopback fixture substitutes only for the broker boundary.
-            // Keep the actual identity report; it still lacks I03 proof.
-            self.enforcer.configure_seatbelt_backend(_components_ready, now)?;
-            return self.enforcer.sandbox_ready();
-        }
-        self.enforcer.configure_seatbelt_backend_with_identity_gate(report, now)
-    }
-
     fn deliver_event_at(&mut self, mut event: SupervisionEvent, delivered_at: f64) -> Result<()> {
-        if matches!(&event, SupervisionEvent::PolicyUpdated { .. } | SupervisionEvent::ExecutorRestarted { .. }) {
+        if matches!(
+            &event,
+            SupervisionEvent::PolicyUpdated { .. }
+                | SupervisionEvent::ExecutorRestarted { .. }
+                | SupervisionEvent::NetworkContextChanged { .. }
+                | SupervisionEvent::VpnObservationUpdated { .. }
+                | SupervisionEvent::VpnObservationUnavailable { .. }
+                | SupervisionEvent::LeaseExpired {
+                    woke_from_sleep: true,
+                    ..
+                }
+        ) {
             self.backend_refresh_requested = true;
         }
         if let SupervisionEvent::ProcessInventoryUpdated { family, desktops, processes, .. } = &mut event {
-            if let Some(reg) = &self.sandbox_registry {
-                let auto_adopt = self.supervisor.config().auto_adopt_desktop_for_family(family);
-                let verified_tokens = reg.verified_family_tokens(family, delivered_at);
-                // Prune snapshot entries that belonged to a sandboxed instance and already
-                // exited in the kernel between sampler capture and `deliver_event_at`, so normal
-                // shutdown never flashes `unmanaged_existing_processes` or dead-PID receipts.
-                let mut exited_sandbox_pids = std::collections::BTreeSet::new();
-                processes.retain(|token| {
-                    let keep = verified_tokens
-                        .iter()
-                        .any(|verified| verified.same_verified_kernel_identity(token))
-                        || !reg.is_exited_sandbox_family_snapshot_token(
-                            family,
-                            token,
-                            delivered_at,
-                        );
-                    if !keep {
-                        exited_sandbox_pids.insert((
-                            token.pid,
-                            token.start_seconds,
-                            token.start_microseconds,
-                        ));
-                    }
-                    keep
-                });
-                if !exited_sandbox_pids.is_empty() {
-                    desktops.retain(|(d, _, _)| {
-                        !exited_sandbox_pids.contains(&(
-                            d.pid,
-                            d.start_seconds,
-                            d.start_microseconds,
-                        ))
-                    });
-                }
-                for verified in &verified_tokens {
-                    if !processes
-                        .iter()
-                        .any(|existing| existing.same_verified_kernel_identity(verified))
-                    {
-                        processes.push(verified.clone());
-                    }
-                    if verified.role == agent_watch_core::processes::ProcessRole::DesktopMain
-                        && !desktops.iter().any(|(d, _, _)| {
-                            d.pid == verified.pid
-                                && d.start_seconds == verified.start_seconds
-                                && d.start_microseconds == verified.start_microseconds
-                        })
-                    {
-                        desktops.push((
-                            agent_watch_core::session::Desktop {
-                                pid: verified.pid,
-                                start_seconds: verified.start_seconds,
-                                start_microseconds: verified.start_microseconds,
-                            },
-                            true,
-                            format!(
-                                "u{}:{}:{}",
-                                verified.uid, verified.start_seconds, verified.start_microseconds
-                            ),
-                        ));
+            let (mut browser_by_fam, _) =
+                agent_watch_runtime::controlled_browser::active_pf_slot_browser_tokens_and_profiles(
+                    &self.supervisor.storage,
+                );
+            if let Some(browser_tokens) = browser_by_fam.remove(family.as_str()) {
+                for tok in browser_tokens {
+                    if !processes.iter().any(|p| p.pid == tok.pid) {
+                        processes.push(tok);
                     }
                 }
-                let mut protected_pids: Vec<u32> = processes
+            }
+            let pf_ready = self.enforcer.pf_kernel_ready().unwrap_or(false);
+            let cur_uid = agent_watch_system::effective_uid();
+            let mut protected_pids: Vec<u32> = if pf_ready {
+                processes
                     .iter()
-                    .filter(|token| {
-                        verified_tokens
-                            .iter()
-                            .any(|verified| verified.same_verified_kernel_identity(token))
-                    })
+                    .filter(|t| t.uid == cur_uid)
                     .map(|t| t.pid)
-                    .collect();
-                protected_pids.sort_unstable();
-                protected_pids.dedup();
-                if auto_adopt && self.activate_local_interception {
-                    let now_whole_sec = if delivered_at.is_finite() && delivered_at > 0.0 {
-                        delivered_at as u64
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            protected_pids.sort_unstable();
+            protected_pids.dedup();
+            let mut unprotected_pids: Vec<u32> = processes
+                .iter()
+                .filter(|t| !protected_pids.contains(&t.pid))
+                .map(|t| t.pid)
+                .collect();
+            unprotected_pids.sort_unstable();
+            unprotected_pids.dedup();
+            self.supervisor.set_family_unmanaged_pids(
+                family,
+                unprotected_pids.clone(),
+                delivered_at,
+            );
+            self.supervisor.set_family_coverage_scope(
+                family,
+                Some(BackendCoverageScope {
+                    backend: NetworkBackendKind::PfKernel,
+                    configured_entries: vec![family.to_owned()],
+                    protected_pids,
+                    unprotected_pids,
+                    uncovered_boundaries: if pf_ready {
+                        Vec::new()
                     } else {
-                        0
-                    };
-                    let foreground_launch_busy = self.supervisor.storage.lock("launch", None).is_err()
-                        || self.supervisor.storage.lock("operation", None).is_err();
-                    if !foreground_launch_busy {
-                        for (desktop, _is_main, _) in desktops {
-                            if protected_pids.contains(&desktop.pid) {
-                                continue;
-                            }
-                            // Give newly spawned processes a 4-second grace window to finish
-                            // `watch-sandbox-launcher` registration before assuming an unmanaged Dock launch.
-                            if now_whole_sec > 0
-                                && now_whole_sec.saturating_sub(desktop.start_seconds) < 4
-                            {
-                                continue;
-                            }
-                            let key = (desktop.pid, desktop.start_seconds, desktop.start_microseconds);
-                            if !self.auto_adopt_handoff_seen.insert(key) {
-                                continue;
-                            }
-                            if self.auto_adopt_handoff_seen.len() > 128 {
-                                self.auto_adopt_handoff_seen.clear();
-                                self.auto_adopt_handoff_seen.insert(key);
-                            }
-                            let store_for_handoff = self.supervisor.storage.clone();
-                            let home_dir = store_for_handoff.paths.home.clone();
-                            let family_owned = family.clone();
-                            let desktop_copy = desktop.clone();
-                            let _ = thread::Builder::new()
-                                .name("auto-adopt-handoff".into())
-                                .spawn(move || {
-                                    if store_for_handoff.lock("launch", None).is_err()
-                                        || store_for_handoff.lock("operation", None).is_err()
-                                    {
-                                        return;
-                                    }
-                                    let Some(identity) = agent_watch_system::inspect_process_identity(desktop_copy.pid) else {
-                                        return;
-                                    };
-                                    if identity.start_seconds != desktop_copy.start_seconds
-                                        || identity.start_microseconds != desktop_copy.start_microseconds
-                                    {
-                                        return;
-                                    }
-                                    let target_flag = if family_owned == "claude" {
-                                        "claude-desktop"
-                                    } else if family_owned == "antigravity" {
-                                        if identity
-                                            .executable_path
-                                            .to_ascii_lowercase()
-                                            .contains("antigravity ide.app")
-                                        {
-                                            "antigravity-ide"
-                                        } else {
-                                            "antigravity-desktop"
-                                        }
-                                    } else if identity.executable_path.to_ascii_lowercase().contains("codex.app") {
-                                        "codex-desktop"
-                                    } else {
-                                        "chatgpt-desktop"
-                                    };
-                                    let descendants: Vec<_> =
-                                        agent_watch_system::list_descendant_pids(
-                                            &[identity.pid],
-                                            identity.uid,
-                                        )
-                                        .into_iter()
-                                        .filter_map(agent_watch_system::inspect_process_identity)
-                                        .filter(|c| c.uid == identity.uid)
-                                        .collect();
-                                    let signal = agent_watch_system::terminate_bound_process(&identity);
-                                    if !matches!(
-                                        signal,
-                                        agent_watch_system::BoundSignalResult::Sent
-                                            | agent_watch_system::BoundSignalResult::AlreadyExited
-                                    ) {
-                                        return;
-                                    }
-                                    let wait_until = Instant::now() + Duration::from_secs(3);
-                                    while !agent_watch_system::bound_lifetime_exited(&identity) {
-                                        if Instant::now() >= wait_until {
-                                            return;
-                                        }
-                                        thread::sleep(Duration::from_millis(50));
-                                    }
-                                    let helper_deadline = Instant::now() + Duration::from_secs(2);
-                                    while !descendants
-                                        .iter()
-                                        .all(agent_watch_system::bound_lifetime_exited)
-                                        && Instant::now() < helper_deadline
-                                    {
-                                        thread::sleep(Duration::from_millis(50));
-                                    }
-                                    if store_for_handoff.lock("launch", None).is_err() {
-                                        return;
-                                    }
-                                    if let Ok(engine) = std::env::current_exe() {
-                                        let _ = std::process::Command::new(engine)
-                                            .env_remove("CW_NATIVE_LISTENER_STREAM")
-                                            .env_remove("CW_NATIVE_LISTENER_SOCKET")
-                                            .env_remove("CW_NATIVE_LISTENER_SUPERVISOR_PID")
-                                            .args([
-                                                "launch",
-                                                "--home",
-                                                &home_dir.to_string_lossy(),
-                                                "--target",
-                                                target_flag,
-                                                "--apply",
-                                            ])
-                                            .stdin(std::process::Stdio::null())
-                                            .stdout(std::process::Stdio::null())
-                                            .stderr(std::process::Stdio::null())
-                                            .status();
-                                    }
-                                });
-                        }
+                        vec!["pf_kernel_anchors_unarmed".into()]
+                    },
+                    server_identity_verified: pf_ready,
+                    gateway_endpoint_protection_verified: pf_ready,
+                    gateway_endpoint_protection_method: pf_ready
+                        .then(|| "xnu_pf_dual_anchor_broker_verified".into()),
+                }),
+                delivered_at,
+            );
+            if self.activate_local_interception {
+                let mut active_fams = std::collections::BTreeSet::new();
+                if !processes.is_empty() || !desktops.is_empty() {
+                    active_fams.insert(family.clone());
+                }
+                let snap = self.supervisor.snapshot(delivered_at);
+                for (fam_id, fam_st) in &snap.families {
+                    if fam_id != family && !fam_st.active_members.is_empty() {
+                        active_fams.insert(fam_id.clone());
                     }
                 }
-                let mut unprotected_pids: Vec<u32> = processes.iter()
-                    .filter(|t| !protected_pids.contains(&t.pid)).map(|t| t.pid).collect();
-                unprotected_pids.sort_unstable();
-                unprotected_pids.dedup();
-                // All identities from the verified inventory enter supervision.
-                // Sandbox registration determines gateway coverage only.
-                let id_report = reg.identity_report(true, true, true);
-                self.supervisor.set_family_unmanaged_pids(family, unprotected_pids.clone(), delivered_at);
-                self.supervisor.set_family_coverage_scope(family, Some(BackendCoverageScope {
-                    backend: NetworkBackendKind::Seatbelt, configured_entries: vec![family.to_owned()],
-                    protected_pids, unprotected_pids,
-                    uncovered_boundaries: vec!["unmanaged_existing_processes".into(),
-                        "direct_launch_outside_controlled_entry".into()],
-                    server_identity_verified: id_report.gateway_server_identity_verified,
-                    gateway_endpoint_protection_verified: id_report.gateway_endpoint_protection_verified,
-                    gateway_endpoint_protection_method: id_report.gateway_endpoint_protection_method,
-                }), delivered_at);
+                let _ = agent_watch_runtime::pf_enforcer::sync_slot_directory_custody(
+                    &self.supervisor.storage,
+                    &active_fams,
+                    None,
+                );
             }
         }
         let prev_vpn_epoch = self.supervisor.latest_vpn_observation().map(|o| o.epoch.clone());
@@ -2393,7 +2225,37 @@ impl ProductionChannelStack {
                 | SupervisionEvent::ExecutorRestarted { .. }
                 | SupervisionEvent::LeaseExpired { woke_from_sleep: true, .. }
         );
+        let (was_policy_updated, policy_backend_ok) =
+            if let SupervisionEvent::PolicyUpdated { ref config, .. } = event {
+                let mut ok = true;
+                if self.activate_local_interception {
+                    ok = if !config.enabled || !config.guard_enabled {
+                        self.enforcer
+                            .disarm_pf_kernel_backend(&self.supervisor.storage, delivered_at)
+                            .is_ok()
+                    } else {
+                        self.enforcer
+                            .configure_pf_kernel_backend(
+                                &self.supervisor.storage,
+                                config,
+                                true,
+                                delivered_at,
+                            )
+                            .is_ok()
+                    };
+                    let _ = self
+                        .enforcer
+                        .publish_protocol_coverage(&self.supervisor.storage);
+                    self.sync_all_family_coverage_scopes(delivered_at);
+                }
+                (true, ok)
+            } else {
+                (false, true)
+            };
         self.supervisor.handle_queued_event(event, delivered_at)?;
+        if was_policy_updated && self.activate_local_interception {
+            self.backend_refresh_requested = !policy_backend_ok;
+        }
         if clears_hold {
             let _ = self.enforcer.clear_transition_hold();
         }
@@ -2563,7 +2425,7 @@ impl ProductionChannelStack {
                 let receipt_lifetime = Duration::from_secs_f64(agent_watch_core::channel::MAX_ENFORCEMENT_RECEIPT_AGE);
                 next_reconcile = if !failed && self.backend_workers_ready() {
                     backend_retry = PROCESS_INTERVAL;
-                    None
+                    Some(Instant::now() + Duration::from_secs(10))
                 } else {
                     let at = Instant::now() + backend_retry;
                     backend_retry = (backend_retry * 2).min(receipt_lifetime);
@@ -2644,23 +2506,25 @@ impl ProductionChannelStack {
     }
 
     pub fn shutdown(self) {
-        // The guard loop can leave on error while the daemon is still alive.
-        // Signal the owned workers before joining; callers need not do it first.
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = &self.sandbox_registration_worker { worker.cancel(); }
-        if let Some(worker) = &self.local_proxy_worker { worker.cancel(); }
         self.lease_watchdog.thread().unpark();
+        // Prevent family revocation during shutdown from re-arming HardCutoff right before ReleaseAll.
+        self.enforcer.set_pf_broker_managed(false);
         let now = native::now();
         for family in PolicyCatalog::families() {
             let _ = self.enforcer.revoke_family(family.id, "daemon_shutdown", now);
+        }
+        if self.activate_local_interception {
+            agent_watch_runtime::pf_enforcer::unfreeze_all_slots_temporarily_for_switch(
+                &self.supervisor.storage,
+            );
+            let _ = agent_watch_runtime::pf_enforcer::release_pf_anchors_with_retry();
         }
         unregister_production_enforcer(&self.supervisor.storage.paths.watch());
         drop(self.supervisor);
         let _ = self.lease_watchdog.join();
         let _ = self.async_audit_worker.join();
         if let Some(worker) = self.process_disposition_worker { let _ = worker.join(); }
-        if let Some(worker) = self.sandbox_registration_worker { let _ = worker.join(); }
-        if let Some(worker) = self.local_proxy_worker { let _ = worker.join(); }
         drop(self.target_refresh_cancel);
         if let Some(worker) = self.target_refresh_worker { let _ = worker.join(); }
         drop(self.vpn_wake_handle);
@@ -2720,7 +2584,11 @@ impl ProtectionNoticeGate {
                 continue;
             }
             let key = json!([incident, outcome]).to_string();
-            let name = if family == "claude" { "Claude" } else { "ChatGPT / Codex" };
+            let name = match family {
+                "claude" => "Claude",
+                "antigravity" => "Antigravity",
+                _ => "ChatGPT / Codex",
+            };
             pending.push((family.into(), key, format!("{name}：{cause}；{result}。")));
         }
         pending
@@ -3019,9 +2887,9 @@ fn install_bypass_blocked_handler(
             };
             if should_alert {
                 dispatcher.enqueue(Alert {
-                    title: "Agent Watch：已拒绝沙箱外旁路请求".into(),
+                    title: "Agent Watch：已拦截外部旁路请求".into(),
                     message: format!(
-                        "受控进程尝试调用外部 {}（脱离受控网关，可能暴露真实网络；建议保持拒绝），已自动拦截。",
+                        "受控进程尝试调用外部 {}（可能绕过隧道保护暴露真实网络；建议保持拒绝），已自动拦截。",
                         notice.tool
                     ),
                     severity: Severity::Warning,
@@ -3694,7 +3562,7 @@ mod tests {
         storage.atomic_json(&storage.paths.config(), &config.value().unwrap()).unwrap();
         let resources = storage.paths.watch().join("runtime");
         std::fs::create_dir_all(&resources).unwrap();
-        std::fs::write(resources.join("components.json"), json!({"network_backend":"seatbelt"}).to_string()).unwrap();
+        std::fs::write(resources.join("components.json"), json!({"network_backend":"pf_kernel"}).to_string()).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let mut stack = assemble_production_channel_stack(storage.clone(), stop.clone(), false,
             |_| panic!("no audit is needed without a protected process")).unwrap();
@@ -3897,8 +3765,9 @@ mod tests {
             (None, None, "packaged_network_backend_missing"),
             (Some("invalid"), Some(Config::default_for_new_install().value().unwrap()), "packaged_network_backend_missing"),
             (Some("network-extension"), Some(Config::default_for_new_install().value().unwrap()), "legacy_network_backend_removed"),
-            (Some("seatbelt"), Some(json!({"schema":1})), "legacy_config_migration_required"),
-            (Some("seatbelt"), Some(json!({"schema":2,"network_backend":"network_extension"})), "legacy_config_migration_required"),
+            (Some("seatbelt"), Some(Config::default_for_new_install().value().unwrap()), "legacy_network_backend_removed"),
+            (Some("pf_kernel"), Some(json!({"schema":1})), "legacy_config_migration_required"),
+            (Some("pf_kernel"), Some(json!({"schema":2,"network_backend":"network_extension"})), "legacy_config_migration_required"),
         ] {
             let root = PathBuf::from("/private/tmp").join(format!("cw-no-ne-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
@@ -3906,8 +3775,6 @@ mod tests {
             if let Some(config) = config {
                 store.atomic_json(&store.paths.config(), &config).unwrap();
             }
-            // Even missing/invalid metadata gets a local candidate, so the
-            // fixture can never discover unrelated metadata beside the test binary.
             let runtime = store.paths.watch().join("runtime");
             std::fs::create_dir_all(&runtime).unwrap();
             std::fs::write(runtime.join("components.json"), json!({"network_backend":backend}).to_string()).unwrap();
@@ -3918,8 +3785,6 @@ mod tests {
             assert_eq!(stack.enforcer.activation_error_code().unwrap().as_deref(), Some(expected));
             assert!(!stack.enforcer.is_ready().unwrap());
             assert!(stack.enforcer.local_proxy_port().is_none());
-            assert!(stack.sandbox_registry.is_none());
-            // Reconciliation must preserve the error, not silently reopen a backend.
             stack.reconcile_controlled_backend(native::now()).unwrap();
             assert_eq!(stack.supervisor.config_blocking_reason(), Some(expected));
             assert!(stack.supervisor.snapshot(native::now()).families.values()
@@ -3932,7 +3797,7 @@ mod tests {
     }
 
     #[test]
-    fn seatbelt_production_assembly_wires_registry_vpn_observer_and_enforces_i03_gate() {
+    fn pf_kernel_production_assembly_wires_vpn_observer_and_keeps_unarmed_anchors_fail_closed() {
         use agent_watch_core::{
             channel::{BoundProcessToken, NetworkBackendKind},
             config::Config,
@@ -3945,11 +3810,10 @@ mod tests {
         };
 
         let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
-        let root = std::path::PathBuf::from("/tmp").join(format!("cwdsb-{short_id}"));
+        let root = std::path::PathBuf::from("/private/tmp").join(format!("cwdpf-{short_id}"));
         std::fs::create_dir_all(&root).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
 
-        // Save schema-2 seatbelt config first so `StateStore` initializes `watch/` with 0o700 permissions
         let mut cfg = Config::default_for_new_install();
         cfg.enabled = true;
         cfg.guard_enabled = true;
@@ -3961,7 +3825,8 @@ mod tests {
         exp.proxy_mode = "tag".into();
         exp.proxy_url = "http://127.0.0.1:17890".into();
         exp.proxy_group = "TAG".into();
-        exp.running_mode = Some("rule".into());
+        exp.running_mode = Some("global".into());
+        exp.require_tun = Some(true);
         exp.expected_node = Some("JP-01".into());
         cfg.vpn_expectation = Some(exp);
         store
@@ -3974,16 +3839,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&runtime_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-
-        // Stage a manifest-bound helper binary (`watch-sandbox-launcher`) and `components.json`
-        let current_exe = std::env::current_exe()
-            .and_then(std::fs::canonicalize)
-            .unwrap();
-        let helper_path = runtime_dir.join("watch-sandbox-launcher");
-        hardened_helper::copy_signed(&current_exe, &helper_path);
         std::fs::write(
             runtime_dir.join("components.json"),
-            hardened_helper::components(&helper_path).to_string(),
+            json!({"network_backend": "pf_kernel"}).to_string(),
         )
         .unwrap();
 
@@ -4007,8 +3865,8 @@ mod tests {
                     source_revision: Some("rev-prod-1".into()),
                     upstream_endpoint: Some("http://127.0.0.1:17890".into()),
                     upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
-                    running_mode: ObservedField::Known("rule".into()),
-                    tun_enabled: ObservedField::Known(false),
+                    running_mode: ObservedField::Known("global".into()),
+                    tun_enabled: ObservedField::Known(true),
                     system_proxy_enabled: ObservedField::Unknown("system_proxy_not_sampled".into()),
                     selected_group: ObservedField::Known("TAG".into()),
                     selected_node: ObservedField::Known("JP-01".into()),
@@ -4033,85 +3891,51 @@ mod tests {
             Some(Arc::new(MockLiveVpnReader)),
             |_req| Err(CoreError::new("unused", "unused")),
         )
-        .expect("assemble production seatbelt stack");
+        .expect("assemble production pf_kernel stack");
 
-        // 1. Verify Seatbelt registration service, staged deliverable entries, and VPN observer were wired in production assembly
-        assert!(
-            stack.sandbox_registry.is_some(),
-            "Seatbelt production assembly must initialize SandboxLaunchRegistry"
-        );
-        assert!(
-            stack.vpn_wake_handle.is_some(),
-            "Seatbelt production assembly must initialize VPN observer wake handle"
-        );
-        let entry_deadline = Instant::now() + Duration::from_secs(3);
-        while !store.paths.watch().join("entries/entries-manifest.json").is_file() {
-            assert!(Instant::now() < entry_deadline, "background entry staging did not finish");
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            store.paths.watch().join("entries/bin/claude").is_file()
-                && store.paths.watch().join("entries/entries-manifest.json").is_file(),
-            "Production Seatbelt assembly must stage deliverable CLI shims and entries-manifest.json"
-        );
-        // 2. Verify I03 identity gate blocked production enablement (`sandbox_ready == false`)
-        assert!(
-            !stack.enforcer.sandbox_ready().unwrap(),
-            "Production Seatbelt assembly must keep sandbox_ready=false while I03 is unverified"
-        );
-        let rt_meta = store
-            .read_json(
-                &store.paths.watch().join("state/seatbelt-runtime.json"),
-                Value::Null,
-            )
-            .unwrap();
-        assert_eq!(rt_meta["backend"], "seatbelt");
-        assert_eq!(rt_meta["sandbox_ready"], false);
-        assert_eq!(
-            rt_meta["identity_report"]["blocker_code"],
-            "gateway_server_identity_unverified_i03"
-        );
+        assert!(stack.vpn_wake_handle.is_some());
+        assert!(!stack.enforcer.pf_kernel_ready().unwrap());
+        assert!(!store.paths.watch().join("entries").exists());
 
-        // External identities enter supervision without gaining gateway coverage.
+        let cur_uid = agent_watch_system::effective_uid();
         let deadline = Instant::now() + Duration::from_secs(2);
         let snap = loop {
             let now = native::now();
-            let observation = SupervisionEvent::ProcessInventoryUpdated { family:"claude".into(),
-                desktops:vec![(Desktop { pid:4100,start_seconds:900,start_microseconds:1 },true,"fixture".into())],
-                processes:vec![BoundProcessToken::with_system_identity(4100,501,900,1,ProcessRole::DesktopMain)
-                    .with_audit_token([501,501,20,501,20,4100,0,9])], observed_at:now };
-            let s=stack.step_with_observations(vec![observation],now).unwrap();
-            if s.families["claude"].vpn_epoch.is_some() { break s; }
-            assert!(Instant::now()<deadline,"VPN observation worker did not deliver sample");
-            stack.wait_or_drain(deadline,&stop);
+            let observation = SupervisionEvent::ProcessInventoryUpdated {
+                family: "claude".into(),
+                desktops: vec![(
+                    Desktop {
+                        pid: 4100,
+                        start_seconds: 900,
+                        start_microseconds: 1,
+                    },
+                    true,
+                    "fixture".into(),
+                )],
+                processes: vec![BoundProcessToken::with_system_identity(
+                    4100,
+                    cur_uid,
+                    900,
+                    1,
+                    ProcessRole::DesktopMain,
+                )
+                .with_audit_token([cur_uid, cur_uid, 20, cur_uid, 20, 4100, 0, 9])],
+                observed_at: now,
+            };
+            let s = stack.step_with_observations(vec![observation], now).unwrap();
+            if s.families["claude"].vpn_epoch.is_some() {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "VPN observation worker did not deliver sample");
+            stack.wait_or_drain(deadline, &stop);
         };
-        assert_eq!(snap.families["claude"].backend, NetworkBackendKind::Seatbelt);
-        assert!(!snap.families["claude"].sandbox_ready);
-        assert!(
-            snap.families["claude"]
-                .unmanaged_member_pids
-                .contains(&4100),
-            "unregistered process must appear in unmanaged_member_pids"
-        );
-        assert_eq!(snap.families["claude"].active_members.iter().map(|p| p.pid).collect::<Vec<_>>(), vec![4100]);
+        assert_eq!(snap.families["claude"].backend, NetworkBackendKind::PfKernel);
+        assert!(snap.families["claude"].unmanaged_member_pids.contains(&4100));
         assert!(snap.families["claude"].coverage_scope.protected_pids.is_empty());
-
-        // Codex already running at the first round, a later launch, then exit.
-        let codex = |pid| BoundProcessToken::with_system_identity(pid, 501, 901, 1, ProcessRole::Cli)
-            .with_audit_token([501, 501, 20, 501, 20, pid, 0, 9]);
-        for pids in [vec![4200], vec![4200, 4201], vec![4201]] {
-            let now = native::now();
-            let s = stack.step_with_observations(vec![SupervisionEvent::ProcessInventoryUpdated {
-                family: "openai".into(), desktops: vec![],
-                processes: pids.iter().map(|pid| codex(*pid)).collect(), observed_at: now,
-            }], now).unwrap();
-            let family = &s.families["openai"];
-            assert_eq!(family.active_members.iter().map(|p| p.pid).collect::<Vec<_>>(), pids);
-            assert_eq!(family.unmanaged_member_pids, pids);
-            assert!(family.coverage_scope.protected_pids.is_empty());
-            assert!(!family.sandbox_ready, "monitoring cannot bypass the I03 identity gate");
-            assert_eq!(s.families["claude"].active_members.len(), 1, "families remain independent");
-        }
+        assert_eq!(
+            snap.families["claude"].coverage_scope.uncovered_boundaries,
+            vec!["pf_kernel_anchors_unarmed".to_string()]
+        );
 
         stack.shutdown();
         let _ = std::fs::remove_dir_all(&root);
@@ -4125,175 +3949,105 @@ mod r1_tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
-    fn cli_metadata_and_inventory_share_local_codex_retarget_and_removal() {
-        use std::{collections::BTreeMap, os::unix::fs::symlink};
+    fn cli_metadata_and_discovery_publication_track_local_codex_retarget_and_recovery() {
+        use std::os::unix::fs::symlink;
         let root = PathBuf::from("/private/tmp").join(format!("cwm-cli-meta-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         fs::create_dir_all(root.join(".local/bin")).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
-        let registry = SandboxLaunchRegistry::new("metadata", PolicyVersion { policy_digest:"p".into(), guard_policy_digest:"g".into() },
-            agent_watch_system::SandboxPeerVerifier { expected_uid:agent_watch_system::effective_uid(), expected_helper_executable:"/fixture/helper".into(),
-                expected_helper_sha256:"fixture".into(), expected_helper_cdhash:"0".repeat(40) }, None);
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let a = root.join("image-a"); let b = root.join("image-b");
-        for (path, bytes) in [(&a, b"a"), (&b, b"b")] { fs::write(path, bytes).unwrap(); fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap(); }
+        let a = root.join("image-a");
+        let b = root.join("image-b");
+        for (path, bytes) in [(&a, b"a"), (&b, b"b")] {
+            fs::write(path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let alias = root.join(".local/bin/codex");
         let absent = target_metadata_signature(&store, None);
         symlink(&a, &alias).unwrap();
-        let first = target_metadata_signature(&store, None); assert_ne!(first, absent);
-        refresh_and_stage_production_targets(&store, None, &registry, &tx).unwrap(); registry.refresh_executable_verifications();
-        assert_eq!(registry.executable_verification_counts().1, 1);
-        fs::remove_file(&alias).unwrap(); symlink(&b, &alias).unwrap();
-        assert_ne!(first, target_metadata_signature(&store, None));
-        refresh_and_stage_production_targets(&store, None, &registry, &tx).unwrap(); registry.refresh_executable_verifications();
-        assert_eq!(registry.executable_verification_counts().1, 1, "old canonical path must not accumulate");
+        let first = target_metadata_signature(&store, None);
+        assert_ne!(first, absent);
+        refresh_and_publish_production_targets(&store).unwrap();
         fs::remove_file(&alias).unwrap();
-        refresh_and_stage_production_targets(&store, None, &registry, &tx).unwrap(); registry.refresh_executable_verifications();
-        assert_eq!(registry.executable_verification_counts(), (registry.executable_verification_counts().0, 0, 0));
-        assert!(registry.replace_approved_targets(BTreeMap::new(), BTreeMap::new()).is_empty());
-        let broken=root.join("Applications/Unreadable.app/Contents/MacOS/Main");
-        fs::create_dir_all(broken.parent().unwrap()).unwrap();fs::write(&broken,b"private native fixture").unwrap();
-        fs::set_permissions(&broken,fs::Permissions::from_mode(0o111)).unwrap();
+        symlink(&b, &alias).unwrap();
+        assert_ne!(first, target_metadata_signature(&store, None));
+        refresh_and_publish_production_targets(&store).unwrap();
+        let broken = root.join("Applications/Unreadable.app/Contents/MacOS/Main");
+        fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        fs::write(&broken, b"private native fixture").unwrap();
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o111)).unwrap();
         assert!(fs::File::open(&broken).is_err());
-        fs::write(broken.parent().unwrap().parent().unwrap().join("Info.plist"),
-            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>Main</string></dict></plist>"#).unwrap();
-        symlink(&b,&alias).unwrap();
-        assert_eq!(refresh_and_stage_production_targets(&store,None,&registry,&tx).unwrap_err().code,"target_approval_pending");
-        registry.refresh_executable_verifications();
-        assert_eq!(registry.executable_verification_counts().1,1,"normal Codex must stage despite unreadable Claude");
-        let state=store.read_json(&store.paths.watch().join("state/target-discovery.json"),Value::Null).unwrap();
-        assert_eq!(state["verification_pending"],true);
+        fs::write(
+            broken.parent().unwrap().parent().unwrap().join("Info.plist"),
+            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>Main</string></dict></plist>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            refresh_and_publish_production_targets(&store).unwrap_err().code,
+            "target_approval_pending"
+        );
+        let state = store.read_json(&store.paths.watch().join("state/target-discovery.json"), Value::Null).unwrap();
+        assert_eq!(state["verification_pending"], true);
         assert!(state["selection_issues"].as_array().unwrap().contains(&json!("claude-desktop:target_fingerprint_failed")));
-        fs::set_permissions(&broken,fs::Permissions::from_mode(0o755)).unwrap();
-        refresh_and_stage_production_targets(&store,None,&registry,&tx).unwrap();registry.refresh_executable_verifications();
-        assert_eq!(registry.executable_verification_counts().1,2,"recovered image must become verifiable on retry");
-        assert_eq!(store.read_json(&store.paths.watch().join("state/target-discovery.json"),Value::Null).unwrap()["verification_pending"],false);
+        fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+        refresh_and_publish_production_targets(&store).unwrap();
+        assert_eq!(
+            store.read_json(&store.paths.watch().join("state/target-discovery.json"), Value::Null).unwrap()["verification_pending"],
+            false
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
-    struct Fixture { root: PathBuf, stack: Option<ProductionChannelStack>, store: StateStore }
+    struct Fixture {
+        root: PathBuf,
+        stack: Option<ProductionChannelStack>,
+        store: StateStore,
+    }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            if let Some(stack) = self.stack.take() { stack.shutdown(); }
+            if let Some(stack) = self.stack.take() {
+                stack.shutdown();
+            }
             let _ = fs::remove_dir_all(&self.root);
         }
     }
     fn fixture(invalid_config: bool) -> Fixture {
-        let root = PathBuf::from("/tmp").join(format!("cwr1-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let root = PathBuf::from("/private/tmp").join(format!("cwr1-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         fs::create_dir_all(&root).unwrap();
         let store = StateStore::new(Paths::new(&root).unwrap());
         store.atomic_json(&store.paths.config(), &Config::default_for_new_install().value().unwrap()).unwrap();
         let runtime = store.paths.watch().join("runtime");
         fs::create_dir_all(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let helper = runtime.join("watch-sandbox-launcher");
-        hardened_helper::copy_signed(std::path::Path::new("/usr/bin/true"), &helper);
-        fs::write(runtime.join("components.json"), hardened_helper::components(&helper).to_string()).unwrap();
-        if invalid_config { fs::write(store.paths.config(), b"{").unwrap(); }
-        let stack = assemble_production_channel_stack(store.clone(), Arc::new(AtomicBool::new(false)), false,
-            |_| Err(CoreError::new("unused_fixture_audit", "unused"))).unwrap();
+        fs::write(runtime.join("components.json"), json!({"network_backend":"pf_kernel"}).to_string()).unwrap();
+        if invalid_config {
+            fs::write(store.paths.config(), b"{").unwrap();
+        }
+        let stack = assemble_production_channel_stack(
+            store.clone(),
+            Arc::new(AtomicBool::new(false)),
+            false,
+            |_| Err(CoreError::new("unused_fixture_audit", "unused")),
+        )
+        .unwrap();
         Fixture { root, stack: Some(stack), store }
     }
 
     #[test]
-    fn partial_listener_failures_retry_on_the_same_registry() {
-        for registration_fails_first in [true, false] {
-            let mut f = fixture(false);
-            let stack = f.stack.as_mut().unwrap();
-            stack.activate_local_interception = true;
-            let original = stack.sandbox_registry.as_ref().unwrap().clone();
-            stack.reconcile_controlled_backend_with_listeners(native::now(),
-                |reg, path, stop| {
-                    assert!(Arc::ptr_eq(reg, &original));
-                    if registration_fails_first { Err(CoreError::new("fixture_registration_failure", "injected")) }
-                    else { reg.start_registration_listener(path, stop) }
-                },
-                |enforcer, stop, now| {
-                    if !registration_fails_first { Err(CoreError::new("fixture_proxy_failure", "injected")) }
-                    else { enforcer.start_local_proxy_listener("127.0.0.1:0", stop, now) }
-                }).unwrap();
-            assert_eq!(stack.sandbox_registration_worker.is_none(), registration_fails_first);
-            assert_eq!(stack.local_proxy_worker.is_some(), registration_fails_first);
-            assert!(Arc::ptr_eq(stack.sandbox_registry.as_ref().unwrap(), &original));
-            // Retry the same injected component listeners. The production
-            // default now requires root launchd endpoint ownership and must
-            // not silently fall back to a local bind when no service exists.
-            stack.reconcile_controlled_backend_with_listeners(native::now(),
-                |reg, path, stop| reg.start_registration_listener(path, stop),
-                |enforcer, stop, now| enforcer.start_local_proxy_listener("127.0.0.1:0", stop, now)).unwrap();
-            assert!(Arc::ptr_eq(stack.sandbox_registry.as_ref().unwrap(), &original));
-            assert!(stack.sandbox_registration_worker.is_some());
-            assert!(stack.local_proxy_worker.is_some());
-            let port = stack.enforcer.local_proxy_port().unwrap();
-            stack.reconcile_controlled_backend_with_listeners(native::now(),
-                |_, _, _| panic!("must not duplicate a live registration listener"),
-                |_, _, _| panic!("must not duplicate a live proxy listener")).unwrap();
-            assert_eq!(stack.enforcer.local_proxy_port(), Some(port));
-            assert!(!stack.enforcer.sandbox_ready().unwrap(), "I03 stays closed");
-            assert!(stack.backend_workers_ready());
-            let listener = if registration_fails_first { &stack.sandbox_registration_worker } else { &stack.local_proxy_worker };
-            listener.as_ref().unwrap().cancel();
-            let deadline = Instant::now() + Duration::from_secs(1);
-            loop {
-                let notice = stack.event_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
-                if matches!(notice, SupervisionEvent::LeaseExpired { woke_from_sleep: false, .. }) { break; }
-            }
-            assert!(!stack.backend_workers_ready(), "listener exit must wake the authority after the worker has stopped");
-        }
-    }
-
-    #[test]
-    fn corrected_startup_config_updates_supervisor_before_registry_version() {
+    fn corrected_startup_config_updates_supervisor_policy_version() {
         let mut f = fixture(true);
-        assert!(f.stack.as_ref().unwrap().sandbox_registry.is_none());
+        assert!(f.stack.as_ref().unwrap().supervisor.config_blocking_reason().is_some());
         let mut cfg = Config::default_for_new_install();
         cfg.proxy_url = "http://127.0.0.1:18765".into();
         cfg.enabled = true;
-        // Simulate an explicit external repair; ConfigStore::save correctly refuses to
-        // merge into a corrupt file, and this test must not weaken that protection.
         f.store.atomic_json(&f.store.paths.config(), &cfg.value().unwrap()).unwrap();
         let saved = ConfigStore { storage: f.store.clone() }.load().unwrap();
         let expected = ChannelSupervisor::compute_policy_version(&saved).unwrap();
         let stack = f.stack.as_mut().unwrap();
-        // No VPN observer/file-change event exists in this fixture: the recovery path must apply it itself.
         stack.reconcile_controlled_backend(native::now()).unwrap();
-        assert!(stack.sandbox_registry.is_some());
         assert_eq!(stack.supervisor.saved_policy_version(), &expected);
         assert_eq!(stack.last_policy_version.as_ref(), Some(&expected));
         assert_eq!(stack.supervisor.config().proxy_url, saved.proxy_url);
         assert!(stack.supervisor.config_blocking_reason().is_none());
-        assert!(!stack.enforcer.sandbox_ready().unwrap());
-    }
-
-    #[test]
-    fn metadata_refresh_preserves_unchanged_entries_and_observes_target_changes() {
-        let f = fixture(false);
-        let target = f.root.join("Applications/Claude.app/Contents/MacOS/Claude");
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        fs::write(f.root.join("Applications/Claude.app/Contents/Info.plist"),
-            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string><key>CFBundleExecutable</key><string>Claude</string></dict></plist>"#).unwrap();
-        fs::write(&target, b"fixture-a").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
-        let signature = target_metadata_signature(&f.store, Some(&f.store.paths.watch().join("runtime")));
-        assert_eq!(signature, target_metadata_signature(&f.store, Some(&f.store.paths.watch().join("runtime"))));
-        let entry = f.store.paths.watch().join("entries/apps/Claude (Controlled).app/Contents/Info.plist");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !entry.is_file() {
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(20));
-        }
-        thread::sleep(Duration::from_millis(80));
-        let modified = fs::metadata(&entry).unwrap().modified().unwrap();
-        thread::sleep(Duration::from_millis(1200));
-        assert_eq!(fs::metadata(&entry).unwrap().modified().unwrap(), modified,
-            "unchanged metadata must not recopy/rewrite entries on every poll");
-        fs::write(&target, b"fixture-b").unwrap();
-        assert_ne!(signature, target_metadata_signature(&f.store, Some(&f.store.paths.watch().join("runtime"))));
-        let sha = agent_watch_system::sha256_file_hex(&target).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !fs::read_to_string(&entry).unwrap().contains(&sha) {
-            assert!(Instant::now() < deadline, "changed target was not refreshed");
-            thread::sleep(Duration::from_millis(20));
-        }
+        assert!(!stack.enforcer.pf_kernel_ready().unwrap());
     }
 
     #[test]

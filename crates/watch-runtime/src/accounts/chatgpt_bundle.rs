@@ -1333,9 +1333,11 @@ fn is_transient_codex_root_entry(name: &str) -> bool {
 }
 
 fn codex_slot_workspace_dir(store: &StateStore, slot: Slot) -> PathBuf {
-    crate::encrypted_vault::container_root(store)
+    let dir = crate::encrypted_vault::container_root(store)
         .join("codex-ws")
-        .join(slot.label().to_ascii_lowercase())
+        .join(slot.label().to_ascii_lowercase());
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &dir);
+    dir
 }
 
 fn copy_tree_apfs_unbounded(src: &Path, dst: &Path) -> Result<()> {
@@ -1625,11 +1627,13 @@ fn remove_codex_caches_in_dir(dir: &Path) {
 }
 
 fn chatgpt_runtime_cache_dir(store: &StateStore, slot: Slot) -> PathBuf {
-    store
+    let dir = store
         .paths
         .base()
         .join("runtime-cache/chatgpt")
-        .join(slot.label())
+        .join(slot.label());
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &dir);
+    dir
 }
 
 fn chatgpt_external_macos_cache_targets(store: &StateStore) -> [(&'static str, PathBuf); 6] {
@@ -3279,13 +3283,6 @@ pub fn check_product_health<R: ReadRunner>(
     })
     .load()
     .unwrap_or_else(|_| Config::default_for_new_install());
-    let seatbelt_rt = crate::sandbox_launch::read_runtime_state(store).unwrap_or(Value::Null);
-    let sandbox_ready = seatbelt_rt["sandbox_ready"] == Value::Bool(true);
-    let gateway_ep = seatbelt_rt["gateway_endpoint"]
-        .as_str()
-        .unwrap_or("未就绪")
-        .to_string();
-
     let is_openai = product == "chatgpt" || product == "openai";
     let family = if is_openai { "openai" } else { "claude" };
     let provider = if is_openai {
@@ -3293,8 +3290,17 @@ pub fn check_product_health<R: ReadRunner>(
     } else {
         Provider::Claude
     };
+    let sup_frame = store
+        .read_json(&store.paths.watch().join("state/channel-supervision.json"), Value::Null)
+        .unwrap_or(Value::Null);
+    let fam_frame = &sup_frame["families"][family];
+    let pf_ready = fam_frame["coverage_scope"]["server_identity_verified"] == Value::Bool(true)
+        && fam_frame["coverage_scope"]["gateway_endpoint_protection_verified"] == Value::Bool(true);
+    let pf_utun = fam_frame["upstream_endpoint"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("待挂载");
 
-    let auto_adopt = config.auto_adopt_desktop_for_family(family);
     let ip_action = config.close_action("egress_ip_changed", provider);
     let cn_action = config.close_action("egress_country_cn", provider);
 
@@ -3528,26 +3534,21 @@ pub fn check_product_health<R: ReadRunner>(
     };
     checks.push(json!({
         "id": "sandbox_gateway",
-        "title": "Seatbelt 内核网关与保险箱禁读",
-        "status": if sandbox_ready { "ok" } else { "fail" },
-        "summary": if sandbox_ready { "已就绪 · 保险箱已封锁" } else { "未就绪" },
+        "title": "XNU 内核 PF 双锚点与 Root 保险箱托管",
+        "status": if pf_ready { "ok" } else { "fail" },
+        "summary": if pf_ready { "已挂载 · 非活跃槽已封存" } else { "待挂载" },
         "detail": format!(
-            "受控网关 {} · 内核级禁读保险箱与跨产品凭据 · {}",
-            gateway_ep, bound_slots_desc
+            "主隧道 {} · 000.watchpanel.cutoff 瞬断闸门 + 005.watchpanel.nic 网卡硬锁 · {}",
+            pf_utun, bound_slots_desc
         )
     }));
 
-    // 5. Dock Native Icon Auto-Adopt
     checks.push(json!({
         "id": "dock_auto_adopt",
-        "title": "Dock 原版图标沙箱自动接管",
-        "status": if auto_adopt { "ok" } else { "warn" },
-        "summary": if auto_adopt { "全模式已开启" } else { "未开启（建议开启）" },
-        "detail": if auto_adopt {
-            "外部 VPN 与内置 VPN 下点击 Dock 原版图标均自动转入 Seatbelt 受控网关"
-        } else {
-            "当前关闭：若从 Dock 直接点原版图标将仅作只读观测，可在「⚙ 配置」一键开启"
-        }
+        "title": "Dock 原版图标与终端 100% 原生无沙箱覆盖",
+        "status": if pf_ready { "ok" } else { "warn" },
+        "summary": if pf_ready { "全路径原生受控" } else { "等待内核锚点挂载" },
+        "detail": "直接点击 Dock 原版图标或在任意终端运行 CLI 均由 XNU 内核 PF 双锚点自动覆盖，无需沙箱包装或重塞重启"
     }));
 
     // 6. Cutoff Enforcement & Rule Coverage
@@ -3709,10 +3710,14 @@ mod tests {
             !codex.join("sessions/keep.jsonl").exists(),
             "Slot A sessions must be physically isolated from Slot B"
         );
-        let new_dev = read_device_id_short(&store, &codex.join("installation_id")).unwrap();
-        assert_eq!(new_dev, "11111111", "read-only supervision mode must preserve native installation_id");
-        let new_exec = fs::read_to_string(app_sup.join(".codex-tpp-local-executor-installation-id")).unwrap();
-        assert_eq!(new_exec.trim(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "read-only supervision mode must preserve native executor_id");
+        assert!(
+            read_device_id_short(&store, &codex.join("installation_id")).is_none(),
+            "empty fresh-login slot must clear outgoing slot installation_id so Codex generates a clean per-slot ID"
+        );
+        assert!(
+            !app_sup.join(".codex-tpp-local-executor-installation-id").exists(),
+            "empty fresh-login slot must clear outgoing slot executor installation_id"
+        );
 
         // Switch back to Slot A: must restore rotated `rt_v2_rotated`, original `11111111` device ID,
         // original executor ID, Slot A's isolated `sessions/keep.jsonl`, AND `IndexedDB` + `DIPS`!

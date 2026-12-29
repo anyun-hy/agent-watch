@@ -127,7 +127,7 @@ impl Fixture {
         for family in ["claude","openai"] {
             let permit=ChannelPermit { family:family.into(),session_id:None,policy_version:version.clone(),permit_generation:1,command_seq:1,
                 state:ChannelPermitState::Revoked,reason_code:"fixture_input".into(),issued_at:now,valid_until:now+30.0,
-                context_id:None,baseline_ip:None,members:vec![],backend:NetworkBackendKind::Seatbelt,vpn_epoch:None,coverage_scope:None };
+                context_id:None,baseline_ip:None,members:vec![],backend:NetworkBackendKind::PfKernel,vpn_epoch:None,coverage_scope:None };
             enforcer.apply_command(&ChannelEnforcementCommand { family:family.into(),session_id:None,policy_version:version.clone(),permit_generation:1,command_seq:1,
                 permit,allowed_processes:vec![],upstream_endpoint:agent_watch_runtime::config_store::ConfigStore { storage:self.store.clone() }.load().unwrap().proxy_url,target_executor_boot_id:None,issued_at:now },now).unwrap();
         }

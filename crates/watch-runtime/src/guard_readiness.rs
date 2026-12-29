@@ -2,24 +2,73 @@
 //! Only fixed reason codes leave this module; raw executor/VPN errors may contain
 //! paths, credentials or other data that do not belong in the first-run screen.
 use crate::channel_policy_status::{producer_is_current, StatusFrame};
-use agent_watch_core::channel::{NetworkBackendKind, PolicySyncState};
+use agent_watch_core::channel::PolicySyncState;
 use serde_json::{json, Value};
 
 pub(crate) fn read(frame: &StatusFrame<'_>, backend: bool, healthy: bool, heartbeat: &Value) -> Value {
-    let installation_issue = if frame.config.effective_network_backend() == NetworkBackendKind::Seatbelt {
+    let installation_issue = if frame.config.effective_network_backend().is_supported() {
         let paths = [agent_watch_system::launchd_gateway::CONFIG_PATH,
             agent_watch_system::launchd_gateway::BROKER_PATH,
             "/Library/LaunchDaemons/io.local.watchpanel.gateway.plist"];
         let observations: Vec<_> = paths.iter().map(std::fs::symlink_metadata).collect();
         if observations.iter().any(|v| matches!(v, Err(e) if e.kind() == std::io::ErrorKind::NotFound)) {
             Some("gateway_not_installed")
-        } else if observations.iter().any(|v| !v.as_ref().is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())) {
+        } else if observations.iter().any(|v| !v.as_ref().is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()))
+            || installed_broker_config_stale()
+        {
             Some("gateway_installation_unverified")
         } else { None }
     } else { None };
     let code = project(frame, backend, healthy, installation_issue, &frame.value["vpn_supervision"], heartbeat,
         producer_is_current(frame.value));
     report(code, frame, heartbeat)
+}
+
+fn installed_broker_config_stale() -> bool {
+    let Ok(raw) = std::fs::read(agent_watch_system::launchd_gateway::CONFIG_PATH) else {
+        return false;
+    };
+    let Ok(cfg) = serde_json::from_slice::<agent_watch_system::launchd_gateway::GatewayInstallConfig>(&raw) else {
+        return true;
+    };
+    let engine_path = std::path::Path::new(&cfg.engine_executable);
+    let Some(actual_engine_sha) = agent_watch_system::sha256_file_hex(engine_path) else {
+        return true;
+    };
+    if !actual_engine_sha.eq_ignore_ascii_case(&cfg.engine_sha256) {
+        return true;
+    }
+    let broker_path = std::path::Path::new(agent_watch_system::launchd_gateway::BROKER_PATH);
+    let Some(actual_broker_sha) = agent_watch_system::sha256_file_hex(broker_path) else {
+        return true;
+    };
+    if !actual_broker_sha.eq_ignore_ascii_case(&cfg.broker_sha256) {
+        return true;
+    }
+    if let Some(runtime_dir) = engine_path.parent() {
+        let runtime_broker = runtime_dir.join("watch-gateway-broker");
+        if runtime_broker.is_file() {
+            if let Some(expected_broker_sha) = agent_watch_system::sha256_file_hex(&runtime_broker) {
+                if !expected_broker_sha.eq_ignore_ascii_case(&cfg.broker_sha256) {
+                    return true;
+                }
+            }
+        }
+        let runtime_vpn_core = runtime_dir.join("watch-vpn-core");
+        if runtime_vpn_core.is_file() {
+            let Some(expected_vpn_sha) = agent_watch_system::sha256_file_hex(&runtime_vpn_core) else {
+                return true;
+            };
+            if cfg
+                .vpn_core_sha256
+                .as_deref()
+                .is_none_or(|pinned| !pinned.eq_ignore_ascii_case(&expected_vpn_sha))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn report(code: &str, frame: &StatusFrame<'_>, heartbeat: &Value) -> Value {
@@ -40,7 +89,18 @@ fn project(frame: &StatusFrame<'_>, backend: bool, healthy: bool, installation_i
     if healthy { return "guard_ready"; }
     if let Some(issue) = installation_issue { return issue; }
     if config.schema < 2 || config.network_backend.is_none() { return "legacy_config_migration_required"; }
-    if config.vpn_expectation.as_ref().is_none_or(|v| !v.configured) { return "vpn_expectation_unconfigured"; }
+    let vpn_configured = if config.effective_vpn_source_mode()
+        == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+    {
+        config
+            .managed_vpn
+            .as_ref()
+            .and_then(|m| m.selected_node_id.as_deref())
+            .is_some_and(|s| !s.trim().is_empty())
+    } else {
+        config.vpn_expectation.as_ref().is_some_and(|v| v.configured)
+    };
+    if !vpn_configured { return "vpn_expectation_unconfigured"; }
     if !backend { return "guard_backend_unverified"; }
     let Some(policy) = frame.policy_wire() else { return "guard_policy_unverified"; };
     if !frame.readiness_frame_current(producer_current) {
@@ -116,11 +176,11 @@ mod tests {
         let policy = ChannelSupervisor::compute_policy_version(&config).unwrap();
         let epoch = json!({"observer_boot_id":"vpn-1","change_generation":1});
         let permit = json!({"family":"claude","session_id":"s","policy_version":policy,"permit_generation":2,"command_seq":3,
-            "state":"revoked","reason_code":"risk","issued_at":100.0,"valid_until":130.0,"members":[],"backend":"seatbelt","vpn_epoch":epoch});
+            "state":"revoked","reason_code":"risk","issued_at":100.0,"valid_until":130.0,"members":[],"backend":"pf_kernel","vpn_epoch":epoch});
         let receipt = json!({"family":"claude","session_id":"s","policy_version":policy,"permit_generation":2,"command_seq":3,"executor_boot_id":"executor-1",
             "permit_state":"revoked","enforcement_state":"failed","interception_active":false,"local_proxy_ready":false,"new_connections_blocked":true,
             "active_flows_closed":false,"direct_fallback_blocked":false,"active_flows_count":0,"terminated_flows_count":0,"blocked_new_connections":0,
-            "observed_at":101.0,"backend":"seatbelt","sandbox_ready":false,"vpn_epoch":epoch,"error_code":"gateway_endpoint_unverified_i03"});
+            "observed_at":101.0,"backend":"pf_kernel","sandbox_ready":false,"vpn_epoch":epoch,"error_code":"gateway_endpoint_unverified_i03"});
         let state = json!({"producer_boot_id":"producer-1","command_seq":3,"permit_generation":2,"saved_policy_version":policy,
             "policy_sync_state":"apply_failed","applied_policy_version":policy,"vpn_epoch":epoch});
         let channel = json!({"producer_boot_id":"producer-1","executor_boot_id":"executor-1","captured_at":102.0,"saved_policy_version":policy,
@@ -261,8 +321,8 @@ pub(crate) fn detail(code: &str) -> &'static str {
     match code {
         "guard_ready" => "保护心跳与后台身份已确认",
         "guard_disabled" => "Watch 保护设置尚未开启",
-        "gateway_not_installed" => "受控网关尚未安装完整；请使用统一重装流程安装 Watch 网关后重新检查。无需付费开发者签名。",
-        "gateway_installation_unverified" => "受控网关安装文件无法核验；请检查统一重装记录。",
+        "gateway_not_installed" => "系统 PF 内核特权守护尚未安装；请点击顶部「同步升级后台与网关」完成授权（无需付费开发者签名）。",
+        "gateway_installation_unverified" => "系统 PF 内核特权守护版本待升级或签名未同步；请点击顶部「同步升级后台与网关」同步至 v5.0 最新组件。",
         "legacy_config_migration_required" => "Watch 仍使用旧版保护设置；请在初始化确认页确认新版保护方式和 VPN 预期。",
         "vpn_expectation_unconfigured" => "尚未保存 Watch 的 VPN 预期；请在初始化确认页核对并保存。本工具不会修改 VPN。",
         "guard_backend_unverified" => "采集后台身份或心跳当前未确认，无法确认保护状态。",

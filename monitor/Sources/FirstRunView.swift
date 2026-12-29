@@ -205,6 +205,21 @@ struct FirstRunView: View {
                     Text(tr("首次初始化检查")).font(WatchTypography.pageTitle)
                     Spacer(minLength: 8)
                     Button {
+                        Task {
+                            _ = await switcher.emergencyReleasePfLock()
+                            await store.managedVpn.refresh()
+                            store.refresh(manual: true)
+                        }
+                    } label: {
+                        Label(
+                            tr(switcher.releasingPfLock ? "解锁中…" : "解除 PF 锁"),
+                            systemImage: "lock.open.fill"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(p.amber)
+                    .disabled(switcher.releasingPfLock)
+                    Button {
                         showingManagedVpnSheet = true
                     } label: {
                         Label(
@@ -267,7 +282,7 @@ struct FirstRunView: View {
                             Task { await performFirstRunRecovery(["setup", "recover", "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .disabled(recoveringTransaction || switcher.busy)
                     }
                     if switcher.updateRecoveryRequired {
@@ -275,7 +290,7 @@ struct FirstRunView: View {
                             Task { await performFirstRunRecovery(["update", "--recover", "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .disabled(recoveringTransaction || switcher.busy)
                     }
                     if hasAccountRecoveryRequired {
@@ -283,7 +298,7 @@ struct FirstRunView: View {
                             Task { await performFirstRunRecovery(["account", "recover", "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .disabled(recoveringTransaction || switcher.busy)
                     }
                 }
@@ -324,7 +339,7 @@ struct FirstRunView: View {
                     showingManagedVpnSheet = false
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.mint)
+                .tint(p.mintFill)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 14)
@@ -337,7 +352,8 @@ struct FirstRunView: View {
                     switcher: switcher,
                     p: p,
                     channelState: store.channelState(for:),
-                    vpnSupervision: store.vpnSupervision
+                    vpnSupervision: store.vpnSupervision,
+                    preferredInitialTab: .managed
                 )
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
@@ -511,7 +527,7 @@ struct FirstRunView: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.mint)
+                        .tint(p.mintFill)
                         .frame(minHeight: 36)
                         Button(tr("在访达中显示")) { AccessibilityPermission.revealAppInFinder() }
                             .frame(minHeight: 36)
@@ -539,7 +555,7 @@ struct FirstRunView: View {
                             Label(tr("配置独立内置 VPN…"), systemImage: "network.badge.shield.half.filled")
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.blue)
+                        .tint(p.accentFill)
                         .frame(minHeight: 34)
                         Button(tr("重新检查连接")) {
                             Task { await initialization.retry() }
@@ -570,7 +586,7 @@ struct FirstRunView: View {
             Button(tr("重新检查")) { Task { await initialization.retry() } }
                 .frame(minHeight: 44).disabled(initialization.running)
             Button(tr("进入 Agent Watch")) { Task { await initialization.enter() } }
-                .buttonStyle(.borderedProminent).tint(p.mint).frame(minHeight: 44)
+                .buttonStyle(.borderedProminent).tint(p.mintFill).frame(minHeight: 44)
                 .disabled(!initialization.canEnter(at: Date().timeIntervalSince1970))
         }.padding(.horizontal, 32).padding(.vertical, 12).background(p.surface)
             .overlay(alignment: .top) { Divider() }
@@ -602,7 +618,7 @@ struct FirstRunView: View {
                 Button(request.action == .accessibility ? "打开系统设置…" : request.action == .runtimeInstall ? "确认并安装" : "确认并应用") {
                     showingApproval = nil
                     Task { await initialization.authorize(request) }
-                }.buttonStyle(.borderedProminent).tint(p.mint).frame(minHeight: 44)
+                }.buttonStyle(.borderedProminent).tint(p.mintFill).frame(minHeight: 44)
             }
         }.padding(24).frame(width: 600).foregroundStyle(p.text).background(p.surface)
             .interactiveDismissDisabled(initialization.running)
@@ -652,7 +668,7 @@ struct FirstRunView: View {
                     }
                 }.frame(minHeight: 44)
                 Button(exportingDiagnostics ? "正在导出…" : "导出完整诊断包…") { exportDiagnostics() }
-                    .buttonStyle(.borderedProminent).tint(p.blue).frame(minHeight: 44)
+                    .buttonStyle(.borderedProminent).tint(p.accentFill).frame(minHeight: 44)
                     .disabled(exportingDiagnostics)
             }
         }.padding(24).frame(width: 720).foregroundStyle(p.text).background(p.surface)

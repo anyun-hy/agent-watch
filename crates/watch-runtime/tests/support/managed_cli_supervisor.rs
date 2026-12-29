@@ -46,7 +46,7 @@ pub fn controlled_egress(
         "policy_version": policy_ver,
         "context_id": "ctx-vpn",
         "via_controlled_path": true,
-        "backend": "seatbelt"
+        "backend": "pf_kernel"
     });
     if let Some(ep) = vpn_epoch {
         val["vpn_epoch"] = json!(ep);

@@ -76,8 +76,8 @@ pub fn setup_config<S: OnboardingSystem>(store: &StateStore, system: &S) -> Resu
 }
 
 fn needs_vpn_setup<S: OnboardingSystem>(system: &S, config: &Config) -> bool {
-    system.packaged_backend() == Some(NetworkBackendKind::Seatbelt)
-        || config.effective_network_backend() == NetworkBackendKind::Seatbelt
+    system.packaged_backend().is_some_and(NetworkBackendKind::is_supported)
+        || config.effective_network_backend().is_supported()
 }
 
 fn verified_vpn_sample<S: OnboardingSystem>(system: &S, expectation: &VpnExpectation) -> Result<VpnObservation> {
@@ -99,13 +99,56 @@ fn verified_vpn_sample<S: OnboardingSystem>(system: &S, expectation: &VpnExpecta
 fn vpn_candidate<S: OnboardingSystem>(system: &S, config: &Config, values: &Value) -> Result<Option<(VpnExpectation, VpnObservation)>> {
     if !needs_vpn_setup(system, config) { return Ok(None); }
     let detected_mode = text(values, "proxy_mode");
+    let require_pf_global = system.packaged_backend() == Some(NetworkBackendKind::PfKernel)
+        || config.effective_network_backend().is_pf_kernel();
+    if detected_mode == crate::managed_vpn::MANAGED_VPN_SOURCE
+        || config.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+    {
+        let proxy_url = text(values, "proxy_url");
+        if proxy_url.is_empty() {
+            return Err(err(
+                "vpn_observation_unavailable",
+                "内置独立 VPN Root TUN 尚未就绪；请先导入并选定可用节点后重试",
+            ));
+        }
+        let seed = VpnExpectation {
+            configured: true,
+            proxy_mode: crate::managed_vpn::MANAGED_VPN_SOURCE.into(),
+            proxy_url: proxy_url.into(),
+            proxy_group: String::new(),
+            running_mode: Some("global".into()),
+            require_tun: Some(true),
+            require_system_proxy: Some(false),
+            expected_node: values["node"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            expected_chain: Vec::new(),
+            expected_rules_digest: None,
+        };
+        let observed = system.vpn_observation(&seed)?;
+        let verdict = compare_vpn(&seed, &observed, system.now());
+        if !verdict.is_matched() {
+            return Err(err(
+                verdict.reason_code(),
+                "内置独立 VPN Root TUN 观测未通过复核，请确认节点在线后重新检测",
+            ));
+        }
+        return Ok(Some((seed, observed)));
+    }
     // Keep a matching saved expectation when the active proxy family has not changed.
     // A changed VPN client (e.g. TAG -> FlClash) or changed node produces a fresh
     // proposal for preview/confirmation; detection itself never writes config.
     if let Some(expected) = config
         .vpn_expectation
         .as_ref()
-        .filter(|v| v.configured && (v.proxy_mode.is_empty() || v.proxy_mode == detected_mode))
+        .filter(|v| {
+            v.configured
+                && (v.proxy_mode.is_empty() || v.proxy_mode == detected_mode)
+                && (!require_pf_global
+                    || (v
+                        .running_mode
+                        .as_deref()
+                        .is_some_and(|m| m.eq_ignore_ascii_case("global"))
+                        && v.require_tun == Some(true)))
+        })
     {
         match verified_vpn_sample(system, expected) {
             Ok(observed) => return Ok(Some((expected.clone(), observed))),
@@ -151,6 +194,24 @@ fn vpn_candidate<S: OnboardingSystem>(system: &S, config: &Config, values: &Valu
         return Err(err("vpn_observation_unknown", "VPN 模式、TUN、系统代理、节点链或规则未完整确认；未生成预期"));
     }
     let expected = observed.to_candidate_expectation()?;
+    if require_pf_global {
+        if !expected
+            .running_mode
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("global"))
+        {
+            return Err(err(
+                "pf_requires_global_mode",
+                "PF 内核原生模式强制要求外部代理切换为 Global（全局）模式以防分流直连泄漏；请先在外部代理切换为 Global 模式后重新检测",
+            ));
+        }
+        if expected.require_tun != Some(true) {
+            return Err(err(
+                "pf_tun_disabled_in_controller",
+                "PF 内核原生模式要求外部代理开启系统 TUN 虚拟网卡；请先开启 TUN 后重新检测",
+            ));
+        }
+    }
     // Bind the read-only observation to the already verified application transport,
     // rather than silently accepting a different port or runtime mode.
     if expected.proxy_mode != seed.proxy_mode
@@ -340,6 +401,12 @@ pub fn require_transport(local: &Value) -> Result<()> {
                 "TAG 回环入口、控制接口或覆盖范围未确认；未联网",
             ));
         }
+        if text(api, "mode") != "global" {
+            return Err(err(
+                "pf_requires_global_mode",
+                "PF 内核原生模式要求 TAG 外部代理切换为 Global（全局）模式；请先切换为 Global 模式后再检测",
+            ));
+        }
         let owners = entry["owners"]
             .as_array()
             .ok_or_else(|| err("proxy_unverified", "TAG 监听者身份未确认；未联网"))?;
@@ -360,6 +427,18 @@ pub fn require_transport(local: &Value) -> Result<()> {
             return Err(err(
                 "proxy_unverified",
                 "监听者与当前运行进程身份不一致；未联网",
+            ));
+        }
+    }
+    if let Some(actual_mode) = local
+        .pointer("/rules/actual_mode")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        if text(local, "mode") != "managed-vpn" && !actual_mode.eq_ignore_ascii_case("global") {
+            return Err(err(
+                "pf_requires_global_mode",
+                "PF 内核原生模式要求外部代理切换为 Global（全局）模式；请先切换为 Global 模式后再检测",
             ));
         }
     }
@@ -388,7 +467,15 @@ pub fn detect<S: OnboardingSystem>(
 ) -> Result<Value> {
     if !matches!(
         mode,
-        "tag" | "flclash" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge" | "auto"
+        "tag"
+            | "flclash"
+            | "clash-verge"
+            | "shadowrocket"
+            | "sing-box"
+            | "clashx"
+            | "surge"
+            | "managed-vpn"
+            | "auto"
     ) {
         return Err(err("invalid_mode", "请选择已识别的代理类型"));
     }
@@ -398,7 +485,17 @@ pub fn detect<S: OnboardingSystem>(
             "生成候选需要本次明确允许联网检测",
         ));
     }
-    let cfg = setup_config(store, system)?;
+    let apply_requested_mode = |mut c: Config| -> Config {
+        if mode == "managed-vpn" {
+            c.proxy_mode = "managed-vpn".into();
+            c.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
+        } else if mode != "auto" {
+            c.proxy_mode = mode.to_string();
+            c.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::External);
+        }
+        c
+    };
+    let cfg = apply_requested_mode(setup_config(store, system)?);
     let (net, local) = system.network_and_local(&cfg)?;
     if text(&net, "service").is_empty() {
         return Err(err("network_unknown", "活动网络服务未确认"));
@@ -412,7 +509,7 @@ pub fn detect<S: OnboardingSystem>(
             "检测到 CN 出口，自动初始化不接受此地区",
         ));
     }
-    let after_cfg = setup_config(store, system)?;
+    let after_cfg = apply_requested_mode(setup_config(store, system)?);
     let (after_net, after) = system.network_and_local(&after_cfg)?;
     require_transport(&after)?;
     if policy_digest(&cfg.value()?)? != policy_digest(&after_cfg.value()?)?
@@ -466,11 +563,21 @@ fn confirmed_protection_reference<S: OnboardingSystem>(
     let cfg = setup_config(store, system)?;
     let policy = policy_digest(&cfg.value()?)?;
     let accepted = store.read_json(&store.paths.base().join("confirmed-environment.json"), Value::Null)?;
-    if needs_vpn_setup(system, &cfg) && !cfg.vpn_expectation.as_ref().is_some_and(|v| v.configured) {
+    let is_managed_vpn = cfg.effective_vpn_source_mode()
+        == agent_watch_core::vpn_profile::VpnSourceMode::Managed;
+    let has_vpn_config = if is_managed_vpn {
+        cfg.managed_vpn
+            .as_ref()
+            .and_then(|m| m.selected_node_id.as_deref())
+            .is_some_and(|s| !s.trim().is_empty())
+    } else {
+        cfg.vpn_expectation.as_ref().is_some_and(|v| v.configured)
+    };
+    if needs_vpn_setup(system, &cfg) && !has_vpn_config {
         return Err(err("vpn_expectation_unconfigured", "尚未确认 Watch 使用的 VPN 预期"));
     }
     if !cfg.enabled || accepted["schema"] != 1 || accepted["policy"] != policy
-        || accepted["vpn_expectation"] != json!(cfg.vpn_expectation)
+        || (!is_managed_vpn && accepted["vpn_expectation"] != json!(cfg.vpn_expectation))
     {
         return Err(err("confirmed_environment_changed", "已确认的 Watch 环境与保存设置不一致"));
     }
@@ -501,9 +608,29 @@ fn confirmed_protection_reference<S: OnboardingSystem>(
     {
         return Err(err("environment_receipt_unavailable", "环境回执缺少本轮网络身份"));
     }
+    let (vpn_exp_val, vpn_obs_val) = if is_managed_vpn {
+        let seed = VpnExpectation {
+            configured: true,
+            proxy_mode: "managed-vpn".into(),
+            proxy_url: cfg.proxy_url.clone(),
+            running_mode: Some("global".into()),
+            require_tun: Some(true),
+            require_system_proxy: Some(false),
+            ..Default::default()
+        };
+        match system.vpn_observation(&seed) {
+            Ok(live_obs) => {
+                let fresh_exp = live_obs.to_candidate_expectation().unwrap_or(seed);
+                (json!(fresh_exp), json!(live_obs))
+            }
+            Err(_) => (accepted["vpn_expectation"].clone(), accepted["vpn_observation"].clone()),
+        }
+    } else {
+        (accepted["vpn_expectation"].clone(), accepted["vpn_observation"].clone())
+    };
     let c = json!({"id":id,"observed_at":observed,"expires_at":expires,"policy":policy,
         "context":context(&network, &local)?,"values":values,"accepted_environment":accepted,
-        "vpn_expectation":accepted["vpn_expectation"],"vpn_observation":accepted["vpn_observation"]});
+        "vpn_expectation":vpn_exp_val,"vpn_observation":vpn_obs_val});
     Ok((c, cfg, network, local))
 }
 
@@ -611,11 +738,21 @@ fn preview_checked(id: &str, options: &Value, merge: Option<&str>, c: &Value, cf
     desired["online_enabled"] =
         json!(options["enable_policy"].as_bool().unwrap() || cfg.online_enabled);
     desired["guard_enabled"] = options["guard_enabled"].clone();
+    if options["guard_enabled"] == Value::Bool(true)
+        && cfg.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
+    {
+        if let Some(mvpn) = desired
+            .get_mut("managed_vpn")
+            .and_then(Value::as_object_mut)
+        {
+            mvpn.insert("enabled".into(), Value::Bool(true));
+        }
+    }
     desired["timezone_watchdog"] = options["timezone_watchdog"].clone();
     desired["auto_update"] = options["auto_update"].clone();
     if !protection_only && !c["vpn_expectation"].is_null() {
-        desired["schema"] = json!(2);
-        desired["network_backend"] = json!(NetworkBackendKind::Seatbelt);
+        desired["schema"] = json!(3);
+        desired["network_backend"] = json!(NetworkBackendKind::PfKernel);
         desired["vpn_expectation"] = c["vpn_expectation"].clone();
     }
     let desired = Config::from_value(desired)?;

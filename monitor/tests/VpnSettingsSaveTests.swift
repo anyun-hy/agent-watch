@@ -18,7 +18,7 @@ struct VpnSettingsSaveTests {
             proxy_group: "A", running_mode: "rule", expected_node: "N1"
         )
         var persisted: [String: Any] = [
-            "schema": 2, "network_backend": "seatbelt", "enabled": true,
+            "schema": 3, "network_backend": "pf_kernel", "enabled": true,
             "proxy_mode": "tag", "proxy_url": "http://127.0.0.1:18991",
             "proxy_group": "A", "country": "JP",
             "vpn_expectation": try JSONSerialization.jsonObject(with: JSONEncoder().encode(initialExpectation))

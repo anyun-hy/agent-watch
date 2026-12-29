@@ -65,6 +65,7 @@ fn invalid_signature_and_unsafe_archive_are_rejected() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
 #[test]
 fn rsa_signed_manifest_is_verified_before_archive_use() {
     let key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
@@ -406,6 +407,7 @@ fn signed_base64_envelope_is_required_and_archive_url_is_not_unsigned() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
 struct NoNet;
 impl Transport for NoNet {
     fn get(&mut self, _: &str, _: u64) -> agent_watch_core::error::Result<Vec<u8>> {
@@ -474,6 +476,7 @@ fn apply_false_is_unavailable_without_source_and_health_failure_restores_all_com
     );
     let _ = fs::remove_dir_all(root);
 }
+
 #[test]
 fn malicious_update_journal_cannot_target_unrelated_path() {
     let root = temp();
@@ -496,6 +499,7 @@ fn malicious_update_journal_cannot_target_unrelated_path() {
     assert_eq!(fs::read_to_string(victim).unwrap(), "keep");
     let _ = fs::remove_dir_all(root);
 }
+
 
 #[test]
 fn failed_update_after_accessibility_reset_reports_required_reauthorization() {
@@ -652,10 +656,9 @@ fn package_release_update_script_output_verifies_end_to_end_in_rust_updater() {
         "watch-native-observer",
         "watch-process-control",
         "watch-admin.sh",
-        "watch-sandbox-launcher",
         "watch-gateway-broker",
-        "ControlledEntry",
         "watch-native-collector.zsh",
+        "emergency-pf-unlock.sh",
         "BuildInfo.plist",
         "BuildIdentity.json",
     ] {
@@ -727,6 +730,16 @@ fn package_release_update_script_output_verifies_end_to_end_in_rust_updater() {
     assert!(extracted.join("app/Agent Watch.app/Contents/Info.plist").is_file());
     assert!(extracted.join("runtime/watch-engine").is_file());
     assert!(extracted.join("runtime/watch-gateway-broker").is_file());
+    let emergency_script = extracted.join("app/Agent Watch.app/Contents/Resources/emergency-pf-unlock.sh");
+    assert!(emergency_script.is_file());
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&emergency_script).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "emergency-pf-unlock.sh must receive 0700 executable permissions on V5 extraction"
+        );
+    }
 
     let legacy_stage = root.join("update-stage-legacy");
     fs::create_dir_all(&legacy_stage).unwrap();
@@ -792,5 +805,159 @@ fn package_release_update_script_output_verifies_end_to_end_in_rust_updater() {
         "release_signature_invalid"
     );
 
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn changed_gateway_broker_or_vpn_core_triggers_administrator_required_even_when_admin_script_unchanged() {
+    struct GatewayUpgradeOs {
+        admin_hash: String,
+        installed_cfg: agent_watch_system::launchd_gateway::GatewayInstallConfig,
+    }
+    impl UpdateOs for GatewayUpgradeOs {
+        fn architecture(&mut self) -> agent_watch_core::error::Result<String> {
+            Ok("arm64".into())
+        }
+        fn verify_app(&mut self, _: &std::path::Path, _: &str) -> agent_watch_core::error::Result<()> {
+            Ok(())
+        }
+        fn health(&mut self) -> agent_watch_core::error::Result<()> {
+            Ok(())
+        }
+        fn installed_version(&mut self, _: &std::path::Path) -> agent_watch_core::error::Result<String> {
+            Ok("4.10.9".into())
+        }
+        fn macos_version(&mut self) -> agent_watch_core::error::Result<(u64, u64)> {
+            Ok((15, 0))
+        }
+        fn app_running(&mut self, _: &std::path::Path) -> agent_watch_core::error::Result<bool> {
+            Ok(false)
+        }
+        fn root_helper_hash(&mut self) -> agent_watch_core::error::Result<Option<String>> {
+            Ok(Some(self.admin_hash.clone()))
+        }
+        fn gateway_install_needs_admin_upgrade(
+            &mut self,
+            release: &Release,
+        ) -> agent_watch_core::error::Result<bool> {
+            Ok(agent_watch_runtime::release_native::gateway_config_requires_admin_upgrade(
+                &self.installed_cfg,
+                release,
+            ))
+        }
+    }
+    struct MapTransport {
+        manifest_url: String,
+        manifest_bytes: Vec<u8>,
+        archive_url: String,
+        archive_bytes: Vec<u8>,
+    }
+    impl Transport for MapTransport {
+        fn get(&mut self, url: &str, _: u64) -> agent_watch_core::error::Result<Vec<u8>> {
+            if url == self.manifest_url {
+                Ok(self.manifest_bytes.clone())
+            } else if url == self.archive_url {
+                Ok(self.archive_bytes.clone())
+            } else {
+                panic!("unexpected url {url}")
+            }
+        }
+    }
+
+    let root = temp();
+    let archive = root.join("release.zip");
+    let mut contents = BTreeMap::<String, Vec<u8>>::new();
+    contents.insert(
+        "app/Agent Watch.app/Contents/Info.plist".into(),
+        b"native-app-v5".to_vec(),
+    );
+    for name in [
+        "watch-engine",
+        "watch-native-observer",
+        "watch-process-control",
+        "watch-admin.sh",
+        "watch-gateway-broker",
+        "watch-vpn-core",
+        "watch-native-collector.zsh",
+        "BuildInfo.plist",
+    ] {
+        for prefix in ["runtime/", "app/Agent Watch.app/Contents/Resources/"] {
+            contents.insert(format!("{prefix}{name}"), format!("v5-{name}").into_bytes());
+        }
+    }
+    let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    for (name, bytes) in &contents {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let files_map: BTreeMap<String, String> = contents
+        .iter()
+        .map(|(name, bytes)| (name.clone(), agent_watch_runtime::storage::sha256(bytes)))
+        .collect();
+    let archive_url = "https://updates.example/v5-release.zip";
+    let manifest_url = "https://updates.example/release-manifest.json";
+    let key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+    let public = key
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .unwrap();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "runtime_schema": 2,
+        "admin_abi": 1,
+        "version": "5.0.0",
+        "build": 600,
+        "architecture": "arm64",
+        "archive_url": archive_url,
+        "archive_sha256": archive_hash(&archive).unwrap(),
+        "files": files_map,
+    });
+    let payload = serde_json::to_vec(&manifest).unwrap();
+    let signature = SigningKey::<rsa::sha2::Sha256>::new(key)
+        .sign(&payload)
+        .to_vec();
+    let envelope = serde_json::to_vec(&serde_json::json!({
+        "manifest": STANDARD.encode(payload),
+        "signature": STANDARD.encode(signature),
+    }))
+    .unwrap();
+    let archive_bytes = fs::read(&archive).unwrap();
+
+    // Unchanged watch-admin.sh, unchanged engine, unchanged broker, BUT updated watch-vpn-core -> administrator_required!
+    let installed_cfg = agent_watch_system::launchd_gateway::GatewayInstallConfig {
+        schema_version: 1,
+        gateway_port: 1023,
+        engine_uid: 501,
+        engine_executable: "/Users/test/Library/Application Support/AgentWatch/runtime/watch-engine".into(),
+        engine_sha256: files_map["runtime/watch-engine"].clone(),
+        engine_cdhash: "a".repeat(40),
+        broker_sha256: files_map["runtime/watch-gateway-broker"].clone(),
+        broker_cdhash: "b".repeat(40),
+        vpn_core_sha256: Some("0".repeat(64)),
+    };
+    let mut updater = Updater {
+        paths: UpdatePaths {
+            base: root.join("base"),
+            app: root.join("installed.app"),
+            watch: root.join("watch"),
+            backend: root.join("backend"),
+        },
+        os: GatewayUpgradeOs {
+            admin_hash: files_map["runtime/watch-admin.sh"].clone(),
+            installed_cfg,
+        },
+        transport: MapTransport {
+            manifest_url: manifest_url.into(),
+            manifest_bytes: envelope,
+            archive_url: archive_url.into(),
+            archive_bytes,
+        },
+    };
+    let outcome = updater.check(manifest_url, &public, true).unwrap();
+    assert_eq!(outcome["status"], "administrator_required");
     let _ = fs::remove_dir_all(root);
 }

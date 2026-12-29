@@ -82,7 +82,7 @@ struct GraphModelTests {
         let desktopHelper = WatchedProcess(id: "helper", pid: 46, started: "now", kind: "desktop-helper", authorized: nil)
         let codexHelper = WatchedProcess(id: "codex-helper", pid: 47, started: "now", kind: "codex-desktop-helper", authorized: nil)
         expect(desktopHelper.sourceRole == .desktop && codexHelper.sourceRole == .desktop, "desktop helpers project to desktop source")
-        expect(MonitoredProduct.allCases.map(\.title) == ["Claude", "ChatGPT / Codex"], "only two product tabs, no shared desktop tab")
+        expect(MonitoredProduct.allCases.map(\.title) == ["Claude", "ChatGPT / Codex", "Antigravity"], "three product tabs, no shared OpenAI desktop tab")
 
         let bundledService = WatchedProcess(id: "bundled", pid: 48, started: "now", kind: "openai-child", authorized: nil)
         let chatGPTChild = WatchedProcess(id: "chatgpt-child", pid: 49, started: "now", kind: "chatgpt-child", authorized: nil)
@@ -203,7 +203,7 @@ struct GraphModelTests {
                 "command_seq":1, "permit_state":"revoked", "display_state":"blocked", "display_label_zh":"已阻断",
                 "reason_code":"vpn_observation_stale", "process_preserved":true, "active_member_pids":[],
                 "active_members":[], "active_flows_count":0, "terminated_flows_count":40, "blocked_new_connections":10,
-                "updated_at":1000, "backend":"seatbelt", "unmanaged_member_pids":Array(1000..<1090)]
+                "updated_at":1000, "backend":"pf_kernel", "unmanaged_member_pids":Array(1000..<1090)]
             for (key, value) in changes { row[key] = value }
             return try! JSONDecoder().decode(FamilyChannelMonitorState.self, from: JSONSerialization.data(withJSONObject: row))
         }
@@ -211,8 +211,8 @@ struct GraphModelTests {
         expect(!unowned.isConfirmedFlowBlocked, "an empty gateway cannot claim all 90 unmanaged processes are blocked")
         expect(unowned.protectionScopeLabel == "发现但未接管" && unowned.managedMemberCount == 0, "empty scope names discovery, not enforcement")
         expect(unowned.scopeSummary.contains("未覆盖 90 个") && !unowned.scopeSummary.contains("1000"), "summary shows counts instead of a long PID list")
-        expect(unowned.gatewayCountsLabel.contains("受控网关") && unowned.gatewayCountsLabel.contains("累计断开 40"), "gateway historical counters are scoped and explicitly cumulative")
-        expect(channel(["unmanaged_member_pids":[]]).protectionScopeLabel == "受控网关待命", "an idle gateway is distinct from blocking a managed application")
+        expect(unowned.gatewayCountsLabel.contains("PF 内核守护") && unowned.gatewayCountsLabel.contains("累计断开 40"), "gateway historical counters are scoped and explicitly cumulative")
+        expect(channel(["unmanaged_member_pids":[]]).protectionScopeLabel == "PF 内核守护待命", "an idle gateway is distinct from blocking a managed application")
         let member: [String: Any] = ["pid":77,"uid":501,"start_seconds":900,"start_microseconds":1,
                                     "role":"desktop_main","audit_token":[501,501,20,501,20,77,0,9]]
         let supervised = channel(["active_members":[member], "unmanaged_member_pids":[77]])
@@ -233,7 +233,7 @@ struct GraphModelTests {
         normalFields["process_disposition_action"] = "force"
         expect(channel(normalFields).processDispositionLabel(now: 1001) == "退出处置结果待验证",
                "a normal-close receipt cannot confirm a force action")
-        let coverage: [String: Any] = ["backend":"seatbelt","configured_entries":["openai"],"protected_pids":[77],
+        let coverage: [String: Any] = ["backend":"pf_kernel","configured_entries":["openai"],"protected_pids":[77],
             "unprotected_pids":Array(1000..<1090),"uncovered_boundaries":["direct_launch_outside_controlled_entry"],
             "server_identity_verified":true,"gateway_endpoint_protection_verified":true,"gateway_endpoint_protection_method":"fixture"]
         let managedFields: [String: Any] = ["session_id":"current", "active_member_pids":[77], "active_members":[member], "coverage_scope":coverage]
@@ -258,7 +258,7 @@ struct GraphModelTests {
         expect(!channel(changed).isConfirmedFlowBlocked, "one remaining managed flow prevents confirmed blocking")
         changed = managedFields; changed["applied_policy_version"] = ["policy_digest":"old", "guard_policy_digest":"old"]
         expect(!channel(changed).isConfirmedFlowBlocked, "an applied flag cannot override mismatched policy identity")
-        changed = managedFields; changed["coverage_scope"] = ["backend":"seatbelt","protected_pids":[77]]
+        changed = managedFields; changed["coverage_scope"] = ["backend":"pf_kernel","protected_pids":[77]]
         expect(!channel(changed).isConfirmedFlowBlocked, "incomplete coverage remains unverified")
         changed = managedFields; changed["unmanaged_member_pids"] = [77]
         expect(!channel(changed).isConfirmedFlowBlocked, "contradictory unmanaged identity is not counted as protected")
@@ -271,8 +271,8 @@ struct GraphModelTests {
         expect(expired.scopeSummary.hasPrefix("上次") && expired.gatewayCountsLabel.contains("当前连接数待核验"),
                "retained scope and counters are historical when channel subscription evidence expires")
         let gateMatched = channel(["unmanaged_member_pids": [], "vpn_match": ["verdict": "matched"]])
-        expect(gateMatched.headerGatewayBadge.tone == .ready && gateMatched.headerGatewayBadge.text == "受控网关待命 · VPN 已核验",
-               "idle gateway only shows green ready when VPN is matched")
+        expect(gateMatched.headerGatewayBadge.tone == .ready && gateMatched.headerGatewayBadge.text == "PF 内核双死锁待命 · VPN 已核验",
+               "idle PF kernel guard only shows green ready when VPN is matched")
         let gateMismatched = channel(["unmanaged_member_pids": [], "vpn_match": ["verdict": "mismatched"]])
         expect(gateMismatched.headerGatewayBadge.tone == .blocked && gateMismatched.headerGatewayBadge.text.contains("偏离预期"),
                "idle gateway must warn/block when VPN is mismatched")

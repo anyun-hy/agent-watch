@@ -16,13 +16,21 @@ HELPER = (ROOT / "monitor/tools/ProcessHelper.swift").read_text(encoding="utf-8"
 
 
 class ArchitectureBoundaries(unittest.TestCase):
-    def test_engine_owns_broker_acquisition_and_enforcer_accepts_verified_listener(self):
+    def test_engine_owns_pf_kernel_enforcer_without_retired_proxy_or_seatbelt(self):
         enforcer = (ROOT / "crates/watch-runtime/src/channel_enforcer.rs").read_text()
         engine = (ROOT / "crates/watch-engine/src/daemon_run.rs").read_text()
-        self.assertNotIn("acquire_gateway_listener", enforcer)
+        self.assertNotIn("acquire_gateway_listener", enforcer + engine)
         self.assertNotIn("start_launchd_proxy_listener", enforcer + engine)
-        self.assertIn("acquire_gateway_listener()", engine)
-        self.assertIn("start_verified_proxy_listener(verified, stop, now)", engine)
+        self.assertNotIn("start_verified_proxy_listener", engine)
+        self.assertIn("configure_pf_kernel_backend", engine)
+        for retired in ["crates/watch-sandbox-launcher",
+                        "crates/watch-engine/src/entry_dispatch.rs",
+                        "crates/watch-runtime/src/sandbox_launch.rs",
+                        "crates/watch-runtime/src/managed_entry.rs",
+                        "monitor/ControlledEntry",
+                        "monitor/ThirdParty/nono",
+                        "monitor/Sources/ManagedEntryControl.swift"]:
+            self.assertFalse((ROOT / retired).exists(), retired)
 
     def test_phase1_ui_only_requests_and_displays_backend_evidence(self):
         models = (ROOT / "monitor/Sources/LeakCheckModels.swift").read_text()
@@ -94,8 +102,8 @@ class ArchitectureBoundaries(unittest.TestCase):
         self.assertIn("enum Page: String, CaseIterable", PAGE)
 
     def test_process_policy_passes_bound_identity_not_bare_pid_to_effect(self):
-        self.assertIn('["process-exit", "prepare", "--family"', PROCESS)
-        self.assertIn('["process-exit", "apply", "--apply"]', PROCESS)
+        self.assertIn('["process-exit", "prepare", "--force", "--family"', PROCESS)
+        self.assertIn('["process-exit", "apply", "--apply", "--force"]', PROCESS)
         for retired in ["AIProcessClosePolicy", "forceRemaining", "exitEvidence", "guard-close-desktop"]:
             self.assertNotIn(retired, PROCESS + HELPER)
         self.assertIn("static func applyToMatchingIdentity(", PROCESS)

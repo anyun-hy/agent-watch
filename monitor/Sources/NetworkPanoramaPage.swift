@@ -1807,7 +1807,7 @@ struct NetworkPanoramaPage: View {
                 if !publicHostIPv6.isEmpty {
                     InlineNotice(
                         title: "检测到本机网卡挂载公网单播 IPv6 地址（\(publicHostIPv6.count) 个）",
-                        detail: "若外部代理未开启 IPv6 接管，非沙箱浏览器可能经公网 IPv6 旁路直连；Watch 受控沙箱已默认阻断直连。",
+                        detail: "若外部代理未开启 IPv6 接管，公网 IPv6 可能产生旁路风险；Watch PF 内核物理网卡硬锁已默认封死物理网卡 IPv6 直连。",
                         symbol: "network.badge.shield.half.filled",
                         tint: p.amber,
                         p: p
@@ -1820,7 +1820,7 @@ struct NetworkPanoramaPage: View {
                     .foregroundStyle(p.secondary)
 
                 if publicCandidates.isEmpty {
-                    Text(state.running ? "正在并发探测 Cloudflare / Google STUN 与本机网卡…" : "未暴露公网 UDP 反射地址（或已被防火墙/沙箱阻断）")
+                    Text(state.running ? "正在并发探测 Cloudflare / Google STUN 与本机网卡…" : "未暴露公网 UDP 反射地址（或已被防火墙/PF 内核锁阻断）")
                         .font(WatchTypography.caption).foregroundStyle(p.secondary)
                 } else {
                     ForEach(LeakCandidateGroup.group(publicCandidates)) { grp in
@@ -2043,6 +2043,18 @@ struct LeakCandidateGroup: Identifiable {
     let id: Key
     var observations: [LeakObservation]
     var sourceCount: Int { Set(observations.map(\.source)).count }
+    var countries: [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for obs in observations {
+            let trimmed = obs.country?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label = trimmed.isEmpty ? "地区未取得" : trimmed
+            if seen.insert(label).inserted {
+                ordered.append(label)
+            }
+        }
+        return ordered
+    }
 
     static func group(_ observations: [LeakObservation]) -> [Self] {
         var result: [Self] = []

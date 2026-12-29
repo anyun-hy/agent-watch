@@ -182,64 +182,6 @@ fn unknown_guard_egress(family: &str, code: &str) -> Value {
     agent_watch_core::channel::transient_probe_failure_egress(Some(family), code, native::now())
 }
 
-fn extract_loopback_proxy_port(raw: &str) -> Option<u16> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(http_ep) = agent_watch_core::vpn::normalize_loopback_http_endpoint(trimmed) {
-        if let Some(port) = url::Url::parse(&http_ep).ok().and_then(|u| u.port()) {
-            return Some(port);
-        }
-    }
-    let candidate = if trimmed.contains("://") {
-        trimmed.to_owned()
-    } else {
-        format!("http://{trimmed}")
-    };
-    let parsed = url::Url::parse(&candidate).ok()?;
-    if !matches!(
-        parsed.scheme(),
-        "http" | "https" | "socks" | "socks4" | "socks4a" | "socks5" | "socks5h"
-    ) {
-        return None;
-    }
-    let host = parsed.host_str()?;
-    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    if !is_loopback {
-        return None;
-    }
-    parsed.port().filter(|p| *p != 0)
-}
-
-pub(crate) fn configured_local_proxy_deny_ports(
-    storage: &StateStore,
-    config: &agent_watch_core::config::Config,
-    gateway_endpoint: &str,
-) -> Vec<u16> {
-    let gateway_port = gateway_endpoint
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .map(|addr| addr.port());
-    let managed_endpoint = crate::managed_vpn::read_runtime_state(storage).upstream_endpoint;
-    let mut ports: Vec<u16> = [
-        Some(config.proxy_url.as_str()),
-        config.vpn_expectation.as_ref().map(|e| e.proxy_url.as_str()),
-        managed_endpoint.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(extract_loopback_proxy_port)
-    .filter(|port| *port != 0 && Some(*port) != gateway_port)
-    .collect();
-    ports.sort_unstable();
-    ports.dedup();
-    ports
-}
-
 fn with_controlled_path_evidence(
     mut data: Value,
     evidence: agent_watch_core::channel::ControlledPathEvidence,
@@ -276,22 +218,6 @@ fn start_cli_process(
     }
     let exit_subscribed = events.watch_exit(job.pid()).is_ok();
     Ok(Box::new(NativeCliProcess { job, flag: state.flag.clone(), events, exit_subscribed, _signal_input: signal_input }))
-}
-
-fn wait_for_script_approval(store: &StateStore, boot: &str, combo: &Value, deadline: Instant) -> Result<()> {
-    let mut changes = agent_watch_system::network_events::NetworkEventWatcher::new(&[]);
-    changes.watch_file(store.paths.watch().join("state/target-discovery.json"));
-    loop {
-        let state = crate::target_discovery::read_runtime_snapshot(store)?;
-        if state["approval_executor_boot_id"] == boot
-            && state["script_launch_approvals"].as_array().is_some_and(|rows| rows.contains(combo)) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(CoreError::new("script_approval_pending", "后台尚未确认本次脚本和解释器的同一来源修订"));
-        }
-        changes.wait(deadline.saturating_duration_since(Instant::now()));
-    }
 }
 
 fn execute_output(program: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>> {
@@ -550,29 +476,6 @@ impl<R: ReadRunner> NativeDesktop<R> {
         inputs.application_roots = vec![dir]; inputs.query_registry = false; inputs.prefixes.clear();
         self.set_discovery(crate::target_discovery::DiscoveryHandle::new(inputs));
     }
-    pub fn sandbox_launcher_binary(&self) -> Result<PathBuf> {
-        if let Some(override_bin) = std::env::var_os("CW_SANDBOX_LAUNCHER_BIN") {
-            let p = PathBuf::from(override_bin);
-            if p.is_absolute() && p.is_file() {
-                return Ok(p);
-            }
-        }
-        let candidates = [
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/AgentWatch/runtime/watch-sandbox-launcher")),
-            self.helper.parent().map(|d| d.join("watch-sandbox-launcher")),
-        ];
-        for candidate in candidates.into_iter().flatten() {
-            if let Ok(m) = fs::symlink_metadata(&candidate) {
-                if candidate.is_absolute() && m.is_file() && !m.file_type().is_symlink() {
-                    return Ok(candidate);
-                }
-            }
-        }
-        Err(CoreError::new(
-            "sandbox_launcher_missing",
-            "缺少 watch-sandbox-launcher 组件",
-        ))
-    }
     pub fn selected_cli_path(&self) -> Option<&Path> {
         self.cli.as_ref().map(|c| c.path.as_path())
     }
@@ -585,22 +488,6 @@ impl<R: ReadRunner> NativeDesktop<R> {
         let home = home.map(Path::to_path_buf).or_else(||std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(||self.applications.clone());
         let handle = crate::target_discovery::DiscoveryHandle::for_home(&home);
         *current = Some(handle.clone()); handle
-    }
-    pub fn build_managed_entry_spec(&self) -> Result<crate::managed_entry::DesktopManagedEntrySpec> {
-        let discovery = self.discovery_for(None);
-        let snapshot = discovery.refresh(&self.runner, native::now());
-        let record = snapshot.select(self.target, self.selected.as_ref().map(|s|s.source_id.as_str()))?;
-        discovery.managed_spec(&snapshot, record, self.target)
-    }
-    pub fn refresh_approved_targets_in_registry(
-        &mut self, home: &Path, registry: &crate::sandbox_launch::SandboxLaunchRegistry,
-    ) -> Vec<crate::managed_entry::DesktopManagedEntrySpec> {
-        let discovery = self.discovery_for(Some(home));
-        let snapshot = discovery.refresh(&self.runner, native::now());
-        let Ok(manifest) = discovery.approved_manifest(&snapshot) else { return Vec::new(); };
-        let invalidated=registry.replace_discovery_approvals(manifest.targets, manifest.children, manifest.cli_sources, manifest.script_combos);
-        registry.queue_inventory_invalidations(invalidated);
-        manifest.desktop_specs
     }
 
     pub fn discover_bundle_child_paths(bundle_root: &Path) -> Result<Vec<PathBuf>> {
@@ -758,17 +645,11 @@ impl<R: ReadRunner> NativeDesktop<R> {
         self.cli = Some(SelectedCli { path, home: home.to_owned(), fingerprint, sha, source_id: record.source_id, script });
         self.selected = None; self.target = target; Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_cli_via_sandbox_launcher(
+
+    fn spawn_cli_native_pf_kernel(
         &self,
         args: &[String],
         state: &NativeCliState,
-        launcher_bin: &Path,
-        registration_socket: &Path,
-        gateway_endpoint: &str,
-        executor_boot_id: &str,
-        policy_version: agent_watch_core::channel::PolicyVersion,
-        vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
     ) -> Result<Box<dyn CliProcess>> {
         if self.authority != Authority::ExplicitPermit || !self.target.cli() {
             return Err(CoreError::new(
@@ -792,15 +673,18 @@ impl<R: ReadRunner> NativeDesktop<R> {
                 "CLI中断处理尚未就绪",
             ));
         }
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned());
         let discovery = self.discovery_for(None);
         let snapshot = discovery.refresh(&self.runner, native::now());
         let record = snapshot.select(self.target, Some(&selected.source_id))?;
         let (sha, script) = discovery.selected_cli_proof(&snapshot, record)?;
-        if record.executable.as_ref() != Some(&selected.path) || sha != selected.sha || script != selected.script {
-            return Err(CoreError::new("cli_source_changed", "已选 CLI 或解释器版本已变化，未启动"));
+        if record.executable.as_ref() != Some(&selected.path)
+            || sha != selected.sha
+            || script != selected.script
+        {
+            return Err(CoreError::new(
+                "cli_source_changed",
+                "已选 CLI 或解释器版本已变化，未启动",
+            ));
         }
         let cli_store = StateStore::new(crate::storage::Paths {
             home: selected.home.clone(),
@@ -812,9 +696,6 @@ impl<R: ReadRunner> NativeDesktop<R> {
         } else {
             None
         };
-        if let Some(combo) = &script {
-            wait_for_script_approval(&cli_store, executor_boot_id, &serde_json::json!(combo), Instant::now() + Duration::from_secs(2))?;
-        }
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
         let iso_agy_slot = if self.target == LaunchTarget::AntigravityCli {
             crate::accounts::antigravity::resolve_isolated_cli_slot_from_env_home(
@@ -824,95 +705,26 @@ impl<R: ReadRunner> NativeDesktop<R> {
         } else {
             None
         };
-        let mut extra_deny_read_write_paths =
-            crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
-                self.target,
-                false,
-                &selected.home,
-                iso_agy_slot.as_deref(),
-            );
-        if iso_agy_slot.is_some() {
-            for rel in crate::accounts::antigravity::SHARED_CREDENTIAL_DENY_RELS {
-                let candidate = selected.home.join(rel);
-                if selected.path.starts_with(&candidate) {
-                    continue;
-                }
-                if let Some(s) = candidate.to_str() {
-                    if s.starts_with('/')
-                        && !s.chars().any(char::is_control)
-                        && !s.contains(['"', '\\'])
-                        && !extra_deny_read_write_paths.iter().any(|e| e == s)
-                    {
-                        extra_deny_read_write_paths.push(s.to_owned());
-                    }
-                }
-            }
-        }
-        let cli_config = (crate::config_store::ConfigStore {
-            storage: cli_store.clone(),
-        })
-        .load()
-        .ok();
-        let block_external_bypasses = cli_config
-            .as_ref()
-            .map(|cfg| cfg.block_external_bypasses)
-            .unwrap_or(true);
-        let deny_ports = cli_config
-            .as_ref()
-            .map(|cfg| configured_local_proxy_deny_ports(&cli_store, cfg, gateway_endpoint))
-            .unwrap_or_default();
-        let req = agent_watch_core::controlled_launch::ControlledLaunchRequest {
-            entry_id: crate::managed_entry::DesktopManagedEntrySpec::entry_bundle_id_for(
-                self.target,
-            )
-            .to_string(),
-            target: self.target,
-            target_executable: selected.path.to_string_lossy().into_owned(),
-            target_fingerprint: sha,
-            args: args.to_vec(),
-            cwd,
-            proxy_adaptation: agent_watch_core::controlled_launch::ProxyAdaptationKind::EnvOnly,
-            gateway_endpoint: gateway_endpoint.to_string(),
-            policy_version,
-            vpn_epoch,
-            launch_nonce: format!("cli-nonce-{}", uuid::Uuid::new_v4()),
-            executor_boot_id: executor_boot_id.to_string(),
-            script_entry: script.as_ref().map(|s| s.script_path.clone()),
-            script_fingerprint: script.as_ref().map(|s| s.script_fingerprint.clone()),
-            interpreter: script.as_ref().map(|s| s.interpreter_path.clone()),
-            interpreter_fingerprint: script.as_ref().map(|s| s.interpreter_fingerprint.clone()),
-            script_source: script.as_ref().map(|s| s.source_proof()),
-            desktop_sandbox_compat_no_sandbox: false,
-            extra_deny_read_write_paths,
-            block_external_bypasses,
-            allow_loopback_oauth_callback: true,
-            isolated_browser_profile_dir: None,
-        };
-        req.validate()?;
-        let req_json = serde_json::to_string(&req).map_err(|_| {
-            CoreError::new("serialize_launch_request_failed", "序列化CLI受控启动请求失败")
-        })?;
-        let shim_oauth_dir = crate::managed_entry::DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
-            self.target,
-            &selected.home,
-            iso_agy_slot.as_deref(),
-        );
-        let mut command = Exec::cmd(launcher_bin)
-            .arg("--launch-json")
-            .arg(&req_json)
-            .arg("--registration-socket")
-            .arg(registration_socket);
-        if let Some(ref oauth_dir) = shim_oauth_dir {
-            command = command.arg("--shim-oauth-dir").arg(oauth_dir);
-        }
-        for port in &deny_ports {
-            command = command.arg("--deny-port").arg(port.to_string());
-        }
+
+        let mut command = Exec::cmd(&selected.path).args(args);
         for (key, _) in std::env::vars_os() {
             use agent_watch_core::controlled_launch::{loader_startup_input, script_startup_input};
-            if key.to_str().is_some_and(|k| loader_startup_input(k) || (script.is_some() && script_startup_input(k))) {
+            if key
+                .to_str()
+                .is_some_and(|k| loader_startup_input(k) || (script.is_some() && script_startup_input(k)))
+            {
                 command = command.env_remove(key);
             }
+        }
+        for proxy_var in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            command = command.env_remove(proxy_var);
         }
         if let Some(slot_cfg_dir) = claude_slot_cfg_dir {
             command = command.env("CLAUDE_CONFIG_DIR", slot_cfg_dir);
@@ -1145,14 +957,9 @@ impl<R: ReadRunner> NativeDesktop<R> {
             .get(&launcher.pid)
             .is_some_and(|p| p.identity.start_stamp == launcher.start))
     }
-    pub fn open_via_sandbox_launcher(
+
+    pub fn open_native_pf_kernel(
         &self,
-        launcher_bin: &Path,
-        registration_socket: &Path,
-        gateway_endpoint: &str,
-        executor_boot_id: &str,
-        policy_version: agent_watch_core::channel::PolicyVersion,
-        vpn_epoch: Option<agent_watch_core::vpn::VpnEpoch>,
         profile: Option<&crate::accounts::chatgpt::Profile>,
     ) -> Result<u32> {
         if self.authority != Authority::ExplicitPermit {
@@ -1163,20 +970,52 @@ impl<R: ReadRunner> NativeDesktop<R> {
         }
         if let Some(selected) = self.selected.as_ref() {
             if &self.resolve_target(self.target)? != selected {
-                return Err(CoreError::new("target_install_changed", "预检期间目标应用安装身份变化，未启动"));
+                return Err(CoreError::new(
+                    "target_install_changed",
+                    "预检期间目标应用安装身份变化，未启动",
+                ));
             }
         }
-        let spec = self.build_managed_entry_spec()?;
-        spec.check_seatbelt_compatibility()?;
-        let mut command = std::process::Command::new(launcher_bin);
+        let discovery = self.discovery_for(None);
+        let snapshot = discovery.refresh(&self.runner, native::now());
+        let record = snapshot.select(
+            self.target,
+            self.selected.as_ref().map(|s| s.source_id.as_str()),
+        )?;
+        let target_exe = record
+            .executable
+            .as_ref()
+            .ok_or_else(|| CoreError::new("target_executable_missing", "安装文件缺失"))?;
+        let mut command = std::process::Command::new(target_exe);
         let mut args = Vec::new();
         if let Some(profile) = profile {
             if !self.supports_chatgpt_profiles() {
-                return Err(CoreError::new("unsupported_chatgpt_profile", "已选应用不支持 ChatGPT 账号资料"));
+                return Err(CoreError::new(
+                    "unsupported_chatgpt_profile",
+                    "已选应用不支持 ChatGPT 账号资料",
+                ));
             }
             profile.configure(&mut command, &mut args);
         }
-        let compat_no_sandbox = spec.requires_no_sandbox_compat();
+        command.args(&args);
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(agent_watch_core::controlled_launch::loader_startup_input)
+            {
+                command.env_remove(key);
+            }
+        }
+        for proxy_var in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            command.env_remove(proxy_var);
+        }
         let home = self
             .discovery
             .lock()
@@ -1184,77 +1023,11 @@ impl<R: ReadRunner> NativeDesktop<R> {
             .as_ref()
             .map(|d| d.home_dir())
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-        let extra_deny_read_write_paths = home
-            .as_deref()
-            .map(|h| {
-                let explicit_slot = if spec.target == LaunchTarget::ClaudeDesktop {
-                    Some(self.effective_claude_slot(h))
-                } else {
-                    profile.map(|p| p.logical_slot().label().to_owned())
-                };
-                crate::managed_entry::DesktopManagedEntrySpec::target_deny_read_write_paths_for_slot(
-                    spec.target,
-                    compat_no_sandbox,
-                    h,
-                    explicit_slot.as_deref(),
-                )
-            })
-            .unwrap_or_default();
         let launch_store = home
             .as_deref()
             .and_then(|h| crate::storage::Paths::new(h).ok())
             .map(StateStore::new);
-        let launch_config = launch_store.as_ref().and_then(|store| {
-            (crate::config_store::ConfigStore {
-                storage: store.clone(),
-            })
-            .load()
-            .ok()
-        });
-        let block_external_bypasses = launch_config
-            .as_ref()
-            .map(|cfg| cfg.block_external_bypasses)
-            .unwrap_or(true);
-        let deny_ports = match (launch_store.as_ref(), launch_config.as_ref()) {
-            (Some(store), Some(cfg)) => {
-                configured_local_proxy_deny_ports(store, cfg, gateway_endpoint)
-            }
-            _ => Vec::new(),
-        };
-        let req = agent_watch_core::controlled_launch::ControlledLaunchRequest {
-            entry_id: spec.entry_bundle_id.clone(),
-            target: spec.target,
-            target_executable: spec.target_executable.to_string_lossy().into_owned(),
-            target_fingerprint: spec.target_fingerprint.clone(),
-            args,
-            cwd: None,
-            proxy_adaptation: spec.proxy_adaptation,
-            gateway_endpoint: gateway_endpoint.to_string(),
-            policy_version,
-            vpn_epoch,
-            launch_nonce: format!("desktop-nonce-{}", uuid::Uuid::new_v4()),
-            executor_boot_id: executor_boot_id.to_string(),
-            script_entry: None,
-            script_fingerprint: None,
-            interpreter: None,
-            interpreter_fingerprint: None,
-            script_source: None,
-            desktop_sandbox_compat_no_sandbox: compat_no_sandbox,
-            extra_deny_read_write_paths,
-            block_external_bypasses,
-            allow_loopback_oauth_callback: true,
-            isolated_browser_profile_dir: None,
-        };
-        req.validate()?;
-        let req_json = serde_json::to_string(&req).map_err(|_| {
-            CoreError::new("serialize_launch_request_failed", "序列化桌面受控启动请求失败")
-        })?;
-        for (key, _) in std::env::vars_os() {
-            if key.to_str().is_some_and(agent_watch_core::controlled_launch::loader_startup_input) {
-                command.env_remove(key);
-            }
-        }
-        if spec.target == LaunchTarget::ClaudeDesktop {
+        if self.target == LaunchTarget::ClaudeDesktop {
             for auth_var in [
                 "ANTHROPIC_API_KEY",
                 "ANTHROPIC_AUTH_TOKEN",
@@ -1267,87 +1040,34 @@ impl<R: ReadRunner> NativeDesktop<R> {
             if let (Some(h), Some(store)) = (home.as_deref(), launch_store.as_ref()) {
                 let slot = self.effective_claude_slot(h);
                 if let Ok(slot_cfg_dir) =
-                    crate::accounts::ensure_claude_slot_cli_bucket_prepared(
-                        store, &slot,
-                    )
+                    crate::accounts::ensure_claude_slot_cli_bucket_prepared(store, &slot)
                 {
                     command.env("CLAUDE_CONFIG_DIR", slot_cfg_dir);
                 }
             }
         }
-        // Use a short-lived stderr pipe ONLY for `watch-sandbox-launcher` pre-exec diagnostics:
-        // right before `exec()`, `watch-sandbox-launcher` redirects FD 2 of desktop targets to
-        // `/dev/null` (closing the `FD_CLOEXEC` pipe write-end upon `exec()`), so the Electron/Node
-        // target never inherits an `AgentWatch/logs` FD blocked by Seatbelt `fstat(2)` (`EPERM`)
-        // and never hits `EPIPE` on later stderr writes.
-        let shim_oauth_dir = home.as_deref().and_then(|h| {
-            let explicit_slot = if spec.target == LaunchTarget::ClaudeDesktop {
-                Some(self.effective_claude_slot(h))
-            } else {
-                profile.map(|p| p.logical_slot().label().to_owned())
-            };
-            crate::managed_entry::DesktopManagedEntrySpec::resolve_shim_oauth_profile_dir(
-                spec.target,
-                h,
-                explicit_slot.as_deref(),
-            )
-        });
-        command
-            .arg("--launch-json")
-            .arg(&req_json)
-            .arg("--registration-socket")
-            .arg(registration_socket);
-        if let Some(ref oauth_dir) = shim_oauth_dir {
-            command.arg("--shim-oauth-dir").arg(oauth_dir);
-        }
-        for port in &deny_ports {
-            command.arg("--deny-port").arg(port.to_string());
-        }
         let mut child = command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|_| {
-                CoreError::new(
-                    "sandbox_launcher_spawn_failed",
-                    "无法启动 watch-sandbox-launcher",
-                )
+                CoreError::new("native_pf_launch_failed", "无法在 PF 内核原生模式下启动目标桌面应用")
             })?;
-        // 1. Read pre-exec launcher diagnostics until `exec()` closes the `FD_CLOEXEC` write-end (or process exits).
-        let mut launcher_err = String::new();
-        if let Some(err_pipe) = child.stderr.take() {
-            use std::io::Read;
-            let _ = err_pipe.take(4096).read_to_string(&mut launcher_err);
-        }
-        // 2. Verify the target survives initial dyld / AppKit / V8-Node bootstrap (~1.1s window),
-        //    returning immediately if a short-lived fixture exits 0, or reporting any crash/signal/non-zero exit.
         let mut early_exit = None;
-        crate::process_exit::wait_for_exits(vec![child.id()], Instant::now() + Duration::from_millis(1100), || {
-            early_exit = child.try_wait().ok().flatten();
-            early_exit.is_some()
-        });
+        crate::process_exit::wait_for_exits(
+            vec![child.id()],
+            Instant::now() + Duration::from_millis(800),
+            || {
+                early_exit = child.try_wait().ok().flatten();
+                early_exit.is_some()
+            },
+        );
         if let Some(status) = early_exit {
             if !status.success() {
-                use std::os::unix::process::ExitStatusExt;
-                let err_detail = launcher_err.trim();
-                let detail_suffix = if err_detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {err_detail}")
-                };
-                let reason_desc = if let Some(code) = status.code() {
-                    format!("exit={code}")
-                } else if let Some(sig) = status.signal() {
-                    format!("signal={sig}")
-                } else {
-                    "terminated".to_string()
-                };
                 return Err(CoreError::new(
-                    "sandbox_launch_rejected",
-                    &format!(
-                        "受控桌面应用启动异常中止 ({reason_desc}){detail_suffix}"
-                    ),
+                    "native_pf_launch_aborted",
+                    "PF 内核原生模式下目标桌面应用启动后异常退出",
                 ));
             }
         }
@@ -1425,7 +1145,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
             if families.len() <= 1 {
                 for &family in families {
                     let probe = enforcer.probe_via_controlled_diagnostic_channel(family, context, native::now(), |proxy| {
-                        self.network.fast_egress_via(Some(proxy)).data
+                        self.network.fast_egress_for_controlled_upstream(proxy).data
                             .ok_or_else(|| CoreError::new("controlled_probe_failed", "受控出口采样失败"))
                     }).map(|(data, evidence)| with_controlled_path_evidence(data, evidence))
                         .unwrap_or_else(|error| unknown_guard_egress(family, &error.code));
@@ -1437,7 +1157,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
                     let handles: Vec<_> = families.iter().map(|&family| {
                         scope.spawn(move || {
                             let probe = enforcer.probe_via_controlled_diagnostic_channel(family, context, native::now(), |proxy| {
-                                network.fast_egress_via(Some(proxy)).data
+                                network.fast_egress_for_controlled_upstream(proxy).data
                                     .ok_or_else(|| CoreError::new("controlled_probe_failed", "受控出口采样失败"))
                             }).map(|(data, evidence)| with_controlled_path_evidence(data, evidence))
                                 .unwrap_or_else(|error| unknown_guard_egress(family, &error.code));
@@ -1517,95 +1237,6 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
         // observe; report that as "nothing to do" instead of looping.
         Ok(crate::audit_store::audit_matches_policy(&audit, &policy))
     }
-
-    fn resolve_seatbelt_launch_context(
-        &self,
-        config: &agent_watch_core::config::Config,
-    ) -> Result<(
-        PathBuf,
-        PathBuf,
-        String,
-        String,
-        agent_watch_core::channel::PolicyVersion,
-        Option<agent_watch_core::vpn::VpnEpoch>,
-    )> {
-        if config.requires_backend_migration_setup() || !config.effective_network_backend().is_sandbox() {
-            return Err(CoreError::new(
-                "legacy_config_migration_required",
-                "旧网络配置须先迁移为 Seatbelt，不能绕过受控入口启动目标",
-            ));
-        }
-        let launcher_bin = {
-            let runtime_launcher = self.storage.paths.watch().join("runtime/watch-sandbox-launcher");
-            if runtime_launcher.is_file() {
-                runtime_launcher
-            } else {
-                self.desktop.sandbox_launcher_binary()?
-            }
-        };
-        let rt = crate::sandbox_launch::read_runtime_state(&self.storage)?;
-        if rt.is_null() {
-            return Err(CoreError::new(
-                "seatbelt_daemon_unavailable",
-                "Seatbelt 监管后台尚未就绪，拒绝绕过沙箱直接启动目标",
-            ));
-        }
-        if rt["sandbox_ready"] != Value::Bool(true) {
-            return Err(CoreError::new(
-                "seatbelt_identity_gate_blocked",
-                "Seatbelt 生产身份门禁未通过（如 I03 服务端身份未就绪），拒绝启用沙箱启动",
-            ));
-        }
-        let gw_endpoint = rt["gateway_endpoint"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                CoreError::new("seatbelt_gateway_unavailable", "Seatbelt 受控网关地址未就绪")
-            })?
-            .to_string();
-        let reg_sock = rt["registration_socket"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                CoreError::new(
-                    "seatbelt_registration_socket_unavailable",
-                    "Seatbelt 注册通道地址未就绪",
-                )
-            })?;
-        let boot_id = rt["executor_boot_id"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                CoreError::new(
-                    "seatbelt_boot_id_unavailable",
-                    "Seatbelt 执行器 boot_id 未就绪",
-                )
-            })?
-            .to_string();
-        let policy_version = agent_watch_core::channel::PolicyVersion {
-            policy_digest: crate::config_store::policy_digest(&config.value()?)?,
-            guard_policy_digest: crate::config_store::guard_policy_digest(config)?,
-        };
-        let obs_path = self.storage.paths.base().join("vpn-observation.json");
-        let vpn_epoch = self
-            .storage
-            .read_json(&obs_path, Value::Null)
-            .ok()
-            .and_then(|v| {
-                serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v).ok()
-            })
-            .filter(|obs| obs.is_fresh(native::now()) && obs.epoch.is_valid())
-            .map(|obs| obs.epoch);
-        Ok((
-            launcher_bin,
-            reg_sock,
-            gw_endpoint,
-            boot_id,
-            policy_version,
-            vpn_epoch,
-        ))
-    }
 }
 impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     for DesktopRuntime<'_, R, T, S>
@@ -1662,16 +1293,33 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
             storage: self.storage.clone(),
         }
         .load()?;
+        if config.requires_backend_migration_setup() {
+            return Err(CoreError::new(
+                "legacy_config_migration_required",
+                "旧网络配置须先完成迁移确认，不能绕过 PF 内核受控保护启动 CLI",
+            ));
+        }
         let cli_state = self
             .cli
             .as_ref()
             .ok_or_else(|| CoreError::new("cli_route_unconfirmed", "CLI路由尚未准备"))?;
-        let (launcher_bin, reg_sock, gw_endpoint, boot_id, policy_version, vpn_epoch) =
-            self.resolve_seatbelt_launch_context(&config)?;
-        self.desktop.spawn_cli_via_sandbox_launcher(
-            args, cli_state, &launcher_bin, &reg_sock, &gw_endpoint,
-            &boot_id, policy_version, vpn_epoch,
-        )
+        let env_home = std::env::var_os("HOME").map(PathBuf::from);
+        let explicit_slot = if self.desktop.target() == LaunchTarget::AntigravityCli {
+            crate::accounts::antigravity::resolve_isolated_cli_slot_from_env_home(
+                &self.storage.paths.home,
+                env_home.as_deref(),
+            )
+        } else {
+            None
+        };
+        crate::pf_enforcer::ensure_pf_ready_for_native_launch(
+            &self.storage,
+            &config,
+            self.desktop.target(),
+            explicit_slot.as_deref(),
+            native::now(),
+        )?;
+        self.desktop.spawn_cli_native_pf_kernel(args, cli_state)
     }
     fn launch_target(&self) -> LaunchTarget {
         self.desktop.target()
@@ -1680,11 +1328,6 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
         self.desktop.set_claude_slot_override(slot);
     }
     fn check_desktop_compatibility(&mut self) -> Result<()> {
-        if self.desktop.selected.as_ref().is_some_and(|app|
-            crate::managed_entry::DesktopManagedEntrySpec::may_match_seatbelt_conflict(&app.bundle_id, &app.executable)
-        ) {
-            self.desktop.build_managed_entry_spec()?.check_seatbelt_compatibility()?;
-        }
         Ok(())
     }
 
@@ -1796,7 +1439,7 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
         };
 
         if let Some(ref proxy) = controlled_proxy {
-            let receipt = self.network.fast_egress_via(Some(proxy.as_str()));
+            let receipt = self.network.fast_egress_for_controlled_upstream(proxy.as_str());
             if let Some(mut data) = receipt.data {
                 data["via_controlled_path"] = serde_json::json!(false);
                 data["upstream_endpoint"] = serde_json::json!(proxy);
@@ -1902,59 +1545,29 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
             storage: self.storage.clone(),
         }
         .load()?;
-        let (launcher_bin, reg_sock, gw_endpoint, boot_id, policy_version, vpn_epoch) =
-            self.resolve_seatbelt_launch_context(&config)?;
-        let pid = self.desktop.open_via_sandbox_launcher(
-            &launcher_bin, &reg_sock, &gw_endpoint, &boot_id, policy_version, vpn_epoch, profile,
+        if config.requires_backend_migration_setup() {
+            return Err(CoreError::new(
+                "legacy_config_migration_required",
+                "旧网络配置须先完成迁移确认，不能绕过 PF 内核受控保护启动桌面应用",
+            ));
+        }
+        let explicit_slot = if self.desktop.target() == LaunchTarget::ClaudeDesktop {
+            Some(self.desktop.effective_claude_slot(&self.storage.paths.home))
+        } else {
+            profile.map(|p| p.logical_slot().label().to_owned())
+        };
+        crate::pf_enforcer::ensure_pf_ready_for_native_launch(
+            &self.storage,
+            &config,
+            self.desktop.target(),
+            explicit_slot.as_deref(),
+            native::now(),
         )?;
+        let pid = self.desktop.open_native_pf_kernel(profile)?;
         let events = ProcessEvents::new().ok();
         if let Some(events) = &events { let _ = events.watch_exec_or_exit(pid); }
         self.desktop.launch_events = events;
         Ok(pid)
-    }
-
-
-
-
-}
-
-#[cfg(test)]
-mod deny_port_contracts {
-    use super::*;
-
-    #[test]
-    fn configured_proxy_ports_become_launcher_deny_ports_without_the_gateway() {
-        let home = std::env::temp_dir().join(format!("cw-deny-ports-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&home).unwrap();
-        let store = StateStore::new(crate::storage::Paths::new(&home).unwrap());
-        let mut config = agent_watch_core::config::Config::default_for_new_install();
-        config.proxy_url = "http://127.0.0.1:7899".into();
-        config.vpn_expectation = Some(agent_watch_core::vpn::VpnExpectation {
-            configured: true,
-            proxy_mode: "tag".into(),
-            proxy_url: "http://127.0.0.1:10809".into(),
-            proxy_group: String::new(),
-            running_mode: None,
-            require_tun: None,
-            require_system_proxy: None,
-            expected_node: None,
-            expected_chain: vec![],
-            expected_rules_digest: None,
-        });
-        assert_eq!(
-            configured_local_proxy_deny_ports(&store, &config, "127.0.0.1:1023"),
-            vec![7899, 10809]
-        );
-        config.proxy_url = "http://127.0.0.1:1023".into();
-        assert_eq!(
-            configured_local_proxy_deny_ports(&store, &config, "127.0.0.1:1023"),
-            vec![10809],
-            "the gateway port must never be denied"
-        );
-        config.proxy_url = "socks5://10.0.0.2:7890".into();
-        config.vpn_expectation = None;
-        assert!(configured_local_proxy_deny_ports(&store, &config, "127.0.0.1:1023").is_empty());
-        std::fs::remove_dir_all(home).unwrap();
     }
 }
 
@@ -1980,30 +1593,6 @@ mod guard_egress_contracts {
 #[cfg(test)]
 mod target_contracts {
     use super::*;
-    #[test]
-    fn script_approval_wakes_on_publication_and_requires_matching_boot_and_row() {
-        use std::sync::mpsc;
-        let home = std::env::temp_dir().join(format!("cw-script-approval-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&home).unwrap();
-        let store = StateStore::new(crate::storage::Paths::new(&home).unwrap());
-        let path = store.paths.watch().join("state/target-discovery.json");
-        let combo = serde_json::json!({"source_id":"selected","interpreter_fingerprint":"bound"});
-        let publish = |boot: &str, row: &Value| store.atomic_json(&path,
-            &serde_json::json!({"approval_executor_boot_id":boot, "script_launch_approvals":[row]})).unwrap();
-        publish("old", &combo);
-        std::thread::scope(|scope| {
-            let (sent, done) = mpsc::channel();
-            let store = &store;
-            let combo = &combo;
-            scope.spawn(move || sent.send(wait_for_script_approval(store, "current", combo, Instant::now() + Duration::from_secs(3))).unwrap());
-            assert!(matches!(done.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout)));
-            publish("current", &serde_json::json!({"source_id":"selected","interpreter_fingerprint":"other"}));
-            assert!(matches!(done.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout)));
-            publish("current", combo);
-            done.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
-        });
-        std::fs::remove_dir_all(home).unwrap();
-    }
     use crate::commands::{Output, ReadCommand};
     #[test]
     fn channel_inventory_includes_cli_and_children_without_cross_family_or_launcher() {
@@ -2095,10 +1684,7 @@ mod target_contracts {
         assert_eq!(desktop.selected.as_ref().unwrap().kind, Kind::OpenaiMain);
         desktop.select_target(LaunchTarget::ChatgptDesktop).unwrap();
         assert_eq!(desktop.selected.as_ref().unwrap().kind, Kind::OpenaiMain);
-        assert_eq!(desktop.open_via_sandbox_launcher(
-            Path::new("/unused/launcher"), Path::new("/unused/socket"), "127.0.0.1:1", "fixture",
-            agent_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None, None,
-        ).unwrap_err().code, "write_not_authorized");
+        assert_eq!(desktop.open_native_pf_kernel(None).unwrap_err().code, "write_not_authorized");
         // The target belongs to a supervised family, so the exit entry accepts
         // it in principle; only the read-only authority refuses the action.
         assert_eq!(desktop.quit(&crate::storage::Paths::new(&root).unwrap()).unwrap_err().code, "write_not_authorized");
@@ -2168,10 +1754,7 @@ mod target_contracts {
             );
             let state = NativeCliState::new(Some(crate::network_client::DEFAULT_PROXY.into()));
             assert_eq!(
-                desktop.spawn_cli_via_sandbox_launcher(&[], &state,
-                Path::new("/unused/launcher"), Path::new("/unused/socket"), "127.0.0.1:1", "fixture",
-                agent_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None,
-            ).err().unwrap().code,
+                desktop.spawn_cli_native_pf_kernel(&[], &state).err().unwrap().code,
                 "write_not_authorized"
             );
         }
@@ -2393,10 +1976,7 @@ int main(int argc,char **argv) {
         state.prepare().unwrap();
         fs::write(&program, b"changed executable").unwrap();
         assert_eq!(
-            desktop.spawn_cli_via_sandbox_launcher(&[], &state,
-                Path::new("/unused/launcher"), Path::new("/unused/socket"), "127.0.0.1:1", "fixture",
-                agent_watch_core::channel::PolicyVersion { policy_digest: "p".into(), guard_policy_digest: "g".into() }, None,
-            ).err().unwrap().code,
+            desktop.spawn_cli_native_pf_kernel(&[], &state).err().unwrap().code,
             "cli_install_changed"
         );
         let other = root.join("untrusted");
@@ -2452,7 +2032,7 @@ mod controlled_entry_backend_tests {
         let evidence = ControlledPathEvidence {
             family: "claude".into(), upstream_endpoint: "http://127.0.0.1:7890".into(),
             policy_version: policy.clone(), context_id: "ctx".into(), via_controlled_path: true,
-            observed_at: 100.0, backend: NetworkBackendKind::Seatbelt, vpn_epoch: Some(epoch.clone()),
+            observed_at: 100.0, backend: NetworkBackendKind::PfKernel, vpn_epoch: Some(epoch.clone()),
             executor_boot_id: Some("executor-current".into()),
         };
         let data = serde_json::json!({"ip":"192.0.2.1", "country":"JP", "backend":"network_extension", "executor_boot_id":"stale"});
@@ -2475,24 +2055,27 @@ mod controlled_entry_backend_tests {
         let storage = StateStore::new(Paths::new(&root).unwrap());
         let helper = root.join("watch-process-control");
         fs::write(&helper, b"fixture never executed").unwrap();
-        // Deliberately nonexecutable: reaching the launcher would be a test failure.
-        fs::write(root.join("watch-sandbox-launcher"), b"fixture never executed").unwrap();
         let mut desktop = NativeDesktop::new(NoHostAccess, helper, Authority::ExplicitPermit).unwrap();
         let mut system = NoHostAccess;
+        let network = NetworkClient::new(std::sync::Arc::new(NoHostAccess), None).unwrap();
         let mut runtime = DesktopRuntime {
             desktop: &mut desktop,
             system: &mut system,
-            network: NetworkClient::new(Arc::new(NoHostAccess), None).unwrap(),
-            storage: storage.clone(), started: Instant::now(), cli: Some(NativeCliState::new(None)),
+            network,
+            storage: storage.clone(),
+            started: Instant::now(),
+            cli: Some(NativeCliState::new(None)),
         };
         for (config, expected) in [
-            (serde_json::json!({"schema":1}), "legacy_config_migration_required"),
-            (serde_json::json!({"schema":2,"network_backend":"network_extension"}), "legacy_config_migration_required"),
-            (Config::default_for_new_install().value().unwrap(), "seatbelt_daemon_unavailable"),
+            (serde_json::json!({"schema":1}), &["legacy_config_migration_required"][..]),
+            (serde_json::json!({"schema":2,"network_backend":"network_extension"}), &["legacy_config_migration_required"][..]),
+            (serde_json::json!({"schema":3,"network_backend":"pf_kernel"}), &["pf_kernel_not_armed", "pf_process_probe_failed"][..]),
         ] {
             storage.atomic_json(&storage.paths.config(), &config).unwrap();
-            assert_eq!(runtime.open_desktop().unwrap_err().code, expected);
-            assert_eq!(runtime.spawn_cli(&["literal-argument".into()]).err().unwrap().code, expected);
+            let desk_code = runtime.open_desktop().unwrap_err().code;
+            assert!(expected.contains(&desk_code.as_str()), "unexpected desktop code: {desk_code}");
+            let cli_code = runtime.spawn_cli(&["literal-argument".into()]).err().unwrap().code;
+            assert!(expected.contains(&cli_code.as_str()), "unexpected cli code: {cli_code}");
         }
         fs::remove_dir_all(root).unwrap();
     }

@@ -3,7 +3,7 @@ import CoreLocation
 import SwiftUI
 
 enum SwitcherSection: String, CaseIterable {
-    case environment = "总控台", accounts = "账号与四槽", protection = "策略与设置"
+    case environment = "总控台", accounts = "账号与切号", protection = "策略与设置"
     var caption: String {
         switch self {
         case .environment: return Page.environment.caption
@@ -26,7 +26,6 @@ struct SwitcherPage: View {
     var channelState: (MonitoredProduct) -> FamilyChannelMonitorState? = { _ in nil }
     var leakChecks: LeakCheckStore? = nil
     var ipIntel: IpIntelStore? = nil
-    var managedEntryControl: ManagedEntryControl? = nil
     let finished: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var policyTabNamespace
@@ -106,7 +105,7 @@ struct SwitcherPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 11) {
             header
             if store.failure, !store.message.isEmpty, !showReview {
                 HStack(alignment: .top, spacing: 10) {
@@ -136,7 +135,7 @@ struct SwitcherPage: View {
             case .accounts: accountsContent
             case .protection: protectionContent
             }
-        }.padding(.top, 16)
+        }
             .task(id: section) {
                 if !store.loaded { await store.load() }
                 if store.chatGPTAccounts == nil {
@@ -306,38 +305,33 @@ struct SwitcherPage: View {
     }
 
     private var headerTitleColumn: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Text(tr(section.rawValue))
-                    .font(WatchTypography.pageTitle)
-                    .accessibilityAddTraits(.isHeader)
-                if section == .environment && store.readingEnvironment {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text(tr(store.activity.isEmpty ? "正在取证…" : store.activity))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.blue)
-                            .lineLimit(1)
-                        Button(tr("取消")) {
-                            store.cancelCurrentDetection()
-                        }
-                        .buttonStyle(.borderless)
-                        .font(WatchTypography.small.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(p.blue.opacity(0.08), in: Capsule())
-                } else if section != .environment && store.busy && !autoSavingPolicy {
-                    Label(tr(store.activity.isEmpty ? "正在读取…" : store.activity), systemImage: "hourglass")
-                        .font(WatchTypography.caption)
-                        .foregroundStyle(p.blue)
-                }
-            }
+        HStack(alignment: .center, spacing: 10) {
             Text(tr(section.caption))
                 .font(WatchTypography.caption)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if section == .environment && store.readingEnvironment {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text(tr(store.activity.isEmpty ? "正在取证…" : store.activity))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.blue)
+                        .lineLimit(1)
+                    Button(tr("取消")) {
+                        store.cancelCurrentDetection()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(WatchTypography.small.weight(.semibold))
+                    .foregroundStyle(p.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(p.blue.opacity(0.08), in: Capsule())
+            } else if section != .environment && store.busy && !autoSavingPolicy {
+                Label(tr(store.activity.isEmpty ? "正在读取…" : store.activity), systemImage: "hourglass")
+                    .font(WatchTypography.caption)
+                    .foregroundStyle(p.blue)
+            }
         }
     }
 
@@ -1066,7 +1060,7 @@ struct SwitcherPage: View {
                             Label(tr("核准当前出口并解锁"), systemImage: "lock.open.fill")
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(p.amber)
+                        .tint(p.amberFill)
                         .controlSize(.small)
                         .disabled(store.busy)
                     }
@@ -1101,7 +1095,7 @@ struct SwitcherPage: View {
                 return ("未受控运行", p.amber)
             }
             if controlledDesktopRunning {
-                return (channel?.protectionScopeLabel ?? "受控运行中 (:1023)", p.mint)
+                return (channel?.protectionScopeLabel ?? "PF 原生受控运行中", p.mint)
             }
             return (channel?.protectionScopeLabel ?? session.title, sessionGuardTint(session))
         }()
@@ -1467,7 +1461,7 @@ struct SwitcherPage: View {
                     Label(tr("核准当前出口并解锁会话"), systemImage: "lock.open.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.amber)
+                .tint(p.amberFill)
                 .controlSize(.small)
                 .disabled(store.busy)
             } else if ipNeedsConfirm || vpnDrifted {
@@ -1501,7 +1495,7 @@ struct SwitcherPage: View {
                     Label(tr("同步为 \(liveCC)…"), systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .controlSize(.small)
                 .disabled(store.busy)
             } else if !repairableRows.isEmpty {
@@ -1519,7 +1513,7 @@ struct SwitcherPage: View {
                     Label(tr("一键对齐系统环境 (\(repairableRows.count))"), systemImage: "wrench.and.screwdriver")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(p.blue)
+                .tint(p.accentFill)
                 .controlSize(.small)
                 .disabled(store.busy)
             } else if localDriftRows.contains(where: { $0.id == "location" }) {
@@ -1565,7 +1559,6 @@ struct SwitcherPage: View {
                 store: store,
                 monitor: monitor,
                 presence: desktopPresence,
-                managedEntryControl: managedEntryControl,
                 p: p,
                 onConfirmPruneClaude: { info in
                     confirm("清理 Claude 旧版 CLI",
@@ -1843,12 +1836,15 @@ struct SwitcherPage: View {
         return Surface(p) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
-                    Text(tr("01 · 守护与网关"))
+                    Text(tr("01 · 守护与内核锁"))
                         .font(WatchTypography.small.weight(.semibold))
                         .foregroundStyle(p.secondary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                    SectionHeading(title: "后台守护、Seatbelt 受控网关 (:1023) 与官方图标接管", p: p)
+                    SectionHeading(
+                        title: "后台守护、XNU PF 内核双死锁与原生无沙箱保护",
+                        p: p
+                    )
                     Spacer(minLength: 8)
                     if let result = store.background {
                         Text(tr(result.evidenceSummary) + " · " + timeLabel(result.observed_at))
@@ -1867,7 +1863,11 @@ struct SwitcherPage: View {
                                         let tint = stale ? p.secondary : service.healthy ? p.mint : service.state == "inactive" ? p.secondary : p.amber
                                         Badge(text: "\(service.title)：\(stale ? "上次状态" : service.statusLabel)", color: tint)
                                     }
-                                    Badge(text: "Seatbelt 网关 127.0.0.1:1023", color: p.blue)
+                                    let guardPaused = !store.isOn(Setting.enabled) || !store.isOn(Setting.guardEnabled)
+                                    Badge(
+                                        text: guardPaused ? "PF 内核锁已暂停解除" : "PF 内核双死锁 (000.cutoff + 005.nic)",
+                                        color: guardPaused ? p.secondary : p.mint
+                                    )
                                 }
                             }
                             DisclosureGroup(tr("展开守护服务控制与原版保镖状态")) {
@@ -1888,28 +1888,7 @@ struct SwitcherPage: View {
 
                 Divider()
 
-                ExternalBypassProtectionRow(store: store, autoSave: true, p: p)
-
-                if let entryControl = managedEntryControl {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(MonitoredProduct.allCases.enumerated()), id: \.element.id) { idx, product in
-                            if idx > 0 { Divider() }
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    BrandLogo(brand: product.brand, size: 13)
-                                    Text(tr("\(product.graphDesktopTitle) · Dock 官方原版图标自动进沙箱"))
-                                        .font(WatchTypography.small.weight(.semibold))
-                                        .foregroundStyle(p.text)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.top, 8)
-                                ManagedEntryPanel(control: entryControl, product: product, p: p)
-                            }
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
-                }
+                pfBackendModeControlSection()
 
                 Divider()
 
@@ -1929,6 +1908,146 @@ struct SwitcherPage: View {
                     }
                 }
             }
+        }
+    }
+
+    private func pfBackendModeControlSection() -> some View {
+        let lanPolicy = store.choice(Setting.pfLanPolicy).wrappedValue
+        let guardPaused = !store.isOn(Setting.enabled) || !store.isOn(Setting.guardEnabled)
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(tr("底层网络防漏引擎"))
+                        .font(WatchTypography.captionStrong)
+                    Badge(
+                        text: guardPaused ? "XNU PF 内核引擎（已暂停）" : "XNU PF 内核原生双死锁 (v5.0)",
+                        color: guardPaused ? p.secondary : p.mint
+                    )
+                }
+                Text(tr("XNU 内核 PF 双锚点（000.cutoff + 005.nic）统一焊死物理网卡防回落、守护外部 Global+TUN 与内置 Root TUN 双隧道 1ms 瞬断；Claude、Codex 与 Antigravity 以 100% 原生无沙箱形态运行，直点 Dock 图标或任意终端启动均自动受控。"))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tr("物理网卡局域网隔离档位"))
+                            .font(WatchTypography.smallStrong)
+                        Text(tr("明文 DNS (:53/:853/:5353) 始终置顶焊死；推荐使用「仅局域网 SSH (:22)」兼顾内网运维与防局域网指纹探测。"))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        ForEach(["ssh_only", "strict_closed", "subnet_dev"], id: \.self) { modeKey in
+                            let modeTitle = modeKey == "strict_closed"
+                                ? "全封闭零局域网"
+                                : (modeKey == "subnet_dev" ? "本子网开发直连" : "仅局域网 SSH (:22)")
+                            let active = lanPolicy == modeKey
+                            Button {
+                                guard !store.busy else { return }
+                                store.choice(Setting.pfLanPolicy).wrappedValue = modeKey
+                                schedulePolicyAutoSave(immediate: true)
+                            } label: {
+                                Text(tr(modeTitle))
+                                    .font(active ? WatchTypography.smallStrong : WatchTypography.small)
+                                    .foregroundStyle(active ? p.text : p.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(active ? p.surface : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(WatchPressButtonStyle())
+                        }
+                    }
+                    .padding(2)
+                    .background(p.controlFill, in: Capsule())
+                }
+
+                Divider()
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tr("异常熔断时保留窗口与代码现场（推荐开启）"))
+                            .font(WatchTypography.smallStrong)
+                        Text(tr("当出口发生漂移时，内核 000.cutoff 已在 1ms 内掐断隧道确保 0 字节泄漏；开启后默认不强杀 Claude / Codex / IDE 窗口。"))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: autoSavingFlag(Setting.pfKeepWindowsOnCutoff))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(store.busy)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tr("紧急退锁与离线恢复保险"))
+                                .font(WatchTypography.smallStrong)
+                            Text(tr("需要临时停用代理或排查网络时，可一键暂停自动守护、清空 PF 内核双锚点、停止内置 Root TUN 并归还全部槽位目录权限。"))
+                                .font(WatchTypography.small)
+                                .foregroundStyle(p.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            Task {
+                                _ = await store.emergencyReleasePfLock()
+                                await monitor?.managedVpn.refresh()
+                                monitor?.refresh(manual: true)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if store.releasingPfLock {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "lock.open.trianglebadge.exclamationmark")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                Text(tr(store.releasingPfLock ? "正在解除 PF 网络锁…" : "暂停保护并解除 PF 网络锁"))
+                                    .font(WatchTypography.smallStrong)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.amberFill)
+                        .controlSize(.small)
+                        .disabled(store.releasingPfLock)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(tr("终端离线应急命令："))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                        Text(SwitcherStore.emergencyPfUnlockCommand)
+                            .font(WatchTypography.monoSmall)
+                            .foregroundStyle(p.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        Button(tr("复制命令")) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(SwitcherStore.emergencyPfUnlockCommand, forType: .string)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    if let notice = store.pfReleaseNotice, !notice.isEmpty {
+                        Text(notice)
+                            .font(WatchTypography.small)
+                            .foregroundStyle(store.failure ? p.amber : p.mint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(10)
+            .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
         }
     }
 
@@ -2064,7 +2183,7 @@ struct SwitcherPage: View {
                                 .font(WatchTypography.caption)
                                 .foregroundStyle(p.secondary)
                             Spacer()
-                            PageLink(title: "前往「账号与四槽隔离」管理导入", p: p) {
+                            PageLink(title: "前往账号与切号", p: p) {
                                 navigate(.accounts)
                             }
                         }

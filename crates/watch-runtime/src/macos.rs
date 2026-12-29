@@ -692,8 +692,12 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 None
             };
             managed_host_relay = live_host_relay.clone();
+            let tun_active = st
+                .utun_interface
+                .as_deref()
+                .is_some_and(|u| agent_watch_core::pf_policy::valid_pf_utun_name(u));
             if relay_via_host {
-                if let (Some(ep), Some(relay_label)) = (live_ep, live_host_relay) {
+                if let (Some(ep), Some(relay_label), true) = (live_ep, live_host_relay, tun_active) {
                     proxy = "ok";
                     tun = "ok";
                     let node_name = st
@@ -701,43 +705,36 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         .as_deref()
                         .filter(|s| !s.is_empty())
                         .unwrap_or("独立内置节点");
-                    detail = format!("独立内置 VPN 运行中（前置 {relay_label} → {node_name}）");
+                    let utun_label = st.utun_interface.as_deref().unwrap_or("utun");
+                    detail = format!(
+                        "独立内置 VPN Root TUN（{utun_label}）运行中（前置 {relay_label} → {node_name}）"
+                    );
                     managed_endpoint = Some(ep);
                 } else {
                     proxy = "fail";
-                    tun = if crate::managed_vpn::detect_active_host_relay_summary(&self.storage)
-                        .is_some()
-                    {
-                        "ok"
-                    } else {
-                        "fail"
-                    };
+                    tun = "fail";
                     detail = st.error_message.clone().unwrap_or_else(|| {
-                        if tun == "fail" {
-                            "已开启「借道本机前置隧道」，但外部前置 VPN 未启动（已阻断网卡直连）".into()
-                        } else {
-                            "独立内置 VPN 尚未启动或节点未选定".into()
-                        }
+                        "已开启「借道本机前置隧道」，但外部前置端口未就绪或内置 Root TUN 尚未建立".into()
                     });
                 }
+            } else if let (Some(ep), true) = (live_ep, tun_active) {
+                proxy = "ok";
+                tun = "ok";
+                let node_name = st
+                    .node_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("独立内置节点");
+                let utun_label = st.utun_interface.as_deref().unwrap_or("utun");
+                detail = format!("独立内置 VPN Root TUN（{utun_label} · {node_name}）运行中");
+                managed_endpoint = Some(ep);
             } else {
-                tun = "not_required";
-                if let Some(ep) = live_ep {
-                    proxy = "ok";
-                    let node_name = st
-                        .node_name
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("独立内置节点");
-                    detail = format!("独立内置 VPN 运行中（{node_name}，不影响本机 VPN）");
-                    managed_endpoint = Some(ep);
-                } else {
-                    proxy = "fail";
-                    detail = st
-                        .error_message
-                        .clone()
-                        .unwrap_or_else(|| "独立内置 VPN 尚未启动或节点未选定".into());
-                }
+                proxy = "fail";
+                tun = "fail";
+                detail = st
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "独立内置 VPN Root TUN 尚未启动或节点未选定".into());
             }
             managed_runtime_state = Some(st);
         } else if tun == "unknown" {
@@ -899,6 +896,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 identity["managed_node_id"] = json!(st.node_id);
                 identity["managed_node_name"] = json!(st.node_name);
                 identity["managed_pid"] = json!(st.pid);
+                identity["managed_utun"] = json!(st.utun_interface);
                 identity["managed_revision"] = json!(node_revision);
                 identity["managed_interface"] = json!(st.outbound_interface);
                 identity["relay_via_host_vpn"] = json!(c.managed_relays_via_host_vpn());
@@ -1254,9 +1252,25 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             None
         };
         let active_proxy = managed_proxy.clone().or(external_proxy);
+        let verified_utun = local_tun_ok
+            .then(|| crate::managed_vpn::resolved_local_tun_interface(local))
+            .flatten();
+        let controlled_utun = active_proxy.is_none().then(|| verified_utun.clone()).flatten();
+        let controlled_proxy_port = active_proxy.as_deref().and_then(|ep| {
+            let without = ep
+                .trim()
+                .strip_prefix("http://")
+                .or_else(|| ep.trim().strip_prefix("https://"))
+                .unwrap_or(ep.trim());
+            let (host, port_s) = without.split('/').next()?.rsplit_once(':')?;
+            matches!(host.trim_matches(['[', ']']), "127.0.0.1" | "localhost" | "::1")
+                .then(|| port_s.parse::<u16>().ok())
+                .flatten()
+        });
         let bound_client = self
             .network
             .with_proxy(active_proxy.clone())
+            .with_controlled_interface(controlled_utun.clone())
             .with_force_refresh(force_refresh);
         let network = &bound_client;
         let active_ep_ref = active_proxy.as_deref();
@@ -1287,19 +1301,24 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     };
                     scope.spawn(move || network.service_metadata(target_svc))
                 });
-                let stun_task = (refresh_stun && !managed_mode).then(|| {
+                let stun_task = refresh_stun.then(|| {
                     scope.spawn(move || {
                         let probe = crate::online_probes::default_stun_value();
                         (probe, native::now())
                     })
                 });
                 let egress = if let Some(ep) = active_ep_ref {
-                    network.fast_egress_via(Some(ep))
+                    network.fast_egress_for_controlled_upstream(ep)
                 } else if local_tun_ok {
-                    network.fast_egress_overseas_direct()
+                    if let Some(ref utun) = verified_utun {
+                        network.fast_egress_for_controlled_upstream(&format!("tun://{utun}"))
+                    } else {
+                        network.fast_egress_overseas_direct()
+                    }
                 } else {
                     network.fast_egress_direct_race()
                 };
+                let egress_via_broker = egress.transport == "Privileged Broker Egress Probe";
                 let raw_trace = egress.data.clone().unwrap_or(Value::Null);
                 let trace = json!({"ip":raw_trace["ip"],"loc":raw_trace["country"],"observed_at":raw_trace["observed_at"]});
                 let ip = trace.get("ip").and_then(Value::as_str).unwrap_or("");
@@ -1307,7 +1326,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     .get("observed_at")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.);
-                let raw_lookup_receipt = (!ip.is_empty()).then(|| {
+                let raw_lookup_receipt = (!ip.is_empty() && !egress_via_broker).then(|| {
                     network.metadata_for_context("lookup", context, ip, measured_at)
                 });
                 // Stale-While-Revalidate (SWR) on background non-forced reads: when `trace`
@@ -1487,8 +1506,21 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         || geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country))
                 {
-                    let raw_fallback = network
-                        .metadata_for_context("geoip", context, ip, measured_at);
+                    let raw_fallback = if egress_via_broker {
+                        crate::network_client::broker_geoip_receipt_from_egress(&egress, ip)
+                            .unwrap_or_else(|| {
+                                network.metadata_for_context("geoip", context, ip, measured_at)
+                            })
+                    } else {
+                        let direct_fb =
+                            network.metadata_for_context("geoip", context, ip, measured_at);
+                        if direct_fb.status == "complete" {
+                            direct_fb
+                        } else {
+                            crate::network_client::broker_geoip_receipt_from_egress(&egress, ip)
+                                .unwrap_or(direct_fb)
+                        }
+                    };
                     let swr_fallback = (!force_refresh)
                         .then(|| {
                             (raw_fallback.status != "complete")
@@ -1898,33 +1930,25 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             .get("ip")
             .and_then(Value::as_str)
             .and_then(agent_watch_core::network::public_unicast);
-        let stun = if managed_mode {
-            let now = native::now();
-            json!({
-                "complete": true,
-                "managed_sandbox_blocked": true,
-                "started_at": now,
-                "finished_at": now,
-                "observations": [],
-            })
-        } else {
-            match fresh_stun {
-                Some((probe, recorded_at)) => {
-                    let store = crate::receipt_store::ReceiptStore {
-                        storage: self.storage.clone(),
-                    };
-                    let _ = store.record_stun_for_network(
-                        &probe,
-                        context,
-                        measured_ip.as_deref(),
-                        recorded_at,
-                    );
-                    probe
-                }
-                None => self.stun_fact_for_network(context, measured_ip.as_deref()),
+        let stun = match fresh_stun {
+            Some((probe, recorded_at)) => {
+                let store = crate::receipt_store::ReceiptStore {
+                    storage: self.storage.clone(),
+                };
+                let _ = store.record_stun_for_network(
+                    &probe,
+                    context,
+                    measured_ip.as_deref(),
+                    recorded_at,
+                );
+                probe
             }
+            None => self.stun_fact_for_network(context, measured_ip.as_deref()),
         };
         let mut result = json!({"stun":stun,"trace":trace,"geo":geo,"asn":asn_value,"ip_intel":lookup,"netcoffee_lookup":lookup,"query_errors":query_errors,
+            "egress_via_privileged_broker": egress.transport == "Privileged Broker Egress Probe",
+            "controlled_proxy_port": controlled_proxy_port,
+            "controlled_utun": verified_utun,
             "source_times":{"trace":egress.finished_at,"geo":geo_sampled_at,"asn":asn_value.get("registered_queried_at").or_else(||asn_value.get("queried_at"))}});
         if let Some((claude, api)) = services {
             result["source_times"]["claude"] = json!(claude.queried_at);
@@ -2011,11 +2035,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
         } else {
             (target, snapshot.select(target, None)?)
         };
-        if record.executable.as_ref().is_some_and(|path|
-            crate::managed_entry::DesktopManagedEntrySpec::may_match_seatbelt_conflict(record.bundle_id.as_deref().unwrap_or(""), path)
-        ) {
-            discovery.managed_spec(&snapshot, record, effective_target)?.check_seatbelt_compatibility()?;
-        }
+        let _ = (effective_target, record);
         Ok(())
     }
     fn now(&self) -> f64 {
@@ -2128,24 +2148,6 @@ impl<R: ReadRunner, T: Transport, M: Mutator> AuditSystem for Macos<R, T, M> {
         Ok((None, None))
     }
     fn refresh_stun(&mut self, context: &str) -> Result<Option<Value>> {
-        let is_managed = crate::config_store::ConfigStore {
-            storage: self.storage.clone(),
-        }
-        .load()
-        .ok()
-        .is_some_and(|c| {
-            c.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed
-        });
-        if is_managed {
-            let now = native::now();
-            return Ok(Some(json!({
-                "complete": true,
-                "managed_sandbox_blocked": true,
-                "started_at": now,
-                "finished_at": now,
-                "observations": [],
-            })));
-        }
         // A launch gate must judge a fresh round, so probe now and persist the
         // receipt; `online_facts` then reads this just-written observation.
         let probe = crate::online_probes::default_stun_value();
@@ -2221,14 +2223,121 @@ impl<R: ReadRunner, T: Transport, M: Mutator> OnboardingSystem for Macos<R, T, M
         // Same precedence as daemon assembly: do not skip an installed but
         // unrecognized runtime and silently select another backend.
         directories.into_iter().find(|path| path.join("BuildInfo.plist").is_file()
-            || path.join("components.json").is_file() || path.join("watch-sandbox-launcher").is_file())
-            .and_then(|path| crate::sandbox_launch::lookup_packaged_network_backend(&path))
+            || path.join("components.json").is_file())
+            .and_then(|path| crate::pf_enforcer::lookup_packaged_network_backend(&path))
     }
     fn vpn_observation(&self, expectation: &agent_watch_core::vpn::VpnExpectation) -> Result<agent_watch_core::vpn::VpnObservation> {
         use crate::vpn_observer::{
             resolve_vpn_controller_credentials, HttpControllerVpnReader, SystemNetworkVpnReader,
         };
+        use agent_watch_core::vpn::{
+            ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation,
+        };
         let mode = expectation.proxy_mode.as_str();
+        if mode == crate::managed_vpn::MANAGED_VPN_SOURCE {
+            let st = crate::managed_vpn::read_runtime_state(&self.storage);
+            if st.mode != "managed" || st.state != "running" {
+                return Err(CoreError::new(
+                    "vpn_observation_unavailable",
+                    "独立内置 VPN Root TUN 尚未就绪或未处于运行态",
+                ));
+            }
+            let endpoint = st
+                .upstream_endpoint
+                .as_deref()
+                .filter(|s| agent_watch_core::config::valid_loopback_proxy(s))
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "vpn_observation_unavailable",
+                        "独立内置 VPN 缺少已核验本地回环入口",
+                    )
+                })?
+                .to_owned();
+            let node_id = st
+                .node_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    CoreError::new("vpn_observation_unavailable", "独立内置 VPN 缺少当前节点标识")
+                })?
+                .to_owned();
+            let node_name = st
+                .node_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    CoreError::new("vpn_observation_unavailable", "独立内置 VPN 缺少当前节点名称")
+                })?
+                .to_owned();
+            let mut verified_pid = st.pid.unwrap_or(0);
+            if crate::pf_enforcer::is_real_process_user_home(&self.storage.paths.home) {
+                let resp = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+                    &agent_watch_system::pf_broker::GatewayTunRequest::InspectTun,
+                )
+                .map_err(|_| {
+                    CoreError::new(
+                        "vpn_observation_unavailable",
+                        "无法连接特权守护核验内置 Root TUN 运行状态",
+                    )
+                })?;
+                let utun_ok = resp
+                    .utun_interface
+                    .as_deref()
+                    .is_some_and(agent_watch_core::pf_policy::valid_pf_utun_name);
+                let ep_ok = resp
+                    .listen_port
+                    .map(|p| format!("http://127.0.0.1:{p}"))
+                    .as_deref()
+                    == Some(endpoint.as_str());
+                if !resp.ok || !resp.running || !utun_ok || !ep_ok {
+                    return Err(CoreError::new(
+                        "vpn_observation_unavailable",
+                        "特权守护核验内置 Root TUN 未通过或虚拟网卡已变化",
+                    ));
+                }
+                if let Some(pid) = resp.pid {
+                    verified_pid = pid;
+                }
+            } else if !st
+                .utun_interface
+                .as_deref()
+                .is_some_and(agent_watch_core::pf_policy::valid_pf_utun_name)
+            {
+                return Err(CoreError::new(
+                    "vpn_observation_unavailable",
+                    "独立内置 VPN 缺少有效虚拟网卡记录",
+                ));
+            }
+            let now = native::now();
+            let group_label = st
+                .protocol_label
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "managed".into());
+            return Ok(VpnObservation {
+                source: crate::managed_vpn::MANAGED_VPN_SOURCE.into(),
+                source_instance: Some(format!("managed-vpn:pid:{verified_pid}:node:{node_id}")),
+                source_revision: Some(format!("{node_id}|{endpoint}")),
+                upstream_endpoint: Some(endpoint),
+                upstream_protocol: ObservedField::Known(UpstreamProtocol::MixedHttp),
+                running_mode: ObservedField::Known("global".into()),
+                tun_enabled: ObservedField::Known(true),
+                system_proxy_enabled: ObservedField::Known(false),
+                selected_group: ObservedField::Known(group_label),
+                selected_node: ObservedField::Known(node_name.clone()),
+                proxy_chain: ObservedField::Known(vec![node_name]),
+                rules_digest: ObservedField::Unknown("managed_tunnel_single_outbound".into()),
+                sample_started_at: now,
+                observed_at: now,
+                valid_until: now + crate::managed_vpn::MANAGED_VPN_OBSERVATION_TTL_SECONDS,
+                consistency: ObservationConsistency::RevisionVerified,
+                source_error: None,
+                sample_seq: 1,
+                epoch: VpnEpoch {
+                    observer_boot_id: format!("onboarding-managed-{verified_pid}"),
+                    change_generation: 1,
+                },
+            });
+        }
         if !matches!(
             mode,
             "tag" | "flclash" | "clash-verge" | "shadowrocket" | "sing-box" | "clashx" | "surge" | "auto"

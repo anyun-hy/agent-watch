@@ -49,6 +49,25 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         };
         return Ok(Some(result));
     }
+    if request.command == "pf-release" {
+        let pause_guard = !request.flag("keep-guard-setting");
+        if !request.flag("apply") {
+            return Ok(Some(json!({
+                "status": "preview",
+                "action": "pf-release",
+                "pause_guard": pause_guard,
+                "emergency_script": agent_watch_runtime::pf_enforcer::EMERGENCY_PF_UNLOCK_SCRIPT_PATH,
+                "message": "预览：暂停自动守护、卸载 PF 内核锚点、停止内置 Root TUN 并归还账号槽位权限"
+            })));
+        }
+        request.require_apply()?;
+        let storage = StateStore::new(paths);
+        return agent_watch_runtime::pf_enforcer::emergency_release_pf_and_restore_all(
+            &storage,
+            pause_guard,
+        )
+        .map(Some);
+    }
     if request.command == "uninstall" {
         if !request.flag("apply") {
             return Ok(Some(
@@ -76,6 +95,10 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         let mut host = crate::runtime::host(paths, Authority::ExplicitPermit)?;
         let storage = host.storage.clone();
         return agent_watch_runtime::uninstall::apply(&storage, options, || {
+            let _ = agent_watch_system::launchd_gateway::send_gateway_tun_request(
+                &agent_watch_system::pf_broker::GatewayTunRequest::StopTun,
+            );
+            let _ = agent_watch_runtime::pf_enforcer::release_pf_and_restore_user_vault(&storage);
             let state = host.service_job("updater")?;
             let before = state["registered"].as_bool().ok_or_else(|| {
                 CoreError::new("service_unknown", "更新任务状态无法确认，未删除数据")
