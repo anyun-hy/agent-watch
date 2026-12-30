@@ -87,6 +87,24 @@ pub const ASYNC_AUDIT_RETRY_BACKOFF_SECONDS: f64 = 2.0;
 /// After the initial short retries, remain revoked and retry full verification
 /// with bounded backoff. A transient failure must not require a VPN/config
 /// change to make recovery possible.
+fn is_deterministic_audit_rejection(code: &str) -> bool {
+    matches!(
+        code,
+        "preflight_blocked"
+            | "display_receipt_not_authority"
+            | "launch_target_mismatch"
+            | "invalid_session"
+            | "channel_identity_unavailable"
+    )
+}
+
+pub fn async_audit_retry_delay_for(failures: u32, deterministic_rejection: bool) -> f64 {
+    if deterministic_rejection {
+        return (15.0 * 2_f64.powi(failures.saturating_sub(1).min(5) as i32)).min(300.0);
+    }
+    async_audit_retry_delay(failures)
+}
+
 pub fn async_audit_retry_delay(failures: u32) -> f64 {
     if failures < MAX_ASYNC_AUDIT_RETRIES {
         ASYNC_AUDIT_RETRY_BACKOFF_SECONDS
@@ -1276,6 +1294,102 @@ mod logging_tests {
             vec!["require_tun(true->false)".to_string()]
         );
     }
+
+    #[test]
+    fn disabling_guard_clears_leases_and_ignores_late_expired_receipts() {
+        let now = 1_800_000_000.0;
+        let (mut supervisor, _enforcer) = blocked_supervisor(now);
+        let prev_gen = supervisor.tracks["claude"].permit_generation;
+        supervisor
+            .issue_family_command(
+                "claude",
+                None,
+                ChannelPermitState::PendingVerification,
+                "initial_audit_pending",
+                now,
+            )
+            .unwrap();
+        let old_permit = supervisor.tracks["claude"].current_permit.clone().unwrap();
+
+        let mut cfg = supervisor.config().clone();
+        cfg.guard_enabled = false;
+        let snap = supervisor
+            .handle_event(SupervisionEvent::PolicyUpdated {
+                config: cfg,
+                observed_at: now + 1.0,
+            })
+            .unwrap();
+
+        let track = &supervisor.tracks["claude"];
+        assert!(track.current_permit.is_none());
+        assert!(track.latest_receipt.is_none());
+        assert_eq!(track.policy_sync_state, PolicySyncState::PendingApply);
+        assert!(track.permit_generation > prev_gen);
+        assert_eq!(
+            snap.families["claude"].display_state,
+            ChannelMonitorDisplayState::PendingVerification
+        );
+
+        let late_expired = ChannelEnforcementReceipt {
+            executor_boot_id: "boot-log-error".into(),
+            family: "claude".into(),
+            session_id: old_permit.session_id.clone(),
+            policy_version: old_permit.policy_version.clone(),
+            permit_generation: old_permit.permit_generation,
+            command_seq: old_permit.command_seq,
+            receipt_seq: 99,
+            permit_state: ChannelPermitState::Revoked,
+            enforcement_state: ChannelEnforcementState::Failed,
+            interception_active: false,
+            direct_fallback_blocked: false,
+            new_connections_blocked: false,
+            active_flows_closed: false,
+            terminated_flows_count: 0,
+            active_flows_count: 0,
+            blocked_new_connections: 0,
+            local_proxy_ready: false,
+            sandbox_ready: false,
+            system_extension_active: false,
+            backend: old_permit.backend,
+            vpn_epoch: old_permit.vpn_epoch.clone(),
+            coverage_scope: None,
+            error_code: Some("permit_lease_expired".into()),
+            observed_at: now + 61.0,
+        };
+        let accepted = supervisor
+            .ingest_receipt(late_expired, now + 61.0)
+            .unwrap();
+        assert!(!accepted);
+        assert_eq!(
+            supervisor.tracks["claude"].policy_sync_state,
+            PolicySyncState::PendingApply
+        );
+    }
+
+    #[test]
+    fn deterministic_audit_rejection_records_real_error_code_and_backs_off() {
+        let now = 1_800_000_000.0;
+        let (mut supervisor, _enforcer) = blocked_supervisor(now);
+        assert_eq!(async_audit_retry_delay_for(1, true), 15.0);
+        assert_eq!(async_audit_retry_delay_for(2, true), 30.0);
+        assert_eq!(async_audit_retry_delay_for(1, false), 2.0);
+        let err = CoreError::new("preflight_blocked", "protected check failed");
+        supervisor
+            .record_async_audit_failure_with_error(
+                "claude",
+                None,
+                "initial_audit_rejected",
+                Some(&err),
+                now,
+            )
+            .unwrap();
+        let track = &supervisor.tracks["claude"];
+        assert_eq!(
+            track.audit_last_failure_code.as_deref(),
+            Some("initial_audit_rejected:preflight_blocked")
+        );
+        assert_eq!(track.audit_retry_not_before, Some(now + 15.0));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1513,6 +1627,25 @@ impl FamilyRuntimeTrack {
             return true;
         }
         changed
+    }
+
+    fn clear_protection_state(&mut self) {
+        self.current_permit = None;
+        self.latest_receipt = None;
+        self.last_receipt_refresh_attempt = None;
+        self.verdict = None;
+        self.revoked_at = None;
+        self.evidence_invalidated_at = None;
+        self.commanded_processes.clear();
+        self.policy_sync_state = PolicySyncState::PendingApply;
+        self.cancel_audit();
+        self.audit_retry_count = 0;
+        self.audit_retry_not_before = None;
+        self.audit_last_failure_code = None;
+        self.consecutive_local_guard_unknown = 0;
+        self.consecutive_egress_unknown = 0;
+        self.transient_egress_failure_at = None;
+        self.revoked_only_by_inventory = false;
     }
 
     fn clear_transient_egress_failures(&mut self) {
@@ -3118,7 +3251,8 @@ impl ChannelSupervisor {
                 }
                 let version_changed =
                     new_version != self.saved_policy_version || vpn_mode_changed;
-                if version_changed || !config.enabled || !config.guard_enabled {
+                let disabling_guard = !config.enabled || !config.guard_enabled;
+                if version_changed || disabling_guard {
                     for track in self.tracks.values_mut() {
                         track.end_process_authority();
                     }
@@ -3137,6 +3271,16 @@ impl ChannelSupervisor {
                 }
                 let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
+                    if disabling_guard {
+                        if let Some(track) = self.tracks.get_mut(&family) {
+                            if version_changed {
+                                track.permit_generation = track.permit_generation.saturating_add(1);
+                            }
+                            track.clear_protection_state();
+                        }
+                        self.cancel_process_intent(&family, now);
+                        continue;
+                    }
                     if version_changed {
                         if let Some(track) = self.tracks.get_mut(&family) {
                             track.permit_generation = track.permit_generation.saturating_add(1);
@@ -4564,11 +4708,16 @@ impl ChannelSupervisor {
                     self.record_async_audit_failure(family, current_session.as_ref(),
                         "recovery_session_unavailable", now)?;
                 }
-                Err(_) => {
+                Err(err) => {
                     // Keep channel revoked when recovery verification fails
                     let updated = sessions.load(now)?;
-                    self.record_async_audit_failure(family, updated.as_ref(),
-                        "recovery_verification_failed", now)?;
+                    self.record_async_audit_failure_with_error(
+                        family,
+                        updated.as_ref(),
+                        "recovery_verification_failed",
+                        Some(&err),
+                        now,
+                    )?;
                 }
             }
             return Ok(());
@@ -4593,7 +4742,15 @@ impl ChannelSupervisor {
                     );
                     return self.commit_channel_adoption(family, &sessions, &adopted, now);
                 }
-                Err(_) => return self.record_async_audit_failure(family, None, "initial_audit_rejected", now),
+                Err(err) => {
+                    return self.record_async_audit_failure_with_error(
+                        family,
+                        None,
+                        "initial_audit_rejected",
+                        Some(&err),
+                        now,
+                    );
+                }
             }
         }
 
@@ -4708,6 +4865,25 @@ impl ChannelSupervisor {
         failure_code: &str,
         now: f64,
     ) -> Result<()> {
+        self.record_async_audit_failure_with_error(family, session, failure_code, None, now)
+    }
+
+    fn record_async_audit_failure_with_error(
+        &mut self,
+        family: &str,
+        session: Option<&session::Session>,
+        failure_code: &str,
+        error: Option<&CoreError>,
+        now: f64,
+    ) -> Result<()> {
+        if let (Some(logger), Some(err)) = (&self.diagnostics, error) {
+            let mut diagnostic = self.diagnostic(Some(family), "audit_rejected");
+            diagnostic.reason_code = Some(failure_code.into());
+            diagnostic.failure = Some(crate::channel_diagnostics::DiagnosticFailure::from_error(err));
+            logger.record(diagnostic, now);
+        }
+        let deterministic_rejection =
+            error.is_some_and(|err| is_deterministic_audit_rejection(&err.code));
         let (retries_exhausted, was_revoked) = {
             let Some(track) = self.tracks.get_mut(family) else {
                 return Ok(());
@@ -4716,16 +4892,18 @@ impl ChannelSupervisor {
             let delay = if failure_code == "audit_cleanup_pending" && track.audit_retry_count == 1 {
                 0.2
             } else {
-                async_audit_retry_delay(track.audit_retry_count)
+                async_audit_retry_delay_for(track.audit_retry_count, deterministic_rejection)
             };
             track.audit_retry_not_before = Some(now + delay);
             let exhausted = track.audit_retry_count >= MAX_ASYNC_AUDIT_RETRIES;
             let code = if exhausted {
-                "async_audit_retry_wait"
+                "async_audit_retry_wait".to_string()
+            } else if let Some(err) = error {
+                format!("{failure_code}:{}", err.code)
             } else {
-                failure_code
+                failure_code.to_string()
             };
-            track.audit_last_failure_code = Some(code.into());
+            track.audit_last_failure_code = Some(code);
             let was_revoked = track
                 .current_permit
                 .as_ref()
@@ -5122,6 +5300,9 @@ impl ChannelSupervisor {
         receiver_now: f64,
         silent_renewal: bool,
     ) -> Result<bool> {
+        if !self.config.enabled || !self.config.guard_enabled {
+            return Ok(false);
+        }
         let family = receipt.family.clone();
         let expected_boot_id = self.expected_executor_boot_id.clone();
         let mut autonomous_cutoff = None;

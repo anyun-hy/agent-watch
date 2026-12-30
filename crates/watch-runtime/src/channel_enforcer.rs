@@ -747,6 +747,17 @@ impl LocalTunnelEnforcer {
             guard.pf_cutoff_mode = agent_watch_core::pf_policy::PfCutoffMode::Permitted;
             guard.pf_vpn_utun = None;
             guard.activation_error_code = Some("guard_disabled".into());
+            // Clear pending lease timers so disarming protection never causes
+            // late `permit_lease_expired` receipts from the background watchdog.
+            for st in guard.families.values_mut() {
+                st.command = None;
+                st.local_revoke_reason = None;
+                st.requires_supervisor_revocation = false;
+                st.enforcement_state = ChannelEnforcementState::PendingVerification;
+                st.last_error_code = None;
+                st.block_window = None;
+                st.last_updated_at = now;
+            }
             guard.seed_wall_clock(now);
         }
         crate::pf_enforcer::unfreeze_all_slots_temporarily_for_switch(store);
@@ -5269,6 +5280,41 @@ mod control_rpc_contracts {
         assert!(!receipt.interception_active);
         assert!(!receipt.direct_fallback_blocked);
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn disarm_pf_kernel_backend_clears_pending_family_commands() {
+        let root = std::env::temp_dir().join(format!(
+            "aw-disarm-clear-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = crate::storage::Paths::new(&root).unwrap();
+        let store = crate::storage::StateStore::new(paths);
+        let enforcer = LocalTunnelEnforcer::new("boot-disarm-clear");
+
+        let mut cmd = publication_command();
+        cmd.permit.backend = NetworkBackendKind::PfKernel;
+        {
+            let mut g = enforcer.lock().unwrap();
+            let mut st = FamilyEnforcerState::new(100.0);
+            st.command = Some(cmd);
+            st.last_error_code = Some("permit_lease_expired".into());
+            st.enforcement_state = ChannelEnforcementState::Failed;
+            g.families.insert("claude".into(), st);
+        }
+
+        enforcer.disarm_pf_kernel_backend(&store, 101.0).unwrap();
+
+        let g = enforcer.lock().unwrap();
+        let st = &g.families["claude"];
+        assert!(st.command.is_none());
+        assert!(st.lease_to_check().is_none());
+        assert!(st.last_error_code.is_none());
+        assert_eq!(st.enforcement_state, ChannelEnforcementState::PendingVerification);
+        drop(g);
         let _ = std::fs::remove_dir_all(root);
     }
 }
