@@ -88,14 +88,47 @@ pub const ASYNC_AUDIT_RETRY_BACKOFF_SECONDS: f64 = 2.0;
 /// with bounded backoff. A transient failure must not require a VPN/config
 /// change to make recovery possible.
 fn is_deterministic_audit_rejection(code: &str) -> bool {
-    matches!(
-        code,
-        "preflight_blocked"
-            | "display_receipt_not_authority"
-            | "launch_target_mismatch"
-            | "invalid_session"
-            | "channel_identity_unavailable"
-    )
+    code.starts_with("preflight_blocked:")
+        || matches!(
+            code,
+            "preflight_blocked"
+                | "display_receipt_not_authority"
+                | "launch_target_mismatch"
+                | "invalid_session"
+                | "channel_identity_unavailable"
+        )
+}
+
+fn enrich_audit_rejection_error(err: &CoreError, audit: &Value) -> CoreError {
+    if err.code != "preflight_blocked" {
+        return err.clone();
+    }
+    let blocked_ids: Vec<&str> = audit["blocked"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .take(6)
+        .collect();
+    if blocked_ids.is_empty() {
+        return err.clone();
+    }
+    let joined = blocked_ids.join(".");
+    let mut code = format!("preflight_blocked:{joined}");
+    if code.len() > 140 {
+        code.truncate(140);
+        while code.ends_with('.') {
+            code.pop();
+        }
+    }
+    CoreError::new(&code, &err.message)
 }
 
 pub fn async_audit_retry_delay_for(failures: u32, deterministic_rejection: bool) -> f64 {
@@ -4743,11 +4776,12 @@ impl ChannelSupervisor {
                     return self.commit_channel_adoption(family, &sessions, &adopted, now);
                 }
                 Err(err) => {
+                    let enriched = enrich_audit_rejection_error(&err, &audit);
                     return self.record_async_audit_failure_with_error(
                         family,
                         None,
                         "initial_audit_rejected",
-                        Some(&err),
+                        Some(&enriched),
                         now,
                     );
                 }

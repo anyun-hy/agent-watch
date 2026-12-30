@@ -1279,7 +1279,7 @@ struct SwitcherPage: View {
 
         let localDriftIDs: Set<String> = ["timezone", "locale", "language", "ipv6", "location", "browser_location"]
         let localDriftRows = (env?.rows ?? []).filter {
-            localDriftIDs.contains($0.id) && ["fail", "warn", "unknown"].contains($0.state)
+            localDriftIDs.contains($0.id) && ["fail", "warn"].contains($0.state)
         }
         let repairableRows = localDriftRows.filter { ["timezone", "locale", "language", "ipv6"].contains($0.id) }
         let regionSwitched = !isDirect && liveCC != "CN" && !savedCC.isEmpty && liveCC.count == 2 && liveCC != savedCC

@@ -474,8 +474,8 @@ impl AuditStore {
                 &self.storage, &config, &before, system.now(),
             ));
         }
-        let pf_recovery_loopback_blocked = channel_recovery
-            && config.enabled
+        let _ = channel_recovery;
+        let pf_recovery_loopback_blocked = config.enabled
             && config.guard_enabled
             && config.effective_network_backend().is_pf_kernel()
             && is_pf_recovery_loopback_blocked(&before);
@@ -1583,5 +1583,43 @@ mod hard_cutoff_recovery_contracts {
             run_case(&mut no_broker, LaunchTarget::AntigravityDesktop)["ready"],
             json!(false)
         );
+
+        // 5. Display-only `collect_environment()` must also read via root broker under HardCutoff.
+        let root = std::env::temp_dir().join(format!("cw-cutoff-env-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = StateStore::new(Paths::new(&root).unwrap());
+        let mut cfg = Config::default_for_new_install();
+        cfg.enabled = true;
+        cfg.guard_enabled = true;
+        cfg.country = "JP".into();
+        cfg.timezone = "Asia/Tokyo".into();
+        cfg.locale = "ja_JP".into();
+        cfg.require_dns = false;
+        storage
+            .atomic_json(&storage.paths.config(), &cfg.value().unwrap())
+            .unwrap();
+        let store = AuditStore { storage };
+        let zones = load_system_catalog();
+        let mut env_fixture = LoopbackBlockedCutoffFixture::base(now);
+        let (env_report, _) = store
+            .collect_environment(
+                &mut env_fixture,
+                &zones,
+                LaunchTarget::ClaudeDesktop,
+                AuditOptions {
+                    online: true,
+                    persist: false,
+                    launch: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            env_report["context_transition"]["state"],
+            json!("stable"),
+            "collect_environment must stay stable via broker under cutoff: {}",
+            env_report["context_transition"]
+        );
+        assert_eq!(env_report["egress_reference"]["ip"], json!("1.1.1.1"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

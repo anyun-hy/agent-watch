@@ -1344,8 +1344,32 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                         (probe, native::now())
                     })
                 });
+                let self_pf_loopback_blocked =
+                    local.get("tag_entry_loopback_blocked") == Some(&Value::Bool(true));
                 let egress = if let Some(ep) = active_ep_ref {
-                    network.fast_egress_for_controlled_upstream(ep)
+                    if self_pf_loopback_blocked {
+                        match crate::network_client::parse_loopback_proxy_port(ep) {
+                            Some(port) => {
+                                match crate::network_client::broker_privileged_egress_receipt(
+                                    Some(port),
+                                    None,
+                                ) {
+                                    Ok(via_broker) => via_broker,
+                                    Err(broker_err) => crate::network_client::Receipt::error(
+                                        "trace",
+                                        "",
+                                        crate::network_client::FAST_EGRESS_URL,
+                                        native::now(),
+                                        "broker_egress_failed",
+                                        &format!("broker:{broker_err}"),
+                                    ),
+                                }
+                            }
+                            None => network.fast_egress_for_controlled_upstream(ep),
+                        }
+                    } else {
+                        network.fast_egress_for_controlled_upstream(ep)
+                    }
                 } else if local_tun_ok {
                     if let Some(ref utun) = verified_utun {
                         network.fast_egress_for_controlled_upstream(&format!("tun://{utun}"))
@@ -1537,27 +1561,36 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 let mut fallback_geo_receipt: Option<crate::network_client::Receipt> = None;
                 let mut fallback_ip_explicitly_bound = false;
                 let mut fallback_geo_succeeded = false;
+                let mut broker_geo_missing = false;
                 if !ip.is_empty()
                     && !conflict
                     && (!lookup_bound
                         || geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country))
                 {
-                    let raw_fallback = if egress_via_broker {
-                        crate::network_client::broker_geoip_receipt_from_egress(&egress, ip)
-                            .unwrap_or_else(|| {
-                                network.metadata_for_context("geoip", context, ip, measured_at)
-                            })
+                    let maybe_raw_fallback = if egress_via_broker {
+                        match crate::network_client::broker_geoip_receipt_from_egress(&egress, ip) {
+                            Some(receipt) => Some(receipt),
+                            None => {
+                                // Do not stall UID 501 on a PF-dropped direct probe when
+                                // egress itself had to use the privileged root broker.
+                                broker_geo_missing = true;
+                                None
+                            }
+                        }
                     } else {
                         let direct_fb =
                             network.metadata_for_context("geoip", context, ip, measured_at);
                         if direct_fb.status == "complete" {
-                            direct_fb
+                            Some(direct_fb)
                         } else {
-                            crate::network_client::broker_geoip_receipt_from_egress(&egress, ip)
-                                .unwrap_or(direct_fb)
+                            Some(
+                                crate::network_client::broker_geoip_receipt_from_egress(&egress, ip)
+                                    .unwrap_or(direct_fb),
+                            )
                         }
                     };
+                    if let Some(raw_fallback) = maybe_raw_fallback {
                     let swr_fallback = (!force_refresh)
                         .then(|| {
                             (raw_fallback.status != "complete")
@@ -1638,6 +1671,9 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             json!({"source":"ipinfo.io geoip","message":"备用地理查询未完成"});
                     }
                     fallback_geo_receipt = Some(fallback);
+                    } else if geo["country"].is_null() {
+                        query_errors["geo"] = json!({"source":"privileged broker geoip","message":"特权网关地理响应未取得"});
+                    }
                 }
 
                 // Third-tier fallback (`ipquery.io` + `RIPEstat`) whenever primary geo (`ipapi.is` / `ipinfo.io`)
@@ -1647,6 +1683,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 if !ip.is_empty()
                     && !conflict
                     && !fallback_geo_succeeded
+                    && !egress_via_broker
+                    && !broker_geo_missing
                     && (geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country))
                 {
@@ -1756,6 +1794,8 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     && !conflict
                     && !fallback_geo_succeeded
                     && !ipquery_bound
+                    && !egress_via_broker
+                    && !broker_geo_missing
                     && (geo["country"].is_null()
                         || (geo["timezone"].is_null() && !single_zone_country))
                 {
@@ -1877,7 +1917,7 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                             (None, String::new(), None, "ipapi.is lookup")
                         }
                     }
-                } else if !ip.is_empty() && !conflict {
+                } else if !ip.is_empty() && !conflict && !egress_via_broker {
                     let netinfo = network.ripe_network_info(ip);
                     let (ripe_asn, _) = crate::network_client::extract_ripe_network_info(&netinfo);
                     ripe_netinfo_receipt = Some(netinfo);
@@ -1894,23 +1934,25 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                 if let Some(receipt) = asn_receipt {
                     asn_value["queried_at"] = json!(receipt.finished_at);
                     let number = asn.unwrap();
-                    let registration = network.ripe_asn(number);
-                    if let Some(country) =
-                        crate::network_client::ripe_registered_country(&registration, number)
-                    {
-                        asn_value["registered_country"] = json!(country);
-                        asn_value["registered_queried_at"] = json!(registration.finished_at);
-                        asn_value["result_time"] = json!(registration
-                            .data
-                            .as_ref()
-                            .and_then(|v| v.pointer("/data/result_time"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .chars()
-                            .take(80)
-                            .collect::<String>());
-                    } else {
-                        query_errors["asn"] = json!({"source":"RIPEstat ASN","message":registration.error.unwrap_or_else(||"ASN 注册国家没有返回完整结果".into())});
+                    if !egress_via_broker {
+                        let registration = network.ripe_asn(number);
+                        if let Some(country) =
+                            crate::network_client::ripe_registered_country(&registration, number)
+                        {
+                            asn_value["registered_country"] = json!(country);
+                            asn_value["registered_queried_at"] = json!(registration.finished_at);
+                            asn_value["result_time"] = json!(registration
+                                .data
+                                .as_ref()
+                                .and_then(|v| v.pointer("/data/result_time"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .chars()
+                                .take(80)
+                                .collect::<String>());
+                        } else {
+                            query_errors["asn"] = json!({"source":"RIPEstat ASN","message":registration.error.unwrap_or_else(||"ASN 注册国家没有返回完整结果".into())});
+                        }
                     }
                 }
                 let verified_geo_and_asn = !conflict

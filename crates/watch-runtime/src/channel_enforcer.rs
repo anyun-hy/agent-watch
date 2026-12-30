@@ -900,23 +900,15 @@ impl LocalTunnelEnforcer {
                         .as_ref()
                         .is_some_and(|c| c.permit.state == ChannelPermitState::Revoked)
             });
-        let any_active_pending = guard
-            .families
-            .values()
-            .filter(|st| family_has_live_members(st))
-            .any(|st| {
-                matches!(
-                    st.enforcement_state,
-                    ChannelEnforcementState::PendingVerification
-                ) || st.command.as_ref().is_some_and(|c| {
-                    c.permit.state == ChannelPermitState::PendingVerification
-                })
-            });
         if any_active_revoked {
             PfCutoffMode::HardCutoff
-        } else if any_active_pending || hold_active {
+        } else if hold_active {
             PfCutoffMode::TransientFreeze
         } else {
+            // XNU PF filters by UID, not PID. When upstream VPN is healthy and
+            // 005.watchpanel.nic already locks physical NICs, do NOT cut off the
+            // entire user UID merely because a newly observed process is still
+            // awaiting initial audit (`PendingVerification`).
             PfCutoffMode::Permitted
         }
     }
@@ -5255,6 +5247,32 @@ mod control_rpc_contracts {
                 LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
                 agent_watch_core::pf_policy::PfCutoffMode::Permitted
             );
+            g.families.clear();
+        }
+
+        let mut pending_cmd = publication_command();
+        pending_cmd.permit.backend = NetworkBackendKind::PfKernel;
+        pending_cmd.permit.state = ChannelPermitState::PendingVerification;
+        pending_cmd.permit.reason_code = "initial_audit_pending".into();
+
+        {
+            let mut g = enforcer.lock().unwrap();
+            let mut st = FamilyEnforcerState::new(100.0);
+            st.enforcement_state = ChannelEnforcementState::PendingVerification;
+            st.command = Some(pending_cmd);
+            g.families.insert("antigravity".into(), st);
+            assert_eq!(
+                LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
+                agent_watch_core::pf_policy::PfCutoffMode::Permitted,
+                "healthy upstream + PendingVerification must not freeze all UID traffic"
+            );
+            g.upstream_healthy = false;
+            assert_eq!(
+                LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
+                agent_watch_core::pf_policy::PfCutoffMode::HardCutoff,
+                "unhealthy upstream with live members must still trigger HardCutoff"
+            );
+            g.upstream_healthy = true;
             g.families.clear();
         }
 

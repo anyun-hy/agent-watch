@@ -847,7 +847,7 @@ impl Receipt {
             last_good: None,
         }
     }
-    fn error(kind: &str, query: &str, url: &str, begun: f64, code: &str, message: &str) -> Self {
+    pub(crate) fn error(kind: &str, query: &str, url: &str, begun: f64, code: &str, message: &str) -> Self {
         Self::error_with_transport(
             kind,
             query,
@@ -1073,7 +1073,7 @@ impl<T: Transport> NetworkClient<T> {
     }
 }
 
-fn parse_loopback_proxy_port(raw: &str) -> Option<u16> {
+pub(crate) fn parse_loopback_proxy_port(raw: &str) -> Option<u16> {
     let without_scheme = raw
         .trim()
         .strip_prefix("http://")
@@ -1087,7 +1087,7 @@ fn parse_loopback_proxy_port(raw: &str) -> Option<u16> {
     port_s.parse::<u16>().ok().filter(|&p| p > 0)
 }
 
-fn broker_privileged_egress_receipt(
+pub(crate) fn broker_privileged_egress_receipt(
     proxy_port: Option<u16>,
     interface: Option<&str>,
 ) -> std::result::Result<Receipt, String> {
