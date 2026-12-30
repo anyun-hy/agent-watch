@@ -478,17 +478,7 @@ impl AuditStore {
             && config.enabled
             && config.guard_enabled
             && config.effective_network_backend().is_pf_kernel()
-            && (before["tag_entry_loopback_blocked"] == true
-                || (before["proxy"] == "unknown"
-                    && before["tun"] == "ok"
-                    && before["observation_unavailable"]
-                        .as_array()
-                        .is_some_and(|arr| {
-                            arr.iter().any(|v| v.as_str() == Some("tag_snapshot"))
-                        })
-                    && before["processes"]
-                        .as_array()
-                        .is_some_and(|arr| !arr.is_empty())));
+            && is_pf_recovery_loopback_blocked(&before);
         let transport = (before["proxy"] == "ok" || pf_recovery_loopback_blocked)
             && crate::managed_vpn::local_tun_satisfied(&before);
         // A launch must not read a cached UDP observation: re-probe first so the
@@ -654,7 +644,7 @@ impl AuditStore {
             storage: self.storage.clone(),
         }
         .load()?;
-        let (after_network, after) = if options.launch || (options.online && config.online_enabled && transport) {
+        let (after_network, mut after) = if options.launch || (options.online && config.online_enabled && transport) {
             system.network_and_local(&after_config, target)?
         } else {
             (before_network.clone(), before.clone())
@@ -674,20 +664,46 @@ impl AuditStore {
             before["backend_native"] =
                 json!(before["backend_native"] == true && after["backend_native"] == true);
         }
-        let mut transition = observation::reconcile(&mut before, &after);
-        let missing = ["service", "interface"].iter().any(|key| {
-            before_network.get(*key).is_none_or(Value::is_null)
-                || after_network.get(*key).is_none_or(Value::is_null)
-        });
+        let policy_unchanged = policy == policy_digest(&after_config.value()?)?;
         let network_changed = ["service", "interface"].iter().any(|key| {
             before_network.get(*key).is_some_and(|v| !v.is_null())
                 && after_network.get(*key).is_some_and(|v| !v.is_null())
                 && before_network.get(*key) != after_network.get(*key)
         });
+        let identity_unchanged = before.get("network_identity") == after.get("network_identity");
+        let after_pf_loopback_blocked = is_pf_recovery_loopback_blocked(&after);
+        let after_proxy_tun_ok = after["proxy"] == "ok" && after["tun"] == "ok";
+        let verified_broker_egress_ip = pf_cutoff_blocked_user_uid
+            .then(|| {
+                online["trace"]["ip"]
+                    .as_str()
+                    .and_then(agent_watch_core::network::public_unicast)
+            })
+            .flatten();
+        if pf_recovery_loopback_blocked
+            && after_config.enabled
+            && after_config.guard_enabled
+            && after_config.effective_network_backend().is_pf_kernel()
+            && policy_unchanged
+            && !network_changed
+            && identity_unchanged
+            && verified_broker_egress_ip.is_some()
+            && (after_pf_loopback_blocked || after_proxy_tun_ok)
+        {
+            normalize_pf_recovery_loopback_blocked(&mut before);
+            if after_pf_loopback_blocked {
+                normalize_pf_recovery_loopback_blocked(&mut after);
+            }
+        }
+        let mut transition = observation::reconcile(&mut before, &after);
+        let missing = ["service", "interface"].iter().any(|key| {
+            before_network.get(*key).is_none_or(Value::is_null)
+                || after_network.get(*key).is_none_or(Value::is_null)
+        });
         // Local identity sampling can become unavailable (e.g. TAG disappears)
         // between observations.  Only a policy change or two non-null network
         // facts that disagree prove a real context change.
-        if policy != policy_digest(&after_config.value()?)? || network_changed {
+        if !policy_unchanged || network_changed {
             transition["state"] = json!("changed");
         } else if missing && transition["state"] != "changed" {
             transition["state"] = json!("sampling_unavailable");
@@ -982,6 +998,31 @@ impl AuditStore {
         self.storage.atomic_json(&self.audit_path(), &output)?;
         self.storage.atomic_json(&self.detection_path(), &output)?;
         Ok((output, probe_output))
+    }
+}
+
+fn is_pf_recovery_loopback_blocked(local: &Value) -> bool {
+    local["proxy"] == "unknown"
+        && local["tun"] == "ok"
+        && (local["tag_entry_loopback_blocked"] == true
+            || (local["observation_unavailable"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("tag_snapshot")))
+                && local["processes"]
+                    .as_array()
+                    .is_some_and(|arr| !arr.is_empty())))
+}
+
+fn normalize_pf_recovery_loopback_blocked(local: &mut Value) {
+    local["proxy"] = json!("ok");
+    local["proxy_detail"] = json!(
+        "PF 断流恢复期间本地回环探测被内核阻断；已由特权网关穿过受控上游实证连通"
+    );
+    if let Some(arr) = local
+        .get_mut("observation_unavailable")
+        .and_then(Value::as_array_mut)
+    {
+        arr.retain(|v| v.as_str() != Some("tag_snapshot"));
     }
 }
 
@@ -1374,5 +1415,173 @@ mod hard_cutoff_recovery_contracts {
             "recovery audit report failed under HardCutoff: {report}"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    struct LoopbackBlockedCutoffFixture {
+        now: f64,
+        calls: std::cell::Cell<usize>,
+        after_proxy: &'static str,
+        after_tun: &'static str,
+        after_unavailable: Vec<&'static str>,
+        broker_egress: bool,
+        broker_ip: Option<&'static str>,
+    }
+
+    impl LoopbackBlockedCutoffFixture {
+        fn base(now: f64) -> Self {
+            Self {
+                now,
+                calls: std::cell::Cell::new(0),
+                after_proxy: "unknown",
+                after_tun: "ok",
+                after_unavailable: vec!["tag_snapshot"],
+                broker_egress: true,
+                broker_ip: Some("1.1.1.1"),
+            }
+        }
+    }
+
+    impl AuditSystem for LoopbackBlockedCutoffFixture {
+        fn now(&self) -> f64 {
+            self.now
+        }
+        fn network(&self) -> Result<Value> {
+            Ok(json!({"service":"Wi-Fi","interface":"en0"}))
+        }
+        fn local(&self, _config: &Config) -> Result<Value> {
+            let count = self.calls.get();
+            let is_after = count > 0;
+            self.calls.set(count + 1);
+            let (proxy, tun, unavail) = if is_after {
+                (self.after_proxy, self.after_tun, self.after_unavailable.clone())
+            } else {
+                ("unknown", "ok", vec!["tag_snapshot"])
+            };
+            Ok(json!({
+                "proxy": proxy,
+                "proxy_detail": "TAG 控制接口与进程已确认，但本地回环入口探测受内核 PF 断流阻断",
+                "tag_entry_loopback_blocked": proxy == "unknown",
+                "observation_unavailable": unavail,
+                "tun": tun,
+                "ipv6": "ok",
+                "guard": false,
+                "guard_backend_healthy": true,
+                "guard_backend_native": true,
+                "backend_healthy": true,
+                "backend_native": true,
+                "mode": "tag",
+                "network_identity": {"service": "Wi-Fi", "interface": "en0"},
+                "context": "ctx-cutoff-loopback",
+                "context_id": "ctx-cutoff-loopback",
+                "evidence_network_bound": true,
+                "timezone": "Asia/Tokyo",
+                "locale": "ja_JP",
+                "date_format": {
+                    "state": "available",
+                    "configured_locale": "ja_JP",
+                    "patterns": {"short": "y/MM/dd", "medium": "y/MM/dd", "long": "y年M月d日"},
+                    "reference_patterns": {
+                        "ja_JP": {"short": "y/MM/dd", "medium": "y/MM/dd", "long": "y年M月d日"}
+                    }
+                },
+                "language": "en-US",
+                "app_language": ["en-US"],
+                "processes": [{"pid": 1234}],
+            }))
+        }
+        fn online(&mut self, _config: &Config, _local: &Value) -> Result<Value> {
+            let ip = self.broker_ip.map(|s| json!(s)).unwrap_or(Value::Null);
+            Ok(json!({
+                "egress_via_privileged_broker": self.broker_egress,
+                "trace": {"ip": ip, "loc": "JP"},
+                "geo": {
+                    "ip": ip,
+                    "country": "JP",
+                    "timezone": "Asia/Tokyo",
+                    "org": "AS2516 KDDI CORPORATION"
+                },
+                "service": {"state": "ok", "http_status": 200},
+                "service_responses": {
+                    "claude": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": self.now},
+                    "api": {"status": "ok", "transport_reached": true, "http_status": 200, "queried_at": self.now}
+                },
+                "stun": {"status": "blocked_or_matched", "ips": []}
+            }))
+        }
+        fn refresh_leaks(
+            &mut self,
+            _local: &Value,
+            _include_webrtc: bool,
+        ) -> Result<(Option<Value>, Option<Value>)> {
+            Err(agent_watch_core::error::CoreError::new(
+                "pf_hard_cutoff_user_uid_blocked",
+                "user UID leak worker is blocked while 000.watchpanel.cutoff is armed",
+            ))
+        }
+    }
+
+    #[test]
+    fn pf_recovery_loopback_blocked_normalizes_only_when_broker_proves_egress_and_keeps_other_gaps_blocked() {
+        let now = 1_800_000_200.0;
+        let run_case = |fixture: &mut LoopbackBlockedCutoffFixture, target: LaunchTarget| {
+            let root = std::env::temp_dir().join(format!("cw-cutoff-lb-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            let storage = StateStore::new(Paths::new(&root).unwrap());
+            let mut cfg = Config::default_for_new_install();
+            cfg.enabled = true;
+            cfg.guard_enabled = true;
+            cfg.country = "JP".into();
+            cfg.timezone = "Asia/Tokyo".into();
+            cfg.locale = "ja_JP".into();
+            cfg.require_dns = false;
+            storage
+                .atomic_json(&storage.paths.config(), &cfg.value().unwrap())
+                .unwrap();
+            let store = AuditStore { storage };
+            let zones = load_system_catalog();
+            let report = store
+                .collect_channel_recovery(&mut *fixture, &zones, target)
+                .unwrap();
+            let _ = std::fs::remove_dir_all(root);
+            report
+        };
+
+        // 1. Both before & after hit self-PF loopback block while root broker proves public egress -> ready & stable.
+        let mut ok_case = LoopbackBlockedCutoffFixture::base(now);
+        let ok_report = run_case(&mut ok_case, LaunchTarget::AntigravityDesktop);
+        assert_eq!(ok_report["ready"], json!(true), "expected ready: {ok_report}");
+        assert_eq!(
+            ok_report["context_transition"]["state"],
+            json!("stable"),
+            "expected stable transition: {}",
+            ok_report["context_transition"]
+        );
+
+        // 2. If another unavailable reason is present alongside `tag_snapshot`, it MUST stay blocked.
+        let mut extra_gap = LoopbackBlockedCutoffFixture::base(now);
+        extra_gap.after_unavailable = vec!["tag_snapshot", "tun_sampling"];
+        let extra_report = run_case(&mut extra_gap, LaunchTarget::AntigravityDesktop);
+        assert_eq!(extra_report["ready"], json!(false));
+        assert_eq!(
+            extra_report["context_transition"]["state"],
+            json!("sampling_unavailable")
+        );
+
+        // 3. If `after` reports `proxy == "fail"` or `tun != "ok"`, it MUST stay blocked.
+        let mut after_fail = LoopbackBlockedCutoffFixture::base(now);
+        after_fail.after_proxy = "fail";
+        after_fail.after_unavailable = vec![];
+        assert_eq!(
+            run_case(&mut after_fail, LaunchTarget::AntigravityDesktop)["ready"],
+            json!(false)
+        );
+
+        // 4. If root broker probe did NOT prove a public IP, it MUST stay blocked.
+        let mut no_broker = LoopbackBlockedCutoffFixture::base(now);
+        no_broker.broker_egress = false;
+        assert_eq!(
+            run_case(&mut no_broker, LaunchTarget::AntigravityDesktop)["ready"],
+            json!(false)
+        );
     }
 }

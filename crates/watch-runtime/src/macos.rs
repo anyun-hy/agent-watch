@@ -1179,8 +1179,13 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
             let overrides = if target == agent_watch_core::processes::LaunchTarget::ClaudeCli {
                 crate::config_store::cli_proxy_overrides(&self.runner, &self.storage.paths.home)
             } else { Ok(Vec::new()) };
+            let cli_proxy_endpoint = local["verified_proxy_url"].as_str().or_else(|| {
+                (local["tag_entry_loopback_blocked"] == true)
+                    .then(|| local.pointer("/tag/entry/endpoint").and_then(Value::as_str))
+                    .flatten()
+            });
             local["cli_proxy"] = match overrides {
-                Ok(values) => agent_watch_core::audit::cli_proxy_state(local["verified_proxy_url"].as_str(), &values),
+                Ok(values) => agent_watch_core::audit::cli_proxy_state(cli_proxy_endpoint, &values),
                 Err(error) => json!({"state":"unknown","detail":error.message}),
             };
         }
