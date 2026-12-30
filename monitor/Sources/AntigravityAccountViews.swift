@@ -556,12 +556,26 @@ struct AntigravityAccountPanel: View {
                 .help(tr("配置 Antigravity / Antigravity IDE / agy CLI 启动路径、受控默认终端、Dock 原版图标接管、Token 导入与防漏策略"))
 
                 if let monitor, hasAnyRunningProcess {
+                    let agProcessCount = monitor.snapshot?.processes.filter { $0.product == .antigravity }.count ?? 0
+                    let closeLabel: String? = {
+                        guard !isAnyDesktopRunning else { return nil }
+                        if agProcessCount > 0 {
+                            return "强制结束后台进程 (\(agProcessCount))"
+                        }
+                        return isCliRunning ? "强制结束 agy CLI" : "强制结束后台进程"
+                    }()
+                    let closeHelp: String? = {
+                        guard !isAnyDesktopRunning else { return nil }
+                        return "桌面端主应用未运行，但检测到 \(agProcessCount > 0 ? "\(agProcessCount) 个 " : "")agy CLI 或关联后台进程；点击可核对并强制结束"
+                    }()
                     AIProcessCloseButton(
                         product: .antigravity,
                         store: monitor,
                         control: monitor.processControl,
                         switcher: store,
-                        p: p
+                        p: p,
+                        buttonLabel: closeLabel,
+                        buttonHelp: closeHelp
                     )
                     .fixedSize()
                 }

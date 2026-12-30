@@ -837,7 +837,10 @@ struct SwitcherPage: View {
                                      _ = await store.confirmBaseline()
                                      await store.refreshBackground()
                                  }
-                             } : nil)
+                             } : nil,
+                             onNavigate: { target in
+                                 monitor?.page = target
+                             })
     }
 
     private func ledger(_ result: CurrentEnvironmentReceipt, checks: AtlasCheckGroups, historical: Bool, previous: [String: EnvironmentCheckRow]) -> some View {
@@ -2001,38 +2004,66 @@ struct SwitcherPage: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
+                    let guardPaused = !store.isOn(Setting.enabled) || !store.isOn(Setting.guardEnabled)
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("紧急退锁与离线恢复保险"))
+                            Text(tr(guardPaused ? "保护已暂停 · 一键恢复或离线命令" : "紧急退锁与离线恢复保险"))
                                 .font(WatchTypography.smallStrong)
-                            Text(tr("需要临时停用代理或排查网络时，可一键暂停自动守护、清空 PF 内核双锚点、停止内置 Root TUN 并归还全部槽位目录权限。"))
+                            Text(tr(guardPaused
+                                    ? "当前自动守护与 PF 内核锁已暂停，仅保留只读环境监测；点击右侧可重新开启内核级防漏保护。"
+                                    : "需要临时停用代理或排查网络时，可一键暂停自动守护、清空 PF 内核双锚点、停止内置 Root TUN 并归还全部槽位目录权限。"))
                                 .font(WatchTypography.small)
                                 .foregroundStyle(p.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        Button {
-                            Task {
-                                _ = await store.emergencyReleasePfLock()
-                                await monitor?.managedVpn.refresh()
-                                monitor?.refresh(manual: true)
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if store.releasingPfLock {
-                                    ProgressView().controlSize(.mini)
-                                } else {
-                                    Image(systemName: "lock.open.trianglebadge.exclamationmark")
-                                        .font(.system(size: 11, weight: .semibold))
+                        if guardPaused {
+                            Button {
+                                Task {
+                                    _ = await store.resumeGuardAndPfLock()
+                                    await monitor?.managedVpn.refresh()
+                                    monitor?.refresh(manual: true)
                                 }
-                                Text(tr(store.releasingPfLock ? "正在解除 PF 网络锁…" : "暂停保护并解除 PF 网络锁"))
-                                    .font(WatchTypography.smallStrong)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if store.busy {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "lock.shield.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(tr(store.busy ? "正在开启保护…" : "开启自动守护与 PF 内核锁"))
+                                        .font(WatchTypography.smallStrong)
+                                }
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.accentFill)
+                            .controlSize(.small)
+                            .disabled(store.busy || store.releasingPfLock)
+                        } else {
+                            Button {
+                                Task {
+                                    _ = await store.emergencyReleasePfLock()
+                                    await monitor?.managedVpn.refresh()
+                                    monitor?.refresh(manual: true)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if store.releasingPfLock {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "lock.open.trianglebadge.exclamationmark")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(tr(store.releasingPfLock ? "正在解除 PF 网络锁…" : "暂停保护并解除 PF 网络锁"))
+                                        .font(WatchTypography.smallStrong)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.amberFill)
+                            .controlSize(.small)
+                            .disabled(store.releasingPfLock)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(p.amberFill)
-                        .controlSize(.small)
-                        .disabled(store.releasingPfLock)
                     }
 
                     HStack(spacing: 6) {
@@ -2050,8 +2081,9 @@ struct SwitcherPage: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(SwitcherStore.emergencyPfUnlockCommand, forType: .string)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .buttonStyle(.borderless)
+                        .font(WatchTypography.small.weight(.medium))
+                        .foregroundStyle(p.blue)
                     }
                     if let notice = store.pfReleaseNotice, !notice.isEmpty {
                         Text(notice)
@@ -2435,7 +2467,19 @@ struct EnvironmentCheckTile: View {
     /// flag chips under the value.
     var flags: [String]? = nil
     var onConfirmBaseline: (() -> Void)? = nil
+    var onNavigate: ((Page) -> Void)? = nil
     @State private var presentation = EnvironmentDetailPresentation()
+
+    static func suggestedNavigation(for rowID: String) -> (page: Page, label: String, symbol: String)? {
+        switch rowID {
+        case "guard":
+            return (.protection, "前往开启后台守护", "shield.lefthalf.filled")
+        case "proxy", "tun", "routing":
+            return (.vpn, "前往 VPN 与节点", "network")
+        default:
+            return nil
+        }
+    }
     @State private var previewTask: Task<Void, Never>?
     @State private var closeTask: Task<Void, Never>?
     @State private var copiedBrowserGeoURL = false
@@ -2480,7 +2524,8 @@ struct EnvironmentCheckTile: View {
     private var popoverDetails: some View {
         EnvironmentCheckDetails(row: row, p: p, pinned: presentation.isPinned,
             togglePin: { presentation.togglePin(); updateHover() }, close: dismiss, stale: stale,
-            onConfirmBaseline: onConfirmBaseline)
+            onConfirmBaseline: onConfirmBaseline,
+            onNavigate: onNavigate)
             .watchDisplayEnvironment()
             .onHover { inside in
                 presentation.hoverDetails(inside)
@@ -2551,9 +2596,11 @@ struct EnvironmentCheckTile: View {
                 }
 
                 // Secondary Sub-row ONLY when diff / flags / inline self-heal exists
+                let navHint = (!stale && (row.state == "fail" || row.state == "warn")) ? Self.suggestedNavigation(for: row.id) : nil
                 if changeNote != nil || (!stale && (flags?.isEmpty == false))
                     || (row.id == "ip_history" && (row.state == "warn" || row.state == "fail"))
-                    || (!stale && (row.id == "location" || row.id == "browser_location") && (row.state == "fail" || row.state == "warn")) {
+                    || (!stale && (row.id == "location" || row.id == "browser_location") && (row.state == "fail" || row.state == "warn"))
+                    || (onNavigate != nil && navHint != nil) {
                     HStack(spacing: 10) {
                         if let note = changeNote {
                             Label(tr(note), systemImage: "arrow.triangle.2.circlepath")
@@ -2619,6 +2666,15 @@ struct EnvironmentCheckTile: View {
                                 .font(WatchTypography.monoSmall)
                                 .foregroundStyle(p.secondary)
                                 .lineLimit(1)
+                        }
+                        if let navHint, let onNavigate {
+                            Button {
+                                onNavigate(navHint.page)
+                            } label: {
+                                Label(tr(navHint.label), systemImage: navHint.symbol)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
                         }
                         Spacer(minLength: 0)
                     }
@@ -2940,6 +2996,7 @@ struct EnvironmentCheckDetails: View {
     let close: () -> Void
     var stale = false
     var onConfirmBaseline: (() -> Void)? = nil
+    var onNavigate: ((Page) -> Void)? = nil
     @State private var contentHeight: CGFloat = 240
 
     private var tint: Color {
@@ -2989,7 +3046,13 @@ struct EnvironmentCheckDetails: View {
                 })
             }.frame(height: min(320, max(60, contentHeight)))
                 .onPreferenceChange(EnvironmentDetailHeight.self) { height in
-                    if height > 0 { contentHeight = height }
+                    if height > 0, abs(contentHeight - height) > 0.5 {
+                        DispatchQueue.main.async {
+                            if abs(contentHeight - height) > 0.5 {
+                                contentHeight = height
+                            }
+                        }
+                    }
                 }
             Divider().overlay(p.border)
             HStack {
@@ -3034,6 +3097,24 @@ struct EnvironmentCheckDetails: View {
                     .padding(8)
                     .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
                 }
+            }
+
+            if !stale, (row.state == "warn" || row.state == "fail"),
+               let onNavigate,
+               let navHint = EnvironmentCheckTile.suggestedNavigation(for: row.id) {
+                HStack(spacing: 8) {
+                    Button {
+                        close()
+                        onNavigate(navHint.page)
+                    } label: {
+                        Label(tr(navHint.label), systemImage: navHint.symbol)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    Text(tr("点击直达对应设置页处理")).font(WatchTypography.small).foregroundStyle(p.secondary)
+                }
+                .padding(8)
+                .background(p.elevated.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
             }
 
             detail("来源", row.source ?? row.scope)

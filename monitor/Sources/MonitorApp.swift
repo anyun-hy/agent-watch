@@ -89,10 +89,18 @@ struct MonitorView: View {
                 let raw = UserDefaults.standard.string(forKey: "selectedPage") ?? Page.environment.rawValue
                 let initial = Page.restored(raw)
                 if store.page != initial {
-                    store.page = initial
+                    DispatchQueue.main.async {
+                        if store.page != initial {
+                            store.page = initial
+                        }
+                    }
                 }
             }
-            if startMonitoring { store.start() }
+            if startMonitoring {
+                DispatchQueue.main.async {
+                    store.start()
+                }
+            }
             Task { await store.refreshNotificationAccess() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -105,11 +113,9 @@ struct MonitorView: View {
         .onChange(of: store.page) { _, page in
             DispatchQueue.main.async {
                 NSApp.keyWindow?.makeFirstResponder(nil)
-            }
-            NotificationCenter.default.post(name: .watchPageDidSwitch, object: page)
-            refreshMountedPageOnReentry(page)
-            if restoresNavigation {
-                DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .watchPageDidSwitch, object: page)
+                refreshMountedPageOnReentry(page)
+                if restoresNavigation {
                     UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
                 }
             }
@@ -592,9 +598,14 @@ struct MonitorView: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 Divider()
+                let guardPaused = switcher.isSavedGuardPaused
+                let statusTint: Color = !store.live ? p.amber : (guardPaused ? p.amber : p.mintIndicator)
+                let statusText: String = !store.live
+                    ? (store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对")
+                    : (guardPaused ? "服务在线 · 保护已暂停" : "守护心跳正常")
                 HStack(spacing: 6) {
-                    Circle().fill(store.live ? p.mintIndicator : p.amber).frame(width: 6.5, height: 6.5)
-                    Text(tr(store.live ? "守护心跳正常" : store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对"))
+                    Circle().fill(statusTint).frame(width: 6.5, height: 6.5)
+                    Text(tr(statusText))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .lineLimit(1)
@@ -911,17 +922,16 @@ struct MainWindowLayoutNormalizer: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            Self.applyBorderlessTitlebar(to: window)
             scheduleNormalize(for: window, delay: 0.0)
             scheduleNormalize(for: window, delay: 0.08)
         }
 
         private static func applyBorderlessTitlebar(to window: NSWindow) {
-            window.isRestorable = false
-            window.tabbingMode = .disallowed
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
-            window.titlebarSeparatorStyle = .none
+            if window.isRestorable { window.isRestorable = false }
+            if window.tabbingMode != .disallowed { window.tabbingMode = .disallowed }
+            if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
         }
 
         private func scheduleNormalize(for window: NSWindow, delay: TimeInterval) {

@@ -2104,7 +2104,7 @@ struct MandatoryLaunchPreflightSheet: View {
         return false
     }
 
-    private var activeBlockerCount: Int {
+    private var activeRealBlockerCount: Int {
         var count = 0
         if let eval = activeEvaluation {
             if eval.blocked.contains(where: { Self.egressGateIDs.contains($0) }) { count += 1 }
@@ -2124,7 +2124,11 @@ struct MandatoryLaunchPreflightSheet: View {
         if let sc = slotCheck, sc.configured, (!sc.passed || ((sc.observation?.egress_ip ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isFixture)) {
             count += 1
         }
-        return max(count, allGatesPassed ? 0 : 1)
+        return count
+    }
+
+    private var activeBlockerCount: Int {
+        max(activeRealBlockerCount, allGatesPassed ? 0 : 1)
     }
 
     private func openProtectionPage() {
@@ -2201,10 +2205,14 @@ struct MandatoryLaunchPreflightSheet: View {
                     HStack(spacing: 8) {
                         Text(tr(request.modalTitle))
                             .font(WatchTypography.section)
-                        if checking || store.readingEnvironment || healingSystemEnv || confirmingBaseline {
+                        if executing {
+                            Badge(text: "正在受控启动…", color: p.blue)
+                        } else if checking || store.readingEnvironment || store.busy || healingSystemEnv || confirmingBaseline {
                             Badge(text: "实时核验中…", color: p.blue)
                         } else if allGatesPassed {
                             Badge(text: "✓ 全门禁通过", color: p.mint)
+                        } else if let reason = targetBlockReason, activeRealBlockerCount == 0 {
+                            Badge(text: reason, color: p.amber)
                         } else {
                             Badge(text: "检测到 \(activeBlockerCount) 项待就地修复", color: p.amber)
                         }
@@ -2843,6 +2851,7 @@ struct MandatoryLaunchPreflightSheet: View {
     }
 
     private var gateRowSandbox: some View {
+        let guardDisabled = !store.isOn(Setting.guardEnabled) || !store.isOn(Setting.enabled)
         let eval = activeEvaluation
         let otherMapped = Self.egressGateIDs.union(Self.tunnelGateIDs).union(Self.leakGateIDs)
         let sandboxBlockedIDs = (eval?.blocked ?? []).filter { Self.sandboxExplicitIDs.contains($0) || !otherMapped.contains($0) }
@@ -2853,7 +2862,7 @@ struct MandatoryLaunchPreflightSheet: View {
             || isSessionLocked
             || unmanagedConflict
             || (eval != nil && claudeHeartbeatPending)
-        let ok = eval != nil && !blocked
+        let ok = eval != nil && !blocked && !guardDisabled
 
         let detail: String = {
             if unmanagedConflict {
@@ -2875,13 +2884,15 @@ struct MandatoryLaunchPreflightSheet: View {
             if eval != nil && claudeHeartbeatPending {
                 return "守护后台心跳尚未确认，可点击核准当前出口/节点基准或前往门禁与守护策略检查后台状态。"
             }
+            if guardDisabled {
+                return "自动守护与 PF 内核锁当前已暂停；若需内核级物理网卡防回落与断流保护，请前往开启。"
+            }
             return "PF 内核双死锁 (000.cutoff + 005.nic) 就绪 · 物理网卡防回落已焊死 · 原生无沙箱与 Root 保险箱核验通过"
         }()
 
-        let guardDisabled = !store.isOn(Setting.guardEnabled) || !store.isOn(Setting.enabled)
         let showQuitConflict = unmanagedConflict || hasConflictingProcesses
         let showConfirmBaseline = isSessionLocked || (blocked && (isExternalVpnDrifted || contextUnready || claudeHeartbeatPending))
-        let showOpenProtection = blocked && (guardDisabled || sandboxBlockedIDs.contains("guard") || claudeHeartbeatPending)
+        let showOpenProtection = (blocked && (guardDisabled || sandboxBlockedIDs.contains("guard") || claudeHeartbeatPending)) || (eval != nil && guardDisabled)
 
         return HStack(alignment: .top, spacing: 10) {
             gateStatusIcon(eval == nil ? .loading : (ok ? .ok : .blocked))
@@ -2890,16 +2901,16 @@ struct MandatoryLaunchPreflightSheet: View {
                 HStack(spacing: 6) {
                     Text(tr("② XNU 内核 PF 双锚点与 Root 凭据保险箱")).font(WatchTypography.captionStrong)
                     Spacer()
-                    Text(tr(eval == nil ? "核验中…" : (ok ? "✓ 就绪" : "待就地修复")))
+                    Text(tr(eval == nil ? "核验中…" : (ok ? "✓ 就绪" : (blocked ? "待就地修复" : "保护已暂停"))))
                         .font(WatchTypography.monoSmall)
-                        .foregroundStyle(blocked ? p.amber : (ok ? p.mint : p.secondary))
+                        .foregroundStyle((blocked || guardDisabled) ? p.amber : (ok ? p.mint : p.secondary))
                 }
                 Text(tr(detail))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .lineLimit(2)
 
-                if blocked {
+                if blocked || (eval != nil && guardDisabled) {
                     HStack(spacing: 6) {
                         if showQuitConflict {
                             Button(tr(quittingConflict ? "正在退出…" : "优雅退出冲突进程并重检")) {

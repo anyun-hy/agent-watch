@@ -3954,6 +3954,19 @@ final class SwitcherStore: ObservableObject {
 
     static let emergencyPfUnlockCommand = "sudo /bin/bash \"/Applications/Agent Watch.app/Contents/Resources/emergency-pf-unlock.sh\""
 
+    /// Re-enable automatic guard and PF kernel lock through the authoritative config save path.
+    @discardableResult
+    func resumeGuardAndPfLock() async -> Bool {
+        guard !busy, !releasingPfLock else { return false }
+        settings[Setting.enabled.key] = true
+        settings[Setting.guardEnabled.key] = true
+        pfReleaseNotice = nil
+        recomputeUnsavedSettings()
+        await save()
+        await refreshBackground(maximumAge: 0)
+        return !failure
+    }
+
     /// Priority escape hatch that bypasses normal `busy` locks to disarm PF anchors,
     /// stop Managed Root TUN, pause `guard_enabled`, and restore account slot ownership.
     @discardableResult

@@ -6,6 +6,8 @@ struct AIProcessCloseButton: View {
     @ObservedObject var control: AIProcessControl
     @ObservedObject var switcher: SwitcherStore
     let p: Palette
+    var buttonLabel: String? = nil
+    var buttonHelp: String? = nil
     @State private var pending: AIProcessClosePlan?
     @State private var confirming = false
     @State private var message = ""
@@ -39,12 +41,12 @@ struct AIProcessCloseButton: View {
                 } catch { message = error.localizedDescription; showingMessage = true }
             }
         } label: {
-            Label(control.busy ? "正在核对" : "强制结束 \(product.title)", systemImage: "power")
+            Label(control.busy ? "正在核对" : (buttonLabel ?? "强制结束 \(product.title)"), systemImage: "power")
                 .font(WatchTypography.caption.weight(.medium)).padding(.horizontal, 12).frame(height: 32)
                 .foregroundStyle(p.red).background(p.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(WatchPressButtonStyle()).disabled(control.busy).opacity(control.busy ? 0.55 : 1)
-        .help(tr("核对身份后强制结束 \(product.title) 桌面应用、CLI 与关联子进程；未保存内容可能丢失"))
+        .help(tr(buttonHelp ?? "核对身份后强制结束 \(product.title) 桌面应用、CLI 与关联子进程；未保存内容可能丢失"))
         .accessibilityLabel(tr("强制结束 \(product.title)"))
         .confirmationDialog(tr("强制结束 \(product.title)？"), isPresented: $confirming, titleVisibility: .visible) {
             if let plan = pending {

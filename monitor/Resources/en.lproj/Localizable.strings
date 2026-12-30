@@ -1668,6 +1668,7 @@
 "上次采样" = "Last Sample";
 "上海" = "Shanghai";
 "上海市" = "Shanghai";
+"上游代理监听" = "Upstream Proxy Listener";
 "上游句柄复制失败" = "Failed to duplicate upstream handle";
 "下方展示您当前真实物理网络出口 IP；受控 AI 网关已自动 0 字节阻断 AI 连接以防账号直连暴露。请先开启外部 VPN 或切换至独立内置 VPN。" = "Showing your current physical direct exit IP below; the Controlled AI Gateway has automatically blocked AI traffic at 0 bytes to prevent direct account exposure. Enable an external VPN or switch to Built-in VPN first.";
 "下次采样后会更新此列表。" = "This list will update after the next sample.";
@@ -2065,6 +2066,9 @@
 "保护后台运行中，正在等待有效保护证据" = "Protection Service running; awaiting valid protection evidence";
 "保护就绪" = "Protection Ready";
 "保护已停用；后台采集继续运行。" = "Protection disabled; background telemetry collection continues.";
+"保护已暂停" = "Protection Paused";
+"保护已暂停 · 一键恢复或离线命令" = "Protection Paused · Quick Restore or Offline Command";
+"保护已暂停 · 遥测就绪" = "Protection Paused · Telemetry Ready";
 "保护待核验" = "Protection Pending Check";
 "保护心跳" = "Protection Heartbeat";
 "保护心跳 / 已启用状态 / 后台身份" = "Protection Heartbeat / Enabled State / Service Identity";
@@ -4726,6 +4730,7 @@
 "开启 Watch 保镖与时区守护，保存重启后的自动恢复设置" = "Enable Watch guard and timezone protection, and save auto-recovery settings across restarts";
 "开启后检测到机房、托管商或商业代理 ASN 时阻止启动；关闭时仅作风险提示" = "When enabled, blocks launch if a datacenter, hosting, or commercial proxy ASN is detected; when disabled, shows a risk warning only";
 "开启后，无论外部 VPN 还是内置 VPN，直接点 Dock 原版图标都会在 1s 内自动转入受控网关（127.0.0.1:1023）。" = "When enabled, clicking the official app icon in the Dock automatically routes it through the Controlled Gateway (127.0.0.1:1023) within 1s, under either External Host VPN or Built-in VPN.";
+"开启自动守护与 PF 内核锁" = "Enable Auto Guard & PF Lock";
 "开启项未通过时将阻止受控启动；未开启项仅检测提示" = "Enabled checks block managed launch on failure; disabled checks show warnings only";
 "开始下载更新包" = "Start downloading update package";
 "开始授权" = "Start Authorization";
@@ -4745,6 +4750,11 @@
 "强制结束 %llu" = "Force Quit %llu";
 "强制结束 %llu 个已核实进程" = "Force Quit %llu Verified Processes";
 "强制结束 %llu？" = "Force quit %llu?";
+"强制结束 agy CLI" = "Force Quit agy CLI";
+"强制结束后台进程" = "Force Quit Background Processes";
+"强制结束后台进程 (%@)" = "Force Quit Background Processes (%@)";
+"强制结束后台进程 (%lld)" = "Force Quit Background Processes (%lld)";
+"强制结束后台进程 (%llu)" = "Force Quit Background Processes (%llu)";
 "强制要求外部 TUN 虚拟网卡处于开启状态（防止子进程非 HTTP / DNS 流量旁路）" = "Require external TUN virtual interface to be active (prevents child-process non-HTTP/DNS traffic bypass)";
 "强制要求虚拟网卡 (TUN) 处于开启状态" = "Require virtual network interface (TUN) to be active";
 "强制退出诊断不一致" = "Force-quit diagnostics inconsistent";
@@ -5056,6 +5066,7 @@
 "当前网段信誉满足生产与 CLI 高频调用" = "Current subnet reputation is suitable for production and high-frequency CLI usage";
 "当前网络上下文未确认" = "Current network context unconfirmed";
 "当前网络未能与受控会话核对，未更新保护证据" = "Current network could not be matched to the managed session; protection evidence not updated";
+"当前自动守护与 PF 内核锁已暂停，仅保留只读环境监测；点击右侧可重新开启内核级防漏保护。" = "Automatic guard and PF kernel lock are paused with read-only monitoring active. Click the button to restore kernel-level leak protection.";
 "当前节点" = "Current Node";
 "当前节点：%@" = "Current node: %@";
 "当前节点：%lld" = "Current node: %lld";
@@ -5971,6 +5982,7 @@
 "服务商/ISP: %lld" = "ISP: %lld";
 "服务商/ISP: %llu" = "ISP: %llu";
 "服务器参考结果无法编码" = "Failed to encode server reference result";
+"服务在线 · 保护已暂停" = "Service Online · Protection Paused";
 "服务地址不是有效的 URL" = "Service address is not a valid URL";
 "服务地址为空或格式无效" = "Service address is empty or malformed";
 "服务地址缺少主机名" = "Service address missing hostname";
@@ -7009,6 +7021,7 @@
 "正在并发探测…" = "Probing concurrently…";
 "正在应用已确认的设置…" = "Applying confirmed settings…";
 "正在建立受控会话" = "Establishing controlled session";
+"正在开启保护…" = "Enabling protection…";
 "正在归档入槽…" = "Archiving into Slot…";
 "正在归档当前账号…" = "Archiving current account…";
 "正在恢复…" = "Recovering…";
@@ -7324,6 +7337,7 @@
 "点击查看落地节点与公网出口 IP/ASN 取证" = "Click to view landing node and public egress IP/ASN forensics";
 "点击清除拓扑节点联动筛选" = "Click to clear topology node filter";
 "点击直接用默认外部浏览器打开，或点右侧箭头指定已安装的浏览器" = "Click to open in your default external browser, or use the arrow to choose an installed browser";
+"点击直达对应设置页处理" = "Click to jump directly to the corresponding settings page";
 "点击节点查看证据" = "Click node to view evidence";
 "热重载切至槽位 %@（保留已开窗口）" = "Hot-reload into Slot %@ (keep open windows)";
 "热重载切至槽位 %lld（保留已开窗口）" = "Hot-reload into Slot %lld (keep open windows)";
@@ -7461,6 +7475,7 @@
 "生效中" = "Active";
 "生效通道" = "Active Channel";
 "用于读取 Claude 界面的登录状态。macOS 只承认在「系统设置 › 隐私与安全性 › 辅助功能」中开启的授权，因此这一步会直接打开该面板；开启后自动核对并继续。" = "Used to read sign-in status from the Claude UI. macOS only honors permissions granted in System Settings › Privacy & Security › Accessibility, so this step opens that pane directly; once enabled, Agent Watch verifies and continues automatically.";
+"用于通道出口核验与代理连通探测，不篡改外部 VPN 配置" = "Used for channel egress verification and proxy connectivity checks without modifying external VPN configs.";
 "用当前新账号覆盖 %@ 槽位 %@？" = "Replace %@ Slot %@ with Current Account?";
 "用当前新账号覆盖 %@ 槽位 %lld？" = "Replace %@ Slot %lld with Current Account?";
 "用当前新账号覆盖 %lld 槽位 %@？" = "Replace %lld Slot %@ with Current Account?";
@@ -8106,6 +8121,7 @@
 "自动回写保护原槽位 · 分配全新独立设备指纹登录第 2 账号" = "Auto-save & protect original Slot · Assign fresh isolated device fingerprint to sign in to 2nd account";
 "自动回写当前槽位后切换并受控重开" = "Auto-save current Slot, switch, and relaunch under control";
 "自动守护与 PF 内核网络锁当前已暂停；重新开启守护后恢复实时断流保护。" = "Automatic guard and PF kernel network lock are currently paused; re-enable guard to resume real-time cutoff protection.";
+"自动守护与 PF 内核锁当前已暂停；若需内核级物理网卡防回落与断流保护，请前往开启。" = "Automatic guard and PF kernel lock are paused. Enable them for kernel-level NIC fallback blocking and instant cutoff.";
 "自动守护已暂停 · PF 双锚点与槽位锁已解除" = "Automatic Guard Paused · PF Dual-Anchors & Slot Locks Released";
 "自动折叠 AS_PATH 重复宣告、识别全球 Tier-1 免结算骨干网，并提取每个自治系统的网络所属地址。" = "Automatically collapses AS_PATH prepending, identifies global Tier-1 settlement-free backbones, and extracts each AS's registered address.";
 "自动按序分配大写字母槽位（A、B、C…）、按邮箱无损去重合并令牌并生成槽位独立设备指纹，原工具目录保持只读零改动。" = "Automatically assigns uppercase Slots (A, B, C…), losslessly deduplicates and merges tokens by email, and generates isolated Slot Device Fingerprints while leaving original tool directories read-only and untouched.";

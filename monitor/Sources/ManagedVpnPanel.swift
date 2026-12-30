@@ -169,6 +169,9 @@ struct VpnNodesPage: View {
         } else {
             let verdict = channelState(.claude)?.vpn_match?.verdict ?? channelState(.openAI)?.vpn_match?.verdict
             let syncApplied = switcher.policySyncState == nil || switcher.policySyncState == .applied
+            if switcher.isSavedGuardPaused && store.externalController?.available == true {
+                return ("当前生效：复用外部 VPN", p.mint)
+            }
             let ready = syncApplied
                 && !isExternalVpnSupervisionBlocking
                 && (verdict == "matched" || (verdict == nil && store.externalController?.available == true))
@@ -726,9 +729,10 @@ struct VpnNodesPage: View {
                         tint: controllerDisplay.tint
                     )
                     telemetryCell(
-                        label: "混合代理监听 127.0.0.1:PORT",
+                        label: "上游代理监听",
                         value: proxyListenDisplay.value,
-                        tint: proxyListenDisplay.tint
+                        tint: proxyListenDisplay.tint,
+                        tooltip: "用于通道出口核验与代理连通探测，不篡改外部 VPN 配置"
                     )
                     telemetryCell(
                         label: "TUN 网卡状态",
@@ -1797,6 +1801,10 @@ struct VpnNodesPage: View {
     }
 
     private func vpnExpectationSyncBadge(syncState: PolicySyncState) -> (text: String, color: Color) {
+        if switcher.isSavedGuardPaused && syncState == .pendingApply {
+            let extReady = store.externalController?.available == true
+            return (extReady ? "保护已暂停 · 遥测就绪" : "保护已暂停", extReady ? p.secondary : p.amber)
+        }
         switch syncState {
         case .applyFailed:
             return ("同步失败", p.red)

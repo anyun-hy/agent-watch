@@ -35430,6 +35430,84 @@
       "en": "Requires External Global+TUN or Built-in Root TUN to Arm Dual-Anchors",
       "ja": "デュアルアンカー有効化には外部 Global+TUN または内蔵 Root TUN が必要です",
       "ko": "이중 앵커 활성화에는 외부 Global+TUN 또는 내장 Root TUN이 필요합니다"
+    },
+    "保护已暂停": {
+      "zh-Hant": "保護已暫停",
+      "en": "Protection Paused",
+      "ja": "保護一時停止",
+      "ko": "보호 일시 중지됨"
+    },
+    "保护已暂停 · 一键恢复或离线命令": {
+      "zh-Hant": "保護已暫停 · 一鍵恢復或離線命令",
+      "en": "Protection Paused · Quick Restore or Offline Command",
+      "ja": "保護一時停止 · ワンクリック復旧またはオフラインコマンド",
+      "ko": "보호 일시 중지됨 · 원클릭 복원 또는 오프라인 명령"
+    },
+    "当前自动守护与 PF 内核锁已暂停，仅保留只读环境监测；点击右侧可重新开启内核级防漏保护。": {
+      "zh-Hant": "目前自動守護與 PF 內核鎖已暫停，僅保留唯讀環境監測；點擊右側可重新開啟內核級防漏保護。",
+      "en": "Automatic guard and PF kernel lock are paused with read-only monitoring active. Click the button to restore kernel-level leak protection.",
+      "ja": "自動ガードと PF カーネルロックは一時停止中で、読み取り専用の環境監視のみ有効です。右側のボタンでカーネル級リーク保護を再開できます。",
+      "ko": "자동 가드와 PF 커널 잠금이 일시 중지되어 읽기 전용 모니터링만 유지됩니다. 오른쪽 버튼으로 커널 수준 누출 보호를 다시 켤 수 있습니다."
+    },
+    "正在开启保护…": {
+      "zh-Hant": "正在開啟保護…",
+      "en": "Enabling protection…",
+      "ja": "保護を有効化中…",
+      "ko": "보호 활성화 중…"
+    },
+    "开启自动守护与 PF 内核锁": {
+      "zh-Hant": "開啟自動守護與 PF 內核鎖",
+      "en": "Enable Auto Guard & PF Lock",
+      "ja": "自動ガードと PF ロックを有効化",
+      "ko": "자동 가드 및 PF 잠금 켜기"
+    },
+    "点击直达对应设置页处理": {
+      "zh-Hant": "點擊直達對應設定頁處理",
+      "en": "Click to jump directly to the corresponding settings page",
+      "ja": "クリックして対応する設定ページへ移動します",
+      "ko": "클릭하여 해당 설정 페이지로 바로 이동"
+    },
+    "服务在线 · 保护已暂停": {
+      "zh-Hant": "服務在線 · 保護已暫停",
+      "en": "Service Online · Protection Paused",
+      "ja": "サービス稼働中 · 保護一時停止",
+      "ko": "서비스 온라인 · 보호 일시 중지됨"
+    },
+    "保护已暂停 · 遥测就绪": {
+      "zh-Hant": "保護已暫停 · 遙測就緒",
+      "en": "Protection Paused · Telemetry Ready",
+      "ja": "保護一時停止 · テレメトリ準備完了",
+      "ko": "보호 일시 중지됨 · 텔레메트리 준비됨"
+    },
+    "上游代理监听": {
+      "zh-Hant": "上游代理監聽",
+      "en": "Upstream Proxy Listener",
+      "ja": "アップストリームプロキシ待ち受け",
+      "ko": "업스트림 프록시 수신 대기"
+    },
+    "用于通道出口核验与代理连通探测，不篡改外部 VPN 配置": {
+      "zh-Hant": "用於通道出口核驗與代理連通探測，不篡改外部 VPN 設定",
+      "en": "Used for channel egress verification and proxy connectivity checks without modifying external VPN configs.",
+      "ja": "外部 VPN 設定を変更せずにチャネル出口検証とプロキシ疎通確認に使用します。",
+      "ko": "외부 VPN 구성을 변경하지 않고 채널 출구 검증 및 프록시 연결 확인에 사용됩니다."
+    },
+    "自动守护与 PF 内核锁当前已暂停；若需内核级物理网卡防回落与断流保护，请前往开启。": {
+      "zh-Hant": "自動守護與 PF 內核鎖目前暫停中；如需內核級物理網卡防回落與斷流保護，請前往開啟。",
+      "en": "Automatic guard and PF kernel lock are paused. Enable them for kernel-level NIC fallback blocking and instant cutoff.",
+      "ja": "自動ガードと PF カーネルロックは一時停止中です。カーネル級の物理 NIC フォールバック遮断と即時遮断が必要な場合は有効にしてください。",
+      "ko": "자동 가드와 PF 커널 잠금이 일시 중지되어 있습니다. 커널 수준 물리 NIC 우회 차단 및 즉시 차단이 필요하면 켜 주세요."
+    },
+    "强制结束 agy CLI": {
+      "zh-Hant": "強制結束 agy CLI",
+      "en": "Force Quit agy CLI",
+      "ja": "agy CLI を強制終了",
+      "ko": "agy CLI 강제 종료"
+    },
+    "强制结束后台进程": {
+      "zh-Hant": "強制結束後台進程",
+      "en": "Force Quit Background Processes",
+      "ja": "バックグラウンドプロセスを強制終了",
+      "ko": "백그라운드 프로세스 강제 종료"
     }
   },
   "templates": [
@@ -43239,6 +43317,14 @@
       "en": "Proxy chain drift detected: observed chain \"{0}\" ≠ approved baseline chain \"{1}\"; PF Kernel Guard suspended traffic for protection.",
       "ja": "プロキシチェーンドリフトを検出：実測チェーン「{0}」≠ 承認済みベースラインチェーン「{1}」。PF カーネルガードが通信を遮断保護しました。",
       "ko": "프록시 체인 드리프트 감지됨: 실측 체인 「{0}」 ≠ 승인된 기준선 체인 「{1}」, PF 커널 가드가 보호를 위해 트래픽을 차단했습니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "强制结束后台进程 ({0})",
+      "zh-Hant": "強制結束後台進程 ({0})",
+      "en": "Force Quit Background Processes ({0})",
+      "ja": "バックグラウンドプロセスを強制終了 ({0})",
+      "ko": "백그라운드 프로세스 강제 종료 ({0})",
       "swift_interp": true
     }
   ]
