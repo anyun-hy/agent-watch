@@ -35508,6 +35508,54 @@
       "en": "Force Quit Background Processes",
       "ja": "バックグラウンドプロセスを強制終了",
       "ko": "백그라운드 프로세스 강제 종료"
+    },
+    "套餐标签": {
+      "zh-Hant": "方案標籤",
+      "en": "Plan Badge",
+      "ja": "プランラベル",
+      "ko": "플랜 배지"
+    },
+    "不显示标签": {
+      "zh-Hant": "不顯示標籤",
+      "en": "No Badge",
+      "ja": "ラベルなし",
+      "ko": "배지 표시 안 함"
+    },
+    "槽位待命": {
+      "zh-Hant": "槽位待命",
+      "en": "Slots Standby",
+      "ja": "スロット待機中",
+      "ko": "슬롯 대기 중"
+    },
+    "开启 = 异常时只断网（1ms 防漏），保留 Claude / Codex / IDE 窗口与代码；关闭 = 断网并强关软件。": {
+      "zh-Hant": "開啟 = 異常時僅斷網（1ms 防漏），保留 Claude / Codex / IDE 視窗與程式碼；關閉 = 斷網並強制關閉軟體。",
+      "en": "On = Cut network only (1ms leak guard) while keeping Claude / Codex / IDE windows and code; Off = Cut network and force-quit apps.",
+      "ja": "オン = 異常時に通信のみ遮断（1ms 漏洩防止）し、Claude / Codex / IDE のウィンドウとコードを保持；オフ = 遮断と同時にアプリを強制終了。",
+      "ko": "켬 = 이상 시 네트워크만 차단(1ms 누출 방지)하고 Claude / Codex / IDE 창과 코드를 유지; 끔 = 차단과 동시에 앱 강제 종료."
+    },
+    "当前：全封闭（最严）— 拦截所有局域网连接（含 SSH / NAS / 内网调试），仅走 VPN 隧道。": {
+      "zh-Hant": "目前：全封閉（最嚴）— 攔截所有區域網路連線（含 SSH / NAS / 內網除錯），僅走 VPN 隧道。",
+      "en": "Current: Strict Closed — blocks all LAN traffic (SSH / NAS / local debugging); VPN tunnel only.",
+      "ja": "現在：完全遮断（最厳）— すべての LAN 通信（SSH / NAS / ローカルデバッグ）を遮断し、VPN トンネルのみ許可。",
+      "ko": "현재: 완전 차단(최고 보안) — 모든 LAN 연결(SSH / NAS / 로컬 디버깅)을 차단하고 VPN 터널만 허용."
+    },
+    "当前：开发直连 — 放行同网段本地服务（NAS / 调试接口），公网流量仍全部走 VPN。": {
+      "zh-Hant": "目前：開發直連 — 放行同網段本地服務（NAS / 除錯介面），公網流量仍全部走 VPN。",
+      "en": "Current: Subnet Dev — allows same-subnet LAN services (NAS / debug ports); public traffic stays on VPN.",
+      "ja": "現在：開発ダイレクト — 同一サブネットのローカルサービス（NAS / デバッグ）を許可し、外部通信は VPN 経由を維持。",
+      "ko": "현재: 개발 직접 연결 — 동일 서브넷 로컬 서비스(NAS / 디버그)만 허용하며 외부 트래픽은 VPN 유지."
+    },
+    "当前：仅放行 SSH（推荐）— 只允许连同网段 :22 端口，其余局域网端口全部拦截。": {
+      "zh-Hant": "目前：僅放行 SSH（建議）— 只允許連同網段 :22 連接埠，其餘區域網路連接埠全部攔截。",
+      "en": "Current: SSH Only (Recommended) — allows same-subnet :22 SSH only; blocks all other LAN ports.",
+      "ja": "現在：SSH のみ許可（推奨）— 同一サブネットの :22 ポートのみ許可し、その他の LAN ポートは遮断。",
+      "ko": "현재: SSH만 허용(권장) — 동일 서브넷 :22 포트만 허용하고 나머지 LAN 포트는 차단."
+    },
+    "已更新账号备注与套餐标签。": {
+      "zh-Hant": "已更新帳號備註與方案標籤。",
+      "en": "Updated account note and plan badge.",
+      "ja": "アカウントのメモとプランラベルを更新しました。",
+      "ko": "계정 메모와 플랜 배지를 업데이트했습니다."
     }
   },
   "templates": [
@@ -43326,6 +43374,20 @@
       "ja": "バックグラウンドプロセスを強制終了 ({0})",
       "ko": "백그라운드 프로세스 강제 종료 ({0})",
       "swift_interp": true
+    },
+    {
+      "zh": "编辑槽位 {0} 备注与套餐 · {1}",
+      "zh-Hant": "編輯槽位 {0} 備註與方案 · {1}",
+      "en": "Edit Slot {0} Note & Plan · {1}",
+      "ja": "スロット {0} のメモとプランを編集 · {1}",
+      "ko": "슬롯 {0} 메모 및 플랜 편집 · {1}"
+    },
+    {
+      "zh": "核验 {0} 已配置槽位凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护",
+      "zh-Hant": "核驗 {0} 已配置槽位憑證輪換回寫、雙端同步、裝置指紋獨立性與 PF 核心保護",
+      "en": "Verify {0} configured slot credential rotation, dual-client sync, device fingerprint isolation, and PF kernel protection",
+      "ja": "{0} の設定済みスロットの認証情報ローテーション、双方向同期、デバイス指紋分離、PF カーネル保護を検証",
+      "ko": "{0} 구성 슬롯 자격 증명 순환, 양방향 동기화, 기기 지문 분리 및 PF 커널 보호 검증"
     }
   ]
 }

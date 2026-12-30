@@ -11,6 +11,37 @@ pub fn is_valid_account_slot(id: &str) -> bool {
     matches!(id, "A" | "B" | "C" | "D")
 }
 
+/// Computes the minimal visible slot list following the "grow as used + 1 empty slot" rule:
+/// - 0 occupied slots -> `["A"]`
+/// - contiguous occupied slots (e.g. `A`, `B`) -> `["A", "B", "C"]`
+/// - sparse occupied slots (e.g. `A`, `C`) -> `["A", "B", "C"]` (already contains an empty slot)
+/// Bounded to `ACCOUNT_SLOTS` while legacy storage remains A–D.
+pub fn dynamic_display_slots<'a>(
+    occupied: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'static str> {
+    let mut max_idx: Option<usize> = None;
+    let mut filled = [false; 4];
+    for id in occupied {
+        if let Some(idx) = ACCOUNT_SLOTS.iter().position(|&s| s == id) {
+            filled[idx] = true;
+            max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+        }
+    }
+    match max_idx {
+        None => vec![ACCOUNT_SLOTS[0]],
+        Some(max) => {
+            let needed = max + 1;
+            let all_filled = (0..needed).all(|i| filled[i]);
+            let count = if all_filled && needed < ACCOUNT_SLOTS.len() {
+                needed + 1
+            } else {
+                needed
+            };
+            ACCOUNT_SLOTS[..count].to_vec()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountOwnershipState {
     /// No external switcher is active; active directory matches Watch baseline.
@@ -337,6 +368,18 @@ mod tests {
         assert_eq!(
             evaluate_account_ownership(&obs),
             AccountOwnershipState::UntrackedActiveMutation
+        );
+    }
+
+    #[test]
+    fn dynamic_display_slots_grow_as_used_plus_one_empty_slot() {
+        assert_eq!(dynamic_display_slots([]), vec!["A"]);
+        assert_eq!(dynamic_display_slots(["A"]), vec!["A", "B"]);
+        assert_eq!(dynamic_display_slots(["A", "B"]), vec!["A", "B", "C"]);
+        assert_eq!(dynamic_display_slots(["A", "C"]), vec!["A", "B", "C"]);
+        assert_eq!(
+            dynamic_display_slots(["A", "B", "C", "D"]),
+            vec!["A", "B", "C", "D"]
         );
     }
 }

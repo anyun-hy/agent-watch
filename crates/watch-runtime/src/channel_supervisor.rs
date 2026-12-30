@@ -5172,7 +5172,8 @@ impl ChannelSupervisor {
                     enforcement_matches(old_r.enforcement_state)
                         && old_r.error_code.is_none()
                 })
-                && t.commanded_processes == command.allowed_processes
+                && (permit.state == ChannelPermitState::Permitted
+                    || t.commanded_processes == command.allowed_processes)
         });
         if let Some(track) = self.tracks.get_mut(family) {
             track.commanded_processes = command.allowed_processes.clone();

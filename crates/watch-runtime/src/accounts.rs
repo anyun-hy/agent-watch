@@ -1159,9 +1159,27 @@ impl<O: AccountOs> AccountStore<O> {
             active_reading.as_ref(),
         );
 
+        let visible_slots = {
+            let mut occupied: Vec<&str> = Vec::new();
+            for id in ACCOUNT_SLOTS {
+                let stored = self.has_stored_slot(id);
+                let is_current = current.as_deref() == Some(id) && !detached_active;
+                let unarchived_a = id == "A"
+                    && current.is_none()
+                    && !detached_active
+                    && active_reading
+                        .as_ref()
+                        .is_some_and(|r| r.login_state == "logged_in");
+                if stored || is_current || unarchived_a {
+                    occupied.push(id);
+                }
+            }
+            agent_watch_core::account::dynamic_display_slots(occupied)
+        };
+
         Ok(Status {
             recovery_required: self.storage.paths.journal().exists(),
-            accounts: ACCOUNT_SLOTS
+            accounts: visible_slots
                 .iter()
                 .map(|id| {
                     let stored = self.has_stored_slot(id);

@@ -1140,13 +1140,31 @@ pub fn normalize_antigravity_tier_badge(raw: &str) -> String {
         "ULTRA".into()
     } else if upper.contains("STARTER") || upper.starts_with("ANTIGRAVITY STAR") {
         "STARTER".into()
-    } else if upper.contains("PRO") || upper.contains("STANDARD") || upper.contains("INDIVIDUAL") {
+    } else if upper.contains("PRO") {
         "PRO".into()
     } else if upper.contains("ENTERPRISE") || upper.contains("GCP") || upper.contains("TEAM") {
         "GCP".into()
     } else if upper.contains("FREE") {
         "FREE".into()
+    } else if upper.contains("STANDARD") || upper.contains("INDIVIDUAL") {
+        "STANDARD".into()
     } else {
         raw.trim().chars().take(24).collect()
+    }
+}
+
+#[cfg(test)]
+mod tier_badge_tests {
+    use super::normalize_antigravity_tier_badge;
+
+    #[test]
+    fn standard_and_individual_tiers_never_masquerade_as_pro() {
+        assert_eq!(normalize_antigravity_tier_badge("standard-tier"), "STANDARD");
+        assert_eq!(normalize_antigravity_tier_badge("individual"), "STANDARD");
+        assert_eq!(normalize_antigravity_tier_badge("free-tier"), "FREE");
+        assert_eq!(normalize_antigravity_tier_badge("g1-pro-tier"), "PRO");
+        assert_eq!(normalize_antigravity_tier_badge("g1-ultra-tier"), "ULTRA");
+        assert_eq!(normalize_antigravity_tier_badge("ULTRA 5X"), "ULTRA 5X");
+        assert_eq!(normalize_antigravity_tier_badge("Antigravity Starter"), "STARTER");
     }
 }

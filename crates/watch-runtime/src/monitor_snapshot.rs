@@ -15,7 +15,10 @@ use serde_json::{json, Value};
 use serde::Deserialize;
 use std::time::Duration;
 
-pub const VERSION: &str = "5.0.0";
+pub const VERSION: &str = match option_env!("APP_VERSION") {
+    Some(v) => v,
+    None => "5.0.7",
+};
 pub const MONITORED: [&str; 5] = [
     "claude",
     "codex",

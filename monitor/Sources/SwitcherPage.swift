@@ -1952,22 +1952,40 @@ struct SwitcherPage: View {
                         } label: {
                             Text(tr(modeTitle))
                                 .font(active ? WatchTypography.smallStrong : WatchTypography.small)
-                                .foregroundStyle(active ? p.text : p.secondary)
+                                .foregroundStyle(active ? Color.white : p.secondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(active ? p.surface : Color.clear, in: Capsule())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    active ? p.accentFill : Color.clear,
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(active ? p.accentFill : Color.clear, lineWidth: 1)
+                                )
                         }
                         .buttonStyle(WatchPressButtonStyle())
                     }
                 }
-                .padding(2)
+                .padding(3)
                 .background(p.controlFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(p.border, lineWidth: 0.8))
+                let lanPolicyDesc: String = {
+                    switch lanPolicy {
+                    case "strict_closed":
+                        return "当前：全封闭（最严）— 拦截所有局域网连接（含 SSH / NAS / 内网调试），仅走 VPN 隧道。"
+                    case "subnet_dev":
+                        return "当前：开发直连 — 放行同网段本地服务（NAS / 调试接口），公网流量仍全部走 VPN。"
+                    default:
+                        return "当前：仅放行 SSH（推荐）— 只允许连同网段 :22 端口，其余局域网端口全部拦截。"
+                    }
+                }()
                 let lanPolicyHeading = VStack(alignment: .leading, spacing: 2) {
                     Text(tr("物理网卡局域网隔离档位"))
                         .font(WatchTypography.smallStrong)
-                    Text(tr("明文 DNS (:53/:853/:5353) 始终置顶焊死；推荐使用「仅局域网 SSH (:22)」兼顾内网运维与防局域网指纹探测。"))
+                    Text(tr(lanPolicyDesc))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1990,7 +2008,7 @@ struct SwitcherPage: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(tr("异常熔断时保留窗口与代码现场（推荐开启）"))
                             .font(WatchTypography.smallStrong)
-                        Text(tr("当出口发生漂移时，内核 000.cutoff 已在 1ms 内掐断隧道确保 0 字节泄漏；开启后默认不强杀 Claude / Codex / IDE 窗口。"))
+                        Text(tr("开启 = 异常时只断网（1ms 防漏），保留 Claude / Codex / IDE 窗口与代码；关闭 = 断网并强关软件。"))
                             .font(WatchTypography.small)
                             .foregroundStyle(p.secondary)
                     }

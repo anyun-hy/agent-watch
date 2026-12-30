@@ -59,11 +59,25 @@ struct MonitorView: View {
                         deckPageContent(for: activeSlot)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 22)
-                            .padding(.top, 12)
+                            .padding(.top, 14)
                             .padding(.bottom, 20)
                     }
                 }
+                .ignoresSafeArea(.container, edges: .top)
                 .watchScrollEdgeEffect()
+                .overlay(alignment: .topTrailing) {
+                    BackgroundRefreshControl(
+                        refreshing: store.refreshing || store.switcher.readingEnvironment
+                    ) {
+                        triggerUnifiedRefresh()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help(tr("立即重测并刷新当前状态（⌘R）"))
+                    .padding(.top, 12)
+                    .padding(.trailing, 20)
+                }
                 .id(displayPrefs.revision)
                 .animation(nil, value: activeSlot)
                 footer
@@ -73,11 +87,6 @@ struct MonitorView: View {
         .navigationSplitViewStyle(.balanced)
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .monitorRefreshToolbar(
-            refreshing: store.refreshing || store.switcher.readingEnvironment
-        ) {
-            triggerUnifiedRefresh()
-        }
         .foregroundStyle(p.text)
         .tint(p.accentFill)
         .font(WatchTypography.body)

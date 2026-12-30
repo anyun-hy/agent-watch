@@ -949,30 +949,3 @@ struct EnvironmentDetectionControl: View {
         .accessibilityLabel(tr(reading ? "取消环境检测" : "检测环境"))
     }
 }
-
-private struct MonitorRefreshToolbar: ToolbarContent {
-    let refreshing: Bool
-    let action: () -> Void
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            BackgroundRefreshControl(refreshing: refreshing, action: action)
-                .keyboardShortcut("r", modifiers: .command)
-                .help(tr("立即重测并刷新当前状态（⌘R）"))
-        }
-    }
-}
-
-extension View {
-    func monitorRefreshToolbar(
-        refreshing: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        self.toolbar {
-            MonitorRefreshToolbar(
-                refreshing: refreshing,
-                action: action
-            )
-        }
-    }
-}

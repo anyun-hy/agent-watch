@@ -39,7 +39,8 @@ struct AccountsPlatformSwitcherBar: View {
     private func slotMetaAndBadge(for product: MonitoredProduct) -> (meta: String, badgeText: String, badgeColor: Color) {
         let state = product == .claude ? store.accounts : store.chatGPTAccounts
         let storedCount = state?.accounts.filter { $0.stored == true || $0.saved == true || $0.current }.count ?? 0
-        let countText = "\(storedCount) / 4 槽"
+        let totalSlots = max(1, state?.accounts.count ?? 1)
+        let countText = "\(storedCount) / \(totalSlots) 槽"
         if product == .claude, state?.legacy_conflict != nil {
             return ("跨工具切换 · 待同步", "待同步", p.amber)
         }
@@ -57,13 +58,13 @@ struct AccountsPlatformSwitcherBar: View {
         if let unarch = state?.accounts.first(where: { $0.profile_state == "active_unarchived" }) {
             return (unarch.account_label ?? "本机已登录 · 待存槽", "待存槽", p.amber)
         }
-        return ("A–D 四槽待命", countText, p.secondary)
+        return ("槽位待命", countText, p.secondary)
     }
 
     private var antigravityMetaAndBadge: (meta: String, badgeText: String, badgeColor: Color) {
         let state = store.antigravityAccounts
         let count = state?.accounts.count ?? 0
-        let totalSlots = max(4, state?.resolvedSlots.count ?? 4)
+        let totalSlots = max(1, state?.resolvedSlots.count ?? 1)
         let countText = "\(count) / \(totalSlots) 槽"
         if let un = state?.active_unassigned {
             return ("新号待归槽 · \(un.email)", "待归槽", p.amber)
@@ -74,7 +75,7 @@ struct AccountsPlatformSwitcherBar: View {
         if let importInfo = state?.cockpit_import, importInfo.available, count == 0 {
             return ("可导入 Cockpit \(importInfo.count) 个账号", "可导入", p.secondary)
         }
-        return ("A–D 槽位待命", countText, p.secondary)
+        return ("槽位待命", countText, p.secondary)
     }
 
     var body: some View {

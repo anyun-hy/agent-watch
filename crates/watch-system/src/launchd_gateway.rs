@@ -903,6 +903,7 @@ pub fn run_gateway_broker_until_stopped(
         let structured_in_flight = std::sync::atomic::AtomicUsize::new(0);
         let probe_in_flight = std::sync::atomic::AtomicUsize::new(0);
         let emergency_in_flight = std::sync::atomic::AtomicUsize::new(0);
+        let mut last_vault_ok_log: Option<std::time::Instant> = None;
         std::thread::scope(|scope| -> io::Result<()> {
             while !stop.load(std::sync::atomic::Ordering::Acquire) {
                 let mut pfd = libc::pollfd {
@@ -1280,7 +1281,22 @@ pub fn run_gateway_broker_until_stopped(
                     Err(invalid("unsupported gateway handoff protocol"))
                 })();
                 events(match result {
-                    Ok(()) => GatewayBrokerEvent { operation, result: "completed", reason: success_reason },
+                    Ok(()) => {
+                        let skip_noisy_vault_ok = operation == "vault_custody"
+                            && last_vault_ok_log
+                                .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+                        if skip_noisy_vault_ok {
+                            continue;
+                        }
+                        if operation == "vault_custody" {
+                            last_vault_ok_log = Some(std::time::Instant::now());
+                        }
+                        GatewayBrokerEvent {
+                            operation,
+                            result: "completed",
+                            reason: success_reason,
+                        }
+                    }
                     Err(_) => GatewayBrokerEvent { operation, result: "rejected", reason: failure_reason },
                 });
             }

@@ -1702,6 +1702,7 @@
 "不支持的应用家族" = "Unsupported app family";
 "不支持的服务" = "Unsupported service";
 "不支持的配置版本或代理类型" = "Unsupported config version or proxy type";
+"不显示标签" = "No Badge";
 "不能同时传入 --enable 与 --disable" = "Cannot pass both --enable and --disable";
 "不能绑定空主进程集合" = "Cannot bind an empty main process set";
 "不能覆盖原版应用" = "Cannot overwrite the original app";
@@ -3573,6 +3574,7 @@
 "套接字不可读" = "Socket unreadable";
 "套接字身份不符" = "Socket identity mismatch";
 "套餐到期" = "Plan Expires";
+"套餐标签" = "Plan Badge";
 "奥克兰 (Auckland)" = "Auckland";
 "奥地利" = "Austria";
 "奥地利区域传输/上游自治域 · Feldkirch · AT" = "Austria Regional Transit / Upstream AS · Feldkirch · AT";
@@ -4384,6 +4386,7 @@
 "已暂停解锁" = "Paused & Unlocked";
 "已更新客户端启动路径。" = "Updated client launch path.";
 "已更新账号备注。" = "Updated account note.";
+"已更新账号备注与套餐标签。" = "Updated account note and plan badge.";
 "已有关闭操作正在进行。" = "A shutdown operation is already in progress.";
 "已有切换、修复或升级操作正在进行" = "A switch, repair, or upgrade operation is already in progress";
 "已有初始化事务待恢复，未覆盖" = "Pending initialization transaction awaiting recovery; not overwritten";
@@ -4727,6 +4730,7 @@
 "开启 %@ 官方图标自动接管？" = "Enable official Dock icon auto-adopt for %@?";
 "开启 %lld 官方图标自动接管？" = "Enable official Dock icon auto-adopt for %lld?";
 "开启 %llu 官方图标自动接管？" = "Enable official Dock icon auto-adopt for %llu?";
+"开启 = 异常时只断网（1ms 防漏），保留 Claude / Codex / IDE 窗口与代码；关闭 = 断网并强关软件。" = "On = Cut network only (1ms leak guard) while keeping Claude / Codex / IDE windows and code; Off = Cut network and force-quit apps.";
 "开启 Watch 保镖与时区守护，保存重启后的自动恢复设置" = "Enable Watch guard and timezone protection, and save auto-recovery settings across restarts";
 "开启后检测到机房、托管商或商业代理 ASN 时阻止启动；关闭时仅作风险提示" = "When enabled, blocks launch if a datacenter, hosting, or commercial proxy ASN is detected; when disabled, shows a risk warning only";
 "开启后，无论外部 VPN 还是内置 VPN，直接点 Dock 原版图标都会在 1s 内自动转入受控网关（127.0.0.1:1023）。" = "When enabled, clicking the official app icon in the Dock automatically routes it through the Controlled Gateway (127.0.0.1:1023) within 1s, under either External Host VPN or Built-in VPN.";
@@ -5101,6 +5105,9 @@
 "当前采集后台为旧组件，不支持原生观察租约" = "Current collector daemon is a legacy component and does not support native observation leases";
 "当前采集状态不可确认，最近路径仅供回看。" = "Current collection state cannot be confirmed; latest path is for reference only.";
 "当前风险证据未确认。" = "Current risk evidence is unconfirmed.";
+"当前：仅放行 SSH（推荐）— 只允许连同网段 :22 端口，其余局域网端口全部拦截。" = "Current: SSH Only (Recommended) — allows same-subnet :22 SSH only; blocks all other LAN ports.";
+"当前：全封闭（最严）— 拦截所有局域网连接（含 SSH / NAS / 内网调试），仅走 VPN 隧道。" = "Current: Strict Closed — blocks all LAN traffic (SSH / NAS / local debugging); VPN tunnel only.";
+"当前：开发直连 — 放行同网段本地服务（NAS / 调试接口），公网流量仍全部走 VPN。" = "Current: Subnet Dev — allows same-subnet LAN services (NAS / debug ports); public traffic stays on VPN.";
 "当外部 TAG 的模式、策略组或生效节点偏离下方锁定选项时，受控网关在 0 字节发包前立即断流保护。" = "When external TAG mode, policy group, or active node deviates from the locked options below, the Controlled Gateway cuts traffic immediately before 0 bytes leave.";
 "当时未保存目标 IP 参考" = "No target IP reference was saved at that time";
 "待优化项：%@。对齐本机时区或切至原生家宽节点可显著降低风控概率。" = "Suggested improvements: %@. Aligning host timezone or switching to a native residential node markedly lowers risk.";
@@ -6567,10 +6574,13 @@
 "核心状态 (runtime)" = "Core State (runtime)";
 "核验 %@ A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护" = "Verify %@ Slots A–D credential writeback, Desktop/CLI sync, device fingerprint isolation, and PF kernel protection";
 "核验 %@ A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 Seatbelt 沙箱网关" = "Audit %@ Slots A–D credential rotation write-back, desktop/CLI sync, Device Fingerprint isolation, and Seatbelt sandbox gateway";
+"核验 %@ 已配置槽位凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护" = "Verify %@ configured slot credential rotation, dual-client sync, device fingerprint isolation, and PF kernel protection";
 "核验 %lld A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护" = "Verify %lld Slots A–D credential writeback, Desktop/CLI sync, device fingerprint isolation, and PF kernel protection";
 "核验 %lld A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 Seatbelt 沙箱网关" = "Audit %lld Slots A–D credential rotation write-back, desktop/CLI sync, Device Fingerprint isolation, and Seatbelt sandbox gateway";
+"核验 %lld 已配置槽位凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护" = "Verify %lld configured slot credential rotation, dual-client sync, device fingerprint isolation, and PF kernel protection";
 "核验 %llu A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护" = "Verify %llu Slots A–D credential writeback, Desktop/CLI sync, device fingerprint isolation, and PF kernel protection";
 "核验 %llu A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 Seatbelt 沙箱网关" = "Audit %llu Slots A–D credential rotation write-back, desktop/CLI sync, Device Fingerprint isolation, and Seatbelt sandbox gateway";
+"核验 %llu 已配置槽位凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护" = "Verify %llu configured slot credential rotation, dual-client sync, device fingerprint isolation, and PF kernel protection";
 "核验 Antigravity、Antigravity IDE、agy CLI、设备指纹独立性与 PF 内核双死锁" = "Verify Antigravity, Antigravity IDE, agy CLI, device fingerprint isolation, and PF kernel dual-anchor lock";
 "核验 Antigravity、Antigravity IDE、agy CLI、设备指纹独立性与 Seatbelt 沙箱网关" = "Verify Antigravity, Antigravity IDE, agy CLI, Device Fingerprint Isolation & Seatbelt Sandbox Gateway";
 "核验 TAG 规则表命中 Claude 域名" = "Verify TAG ruleset matches Claude domains";
@@ -6933,6 +6943,7 @@
 "槽位专属核验尚未读取到当前实测公网 IP，请点击「重新检查」。" = "Slot-specific verification has not yet read the measured public IP. Click \"Re-check\".";
 "槽位体检" = "Slot Audit";
 "槽位备注（可选）" = "Slot Note (Optional)";
+"槽位待命" = "Slots Standby";
 "槽位标识无效，仅支持大写字母槽位（A、B、C…）。" = "Invalid Slot identifier; only uppercase letter Slots (A, B, C…) are supported.";
 "槽位标识无效，仅支持槽位 A 或 B。" = "Invalid slot ID; only Slot A or B is supported.";
 "槽位标识无效，仅支持槽位 A、B、C 或 D。" = "Invalid slot ID; only slots A, B, C, or D are supported.";
@@ -7942,9 +7953,13 @@
 "编辑槽位 %@ 备注 · %@" = "Edit Slot %@ Note · %@";
 "编辑槽位 %@ 备注 · %lld" = "Edit Slot %@ Note · %lld";
 "编辑槽位 %@ 备注…" = "Edit Slot %@ Note…";
+"编辑槽位 %@ 备注与套餐 · %@" = "Edit Slot %@ Note & Plan · %@";
+"编辑槽位 %@ 备注与套餐 · %lld" = "Edit Slot %@ Note & Plan · %lld";
 "编辑槽位 %lld 备注 · %@" = "Edit Slot %lld Note · %@";
 "编辑槽位 %lld 备注 · %lld" = "Edit Slot %lld Note · %lld";
 "编辑槽位 %lld 备注…" = "Edit Slot %lld Note…";
+"编辑槽位 %lld 备注与套餐 · %@" = "Edit Slot %lld Note & Plan · %@";
+"编辑槽位 %lld 备注与套餐 · %lld" = "Edit Slot %lld Note & Plan · %lld";
 "编辑槽位 %llu 备注…" = "Edit Slot %llu Note…";
 "缩小字号" = "Decrease Text Size";
 "缺" = "Missing";

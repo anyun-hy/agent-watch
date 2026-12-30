@@ -753,7 +753,7 @@ struct AntigravityAccountState: Codable, Equatable {
 
     var resolvedSlots: [AntigravitySlotCardItem] {
         if let slots, !slots.isEmpty { return slots }
-        let count = max(4, accounts.count + (accounts.count >= 4 ? 1 : 0))
+        let count = max(1, accounts.count + 1)
         return (0..<count).map { idx in
             let letter = AntigravityAccountItem.indexToLetter(idx)
             if let acct = accounts.first(where: { $0.slotLetter == letter }) {
@@ -4286,12 +4286,19 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    func updateAntigravityAccountNotes(accountID: String, notes: String) async -> Result<String, Error> {
+    func updateAntigravityAccountNotes(
+        accountID: String,
+        notes: String,
+        planType: String? = nil
+    ) async -> Result<String, Error> {
         do {
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "metadata_only": true,
                 "notes": notes
             ]
+            if let planType {
+                payload["plan_type"] = planType
+            }
             let body = try JSONSerialization.data(withJSONObject: payload)
             let data = try await accountCommand(
                 ["account", "save", accountID, "--product", "antigravity", "--apply"],
@@ -4300,7 +4307,7 @@ final class SwitcherStore: ObservableObject {
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             consumeAntigravityAccounts(raw)
-            let msg = "已更新账号备注。"
+            let msg = "已更新账号备注与套餐标签。"
             antigravityFeedback = msg
             return .success(msg)
         } catch {

@@ -1006,12 +1006,12 @@ struct UnifiedProductAccountCard: View {
                 Button {
                     showHealthSheet = true
                 } label: {
-                    Label(tr("四槽体检"), systemImage: "checkmark.shield")
+                    Label(tr("槽位体检"), systemImage: "checkmark.shield")
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help(tr("核验 \(moduleTitle) A–D 四槽凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护"))
+                .help(tr("核验 \(moduleTitle) 已配置槽位凭据轮换回写、双端同步、设备指纹独立性与 PF 内核保护"))
 
                 Button {
                     showConfigSheet = true

@@ -44,7 +44,7 @@ struct AntigravityAccountPanel: View {
     }
 
     private var resolvedSlots: [AntigravitySlotCardItem] {
-        state?.resolvedSlots ?? (0..<4).map { idx in
+        state?.resolvedSlots ?? (0..<1).map { idx in
             let letter = AntigravityAccountItem.indexToLetter(idx)
             return AntigravitySlotCardItem(
                 slot: letter,
@@ -1672,19 +1672,44 @@ struct AntigravityNoteEditSheet: View {
     let onClose: () -> Void
 
     @State private var notes = ""
+    @State private var planType = ""
     @State private var saving = false
+
+    private let planChoices: [(value: String, label: String)] = [
+        ("", "不显示标签"),
+        ("FREE", "FREE"),
+        ("STANDARD", "STANDARD"),
+        ("STARTER", "STARTER"),
+        ("PRO", "PRO"),
+        ("ULTRA", "ULTRA"),
+        ("ULTRA 5X", "ULTRA 5X"),
+        ("GCP", "GCP"),
+    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 BrandLogo(brand: .antigravity, size: 20)
-                Text(tr("编辑槽位 \(slot.slot) 备注 · \(slot.email)"))
+                Text(tr("编辑槽位 \(slot.slot) 备注与套餐 · \(slot.email)"))
                     .font(WatchTypography.section)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             TextField(tr("输入用途备注（例如：主力开发号 / 企业 GCP 号）"), text: $notes)
                 .textFieldStyle(.roundedBorder)
+            HStack(spacing: 10) {
+                Text(tr("套餐标签"))
+                    .font(WatchTypography.smallStrong)
+                    .foregroundStyle(p.secondary)
+                Picker("", selection: $planType) {
+                    ForEach(planChoices, id: \.value) { choice in
+                        Text(tr(choice.label)).tag(choice.value)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                Spacer()
+            }
             HStack {
                 Spacer()
                 Button(tr("取消")) { onClose() }
@@ -1694,7 +1719,8 @@ struct AntigravityNoteEditSheet: View {
                         saving = true
                         _ = await store.updateAntigravityAccountNotes(
                             accountID: slot.accountID ?? slot.slot,
-                            notes: notes
+                            notes: notes,
+                            planType: planType
                         )
                         saving = false
                         onClose()
@@ -1705,9 +1731,12 @@ struct AntigravityNoteEditSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 430)
+        .frame(width: 440)
         .background(p.background)
         .foregroundStyle(p.text)
-        .onAppear { notes = slot.notes ?? "" }
+        .onAppear {
+            notes = slot.notes ?? ""
+            planType = slot.plan_type ?? ""
+        }
     }
 }

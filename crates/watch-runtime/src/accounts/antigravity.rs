@@ -1908,9 +1908,9 @@ pub fn status(store: &StateStore) -> Result<Value> {
         .filter_map(|a| slot_letter_to_index(&a.slot))
         .max();
     let total_slot_cards = match highest_occupied_idx {
-        None => 4,
+        None => 1,
         Some(max_idx) => {
-            let needed = (max_idx + 1).max(4);
+            let needed = max_idx + 1;
             let all_filled = (0..needed).all(|i| {
                 let lbl = index_to_slot_letter(i);
                 doc.accounts.iter().any(|a| a.slot == lbl)
@@ -1957,7 +1957,13 @@ pub fn status(store: &StateStore) -> Result<Value> {
             .get(&acct.email.trim().to_ascii_lowercase())
             .cloned();
         match (normalized_stored, cached) {
-            (Some(s), Some(c)) if s == "ULTRA" && c == "ULTRA 5X" => Some(c),
+            (Some(s), Some(c))
+                if (s == "ULTRA" && c == "ULTRA 5X")
+                    || (s == "PRO"
+                        && matches!(c.as_str(), "STANDARD" | "FREE" | "STARTER")) =>
+            {
+                Some(c)
+            }
             (Some(s), _) => Some(s),
             (None, Some(c)) => Some(c),
             (None, None) => None,
