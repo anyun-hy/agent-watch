@@ -4061,7 +4061,10 @@ final class SwitcherStore: ObservableObject {
         }
         let escapedEngine = "'" + engineURL.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         let isPfMode = (settings[Setting.networkBackend.key] as? String ?? Setting.networkBackend.fallback) == "pf_kernel"
-        let bannerText = isPfMode ? "PF 内核双死锁已就绪 · 原生无沙箱正在启动" : "PF 内核双死锁已就绪 · 正在启动"
+        let pfReady = background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let bannerText = isPfMode && pfReady
+            ? "PF 内核双死锁已就绪 · 原生无沙箱正在启动"
+            : (isPfMode ? "正在启动（PF 内核保护核验中）" : "正在启动受控会话")
         let shellCmd = "clear; printf '\\033[1;32m[Agent Watch]\\033[0m \(bannerText) \(displayCLI)...\\n\\n'; exec \(escapedEngine) launch --target \(targetName) --apply"
 
         let fileManager = FileManager.default
@@ -4435,7 +4438,9 @@ final class SwitcherStore: ObservableObject {
             var payload: [String: Any] = ["ip_policy": ipPolicy]
             let liveIP = liveObservation?.egress_ip ?? currentEnvironment?.egress_reference?.ip
             if let r = ipIntelReport, r.isComplete, (liveIP == nil || r.ip == liveIP) {
-                if let city = r.city?.trimmingCharacters(in: .whitespacesAndNewlines), !city.isEmpty {
+                let hasAuthoritativeCity = (r.geo_consistency?.sources.contains(where: { !$0.city.isEmpty }) ?? false)
+                    || (r.city?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                if hasAuthoritativeCity, let city = r.city?.trimmingCharacters(in: .whitespacesAndNewlines), !city.isEmpty {
                     payload["bound_city"] = city
                 }
                 if let region = r.region?.trimmingCharacters(in: .whitespacesAndNewlines), !region.isEmpty {
@@ -4520,7 +4525,7 @@ final class SwitcherStore: ObservableObject {
            state.accounts.map(\.id).allSatisfy({ Self.validAccountSlots.contains($0) }),
            Set(state.accounts.map(\.id)).count == state.accounts.count,
            state.accounts.filter(\.current).map(\.id) == (state.current.map { [$0] } ?? []),
-           state.selected.map({ Self.validAccountSlots.contains($0) }) ?? true {
+           state.selected.map({ sel in state.accounts.contains(where: { $0.id == sel }) }) ?? true {
             if state.login_checked != true, let previous = chatGPTAccounts {
                 let prevByID = Dictionary(previous.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for index in state.accounts.indices {

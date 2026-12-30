@@ -1605,6 +1605,7 @@ struct FamilyRuntimeTrack {
     evidence_invalidated_at: Option<f64>,
     audit_in_flight: Option<AsyncAuditRequest>,
     audit_retry_count: u32,
+    audit_cleanup_pending_count: u32,
     audit_retry_not_before: Option<f64>,
     audit_last_failure_code: Option<String>,
     consecutive_local_guard_unknown: u32,
@@ -1641,6 +1642,7 @@ impl FamilyRuntimeTrack {
             evidence_invalidated_at: None,
             audit_in_flight: None,
             audit_retry_count: 0,
+            audit_cleanup_pending_count: 0,
             audit_retry_not_before: None,
             audit_last_failure_code: None,
             consecutive_local_guard_unknown: 0,
@@ -4923,16 +4925,21 @@ impl ChannelSupervisor {
                 return Ok(());
             };
             let is_cleanup_pending = failure_code == "audit_cleanup_pending";
-            if !is_cleanup_pending {
-                track.audit_retry_count = track.audit_retry_count.saturating_add(1);
-            }
             let delay = if is_cleanup_pending {
-                0.25
+                track.audit_cleanup_pending_count =
+                    track.audit_cleanup_pending_count.saturating_add(1);
+                if track.audit_cleanup_pending_count >= 12 {
+                    track.audit_retry_count = track.audit_retry_count.saturating_add(1);
+                }
+                (0.25 * (2u32.pow(track.audit_cleanup_pending_count.saturating_sub(1).min(4)) as f64))
+                    .min(4.0)
             } else {
+                track.audit_cleanup_pending_count = 0;
+                track.audit_retry_count = track.audit_retry_count.saturating_add(1);
                 async_audit_retry_delay_for(track.audit_retry_count, deterministic_rejection)
             };
             track.audit_retry_not_before = Some(now + delay);
-            let exhausted = !is_cleanup_pending && track.audit_retry_count >= MAX_ASYNC_AUDIT_RETRIES;
+            let exhausted = track.audit_retry_count >= MAX_ASYNC_AUDIT_RETRIES;
             let code = if exhausted {
                 "async_audit_retry_wait".to_string()
             } else if let Some(err) = error {

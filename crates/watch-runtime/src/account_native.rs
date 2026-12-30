@@ -77,9 +77,6 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
         if !c.enabled {
             return Err(CoreError::new("disabled", "Agent Watch 已禁用"));
         }
-        if c.effective_network_backend().is_pf_kernel() {
-            crate::pf_enforcer::unfreeze_all_slots_temporarily_for_switch(&self.storage);
-        }
         let mut r = self.runtime();
         use crate::controlled::DesktopSystem;
         let audit = r.full_audit()?;
@@ -98,13 +95,6 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
         .load()?;
         if !c.enabled {
             return Err(CoreError::new("disabled", "Agent Watch 已禁用"));
-        }
-        if c.effective_network_backend().is_pf_kernel() {
-            if let Some(slot_dir) =
-                crate::accounts::claude_slot_config_dir(&self.storage.paths.home, slot)
-            {
-                crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(&self.storage, &slot_dir);
-            }
         }
         let storage = self.storage.clone();
         let mut r = self.runtime();

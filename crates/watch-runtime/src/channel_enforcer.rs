@@ -732,6 +732,11 @@ impl LocalTunnelEnforcer {
         &LOCK
     }
 
+    fn pf_sync_dirty_flag() -> &'static std::sync::atomic::AtomicBool {
+        static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        &DIRTY
+    }
+
     /// Deterministically disarms XNU Kernel PF anchors, unfreezes all managed account
     /// slot directories, and transitions the executor out of armed interception when
     /// user protection (`enabled` or `guard_enabled`) is toggled off.
@@ -812,6 +817,32 @@ impl LocalTunnelEnforcer {
                     guard.direct_fallback_blocked = receipt.armed;
                     guard.upstream_healthy = receipt.tunnel_ready;
                     guard.activation_error_code = receipt.prerequisite_error.clone();
+                    if Self::pf_sync_dirty_flag().swap(false, std::sync::atomic::Ordering::AcqRel) {
+                        let follow_desired = Self::desired_pf_cutoff_locked(&mut guard);
+                        if follow_desired != receipt.cutoff_mode {
+                            drop(guard);
+                            let _ = crate::pf_enforcer::sync_pf_anchors_via_broker(
+                                store,
+                                config,
+                                follow_desired,
+                                false,
+                                now,
+                            );
+                            guard = self.lock()?;
+                            if let Ok(follow_receipt) = crate::pf_enforcer::inspect_or_heal_pf_anchors(
+                                store,
+                                config,
+                                follow_desired,
+                                false,
+                                now,
+                            ) {
+                                guard.pf_kernel_ready = follow_receipt.armed;
+                                guard.pf_cutoff_mode = follow_receipt.cutoff_mode;
+                                guard.pf_vpn_utun = follow_receipt.vpn_utun;
+                                guard.upstream_healthy = follow_receipt.tunnel_ready;
+                            }
+                        }
+                    }
                     let mut receipts = Vec::new();
                     if receipt.armed {
                         let fam_keys: Vec<String> = guard.families.keys().cloned().collect();
@@ -926,6 +957,7 @@ impl LocalTunnelEnforcer {
 
     fn sync_pf_cutoff_if_needed(&self, now: f64) {
         let Ok(_pf_serial) = Self::pf_broker_sync_lock().try_lock() else {
+            Self::pf_sync_dirty_flag().store(true, std::sync::atomic::Ordering::Release);
             return;
         };
         let current_route_utun = crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces()

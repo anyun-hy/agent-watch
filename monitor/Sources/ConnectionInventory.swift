@@ -27,11 +27,11 @@ struct ConnectionServiceGroup: Identifiable {
     let id, name: String
     let purpose: ConnectionPurpose
     let flows: [Flow]
-    var representative: Flow { flows.sorted {
+    var representative: Flow? { flows.sorted {
         let left = $0.association == "correlated" ? ($0.policy == "match" ? 0 : 1) : 2
         let right = $1.association == "correlated" ? ($1.policy == "match" ? 0 : 1) : 2
         return left == right ? $0.id < $1.id : left < right
-    }[0] }
+    }.first }
     var routes: [String] { Array(Set(flows.filter { !$0.chains.isEmpty }.map { $0.chains.joined(separator: " → ") })).sorted() }
     var endpoints: [String] { Array(Set(flows.map(\.host))).sorted() }
     var status: String {
@@ -67,8 +67,11 @@ enum ConnectionInventory {
     }
     static func purpose(_ flow: Flow, process: WatchedProcess?, proxyEndpoint: String = "127.0.0.1:7890") -> ConnectionPurpose {
         if process?.runtimeRole == "mcp", ["configured_mcp_entry", "configured_mcp_descendant"].contains(process?.roleEvidence ?? "") { return .mcp }
-        let gateway = host(flow.peer) == host(proxyEndpoint)
-            && URLComponents(string: "http://" + flow.peer)?.port == URLComponents(string: proxyEndpoint.contains("://") ? proxyEndpoint : "http://" + proxyEndpoint)?.port
+        let peerPort = URLComponents(string: "http://" + flow.peer)?.port
+        let proxyPort = URLComponents(string: proxyEndpoint.contains("://") ? proxyEndpoint : "http://" + proxyEndpoint)?.port
+        let gateway = peerPort != nil && proxyPort != nil
+            && host(flow.peer) == host(proxyEndpoint)
+            && peerPort == proxyPort
         let viaControlledGateway = flow.routePath?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "controlled_gateway"
         if flow.association == "local_service" || (loopback(flow.peer) && !gateway && !viaControlledGateway) { return .local }
         if flow.flowKind == "core_platform" { return .platform }
@@ -79,8 +82,10 @@ enum ConnectionInventory {
             domains = ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"]
         case .antigravity:
             domains = ["antigravity.google", "googleapis.com", "accounts.google.com", "gstatic.com", "googleusercontent.com"]
-        case .openAI, .none:
+        case .openAI:
             domains = ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "auth0.openai.com"]
+        case .none:
+            return .unidentified
         }
         if domains.contains(where: { domain == $0 || domain.hasSuffix("." + $0) }) { return .platform }
         // The helper process name establishes ownership, not request purpose.

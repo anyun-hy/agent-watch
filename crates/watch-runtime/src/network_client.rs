@@ -1749,7 +1749,12 @@ impl<T: Transport> NetworkClient<T> {
                 let evict_key = entries
                     .iter()
                     .find(|(_, e)| !e.loading && e.retry_at <= t)
-                    .or_else(|| entries.iter().find(|(_, e)| !e.loading))
+                    .or_else(|| {
+                        entries
+                            .iter()
+                            .filter(|(_, e)| !e.loading)
+                            .min_by(|a, b| a.1.retry_at.total_cmp(&b.1.retry_at))
+                    })
                     .map(|(k, _)| k.clone());
                 if let Some(ek) = evict_key {
                     entries.remove(&ek);
@@ -1861,7 +1866,6 @@ impl<T: Transport> NetworkClient<T> {
                 loading: false,
             });
             entry.loading = false;
-            loading_guard.active = false;
             if receipt.status == "complete" {
                 entry.good = Some(receipt.clone());
                 entry.failure = None;
@@ -1880,6 +1884,7 @@ impl<T: Transport> NetworkClient<T> {
                 receipt.last_good = entry.good.clone().map(Box::new);
             }
             self.save_disk_entry(&key, entry);
+            loading_guard.active = false;
             self.cache.wake.notify_all();
             drop(disk_lock);
             return receipt;

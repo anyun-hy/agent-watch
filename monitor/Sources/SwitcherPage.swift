@@ -1081,9 +1081,9 @@ struct SwitcherPage: View {
                                 } else if idx < passed {
                                     segColor = historical ? p.secondary.opacity(0.65) : p.mint
                                 } else if idx < passed + failed {
-                                    segColor = p.red
+                                    segColor = historical ? p.secondary.opacity(0.45) : p.red
                                 } else if idx < passed + failed + warned {
-                                    segColor = p.amber
+                                    segColor = historical ? p.secondary.opacity(0.45) : p.amber
                                 } else {
                                     segColor = historical ? p.border : p.secondary.opacity(0.5)
                                 }
@@ -1162,19 +1162,20 @@ struct SwitcherPage: View {
         let totalProcs = monitor?.snapshot?.processes.count ?? 0
         let isManaged = monitor?.managedVpn.mode == .managed
         let guardPaused = store.isSavedGuardPaused
-        let guardHealthy = store.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let bgFresh = store.backgroundError.isEmpty && (store.background.map { Date().timeIntervalSince1970 - $0.observed_at <= 35 } ?? false)
+        let guardHealthy = bgFresh && store.background?.services.first(where: { $0.id == "guard" })?.healthy == true
         let pfLabel = guardPaused ? "已暂停解除" : (monitor?.live == true && guardHealthy ? "保护就绪" : "待核对")
         let pfTint: Color = guardPaused ? p.amber : (monitor?.live == true && guardHealthy ? p.mint : p.amber)
         let proxyLabel = isManaged
             ? (monitor?.managedVpn.selectedNode?.cleanDisplayName ?? "独立内置隧道")
-            : (monitor?.proxy?.endpoint ?? "127.0.0.1:7890")
+            : (monitor?.proxy?.endpoint ?? "待取得")
         let exitLabel: String = {
             if let cc = monitor?.liveEgress?.country, !cc.isEmpty {
                 let city = monitor?.liveEgress?.city ?? ""
                 return city.isEmpty ? cc : "\(cc) · \(city)"
             }
             if let cc = store.currentEnvironment?.egress_reference?.country, !cc.isEmpty {
-                return store.currentEnvironmentIsHistorical ? "\(cc) (历史)" : cc
+                return store.currentEnvironmentIsHistorical ? "\(cc) (\(tr("历史")))" : cc
             }
             return "待取得"
         }()
@@ -1231,7 +1232,7 @@ struct SwitcherPage: View {
                 .font(WatchTypography.custom(11, weight: .semibold))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
-            Text(detail)
+            Text(tr(detail))
                 .font(WatchTypography.custom(10, weight: .medium))
                 .foregroundStyle(accent == p.secondary ? p.secondary : accent)
                 .lineLimit(1)
@@ -2070,7 +2071,7 @@ struct SwitcherPage: View {
     }
 
     private var globalInfrastructurePanel: some View {
-        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        let columns = [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)]
         let vpnMode = monitor?.managedVpn.mode ?? .external
         return Surface(p) {
             VStack(alignment: .leading, spacing: 12) {

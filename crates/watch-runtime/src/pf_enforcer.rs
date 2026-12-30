@@ -524,15 +524,15 @@ pub fn sync_pf_anchors_via_broker(
 
 fn has_live_supervised_ai_processes(store: &StateStore) -> bool {
     let frame = crate::channel_policy_status::read_frame(store);
-    frame["families"]
-        .as_object()
-        .is_some_and(|fams| {
-            fams.values().any(|f| {
-                f["active_members"]
-                    .as_array()
-                    .is_some_and(|m| !m.is_empty())
-            })
-        })
+    let Some(fams) = frame["families"].as_object() else {
+        // Fail closed when the supervision frame is missing, null, or corrupted.
+        return true;
+    };
+    fams.values().any(|f| {
+        f["active_members"]
+            .as_array()
+            .is_some_and(|m| !m.is_empty())
+    })
 }
 
 fn sync_pf_anchors_via_broker_inner(
@@ -553,7 +553,7 @@ fn sync_pf_anchors_via_broker_inner(
             now,
         )?;
 
-    if prereq_err.is_some()
+    if prereq_err.as_deref() == Some("pf_external_core_not_root")
         && !strict_require_tunnel
         && !has_live_supervised_ai_processes(store)
     {

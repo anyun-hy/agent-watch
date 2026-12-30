@@ -222,7 +222,15 @@ private final class IpIntelRunner: @unchecked Sendable {
         cancelled = true
         let child = process
         lock.unlock()
-        if child?.isRunning == true { child?.terminate() }
+        if let child, child.isRunning {
+            let pid = child.processIdentifier
+            child.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                if child.isRunning && pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
     }
 
     func run(ip: String?, force: Bool = false) -> IpIntelReport {
@@ -669,6 +677,9 @@ final class IpIntelStore: ObservableObject {
 
     func query(ip: String?, force: Bool, isCustom: Bool = false) {
         if let ip, !ip.isEmpty, !force, isFresh(ip) {
+            if isRunning {
+                cancel()
+            }
             if isCustom {
                 customQueryIP = (ip == currentExitIP) ? nil : ip
             } else {

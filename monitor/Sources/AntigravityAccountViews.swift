@@ -76,7 +76,13 @@ struct AntigravityAccountPanel: View {
         if let existing = resolvedSlots.first(where: { !$0.stored }) {
             return existing
         }
-        let letter = AntigravityAccountItem.indexToLetter(occupiedSlots.count)
+        let used = Set(occupiedSlots.map { $0.slot.uppercased() })
+        var idx = 0
+        var letter = AntigravityAccountItem.indexToLetter(idx)
+        while used.contains(letter.uppercased()) {
+            idx += 1
+            letter = AntigravityAccountItem.indexToLetter(idx)
+        }
         return AntigravitySlotCardItem(
             slot: letter,
             accountID: letter,

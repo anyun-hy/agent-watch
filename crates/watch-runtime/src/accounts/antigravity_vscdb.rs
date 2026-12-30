@@ -1145,7 +1145,11 @@ pub fn normalize_antigravity_tier_badge(raw: &str) -> String {
         "ULTRA".into()
     } else if has_token("STARTER") || upper.starts_with("ANTIGRAVITY STAR") {
         "STARTER".into()
-    } else if has_token("PRO") && !upper.contains("NON-PRO") && !upper.contains("NON PRO") {
+    } else if has_token("PRO")
+        && !upper.contains("NON-PRO")
+        && !upper.contains("NON PRO")
+        && !upper.contains("NON_PRO")
+    {
         "PRO".into()
     } else if has_token("ENTERPRISE") || has_token("GCP") || has_token("TEAM") {
         "GCP".into()

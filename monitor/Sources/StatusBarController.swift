@@ -203,6 +203,8 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         store.switcher.$backgroundError.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         store.switcher.$updateStatus.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         store.$channelSubscription.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
+        store.managedVpn.$mode.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
+        store.managedVpn.$runtime.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         WatchDisplayPreferences.shared.$revision.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
         WatchThemePreferences.shared.$appearanceMode.sink { [weak self] _ in
             DispatchQueue.main.async { self?.syncPopoverAppearance() }
@@ -234,6 +236,9 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
            let envRef = store.switcher.currentEnvironment?.egress_reference,
            let ip = envRef.ip, !ip.isEmpty {
             return envRef
+        }
+        if !store.live {
+            return nil
         }
         return resolveActiveEgress(store.switcher)
     }
@@ -611,7 +616,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             _ = await minSpin
             guard let self else { return }
             self.popoverState.manualRefreshInFlight = false
-            self.popoverState.refreshJustCompleted = true
+            self.popoverState.refreshJustCompleted = ((store.error?.isEmpty ?? true) && store.switcher.backgroundError.isEmpty)
             self.syncTrayStatus()
             self.refreshFeedbackResetTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 1_800_000_000)

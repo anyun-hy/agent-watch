@@ -796,7 +796,7 @@ struct StatusBarPopoverView: View {
                         Image(systemName: isGuardPausedInConfig ? "pause.circle" : "waveform.path.ecg")
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(isGuardPausedInConfig ? p.secondary : (store.live ? p.mint : p.amber))
-                        Text(isGuardPausedInConfig ? tr("PF 守护已暂停") : "PF 000.cutoff + 005.nic")
+                        Text(isGuardPausedInConfig ? tr("PF 守护已暂停") : (store.live ? "PF 000.cutoff + 005.nic" : tr("PF 状态待核对")))
                             .font(WatchTypography.monoMicro)
                             .foregroundStyle(p.secondary)
                             .lineLimit(1)

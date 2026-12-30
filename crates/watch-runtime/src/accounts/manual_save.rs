@@ -1637,6 +1637,7 @@ pub fn ensure_claude_slot_cli_bucket_prepared(store: &StateStore, slot: &str) ->
                 .and_then(|r| r.account_uuid);
             let outer_json = store.paths.home.join(".claude.json");
             let mut uuid_conflict = false;
+            let mut claude_json_ok = true;
             if outer_json.is_file() && store.guarded(&outer_json).is_ok() {
                 if let Ok(Some(bytes)) = store.read_bytes(&outer_json, 2 * 1024 * 1024) {
                     if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
@@ -1662,7 +1663,9 @@ pub fn ensure_claude_slot_cli_bucket_prepared(store: &StateStore, slot: &str) ->
                                     }
                                 }
                                 obj.retain(|k, _| !is_purged_claude_cli_cache_key(k));
-                                let _ = store.atomic_json(&dst_claude_json, &doc);
+                                if store.atomic_json(&dst_claude_json, &doc).is_err() {
+                                    claude_json_ok = false;
+                                }
                             }
                         }
                     }
@@ -1683,8 +1686,10 @@ pub fn ensure_claude_slot_cli_bucket_prepared(store: &StateStore, slot: &str) ->
                     );
                 }
             }
-            let _ = store.atomic_bytes(&marker, b"1\n", 0o600);
-            scrub_default_unscoped_claude_credentials(store);
+            if claude_json_ok {
+                let _ = store.atomic_bytes(&marker, b"1\n", 0o600);
+                scrub_default_unscoped_claude_credentials(store);
+            }
         }
     } else {
         if let Some(ws_dir) = legacy_switcher_cli_workspace_dir(&store.paths.home, slot) {

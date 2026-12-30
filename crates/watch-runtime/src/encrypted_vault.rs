@@ -61,19 +61,31 @@ static CACHED_BROKER_MASTER_KEY: std::sync::OnceLock<
 pub fn clear_cached_broker_master_key() {
     if let Some(lock) = CACHED_BROKER_MASTER_KEY.get() {
         if let Ok(mut guard) = lock.lock() {
+            if let Some((_, ref mut key)) = *guard {
+                key.fill(0);
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            }
             *guard = None;
         }
     }
 }
 
 fn vault_has_existing_encrypted_blobs(store: &StateStore) -> bool {
-    fs::read_dir(blobs_dir(store)).ok().is_some_and(|entries| {
+    let has_blob_dat = fs::read_dir(blobs_dir(store)).ok().is_some_and(|entries| {
         entries.flatten().any(|e| {
             e.path()
                 .extension()
                 .and_then(|ext| ext.to_str())
                 == Some("dat")
         })
+    });
+    if has_blob_dat {
+        return true;
+    }
+    let accounts_root = store.paths.base().join("accounts");
+    ["A", "B", "C", "D"].iter().any(|slot| {
+        let dir = accounts_root.join(slot);
+        dir.join("c0.dat").is_file() || dir.join("m0.dat").is_file()
     })
 }
 
@@ -129,10 +141,14 @@ fn try_load_broker_master_key(
     None
 }
 
-fn load_or_init_keys(store: &StateStore) -> Result<DerivedKeys> {
+fn load_keys(store: &StateStore, allow_create: bool) -> Result<DerivedKeys> {
     let root = container_root(store);
-    store.private_dir(&root)?;
-    store.private_dir(&blobs_dir(store))?;
+    if allow_create {
+        store.private_dir(&root)?;
+        store.private_dir(&blobs_dir(store))?;
+    } else if !root.is_dir() {
+        return Err(vault_err("vault_not_initialized", "加密金库尚未初始化"));
+    }
     let key_path = master_key_path(store);
     let pf_custody_active = (crate::config_store::ConfigStore {
         storage: store.clone(),
@@ -148,6 +164,11 @@ fn load_or_init_keys(store: &StateStore) -> Result<DerivedKeys> {
         try_load_broker_master_key(store, &key_path, pf_custody_active, local_missing, has_blobs)
     {
         broker_key
+    } else if is_real_home && pf_custody_active {
+        return Err(vault_err(
+            "vault_master_key_custodian_unavailable",
+            "特权金库守护暂不可达且 PF 托管已启用，已拒绝回退读取本地主密钥",
+        ));
     } else {
         match store.read_bytes(&key_path, 64)? {
             Some(bytes) if bytes.len() == KEY_LEN => {
@@ -155,10 +176,10 @@ fn load_or_init_keys(store: &StateStore) -> Result<DerivedKeys> {
                 arr.copy_from_slice(&bytes);
                 arr
             }
-            _ if (is_real_home && pf_custody_active) || has_blobs => {
+            _ if has_blobs || !allow_create => {
                 return Err(vault_err(
                     "vault_master_key_custodian_unavailable",
-                    "特权金库守护暂不可达且本地主密钥已托管，已拒绝生成新密钥覆盖既有加密存档",
+                    "特权金库守护暂不可达且本地主密钥已托管或缺失，已拒绝生成新密钥覆盖既有加密存档",
                 ));
             }
             _ => {
@@ -192,16 +213,28 @@ fn load_or_init_keys(store: &StateStore) -> Result<DerivedKeys> {
     })
 }
 
-/// Maps a logical identifier (e.g. `"chatgpt:bundle:A"`) to an opaque hex `.dat` path.
-pub fn blob_path(store: &StateStore, logical_key: &str) -> Result<PathBuf> {
-    let keys = load_or_init_keys(store)?;
+fn load_or_init_keys(store: &StateStore) -> Result<DerivedKeys> {
+    load_keys(store, true)
+}
+
+fn load_existing_keys_readonly(store: &StateStore) -> Result<DerivedKeys> {
+    load_keys(store, false)
+}
+
+fn blob_path_with_keys(store: &StateStore, logical_key: &str, keys: &DerivedKeys) -> PathBuf {
     let tag = hmac::sign(&keys.name_key, logical_key.as_bytes());
     let mut name = String::with_capacity(36);
     for b in &tag.as_ref()[..16] {
         name.push_str(&format!("{b:02x}"));
     }
     name.push_str(".dat");
-    Ok(blobs_dir(store).join(name))
+    blobs_dir(store).join(name)
+}
+
+/// Maps a logical identifier (e.g. `"chatgpt:bundle:A"`) to an opaque hex `.dat` path.
+pub fn blob_path(store: &StateStore, logical_key: &str) -> Result<PathBuf> {
+    let keys = load_or_init_keys(store)?;
+    Ok(blob_path_with_keys(store, logical_key, &keys))
 }
 
 pub fn blob_exists(store: &StateStore, logical_key: &str) -> bool {
@@ -209,7 +242,8 @@ pub fn blob_exists(store: &StateStore, logical_key: &str) -> bool {
     if !root.is_dir() {
         return false;
     }
-    blob_path(store, logical_key).is_ok_and(|p| p.is_file())
+    load_existing_keys_readonly(store)
+        .is_ok_and(|keys| blob_path_with_keys(store, logical_key, &keys).is_file())
 }
 
 pub fn delete_blob(store: &StateStore, logical_key: &str) {
@@ -303,7 +337,12 @@ pub fn read_blob_json<T: DeserializeOwned>(
     if !root.is_dir() {
         return Ok(None);
     }
-    let path = blob_path(store, logical_key)?;
+    let keys = match load_existing_keys_readonly(store) {
+        Ok(k) => k,
+        Err(err) if err.code == "vault_not_initialized" => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let path = blob_path_with_keys(store, logical_key, &keys);
     let Some(plain) = open_file_at(store, &path, logical_key, 16 * 1024 * 1024)? else {
         return Ok(None);
     };
@@ -604,6 +643,8 @@ fn rel_slash_path(root: &Path, path: &Path) -> Result<String> {
 }
 
 fn unpack_directory_zip(store: &StateStore, zip_bytes: &[u8], target_dir: &Path) -> Result<()> {
+    const MAX_EXTRACTED_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+    let mut total_extracted: u64 = 0;
     store.private_dir(target_dir)?;
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|_| vault_err("vault_archive_corrupt", "加密归档格式无效"))?;
@@ -639,13 +680,17 @@ fn unpack_directory_zip(store: &StateStore, zip_bytes: &[u8], target_dir: &Path)
         if let Some(parent) = dest.parent() {
             store.private_dir(parent)?;
         }
-        let mut buf = Vec::with_capacity(entry_size as usize);
+        let mut buf = Vec::with_capacity((entry_size as usize).min(1024 * 1024));
         entry
             .take(MAX_EXTRACTED_FILE_BYTES + 1)
             .read_to_end(&mut buf)
             .map_err(|_| vault_err("vault_archive_corrupt", "解压归档文件内容失败"))?;
         if buf.len() as u64 > MAX_EXTRACTED_FILE_BYTES {
             return Err(vault_err("vault_archive_oversize", "解压内容超出单文件上限"));
+        }
+        total_extracted = total_extracted.saturating_add(buf.len() as u64);
+        if total_extracted > MAX_EXTRACTED_TOTAL_BYTES {
+            return Err(vault_err("vault_archive_oversize", "解压总大小超出安全上限"));
         }
         store.atomic_bytes(&dest, &buf, mode)?;
     }
@@ -659,7 +704,12 @@ pub fn scrub_and_remove_file(path: &Path) {
         return;
     };
     if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 && meta.len() <= 16 * 1024 * 1024 {
-        if let Ok(mut f) = fs::OpenOptions::new().write(true).open(path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+        {
             let zeros = vec![0u8; (meta.len() as usize).min(64 * 1024)];
             let mut remaining = meta.len() as usize;
             while remaining > 0 {

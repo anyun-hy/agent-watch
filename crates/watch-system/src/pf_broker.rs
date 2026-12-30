@@ -137,6 +137,7 @@ struct ActivePfLease {
     owner: Option<ProcessKernelIdentity>,
     last_renewed: Option<Instant>,
     owner_exit_detected_at: Option<Instant>,
+    last_release_retry: Option<Instant>,
 }
 
 type PfAnchorFlushOp = fn() -> io::Result<()>;
@@ -207,6 +208,7 @@ impl PfBrokerController {
                 owner: None,
                 last_renewed: None,
                 owner_exit_detected_at: None,
+                last_release_retry: None,
             }),
         }
     }
@@ -275,16 +277,11 @@ impl PfBrokerController {
             Err(p) => p.into_inner(),
         };
         if guard.release_pending {
-            static LAST_RELEASE_RETRY: Mutex<Option<Instant>> = Mutex::new(None);
-            let should_retry = {
-                let mut last = LAST_RELEASE_RETRY.lock().unwrap_or_else(|e| e.into_inner());
-                let due = last.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
-                if due {
-                    *last = Some(now);
-                }
-                due
-            };
-            if should_retry {
+            let due = guard
+                .last_release_retry
+                .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
+            if due {
+                guard.last_release_retry = Some(now);
                 let _ = self.release_locked(&mut guard);
             }
             return;
@@ -456,12 +453,18 @@ impl PfBrokerController {
                 }
 
                 guard.armed = true;
-                guard.release_pending = false;
+                if claim_lease || guard.owner.is_some() {
+                    guard.release_pending = false;
+                }
                 if claim_lease {
                     guard.owner = Some(peer.clone());
                     guard.owner_exit_detected_at = None;
                 }
-                if claim_lease || !was_armed || guard.owner.is_some() {
+                let is_owner = guard.owner.as_ref() == Some(peer);
+                if claim_lease || !was_armed || is_owner {
+                    guard.last_renewed = Some(Instant::now());
+                } else if guard.last_renewed.is_none() {
+                    // Never allow an armed anchor with no owner to become immortal.
                     guard.last_renewed = Some(Instant::now());
                 }
                 let _ = self.persist_lease(&guard);

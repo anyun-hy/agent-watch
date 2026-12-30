@@ -221,14 +221,15 @@ struct VpnNodesPage: View {
         let isManaged = store.mode == .managed
         let managedRunning = store.runtime?.state == "running"
         let guardPaused = switcher.isSavedGuardPaused
-        let guardHealthy = switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let bgFresh = switcher.backgroundError.isEmpty && (switcher.background.map { Date().timeIntervalSince1970 - $0.observed_at <= 35 } ?? false)
+        let guardHealthy = bgFresh && switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
         let pfActive = !guardPaused && guardHealthy
         let pfLabel = guardPaused ? "已暂停解除" : (guardHealthy ? "保护就绪" : "待核对")
         let tunnelTitle = isManaged ? "内置隧道" : (store.externalController?.client_label?.isEmpty == false ? (store.externalController?.client_label ?? "外部代理") : "外部代理")
         let tunnelDetail: String = {
             if isManaged {
                 let name = store.selectedNode?.cleanDisplayName ?? store.runtime?.node_name ?? "未选节点"
-                return managedRunning ? name : "\(name) (未启动)"
+                return managedRunning ? name : "\(name) (\(tr("未启动")))"
             }
             if let portMode = store.externalController?.current_mode, !portMode.isEmpty {
                 return portMode.uppercased()
@@ -236,10 +237,13 @@ struct VpnNodesPage: View {
             return switcher.currentEnvironment?.display_facts?.local?.tag?.api?.mode?.uppercased() ?? "等待采样"
         }()
         let envHistorical = switcher.currentEnvironmentIsHistorical
-        let rawExitIP = switcher.currentEnvironment?.egress_reference?.ip
+        let rawExitIP: String? = isManaged && !managedRunning
+            ? nil
+            : switcher.currentEnvironment?.egress_reference?.ip
         let exitIP: String = {
+            if isManaged && !managedRunning { return "隧道未运行" }
             guard let rawExitIP, !rawExitIP.isEmpty else { return "待取得" }
-            return envHistorical ? "\(rawExitIP) (历史)" : rawExitIP
+            return envHistorical ? "\(rawExitIP) (\(tr("历史")))" : rawExitIP
         }()
         let exitNode: String = {
             if isManaged {
@@ -301,7 +305,7 @@ struct VpnNodesPage: View {
                 .font(WatchTypography.smallStrong)
                 .foregroundStyle(p.text)
                 .lineLimit(1)
-            Text(detail)
+            Text(tr(detail))
                 .font(WatchTypography.monoMicro)
                 .foregroundStyle(accent == p.secondary ? p.secondary : accent)
                 .lineLimit(1)

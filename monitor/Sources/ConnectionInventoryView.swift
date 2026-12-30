@@ -46,9 +46,14 @@ enum TopologyNodeFilterMatcher {
                 || owner?.authorized == true
         case "proxy":
             let route = flow.routePath?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let peerPort = URLComponents(string: "http://" + flow.peer)?.port
+            let proxyPort = URLComponents(string: proxyEndpoint.contains("://") ? proxyEndpoint : "http://" + proxyEndpoint)?.port
+            let exactProxyMatch = peerPort != nil && proxyPort != nil
+                && ConnectionInventory.host(flow.peer) == ConnectionInventory.host(proxyEndpoint)
+                && peerPort == proxyPort
             return ["controlled_gateway", "local_proxy", "tun"].contains(route)
                 || !flow.chains.isEmpty
-                || ConnectionInventory.host(flow.peer) == ConnectionInventory.host(proxyEndpoint)
+                || exactProxyMatch
         case "node":
             return !flow.chains.isEmpty || flow.association == "correlated"
         case "service":
@@ -495,7 +500,9 @@ private struct ConnectionServiceRow: View {
                 }
                 if group.purpose == .platform {
                     Button(tr("在连接图查看此服务")) {
-                        store.selectNetworkFlow(group.representative, product: store.networkSelection.product)
+                        if let rep = group.representative {
+                            store.selectNetworkFlow(rep, product: store.networkSelection.product)
+                        }
                     }
                     .buttonStyle(.link).font(WatchTypography.small)
                 }

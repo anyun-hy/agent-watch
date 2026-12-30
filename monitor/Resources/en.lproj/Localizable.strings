@@ -2283,6 +2283,7 @@
 "入口目标、所有权或内容已改变，保留现有文件" = "Entry target, ownership, or content changed; keeping existing file";
 "入口覆盖" = "Entry Coverage";
 "入口覆盖 (coversProxy)" = "Entry Coverage (coversProxy)";
+"入口触发验证挑战 (403)" = "Edge Challenge Triggered (403)";
 "入口请求未完成。" = "Entry request incomplete.";
 "入口路径不可安全访问：%@ (%@)" = "Entry path cannot be accessed safely: %@ (%@)";
 "入口路径不可安全访问：%@ (%lld)" = "Entry path cannot be accessed safely: %@ (%lld)";
@@ -3186,6 +3187,7 @@
 "后台保护待命，无需操作。%lld 已关闭；下次使用时通过受控启动执行完整校验。" = "Background protection is on standby; no action needed. %lld is closed and will run full preflight on its next controlled launch.";
 "后台保护待命，无需操作。%llu 已关闭；下次使用时通过受控启动执行完整校验。" = "Background protection is on standby; no action needed. %llu is closed and will run full preflight on its next controlled launch.";
 "后台保护待命，无需操作。Claude 已关闭；下次使用时通过“检查并启动 Claude”执行完整校验。" = "Background protection on standby. Claude is closed; use Controlled Launch next time for full verification.";
+"后台保护待命，无需操作；下次使用时通过受控启动执行完整校验。" = "Background guard is on standby; full checks run automatically on the next controlled launch.";
 "后台保护状态尚未确认，请查看后台保护。" = "Background protection status unconfirmed; check Background Protection.";
 "后台保护证据存在风险或未通过核对，请重新检查。" = "Background protection evidence shows risk or failed verification; please re-check.";
 "后台保护证据更新" = "Background protection evidence update";
@@ -5008,8 +5010,11 @@
 "当前托管 VPN 节点「%lld」已绑定给另一槽位 %lld，请先切换节点后再使用槽位 %lld" = "Current managed VPN node \"%lld\" is bound to sibling slot %lld; switch nodes before using slot %lld";
 "当前按「独立内置 VPN 隧道」口径实测：DNS 查询穿透内置隧道解析，受控 AI 直连 UDP/STUN 由本地环回沙盒强制阻断。" = "Measured via \"Built-in VPN Tunnel\": DNS queries resolve through the built-in tunnel, and direct AI UDP/STUN is blocked by the loopback sandbox.";
 "当前无运行中的 %@ 进程（0 条活跃连接）· 监控采样正常" = "No running %@ processes (0 active connections) · Monitoring sampling healthy";
+"当前无运行中的 %@ 进程（采样状态待核对）" = "No running %@ processes (sampling pending check)";
 "当前无运行中的 %lld 进程（0 条活跃连接）· 监控采样正常" = "No running %lld processes (0 active connections) · Monitoring sampling healthy";
+"当前无运行中的 %lld 进程（采样状态待核对）" = "No running %lld processes (sampling pending check)";
 "当前无运行中的 %llu 进程（0 条活跃连接）· 监控采样正常" = "No running %llu processes (0 active connections) · Monitoring sampling healthy";
+"当前无运行中的 %llu 进程（采样状态待核对）" = "No running %llu processes (sampling pending check)";
 "当前有未保存的 %@ 保护策略修改" = "Unsaved %@ protection policy changes";
 "当前有未保存的 %lld 保护策略修改" = "Unsaved %lld protection policy changes";
 "当前有未保存的 %llu 保护策略修改" = "Unsaved %llu protection policy changes";
@@ -6075,6 +6080,7 @@
 "未取证 / 无 ROA" = "Unverified / No ROA";
 "未受控运行" = "Running Uncontrolled";
 "未受控进程" = "Unmanaged Process";
+"未启动" = "Not Started";
 "未启动 · 待命" = "Not Running · Standby";
 "未启用" = "Disabled";
 "未启用槽位专属绑定（沿用全局环境设置）" = "Slot-specific binding disabled (using global environment settings)";
@@ -7040,8 +7046,10 @@
 "正在同步至 %llu…" = "Syncing to %llu…";
 "正在同步详细环境检测项…" = "Syncing detailed environment checks…";
 "正在同步详细环境项…" = "Syncing detailed environment items…";
+"正在启动受控会话" = "Starting controlled session";
 "正在启动浏览器…" = "Launching browser…";
 "正在启动隔离浏览器…" = "Launching isolated browser…";
+"正在启动（PF 内核保护核验中）" = "Starting (verifying PF kernel guard)";
 "正在回读系统设置与后台状态…" = "Reading back System Settings and background status…";
 "正在复核出口 IP、国家与时区…" = "Re-checking egress IP, country, and timezone…";
 "正在复核新进程" = "Re-verifying new process";
@@ -8942,6 +8950,7 @@
 "部分监控采样需要检查" = "Some monitoring samples require inspection";
 "部分端点返回 403/429/5xx 响应，请核对下方端点列表与 CF 质询标记。" = "Some endpoints returned 403/429/5xx responses; inspect the endpoint list and CF challenge flags below.";
 "部分端点返回 429/5xx 响应，请核对下方端点列表。" = "Some endpoints returned 429/5xx responses; check the endpoint list below.";
+"部分端点返回 Cloudflare 质询或访问限制，请检查出口 IP 纯净度。" = "Some endpoints returned a Cloudflare challenge or restriction; check egress IP purity.";
 "部分记录无法解析" = "Some records could not be parsed";
 "都" = "All";
 "配置" = "Configuration";

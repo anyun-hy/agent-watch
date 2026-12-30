@@ -38,7 +38,9 @@ struct AccountsPlatformSwitcherBar: View {
 
     private func slotMetaAndBadge(for product: MonitoredProduct) -> (meta: String, badgeText: String, badgeColor: Color) {
         let state = product == .claude ? store.accounts : store.chatGPTAccounts
-        let storedCount = state?.accounts.filter { $0.stored == true || $0.saved == true || $0.current }.count ?? 0
+        let storedCount = state?.accounts.filter {
+            $0.stored == true || $0.saved == true || $0.profile_state == "active_unarchived" || $0.current
+        }.count ?? 0
         let countText = "\(storedCount) 个账号"
         if product == .claude, state?.legacy_conflict != nil {
             return ("跨工具切换 · 待同步", "待同步", p.amber)

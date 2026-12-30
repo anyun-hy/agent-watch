@@ -35784,6 +35784,42 @@
       "en": "View IP Profile",
       "ja": "IP 詳細プロファイルを表示",
       "ko": "IP 상세 프로필 보기"
+    },
+    "未启动": {
+      "zh-Hant": "未啟動",
+      "en": "Not Started",
+      "ja": "未起動",
+      "ko": "시작되지 않음"
+    },
+    "正在启动（PF 内核保护核验中）": {
+      "zh-Hant": "正在啟動（PF 核心保護核驗中）",
+      "en": "Starting (verifying PF kernel guard)",
+      "ja": "起動中（PF カーネル保護を検証中）",
+      "ko": "시작 중 (PF 커널 보호 검증 중)"
+    },
+    "正在启动受控会话": {
+      "zh-Hant": "正在啟動受控工作階段",
+      "en": "Starting controlled session",
+      "ja": "制御対象セッションを起動中",
+      "ko": "제어 세션 시작 중"
+    },
+    "入口触发验证挑战 (403)": {
+      "zh-Hant": "入口觸發驗證挑戰 (403)",
+      "en": "Edge Challenge Triggered (403)",
+      "ja": "エッジチャレンジ検出 (403)",
+      "ko": "에지 챌린지 발생 (403)"
+    },
+    "部分端点返回 Cloudflare 质询或访问限制，请检查出口 IP 纯净度。": {
+      "zh-Hant": "部分端點回傳 Cloudflare 質詢或存取限制，請檢查出口 IP 純淨度。",
+      "en": "Some endpoints returned a Cloudflare challenge or restriction; check egress IP purity.",
+      "ja": "一部エンドポイントが Cloudflare チャレンジを返しました。出口 IP の純度を確認してください。",
+      "ko": "일부 엔드포인트가 Cloudflare 챌린지를 반환했습니다. 출구 IP 순도를 확인하세요."
+    },
+    "后台保护待命，无需操作；下次使用时通过受控启动执行完整校验。": {
+      "zh-Hant": "後台保護待命，無需操作；下次使用時透過受控啟動執行完整校驗。",
+      "en": "Background guard is on standby; full checks run automatically on the next controlled launch.",
+      "ja": "バックグラウンド保護は待機中です。次回起動時に完全な検証を実行します。",
+      "ko": "백그라운드 보호가 대기 중이며 다음 제어 실행 시 전체 검사를 수행합니다."
     }
   },
   "templates": [
@@ -43648,6 +43684,14 @@
       "ja": "{0} ドメイン",
       "ko": "도메인 {0}개",
       "swift_interp": false
+    },
+    {
+      "zh": "当前无运行中的 {0} 进程（采样状态待核对）",
+      "zh-Hant": "目前無執行中的 {0} 行程（取樣狀態待核對）",
+      "en": "No running {0} processes (sampling pending check)",
+      "ja": "実行中の {0} プロセスはありません（サンプリング確認待ち）",
+      "ko": "실행 중인 {0} 프로세스 없음 (샘플링 확인 대기)",
+      "swift_interp": true
     }
   ]
 }

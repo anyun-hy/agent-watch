@@ -33,6 +33,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 struct SlotBindingsDoc {
     schema: u32,
     bindings: BTreeMap<String, SlotEnvironmentPassport>,
+    #[serde(skip)]
+    read_degraded: bool,
 }
 
 const SLOT_BINDINGS_KEY: &str = "slot-bindings-v1";
@@ -128,11 +130,20 @@ fn normalize_doc_cities(doc: &mut SlotBindingsDoc) -> bool {
 }
 
 fn load_doc(store: &StateStore) -> SlotBindingsDoc {
-    if let Ok(Some(mut doc)) =
-        crate::encrypted_vault::read_blob_json::<SlotBindingsDoc>(store, SLOT_BINDINGS_KEY)
-    {
-        let _ = normalize_doc_cities(&mut doc);
-        return doc;
+    match crate::encrypted_vault::read_blob_json::<SlotBindingsDoc>(store, SLOT_BINDINGS_KEY) {
+        Ok(Some(mut doc)) => {
+            let _ = normalize_doc_cities(&mut doc);
+            return doc;
+        }
+        Ok(None) => {}
+        Err(_) => {
+            // Preserve the unreadable encrypted blob; mark degraded so callers cannot wipe it.
+            return SlotBindingsDoc {
+                schema: 1,
+                bindings: BTreeMap::new(),
+                read_degraded: true,
+            };
+        }
     }
     let legacy = legacy_store_path(store);
     if store.guarded(&legacy).is_ok() && legacy.is_file() {
@@ -156,10 +167,17 @@ fn load_doc(store: &StateStore) -> SlotBindingsDoc {
     SlotBindingsDoc {
         schema: 1,
         bindings: BTreeMap::new(),
+        read_degraded: false,
     }
 }
 
 fn save_doc(store: &StateStore, doc: &SlotBindingsDoc) -> Result<()> {
+    if doc.read_degraded {
+        return Err(CoreError::new(
+            "slot_passport_vault_unreadable",
+            "环境护照金库当前无法读取或解密，已拒绝覆写以防丢失既有绑定",
+        ));
+    }
     let mut next = doc.clone();
     next.schema = 1;
     crate::encrypted_vault::write_blob_json(store, SLOT_BINDINGS_KEY, &next)?;

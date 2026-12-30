@@ -342,8 +342,11 @@ struct RuntimeConnectionsAndEventsPage: View {
             // Compact 2-line engineer idle notice instead of giant empty placeholders when 0 processes are running!
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
-                    Circle().fill(p.mint).frame(width: 6, height: 6)
-                    Text(tr("当前无运行中的 \(selectedProduct.title) 进程（0 条活跃连接）· 监控采样正常"))
+                    let samplingOk = store.live && store.error == nil
+                    Circle().fill(samplingOk ? p.mint : p.amber).frame(width: 6, height: 6)
+                    Text(tr(samplingOk
+                            ? "当前无运行中的 \(selectedProduct.title) 进程（0 条活跃连接）· 监控采样正常"
+                            : "当前无运行中的 \(selectedProduct.title) 进程（采样状态待核对）"))
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(p.text)
                     Spacer()
@@ -1256,7 +1259,9 @@ struct EventTimelinePage: View {
         switch result {
         case .failure:
             historyError = true
-            history = []; hasMore = false; invalidRecords = 0
+            if reset {
+                history = []; hasMore = false; invalidRecords = 0
+            }
             hasLoaded = true
         case .success(let page):
             historyError = false; invalidRecords = page.invalidRecords; hasLoaded = true

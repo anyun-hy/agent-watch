@@ -260,7 +260,7 @@ struct AppUpdateCenterSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accentFill)
-                .disabled(isLocked || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
+                .disabled(isLocked || store.switcher.busy || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
             } else {
                 Button {
                     Task { await store.stageAvailableUpdate() }
@@ -280,7 +280,7 @@ struct AppUpdateCenterSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accentFill)
-                .disabled(isLocked || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
+                .disabled(isLocked || store.switcher.busy || store.switcher.hasUnsavedSettings || store.switcher.isFixture)
             }
         }
     }

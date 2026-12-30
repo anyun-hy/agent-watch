@@ -77,7 +77,10 @@ final class MonitorStore: ObservableObject {
     }
 
     var isUpdateReadyToRestart: Bool {
-        stagedUpdateDirectory != nil && !installingUpdate && !restartingForUpdate
+        stagedUpdateDirectory != nil
+            && !installingUpdate
+            && !restartingForUpdate
+            && updateProgress?.phase != "failed"
     }
     private var referenceQueryRunning = false
     private var referenceQueriesEnabled = false
@@ -398,6 +401,7 @@ final class MonitorStore: ObservableObject {
             updateCheckNote = "发现新版本 \(available.versionLabel)"
             showUpdateSheet = true
         } else {
+            updateProgress = nil
             updateCheckNote = switcher.message.isEmpty ? "当前已是最新版本。" : switcher.message
         }
     }
@@ -470,7 +474,9 @@ final class MonitorStore: ObservableObject {
         // Read final persisted progress or synthesize 100% ready state from `switcher.updateStatus`.
         if let data = try? Data(contentsOf: progressURL),
            let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
-           decoded.phase == "ready_to_restart" {
+           (decoded.updated_at ?? 0) >= startedAt - 2.0,
+           decoded.phase == "ready_to_restart",
+           decoded.validStagedDir != nil {
             updateProgress = decoded
         } else if let dir = switcher.updateStatus?.validStagedDir {
             let sz = switcher.updateStatus?.archive_size
@@ -542,6 +548,7 @@ final class MonitorStore: ObservableObject {
             updateCheckFailed = true
             let errMsg = switcher.message.isEmpty ? "启动替换与重启流程失败，请重试。" : switcher.message
             updateCheckNote = errMsg
+            let preservedCode = updateProgress?.error_code.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
             updateProgress = UpdateProgressModel(
                 phase: "failed",
                 percent: 100,
@@ -550,7 +557,7 @@ final class MonitorStore: ObservableObject {
                 stage_dir: stageDir,
                 updated_at: Date().timeIntervalSince1970,
                 message: errMsg,
-                error_code: "update_restart_failed"
+                error_code: preservedCode ?? "update_restart_failed"
             )
             return
         }
@@ -862,7 +869,8 @@ final class MonitorStore: ObservableObject {
                 }
                 if !initializing {
                     ipIntel.noteLiveExit(liveIP)
-                    if (liveExitChanged || liveModeChanged), !switcher.isFixture, !aiChecks.all.running {
+                    if (liveExitChanged || liveModeChanged), !switcher.isFixture {
+                        if aiChecks.all.running { aiChecks.cancel(.all) }
                         aiChecks.start(.all)
                     }
                 }
@@ -898,6 +906,8 @@ final class MonitorStore: ObservableObject {
         if transition == .changed { switcher.invalidateCurrentEnvironmentRequest() }
         if !initializing && !switcher.isFixture {
             if (transition == .changed || liveExitChanged) && currentDiagnosticContext() != nil {
+                leakChecks.cancel(.dns)
+                leakChecks.cancel(.webrtc)
                 leakChecks.forceRefresh(.dns)
                 leakChecks.forceRefresh(.webrtc)
             } else if currentDiagnosticContext() != nil {

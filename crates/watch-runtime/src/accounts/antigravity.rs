@@ -254,6 +254,8 @@ struct AntigravityVaultDoc {
     pending_fresh_fingerprint: Option<AntigravityDeviceFingerprint>,
     client_paths: AntigravityClientPaths,
     accounts: Vec<AntigravityStoredAccount>,
+    #[serde(skip)]
+    read_degraded: bool,
 }
 
 pub fn index_to_slot_letter(mut idx: usize) -> String {
@@ -361,32 +363,54 @@ fn find_account_index_by_slot_or_id(
 }
 
 fn load_vault_readonly(store: &StateStore) -> AntigravityVaultDoc {
-    let mut doc = encrypted_vault::read_blob_json::<AntigravityVaultDoc>(store, ANTIGRAVITY_VAULT_KEY)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| AntigravityVaultDoc {
+    let mut doc = match encrypted_vault::read_blob_json::<AntigravityVaultDoc>(
+        store,
+        ANTIGRAVITY_VAULT_KEY,
+    ) {
+        Ok(Some(d)) => d,
+        Ok(None) => AntigravityVaultDoc {
             schema: 2,
             ..AntigravityVaultDoc::default()
-        });
+        },
+        Err(_) => AntigravityVaultDoc {
+            schema: 2,
+            read_degraded: true,
+            ..AntigravityVaultDoc::default()
+        },
+    };
     let _ = ensure_letter_slots(store, &mut doc, false);
     doc
 }
 
 fn load_vault(store: &StateStore) -> AntigravityVaultDoc {
-    let mut doc = encrypted_vault::read_blob_json::<AntigravityVaultDoc>(store, ANTIGRAVITY_VAULT_KEY)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| AntigravityVaultDoc {
+    let mut doc = match encrypted_vault::read_blob_json::<AntigravityVaultDoc>(
+        store,
+        ANTIGRAVITY_VAULT_KEY,
+    ) {
+        Ok(Some(d)) => d,
+        Ok(None) => AntigravityVaultDoc {
             schema: 2,
             ..AntigravityVaultDoc::default()
-        });
-    if ensure_letter_slots(store, &mut doc, true) {
+        },
+        Err(_) => AntigravityVaultDoc {
+            schema: 2,
+            read_degraded: true,
+            ..AntigravityVaultDoc::default()
+        },
+    };
+    if !doc.read_degraded && ensure_letter_slots(store, &mut doc, true) {
         let _ = save_vault(store, &doc);
     }
     doc
 }
 
 fn save_vault(store: &StateStore, doc: &AntigravityVaultDoc) -> Result<()> {
+    if doc.read_degraded {
+        return Err(agy_err(
+            "antigravity_vault_unreadable",
+            "Antigravity 加密金库当前无法读取或解密，已拒绝覆写以防丢失既有账号",
+        ));
+    }
     let mut next = doc.clone();
     next.schema = 2;
     next.accounts
@@ -2514,22 +2538,16 @@ fn import_pasted_token_payload(
 
         if let Some(existing) = doc
             .accounts
-            .iter_mut()
+            .iter()
             .find(|a| a.refresh_token == rt || a.email.eq_ignore_ascii_case(&email))
         {
-            existing.refresh_token = rt.to_owned();
-            if !access.is_empty() {
-                existing.access_token = access;
-                existing.expiry_timestamp = expiry;
-            }
-            if plan_type.is_some() {
-                existing.plan_type = plan_type;
-            }
-            if notes.is_some() {
-                existing.notes = notes;
-            }
-            let _ = sync_oauth_mode_fields(existing, unified, id_tok, scopes);
-            existing.updated_at = now_secs;
+            return Err(agy_err(
+                "antigravity_account_already_exists",
+                &format!(
+                    "账号 {} 已存在于槽位 {}；为防止覆盖已有账号，请先解绑该槽位后再重新导入。",
+                    existing.email, existing.slot
+                ),
+            ));
         } else {
             let slot = preferred_first_slot
                 .take()

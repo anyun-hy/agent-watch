@@ -569,24 +569,8 @@ impl<O: AccountOs> AccountStore<O> {
                 if meta.file_type().is_symlink() {
                     return Err(err("symlink_rejected", "原版切换器锁文件禁止符号链接"));
                 }
-                let stale_threshold = if meta.len() == 0 {
-                    std::time::Duration::from_secs(30)
-                } else {
-                    std::time::Duration::from_secs(120)
-                };
-                let is_stale = meta
-                    .modified()
-                    .ok()
-                    .and_then(|mtime| std::time::SystemTime::now().duration_since(mtime).ok())
-                    .is_some_and(|age| age > stale_threshold);
-                if is_stale {
-                    if meta.is_file() {
-                        let _ = fs::remove_file(&lock_path);
-                    }
-                    false
-                } else {
-                    true
-                }
+                // Read-only observation: never delete the external switcher's lock file.
+                true
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(io(e)),
@@ -678,6 +662,14 @@ impl<O: AccountOs> AccountStore<O> {
                 && fs::symlink_metadata(&path)
                     .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
             {
+                // Never delete an orphaned backup directory that still holds encrypted archives;
+                // preserve it so a crashed reconcile/sync without a journal cannot permanently lose user data.
+                let has_archive = path.join("c0.dat").is_file()
+                    || path.join("m0.dat").is_file()
+                    || path.join("profile").is_dir();
+                if has_archive {
+                    continue;
+                }
                 let _ = fs::remove_dir_all(&path);
             }
         }
@@ -709,26 +701,12 @@ impl<O: AccountOs> AccountStore<O> {
     fn resolve_ownership_with_identity(
         &self,
         raw_state: AccountOwnershipState,
-        watch_current: Option<&str>,
-        active_reading: Option<&ClaudeLocalProfileReading>,
+        _watch_current: Option<&str>,
+        _active_reading: Option<&ClaudeLocalProfileReading>,
     ) -> AccountOwnershipState {
-        match raw_state {
-            AccountOwnershipState::SplitBrainConflict {
-                watch_current: Some(ref w),
-                legacy_current: Some(ref l),
-            } if w == l && self.active_positively_matches_stored_slot(w, active_reading) => {
-                AccountOwnershipState::AlignedCoexistence
-            }
-            AccountOwnershipState::UntrackedActiveMutation => {
-                if let Some(cur) = watch_current {
-                    if self.active_positively_matches_stored_slot(cur, active_reading) {
-                        return AccountOwnershipState::AlignedCoexistence;
-                    }
-                }
-                AccountOwnershipState::UntrackedActiveMutation
-            }
-            other => other,
-        }
+        // Keep SplitBrainConflict and UntrackedActiveMutation visible so external
+        // switcher changes are never silently washed into AlignedCoexistence.
+        raw_state
     }
 
     fn check_external_ownership(
@@ -1360,7 +1338,7 @@ impl<O: AccountOs> AccountStore<O> {
     /// Unbinds an archived Claude account slot (`"A"` or `"B"`) and its linked
     /// `SlotEnvironmentPassport` without ever modifying or signing out the user's
     /// currently active local Claude Desktop / CLI profile on disk.
-    pub fn unbind_slot(&self, target: &str) -> Result<Value> {
+    pub fn unbind_slot(&mut self, target: &str) -> Result<Value> {
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
@@ -1371,6 +1349,12 @@ impl<O: AccountOs> AccountStore<O> {
         self.sweep_orphan_account_staging_dirs();
         let current = self.state()?;
         let is_current = current.as_deref() == Some(target);
+        if is_current && self.os.claude_running()? {
+            return Err(err(
+                "claude_running",
+                "请先退出正在运行的 Claude，再解绑当前生效槽位",
+            ));
+        }
         let slot_dir = self.slot(target);
         self.storage.guarded(&slot_dir)?;
         let had_stored = self.has_stored_slot(target) || slot_dir.exists();
@@ -1637,7 +1621,10 @@ impl<O: AccountOs> AccountStore<O> {
         if target_stored && !allow_overwrite {
             let same_account = initial_reading
                 .as_ref()
-                .is_some_and(|r| r.login_state == "logged_in" && !self.active_differs_from_stored_slot(target, r));
+                .is_some_and(|r| {
+                    r.login_state == "logged_in"
+                        && self.active_positively_matches_stored_slot(target, Some(r))
+                });
             if !same_account {
                 return Err(err(
                     "account_slot_occupied",

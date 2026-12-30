@@ -74,14 +74,19 @@ enum AIProbePolicy {
         }
         let isReachableHTTP: (Int?) -> Bool = { code in
             guard let code else { return false }
-            return (200...399).contains(code) || code == 401 || code == 403
+            return (200...399).contains(code) || code == 401
         }
         let limited = result.endpoints.filter { $0.status == "responded" && ($0.httpStatus == 429 || ($0.httpStatus ?? 0) >= 500) }
         if !limited.isEmpty {
             return .init(state: .difference, title: "存在入口限流或服务异常", detail: "部分端点返回 429/5xx 响应，请核对下方端点列表。")
         }
+        let challenged = result.endpoints.filter { $0.status == "responded" && $0.httpStatus == 403 && $0.cfChallenge == true }
+        if !challenged.isEmpty {
+            return .init(state: .difference, title: "入口触发验证挑战 (403)", detail: "部分端点返回 Cloudflare 质询或访问限制，请检查出口 IP 纯净度。")
+        }
         let nonBenignErrors = result.errors.filter { err in
-            !(err.code == "http_status" && (err.message.contains("HTTP 403") || err.message.contains("HTTP 401") || err.message.contains("HTTP 3")))
+            guard err.code == "http_status" else { return true }
+            return !(err.message.contains("HTTP 401") || err.message.range(of: #"HTTP 3\d\d"#, options: .regularExpression) != nil)
         }
         let resolvedExitIP = [result.exitIP, result.claudeExitIP ?? "", result.gptExitIP ?? ""]
             .first(where: { LeakIPAddress($0)?.isPublic == true })
@@ -95,11 +100,11 @@ enum AIProbePolicy {
               LeakIPAddress(result.referenceIP)?.isPublic == true else {
             return incomplete(nonBenignErrors.first?.message ?? result.errors.first?.message ?? "出口或服务响应信息不完整，已保留有效观测。")
         }
-        let hasChallengeOr403 = result.endpoints.contains { $0.httpStatus == 403 }
+        let has403WithoutChallenge = result.endpoints.contains { $0.httpStatus == 403 && $0.cfChallenge != true }
         return .init(
             state: .matched,
             title: "全端点响应正常",
-            detail: hasChallengeOr403
+            detail: has403WithoutChallenge
                 ? "各公开诊断端点均已通过受控代理正常连通（无凭据请求返回 401/403 属正常可达响应）。"
                 : "Claude 与 ChatGPT / API 公开诊断入口均已通过受控代理正常响应。"
         )
@@ -112,7 +117,15 @@ private final class AIProbeRunner: @unchecked Sendable {
     private var cancelled = false
     func cancel() {
         lock.lock(); cancelled = true; let task = process; lock.unlock()
-        if task?.isRunning == true { task?.terminate() }
+        if let task, task.isRunning {
+            let pid = task.processIdentifier
+            task.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) {
+                if task.isRunning && pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
     }
     func run(_ service: AIService) -> AIProbeResult {
         guard let engine = Bundle.main.url(forResource: "watch-engine", withExtension: nil),
@@ -226,8 +239,10 @@ final class AIProbeStore: ObservableObject {
         guard runs[service] == id else { return }
         runs[service] = nil; runners[service] = nil; now = Date()
         set(.init(running: false, result: result, verdict: .idle), service)
-        onResult?(result)
         refresh(service)
+        if state(service).verdict.state != .incomplete {
+            onResult?(result)
+        }
     }
 
     private func refresh(_ service: AIService) {

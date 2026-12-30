@@ -415,6 +415,7 @@ fn status_receipt<R: ReadRunner>(
         .filter(|(slot, _physical, label, has_bundle, login_row)| {
             *has_bundle
                 || label.is_some()
+                || (current == Some(*slot) && !in_place_changed)
                 || (bundle_slot == Some(*slot) && active_auth.login_state == "logged_in")
                 || (*slot == Slot::A
                     && bundle_slot.is_none()

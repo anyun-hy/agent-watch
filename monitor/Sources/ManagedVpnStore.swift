@@ -702,6 +702,7 @@ final class ManagedVpnStore: ObservableObject {
     func saveAndSyncBuiltinService(url: String, token: String, label: String) async -> Bool {
         guard !isFixture else { return true }
         refreshGeneration &+= 1
+        guard !busy else { return false }
         busy = true
         errorMessage = nil
         defer { busy = false }
@@ -718,9 +719,9 @@ final class ManagedVpnStore: ObservableObject {
             let syncData = try await runCommand(["vpn", "service-sync", "--apply"])
             if let obj = try? JSONSerialization.jsonObject(with: syncData) as? [String: Any],
                let count = obj["count"] as? Int {
-                message = "自带 VPN 服务已同步，共获取 \(count) 个节点"
+                setStatusMessage("自带 VPN 服务已同步，共获取 \(count) 个节点", warning: false)
             } else {
-                message = "自带 VPN 服务已保存并同步"
+                setStatusMessage("自带 VPN 服务已保存并同步", warning: false)
             }
             await refresh()
             await onConfigurationPersisted?()
@@ -733,7 +734,7 @@ final class ManagedVpnStore: ObservableObject {
     }
 
     func syncBuiltinService() async {
-        guard !isFixture else { return }
+        guard !isFixture, !busy else { return }
         refreshGeneration &+= 1
         busy = true
         errorMessage = nil
@@ -742,9 +743,9 @@ final class ManagedVpnStore: ObservableObject {
             let syncData = try await runCommand(["vpn", "service-sync", "--apply"])
             if let obj = try? JSONSerialization.jsonObject(with: syncData) as? [String: Any],
                let count = obj["count"] as? Int {
-                message = "自带 VPN 服务同步完成（共 \(count) 个节点）"
+                setStatusMessage("自带 VPN 服务同步完成（共 \(count) 个节点）", warning: false)
             } else {
-                message = "自带 VPN 服务同步完成"
+                setStatusMessage("自带 VPN 服务同步完成", warning: false)
             }
             await refresh()
             await onConfigurationPersisted?()
@@ -755,14 +756,14 @@ final class ManagedVpnStore: ObservableObject {
     }
 
     func clearBuiltinService() async {
-        guard !isFixture else { return }
+        guard !isFixture, !busy else { return }
         refreshGeneration &+= 1
         busy = true
         errorMessage = nil
         defer { busy = false }
         do {
             let data = try await runCommand(["vpn", "service-clear", "--apply"])
-            message = extractMessage(from: data) ?? "已清除自带 VPN 服务配置"
+            setStatusMessage(extractMessage(from: data) ?? "已清除自带 VPN 服务配置", warning: false)
             await refresh()
             await onConfigurationPersisted?()
         } catch {

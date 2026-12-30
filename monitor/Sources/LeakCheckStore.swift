@@ -137,7 +137,7 @@ final class LeakCheckStore: ObservableObject {
         value.running = false
         if let reply = replies[kind], reply.item.validity == "network", reply.item.state == "ok",
            !code.contains("context_changed"), !code.contains("policy_changed"),
-           currentContext() == nil || currentContext() == reply.context {
+           currentContext() == reply.context {
             value.verdict = reply.item.verdict
             diagnostics[kind] = "后台采样异常：" + detail + " 已通过结果及原采样时间保留。"
             set(value, for: kind)
@@ -223,6 +223,9 @@ final class LeakCheckStore: ObservableObject {
     func ensureInitializationReceipt(_ kind: LeakKind, forceNew: Bool = false) async -> Bool {
         now = Date()
         if !forceNew && initializationReceiptIsCurrent(kind) { return true }
+        if forceNew && state(kind).running {
+            cancel(kind)
+        }
         if !state(kind).running { start(kind, force: forceNew) }
         await tasks[kind]?.value
         return initializationReceiptIsCurrent(kind)

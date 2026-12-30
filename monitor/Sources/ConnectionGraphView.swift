@@ -120,7 +120,12 @@ struct ConnectionGraphView: View {
         if hasDesktop { return "Antigravity" }
         return selectedProduct.graphDesktopTitle
     }
-    private var isPfKernelBackend: Bool { true }
+    private var isPfKernelBackend: Bool {
+        if let b = channelState?.backend, !b.isEmpty {
+            return b == "pf_kernel"
+        }
+        return true
+    }
     private var gatewayNodeTitle: String { "PF 内核双死锁" }
     private var targetServiceIdleTitle: String { selectedProduct.serverTitle }
     private var targetServiceIdleHost: String {
@@ -621,7 +626,9 @@ struct ConnectionGraphView: View {
                     Menu {
                         ForEach(platform) { group in
                             Button(group.name) {
-                                store.selectNetworkFlow(group.representative, product: selectedProduct)
+                                if let rep = group.representative {
+                                    store.selectNetworkFlow(rep, product: selectedProduct)
+                                }
                             }
                         }
                     } label: {
@@ -725,8 +732,9 @@ struct ConnectionGraphView: View {
 
     private var collapsedSummaryBar: some View {
         HStack(spacing: 10) {
+            let hasMismatch = proxyHasMismatch || nodeHasMismatch || (channelState?.hasUnmanagedMembers == true) || isVpnSupervisionDriftedOrMigrationNeeded
             Circle()
-                .fill(isGatewayBlocked ? p.red : (seatbeltInfraReady && proxyInfraOnline ? p.mint : p.amber))
+                .fill(isGatewayBlocked ? p.red : ((seatbeltInfraReady && proxyInfraOnline && !hasMismatch) ? p.mint : p.amber))
                 .frame(width: 7, height: 7)
             Text(collapsedPipelineSummary)
                 .font(WatchTypography.monoSmall)
