@@ -875,7 +875,7 @@ pub fn distill_bgp_topology(
         .to_string();
     let snapshot_date = if let Some(d) = requested_date.filter(|s| !s.trim().is_empty()) {
         d.trim().to_string()
-    } else if query_time.len() >= 10 {
+    } else if query_time.len() >= 10 && query_time.is_char_boundary(10) {
         query_time[..10].to_string()
     } else {
         String::new()

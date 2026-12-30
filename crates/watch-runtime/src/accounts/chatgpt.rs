@@ -394,15 +394,45 @@ fn status_receipt<R: ReadRunner>(
         None
     };
 
-    let accounts = Slot::ALL.map(|slot| {
-        let physical = selection.as_ref().map_or(slot, |s| s.physical_slot(slot));
-        let label = selection.as_ref().and_then(|s| s.label_at(slot));
-        let mut row = login::slot_info(
-            store,
-            physical,
-            current == Some(slot) && !in_place_changed,
-            login.unwrap_or_default(),
-        );
+    let slot_rows: Vec<(Slot, Slot, Option<&str>, bool, Value)> = Slot::ALL
+        .into_iter()
+        .map(|slot| {
+            let physical = selection.as_ref().map_or(slot, |s| s.physical_slot(slot));
+            let label = selection.as_ref().and_then(|s| s.label_at(slot));
+            let has_bundle = crate::accounts::chatgpt_bundle::has_saved_bundle(store, slot);
+            let login_row = login::slot_info(
+                store,
+                physical,
+                current == Some(slot) && !in_place_changed,
+                login.unwrap_or_default(),
+            );
+            (slot, physical, label, has_bundle, login_row)
+        })
+        .collect();
+
+    let occupied_labels: Vec<&'static str> = slot_rows
+        .iter()
+        .filter(|(slot, _physical, label, has_bundle, login_row)| {
+            *has_bundle
+                || label.is_some()
+                || (bundle_slot == Some(*slot) && active_auth.login_state == "logged_in")
+                || (*slot == Slot::A
+                    && bundle_slot.is_none()
+                    && !any_saved_legacy
+                    && active_auth.login_state == "logged_in")
+                || login_row["login_state"] == "logged_in"
+        })
+        .map(|(slot, _, _, _, _)| slot.label())
+        .collect();
+    let visible_slots: Vec<Slot> = agent_watch_core::account::dynamic_display_slots(occupied_labels)
+        .into_iter()
+        .filter_map(|label| Slot::parse(Some(label)).ok())
+        .collect();
+
+    let accounts: Vec<Value> = slot_rows
+        .into_iter()
+        .filter(|(slot, _, _, _, _)| visible_slots.contains(slot))
+        .map(|(slot, _physical, label, has_bundle, mut row)| {
         row["id"] = json!(slot);
         row["saved"] = json!(label.is_some());
         if label.is_some() {
@@ -410,7 +440,6 @@ fn status_receipt<R: ReadRunner>(
         }
         row["account_label"] = json!(label);
 
-        let has_bundle = crate::accounts::chatgpt_bundle::has_saved_bundle(store, slot);
         let meta = crate::accounts::chatgpt_bundle::read_bundle_metadata(store, slot);
         if has_bundle {
             let is_cur = bundle_slot == Some(slot) && !in_place_changed;
@@ -492,7 +521,8 @@ fn status_receipt<R: ReadRunner>(
             slot.label(),
         ));
         row
-    });
+    })
+    .collect();
     let (app_version, build_version) = {
         let snapshot = crate::target_discovery::DiscoveryHandle::for_home(&store.paths.home)
             .refresh(runner, crate::native::now());

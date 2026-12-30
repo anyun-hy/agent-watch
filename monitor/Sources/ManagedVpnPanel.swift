@@ -78,6 +78,7 @@ struct VpnNodesPage: View {
         VStack(alignment: .leading, spacing: 12) {
             pageHeader
             inactiveModePreviewStrip
+            vpnForwardPathStrip
 
             if !store.message.isEmpty {
                 HStack(alignment: .center, spacing: 10) {
@@ -214,6 +215,103 @@ struct VpnNodesPage: View {
                 modeSegmentedControl
             }
         }
+    }
+
+    private var vpnForwardPathStrip: some View {
+        let isManaged = store.mode == .managed
+        let managedRunning = store.runtime?.state == "running"
+        let guardPaused = switcher.isSavedGuardPaused
+        let guardHealthy = switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let pfActive = !guardPaused && guardHealthy
+        let pfLabel = guardPaused ? "已暂停解除" : (guardHealthy ? "保护就绪" : "待核对")
+        let tunnelTitle = isManaged ? "内置隧道" : (store.externalController?.client_label?.isEmpty == false ? (store.externalController?.client_label ?? "外部代理") : "外部代理")
+        let tunnelDetail: String = {
+            if isManaged {
+                let name = store.selectedNode?.cleanDisplayName ?? store.runtime?.node_name ?? "未选节点"
+                return managedRunning ? name : "\(name) (未启动)"
+            }
+            if let portMode = store.externalController?.current_mode, !portMode.isEmpty {
+                return portMode.uppercased()
+            }
+            return switcher.currentEnvironment?.display_facts?.local?.tag?.api?.mode?.uppercased() ?? "等待采样"
+        }()
+        let envHistorical = switcher.currentEnvironmentIsHistorical
+        let rawExitIP = switcher.currentEnvironment?.egress_reference?.ip
+        let exitIP: String = {
+            guard let rawExitIP, !rawExitIP.isEmpty else { return "待取得" }
+            return envHistorical ? "\(rawExitIP) (历史)" : rawExitIP
+        }()
+        let exitNode: String = {
+            if isManaged {
+                return store.selectedNode?.cleanDisplayName ?? "独立节点"
+            }
+            return liveExternalActiveNode ?? "外部节点"
+        }()
+        let bgColors: [Color] = p.dark
+            ? [Color(red: 0.08, green: 0.13, blue: 0.21), Color(red: 0.10, green: 0.16, blue: 0.24)]
+            : [p.blue.opacity(0.06), p.elevated.opacity(0.85)]
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(tr("当前转发路径"))
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(p.text)
+                Badge(text: isManaged ? "独立内置隧道" : "外部 VPN", color: isManaged ? (managedRunning ? p.mint : p.amber) : p.blue)
+                Spacer(minLength: 6)
+                Text(tr(guardPaused ? "保护已暂停" : (pfActive ? "PF 双锚点保护中" : "PF 状态待核对")))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(pfActive ? p.mint : p.amber)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    vpnPathNode(title: "本机接口", detail: isManaged ? (managedRunning ? "Root TUN" : "隧道未运行") : (store.externalController?.tun_enabled == true ? "TUN 已开启" : "系统接口"), accent: p.secondary)
+                    Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(pfActive ? p.mint : p.amber)
+                    vpnPathNode(title: "PF 双锚点", detail: pfLabel, accent: pfActive ? p.mint : p.amber)
+                    Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(p.blue)
+                    vpnPathNode(title: tunnelTitle, detail: tunnelDetail, accent: p.blue)
+                    Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(envHistorical ? p.amber : p.mint)
+                    vpnPathNode(title: exitNode, detail: exitIP, accent: envHistorical ? p.amber : p.mint)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        vpnPathNode(title: "本机接口", detail: isManaged ? (managedRunning ? "Root TUN" : "隧道未运行") : (store.externalController?.tun_enabled == true ? "TUN 已开启" : "系统接口"), accent: p.secondary)
+                        vpnPathNode(title: "PF 双锚点", detail: pfLabel, accent: pfActive ? p.mint : p.amber)
+                    }
+                    HStack(spacing: 6) {
+                        vpnPathNode(title: tunnelTitle, detail: tunnelDetail, accent: p.blue)
+                        vpnPathNode(title: exitNode, detail: exitIP, accent: envHistorical ? p.amber : p.mint)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            LinearGradient(colors: bgColors, startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(p.border, lineWidth: 0.75)
+        )
+    }
+
+    private func vpnPathNode(title: String, detail: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(tr(title))
+                .font(WatchTypography.smallStrong)
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+            Text(detail)
+                .font(WatchTypography.monoMicro)
+                .foregroundStyle(accent == p.secondary ? p.secondary : accent)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(p.surface.opacity(p.dark ? 0.65 : 0.90), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(accent.opacity(0.26), lineWidth: 0.6))
     }
 
     private var modeSegmentedControl: some View {

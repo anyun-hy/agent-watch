@@ -553,7 +553,7 @@ fn sync_pf_anchors_via_broker_inner(
             now,
         )?;
 
-    if prereq_err.as_deref() == Some("pf_external_core_not_root")
+    if prereq_err.is_some()
         && !strict_require_tunnel
         && !has_live_supervised_ai_processes(store)
     {

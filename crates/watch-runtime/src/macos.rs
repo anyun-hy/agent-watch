@@ -1933,25 +1933,26 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     json!({"number":asn,"organization":organization,"source":asn_source});
                 if let Some(receipt) = asn_receipt {
                     asn_value["queried_at"] = json!(receipt.finished_at);
-                    let number = asn.unwrap();
-                    if !egress_via_broker {
-                        let registration = network.ripe_asn(number);
-                        if let Some(country) =
-                            crate::network_client::ripe_registered_country(&registration, number)
-                        {
-                            asn_value["registered_country"] = json!(country);
-                            asn_value["registered_queried_at"] = json!(registration.finished_at);
-                            asn_value["result_time"] = json!(registration
-                                .data
-                                .as_ref()
-                                .and_then(|v| v.pointer("/data/result_time"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .chars()
-                                .take(80)
-                                .collect::<String>());
-                        } else {
-                            query_errors["asn"] = json!({"source":"RIPEstat ASN","message":registration.error.unwrap_or_else(||"ASN 注册国家没有返回完整结果".into())});
+                    if let Some(number) = asn {
+                        if !egress_via_broker {
+                            let registration = network.ripe_asn(number);
+                            if let Some(country) =
+                                crate::network_client::ripe_registered_country(&registration, number)
+                            {
+                                asn_value["registered_country"] = json!(country);
+                                asn_value["registered_queried_at"] = json!(registration.finished_at);
+                                asn_value["result_time"] = json!(registration
+                                    .data
+                                    .as_ref()
+                                    .and_then(|v| v.pointer("/data/result_time"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(80)
+                                    .collect::<String>());
+                            } else {
+                                query_errors["asn"] = json!({"source":"RIPEstat ASN","message":registration.error.unwrap_or_else(||"ASN 注册国家没有返回完整结果".into())});
+                            }
                         }
                     }
                 }
@@ -1966,27 +1967,28 @@ impl<R: ReadRunner, T: Transport, M: Mutator> Macos<R, T, M> {
                     }
                 }
                 if let Some(ai_trace_handle) = ai_trace_task {
-                    let ai_receipt = ai_trace_handle.join().unwrap();
-                    if ai_receipt.status == "complete" && !ip.is_empty() {
-                        if let Some(parsed) =
-                            agent_watch_core::ip_intel::parse_cloudflare_trace(&ai_receipt.raw)
-                        {
-                            if let Some(ai_ip) =
-                                agent_watch_core::network::public_unicast(&parsed.ip)
+                    if let Ok(ai_receipt) = ai_trace_handle.join() {
+                        if ai_receipt.status == "complete" && !ip.is_empty() {
+                            if let Some(parsed) =
+                                agent_watch_core::ip_intel::parse_cloudflare_trace(&ai_receipt.raw)
                             {
-                                if ai_ip != ip {
-                                    query_errors["egress_consistency"] = json!({
-                                        "source": ai_receipt.source_url,
-                                        "message": format!("规则模式下目标 AI 域名实测出口 ({ai_ip}) 与主探测出口 ({ip}) 不一致")
-                                    });
+                                if let Some(ai_ip) =
+                                    agent_watch_core::network::public_unicast(&parsed.ip)
+                                {
+                                    if ai_ip != ip {
+                                        query_errors["egress_consistency"] = json!({
+                                            "source": ai_receipt.source_url,
+                                            "message": format!("规则模式下目标 AI 域名实测出口 ({ai_ip}) 与主探测出口 ({ip}) 不一致")
+                                        });
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                let services = claude_task.map(|(h, a)| (h.join().unwrap(), a.join().unwrap()));
-                let openai_services = openai_task.map(|(h, a)| (h.join().unwrap(), a.join().unwrap()));
-                let fresh_stun = stun_task.map(|s| s.join().unwrap());
+                let services = claude_task.and_then(|(h, a)| Some((h.join().ok()?, a.join().ok()?)));
+                let openai_services = openai_task.and_then(|(h, a)| Some((h.join().ok()?, a.join().ok()?)));
+                let fresh_stun = stun_task.and_then(|s| s.join().ok());
                 (
                     egress,
                     services,

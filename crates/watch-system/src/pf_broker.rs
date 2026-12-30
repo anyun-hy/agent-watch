@@ -275,7 +275,18 @@ impl PfBrokerController {
             Err(p) => p.into_inner(),
         };
         if guard.release_pending {
-            let _ = self.release_locked(&mut guard);
+            static LAST_RELEASE_RETRY: Mutex<Option<Instant>> = Mutex::new(None);
+            let should_retry = {
+                let mut last = LAST_RELEASE_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+                let due = last.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
+                if due {
+                    *last = Some(now);
+                }
+                due
+            };
+            if should_retry {
+                let _ = self.release_locked(&mut guard);
+            }
             return;
         }
         if !guard.armed {
@@ -400,6 +411,11 @@ impl PfBrokerController {
                     }
                 }
 
+                let prev_cutoff_rules = if was_armed {
+                    read_anchor_rules(PF_CUTOFF_ANCHOR).ok()
+                } else {
+                    None
+                };
                 let cutoff_res = if cutoff_rules.trim().is_empty() {
                     flush_anchor(PF_CUTOFF_ANCHOR)
                 } else {
@@ -420,6 +436,12 @@ impl PfBrokerController {
                 if let Err(err) = load_anchor(PF_NIC_ANCHOR, &nic_rules) {
                     if !was_armed {
                         let _ = self.release_locked(&mut guard);
+                    } else if let Some(ref prev) = prev_cutoff_rules {
+                        let _ = if prev.trim().is_empty() {
+                            flush_anchor(PF_CUTOFF_ANCHOR)
+                        } else {
+                            load_anchor(PF_CUTOFF_ANCHOR, prev)
+                        };
                     }
                     return GatewayPfResponse {
                         ok: false,
@@ -439,7 +461,9 @@ impl PfBrokerController {
                     guard.owner = Some(peer.clone());
                     guard.owner_exit_detected_at = None;
                 }
-                guard.last_renewed = Some(Instant::now());
+                if claim_lease || !was_armed || guard.owner.is_some() {
+                    guard.last_renewed = Some(Instant::now());
+                }
                 let _ = self.persist_lease(&guard);
 
                 let live_cutoff_sr = read_anchor_rules(PF_CUTOFF_ANCHOR).unwrap_or_default();

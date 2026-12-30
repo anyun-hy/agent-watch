@@ -68,6 +68,36 @@ struct AntigravityAccountPanel: View {
         }
     }
 
+    private var occupiedSlots: [AntigravitySlotCardItem] {
+        resolvedSlots.filter(\.stored)
+    }
+
+    private var nextAddSlot: AntigravitySlotCardItem {
+        if let existing = resolvedSlots.first(where: { !$0.stored }) {
+            return existing
+        }
+        let letter = AntigravityAccountItem.indexToLetter(occupiedSlots.count)
+        return AntigravitySlotCardItem(
+            slot: letter,
+            accountID: letter,
+            stored: false,
+            current: false,
+            email: "",
+            name: nil,
+            notes: nil,
+            plan_type: nil,
+            unified_oauth: false,
+            missing_desktop_scope: false,
+            project_id: nil,
+            is_gcp_tos: nil,
+            device_id_short: "",
+            source: "",
+            created_at: 0,
+            last_switched_at: nil,
+            slot_passport: nil
+        )
+    }
+
     private var isAntigravityAppRunning: Bool {
         if let pres = presence ?? monitor?.desktopPresence,
            pres.contains(bundle: "com.google.antigravity") {
@@ -211,7 +241,7 @@ struct AntigravityAccountPanel: View {
                     ],
                     spacing: 12
                 ) {
-                    ForEach(resolvedSlots) { item in
+                    ForEach(occupiedSlots) { item in
                         AntigravitySlotCard(
                             slot: item,
                             activeSlotLetter: state?.activeSlotLetter,
@@ -353,6 +383,71 @@ struct AntigravityAccountPanel: View {
                             }
                         )
                     }
+
+                    // Compact "+" add-account card: strictly appends to a new empty slot, never overwrites existing ones.
+                    let addSlot = nextAddSlot
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(p.blue)
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(tr("添加账号"))
+                                    .font(WatchTypography.bodyStrong)
+                                    .foregroundStyle(p.text)
+                                Text(tr("仅新增至空闲槽位 \(addSlot.slot)，不会覆盖已有账号"))
+                                    .font(WatchTypography.small)
+                                    .foregroundStyle(p.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        HStack(spacing: 6) {
+                            Button {
+                                Task {
+                                    await ensureAccountSettingsReady(store)
+                                    oauthLoginSlot = addSlot
+                                }
+                            } label: {
+                                Label(tr("授权登录"), systemImage: "person.badge.key")
+                                    .font(WatchTypography.captionStrong)
+                            }
+                            .buttonStyle(WatchSoftAccentButtonStyle(p: p))
+                            .disabled(isCardBusy)
+
+                            Button {
+                                let req = CockpitLaunchRequest.antigravity(client: .desktop, slot: addSlot.slot, isFreshLogin: true)
+                                if isAnyFamilyUnmanaged {
+                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: nil) }
+                                } else {
+                                    triggerLaunchRequest(req)
+                                }
+                            } label: {
+                                Label(tr("登新号"), systemImage: "plus")
+                                    .font(WatchTypography.small.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isCardBusy)
+
+                            Button {
+                                showTokenImportSheet = true
+                            } label: {
+                                Text(tr("导入 Token…"))
+                                    .font(WatchTypography.small.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isCardBusy)
+                        }
+                    }
+                    .padding(13)
+                    .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+                    .background(p.elevated.opacity(p.dark ? 0.36 : 0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(p.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                    )
                 }
             }
         }

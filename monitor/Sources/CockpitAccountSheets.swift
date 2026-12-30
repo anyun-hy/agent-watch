@@ -561,7 +561,13 @@ struct UnifiedProductAccountCard: View {
                 importableLegacyBanner
                 expiredTokenBanner
 
-                if let state = accountState, !state.accounts.isEmpty {
+                if let state = accountState {
+                    let occupiedSlots = state.accounts.filter {
+                        $0.stored || $0.saved == true || $0.profile_state == "active_unarchived" || $0.current
+                    }
+                    let nextFreeSlotID = SwitcherStore.validAccountSlots.first { id in
+                        !occupiedSlots.contains(where: { $0.id == id })
+                    }
                     LazyVGrid(
                         columns: [
                             GridItem(.flexible(), spacing: 12, alignment: .top),
@@ -569,7 +575,7 @@ struct UnifiedProductAccountCard: View {
                         ],
                         spacing: 12
                     ) {
-                        ForEach(state.accounts) { slot in
+                        ForEach(occupiedSlots) { slot in
                             CockpitSlotCard(
                                 product: product,
                                 desktopBrandName: desktopBrandName,
@@ -658,6 +664,63 @@ struct UnifiedProductAccountCard: View {
                                 }
                             )
                         }
+
+                        // Compact "+" add-account card: strictly appends to a new empty slot, never overwrites existing ones.
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(nextFreeSlotID == nil ? p.secondary : p.blue)
+                                VStack(alignment: .leading, spacing: 1.5) {
+                                    Text(tr(nextFreeSlotID == nil ? "已达槽位上限（4 个）" : "添加账号"))
+                                        .font(WatchTypography.bodyStrong)
+                                        .foregroundStyle(p.text)
+                                    Text(tr(nextFreeSlotID.map { "仅新增至空闲槽位 \($0)，不会覆盖已有账号" } ?? "请先解绑不用的账号后再添加"))
+                                        .font(WatchTypography.small)
+                                        .foregroundStyle(p.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            if let freeSlot = nextFreeSlotID {
+                                HStack(spacing: 6) {
+                                    Button {
+                                        let req = CockpitLaunchRequest.switchAndLaunch(product, slot: freeSlot, isFreshLogin: true)
+                                        if isDesktopRunningUnprotected {
+                                            Task { await quitUnmanagedAndTriggerLaunch(req) }
+                                        } else {
+                                            triggerLaunchRequest(req)
+                                        }
+                                    } label: {
+                                        Label(tr("登新号"), systemImage: "plus")
+                                            .font(WatchTypography.captionStrong)
+                                    }
+                                    .buttonStyle(WatchSoftAccentButtonStyle(p: p))
+                                    .disabled(isCardBusy || store.busy || fastLaunching)
+
+                                    Button {
+                                        Task {
+                                            await ensureAccountSettingsReady(store)
+                                            await store.launchControlledBrowser(product: product, slot: freeSlot)
+                                            monitor?.refresh(manual: true)
+                                        }
+                                    } label: {
+                                        Label(tr("隔离网页"), systemImage: "globe")
+                                            .font(WatchTypography.small.weight(.medium))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(isCardBusy || store.busy)
+                                }
+                            }
+                        }
+                        .padding(13)
+                        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+                        .background(p.elevated.opacity(p.dark ? 0.36 : 0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(p.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                        )
                     }
                 } else {
                     Text(tr(product == .openAI

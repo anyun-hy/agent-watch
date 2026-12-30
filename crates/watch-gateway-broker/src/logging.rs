@@ -90,7 +90,7 @@ fn emit_at(path: &Path, uid: u32, body: &[u8], limit: u64) -> io::Result<()> {
     let active = path.join(FILE);
     if let Ok(meta) = fs::symlink_metadata(&active) {
         check(&active, uid, false)?;
-        if meta.len() + body.len() as u64 + 1 > limit {
+        if meta.len().saturating_add(body.len() as u64).saturating_add(1) > limit {
             let oldest = path.join(format!("{FILE}.{ROTATIONS}"));
             if oldest.exists() {
                 check(&oldest, uid, false)?;

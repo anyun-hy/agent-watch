@@ -727,6 +727,11 @@ impl LocalTunnelEnforcer {
         }
     }
 
+    fn pf_broker_sync_lock() -> &'static std::sync::Mutex<()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        &LOCK
+    }
+
     /// Deterministically disarms XNU Kernel PF anchors, unfreezes all managed account
     /// slot directories, and transitions the executor out of armed interception when
     /// user protection (`enabled` or `guard_enabled`) is toggled off.
@@ -735,6 +740,9 @@ impl LocalTunnelEnforcer {
         store: &crate::storage::StateStore,
         now: f64,
     ) -> Result<()> {
+        let _pf_serial = Self::pf_broker_sync_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         {
             let mut guard = self.lock()?;
             let now = guard.execution_now(|| now);
@@ -774,6 +782,9 @@ impl LocalTunnelEnforcer {
         claim_lease: bool,
         now: f64,
     ) -> Result<bool> {
+        let _pf_serial = Self::pf_broker_sync_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let desired_cutoff = {
             let mut guard = self.lock()?;
             Self::desired_pf_cutoff_locked(&mut guard)
@@ -914,6 +925,9 @@ impl LocalTunnelEnforcer {
     }
 
     fn sync_pf_cutoff_if_needed(&self, now: f64) {
+        let Ok(_pf_serial) = Self::pf_broker_sync_lock().try_lock() else {
+            return;
+        };
         let current_route_utun = crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces()
             .ok()
             .and_then(|(u, _)| u);
@@ -949,7 +963,7 @@ impl LocalTunnelEnforcer {
         .and_then(|cfg| crate::pf_enforcer::sync_pf_anchors_via_broker(&store, &cfg, desired, false, now));
 
         if let Ok(mut guard) = self.lock() {
-            if guard.backend == NetworkBackendKind::PfKernel {
+            if guard.backend == NetworkBackendKind::PfKernel && guard.pf_broker_managed {
                 match sync_outcome {
                     Ok(receipt) => {
                         guard.pf_kernel_ready = receipt.armed;

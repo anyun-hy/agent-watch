@@ -12,6 +12,7 @@ struct NetworkPanoramaPage: View {
     @ObservedObject var leakChecks: LeakCheckStore
     let p: Palette
     var embedded: Bool = false
+    var middleHeroSection: (() -> AnyView)? = nil
     var systemMatrixContent: (() -> AnyView)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -85,6 +86,9 @@ struct NetworkPanoramaPage: View {
                 claudeSafetyVerdictBanner
             }
             executiveKpiStrip
+            if let middleHeroSection {
+                middleHeroSection()
+            }
             if embedded {
                 embeddedForensicsWorkbench
             } else {
@@ -622,8 +626,9 @@ struct NetworkPanoramaPage: View {
                     if let s = scoreVal { return "\(s) / 100 · \(report?.score?.label ?? "")" }
                     return ipIntel.isRunning ? "正在评估…" : "待扫描"
                 }()
-                kpiCard(
-                    index: "01 · 出口纯净度",
+                let isCustomLookup = ipIntel.customQueryIP.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            kpiCard(
+                    index: isCustomLookup ? "01 · 出口纯净度 (自定义)" : "01 · 出口纯净度",
                     title: purityTitle,
                     subtitle: fallbackPuritySubtitle,
                     symbol: "shield.lefthalf.filled.badge.checkmark",

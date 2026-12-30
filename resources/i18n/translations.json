@@ -35556,6 +35556,234 @@
       "en": "Updated account note and plan badge.",
       "ja": "アカウントのメモとプランラベルを更新しました。",
       "ko": "계정 메모와 플랜 배지를 업데이트했습니다."
+    },
+    "当前转发路径": {
+      "zh-Hant": "目前轉發路徑",
+      "en": "Active Forward Path",
+      "ja": "現在の転送経路",
+      "ko": "현재 전달 경로"
+    },
+    "PF 双锚点保护中": {
+      "zh-Hant": "PF 雙錨點保護中",
+      "en": "PF Dual-Anchor Active",
+      "ja": "PF デュアルアンカー保護中",
+      "ko": "PF 이중 앵커 보호 중"
+    },
+    "工作区": {
+      "zh-Hant": "工作區",
+      "en": "Workspace",
+      "ja": "ワークスペース",
+      "ko": "작업 공간"
+    },
+    "系统控制": {
+      "zh-Hant": "系統控制",
+      "en": "System",
+      "ja": "システム制御",
+      "ko": "시스템 제어"
+    },
+    "PF 双锚点": {
+      "zh-Hant": "PF 雙錨點",
+      "en": "PF Dual-Anchor",
+      "ja": "PF デュアルアンカー",
+      "ko": "PF 이중 앵커"
+    },
+    "待处理": {
+      "zh-Hant": "待處理",
+      "en": "Needs Attention",
+      "ja": "要対応",
+      "ko": "조치 필요"
+    },
+    "环境核验": {
+      "zh-Hant": "環境核驗",
+      "en": "Environment Checks",
+      "ja": "環境検証",
+      "ko": "환경 검증"
+    },
+    "查看核验矩阵": {
+      "zh-Hant": "查看核驗矩陣",
+      "en": "View Matrix",
+      "ja": "検証マトリクスを表示",
+      "ko": "검증 매트릭스 보기"
+    },
+    "实时连接路径": {
+      "zh-Hant": "即時連線路徑",
+      "en": "Live Connection Path",
+      "ja": "リアルタイム接続経路",
+      "ko": "실시간 연결 경로"
+    },
+    "01 · 出口纯净度 (自定义)": {
+      "zh-Hant": "01 · 出口純淨度 (自訂)",
+      "en": "01 · Egress Purity (Custom)",
+      "ja": "01 · 出口純度 (カスタム)",
+      "ko": "01 · 출구 순도 (사용자 지정)"
+    },
+    "已暂停解除": {
+      "zh-Hant": "已暫停解除",
+      "en": "Paused & Released",
+      "ja": "一時停止・解除済み",
+      "ko": "일시 중지 및 해제됨"
+    },
+    "双锚点已加载": {
+      "zh-Hant": "雙錨點已載入",
+      "en": "Dual-Anchor Loaded",
+      "ja": "デュアルアンカー読込済",
+      "ko": "이중 앵커 로드됨"
+    },
+    "本机接口": {
+      "zh-Hant": "本機介面",
+      "en": "Local Interface",
+      "ja": "ローカル IF",
+      "ko": "로컬 인터페이스"
+    },
+    "远端目标": {
+      "zh-Hant": "遠端目標",
+      "en": "Remote Targets",
+      "ja": "リモート宛先",
+      "ko": "원격 대상"
+    },
+    "添加账号": {
+      "zh-Hant": "新增帳號",
+      "en": "Add Account",
+      "ja": "アカウントを追加",
+      "ko": "계정 추가"
+    },
+    "已达槽位上限（4 个）": {
+      "zh-Hant": "已達槽位上限（4 個）",
+      "en": "Slot Limit Reached (4)",
+      "ja": "スロット上限に達しました（4 件）",
+      "ko": "슬롯 한도에 도달함 (4개)"
+    },
+    "请先解绑不用的账号后再添加": {
+      "zh-Hant": "請先解綁不用的帳號後再新增",
+      "en": "Unbind an unused account before adding another",
+      "ja": "追加する前に不要なアカウントを解除してください",
+      "ko": "추가하기 전에 사용하지 않는 계정을 해제하세요"
+    },
+    "登新号": {
+      "zh-Hant": "登新帳",
+      "en": "Sign In New",
+      "ja": "新規ログイン",
+      "ko": "새 계정 로그인"
+    },
+    "隔离网页": {
+      "zh-Hant": "隔離網頁",
+      "en": "Isolated Web",
+      "ja": "分離ウェブ",
+      "ko": "격리 웹"
+    },
+    "查看完整拓扑": {
+      "zh-Hant": "查看完整拓撲",
+      "en": "View Full Topology",
+      "ja": "完全なトポロジを表示",
+      "ko": "전체 토폴로지 보기"
+    },
+    "PF 内核保护": {
+      "zh-Hant": "PF 核心保護",
+      "en": "PF Kernel Guard",
+      "ja": "PF カーネル保護",
+      "ko": "PF 커널 보호"
+    },
+    "内置隧道": {
+      "zh-Hant": "內建隧道",
+      "en": "Built-in Tunnel",
+      "ja": "内蔵トンネル",
+      "ko": "내장 터널"
+    },
+    "代理入口": {
+      "zh-Hant": "代理入口",
+      "en": "Proxy Ingress",
+      "ja": "プロキシ入口",
+      "ko": "프록시 진입점"
+    },
+    "实测出口": {
+      "zh-Hant": "實測出口",
+      "en": "Observed Egress",
+      "ja": "実測出口",
+      "ko": "실측 출구"
+    },
+    "待核对": {
+      "zh-Hant": "待核對",
+      "en": "Pending Check",
+      "ja": "確認待ち",
+      "ko": "확인 대기"
+    },
+    "待取得": {
+      "zh-Hant": "待取得",
+      "en": "Pending",
+      "ja": "取得待ち",
+      "ko": "가져오는 중"
+    },
+    "外部代理": {
+      "zh-Hant": "外部代理",
+      "en": "External Proxy",
+      "ja": "外部プロキシ",
+      "ko": "외부 프록시"
+    },
+    "独立节点": {
+      "zh-Hant": "獨立節點",
+      "en": "Managed Node",
+      "ja": "独立ノード",
+      "ko": "독립 노드"
+    },
+    "外部节点": {
+      "zh-Hant": "外部節點",
+      "en": "External Node",
+      "ja": "外部ノード",
+      "ko": "외부 노드"
+    },
+    "TUN 已开启": {
+      "zh-Hant": "TUN 已開啟",
+      "en": "TUN Enabled",
+      "ja": "TUN 有効",
+      "ko": "TUN 켜짐"
+    },
+    "系统接口": {
+      "zh-Hant": "系統介面",
+      "en": "System IF",
+      "ja": "システム IF",
+      "ko": "시스템 인터페이스"
+    },
+    "隧道未运行": {
+      "zh-Hant": "隧道未執行",
+      "en": "Tunnel Stopped",
+      "ja": "トンネル停止中",
+      "ko": "터널 중지됨"
+    },
+    "PF 状态待核对": {
+      "zh-Hant": "PF 狀態待核對",
+      "en": "PF Status Pending",
+      "ja": "PF 状態確認待ち",
+      "ko": "PF 상태 확인 대기"
+    },
+    "PF 内核状态待核验": {
+      "zh-Hant": "PF 核心狀態待核驗",
+      "en": "PF Kernel Verification Pending",
+      "ja": "PF カーネル状態検証待ち",
+      "ko": "PF 커널 상태 검증 대기"
+    },
+    "守护待核验": {
+      "zh-Hant": "守護待核驗",
+      "en": "Guard Pending",
+      "ja": "ガード検証待ち",
+      "ko": "가드 검증 대기"
+    },
+    "需留意": {
+      "zh-Hant": "需留意",
+      "en": "Watch",
+      "ja": "要注意",
+      "ko": "주의"
+    },
+    "警告": {
+      "zh-Hant": "警告",
+      "en": "Warning",
+      "ja": "警告",
+      "ko": "경고"
+    },
+    "查看 IP 深度画像": {
+      "zh-Hant": "查看 IP 深度畫像",
+      "en": "View IP Profile",
+      "ja": "IP 詳細プロファイルを表示",
+      "ko": "IP 상세 프로필 보기"
     }
   },
   "templates": [
@@ -43388,6 +43616,38 @@
       "en": "Verify {0} configured slot credential rotation, dual-client sync, device fingerprint isolation, and PF kernel protection",
       "ja": "{0} の設定済みスロットの認証情報ローテーション、双方向同期、デバイス指紋分離、PF カーネル保護を検証",
       "ko": "{0} 구성 슬롯 자격 증명 순환, 양방향 동기화, 기기 지문 분리 및 PF 커널 보호 검증"
+    },
+    {
+      "zh": "{0} 个账号",
+      "zh-Hant": "{0} 個帳號",
+      "en": "{0} Accounts",
+      "ja": "{0} 件のアカウント",
+      "ko": "계정 {0}개",
+      "swift_interp": true
+    },
+    {
+      "zh": "仅新增至空闲槽位 {0}，不会覆盖已有账号",
+      "zh-Hant": "僅新增至空閒槽位 {0}，不會覆蓋已有帳號",
+      "en": "Adds to free Slot {0} only; never overwrites existing accounts",
+      "ja": "空きスロット {0} にのみ追加（既存アカウントは上書きしません）",
+      "ko": "빈 슬롯 {0}에만 추가하며 기존 계정을 덮어쓰지 않음",
+      "swift_interp": true
+    },
+    {
+      "zh": "{0} 进程 · {1} 流",
+      "zh-Hant": "{0} 行程 · {1} 連線",
+      "en": "{0} Procs · {1} Flows",
+      "ja": "{0} プロセス · {1} フロー",
+      "ko": "프로세스 {0} · 플로우 {1}",
+      "swift_interp": false
+    },
+    {
+      "zh": "{0} 个域名",
+      "zh-Hant": "{0} 個網域",
+      "en": "{0} Domains",
+      "ja": "{0} ドメイン",
+      "ko": "도메인 {0}개",
+      "swift_interp": false
     }
   ]
 }

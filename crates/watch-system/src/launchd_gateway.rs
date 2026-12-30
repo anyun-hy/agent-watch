@@ -904,6 +904,8 @@ pub fn run_gateway_broker_until_stopped(
         let probe_in_flight = std::sync::atomic::AtomicUsize::new(0);
         let emergency_in_flight = std::sync::atomic::AtomicUsize::new(0);
         let mut last_vault_ok_log: Option<std::time::Instant> = None;
+        let mut last_pf_ok_log: Option<std::time::Instant> = None;
+        let mut last_tun_ok_log: Option<std::time::Instant> = None;
         std::thread::scope(|scope| -> io::Result<()> {
             while !stop.load(std::sync::atomic::Ordering::Acquire) {
                 let mut pfd = libc::pollfd {
@@ -960,7 +962,7 @@ pub fn run_gateway_broker_until_stopped(
                 let mut success_reason = "descriptors_transferred";
                 let mut failure_reason = "peer_identity_rejected";
                 let result = (|| {
-                    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
                     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
                     let peer = platform::verify_peer(&stream, config.engine_uid, &config.engine_executable, &config.engine_sha256, &config.engine_cdhash)?;
                     failure_reason = "handoff_protocol_rejected";
@@ -1282,14 +1284,17 @@ pub fn run_gateway_broker_until_stopped(
                 })();
                 events(match result {
                     Ok(()) => {
-                        let skip_noisy_vault_ok = operation == "vault_custody"
-                            && last_vault_ok_log
-                                .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
-                        if skip_noisy_vault_ok {
-                            continue;
-                        }
-                        if operation == "vault_custody" {
-                            last_vault_ok_log = Some(std::time::Instant::now());
+                        let slot = match operation {
+                            "vault_custody" => Some(&mut last_vault_ok_log),
+                            "pf_control" => Some(&mut last_pf_ok_log),
+                            "tun_control" => Some(&mut last_tun_ok_log),
+                            _ => None,
+                        };
+                        if let Some(last_seen) = slot {
+                            if last_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+                                continue;
+                            }
+                            *last_seen = Some(std::time::Instant::now());
                         }
                         GatewayBrokerEvent {
                             operation,

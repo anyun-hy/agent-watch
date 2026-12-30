@@ -571,32 +571,30 @@ struct MonitorView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(tr("核心工作区"))
+                        Text(tr("工作区"))
                             .font(WatchTypography.smallStrong)
                             .foregroundStyle(p.tertiary)
                             .padding(.horizontal, 10)
                             .padding(.bottom, 2)
-                        ForEach(Page.primaryPages, id: \.self) { page in
+                        ForEach([Page.environment, .switcher, .vpn, .network], id: \.self) { page in
                             navRow(page)
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(tr("工程控制与可观测"))
+                        Text(tr("系统控制"))
                             .font(WatchTypography.smallStrong)
                             .foregroundStyle(p.tertiary)
                             .padding(.horizontal, 10)
                             .padding(.bottom, 2)
-                        ForEach(Page.monitorPages, id: \.self) { page in
-                            navRow(page)
-                        }
+                        navRow(.protection)
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
             }
             .onMoveCommand { direction in
-                let pages = Page.sidebarPages
+                let pages: [Page] = [.environment, .switcher, .vpn, .network, .protection]
                 guard direction == .up || direction == .down,
                       let index = pages.firstIndex(where: { (focusedPage ?? store.page).matchesSidebarItem($0) }) else { return }
                 let next = index + (direction == .down ? 1 : -1)
@@ -605,21 +603,62 @@ struct MonitorView: View {
                 selectPage(pages[next])
             }
 
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 Divider()
                 let guardPaused = switcher.isSavedGuardPaused
-                let statusTint: Color = !store.live ? p.amber : (guardPaused ? p.amber : p.mintIndicator)
+                let guardHealthy = switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+                let statusTint: Color = !store.live ? p.amber : (guardPaused ? p.amber : (guardHealthy ? p.mintIndicator : p.amber))
                 let statusText: String = !store.live
                     ? (store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对")
-                    : (guardPaused ? "服务在线 · 保护已暂停" : "守护心跳正常")
-                HStack(spacing: 6) {
-                    Circle().fill(statusTint).frame(width: 6.5, height: 6.5)
-                    Text(tr(statusText))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                    : (guardPaused ? "服务在线 · 保护已暂停" : (guardHealthy ? "守护心跳正常" : "守护待核验"))
+                let pfLabel = guardPaused ? "已暂停解除" : (store.live && guardHealthy ? "保护就绪" : "待核对")
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Circle().fill(statusTint).frame(width: 6.5, height: 6.5)
+                        Text(tr(statusText))
+                            .font(WatchTypography.smallStrong)
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 0)
+                    }
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        let h = max(geo.size.height, 1)
+                        let mid = h * 0.52
+                        let amp = h * (store.live && !guardPaused ? 0.34 : 0.08)
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: mid))
+                            path.addLine(to: CGPoint(x: w * 0.14, y: mid))
+                            path.addLine(to: CGPoint(x: w * 0.21, y: mid - amp * 0.55))
+                            path.addLine(to: CGPoint(x: w * 0.27, y: mid + amp * 0.65))
+                            path.addLine(to: CGPoint(x: w * 0.33, y: mid))
+                            path.addLine(to: CGPoint(x: w * 0.46, y: mid))
+                            path.addLine(to: CGPoint(x: w * 0.52, y: mid - amp))
+                            path.addLine(to: CGPoint(x: w * 0.59, y: mid + amp))
+                            path.addLine(to: CGPoint(x: w * 0.66, y: mid))
+                            path.addLine(to: CGPoint(x: w * 0.78, y: mid))
+                            path.addLine(to: CGPoint(x: w * 0.83, y: mid - amp * 0.42))
+                            path.addLine(to: CGPoint(x: w * 0.89, y: mid + amp * 0.42))
+                            path.addLine(to: CGPoint(x: w, y: mid))
+                        }
+                        .stroke(statusTint.opacity(store.live ? 0.9 : 0.6), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    }
+                    .frame(height: 20)
+                    HStack(spacing: 4) {
+                        Text(tr("PF 双锚点"))
+                            .font(WatchTypography.custom(10, weight: .medium))
+                            .foregroundStyle(p.tertiary)
+                        Spacer(minLength: 4)
+                        Text(tr(pfLabel))
+                            .font(WatchTypography.custom(10, weight: .semibold))
+                            .foregroundStyle(statusTint)
+                    }
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .background(p.surface.opacity(p.dark ? 0.7 : 0.88), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border, lineWidth: 0.7))
                 HStack(spacing: 6) {
                     Text(appVersionLabel.isEmpty ? "Agent Watch" : appVersionLabel)
                         .font(WatchTypography.small)
@@ -1050,7 +1089,8 @@ struct AgentWatchApp: App {
                 }
                 CommandGroup(replacing: .newItem) {}
                 CommandMenu(tr("页面")) {
-                    ForEach(Array(Page.sidebarPages.enumerated()), id: \.element) { index, page in
+                    let orderedMenuPages: [Page] = [.environment, .switcher, .vpn, .network, .protection]
+                    ForEach(Array(orderedMenuPages.enumerated()), id: \.element) { index, page in
                         Button(tr(page.sidebarTitle)) {
                             UserDefaults.standard.set(page.rawValue, forKey: "selectedPage")
                             store.page = page

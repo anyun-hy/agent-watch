@@ -32,6 +32,7 @@ struct SwitcherPage: View {
     @AppStorage("returnToOverviewAfterSwitch") private var returnToOverviewAfterSwitch = true
     @AppStorage("preferredControlledTerminal") private var preferredTerminal = "auto"
     @State private var compactHeroStack = false
+    @State private var expandedServiceID: String? = nil
     @State private var showEnvironmentAdjustment = false
     @State private var showSettings = false
     @State private var policyProduct: MonitoredProduct = .claude
@@ -468,6 +469,7 @@ struct SwitcherPage: View {
                     ipIntel: monitor.ipIntel,
                     p: p,
                     topNoticeAndHero: { AnyView(homeHeroPanel) },
+                    middleHeroSection: { AnyView(homeChannelsAndPathSection) },
                     systemBaselinePanel: { AnyView(homeSystemBaselineSection) }
                 )
             } else {
@@ -640,12 +642,12 @@ struct SwitcherPage: View {
                                                   syncingEnvironment: store.readingEnvironment,
                                                   leakChecks: leakChecks)
                                 .frame(maxWidth: .infinity)
-                            controlledInstancesDeck
-                                .frame(minWidth: compactHeroStack ? nil : 410,
-                                       maxWidth: compactHeroStack ? .infinity : 520)
+                            systemCheckRingCard(rows: result.rows, historical: historical)
+                                .frame(minWidth: compactHeroStack ? nil : 230,
+                                       maxWidth: compactHeroStack ? .infinity : 268)
                         }
                         .onGeometryChange(for: Bool.self) { proxy in
-                            proxy.size.width > 1 && proxy.size.width < 882
+                            proxy.size.width > 1 && proxy.size.width < 820
                         } action: { shouldStack in
                             if compactHeroStack != shouldStack {
                                 compactHeroStack = shouldStack
@@ -676,12 +678,12 @@ struct SwitcherPage: View {
                 heroLayout {
                     coldStartEgressPlate
                         .frame(maxWidth: .infinity)
-                    controlledInstancesDeck
-                        .frame(minWidth: compactHeroStack ? nil : 410,
-                               maxWidth: compactHeroStack ? .infinity : 520)
+                    systemCheckRingCard(rows: [], historical: true)
+                        .frame(minWidth: compactHeroStack ? nil : 230,
+                               maxWidth: compactHeroStack ? .infinity : 268)
                 }
                 .onGeometryChange(for: Bool.self) { proxy in
-                    proxy.size.width > 1 && proxy.size.width < 882
+                    proxy.size.width > 1 && proxy.size.width < 820
                 } action: { shouldStack in
                     if compactHeroStack != shouldStack {
                         compactHeroStack = shouldStack
@@ -1033,51 +1035,259 @@ struct SwitcherPage: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var controlledInstancesDeck: some View {
-        Surface(p, padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text(tr("三大 AI 通道与生效账号"))
-                        .font(WatchTypography.section)
-                    Spacer(minLength: 4)
-                    PageLink(title: "前往账号与切号", p: p) {
-                        navigate(.accounts)
+    private func realFlowCount(for product: MonitoredProduct) -> Int {
+        guard let monitor, let flows = monitor.proxy?.flows, let procs = monitor.snapshot?.processes else {
+            return 0
+        }
+        let pids = Set(procs.filter { $0.product == product }.map(\.pid))
+        guard !pids.isEmpty else { return 0 }
+        return flows.filter { pids.contains($0.pid) }.count
+    }
+
+    private var homeChannelsAndPathSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            controlledInstancesDeck
+            realtimeConnectionPathStrip
+        }
+    }
+
+    private func systemCheckRingCard(rows: [EnvironmentCheckRow], historical: Bool) -> some View {
+        let countedRows = rows.filter { $0.state != "info" && $0.state != "cached" }
+        let total = countedRows.count
+        let passed = countedRows.filter { $0.state == "ok" }.count
+        let failed = countedRows.filter { $0.state == "fail" }.count
+        let warned = countedRows.filter { $0.state == "warn" }.count
+        let unknown = max(0, total - passed - failed - warned)
+        let ringColor: Color = total == 0 || historical ? p.secondary : (failed > 0 ? p.red : ((warned > 0 || unknown > 0) ? p.amber : p.mint))
+        let segments = max(total, 1)
+        return Surface(p, padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 14) {
+                    ZStack {
+                        Canvas { context, size in
+                            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                            let rInner = min(size.width, size.height) * 0.34
+                            let rOuter = min(size.width, size.height) * 0.46
+                            for idx in 0..<segments {
+                                let angle = (-90.0 + (360.0 * Double(idx) / Double(segments))) * .pi / 180.0
+                                let p1 = CGPoint(x: center.x + cos(angle) * rInner, y: center.y + sin(angle) * rInner)
+                                let p2 = CGPoint(x: center.x + cos(angle) * rOuter, y: center.y + sin(angle) * rOuter)
+                                var path = Path()
+                                path.move(to: p1)
+                                path.addLine(to: p2)
+                                let segColor: Color
+                                if total == 0 {
+                                    segColor = p.border
+                                } else if idx < passed {
+                                    segColor = historical ? p.secondary.opacity(0.65) : p.mint
+                                } else if idx < passed + failed {
+                                    segColor = p.red
+                                } else if idx < passed + failed + warned {
+                                    segColor = p.amber
+                                } else {
+                                    segColor = historical ? p.border : p.secondary.opacity(0.5)
+                                }
+                                context.stroke(path, with: .color(segColor), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+                            }
+                        }
+                        .frame(width: 82, height: 82)
+                        VStack(spacing: 0) {
+                            HStack(alignment: .lastTextBaseline, spacing: 1) {
+                                Text(total > 0 ? "\(passed)" : "—")
+                                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.text)
+                                if total > 0 {
+                                    Text("/\(total)")
+                                        .font(WatchTypography.small)
+                                        .monospacedDigit()
+                                        .foregroundStyle(p.secondary)
+                                }
+                            }
+                            Text(tr(total == 0 ? "待采样" : (historical ? "历史样本" : (failed > 0 ? "待处理" : (warned > 0 ? "需留意" : (unknown > 0 ? "待核验" : "已通过"))))))
+                                .font(WatchTypography.custom(10, weight: .medium))
+                                .foregroundStyle(ringColor)
+                        }
                     }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(tr("环境核验"))
+                            .font(WatchTypography.captionStrong)
+                            .foregroundStyle(p.text)
+                        ringStatLine(label: "通过", value: total > 0 ? "\(passed)" : "—", color: p.mint)
+                        ringStatLine(label: "异常", value: total > 0 ? "\(failed)" : "—", color: failed > 0 ? p.red : p.secondary)
+                        ringStatLine(label: "警告", value: total > 0 ? "\(warned)" : "—", color: warned > 0 ? p.amber : p.secondary)
+                        ringStatLine(label: "待核验", value: total > 0 ? "\(unknown)" : "—", color: unknown > 0 ? p.secondary : p.border)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                Divider()
+
+                let showingMatrix = (monitor?.panoramaFocus ?? .all) == .all
+                Button {
+                    monitor?.panoramaFocus = showingMatrix ? .ipIntel : .all
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(tr(showingMatrix ? "查看 IP 深度画像" : "查看核验矩阵"))
+                            .font(WatchTypography.smallStrong)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(p.blue)
+                }
+                .buttonStyle(.borderless)
+            }
+            .frame(maxWidth: .infinity, minHeight: 168, alignment: .center)
+        }
+    }
+
+    private func ringStatLine(label: String, value: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 5.5, height: 5.5)
+            Text(tr(label))
+                .font(WatchTypography.small)
+                .foregroundStyle(p.secondary)
+            Spacer(minLength: 4)
+            Text(value)
+                .font(WatchTypography.smallStrong)
+                .monospacedDigit()
+                .foregroundStyle(p.text)
+        }
+    }
+
+    private var realtimeConnectionPathStrip: some View {
+        let totalFlows = monitor?.proxy?.flows.count ?? 0
+        let totalProcs = monitor?.snapshot?.processes.count ?? 0
+        let isManaged = monitor?.managedVpn.mode == .managed
+        let guardPaused = store.isSavedGuardPaused
+        let guardHealthy = store.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let pfLabel = guardPaused ? "已暂停解除" : (monitor?.live == true && guardHealthy ? "保护就绪" : "待核对")
+        let pfTint: Color = guardPaused ? p.amber : (monitor?.live == true && guardHealthy ? p.mint : p.amber)
+        let proxyLabel = isManaged
+            ? (monitor?.managedVpn.selectedNode?.cleanDisplayName ?? "独立内置隧道")
+            : (monitor?.proxy?.endpoint ?? "127.0.0.1:7890")
+        let exitLabel: String = {
+            if let cc = monitor?.liveEgress?.country, !cc.isEmpty {
+                let city = monitor?.liveEgress?.city ?? ""
+                return city.isEmpty ? cc : "\(cc) · \(city)"
+            }
+            if let cc = store.currentEnvironment?.egress_reference?.country, !cc.isEmpty {
+                return store.currentEnvironmentIsHistorical ? "\(cc) (历史)" : cc
+            }
+            return "待取得"
+        }()
+        let hostCount = Set((monitor?.proxy?.flows ?? []).map(\.host).filter { !$0.isEmpty }).count
+
+        return Surface(p, padding: 11) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(tr("实时连接路径"))
+                        .font(WatchTypography.captionStrong)
+                        .foregroundStyle(p.text)
+                    Badge(text: isManaged ? "独立内置隧道" : "外部 VPN", color: isManaged ? p.mint : p.blue)
+                    if let mode = monitor?.proxy?.mode, !mode.isEmpty, !isManaged {
+                        Text(mode.uppercased())
+                            .font(WatchTypography.monoMicro)
+                            .foregroundStyle(p.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    PageLink(title: "查看完整拓扑", p: p) {
+                        monitor?.page = .network
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        homePathNode(title: "应用进程", detail: "\(totalProcs) 进程 · \(totalFlows) 流", accent: p.secondary)
+                        Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(pfTint)
+                        homePathNode(title: "PF 内核保护", detail: pfLabel, accent: pfTint)
+                        Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(p.blue)
+                        homePathNode(title: isManaged ? "内置隧道" : "代理入口", detail: proxyLabel, accent: p.blue)
+                        Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(p.mint)
+                        homePathNode(title: "实测出口", detail: exitLabel, accent: p.mint)
+                        Image(systemName: "arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(p.secondary)
+                        homePathNode(title: "远端目标", detail: "\(hostCount) 个域名", accent: p.secondary)
+                    }
+                    VStack(spacing: 6) {
+                        HStack(spacing: 6) {
+                            homePathNode(title: "应用进程", detail: "\(totalProcs) 进程 · \(totalFlows) 流", accent: p.secondary)
+                            homePathNode(title: "PF 内核保护", detail: pfLabel, accent: pfTint)
+                            homePathNode(title: isManaged ? "内置隧道" : "代理入口", detail: proxyLabel, accent: p.blue)
+                        }
+                        HStack(spacing: 6) {
+                            homePathNode(title: "实测出口", detail: exitLabel, accent: p.mint)
+                            homePathNode(title: "远端目标", detail: "\(hostCount) 个域名", accent: p.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func homePathNode(title: String, detail: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1.5) {
+            Text(tr(title))
+                .font(WatchTypography.custom(11, weight: .semibold))
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+            Text(detail)
+                .font(WatchTypography.custom(10, weight: .medium))
+                .foregroundStyle(accent == p.secondary ? p.secondary : accent)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5.5)
+        .background(p.elevated.opacity(p.dark ? 0.65 : 0.85), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 0.6))
+    }
+
+    private var controlledInstancesDeck: some View {
+        let cols = [
+            GridItem(.flexible(minimum: 195), spacing: 10),
+            GridItem(.flexible(minimum: 195), spacing: 10),
+            GridItem(.flexible(minimum: 195), spacing: 10)
+        ]
+        return VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: cols, spacing: 10) {
                 ForEach(MonitoredProduct.allCases) { product in
                     heroProductSummaryRow(for: product)
                 }
-
-                if hasLockedSession {
-                    HStack(spacing: 8) {
-                        Image(systemName: "lock.trianglebadge.exclamationmark.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(p.amber)
-                        Text(tr("会话因异常已安全锁定"))
-                            .font(WatchTypography.small.weight(.semibold))
-                            .foregroundStyle(p.text)
-                        Spacer(minLength: 4)
-                        Button {
-                            Task {
-                                if store.hasUnsavedSettings && !store.busy { await store.save() }
-                                _ = await store.confirmBaseline()
-                                await store.refreshBackground()
-                            }
-                        } label: {
-                            Label(tr("核准当前出口并解锁"), systemImage: "lock.open.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(p.amberFill)
-                        .controlSize(.small)
-                        .disabled(store.busy)
-                    }
-                    .padding(.top, 2)
-                }
             }
-            .foregroundStyle(p.text)
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if hasLockedSession {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.trianglebadge.exclamationmark.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.amber)
+                    Text(tr("会话因异常已安全锁定"))
+                        .font(WatchTypography.small.weight(.semibold))
+                        .foregroundStyle(p.text)
+                    Spacer(minLength: 4)
+                    Button {
+                        Task {
+                            if store.hasUnsavedSettings && !store.busy { await store.save() }
+                            _ = await store.confirmBaseline()
+                            await store.refreshBackground()
+                        }
+                    } label: {
+                        Label(tr("核准当前出口并解锁"), systemImage: "lock.open.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.amberFill)
+                    .controlSize(.small)
+                    .disabled(store.busy)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(p.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.amber.opacity(0.28), lineWidth: 0.7))
+            }
         }
+        .foregroundStyle(p.text)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func heroProductSummaryRow(for product: MonitoredProduct) -> some View {
@@ -1121,86 +1331,107 @@ struct SwitcherPage: View {
             if activeSlot?.profile_state == "active_unarchived" {
                 return ("待存槽", p.blue)
             }
-            return ("四槽待命", p.secondary)
+            return ("槽位待命", p.secondary)
         }()
 
-        return Button {
+        let openProductAccounts: () -> Void = {
             UserDefaults.standard.set(product.workspaceTabRawValue, forKey: "accountsWorkspacePlatformTab")
             navigate(.accounts)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    BrandLogo(brand: product.brand, size: 15)
-                    Text(product.title)
-                        .font(WatchTypography.bodyStrong)
-                        .lineLimit(1)
-                    Text(tr(slotPill.text))
-                        .font(WatchTypography.smallStrong)
-                        .monospacedDigit()
-                        .foregroundStyle(slotPill.color)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(
-                            (slotPill.color == p.mint ? Palette.hex(0x28CD41) : slotPill.color).opacity(0.16),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(slotPill.color.opacity(0.32), lineWidth: 0.7)
-                        )
-                    if let planType, !planType.isEmpty {
-                        PlanTierBadge(plan: planType, p: p)
-                    }
-                    Spacer(minLength: 4)
-                    Badge(text: protectionBadge.text, color: protectionBadge.color)
-                }
-
-                HStack(spacing: 6) {
-                    if let rawEmail, !rawEmail.isEmpty {
-                        Text(Self.maskAccountIdentifier(rawEmail))
-                            .font(WatchTypography.caption)
-                            .foregroundStyle(p.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    } else {
-                        Text(tr("点击前往绑定或受控启动"))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if let devShort, !devShort.isEmpty {
-                        Text("fp:\(devShort)")
-                            .font(WatchTypography.monoMicro)
-                            .foregroundStyle(p.secondary)
-                            .lineLimit(1)
-                    }
-
-                    if let passport, passport.enabled {
-                        Text("· \(passport.bound_country)")
-                            .font(WatchTypography.smallStrong)
-                            .foregroundStyle(p.mint)
-                            .lineLimit(1)
-                    }
-                }
-
-                if session.tone == "danger" || session.tone == "warning" {
-                    Text(tr(session.detail))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(session.tone == "danger" ? p.red : p.amber)
-                        .lineLimit(1)
-                }
-            }
-            .padding(10.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.elevated, in: RoundedRectangle(cornerRadius: 9.5, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9.5, style: .continuous).strokeBorder(p.border, lineWidth: 0.75))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(WatchPressButtonStyle())
-        .help(tr("前往「账号与切号」启动或切换 \(product.title)"))
+
+        return VStack(alignment: .leading, spacing: 7) {
+            Button(action: openProductAccounts) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        BrandLogo(brand: product.brand, size: 15)
+                        Text(product.title)
+                            .font(WatchTypography.bodyStrong)
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if let planType, !planType.isEmpty {
+                            PlanTierBadge(plan: planType, p: p)
+                        }
+                        Spacer(minLength: 4)
+                        Badge(text: protectionBadge.text, color: protectionBadge.color)
+                    }
+
+                    HStack(spacing: 6) {
+                        if let rawEmail, !rawEmail.isEmpty {
+                            Text(Self.maskAccountIdentifier(rawEmail))
+                                .font(WatchTypography.caption)
+                                .foregroundStyle(p.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else {
+                            Text(tr("点击前往绑定或受控启动"))
+                                .font(WatchTypography.small)
+                                .foregroundStyle(p.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let devShort, !devShort.isEmpty {
+                            Text("fp:\(devShort)")
+                                .font(WatchTypography.monoMicro)
+                                .foregroundStyle(p.secondary)
+                                .lineLimit(1)
+                        }
+
+                        if let passport, passport.enabled {
+                            Text("· \(passport.bound_country)")
+                                .font(WatchTypography.smallStrong)
+                                .foregroundStyle(p.mint)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if session.tone == "danger" || session.tone == "warning" {
+                        Text(tr(session.detail))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(session.tone == "danger" ? p.red : p.amber)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().opacity(0.6)
+
+            HStack(spacing: 8) {
+                Button(action: openProductAccounts) {
+                    HStack(spacing: 3) {
+                        Text(tr(slotPill.text))
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(WatchTypography.smallStrong)
+                    .monospacedDigit()
+                    .foregroundStyle(slotPill.color == p.secondary ? p.blue : slotPill.color)
+                }
+                .buttonStyle(.borderless)
+                .help(tr("前往「账号与切号」启动或切换 \(product.title)"))
+
+                Spacer(minLength: 4)
+
+                let flowCount = realFlowCount(for: product)
+                Button {
+                    openNetwork(product)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(tr("\(flowCount) 条连接"))
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(WatchTypography.smallStrong)
+                    .monospacedDigit()
+                    .foregroundStyle(flowCount > 0 ? p.blue : p.secondary)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .watchCardSurface(p, cornerRadius: 12)
     }
 
     private func isTransientReceiptMessage(_ text: String) -> Bool {
@@ -1863,30 +2094,60 @@ struct SwitcherPage: View {
                 if let result = store.background {
                     TimelineView(.explicit(evidenceDisplayDates(until: result.observed_at + 35))) { context in
                         let stale = !store.backgroundError.isEmpty || context.date.timeIntervalSince1970 - result.observed_at > 35
-                        let coreServices = result.services.filter { $0.id != "original" }
+                        let guardPaused = !store.isOn(Setting.enabled) || !store.isOn(Setting.guardEnabled)
+                        let guardHealthy = !stale && result.services.first(where: { $0.id == "guard" })?.healthy == true
                         VStack(alignment: .leading, spacing: 10) {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(coreServices) { service in
-                                        let tint = stale ? p.secondary : service.healthy ? p.mint : service.state == "inactive" ? p.secondary : p.amber
-                                        Badge(text: "\(service.title)：\(stale ? "上次状态" : service.statusLabel)", color: tint)
+                            HStack(spacing: 8) {
+                                Badge(
+                                    text: guardPaused ? "PF 内核锁已暂停解除" : (guardHealthy ? "PF 内核双死锁 (000.cutoff + 005.nic)" : "PF 内核状态待核验"),
+                                    color: guardPaused ? p.secondary : (guardHealthy ? p.mint : p.amber)
+                                )
+                                Spacer(minLength: 0)
+                            }
+                            LazyVGrid(columns: columns, spacing: 10) {
+                                ForEach(result.services) { service in
+                                    let tint = stale ? p.secondary : service.healthy ? p.mint : service.state == "inactive" ? p.secondary : p.amber
+                                    let isExpanded = expandedServiceID == service.id
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                expandedServiceID = isExpanded ? nil : service.id
+                                            }
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: service.id == "original" ? "shield.lefthalf.filled" : (service.healthy ? "checkmark.shield.fill" : "waveform.path.ecg"))
+                                                    .font(.system(size: 14, weight: .semibold))
+                                                    .foregroundStyle(tint)
+                                                    .frame(width: 28, height: 28)
+                                                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(tr(service.title))
+                                                        .font(WatchTypography.captionStrong)
+                                                        .foregroundStyle(p.text)
+                                                        .lineLimit(1)
+                                                    Text(tr(stale ? "上次状态" : service.statusLabel))
+                                                        .font(WatchTypography.small)
+                                                        .foregroundStyle(tint)
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer(minLength: 4)
+                                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(p.tertiary)
+                                            }
+                                            .padding(11)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(p.elevated.opacity(p.dark ? 0.6 : 0.85), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(isExpanded ? p.blue.opacity(0.45) : p.border, lineWidth: 0.75))
+                                        }
+                                        .buttonStyle(WatchPressButtonStyle())
+
+                                        if isExpanded {
+                                            serviceCard(service, stale: stale)
+                                        }
                                     }
-                                    let guardPaused = !store.isOn(Setting.enabled) || !store.isOn(Setting.guardEnabled)
-                                    Badge(
-                                        text: guardPaused ? "PF 内核锁已暂停解除" : "PF 内核双死锁 (000.cutoff + 005.nic)",
-                                        color: guardPaused ? p.secondary : p.mint
-                                    )
                                 }
                             }
-                            DisclosureGroup(tr("展开守护服务控制与原版保镖状态")) {
-                                LazyVGrid(columns: columns, spacing: 10) {
-                                    ForEach(result.services) { service in
-                                        serviceCard(service, stale: stale)
-                                    }
-                                }
-                                .padding(.top, 8)
-                            }
-                            .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                         }
                     }
                 } else {
@@ -2110,6 +2371,12 @@ struct SwitcherPage: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .padding(10)
+                .background(p.red.opacity(p.dark ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(p.red.opacity(0.28), lineWidth: 0.75)
+                )
             }
             .padding(10)
             .background(p.elevated.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
@@ -3313,6 +3580,7 @@ private struct HomeUnifiedEnvironmentWorkbench: View {
     @ObservedObject var ipIntel: IpIntelStore
     let p: Palette
     let topNoticeAndHero: () -> AnyView
+    var middleHeroSection: (() -> AnyView)? = nil
     let systemBaselinePanel: () -> AnyView
 
     var body: some View {
@@ -3325,6 +3593,7 @@ private struct HomeUnifiedEnvironmentWorkbench: View {
                 leakChecks: monitor.leakChecks,
                 p: p,
                 embedded: true,
+                middleHeroSection: middleHeroSection,
                 systemMatrixContent: systemBaselinePanel
             )
         }

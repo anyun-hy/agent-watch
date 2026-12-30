@@ -423,6 +423,7 @@ fn clean_email_token(raw: &str) -> Option<String> {
 fn clean_date_prefix(raw: &str) -> Option<String> {
     let t = raw.trim();
     if t.len() >= 10
+        && t.is_ascii()
         && t.as_bytes()[4] == b'-'
         && t.as_bytes()[7] == b'-'
         && t[..4].bytes().all(|b| b.is_ascii_digit())
@@ -431,7 +432,7 @@ fn clean_date_prefix(raw: &str) -> Option<String> {
     {
         return Some(t[..10].to_owned());
     }
-    if t.len() == 8 && t.bytes().all(|b| b.is_ascii_digit()) {
+    if t.len() == 8 && t.is_ascii() && t.bytes().all(|b| b.is_ascii_digit()) {
         return Some(format!("{}-{}-{}", &t[..4], &t[4..6], &t[6..8]));
     }
     None

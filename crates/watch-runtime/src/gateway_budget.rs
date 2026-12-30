@@ -140,12 +140,14 @@ impl Slot {
         let Kind::Body(key, previous) = self.kind else { return false; };
         let Some(additional) = capacity.checked_sub(previous) else { return true; };
         let Ok(mut used) = self.budget.used.lock() else { return false; };
-        let source = &used.sources[&key];
+        let Some(source_bytes) = used.sources.get(&key).map(|s| s.bytes) else { return false; };
         if used.all.bytes.saturating_add(additional) > self.budget.limits.bytes
-            || source.bytes.saturating_add(additional) > self.budget.limits.bytes_per_source
+            || source_bytes.saturating_add(additional) > self.budget.limits.bytes_per_source
         { return false; }
-        used.all.bytes += additional;
-        used.sources.get_mut(&key).unwrap().bytes += additional;
+        used.all.bytes = used.all.bytes.saturating_add(additional);
+        if let Some(source) = used.sources.get_mut(&key) {
+            source.bytes = source.bytes.saturating_add(additional);
+        }
         self.kind = Kind::Body(key, capacity);
         true
     }
@@ -156,28 +158,39 @@ impl Drop for Slot {
         let mut used = self.budget.used.lock().unwrap_or_else(|e| e.into_inner());
         let key = match self.kind {
             Kind::Connection(key) => {
-                used.all.connections -= 1;
-                if let Some(k) = key { used.sources.get_mut(&k).unwrap().connections -= 1; }
-                else { used.unattributed -= 1; }
+                used.all.connections = used.all.connections.saturating_sub(1);
+                if let Some(k) = key {
+                    if let Some(source) = used.sources.get_mut(&k) {
+                        source.connections = source.connections.saturating_sub(1);
+                    }
+                } else {
+                    used.unattributed = used.unattributed.saturating_sub(1);
+                }
                 key
             }
-            Kind::Lookup => { used.lookups -= 1; None }
+            Kind::Lookup => { used.lookups = used.lookups.saturating_sub(1); None }
             Kind::Body(key, bytes) => {
-                used.all.bytes -= bytes;
-                let source = used.sources.get_mut(&key).unwrap();
-                source.bytes -= bytes;
-                source.bodies -= 1;
+                used.all.bytes = used.all.bytes.saturating_sub(bytes);
+                if let Some(source) = used.sources.get_mut(&key) {
+                    source.bytes = source.bytes.saturating_sub(bytes);
+                    source.bodies = source.bodies.saturating_sub(1);
+                }
                 Some(key)
             }
             Kind::Flow(key) => {
-                used.all.flows -= 1;
-                used.sources.get_mut(&key).unwrap().flows -= 1;
+                used.all.flows = used.all.flows.saturating_sub(1);
+                if let Some(source) = used.sources.get_mut(&key) {
+                    source.flows = source.flows.saturating_sub(1);
+                }
                 Some(key)
             }
         };
         if let Some(key) = key {
-            let s = &used.sources[&key];
-            if s.connections == 0 && s.flows == 0 && s.bodies == 0 { used.sources.remove(&key); }
+            if let Some(s) = used.sources.get(&key) {
+                if s.connections == 0 && s.flows == 0 && s.bodies == 0 {
+                    used.sources.remove(&key);
+                }
+            }
         }
     }
 }

@@ -4516,14 +4516,19 @@ final class SwitcherStore: ObservableObject {
         if object?["product"] as? String == "chatgpt", let object,
            let data = try? JSONSerialization.data(withJSONObject: object),
            var state = try? JSONDecoder().decode(SwitcherAccountState.self, from: data),
-           (state.accounts.map(\.id) == Self.validAccountSlots || state.accounts.map(\.id) == ["A", "B"]),
+           !state.accounts.isEmpty,
+           state.accounts.map(\.id).allSatisfy({ Self.validAccountSlots.contains($0) }),
+           Set(state.accounts.map(\.id)).count == state.accounts.count,
            state.accounts.filter(\.current).map(\.id) == (state.current.map { [$0] } ?? []),
            state.selected.map({ Self.validAccountSlots.contains($0) }) ?? true {
             if state.login_checked != true, let previous = chatGPTAccounts {
-                for index in state.accounts.indices where state.accounts[index].stored == previous.accounts[index].stored &&
-                    state.accounts[index].profile_state == previous.accounts[index].profile_state &&
-                    state.accounts[index].account_label == previous.accounts[index].account_label {
-                    state.accounts[index].login_state = previous.accounts[index].login_state
+                let prevByID = Dictionary(previous.accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                for index in state.accounts.indices {
+                    guard let prev = prevByID[state.accounts[index].id],
+                          state.accounts[index].stored == prev.stored,
+                          state.accounts[index].profile_state == prev.profile_state,
+                          state.accounts[index].account_label == prev.account_label else { continue }
+                    state.accounts[index].login_state = prev.login_state
                 }
             }
             lastChatGPTAccountsReadAt = Date()

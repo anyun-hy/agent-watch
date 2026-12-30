@@ -4922,14 +4922,17 @@ impl ChannelSupervisor {
             let Some(track) = self.tracks.get_mut(family) else {
                 return Ok(());
             };
-            track.audit_retry_count = track.audit_retry_count.saturating_add(1);
-            let delay = if failure_code == "audit_cleanup_pending" && track.audit_retry_count == 1 {
-                0.2
+            let is_cleanup_pending = failure_code == "audit_cleanup_pending";
+            if !is_cleanup_pending {
+                track.audit_retry_count = track.audit_retry_count.saturating_add(1);
+            }
+            let delay = if is_cleanup_pending {
+                0.25
             } else {
                 async_audit_retry_delay_for(track.audit_retry_count, deterministic_rejection)
             };
             track.audit_retry_not_before = Some(now + delay);
-            let exhausted = track.audit_retry_count >= MAX_ASYNC_AUDIT_RETRIES;
+            let exhausted = !is_cleanup_pending && track.audit_retry_count >= MAX_ASYNC_AUDIT_RETRIES;
             let code = if exhausted {
                 "async_audit_retry_wait".to_string()
             } else if let Some(err) = error {

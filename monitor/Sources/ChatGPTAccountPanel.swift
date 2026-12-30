@@ -39,8 +39,7 @@ struct AccountsPlatformSwitcherBar: View {
     private func slotMetaAndBadge(for product: MonitoredProduct) -> (meta: String, badgeText: String, badgeColor: Color) {
         let state = product == .claude ? store.accounts : store.chatGPTAccounts
         let storedCount = state?.accounts.filter { $0.stored == true || $0.saved == true || $0.current }.count ?? 0
-        let totalSlots = max(1, state?.accounts.count ?? 1)
-        let countText = "\(storedCount) / \(totalSlots) 槽"
+        let countText = "\(storedCount) 个账号"
         if product == .claude, state?.legacy_conflict != nil {
             return ("跨工具切换 · 待同步", "待同步", p.amber)
         }
@@ -64,8 +63,7 @@ struct AccountsPlatformSwitcherBar: View {
     private var antigravityMetaAndBadge: (meta: String, badgeText: String, badgeColor: Color) {
         let state = store.antigravityAccounts
         let count = state?.accounts.count ?? 0
-        let totalSlots = max(1, state?.resolvedSlots.count ?? 1)
-        let countText = "\(count) / \(totalSlots) 槽"
+        let countText = "\(count) 个账号"
         if let un = state?.active_unassigned {
             return ("新号待归槽 · \(un.email)", "待归槽", p.amber)
         }

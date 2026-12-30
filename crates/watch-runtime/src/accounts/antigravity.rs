@@ -563,7 +563,7 @@ fn format_rfc3339_utc(unix_secs: i64) -> String {
 
 pub(super) fn parse_rfc3339_approx(raw: &str, fallback: i64) -> i64 {
     let trimmed = raw.trim();
-    if trimmed.len() < 19 {
+    if trimmed.len() < 19 || !trimmed.is_ascii() {
         return fallback;
     }
     let b = trimmed.as_bytes();
@@ -588,6 +588,15 @@ pub(super) fn parse_rfc3339_approx(raw: &str, fallback: i64) -> i64 {
     let Ok(sec) = trimmed[17..19].parse::<i64>() else {
         return fallback;
     };
+    if !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return fallback;
+    }
     let y = year - i64::from(month <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -1960,7 +1969,9 @@ pub fn status(store: &StateStore) -> Result<Value> {
             (Some(s), Some(c))
                 if (s == "ULTRA" && c == "ULTRA 5X")
                     || (s == "PRO"
-                        && matches!(c.as_str(), "STANDARD" | "FREE" | "STARTER")) =>
+                        && matches!(c.as_str(), "STANDARD" | "FREE" | "STARTER" | "ULTRA" | "ULTRA 5X"))
+                    || (matches!(s.as_str(), "STANDARD" | "FREE" | "STARTER")
+                        && matches!(c.as_str(), "PRO" | "ULTRA" | "ULTRA 5X")) =>
             {
                 Some(c)
             }

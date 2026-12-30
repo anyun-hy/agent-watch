@@ -1134,19 +1134,24 @@ pub fn read_cockpit_cached_tiers_by_email(home: &Path) -> BTreeMap<String, Strin
 
 pub fn normalize_antigravity_tier_badge(raw: &str) -> String {
     let upper = raw.trim().to_ascii_uppercase();
-    if upper.contains("ULTRA 5X") {
+    let has_token = |needle: &str| {
+        upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok == needle)
+    };
+    if upper.contains("ULTRA 5X") || (has_token("ULTRA") && has_token("5X")) {
         "ULTRA 5X".into()
-    } else if upper.contains("ULTRA") {
+    } else if has_token("ULTRA") {
         "ULTRA".into()
-    } else if upper.contains("STARTER") || upper.starts_with("ANTIGRAVITY STAR") {
+    } else if has_token("STARTER") || upper.starts_with("ANTIGRAVITY STAR") {
         "STARTER".into()
-    } else if upper.contains("PRO") {
+    } else if has_token("PRO") && !upper.contains("NON-PRO") && !upper.contains("NON PRO") {
         "PRO".into()
-    } else if upper.contains("ENTERPRISE") || upper.contains("GCP") || upper.contains("TEAM") {
+    } else if has_token("ENTERPRISE") || has_token("GCP") || has_token("TEAM") {
         "GCP".into()
-    } else if upper.contains("FREE") {
+    } else if has_token("FREE") {
         "FREE".into()
-    } else if upper.contains("STANDARD") || upper.contains("INDIVIDUAL") {
+    } else if has_token("STANDARD") || has_token("INDIVIDUAL") {
         "STANDARD".into()
     } else {
         raw.trim().chars().take(24).collect()

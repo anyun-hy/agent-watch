@@ -1722,9 +1722,39 @@ impl<T: Transport> NetworkClient<T> {
     ) -> Receipt {
         let proxy_scope = self.proxy.as_deref().unwrap_or("direct");
         let key = format!("proxy={proxy_scope}|{raw_key}");
+        const MAX_CACHE_ENTRIES: usize = 256;
+
+        struct CacheLoadingGuard<'a> {
+            cache: &'a Cache,
+            key: &'a str,
+            active: bool,
+        }
+        impl Drop for CacheLoadingGuard<'_> {
+            fn drop(&mut self) {
+                if !self.active {
+                    return;
+                }
+                let mut entries = self.cache.entries.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = entries.get_mut(self.key) {
+                    entry.loading = false;
+                }
+                self.cache.wake.notify_all();
+            }
+        }
+
         loop {
-            let mut entries = self.cache.entries.lock().expect("cache lock");
+            let mut entries = self.cache.entries.lock().unwrap_or_else(|e| e.into_inner());
             let t = now();
+            if !entries.contains_key(&key) && entries.len() >= MAX_CACHE_ENTRIES {
+                let evict_key = entries
+                    .iter()
+                    .find(|(_, e)| !e.loading && e.retry_at <= t)
+                    .or_else(|| entries.iter().find(|(_, e)| !e.loading))
+                    .map(|(k, _)| k.clone());
+                if let Some(ek) = evict_key {
+                    entries.remove(&ek);
+                }
+            }
             let entry = entries.entry(key.clone()).or_insert(CacheEntry {
                 good: None,
                 failure: None,
@@ -1745,11 +1775,21 @@ impl<T: Transport> NetworkClient<T> {
                 }
             }
             if entry.loading {
-                drop(self.cache.wake.wait(entries).expect("cache lock"));
+                drop(
+                    self.cache
+                        .wake
+                        .wait(entries)
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
                 continue;
             }
             entry.loading = true;
             drop(entries);
+            let mut loading_guard = CacheLoadingGuard {
+                cache: &self.cache,
+                key: &key,
+                active: true,
+            };
             let lock_wait_started = now();
             let disk_lock = self.disk_lock(&key);
             // The lock holder before us may have completed while we waited.
@@ -1760,8 +1800,12 @@ impl<T: Transport> NetworkClient<T> {
                 if !self.force_refresh {
                     if let Some(value) = Self::cached_result(&disk, now(), kind, query, &public_url)
                     {
-                        let mut entries = self.cache.entries.lock().expect("cache lock");
-                        *entries.get_mut(&key).expect("entry") = disk;
+                        let mut entries =
+                            self.cache.entries.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(slot) = entries.get_mut(&key) {
+                            *slot = disk;
+                        }
+                        loading_guard.active = false;
                         self.cache.wake.notify_all();
                         return value;
                     }
@@ -1774,8 +1818,12 @@ impl<T: Transport> NetworkClient<T> {
                         && good.finished_at > lock_wait_started
                         && (0.0..=2.0).contains(&(t_now - good.finished_at))
                     {
-                        let mut entries = self.cache.entries.lock().expect("cache lock");
-                        *entries.get_mut(&key).expect("entry") = disk.clone();
+                        let mut entries =
+                            self.cache.entries.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(slot) = entries.get_mut(&key) {
+                            *slot = disk.clone();
+                        }
+                        loading_guard.active = false;
                         self.cache.wake.notify_all();
                         let mut value = good.clone();
                         value.cache_state = "hit".into();
@@ -1787,9 +1835,7 @@ impl<T: Transport> NetworkClient<T> {
             let disk_lock = match disk_lock {
                 Ok(lock) => lock,
                 Err(code) => {
-                    let mut entries = self.cache.entries.lock().expect("cache lock");
-                    entries.get_mut(&key).expect("entry").loading = false;
-                    self.cache.wake.notify_all();
+                    drop(loading_guard);
                     return Self::waiting_unknown(kind, query, &public_url, &code);
                 }
             };
@@ -1806,9 +1852,16 @@ impl<T: Transport> NetworkClient<T> {
                 redact_secret.as_deref(),
                 body_cap,
             );
-            let mut entries = self.cache.entries.lock().expect("cache lock");
-            let entry = entries.get_mut(&key).expect("entry");
+            let mut entries = self.cache.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = entries.entry(key.clone()).or_insert(CacheEntry {
+                good: None,
+                failure: None,
+                retry_at: 0.0,
+                attempt: 0,
+                loading: false,
+            });
             entry.loading = false;
+            loading_guard.active = false;
             if receipt.status == "complete" {
                 entry.good = Some(receipt.clone());
                 entry.failure = None;

@@ -2144,11 +2144,11 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                             &["codex/auth.json"],
                         ) {
                             if let Some(fresher_auth) = inv.sampled_bytes("codex/auth.json") {
-                                let _ = store.atomic_bytes(
+                                store.atomic_bytes(
                                     &stage.join("codex/auth.json"),
                                     fresher_auth,
                                     0o600,
-                                );
+                                )?;
                                 wb_meta.token_exp = Some(stored_exp);
                             }
                         }
@@ -2171,13 +2171,29 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
         target_had_bundle: target_has_bundle,
         started_at: crate::native::now(),
     };
-    crate::encrypted_vault::write_blob_json(store, BUNDLE_SWITCH_JOURNAL_KEY, &journal)?;
+    if let Err(err) =
+        crate::encrypted_vault::write_blob_json(store, BUNDLE_SWITCH_JOURNAL_KEY, &journal)
+    {
+        if let Some(prev_slot) = outgoing_slot {
+            if prev_slot != target {
+                restore_chatgpt_runtime_caches_by_rename(store, prev_slot);
+            }
+        }
+        return Err(err);
+    }
 
     let (fresh_login, label, plan_type, device_short) = if target_has_bundle {
         if state.active_slot.is_some() && outgoing_slot != Some(target) {
             write_bundle_state(store, None)?;
         }
-        install_bundle_to_active(store, target)?;
+        if let Err(err) = install_bundle_to_active(store, target) {
+            if let Some(prev_slot) = outgoing_slot {
+                if prev_slot != target {
+                    restore_chatgpt_runtime_caches_by_rename(store, prev_slot);
+                }
+            }
+            return Err(err);
+        }
         let meta = read_bundle_metadata(store, target);
         let reading = inspect_codex_auth(store, &active_codex_dir(store));
         (
