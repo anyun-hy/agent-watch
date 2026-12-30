@@ -16,7 +16,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -138,6 +138,9 @@ struct ActivePfLease {
     last_renewed: Option<Instant>,
     owner_exit_detected_at: Option<Instant>,
     last_release_retry: Option<Instant>,
+    last_verified_at: Option<Instant>,
+    last_cutoff_rules: String,
+    last_nic_rules: String,
 }
 
 type PfAnchorFlushOp = fn() -> io::Result<()>;
@@ -183,7 +186,9 @@ pub struct PfBrokerController {
     flush_nic_op: PfAnchorFlushOp,
     release_token_op: PfTokenReleaseOp,
     check_pf_enabled_op: PfEnabledCheckOp,
+    uses_default_pfctl_ops: bool,
     inner: Mutex<ActivePfLease>,
+    watchdog_wake: Condvar,
 }
 
 impl Default for PfBrokerController {
@@ -201,6 +206,7 @@ impl PfBrokerController {
             flush_nic_op: default_flush_nic_op,
             release_token_op: default_release_token_op,
             check_pf_enabled_op: default_check_pf_enabled_op,
+            uses_default_pfctl_ops: true,
             inner: Mutex::new(ActivePfLease {
                 armed: false,
                 release_pending: false,
@@ -209,7 +215,11 @@ impl PfBrokerController {
                 last_renewed: None,
                 owner_exit_detected_at: None,
                 last_release_retry: None,
+                last_verified_at: None,
+                last_cutoff_rules: String::new(),
+                last_nic_rules: String::new(),
             }),
+            watchdog_wake: Condvar::new(),
         }
     }
 
@@ -234,16 +244,25 @@ impl PfBrokerController {
             t_ok = (self.release_token_op)(tok).is_ok();
         }
         if c_ok && n_ok && t_ok {
+            if let Ok(mut guard) = self.inner.lock() {
+                guard.last_verified_at = None;
+                guard.last_cutoff_rules.clear();
+                guard.last_nic_rules.clear();
+            }
             let _ = fs::remove_file(self.lease_file_path());
             true
         } else {
             if let Ok(mut guard) = self.inner.lock() {
                 guard.armed = true;
                 guard.release_pending = true;
+                guard.last_verified_at = None;
+                guard.last_cutoff_rules.clear();
+                guard.last_nic_rules.clear();
                 if !t_ok && guard.pf_token.is_none() {
                     guard.pf_token = persisted_tok;
                 }
             }
+            self.watchdog_wake.notify_all();
             false
         }
     }
@@ -265,7 +284,19 @@ impl PfBrokerController {
             .spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     ctrl.poll_watchdog_tick(Instant::now());
-                    thread::sleep(Duration::from_millis(500));
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let guard = match ctrl.inner.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    let wait = if guard.armed || guard.release_pending {
+                        Duration::from_millis(500)
+                    } else {
+                        Duration::from_secs(2)
+                    };
+                    let _ = ctrl.watchdog_wake.wait_timeout(guard, wait);
                 }
             })
             .expect("spawn pf-lease-watchdog")
@@ -471,6 +502,10 @@ impl PfBrokerController {
 
                 let live_cutoff_sr = read_anchor_rules(PF_CUTOFF_ANCHOR).unwrap_or_default();
                 let live_nic_sr = read_anchor_rules(PF_NIC_ANCHOR).unwrap_or_default();
+                guard.last_verified_at = Some(Instant::now());
+                guard.last_cutoff_rules = live_cutoff_sr.clone();
+                guard.last_nic_rules = live_nic_sr.clone();
+                self.watchdog_wake.notify_all();
                 GatewayPfResponse {
                     ok: true,
                     armed: true,
@@ -491,9 +526,32 @@ impl PfBrokerController {
                         };
                     }
                 }
+                let now = Instant::now();
+                if guard.armed
+                    && self.uses_default_pfctl_ops
+                    && guard
+                        .last_verified_at
+                        .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(45))
+                {
+                    if renew_lease {
+                        guard.owner = Some(peer.clone());
+                        guard.last_renewed = Some(now);
+                        guard.owner_exit_detected_at = None;
+                    }
+                    return GatewayPfResponse {
+                        ok: true,
+                        armed: true,
+                        live_cutoff_sr: guard.last_cutoff_rules.clone(),
+                        live_nic_sr: guard.last_nic_rules.clone(),
+                        error: None,
+                    };
+                }
                 if guard.armed && !(self.check_pf_enabled_op)().unwrap_or(true) {
                     guard.armed = false;
                     guard.pf_token = None;
+                    guard.last_verified_at = None;
+                    guard.last_cutoff_rules.clear();
+                    guard.last_nic_rules.clear();
                     let _ = self.persist_lease(&guard);
                     return GatewayPfResponse {
                         ok: false,
@@ -504,11 +562,16 @@ impl PfBrokerController {
                 }
                 if renew_lease && guard.armed && !guard.release_pending {
                     guard.owner = Some(peer.clone());
-                    guard.last_renewed = Some(Instant::now());
+                    guard.last_renewed = Some(now);
                     guard.owner_exit_detected_at = None;
                 }
                 let live_cutoff_sr = read_anchor_rules(PF_CUTOFF_ANCHOR).unwrap_or_default();
                 let live_nic_sr = read_anchor_rules(PF_NIC_ANCHOR).unwrap_or_default();
+                if guard.armed {
+                    guard.last_verified_at = Some(Instant::now());
+                    guard.last_cutoff_rules = live_cutoff_sr.clone();
+                    guard.last_nic_rules = live_nic_sr.clone();
+                }
                 GatewayPfResponse {
                     ok: true,
                     armed: guard.armed,
@@ -565,6 +628,9 @@ impl PfBrokerController {
         guard.owner = None;
         guard.last_renewed = None;
         guard.owner_exit_detected_at = None;
+        guard.last_verified_at = None;
+        guard.last_cutoff_rules.clear();
+        guard.last_nic_rules.clear();
         if errors.is_empty() {
             guard.armed = false;
             guard.release_pending = false;
@@ -1085,7 +1151,12 @@ impl RootVaultCustodian {
             return Err(invalid("slot freeze directory batch exceeds limit"));
         }
         self.ensure_vault_dir()?;
-        let mut manifest = self.load_manifest(approved_uid);
+        let existing_manifest = self.load_manifest_for_owner(approved_uid, 0);
+        let mut manifest = existing_manifest.clone().unwrap_or(PersistedFrozenManifest {
+            schema: 1,
+            uid: approved_uid,
+            paths: BTreeSet::new(),
+        });
 
         let mut opened_unfreeze: Vec<(String, OwnedFd)> = Vec::new();
         for raw in unfreeze_dirs {
@@ -1133,7 +1204,14 @@ impl RootVaultCustodian {
             }
         }
 
-        self.save_manifest(&manifest)?;
+        let manifest_unchanged = existing_manifest.as_ref().is_some_and(|prev| {
+            prev.schema == manifest.schema
+                && prev.uid == manifest.uid
+                && prev.paths == manifest.paths
+        }) && self.frozen_manifest_path().is_file();
+        if !manifest_unchanged {
+            self.save_manifest(&manifest)?;
+        }
         if let Some(e) = unfreeze_err.or(freeze_err) {
             return Err(e);
         }
@@ -1528,6 +1606,7 @@ struct ManagedTunInner {
 pub struct ManagedTunBrokerController {
     staging_dir: PathBuf,
     inner: Mutex<ManagedTunInner>,
+    watchdog_wake: Condvar,
 }
 
 impl Default for ManagedTunBrokerController {
@@ -1545,6 +1624,7 @@ impl ManagedTunBrokerController {
                 probes: Vec::new(),
                 next_probe_seq: 1,
             }),
+            watchdog_wake: Condvar::new(),
         }
     }
 
@@ -1573,6 +1653,7 @@ impl ManagedTunBrokerController {
             self.remove_tun_lease();
             return;
         }
+        self.watchdog_wake.notify_all();
         let (utun_interface, listen_port) = guard
             .active_tun
             .as_ref()
@@ -1657,13 +1738,28 @@ impl ManagedTunBrokerController {
         stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> std::thread::JoinHandle<()> {
         let this = Arc::clone(self);
-        std::thread::spawn(move || {
-            while !stop.load(std::sync::atomic::Ordering::Acquire) {
-                std::thread::sleep(Duration::from_secs(1));
-                this.poll_watchdog_tick(Instant::now());
-            }
-            this.stop_all();
-        })
+        std::thread::Builder::new()
+            .name("tun-lease-watchdog".into())
+            .spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Ok(guard) = this.inner.lock() {
+                        let wait = if guard.active_tun.is_some() || !guard.probes.is_empty() {
+                            Duration::from_secs(1)
+                        } else {
+                            Duration::from_secs(2)
+                        };
+                        let _ = this.watchdog_wake.wait_timeout(guard, wait);
+                    } else {
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                    if stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    this.poll_watchdog_tick(Instant::now());
+                }
+                this.stop_all();
+            })
+            .expect("spawn tun-lease-watchdog")
     }
 
     pub fn poll_watchdog_tick(&self, now: Instant) {
@@ -3402,11 +3498,15 @@ fn fchown_and_fchmod_dir_fd(fd: &OwnedFd, uid: u32, gid: u32, mode: u16) -> io::
     if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
         return Err(denied("descriptor is not a directory"));
     }
-    if unsafe { libc::fchown(fd.as_raw_fd(), uid, gid) } != 0 {
-        return Err(io::Error::last_os_error());
+    if st.st_uid != uid || st.st_gid != gid {
+        if unsafe { libc::fchown(fd.as_raw_fd(), uid, gid) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
-    if unsafe { libc::fchmod(fd.as_raw_fd(), libc::mode_t::from(mode)) } != 0 {
-        return Err(io::Error::last_os_error());
+    if (st.st_mode & 0o7777) != libc::mode_t::from(mode) {
+        if unsafe { libc::fchmod(fd.as_raw_fd(), libc::mode_t::from(mode)) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }

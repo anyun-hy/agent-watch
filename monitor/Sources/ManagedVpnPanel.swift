@@ -52,18 +52,23 @@ struct VpnNodesPage: View {
     }
 
     private var filteredNodes: [ManagedVpnNode] {
-        let base = store.nodes.filter { node in
-            let matchesRegion = regionFilter == "ALL" || node.regionCode == regionFilter
-            let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            let protoBadge = engineerProtocolBadge(for: node).label
-            let matchesQuery = q.isEmpty
-                || node.name.localizedCaseInsensitiveContains(q)
-                || node.cleanDisplayName.localizedCaseInsensitiveContains(q)
-                || node.protocol_label.localizedCaseInsensitiveContains(q)
-                || protoBadge.localizedCaseInsensitiveContains(q)
-                || node.server_masked.localizedCaseInsensitiveContains(q)
-                || (node.probe?.egress_ip?.localizedCaseInsensitiveContains(q) ?? false)
-            return matchesRegion && matchesQuery
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if regionFilter == "ALL" && q.isEmpty && !sortByLatency {
+            return store.nodes
+        }
+        let base: [ManagedVpnNode]
+        if regionFilter == "ALL" && q.isEmpty {
+            base = store.nodes
+        } else {
+            base = store.nodes.filter { node in
+                if regionFilter != "ALL" && node.regionCode != regionFilter {
+                    return false
+                }
+                if q.isEmpty {
+                    return true
+                }
+                return node.searchHaystack.contains(q)
+            }
         }
         guard sortByLatency else { return base }
         return base.sorted { a, b in
@@ -1537,13 +1542,15 @@ struct VpnNodesPage: View {
     // MARK: - High-Density Multi-Column Node Grid (12+ Nodes / Screen)
 
     private var managedNodeGridSection: some View {
-        Surface(p, padding: 10) {
+        let nodes = filteredNodes
+        let regions = availableRegions
+        return Surface(p, padding: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 5) {
                             regionPill(code: "ALL", title: "\(tr("全部")) (\(store.nodes.count))")
-                            ForEach(availableRegions, id: \.code) { item in
+                            ForEach(regions, id: \.code) { item in
                                 regionPill(
                                     code: item.code,
                                     title: "\(tr(ManagedVpnNode.regionLabel(item.code))) (\(item.count))"
@@ -1555,7 +1562,7 @@ struct VpnNodesPage: View {
                     Spacer(minLength: 6)
 
                     Button {
-                        let targetIds = filteredNodes.map(\.id)
+                        let targetIds = nodes.map(\.id)
                         Task { await store.probeBatch(ids: targetIds) }
                     } label: {
                         HStack(spacing: 4) {
@@ -1568,9 +1575,9 @@ struct VpnNodesPage: View {
                             Text(
                                 tr(store.batchProbing
                                     ? "并发测速中…"
-                                    : (filteredNodes.count == store.nodes.count
-                                        ? "并发测速 (\(filteredNodes.count))"
-                                        : "测速筛选 (\(filteredNodes.count))"))
+                                    : (nodes.count == store.nodes.count
+                                        ? "并发测速 (\(nodes.count))"
+                                        : "测速筛选 (\(nodes.count))"))
                             )
                             .font(WatchTypography.captionStrong)
                         }
@@ -1578,7 +1585,7 @@ struct VpnNodesPage: View {
                     .buttonStyle(.borderedProminent)
                     .tint(p.blue)
                     .controlSize(.small)
-                    .disabled(store.busy || store.batchProbing || filteredNodes.isEmpty)
+                    .disabled(store.busy || store.batchProbing || nodes.isEmpty)
                     .help(tr("并发执行 TCP/TLS 真连接延迟与远端公网出口 IP 实测"))
 
                     Toggle(tr("按 RTT 排序"), isOn: $sortByLatency)
@@ -1609,7 +1616,7 @@ struct VpnNodesPage: View {
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(p.border.opacity(0.55), lineWidth: 0.5))
                 }
 
-                if filteredNodes.isEmpty {
+                if nodes.isEmpty {
                     EmptyState(
                         symbol: "globe",
                         title: store.nodes.isEmpty ? "暂无独立内置节点" : "无匹配节点",
@@ -1621,7 +1628,7 @@ struct VpnNodesPage: View {
                         columns: [GridItem(.adaptive(minimum: 235, maximum: 345), spacing: 7)],
                         spacing: 7
                     ) {
-                        ForEach(filteredNodes) { node in
+                        ForEach(nodes) { node in
                             nodeCard(node)
                         }
                     }
@@ -1783,45 +1790,17 @@ struct VpnNodesPage: View {
     // MARK: - Protocol/Obfuscation Badges & Monospace RTT Badges
 
     private func engineerProtocolBadge(for node: ManagedVpnNode) -> (label: String, obfs: String?, tint: Color) {
-        let protoLower = node.protocol.lowercased()
-        let rawLabel = node.protocol_label
-        let tokens = rawLabel
-            .components(separatedBy: "·")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let extras = tokens.dropFirst().filter { tok in
-            let low = tok.lowercased()
-            return low != "reality" && low != "tls"
+        let label = node.engineerBadgeLabel
+        let tint: Color
+        switch label {
+        case "VLESS-Reality", "Hysteria2", "TUIC":
+            tint = p.mint
+        case "VLESS", "Trojan", "VMess":
+            tint = p.blue
+        default:
+            tint = p.secondary
         }
-
-        if protoLower == "vless" || rawLabel.localizedCaseInsensitiveContains("vless") {
-            let isReality = node.reality || rawLabel.localizedCaseInsensitiveContains("reality")
-            let base = isReality ? "VLESS-Reality" : "VLESS"
-            let obfs = extras.isEmpty ? nil : extras.joined(separator: "+")
-            return (base, obfs, isReality ? p.mint : p.blue)
-        }
-        if protoLower == "trojan" || rawLabel.localizedCaseInsensitiveContains("trojan") {
-            let obfs = extras.isEmpty ? nil : extras.joined(separator: "+")
-            return ("Trojan", obfs, p.blue)
-        }
-        if protoLower == "hysteria2" || protoLower == "hy2" || rawLabel.localizedCaseInsensitiveContains("hysteria2") {
-            let obfs = extras.isEmpty ? (node.protocol_note?.isEmpty == false ? "Obfs" : nil) : extras.joined(separator: "+")
-            return ("Hysteria2", obfs, p.mint)
-        }
-        if protoLower == "vmess" || rawLabel.localizedCaseInsensitiveContains("vmess") {
-            let obfs = extras.isEmpty ? nil : extras.joined(separator: "+")
-            return ("VMess", obfs, p.blue)
-        }
-        if protoLower == "shadowsocks" || protoLower == "ss" || rawLabel.localizedCaseInsensitiveContains("shadowsocks") {
-            let obfs = extras.isEmpty ? nil : extras.joined(separator: "+")
-            return ("Shadowsocks", obfs, p.secondary)
-        }
-        if protoLower == "tuic" || rawLabel.localizedCaseInsensitiveContains("tuic") {
-            let obfs = extras.isEmpty ? nil : extras.joined(separator: "+")
-            return ("TUIC", obfs, p.mint)
-        }
-        return (rawLabel.isEmpty ? node.protocol.uppercased() : rawLabel, nil, p.secondary)
+        return (label, node.engineerBadgeObfs, tint)
     }
 
     private func protocolPillView(for node: ManagedVpnNode) -> some View {
@@ -1888,18 +1867,26 @@ struct VpnNodesPage: View {
         return String(format: "%.0f MB", mb)
     }
 
-    private func formatUnixDate(_ epoch: UInt64) -> String {
+    fileprivate static let unixDateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
-    }
+        return f
+    }()
 
-    private func formatUnixTime(_ epoch: UInt64) -> String {
+    fileprivate static let unixTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "MM-dd HH:mm"
-        return f.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
+        return f
+    }()
+
+    private func formatUnixDate(_ epoch: UInt64) -> String {
+        Self.unixDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
+    }
+
+    private func formatUnixTime(_ epoch: UInt64) -> String {
+        Self.unixTimeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(epoch)))
     }
 
     private func vpnExpectationSyncBadge(syncState: PolicySyncState) -> (text: String, color: Color) {
@@ -1953,9 +1940,7 @@ private struct ManagedVpnImportSheet: View {
             parts.append(String(format: "流量 %.1f / %.1f GB", usedGB, totalGB))
         }
         if let exp = q.expire_at, exp > 0 {
-            let f = DateFormatter()
-            f.dateFormat = "yyyy-MM-dd"
-            parts.append("到期 \(f.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))")
+            parts.append("到期 \(VpnNodesPage.unixDateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

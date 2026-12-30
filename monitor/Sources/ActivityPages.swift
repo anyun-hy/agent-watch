@@ -762,6 +762,7 @@ struct EventTimelinePage: View {
     @State private var showCurrentReview = false
     @State private var showOperationLog = false
     @State private var dismissedBackendLogNotice = false
+    @State private var availableLogFiles: Set<String> = []
     @ObservedObject private var diagnosticLog = DiagnosticLogStatus.shared
     @ObservedObject private var leakTrace = LeakDiagnosticTrace.shared
 
@@ -830,6 +831,12 @@ struct EventTimelinePage: View {
                     timelineBodyContent
                 }
             }
+        }
+        .onAppear {
+            Task { await refreshAvailableLogFiles() }
+        }
+        .onChange(of: store.snapshot?.logPath) { _, _ in
+            Task { await refreshAvailableLogFiles() }
         }
         .onChange(of: nodeFilter) { _, newValue in
             if newValue == nil { onlyNodeMatched = false }
@@ -1234,8 +1241,33 @@ struct EventTimelinePage: View {
         return URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(name)
     }
     private func logExists(named name: String) -> Bool {
-        guard let url = logURL(named: name) else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
+        availableLogFiles.contains(name)
+    }
+    private static let optionalLogFileNames = [
+        "events.jsonl",
+        "diagnostic-events.jsonl",
+        "traffic-events.jsonl",
+        "gateway-flows.jsonl"
+    ]
+    private func refreshAvailableLogFiles() async {
+        guard let path = store.snapshot?.logPath, !path.isEmpty else {
+            if !availableLogFiles.isEmpty { availableLogFiles = [] }
+            return
+        }
+        let dirURL = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let names = Self.optionalLogFileNames
+        let existing = await Task.detached(priority: .utility) {
+            var found = Set<String>()
+            for name in names {
+                if FileManager.default.fileExists(atPath: dirURL.appendingPathComponent(name).path) {
+                    found.insert(name)
+                }
+            }
+            return found
+        }.value
+        if availableLogFiles != existing {
+            availableLogFiles = existing
+        }
     }
     private func openLog(named name: String) {
         guard let url = logURL(named: name) else { return }
@@ -1254,6 +1286,7 @@ struct EventTimelinePage: View {
         loading = true
         let request = EventHistoryRequest(filter: requestedFilter, query: requestedQuery, offset: offset)
         let result = await Task.detached(priority: .utility) { EventHistoryRunner.read(request) }.value
+        await refreshAvailableLogFiles()
         guard !Task.isCancelled, id == requestID, requestedFilter == filterKey, requestedQuery == query else { return }
         loading = false
         switch result {

@@ -546,7 +546,12 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                 )?;
                 receipt["openai_session_guard"] = openai_session_view(&host);
                 receipt["antigravity_session_guard"] = antigravity_session_view(&host);
-                if let Some(trace) = guard_diagnostics {
+                if let Some(ref trace) = guard_diagnostics {
+                    if persist {
+                        let _ = agent_watch_runtime::events::EventStore::new(host.storage.clone())
+                            .record_guard_diagnostic(trace, agent_watch_runtime::native::now());
+                        receipt["guard_diagnostics_recorded"] = serde_json::json!(true);
+                    }
                     if let Ok(value) = serde_json::to_value(trace) {
                         receipt["guard_diagnostics"] = value;
                     }

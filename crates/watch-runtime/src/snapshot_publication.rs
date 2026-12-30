@@ -23,6 +23,32 @@ fn registration_unknown() -> Value {
     json!({"installed":false,"autoStart":false,"keepAlive":false,"loadedState":"unknown","detail":"后台注册信息不可读取"})
 }
 
+type RegFileStamp = (u64, u64, i64, i64, u64, u32, u32);
+
+struct CachedRegistration {
+    plist: std::path::PathBuf,
+    uid: u32,
+    stamps: [Option<RegFileStamp>; 4],
+    checked_at: std::time::Instant,
+    value: Value,
+}
+
+static CACHED_REGISTRATION: std::sync::Mutex<Option<CachedRegistration>> =
+    std::sync::Mutex::new(None);
+
+fn reg_file_stamp(path: &std::path::Path) -> Option<RegFileStamp> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    Some((
+        meta.dev(),
+        meta.ino(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.len(),
+        meta.mode(),
+        meta.uid(),
+    ))
+}
+
 /// Reads the one fixed user LaunchAgent definition and its loaded state.  This
 /// is registration evidence only; it must never upgrade sampling health.
 pub fn registration<R: ReadRunner>(store: &StateStore, runner: &R, uid: u32) -> Result<Value> {
@@ -44,6 +70,30 @@ pub fn registration<R: ReadRunner>(store: &StateStore, runner: &R, uid: u32) -> 
     store.guarded(&script)?;
     store.guarded(&engine)?;
     store.guarded(&collector)?;
+    let live_runner = runner.is_live_system_runner();
+    let stamps = if live_runner {
+        let s = [
+            reg_file_stamp(&plist),
+            reg_file_stamp(&engine),
+            reg_file_stamp(&collector),
+            reg_file_stamp(&script),
+        ];
+        let guard = CACHED_REGISTRATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref cached) = *guard {
+            if cached.plist == plist
+                && cached.uid == uid
+                && cached.stamps == s
+                && cached.checked_at.elapsed() < Duration::from_secs(30)
+            {
+                return Ok(cached.value.clone());
+            }
+        }
+        Some(s)
+    } else {
+        None
+    };
     let regular_owned = |path: &std::path::Path| match fs::symlink_metadata(path) {
         Ok(meta) => {
             meta.is_file()
@@ -54,9 +104,19 @@ pub fn registration<R: ReadRunner>(store: &StateStore, runner: &R, uid: u32) -> 
         Err(_) => false,
     };
     if !regular_owned(&plist) {
-        return Ok(
-            json!({"installed":false,"autoStart":false,"keepAlive":false,"loadedState":"absent","detail":"固定 LaunchAgent 定义或监控脚本未通过核对"}),
-        );
+        let absent = json!({"installed":false,"autoStart":false,"keepAlive":false,"loadedState":"absent","detail":"固定 LaunchAgent 定义或监控脚本未通过核对"});
+        if let Some(s) = stamps {
+            *CACHED_REGISTRATION
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(CachedRegistration {
+                plist,
+                uid,
+                stamps: s,
+                checked_at: std::time::Instant::now(),
+                value: absent.clone(),
+            });
+        }
+        return Ok(absent);
     }
     if fs::metadata(&plist)
         .map_err(|_| CoreError::new("service_read_failed", "后台定义不可读取"))?
@@ -66,7 +126,7 @@ pub fn registration<R: ReadRunner>(store: &StateStore, runner: &R, uid: u32) -> 
         return Ok(registration_unknown());
     }
     let output = runner.run(
-        ReadCommand::Plist(plist),
+        ReadCommand::Plist(plist.clone()),
         &[],
         Duration::from_secs(3),
         256 * 1024,
@@ -109,9 +169,19 @@ pub fn registration<R: ReadRunner>(store: &StateStore, runner: &R, uid: u32) -> 
         Ok(_) => "not_loaded".into(),
         Err(_) => "unknown".into(),
     };
-    Ok(
-        json!({"installed":trusted,"autoStart":auto_start,"keepAlive":keep_alive,"loadedState":loaded,"detail":if trusted{"固定 LaunchAgent 定义已核对"}else{"固定 LaunchAgent 定义无效"}}),
-    )
+    let result = json!({"installed":trusted,"autoStart":auto_start,"keepAlive":keep_alive,"loadedState":loaded,"detail":if trusted{"固定 LaunchAgent 定义已核对"}else{"固定 LaunchAgent 定义无效"}});
+    if let Some(s) = stamps {
+        *CACHED_REGISTRATION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(CachedRegistration {
+            plist,
+            uid,
+            stamps: s,
+            checked_at: std::time::Instant::now(),
+            value: result.clone(),
+        });
+    }
+    Ok(result)
 }
 
 /// Reusable publisher for repeated daemon rounds.  It has only read-observer
@@ -122,10 +192,12 @@ pub struct SnapshotPublisher<R: ReadRunner> {
     producer: Identity,
     last_network: Option<(std::time::Instant, Vec<Target>, Value, bool)>,
     proxy_pending_write: bool,
+    last_proxy_write: Option<([u8; 32], std::time::Instant)>,
     last_network_retry: Option<std::time::Instant>,
     last_activity: Value,
     last_traffic_event: Option<std::time::Instant>,
     last_tracked_targets: Option<(Vec<Target>, bool)>,
+    seen_sensitive_descriptors: std::collections::BTreeSet<(u32, u64, u32, String)>,
 }
 
 /// Retry one incomplete network round early, but rate-limit repeated failures
@@ -167,10 +239,12 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             producer,
             last_network: None,
             proxy_pending_write: false,
+            last_proxy_write: None,
             last_network_retry: None,
             last_activity: json!({}),
             last_traffic_event: None,
             last_tracked_targets: None,
+            seen_sensitive_descriptors: std::collections::BTreeSet::new(),
         })
     }
 
@@ -194,18 +268,26 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
         &mut self, group: &str, pin: &str, force_network: bool, guard_context: bool,
         observe: impl FnOnce(std::result::Result<&crate::sampler::ProcessRound, &CoreError>),
     ) -> Result<Value> {
-        let current = Observer {
-            runner: &self.sampler.runner,
-        }
-        .identities(std::slice::from_ref(&self.producer), "snapshot-publisher")?;
-        if !current
-            .get(&self.producer.pid)
-            .is_some_and(|v| v.same_process(&self.producer))
-        {
-            return Err(CoreError::new(
-                "snapshot_producer_changed",
-                "快照生产者启动身份未通过核对",
-            ));
+        let self_verified = self.producer.pid == std::process::id()
+            && agent_watch_system::inspect_process_identity(self.producer.pid).is_some_and(|id| {
+                id.uid == self.producer.uid
+                    && id.start_seconds == self.producer.start_seconds
+                    && id.start_microseconds == self.producer.start_microseconds
+            });
+        if !self_verified {
+            let current = Observer {
+                runner: &self.sampler.runner,
+            }
+            .identities(std::slice::from_ref(&self.producer), "snapshot-publisher")?;
+            if !current
+                .get(&self.producer.pid)
+                .is_some_and(|v| v.same_process(&self.producer))
+            {
+                return Err(CoreError::new(
+                    "snapshot_producer_changed",
+                    "快照生产者启动身份未通过核对",
+                ));
+            }
         }
         let processes = if guard_context { self.sampler.processes_with_system_metadata() }
             else { self.sampler.processes() };
@@ -273,6 +355,13 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             leases.save_tracked(&processes.targets, processes.complete)?;
             self.last_tracked_targets = Some((processes.targets.clone(), processes.complete));
         }
+        if processes.complete {
+            self.seen_sensitive_descriptors.retain(|(pid, sec, usec, _)| {
+                processes.identities.get(pid).is_some_and(|live| {
+                    live.start_seconds == *sec && live.start_microseconds == *usec
+                })
+            });
+        }
         if refresh {
             let identities = processes
                 .targets
@@ -289,12 +378,27 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             let record_traffic = self
                 .last_traffic_event
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(300));
-            record_activity(
+            let mut supervised_target_pids = std::collections::BTreeSet::new();
+            if guard_context {
+                for t in &processes.targets {
+                    if agent_watch_core::policy::PolicyCatalog::family_for(t.kind.provider())
+                        .is_some()
+                    {
+                        supervised_target_pids.insert(t.identity.pid);
+                    }
+                }
+            }
+            record_activity_inner(
                 &self.store,
                 &self.last_activity,
                 &activity,
                 native::now(),
                 record_traffic,
+                Some((
+                    &processes.identities,
+                    &supervised_target_pids,
+                    &mut self.seen_sensitive_descriptors,
+                )),
             )?;
             if record_traffic
                 && activity["bytes"]["rows"]
@@ -358,9 +462,22 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
             "静默"
         });
         if self.proxy_pending_write {
+            let proxy_path = self.store.paths.watch().join("state/proxy-snapshot.json");
             let mut raw_tag = tag.clone();
             raw_tag["producer"] = json!({"pid":self.producer.pid,"started":self.producer.start_stamp});
-            self.store.atomic_json(&self.store.paths.watch().join("state/proxy-snapshot.json"), &raw_tag)?;
+            let proxy_digest = hash_proxy_snapshot_semantic(&raw_tag);
+            let skip_proxy_write = self
+                .last_proxy_write
+                .as_ref()
+                .is_some_and(|(prev_digest, written_at)| {
+                    *prev_digest == proxy_digest
+                        && written_at.elapsed() < Duration::from_secs(20)
+                        && proxy_path.is_file()
+                });
+            if !skip_proxy_write {
+                self.store.atomic_ephemeral_json(&proxy_path, &raw_tag)?;
+                self.last_proxy_write = Some((proxy_digest, std::time::Instant::now()));
+            }
             self.proxy_pending_write = false;
         }
         Ok(snapshot)
@@ -374,6 +491,58 @@ impl<R: ReadRunner> SnapshotPublisher<R> {
     }
 }
 
+fn hash_proxy_snapshot_semantic(value: &Value) -> [u8; 32] {
+    use sha2::Digest;
+    fn walk(hasher: &mut sha2::Sha256, val: &Value, parent: Option<&str>) {
+        match val {
+            Value::Null => hasher.update([0u8]),
+            Value::Bool(b) => hasher.update([1u8, u8::from(*b)]),
+            Value::Number(n) => {
+                hasher.update([2u8]);
+                hasher.update(n.to_string().as_bytes());
+                hasher.update([0u8]);
+            }
+            Value::String(s) => {
+                hasher.update([3u8]);
+                hasher.update((s.len() as u64).to_le_bytes());
+                hasher.update(s.as_bytes());
+            }
+            Value::Array(arr) => {
+                hasher.update([4u8]);
+                hasher.update((arr.len() as u64).to_le_bytes());
+                for item in arr {
+                    walk(hasher, item, None);
+                }
+            }
+            Value::Object(map) => {
+                hasher.update([5u8]);
+                for (k, v) in map {
+                    let skip = matches!(
+                        (parent, k.as_str()),
+                        (None, "observed_epoch" | "listener_observed_at")
+                            | (Some("connection_observation"), "observed_at" | "round_id")
+                    );
+                    if skip {
+                        continue;
+                    }
+                    hasher.update((k.len() as u64).to_le_bytes());
+                    hasher.update(k.as_bytes());
+                    let next_parent = match (parent, k.as_str()) {
+                        (None, "connection_observation") => Some("connection_observation"),
+                        _ => None,
+                    };
+                    walk(hasher, v, next_parent);
+                }
+                hasher.update([6u8]);
+            }
+        }
+    }
+    let mut hasher = sha2::Sha256::new();
+    walk(&mut hasher, value, None);
+    hasher.finalize().into()
+}
+
+#[cfg(test)]
 fn record_activity(
     store: &StateStore,
     previous: &Value,
@@ -381,28 +550,44 @@ fn record_activity(
     now: f64,
     record_traffic: bool,
 ) -> Result<()> {
+    record_activity_inner(store, previous, current, now, record_traffic, None)
+}
+
+type SensitiveLifetimeState<'a> = (
+    &'a std::collections::BTreeMap<u32, Identity>,
+    &'a std::collections::BTreeSet<u32>,
+    &'a mut std::collections::BTreeSet<(u32, u64, u32, String)>,
+);
+
+fn record_activity_inner(
+    store: &StateStore,
+    previous: &Value,
+    current: &Value,
+    now: f64,
+    record_traffic: bool,
+    mut lifetime_state: Option<SensitiveLifetimeState<'_>>,
+) -> Result<()> {
     use crate::events::{EventFields, EventStore};
     let log = EventStore::new(store.clone());
-    for row in current["bytes"]["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|_| record_traffic)
-    {
-        log.append(
-            "traffic-counter",
-            EventFields {
+    if record_traffic {
+        let traffic_batch: Vec<EventFields> = current["bytes"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| EventFields {
                 pid: row["pid"].as_u64().and_then(|v| u32::try_from(v).ok()),
                 bytes_in: row["bytesIn"].as_u64(),
                 bytes_out: row["bytesOut"].as_u64(),
                 ..Default::default()
-            },
-            now,
-        )?;
+            })
+            .collect();
+        if !traffic_batch.is_empty() {
+            log.append_batch("traffic-counter", traffic_batch, now)?;
+        }
     }
-    // Deduplicate sensitive open descriptors by `(pid, category)` so normal workspace
-    // compilations opening/closing multiple FD numbers under Desktop/Documents emit at most
-    // one summary event per `(pid, category)` appearance instead of per-FD log storms.
+    // Deduplicate sensitive open descriptors by `(pid, category)` across the entire
+    // process lifetime (surviving empty/partial intermediate activity rounds) and skip
+    // recognized supervised AI family targets.
     {
         let prev_pairs: std::collections::BTreeSet<(u32, String)> = previous["files"]["rows"]
             .as_array()
@@ -420,6 +605,12 @@ fn record_activity(
             let Some(pid) = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
                 continue;
             };
+            if lifetime_state
+                .as_ref()
+                .is_some_and(|(_, supervised, _)| supervised.contains(&pid))
+            {
+                continue;
+            }
             if current["targets"]
                 .as_array()
                 .into_iter()
@@ -437,6 +628,18 @@ fn record_activity(
         for ((pid, cat), fd_count) in curr_counts {
             if prev_pairs.contains(&(pid, cat.clone())) {
                 continue;
+            }
+            if let Some((identities, _, ref mut seen)) = lifetime_state {
+                let birth = identities
+                    .get(&pid)
+                    .map(|id| (id.start_seconds, id.start_microseconds))
+                    .unwrap_or((0, 0));
+                if !seen.insert((pid, birth.0, birth.1, cat.clone())) {
+                    continue;
+                }
+                if seen.len() > 2048 {
+                    seen.clear();
+                }
             }
             log.append(
                 "sensitive-open-descriptor",
@@ -471,19 +674,29 @@ fn record_activity(
         }
     }
     if previous["state"] != current["state"] {
-        let unavailable = matches!(current["state"].as_str(), Some("unavailable" | "partial"));
-        log.append(
-            if unavailable {
-                "activity-unavailable"
-            } else {
-                "activity-recovered"
-            },
-            EventFields {
-                status: current["state"].as_str().map(str::to_owned),
-                ..Default::default()
-            },
-            now,
-        )?;
+        let prev_state = previous["state"].as_str();
+        let curr_state = current["state"].as_str();
+        if matches!(curr_state, Some("unavailable" | "partial")) {
+            log.append(
+                "activity-unavailable",
+                EventFields {
+                    status: curr_state.map(str::to_owned),
+                    ..Default::default()
+                },
+                now,
+            )?;
+        } else if matches!(prev_state, Some("unavailable" | "partial"))
+            && matches!(curr_state, Some("ok" | "no_targets"))
+        {
+            log.append(
+                "activity-recovered",
+                EventFields {
+                    status: curr_state.map(str::to_owned),
+                    ..Default::default()
+                },
+                now,
+            )?;
+        }
     }
     Ok(())
 }

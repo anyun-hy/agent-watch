@@ -876,7 +876,7 @@ impl ListenerStream {
             })
             .map_err(|_| invalid())
         })();
-        store.atomic_json(
+        store.atomic_ephemeral_json(
             &cache_path(store),
             &value
                 .unwrap_or_else(|e| json!({"schema":2,"error":e.code,"observed_at":native::now()})),
@@ -908,9 +908,9 @@ impl ListenerStream {
                 // `listener.evidence.finished` at its original capture timestamp.
                 current.published_at = native::now();
                 let encoded = serde_json::to_value(current).map_err(|_| invalid())?;
-                store.atomic_json(&path, &encoded)
+                store.atomic_ephemeral_json(&path, &encoded)
             }
-            Err(e) => store.atomic_json(
+            Err(e) => store.atomic_ephemeral_json(
                 &path,
                 &json!({"schema":2,"error":e.code,"observed_at":native::now()}),
             ),
@@ -1040,6 +1040,38 @@ pub fn read_cached<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<Outp
 }
 pub fn registered_worker<R: ReadRunner>(store: &StateStore, runner: &R, pid: u32) -> bool {
     registered_worker_result(store, runner, pid).is_ok()
+}
+/// Subprocess-free live verification against `state/native-listener.json` for a
+/// launchd-parented (`supervisor.parent == 1`) supervised `watch-engine` worker.
+pub(crate) fn fast_verify_live_registered_worker(
+    store: &StateStore,
+    producer: &Identity,
+) -> Option<Identity> {
+    let c = cached(store).ok()?;
+    let uid = c.actor.worker.uid;
+    if uid == 0
+        || uid != producer.uid
+        || !c.actor.worker.same_process(producer)
+        || !c.actor.supervisor.valid()
+        || c.actor.supervisor.uid != uid
+        || c.actor.supervisor.parent != 1
+        || c.actor.worker.parent != c.actor.supervisor.pid
+        || c.actor.supervisor.executable != "/bin/zsh"
+        || Path::new(&c.actor.worker.executable) != c.actor.root.join("watch-engine")
+    {
+        return None;
+    }
+    resources(&c.actor.root, uid).ok()?;
+    let live_sup = agent_watch_system::inspect_process_identity(c.actor.supervisor.pid)?;
+    if live_sup.ppid != 1
+        || live_sup.uid != uid
+        || live_sup.executable_path != "/bin/zsh"
+        || live_sup.start_seconds != c.actor.supervisor.start_seconds
+        || live_sup.start_microseconds != c.actor.supervisor.start_microseconds
+    {
+        return None;
+    }
+    Some(c.actor.supervisor)
 }
 pub(crate) fn registered_worker_result<R: ReadRunner>(store: &StateStore, runner: &R, pid: u32) -> Result<()> {
     let c = cached(store)?;

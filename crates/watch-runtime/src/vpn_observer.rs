@@ -436,13 +436,19 @@ impl HttpControllerVpnReader {
         }
     }
 
+    pub fn with_keep_alive(mut self, keep_alive: bool) -> Self {
+        self.client = self.client.with_keep_alive(keep_alive);
+        self
+    }
+
     pub fn with_kernel_tun_probe(mut self, probe: KernelTunProbe) -> Self {
         self.kernel_tun_probe = Some(probe);
         self
     }
 
     pub fn with_live_kernel_tun_probe(self) -> Self {
-        self.with_kernel_tun_probe(std::sync::Arc::new(sample_macos_kernel_tun_active))
+        self.with_keep_alive(true)
+            .with_kernel_tun_probe(std::sync::Arc::new(sample_macos_kernel_tun_active))
     }
 
     pub fn with_listener_owner_probe(mut self, probe: ListenerOwnerProbe) -> Self {
@@ -1475,6 +1481,7 @@ pub struct VpnObserver {
     pub storage: Option<StateStore>,
     listener_frame: Option<VpnListenerFrame>,
     listener_not_before: Option<f64>,
+    last_persisted: std::sync::Mutex<Option<(VpnObservation, Instant)>>,
 }
 
 impl VpnObserver {
@@ -1484,6 +1491,7 @@ impl VpnObserver {
             listener_frame: None,
             listener_not_before: None,
             storage,
+            last_persisted: std::sync::Mutex::new(None),
         }
     }
 
@@ -1709,9 +1717,33 @@ impl VpnObserver {
 
     fn persist_observation(&self, observation: &VpnObservation) {
         if let Some(ref store) = self.storage {
+            let path = store.paths.base().join("vpn-observation.json");
+            {
+                let guard = self
+                    .last_persisted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some((ref prev, written_at)) = *guard {
+                    if VpnObservationState::effective_fields_equal(prev, observation)
+                        && prev.epoch == observation.epoch
+                        && prev.consistency == observation.consistency
+                        && observation.observed_at >= prev.observed_at
+                        && (observation.observed_at - prev.observed_at) < 15.0
+                        && written_at.elapsed() < Duration::from_secs(15)
+                        && path.is_file()
+                    {
+                        return;
+                    }
+                }
+            }
             if let Ok(val) = serde_json::to_value(observation) {
-                let path = store.paths.base().join("vpn-observation.json");
-                let _ = store.atomic_json(&path, &val);
+                if store.atomic_ephemeral_json(&path, &val).is_ok() {
+                    *self
+                        .last_persisted
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) =
+                        Some((observation.clone(), Instant::now()));
+                }
             }
         }
     }
@@ -1834,6 +1866,12 @@ impl ControllerStream {
     }
 }
 
+impl std::io::Read for ControllerStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        ControllerStream::read(self, buf)
+    }
+}
+
 /// Spawns a read-only Mihomo `/logs?level=info` streaming watcher that operates
 /// whether AI apps are open or closed, invoking `on_wake` in `<5ms` whenever
 /// Mihomo logs a config reload, group/URLTest/Fallback switch, or outbound chain change.
@@ -1890,27 +1928,39 @@ where
                     continue;
                 }
 
-                // Read HTTP response header before streaming lines
-                let mut head = Vec::with_capacity(256);
-                let mut one = [0u8; 1];
+                // Read HTTP response header via buffered reader (1 syscall instead of 300+)
+                // while preserving any trailing chunk/log bytes already buffered for line streaming.
+                use std::io::{BufRead as _, Read as _};
+                let mut reader = std::io::BufReader::with_capacity(4096, stream);
+                let mut status_ok = false;
                 let mut header_ok = false;
+                let mut header_bytes = 0usize;
+                let mut first_line = true;
+                let mut header_line = String::with_capacity(256);
                 let head_deadline = Instant::now() + Duration::from_secs(2);
                 while !stop.load(Ordering::Acquire)
                     && Instant::now() < head_deadline
-                    && head.len() < 8192
+                    && header_bytes < 8192
                 {
-                    match stream.read(&mut one) {
+                    match (&mut reader).take(8192).read_line(&mut header_line) {
                         Ok(0) => break,
-                        Ok(_) => {
-                            head.push(one[0]);
-                            if head.ends_with(b"\r\n\r\n") {
-                                header_ok = String::from_utf8_lossy(&head)
-                                    .lines()
-                                    .next()
-                                    .and_then(|l| l.split_whitespace().nth(1))
-                                    == Some("200");
+                        Ok(n) => {
+                            header_bytes = header_bytes.saturating_add(n);
+                            if !header_line.ends_with('\n') {
+                                if header_line.len() >= 8192 {
+                                    break;
+                                }
+                                continue;
+                            }
+                            if first_line {
+                                first_line = false;
+                                status_ok = header_line.split_whitespace().nth(1) == Some("200");
+                            }
+                            if header_line == "\r\n" || header_line == "\n" {
+                                header_ok = status_ok;
                                 break;
                             }
+                            header_line.clear();
                         }
                         Err(e)
                             if matches!(
@@ -1923,7 +1973,7 @@ where
                     }
                 }
                 if !header_ok {
-                    stream.shutdown();
+                    reader.get_ref().shutdown();
                     let deadline = Instant::now() + backoff.max(Duration::from_secs(1));
                     while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(100));
@@ -1934,31 +1984,33 @@ where
 
                 backoff = Duration::from_millis(300);
                 let mut seen_using = std::collections::BTreeMap::new();
-                let mut line_buf = Vec::with_capacity(512);
-                let mut chunk = [0u8; 1024];
+                let mut line_buf = String::with_capacity(512);
+                let mut skip_oversize_until_newline = false;
                 let mut last_wake = Option::<Instant>::None;
 
                 while !stop.load(Ordering::Acquire) {
-                    match stream.read(&mut chunk) {
+                    let remaining_cap = 4096usize.saturating_sub(line_buf.len()).max(1) as u64;
+                    match (&mut reader).take(remaining_cap).read_line(&mut line_buf) {
                         Ok(0) => break,
-                        Ok(n) => {
-                            for &b in &chunk[..n] {
-                                if b == b'\n' {
-                                    if let Ok(line) = std::str::from_utf8(&line_buf) {
-                                        if classify_mihomo_log_line_wake(line, &mut seen_using) {
-                                            let debounced = last_wake.is_some_and(|at| {
-                                                at.elapsed() < Duration::from_millis(25)
-                                            });
-                                            if !debounced {
-                                                last_wake = Some(Instant::now());
-                                                on_wake();
-                                            }
+                        Ok(_) => {
+                            if line_buf.ends_with('\n') {
+                                if !skip_oversize_until_newline {
+                                    let trimmed = line_buf.trim_end_matches(['\r', '\n']);
+                                    if classify_mihomo_log_line_wake(trimmed, &mut seen_using) {
+                                        let debounced = last_wake.is_some_and(|at| {
+                                            at.elapsed() < Duration::from_millis(25)
+                                        });
+                                        if !debounced {
+                                            last_wake = Some(Instant::now());
+                                            on_wake();
                                         }
                                     }
-                                    line_buf.clear();
-                                } else if b != b'\r' && line_buf.len() < 4096 {
-                                    line_buf.push(b);
                                 }
+                                skip_oversize_until_newline = false;
+                                line_buf.clear();
+                            } else if line_buf.len() >= 4096 {
+                                skip_oversize_until_newline = true;
+                                line_buf.clear();
                             }
                         }
                         Err(e)
@@ -1968,10 +2020,14 @@ where
                                     | std::io::ErrorKind::TimedOut
                                     | std::io::ErrorKind::Interrupted
                             ) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                            skip_oversize_until_newline = false;
+                            line_buf.clear();
+                        }
                         Err(_) => break,
                     }
                 }
-                stream.shutdown();
+                reader.get_ref().shutdown();
             }
         })
         .map_err(|_| CoreError::new("mihomo_log_stream_spawn_failed", "Mihomo 实时日志流监听启动失败"))
@@ -1996,7 +2052,7 @@ pub fn verify_controller_matches_observation(
         .unwrap_or_else(|| "127.0.0.1".into());
     let expected_port = parsed_proxy.as_ref().and_then(Url::port);
 
-    let client = crate::local_http::Client::new(creds);
+    let client = crate::local_http::Client::new(creds).with_keep_alive(true);
     let deadline = Instant::now() + Duration::from_millis(600);
     let (snap, consistency) = client
         .observe_fast_vpn_state_before(group, &expected_host, expected_port, false, deadline)

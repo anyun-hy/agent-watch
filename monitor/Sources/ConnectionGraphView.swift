@@ -48,6 +48,18 @@ struct ConnectionGraphView: View {
     @AppStorage("topologyGraphCollapsed") private var topologyGraphCollapsed = false
     @State private var selectedNode: GraphNodeID = .gateway
     @State private var compactToolbar = false
+    @State private var isCanvasWindowVisible: Bool = Self.checkMainCanvasWindowVisible()
+
+    private static func checkMainCanvasWindowVisible() -> Bool {
+        let windows = NSApplication.shared.windows
+        if windows.isEmpty { return true }
+        return windows.contains {
+            StatusBarController.isMainWindow($0)
+                && $0.isVisible
+                && !$0.isMiniaturized
+                && $0.occlusionState.contains(.visible)
+        }
+    }
 
     init(
         store: MonitorStore,
@@ -575,9 +587,28 @@ struct ConnectionGraphView: View {
         }
         .watchCardSurface(p, cornerRadius: 16)
         .onAppear {
+            isCanvasWindowVisible = Self.checkMainCanvasWindowVisible()
             store.synchronizeNetworkSelection()
             if let mapped = GraphNodeID.fromFilterKey(selectedFilterNode) {
                 selectedNode = mapped
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+            let next = Self.checkMainCanvasWindowVisible()
+            if isCanvasWindowVisible != next { isCanvasWindowVisible = next }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
+            let next = Self.checkMainCanvasWindowVisible()
+            if isCanvasWindowVisible != next { isCanvasWindowVisible = next }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { _ in
+            let next = Self.checkMainCanvasWindowVisible()
+            if isCanvasWindowVisible != next { isCanvasWindowVisible = next }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            DispatchQueue.main.async {
+                let next = Self.checkMainCanvasWindowVisible()
+                if isCanvasWindowVisible != next { isCanvasWindowVisible = next }
             }
         }
         .onChange(of: selectedFilterNode) { _, newValue in
@@ -1523,7 +1554,8 @@ struct ConnectionGraphView: View {
             secondary: p.secondary,
             dark: p.dark,
             animate: animated,
-            showsArrow: showsArrow
+            showsArrow: showsArrow,
+            isWindowVisible: isCanvasWindowVisible
         )
         .allowsHitTesting(false)
     }
@@ -1576,15 +1608,7 @@ private struct FlowRibbon: View {
     let dark: Bool
     let animate: Bool
     let showsArrow: Bool
-
-    @State private var appActive: Bool = NSApplication.shared.isActive
-    @State private var windowVisible: Bool = Self.hasVisibleWindow()
-
-    private static func hasVisibleWindow() -> Bool {
-        let windows = NSApplication.shared.windows
-        if windows.isEmpty { return true }
-        return windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
-    }
+    let isWindowVisible: Bool
 
     private var isSolidLit: Bool {
         switch tone {
@@ -1595,29 +1619,16 @@ private struct FlowRibbon: View {
         }
     }
 
-    private var shouldAnimate: Bool { animate && isSolidLit && appActive && windowVisible }
+    private var shouldAnimate: Bool { animate && isSolidLit && isWindowVisible }
 
     var body: some View {
-        Group {
-            if shouldAnimate {
-                TimelineView(.animation(minimumInterval: 1.0 / 4.0, paused: false)) { context in
-                    let progress = CGFloat((context.date.timeIntervalSinceReferenceDate * 0.24).truncatingRemainder(dividingBy: 1))
-                    ribbonContent(progress: progress)
-                }
-            } else {
-                ribbonContent(progress: 0)
+        if shouldAnimate {
+            TimelineView(.animation(minimumInterval: 1.0 / 4.0, paused: false)) { context in
+                let progress = CGFloat((context.date.timeIntervalSinceReferenceDate * 0.24).truncatingRemainder(dividingBy: 1))
+                ribbonContent(progress: progress)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            appActive = true
-            windowVisible = Self.hasVisibleWindow()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            appActive = false
-            windowVisible = Self.hasVisibleWindow()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
-            windowVisible = Self.hasVisibleWindow()
+        } else {
+            ribbonContent(progress: 0)
         }
     }
 

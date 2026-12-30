@@ -83,6 +83,7 @@ enum StatusBarIconRenderer {
 /// immediately to window visibility changes, manual refresh, and IP copy feedback.
 @MainActor
 final class StatusBarPopoverState: ObservableObject {
+    @Published var isShown: Bool = false
     @Published var isMainWindowVisible: Bool = false
     @Published var manualRefreshInFlight: Bool = false
     @Published var refreshJustCompleted: Bool = false
@@ -195,17 +196,23 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         hosting.sizingOptions = .preferredContentSize
         popover.contentViewController = hosting
 
-        // Re-evaluate tray badge & tooltip whenever authoritative store facts change.
-        store.$snapshot.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.$error.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.switcher.$background.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.switcher.$currentEnvironment.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.switcher.$backgroundError.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.switcher.$updateStatus.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.$channelSubscription.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.managedVpn.$mode.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        store.managedVpn.$runtime.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
-        WatchDisplayPreferences.shared.$revision.sink { [weak self] _ in self?.syncTrayStatus() }.store(in: &subscriptions)
+        // Re-evaluate tray badge & tooltip once per coalesced batch whenever authoritative store facts change.
+        let statusTriggers: [AnyPublisher<Void, Never>] = [
+            store.$snapshot.map { _ in () }.eraseToAnyPublisher(),
+            store.$error.map { _ in () }.eraseToAnyPublisher(),
+            store.switcher.$background.map { _ in () }.eraseToAnyPublisher(),
+            store.switcher.$currentEnvironment.map { _ in () }.eraseToAnyPublisher(),
+            store.switcher.$backgroundError.map { _ in () }.eraseToAnyPublisher(),
+            store.switcher.$updateStatus.map { _ in () }.eraseToAnyPublisher(),
+            store.$channelSubscription.map { _ in () }.eraseToAnyPublisher(),
+            store.managedVpn.$mode.map { _ in () }.eraseToAnyPublisher(),
+            store.managedVpn.$runtime.map { _ in () }.eraseToAnyPublisher(),
+            WatchDisplayPreferences.shared.$revision.map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(statusTriggers)
+            .debounce(for: .milliseconds(50), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncTrayStatus() }
+            .store(in: &subscriptions)
         WatchThemePreferences.shared.$appearanceMode.sink { [weak self] _ in
             DispatchQueue.main.async { self?.syncPopoverAppearance() }
         }.store(in: &subscriptions)
@@ -360,6 +367,7 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         let visible = Self.mainWindowVisible()
         if popoverState.isMainWindowVisible != visible {
             popoverState.isMainWindowVisible = visible
+            store?.noteMainWindowVisibilityChanged(visible)
         }
     }
 
@@ -423,13 +431,14 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             return
         }
         syncMainWindowVisibility()
-        if let switcher = store?.switcher, switcher.background == nil && !switcher.refreshingBackground {
-            Task { await switcher.refreshBackground() }
-        }
         if !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }
         syncPopoverAppearance()
+        if !popoverState.isShown {
+            popoverState.isShown = true
+        }
+        store?.setMenuBarPopoverShown(true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         DispatchQueue.main.async { [weak self] in
@@ -441,6 +450,10 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     private func closePopover() {
         removeDismissMonitors()
+        if popoverState.isShown {
+            popoverState.isShown = false
+        }
+        store?.setMenuBarPopoverShown(false)
         if popover.isShown {
             popover.performClose(nil)
         }
@@ -448,6 +461,10 @@ final class StatusBarController: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         removeDismissMonitors()
+        if popoverState.isShown {
+            popoverState.isShown = false
+        }
+        store?.setMenuBarPopoverShown(false)
     }
 
     @objc private func handleAppResignActive(_ note: Notification) {

@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Never mutates files or decides authorization; it only detects a drag-upgrade
 /// mismatch so the UI can invoke the authoritative `install-runtime --apply`.
-struct RuntimeVersionMismatch: Equatable {
+struct RuntimeVersionMismatch: Equatable, Sendable {
     let appVersion: String
     let appBuild: String
     let runtimeVersion: String?

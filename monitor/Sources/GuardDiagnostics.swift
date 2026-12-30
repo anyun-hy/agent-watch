@@ -18,6 +18,7 @@ struct GuardDiagnosticRound: Codable, Sendable {
 }
 private struct GuardDiagnosticEnvelope: Decodable {
     let guard_diagnostics: GuardDiagnosticRound?
+    let guard_diagnostics_recorded: Bool?
 }
 enum GuardDiagnosticLogger {
     static func input(from response: Data) -> Data? {
@@ -26,7 +27,10 @@ enum GuardDiagnosticLogger {
         return try? JSONEncoder().encode(round)
     }
     static func submit(from response: Data) {
-        guard let data = input(from: response) else { return }
+        guard let envelope = try? JSONDecoder().decode(GuardDiagnosticEnvelope.self, from: response),
+              envelope.guard_diagnostics_recorded != true,
+              let round = envelope.guard_diagnostics,
+              let data = try? JSONEncoder().encode(round) else { return }
         DiagnosticLogRunner.submit(data, command: "guard-diagnostic")
     }
 }

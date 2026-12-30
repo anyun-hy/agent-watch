@@ -460,11 +460,16 @@ final class IpIntelStore: ObservableObject {
     var selectedIP: String { customQueryIP ?? currentExitIP }
 
     let isFixture: Bool
+    private static let maxCachedReports = 32
+    private static let maxCachedBgpReports = 16
     private let ttl: TimeInterval = 1800
     private var runner: IpIntelRunner?
     private var activeGeneration: UUID?
     private var activeQueryTargetIP: String?
     private var activeQueryIsCustom = false
+    private var activeQueryStartedAt: Date?
+    private var ipapiKeyLoaded = false
+    private var ipapiKeyLoading = false
     private var bgpRunner: BgpTopologyRunner?
     private var activeBgpGeneration: UUID?
 
@@ -500,6 +505,42 @@ final class IpIntelStore: ObservableObject {
         return age >= 0 && age < ttl
     }
 
+    private func storeReport(_ report: IpIntelReport, for canonical: String) {
+        reports[canonical] = report
+        trimReportsCache()
+    }
+
+    private func trimReportsCache() {
+        guard reports.count > Self.maxCachedReports else { return }
+        let pinned = Set([currentExitIP, customQueryIP ?? ""].filter { !$0.isEmpty })
+        let evictionCandidates = reports
+            .filter { !pinned.contains($0.key) }
+            .sorted { ($0.value.finishedAt ?? $0.value.queriedAt ?? 0) < ($1.value.finishedAt ?? $1.value.queriedAt ?? 0) }
+        var excess = reports.count - Self.maxCachedReports
+        for item in evictionCandidates where excess > 0 {
+            reports.removeValue(forKey: item.key)
+            excess -= 1
+        }
+    }
+
+    private func storeBgpReport(_ report: BgpTopologyReport, for key: String) {
+        bgpReports[key] = report
+        trimBgpReportsCache()
+    }
+
+    private func trimBgpReportsCache() {
+        guard bgpReports.count > Self.maxCachedBgpReports else { return }
+        let activeKey = selectedIP.isEmpty ? "" : "\(selectedIP)#\(selectedBgpDate ?? "live")"
+        let evictionCandidates = bgpReports
+            .filter { $0.key != activeKey }
+            .sorted { ($0.value.finishedAt ?? $0.value.queriedAt ?? 0) < ($1.value.finishedAt ?? $1.value.queriedAt ?? 0) }
+        var excess = bgpReports.count - Self.maxCachedBgpReports
+        for item in evictionCandidates where excess > 0 {
+            bgpReports.removeValue(forKey: item.key)
+            excess -= 1
+        }
+    }
+
     func noteLiveExit(_ rawIP: String) {
         guard let parsed = LeakIPAddress(rawIP), parsed.isPublic else { return }
         let ip = parsed.canonical
@@ -512,14 +553,21 @@ final class IpIntelStore: ObservableObject {
         }
         if isFixture {
             if reports[ip] == nil {
-                reports[ip] = Self.fixtureReport(for: ip)
+                storeReport(Self.fixtureReport(for: ip), for: ip)
             }
             return
         }
         guard customQueryIP == nil else { return }
         if changed {
-            if isRunning && !activeQueryIsCustom && activeQueryTargetIP == ip {
-                return
+            if isRunning && !activeQueryIsCustom {
+                if activeQueryTargetIP == ip {
+                    return
+                }
+                if activeQueryTargetIP == nil,
+                   let startedAt = activeQueryStartedAt,
+                   Date().timeIntervalSince(startedAt) < 2.0 {
+                    return
+                }
             }
             query(ip: ip, force: false, isCustom: false)
         } else if !isFresh(ip) && !isRunning {
@@ -595,6 +643,7 @@ final class IpIntelStore: ObservableObject {
         activeGeneration = nil
         activeQueryTargetIP = nil
         activeQueryIsCustom = false
+        activeQueryStartedAt = nil
         runner?.cancel()
         runner = nil
         isRunning = false
@@ -604,15 +653,25 @@ final class IpIntelStore: ObservableObject {
         bgpRunning = false
     }
 
-    func loadIpapiKeyStatus() {
+    func loadIpapiKeyStatus(force: Bool = false) {
         if isFixture { return }
+        if !force && (ipapiKeyLoaded || ipapiKeyLoading) { return }
+        ipapiKeyLoading = true
         Task.detached(priority: .utility) {
             let data = try? SwitcherCommandRunner.run(["config", "ipapi-key-status"])
+            let didLoad = (data != nil)
             let masked: String? = data.flatMap { bytes in
                 (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any])?["masked"] as? String
             }
             await MainActor.run { [weak self] in
-                self?.ipapiKeyMasked = masked
+                guard let self else { return }
+                self.ipapiKeyLoading = false
+                if didLoad {
+                    self.ipapiKeyLoaded = true
+                }
+                if self.ipapiKeyMasked != masked {
+                    self.ipapiKeyMasked = masked
+                }
             }
         }
     }
@@ -641,6 +700,7 @@ final class IpIntelStore: ObservableObject {
                 ipapiKeyFeedback = (obj["message"] as? String) ?? "保存密钥失败。"
                 return false
             }
+            ipapiKeyLoaded = true
             ipapiKeyMasked = obj["masked"] as? String
             ipapiKeyFeedback = (obj["message"] as? String) ?? "已保存密钥并刷新缓存。"
             reports.removeAll()
@@ -666,6 +726,7 @@ final class IpIntelStore: ObservableObject {
                 try SwitcherCommandRunner.run(["config", "ipapi-key-clear", "--apply"])
             }.value
             let obj = (try? JSONSerialization.jsonObject(with: out) as? [String: Any]) ?? [:]
+            ipapiKeyLoaded = true
             ipapiKeyMasked = nil
             ipapiKeyFeedback = (obj["message"] as? String) ?? "已移除密钥。"
             reports.removeAll()
@@ -697,7 +758,7 @@ final class IpIntelStore: ObservableObject {
                     customQueryIP = nil
                 }
                 if reports[ip] == nil {
-                    reports[ip] = Self.fixtureReport(for: ip)
+                    storeReport(Self.fixtureReport(for: ip), for: ip)
                 }
             } else {
                 customQueryIP = nil
@@ -712,6 +773,7 @@ final class IpIntelStore: ObservableObject {
         activeGeneration = gen
         activeQueryTargetIP = ip
         activeQueryIsCustom = isCustom
+        activeQueryStartedAt = Date()
         runner = activeRunner
         isRunning = true
         if isCustom || force || currentReport == nil {
@@ -736,17 +798,25 @@ final class IpIntelStore: ObservableObject {
             self.activeGeneration = nil
             self.activeQueryTargetIP = nil
             self.activeQueryIsCustom = false
+            self.activeQueryStartedAt = nil
             self.runner = nil
             self.isRunning = false
 
             if report.isComplete, let resolvedIP = report.ip, let canonical = LeakIPAddress(resolvedIP)?.canonical {
-                self.reports[canonical] = report
+                self.storeReport(report, for: canonical)
                 if wasCustom {
                     self.customQueryIP = (canonical == self.currentExitIP) ? nil : canonical
                 } else {
                     self.customQueryIP = nil
                     if ip == nil || ip?.isEmpty == true || self.currentExitIP.isEmpty {
-                        self.currentExitIP = canonical
+                        if self.currentExitIP.isEmpty {
+                            self.currentExitIP = canonical
+                        } else if self.currentExitIP != canonical, !self.isFresh(self.currentExitIP) {
+                            let followUpIP = self.currentExitIP
+                            self.errorMessage = nil
+                            self.query(ip: followUpIP, force: false, isCustom: false)
+                            return
+                        }
                     }
                 }
                 self.errorMessage = nil
@@ -776,7 +846,7 @@ final class IpIntelStore: ObservableObject {
 
         if isFixture {
             let resolved = (targetIP?.isEmpty == false) ? targetIP! : (currentExitIP.isEmpty ? "203.0.113.88" : currentExitIP)
-            bgpReports["\(resolved)#\(dateKey)"] = Self.fixtureBgpTopology(for: resolved, date: normalizedDate)
+            storeBgpReport(Self.fixtureBgpTopology(for: resolved, date: normalizedDate), for: "\(resolved)#\(dateKey)")
             bgpErrorMessage = nil
             return
         }
@@ -808,7 +878,7 @@ final class IpIntelStore: ObservableObject {
             self.bgpRunning = false
 
             if report.isComplete, let resolved = report.ip, let canonical = LeakIPAddress(resolved)?.canonical {
-                self.bgpReports["\(canonical)#\(dateKey)"] = report
+                self.storeBgpReport(report, for: "\(canonical)#\(dateKey)")
                 if (targetIP == nil || targetIP?.isEmpty == true) && self.currentExitIP.isEmpty {
                     self.currentExitIP = canonical
                 }

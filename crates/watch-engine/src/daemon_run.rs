@@ -525,8 +525,15 @@ fn spawn_vpn_observation_worker(
             let mut managed_last_err_code: Option<String> = None;
             let managed_boot_id = format!("managed-{}", uuid::Uuid::new_v4().simple());
             let watch_configs = |watcher: &mut NetworkEventWatcher, expectation: &VpnExpectation| {
-                let mut files = agent_watch_runtime::vpn_observer::vpn_controller_config_paths(
-                    &storage.paths.home, &expectation.proxy_mode);
+                let mut files: Vec<_> = agent_watch_runtime::vpn_observer::vpn_controller_config_paths(
+                    &storage.paths.home, &expectation.proxy_mode)
+                    .into_iter()
+                    .filter(|p| {
+                        !p.file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|n| n.ends_with("-wal") || n.ends_with("-shm"))
+                    })
+                    .collect();
                 files.push(storage.paths.config());
                 files.push(storage.paths.watch().join("vpn-vault.json"));
                 files.push(storage.paths.home.join("Library/Application Support/com.tag.lab.v2/dns_config.yaml"));
@@ -709,7 +716,22 @@ fn spawn_vpn_observation_worker(
                         }
                         NetworkEventKind::WatchedFileChanged(path) => {
                             let file = path.file_name().and_then(|s| s.to_str()).unwrap_or("watched_file");
-                            invalidation = Some(format!("watched_file_changed:{file}"));
+                            if file.ends_with("-wal") || file.ends_with("-shm") {
+                                continue;
+                            }
+                            if file == "cache.db" {
+                                if custom_reader.is_none()
+                                    && last_steady_check
+                                        .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+                                {
+                                    continue;
+                                }
+                                if invalidation.is_none() {
+                                    invalidation = Some("watched_file_changed:cache.db".into());
+                                }
+                            } else {
+                                invalidation = Some(format!("watched_file_changed:{file}"));
+                            }
                         }
                         NetworkEventKind::WatchedProcessExited(pid) => {
                             invalidation = Some(format!("vpn_listener_exited:{pid}"));
@@ -734,8 +756,12 @@ fn spawn_vpn_observation_worker(
                 // 0ms Pre-Debounce Gate: engage `LocalTunnelEnforcer` transition hold and cut
                 // active sockets immediately BEFORE any route/controller check or Managed VPN
                 // reconcile so 0 bytes leak across a changing route or VPN selector!
+                // (`cache.db` SQLite flushes alone do not impose a 5s socket freeze before
+                // checking the controller, since `mihomo_log_stream` handles real switches in <5ms.)
                 if let Some(ref hold_reason) = invalidation {
-                    let _ = enforcer.set_transition_hold(hold_reason, Duration::from_secs(5), now);
+                    if hold_reason != "watched_file_changed:cache.db" {
+                        let _ = enforcer.set_transition_hold(hold_reason, Duration::from_secs(5), now);
+                    }
                     if let Some(ref gate) = pre_dial_gate {
                         gate.invalidate();
                     }
@@ -1102,6 +1128,11 @@ fn spawn_vpn_observation_worker(
                 let is_watched_vpn_file = invalidation
                     .as_deref()
                     .is_some_and(|r| r.starts_with("watched_file_changed:"));
+                let is_watched_vpn_yaml = is_watched_vpn_file
+                    && invalidation.as_deref().is_some_and(|r| {
+                        let lower = r.to_ascii_lowercase();
+                        lower.ends_with(".yaml") || lower.ends_with(".yml")
+                    });
                 if !wake
                     && (invalidation.as_deref() == Some("darwin_notification:com.apple.system.config.network_change")
                         || is_watched_vpn_file)
@@ -1112,9 +1143,9 @@ fn spawn_vpn_observation_worker(
                 {
                     let current_route = read_route_fingerprint();
                     if current_route.is_some() && current_route == last_route_fingerprint {
-                        if is_watched_vpn_file {
-                            // Force re-reading controller endpoint/secret from disk in case the YAML
-                            // touch actually modified controller credentials or ports.
+                        if is_watched_vpn_yaml {
+                            // Force re-reading controller endpoint/secret from disk only when a YAML
+                            // config file changed (never for SQLite `cache.db` touches).
                             live_reader = None;
                         }
                         if live_reader.is_none() {
@@ -1148,9 +1179,13 @@ fn spawn_vpn_observation_worker(
                                 },
                             ) {
                                 fast_verified = observer.state.current_epoch() == prev_epoch
-                                    && observer.state.current_observation().is_some_and(
-                                        agent_watch_runtime::vpn_observer::VpnObservationState::healthy,
-                                    );
+                                    && observer.state.current_observation().is_some_and(|s| {
+                                        matches!(
+                                            s.consistency,
+                                            agent_watch_core::vpn::ObservationConsistency::BoundaryVerified
+                                                | agent_watch_core::vpn::ObservationConsistency::RevisionVerified
+                                        ) && s.source_error.is_none()
+                                    });
                             }
                             if fast_verified {
                                 consecutive_transient_failures = 0;
@@ -2382,6 +2417,7 @@ impl ProductionChannelStack {
         let mut reviewed_at = None;
         let mut retry_review = None;
         let mut next_heartbeat = producer.map(|_| Instant::now());
+        let mut last_heartbeat_written_at: Option<Instant> = None;
         let mut last_proactive_egress_request: Option<Instant> = None;
         let pulse_event = |event: &SupervisionEvent| matches!(event,
             SupervisionEvent::VpnObservationUpdated { .. } | SupervisionEvent::VpnObservationUnavailable { .. }
@@ -2395,7 +2431,13 @@ impl ProductionChannelStack {
             // state read instead of terminating every background worker.
             for _ in 0..64 {
                 let Ok(event) = self.event_rx.try_recv() else { break; };
-                if producer.is_some() && pulse_event(&event) { next_heartbeat = Some(Instant::now()); }
+                if producer.is_some()
+                    && pulse_event(&event)
+                    && last_heartbeat_written_at
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+                {
+                    next_heartbeat = Some(Instant::now());
+                }
                 let result = self.deliver_background_event(event);
                 self.retain_authority_after_error(result)?;
             }
@@ -2403,6 +2445,7 @@ impl ProductionChannelStack {
             // receipts and permissions keep their independent observation times.
             if let Some(producer) = producer.filter(|_| next_heartbeat.is_some_and(|at| Instant::now() >= at)) {
                 agent_watch_runtime::services::record_guard_heartbeat(&self.supervisor.storage, producer, native::now())?;
+                last_heartbeat_written_at = Some(Instant::now());
                 next_heartbeat = Some(Instant::now() + agent_watch_runtime::macos::GUARD_SERVICE_PULSE_MAX_AGE * 2 / 3);
             }
             let now = native::now();
@@ -2469,7 +2512,13 @@ impl ProductionChannelStack {
             match received {
                 Ok(event) => {
                     if stop.load(Ordering::Acquire) { break; }
-                    if producer.is_some() && pulse_event(&event) { next_heartbeat = Some(Instant::now()); }
+                    if producer.is_some()
+                        && pulse_event(&event)
+                        && last_heartbeat_written_at
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+                    {
+                        next_heartbeat = Some(Instant::now());
+                    }
                     let result = self.deliver_background_event(event);
                     self.retain_authority_after_error(result)?;
                 },
@@ -2653,10 +2702,12 @@ fn sensitive_files_signature(rows: &Value) -> Option<String> {
 /// A process inventory has no reliable global launch notification for CLI
 /// processes. Keep its existing evidence budget, wake early on route changes,
 /// and wake immediately when a sandboxed process registers or gets attributed.
+#[allow(clippy::too_many_arguments)]
 fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option<&mut UnixStream>,
     mut sampling_wake: Option<&mut UnixStream>,
     source: Option<&agent_watch_runtime::native_listener::ListenerStream>, last_revision: &mut u64,
-    requested: &mut Option<u64>, mut deadline: Instant, stop: &AtomicBool, shutdown: &UnixStream) -> Result<bool> {
+    requested: &mut Option<u64>, last_collector_request: &mut Option<Instant>,
+    force_collector_on_expiry: bool, mut deadline: Instant, stop: &AtomicBool, shutdown: &UnixStream) -> Result<bool> {
     use std::io::Read;
     let mut network_changed = false;
     while !stop.load(Ordering::Acquire) {
@@ -2699,11 +2750,24 @@ fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option
         };
         source.pending_sample_deadline()?;
         let revision = source.wait_for_revision(0, Duration::ZERO)?;
+        if expired
+            && !change
+            && !force_collector_on_expiry
+            && requested.is_none()
+            && revision == *last_revision
+            && last_collector_request
+                .is_some_and(|at| at.elapsed() < agent_watch_runtime::daemon::NETWORK_INTERVAL)
+        {
+            // Inventory-only tick: skip spawning `watch-native-collector.zsh` (`netstat` + 2x `ps`)
+            // until the 10s `NETWORK_INTERVAL` or an explicit route/config/wake event.
+            break;
+        }
         let demand = change || (expired && requested.is_none() && revision == *last_revision);
         if demand {
             // A frame coalesced with a route change predates that change.
             // Even a disconnected source must reconnect and capture again.
             *requested = Some(source.request_sample()?);
+            *last_collector_request = Some(Instant::now());
             deadline = Instant::now() + Duration::from_secs_f64(agent_watch_runtime::process_disposition::INTENT_TTL / 2.0);
         }
         if let Some((at, error)) = source.failure_since(*last_revision) {
@@ -2915,6 +2979,38 @@ fn install_bypass_blocked_handler(
     })
 }
 
+fn cap_daemon_stdio_logs(storage: &StateStore) {
+    use std::os::unix::fs::OpenOptionsExt;
+    const MAX_STDIO_LOG_BYTES: u64 = 512 * 1024;
+    #[cfg(target_os = "macos")]
+    const O_NOFOLLOW_FLAG: i32 = 0x0100;
+    #[cfg(not(target_os = "macos"))]
+    const O_NOFOLLOW_FLAG: i32 = libc::O_NOFOLLOW;
+
+    let logs_dir = storage.paths.watch().join("logs");
+    for name in ["native-agent.err.log", "native-agent.out.log"] {
+        let path = logs_dir.join(name);
+        if storage.guarded(&path).is_err() {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() <= MAX_STDIO_LOG_BYTES {
+            continue;
+        }
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(O_NOFOLLOW_FLAG)
+            .open(&path)
+        {
+            if file.metadata().is_ok_and(|m| m.is_file()) {
+                let _ = file.set_len(0);
+            }
+        }
+    }
+}
+
 pub fn run(request: &Request, paths: Paths) -> Result<Value> {
     request.require_apply()?;
     let stop = Arc::new(AtomicBool::new(false));
@@ -2940,6 +3036,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
         return Ok(json!({"status":"stopped","rounds":0}));
     }
     let owner = DaemonLease::acquire(storage.clone(), producer.clone(), &identities)?;
+    cap_daemon_stdio_logs(&storage);
     agent_watch_runtime::update::finalize_relaunch_update_progress(&storage, native::now());
     // Authenticate/publish the native collector relationship first. Cold
     // discovery must not hide an otherwise live, unready publisher for tens
@@ -3228,6 +3325,7 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
         let mut frames = source.as_ref().map(|stream| stream.subscribe_frames()).transpose()?;
         let mut last_revision = source.as_ref().map(|stream| stream.wait_for_revision(0, Duration::ZERO)).transpose()?.unwrap_or(0);
         let mut requested_revision = None;
+        let mut last_collector_request = source.as_ref().map(|_| Instant::now());
         let mut missing_frame = None;
         let mut rounds = 0u64;
         let mut last_verified_family_inventory: std::collections::BTreeMap<
@@ -3384,9 +3482,11 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
                 // service-name candidates remain in the event log only.
                 let files_signature = sensitive_files_signature(&snapshot["activity"]["files"]["rows"]);
                 if files_signature.is_some() && files_signature != reported_files {
-                    alerts.enqueue(Alert{title:"Agent Watch：敏感目录文件描述符".into(),message:"未关联会话的进程持有敏感目录文件描述符；这不是完整的文件读取记录。详情见事件记录。".into(),severity:Severity::Warning});
+                    if guard.is_none() {
+                        alerts.enqueue(Alert{title:"Agent Watch：敏感目录文件描述符".into(),message:"未关联会话的进程持有敏感目录文件描述符；这不是完整的文件读取记录。详情见事件记录。".into(),severity:Severity::Warning});
+                    }
+                    reported_files = files_signature;
                 }
-                reported_files = files_signature;
             }
             rounds = rounds.saturating_add(1);
             if request.flag("once") {
@@ -3402,8 +3502,12 @@ pub fn run(request: &Request, paths: Paths) -> Result<Value> {
             if snapshot["samplingDiagnostics"]["network_reused"].is_boolean() {
                 if let Some(review) = publisher.next_network_review() { deadline = deadline.min(review); }
             }
+            let force_collector_on_expiry =
+                snapshot["samplingDiagnostics"]["network_quality"] == false;
             match wait_for_sampling_event(&mut sampling_events, frames.as_mut(), Some(&mut sampling_wake_rx),
-                source.as_deref(), &mut last_revision, &mut requested_revision, deadline, &stop, &shutdown_signals.wake) {
+                source.as_deref(), &mut last_revision, &mut requested_revision,
+                &mut last_collector_request, force_collector_on_expiry,
+                deadline, &stop, &shutdown_signals.wake) {
                 Ok(changed) => {
                     if changed { active_guard.request_immediate_probe(); }
                     network_changed |= changed;
@@ -3532,6 +3636,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         let mut last_revision = 0u64;
         let mut requested = None;
+        let mut last_collector_request = None;
         let sender = thread::spawn(move || {
             thread::sleep(Duration::from_millis(30));
             notify_sampling_wake(&Some(wake_tx));
@@ -3544,6 +3649,8 @@ mod tests {
             None,
             &mut last_revision,
             &mut requested,
+            &mut last_collector_request,
+            false,
             Instant::now() + Duration::from_secs(5),
             &stop,
             &shutdown_rx,

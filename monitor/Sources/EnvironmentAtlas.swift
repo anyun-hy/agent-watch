@@ -372,10 +372,20 @@ struct EnvironmentAtlasPlate: View {
         return "\(minutes) 分钟"
     }
 
-    private static func shortMonthDayTime(_ ts: Double) -> String {
+    private static let shortMonthDayTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "MM/dd HH:mm"
-        return f.string(from: Date(timeIntervalSince1970: ts))
+        return f
+    }()
+
+    private static let exitClockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static func shortMonthDayTime(_ ts: Double) -> String {
+        shortMonthDayTimeFormatter.string(from: Date(timeIntervalSince1970: ts))
     }
 
     private var plot: some View {
@@ -433,9 +443,10 @@ struct EnvironmentAtlasPlate: View {
     /// Live exit-local time plus the offset against this Mac, e.g.
     /// "出口 18:52 · 与本机差 +1h" or "+30m" for half-hour zones.
     private func exitClock(_ tz: TimeZone, _ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.timeZone = tz
-        formatter.dateFormat = "HH:mm"
+        let formatter = Self.exitClockFormatter
+        if formatter.timeZone != tz {
+            formatter.timeZone = tz
+        }
         let offset = (tz.secondsFromGMT(for: date) - TimeZone.current.secondsFromGMT(for: date)) / 60
         let diff: String
         if offset == 0 {

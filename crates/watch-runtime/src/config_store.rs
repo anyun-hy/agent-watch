@@ -39,15 +39,59 @@ impl ResolvedRuntimeConfig {
     }
 }
 
+type ConfigFileStamp = (u64, u64, i64, i64, i64, i64, u64);
+
+static CONFIG_LOAD_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, (ConfigFileStamp, Config)>>,
+> = std::sync::OnceLock::new();
+
 pub struct ConfigStore {
     pub storage: StateStore,
 }
 impl ConfigStore {
     pub fn load(&self) -> Result<Config> {
-        Config::from_value(
-            self.storage
-                .read_json(&self.storage.paths.config(), serde_json::json!({}))?,
-        )
+        use std::os::unix::fs::MetadataExt;
+        let path = self.storage.paths.config();
+        self.storage.guarded(&path)?;
+        match std::fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Config::from_value(serde_json::json!({}))
+            }
+            Ok(meta)
+                if meta.is_file()
+                    && !meta.file_type().is_symlink()
+                    && meta.len() <= 2_000_000 =>
+            {
+                let stamp: ConfigFileStamp = (
+                    meta.dev(),
+                    meta.ino(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                    meta.len(),
+                );
+                let cache = CONFIG_LOAD_CACHE
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+                if let Some((prev_stamp, prev_cfg)) = cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&path)
+                {
+                    if *prev_stamp == stamp {
+                        return Ok(prev_cfg.clone());
+                    }
+                }
+                let parsed = Config::from_value(self.storage.read_json(&path, serde_json::json!({}))?)?;
+                let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.len() >= 32 && !guard.contains_key(&path) {
+                    guard.clear();
+                }
+                guard.insert(path, (stamp, parsed.clone()));
+                Ok(parsed)
+            }
+            _ => Config::from_value(self.storage.read_json(&path, serde_json::json!({}))?),
+        }
     }
 
     pub fn resolve_runtime_config(

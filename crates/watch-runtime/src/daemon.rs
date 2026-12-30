@@ -39,6 +39,7 @@ pub fn shutdown_signals(
 pub struct DaemonLease {
     pub storage: StateStore,
     pub producer: Identity,
+    last_heartbeat: std::sync::Mutex<Option<(String, String, f64, std::time::Instant)>>,
     _lock: OperationLock,
 }
 impl DaemonLease {
@@ -92,6 +93,7 @@ impl DaemonLease {
         Ok(Self {
             storage,
             producer,
+            last_heartbeat: std::sync::Mutex::new(None),
             _lock: lock,
         })
     }
@@ -153,17 +155,44 @@ impl DaemonLease {
             .filter(|v| matches!(*v, "ACTIVE" | "GUARD" | "UNKNOWN"))
             .unwrap_or("UNKNOWN");
         monitor_snapshot::publish(&self.storage, &snapshot, &self.producer)?;
-        self.storage.atomic_bytes(
-            &self.storage.paths.watch().join("state/heartbeat"),
-            format!(
-                "{}|{}|{}|{quality}|{mode}\n",
-                self.producer.pid,
-                self.producer.start_stamp,
-                now.floor()
-            )
-            .as_bytes(),
-            0o600,
-        )?;
+        let heartbeat_path = self.storage.paths.watch().join("state/heartbeat");
+        let skip_heartbeat = {
+            let guard = self
+                .last_heartbeat
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().is_some_and(|(prev_q, prev_m, prev_now, prev_inst)| {
+                prev_q == quality
+                    && prev_m == mode
+                    && now >= *prev_now
+                    && (now - *prev_now) < 10.0
+                    && prev_inst.elapsed() < std::time::Duration::from_secs(10)
+                    && heartbeat_path.is_file()
+            })
+        };
+        if !skip_heartbeat {
+            self.storage.atomic_ephemeral_bytes(
+                &heartbeat_path,
+                format!(
+                    "{}|{}|{}|{quality}|{mode}\n",
+                    self.producer.pid,
+                    self.producer.start_stamp,
+                    now.floor()
+                )
+                .as_bytes(),
+                0o600,
+            )?;
+            let mut guard = self
+                .last_heartbeat
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = Some((
+                quality.to_owned(),
+                mode.to_owned(),
+                now,
+                std::time::Instant::now(),
+            ));
+        }
         Ok(snapshot)
     }
 }

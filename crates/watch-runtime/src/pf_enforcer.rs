@@ -259,7 +259,17 @@ pub fn verify_pf_external_tunnel_prerequisites(
     config: &Config,
     now: f64,
 ) -> Result<(String, Option<String>)> {
-    let (maybe_utun, lan_if) = resolve_kernel_tunnel_and_lan_interfaces()?;
+    let routes = resolve_kernel_tunnel_and_lan_interfaces()?;
+    verify_pf_external_tunnel_prerequisites_with_routes(store, config, routes, now)
+}
+
+fn verify_pf_external_tunnel_prerequisites_with_routes(
+    store: &StateStore,
+    config: &Config,
+    routes: (Option<String>, Option<String>),
+    now: f64,
+) -> Result<(String, Option<String>)> {
+    let (maybe_utun, lan_if) = routes;
     let Some(vpn_utun) = maybe_utun else {
         return Err(pf_err(
             "pf_tun_route_missing",
@@ -481,13 +491,15 @@ fn resolve_effective_pf_target_state(
     strict_require_tunnel_when_permitted: bool,
     now: f64,
 ) -> Result<(Option<String>, Option<String>, PfCutoffMode, bool, Option<String>)> {
+    let routes = resolve_kernel_tunnel_and_lan_interfaces();
     if requested_cutoff == PfCutoffMode::Permitted {
-        match verify_pf_external_tunnel_prerequisites(store, config, now) {
+        match routes.clone().and_then(|r| {
+            verify_pf_external_tunnel_prerequisites_with_routes(store, config, r, now)
+        }) {
             Ok((utun, lan)) => Ok((Some(utun), lan, PfCutoffMode::Permitted, true, None)),
             Err(err) if strict_require_tunnel_when_permitted => Err(err),
             Err(err) => {
-                let (maybe_utun, lan) =
-                    resolve_kernel_tunnel_and_lan_interfaces().unwrap_or((None, None));
+                let (maybe_utun, lan) = routes.unwrap_or((None, None));
                 Ok((
                     maybe_utun,
                     lan,
@@ -498,12 +510,13 @@ fn resolve_effective_pf_target_state(
             }
         }
     } else {
-        let (maybe_utun, lan) = resolve_kernel_tunnel_and_lan_interfaces().unwrap_or((None, None));
-        let (tunnel_ready, prereq_err) =
-            match verify_pf_external_tunnel_prerequisites(store, config, now) {
-                Ok(_) => (true, None),
-                Err(err) => (false, Some(err.code)),
-            };
+        let (maybe_utun, lan) = routes.clone().unwrap_or((None, None));
+        let (tunnel_ready, prereq_err) = match routes.and_then(|r| {
+            verify_pf_external_tunnel_prerequisites_with_routes(store, config, r, now)
+        }) {
+            Ok(_) => (true, None),
+            Err(err) => (false, Some(err.code)),
+        };
         Ok((maybe_utun, lan, requested_cutoff, tunnel_ready, prereq_err))
     }
 }
@@ -740,6 +753,7 @@ pub fn unfreeze_webcache_dir_if_frozen(store: &StateStore, dir: &Path) {
     if meta.uid() != 0 {
         return;
     }
+    invalidate_slot_custody_cache();
     let Some(path_str) = dir.to_str().map(str::to_owned) else {
         return;
     };
@@ -747,6 +761,22 @@ pub fn unfreeze_webcache_dir_if_frozen(store: &StateStore, dir: &Path) {
         freeze_dirs: Vec::new(),
         unfreeze_dirs: vec![path_str],
     });
+}
+
+struct CachedSlotCustody {
+    home: std::path::PathBuf,
+    freeze_dirs: Vec<String>,
+    unfreeze_dirs: Vec<String>,
+    synced_at: std::time::Instant,
+}
+
+static LAST_SYNCED_SLOT_CUSTODY: std::sync::Mutex<Option<CachedSlotCustody>> =
+    std::sync::Mutex::new(None);
+
+fn invalidate_slot_custody_cache() {
+    *LAST_SYNCED_SLOT_CUSTODY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Freezes inactive slot directories under `root:wheel 0700` while any AI process is running,
@@ -903,13 +933,41 @@ pub fn sync_slot_directory_custody(
         }
     }
 
+    freeze_dirs.sort_unstable();
+    freeze_dirs.dedup();
+    unfreeze_dirs.sort_unstable();
+    unfreeze_dirs.dedup();
+
     if freeze_dirs.is_empty() && unfreeze_dirs.is_empty() {
         return Ok(());
     }
 
+    if launching.is_none() {
+        let already_synced = {
+            let guard = LAST_SYNCED_SLOT_CUSTODY
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().is_some_and(|c| {
+                c.home == *home
+                    && c.freeze_dirs == freeze_dirs
+                    && c.unfreeze_dirs == unfreeze_dirs
+                    && c.synced_at.elapsed() < std::time::Duration::from_secs(30)
+            })
+        };
+        if already_synced
+            && !unfreeze_dirs
+                .iter()
+                .any(|d| fs::symlink_metadata(d).is_ok_and(|m| m.uid() == 0))
+        {
+            return Ok(());
+        }
+    }
+
+    let req_freeze = freeze_dirs.clone();
+    let req_unfreeze = unfreeze_dirs.clone();
     let resp = send_gateway_vault_request(&GatewayVaultRequest::SyncSlotDirectoryFreeze {
-        freeze_dirs,
-        unfreeze_dirs,
+        freeze_dirs: req_freeze,
+        unfreeze_dirs: req_unfreeze,
     })
     .map_err(|err| {
         pf_err(
@@ -925,10 +983,19 @@ pub fn sync_slot_directory_custody(
                 .unwrap_or("特权网关同步账号槽位隔离权限失败"),
         ));
     }
+    *LAST_SYNCED_SLOT_CUSTODY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(CachedSlotCustody {
+        home: home.clone(),
+        freeze_dirs,
+        unfreeze_dirs,
+        synced_at: std::time::Instant::now(),
+    });
     Ok(())
 }
 
 pub fn unfreeze_all_slots_temporarily_for_switch(store: &StateStore) {
+    invalidate_slot_custody_cache();
     if !is_real_process_user_home(&store.paths.home) {
         return;
     }
@@ -1011,6 +1078,7 @@ pub fn release_pf_anchors_with_retry() -> bool {
 }
 
 pub fn release_pf_and_restore_user_vault_detailed(store: &StateStore) -> (bool, bool) {
+    invalidate_slot_custody_cache();
     if !is_real_process_user_home(&store.paths.home) {
         return (true, true);
     }

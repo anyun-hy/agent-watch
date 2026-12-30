@@ -42,7 +42,12 @@ pub fn collect<R: ReadRunner>(
         .map(|p| (p.pid, p.clone()))
         .collect();
     if requested.is_empty() {
-        return json!({"schema":1,"state":"no_targets","targets":[],"files":{"state":"no_targets","rows":[]},"bytes":{"state":"no_targets","rows":[]},"services":service_sample(runner, active),"unavailable":[]});
+        let services = if runner.is_live_system_runner() {
+            json!({"state":"ok","candidates":[]})
+        } else {
+            service_sample(runner, active)
+        };
+        return json!({"schema":1,"state":"no_targets","targets":[],"files":{"state":"no_targets","rows":[]},"bytes":{"state":"no_targets","rows":[]},"services":services,"unavailable":[]});
     }
     let observer = Observer { runner };
     let mut unavailable = Vec::new();
@@ -304,7 +309,26 @@ fn csv(line: &str) -> Vec<String> {
         out
     }
 }
+static LIVE_LAUNCHCTL_CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<(u32, String)>)>> =
+    std::sync::Mutex::new(None);
+
 fn service_sample<R: ReadRunner>(runner: &R, active: &[u32]) -> Value {
+    let active: BTreeSet<_> = active.iter().copied().collect();
+    if runner.is_live_system_runner() {
+        let guard = LIVE_LAUNCHCTL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((ref sampled_at, ref all_rows)) = *guard {
+            if sampled_at.elapsed() < Duration::from_secs(30) {
+                let candidates: Vec<_> = all_rows
+                    .iter()
+                    .filter(|(pid, _)| !active.contains(pid))
+                    .map(|(pid, label)| json!({"pid":pid,"label":label,"ownership":"unconfirmed"}))
+                    .collect();
+                return json!({"state":"ok","candidates":candidates});
+            }
+        }
+    }
     let output = match runner.run(ReadCommand::LaunchctlList, &[], TIMEOUT, LIMIT) {
         Ok(v) if v.status == 0 && usable_after_stderr(&v) => v,
         _ => return json!({"state":"unavailable","candidates":[]}),
@@ -312,8 +336,7 @@ fn service_sample<R: ReadRunner>(runner: &R, active: &[u32]) -> Value {
     let Ok(text) = output.text() else {
         return json!({"state":"unavailable","candidates":[]});
     };
-    let active: BTreeSet<_> = active.iter().copied().collect();
-    let mut rows = BTreeSet::new();
+    let mut all_rows = BTreeSet::new();
     for line in text.lines().skip(1) {
         let fields: Vec<_> = line.split_whitespace().collect();
         let Some(pid) = fields.first().and_then(|v| v.parse::<u32>().ok()) else {
@@ -326,18 +349,26 @@ fn service_sample<R: ReadRunner>(runner: &R, active: &[u32]) -> Value {
             continue;
         };
         let lower = label.to_ascii_lowercase();
-        if !active.contains(&pid)
-            && !lower.starts_with("io.local.watchpanel")
+        if !lower.starts_with("io.local.watchpanel")
             && !lower.starts_with("io.local.claudewatch")
             && ["claude", "anthropic", "codex", "chatgpt", "openai"]
                 .iter()
                 .any(|needle| lower.contains(needle))
         {
-            rows.insert((pid, (*label).to_owned()));
+            all_rows.insert((pid, (*label).to_owned()));
         }
     }
-    let candidates: Vec<_> = rows
+    if runner.is_live_system_runner() {
+        *LIVE_LAUNCHCTL_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((
+            std::time::Instant::now(),
+            all_rows.iter().cloned().collect(),
+        ));
+    }
+    let candidates: Vec<_> = all_rows
         .into_iter()
+        .filter(|(pid, _)| !active.contains(pid))
         .map(|(pid, label)| json!({"pid":pid,"label":label,"ownership":"unconfirmed"}))
         .collect();
     json!({"state":"ok","candidates":candidates})

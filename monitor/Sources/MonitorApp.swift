@@ -113,7 +113,7 @@ struct MonitorView: View {
             Task { await store.refreshNotificationAccess() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            store.refreshRuntimeVersionSync()
+            store.refreshRuntimeMismatchIfNeeded()
             Task { await store.refreshNotificationAccess() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .watchNotificationPermissionChanged)) { _ in
@@ -316,13 +316,12 @@ struct MonitorView: View {
         if store.page == .environment {
             store.triggerFullEnvironmentScan()
         } else if store.page == .switcher {
-            store.refresh(manual: true)
+            store.refresh(manual: false)
             if !switcher.readingEnvironment && !switcher.busy && !switcher.isFixture {
                 Task { @MainActor in
-                    await switcher.refreshBackground(maximumAge: 0)
-                    await switcher.refreshClaudeAccounts(maxAge: 0)
-                    await switcher.refreshChatGPTAccounts(maxAge: 0)
-                    await switcher.refreshAntigravityAccounts(maxAge: 0)
+                    async let claude: Void = switcher.refreshClaudeAccounts(maxAge: 0)
+                    async let antigravity: Void = switcher.refreshAntigravityAccounts(maxAge: 0)
+                    _ = await (claude, antigravity)
                 }
             }
         } else {
@@ -386,9 +385,11 @@ struct MonitorView: View {
             guard !switcher.isFixture else { return }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 120_000_000)
-                await switcher.refreshClaudeAccounts(maxAge: 8.0)
-                await switcher.refreshChatGPTAccounts(maxAge: 8.0)
-                await switcher.refreshAntigravityAccounts(maxAge: 8.0)
+                guard !Task.isCancelled else { return }
+                async let claude: Void = switcher.refreshClaudeAccounts(maxAge: 10.0)
+                async let chatgpt: Void = switcher.refreshChatGPTAccounts(maxAge: 10.0)
+                async let antigravity: Void = switcher.refreshAntigravityAccounts(maxAge: 10.0)
+                _ = await (claude, chatgpt, antigravity)
             }
         case .network, .events:
             store.synchronizeNetworkSelection()

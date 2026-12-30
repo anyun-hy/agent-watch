@@ -123,12 +123,24 @@ struct ServerTargetPresentation {
             if !validReference.city.isEmpty { details.append("城市参考：" + validReference.city) }
             if !validReference.dnsSource.isEmpty { details.append("DNS 来源：" + validReference.dnsSource) }
             if !validReference.geoSource.isEmpty { details.append("IP 归属来源：" + validReference.geoSource) }
-            let formatter = DateFormatter(); formatter.dateFormat = "MM-dd HH:mm:ss"
-            details.append("参考查询时间：" + formatter.string(from: Date(timeIntervalSince1970: validReference.queriedAt)))
+            details.append("参考查询时间：" + Self.formatReferenceTime(validReference.queriedAt))
             if !validReference.message.isEmpty { details.append(validReference.message) }
         }
         details.append("IP 归属是数据库估计；CDN/Anycast 地址不代表模型机房或实际处理地区。")
         detail = details.joined(separator: "\n")
+    }
+
+    private static let referenceFormatterLock = NSLock()
+    private static let referenceDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        return formatter
+    }()
+
+    private static func formatReferenceTime(_ epoch: Double) -> String {
+        referenceFormatterLock.lock()
+        defer { referenceFormatterLock.unlock() }
+        return referenceDateFormatter.string(from: Date(timeIntervalSince1970: epoch))
     }
 }
 

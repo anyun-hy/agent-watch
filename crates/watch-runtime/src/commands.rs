@@ -427,6 +427,9 @@ fn bounded_pid_list(pids: &[u32], maximum: usize) -> Result<String> {
         .join(","))
 }
 impl<R: ReadRunner + ?Sized> ReadRunner for &R {
+    fn is_live_system_runner(&self) -> bool {
+        (*self).is_live_system_runner()
+    }
     fn loopback_tcp_reachable(&self, port: u16, timeout: Duration) -> bool {
         (*self).loopback_tcp_reachable(port, timeout)
     }
@@ -444,6 +447,9 @@ impl<R: ReadRunner + ?Sized> ReadRunner for &R {
     }
 }
 impl<R: ReadRunner + ?Sized> ReadRunner for std::sync::Arc<R> {
+    fn is_live_system_runner(&self) -> bool {
+        self.as_ref().is_live_system_runner()
+    }
     fn loopback_tcp_reachable(&self, port: u16, timeout: Duration) -> bool {
         self.as_ref().loopback_tcp_reachable(port, timeout)
     }
@@ -478,6 +484,10 @@ impl Output {
     }
 }
 pub trait ReadRunner {
+    /// True only when backed by the real OS `SystemRunner` (never mock test runners).
+    fn is_live_system_runner(&self) -> bool {
+        false
+    }
     /// Bounded connection observation only; sends no application request.
     fn loopback_tcp_reachable(&self, port: u16, timeout: Duration) -> bool {
         std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), timeout).is_ok()
@@ -521,6 +531,9 @@ impl<'a, R> DeadlineRunner<'a, R> {
     }
 }
 impl<R: ReadRunner> ReadRunner for DeadlineRunner<'_, R> {
+    fn is_live_system_runner(&self) -> bool {
+        self.runner.is_live_system_runner()
+    }
     fn loopback_tcp_reachable(&self, port: u16, timeout: Duration) -> bool {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         !remaining.is_zero() && self.runner.loopback_tcp_reachable(port, timeout.min(remaining)) && Instant::now() < self.deadline
@@ -674,6 +687,9 @@ impl SystemRunner {
     }
 }
 impl ReadRunner for SystemRunner {
+    fn is_live_system_runner(&self) -> bool {
+        true
+    }
     fn run(
         &self,
         command: ReadCommand,

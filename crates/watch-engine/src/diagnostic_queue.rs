@@ -144,11 +144,13 @@ impl SamplingHistory {
             serde_json::from_value(snapshot["samplingDiagnostics"].clone())
                 .ok()
                 .filter(SamplingDiagnostics::valid);
-        let health_reason_changed = match (&self.last_health_diagnostics, &diagnostics) {
-            (Some(old), Some(new)) => !old.same_condition(new),
-            (None, Some(_)) | (Some(_), None) => true,
-            _ => false,
-        };
+        let health_reason_changed = health == "degraded"
+            && self.health.as_ref().is_some_and(|v| v.0 == "degraded")
+            && match (&self.last_health_diagnostics, &diagnostics) {
+                (Some(old), Some(new)) => !old.same_condition(new),
+                (None, Some(_)) | (Some(_), None) => true,
+                _ => false,
+            };
         let exited = observation["confirmedExitedCount"]
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
@@ -181,9 +183,10 @@ impl SamplingHistory {
             ("health", health, &mut self.health),
             ("connection", connection.clone(), &mut self.connection),
         ] {
-            let changed = previous.as_ref().is_none_or(|(old, _)| old != &current)
-                || (operation == "connection" && reason_changed)
+            let state_changed = previous.as_ref().is_none_or(|(old, _)| old != &current);
+            let degraded_cause_changed = (operation == "connection" && reason_changed)
                 || (operation == "health" && health_reason_changed);
+            let changed = state_changed || degraded_cause_changed;
             if changed {
                 queue.send(
                     "sampling-state",

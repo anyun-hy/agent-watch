@@ -458,7 +458,7 @@ struct AntigravityAccountPanel: View {
             }
         }
         .task {
-            await store.refreshAntigravityAccounts()
+            await store.refreshAntigravityAccounts(maxAge: 10.0)
         }
         .sheet(item: $launchRequest) { req in
             MandatoryLaunchPreflightSheet(

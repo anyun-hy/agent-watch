@@ -530,6 +530,80 @@ impl EventStore {
         self.append_stream(stream, category, fields, at, false)?
             .ok_or_else(|| invalid("事件未写入"))
     }
+    /// Appends multiple validated events of the same category in a single lock,
+    /// rotation check, file open, and buffered write syscall.
+    pub fn append_batch(&self, category: &str, batch: Vec<EventFields>, at: f64) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        if matches!(category, "sampling-state" | "guard-decision" | "guard-stop") {
+            for fields in batch {
+                self.append(category, fields, at)?;
+            }
+            return Ok(());
+        }
+        if !valid_label(category, 80) || !at.is_finite() || at < 0.0 {
+            return Err(invalid("事件类别或时间无效"));
+        }
+        for fields in &batch {
+            fields.validate()?;
+        }
+        let stream = if category == "traffic-counter" {
+            "traffic"
+        } else if category == "channel-diagnostic" {
+            "diagnostics"
+        } else {
+            "events"
+        };
+        let lock_name = match stream {
+            "traffic" => "traffic-events",
+            "diagnostics" => "diagnostic-events",
+            _ => "events",
+        };
+        let _lock = self.storage.lock(lock_name, None)?;
+        let (path, previous) = self.stream_paths(stream);
+        self.storage.guarded(&path)?;
+        self.storage
+            .private_dir(path.parent().ok_or_else(|| invalid("事件路径无效"))?)?;
+        if fs::metadata(&path)
+            .map(|m| m.len() as usize > EVENT_MAX_BYTES)
+            .unwrap_or(false)
+        {
+            self.storage.guarded(&previous)?;
+            fs::rename(&path, &previous)
+                .map_err(|_| CoreError::new("event_rotation_failed", "事件日志轮转失败"))?;
+        }
+        let build_identity = crate::build_identity::current();
+        let mut raw = Vec::with_capacity(batch.len() * 160);
+        for fields in batch {
+            let event = Event {
+                id: uuid::Uuid::new_v4().simple().to_string(),
+                time: at,
+                category: category.into(),
+                build_identity: build_identity.clone(),
+                fields,
+            };
+            serde_json::to_writer(&mut raw, &event).map_err(|_| invalid("事件无法序列化"))?;
+            raw.push(b'\n');
+        }
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(NOFOLLOW)
+            .open(&path)
+            .map_err(|_| CoreError::new("event_write_failed", "私有事件日志不可写"))?;
+        file.write_all(&raw)
+            .and_then(|_| {
+                if stream == "events" {
+                    file.sync_data()
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(|_| CoreError::new("event_write_failed", "私有事件日志不可写"))?;
+        Ok(())
+    }
     /// A validated, bounded worker trace. No WebView payload or address is accepted.
     pub fn record_worker_trace(&self, kind: &str, run: &str, event: &str, attached: bool, elapsed: f64, at: f64) -> Result<()> {
         let allowed = ["host_attached", "host_detached", "navigation_finished", "navigation_failed",

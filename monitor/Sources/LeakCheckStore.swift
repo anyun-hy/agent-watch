@@ -43,42 +43,77 @@ final class LeakCheckStore: ObservableObject {
         return contextProvider?()
     }
     func start(_ kind: LeakKind, force: Bool = false) {
-        runCheck(kind, force: force)
+        runChecks([kind], force: force)
     }
     func forceRefresh(_ kind: LeakKind) {
-        runCheck(kind, force: true)
+        runChecks([kind], force: true)
     }
-    func autoLoadIfNeeded(_ kind: LeakKind) {
-        guard !isFixture, evidenceTransport == nil else { return }
-        guard !state(kind).running, let ctx = currentContext(), !ctx.isEmpty else { return }
+    func forceRefreshAll() {
+        runChecks([.dns, .webrtc], force: true)
+    }
+    private func autoLoadDecision(for kind: LeakKind, context ctx: String, nowEpoch: TimeInterval) -> (needed: Bool, force: Bool) {
+        guard !state(kind).running else { return (false, false) }
         if let reply = replies[kind],
            reply.context == ctx,
            reply.item.validity == "network",
            reply.item.state == "ok",
            state(kind).verdict.state == .matched {
-            return
+            return (false, false)
         }
         if let res = state(kind).result {
-            let age = Date().timeIntervalSince1970 - res.finishedAt
-            guard age > 900 || state(kind).verdict.state != .matched else { return }
-            runCheck(kind, force: true)
-            return
+            let age = nowEpoch - res.finishedAt
+            guard age > 900 || state(kind).verdict.state != .matched else { return (false, false) }
+            return (true, true)
         }
-        runCheck(kind, force: false)
+        return (true, false)
     }
-    private func runCheck(_ kind: LeakKind, force: Bool) {
-        guard !state(kind).running else { return }
+    func autoLoadIfNeeded(_ kind: LeakKind) {
+        guard !isFixture, evidenceTransport == nil else { return }
+        guard let ctx = currentContext(), !ctx.isEmpty else { return }
+        let decision = autoLoadDecision(for: kind, context: ctx, nowEpoch: Date().timeIntervalSince1970)
+        guard decision.needed else { return }
+        runChecks([kind], force: decision.force)
+    }
+    func autoLoadAllIfNeeded() {
+        guard !isFixture, evidenceTransport == nil else { return }
+        guard let ctx = currentContext(), !ctx.isEmpty else { return }
+        let nowEpoch = Date().timeIntervalSince1970
+        var neededKinds: [LeakKind] = []
+        var needsForce = false
+        for kind in [LeakKind.dns, .webrtc] {
+            let decision = autoLoadDecision(for: kind, context: ctx, nowEpoch: nowEpoch)
+            if decision.needed {
+                neededKinds.append(kind)
+                if decision.force { needsForce = true }
+            }
+        }
+        guard !neededKinds.isEmpty else { return }
+        runChecks(neededKinds, force: needsForce)
+    }
+    private func runChecks(_ requestedKinds: [LeakKind], force: Bool) {
+        let kinds = requestedKinds.filter { !state($0).running }
+        guard !kinds.isEmpty else { return }
         guard let context = currentContext(), !context.isEmpty else {
-            fail(kind, code: "context_unavailable", detail: "当前代理上下文不可用，请等待后台采样就绪。")
+            for kind in kinds {
+                fail(kind, code: "context_unavailable", detail: "当前代理上下文不可用，请等待后台采样就绪。")
+            }
             return
         }
-        let request = LeakEvidenceRequest(id: UUID().uuidString, kinds: [kind.rawValue],
-            expected_context: context, expected_ip: kind == .webrtc ? rtcExpected : nil, force: force)
-        if replies[kind]?.item.validity != "network" { onEvidenceFailed?(kind, "") }
-        requests[kind] = request.id
-        var value = state(kind); value.running = true; value.verdict = .running; value.inputError = nil
-        set(value, for: kind); progress[kind] = "正在等待后台检测回执"
-        tasks[kind] = Task { [weak self] in
+        let request = LeakEvidenceRequest(
+            id: UUID().uuidString,
+            kinds: kinds.map(\.rawValue),
+            expected_context: context,
+            expected_ip: kinds.contains(.webrtc) ? rtcExpected : nil,
+            force: force
+        )
+        for kind in kinds {
+            if replies[kind]?.item.validity != "network" { onEvidenceFailed?(kind, "") }
+            requests[kind] = request.id
+            var value = state(kind); value.running = true; value.verdict = .running; value.inputError = nil
+            set(value, for: kind)
+            progress[kind] = "正在等待后台检测回执"
+        }
+        let sharedTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let bytes: Data
@@ -90,15 +125,31 @@ final class LeakCheckStore: ObservableObject {
                     let input = try JSONEncoder().encode(request)
                     bytes = try await Task.detached { try SwitcherCommandRunner.run(["evidence", "refresh", "--apply"], input: input) }.value
                 }
-                guard self.requests[kind] == request.id, !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return }
+                let activeKinds = kinds.filter { self.requests[$0] == request.id }
+                guard !activeKinds.isEmpty else { return }
                 let reply = try LeakEvidenceFailure.decode(bytes)
-                try self.accept(reply, request: request, kind: kind)
+                for kind in activeKinds {
+                    do {
+                        try self.accept(reply, request: request, kind: kind)
+                    } catch {
+                        let failure = error as? LeakEvidenceFailure
+                        self.fail(kind, code: failure?.code ?? "evidence_response_failed", detail: error.localizedDescription)
+                    }
+                }
             } catch {
-                guard self.requests[kind] == request.id, !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return }
                 let failure = error as? LeakEvidenceFailure
-                self.fail(kind, code: failure?.code ?? "evidence_response_failed", detail: error.localizedDescription)
+                for kind in kinds where self.requests[kind] == request.id {
+                    self.fail(kind, code: failure?.code ?? "evidence_response_failed", detail: error.localizedDescription)
+                }
             }
-            self.tasks[kind] = nil
+            for kind in kinds where self.requests[kind] == nil || self.requests[kind] == request.id {
+                self.tasks[kind] = nil
+            }
+        }
+        for kind in kinds {
+            tasks[kind] = sharedTask
         }
     }
     /// Protocol/context checks protect UI request relevance, never infer risk.
@@ -159,7 +210,10 @@ final class LeakCheckStore: ObservableObject {
             guard let reply = replies[kind], !state(kind).running else { continue }
             let code: String, detail: String
             if currentContext() == nil && reply.item.validity == "network" {
-                diagnostics[kind] = "后台网络采样暂不可用；已通过检测记录保留。"
+                let note = "后台网络采样暂不可用；已通过检测记录保留。"
+                if diagnostics[kind] != note {
+                    diagnostics[kind] = note
+                }
                 continue
             }
             if currentContext() != reply.context {

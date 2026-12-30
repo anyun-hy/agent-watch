@@ -6,6 +6,8 @@ import Darwin
 /// The event vocabulary is fixed and no network or account values are accepted.
 @MainActor
 final class LeakDiagnosticTrace: ObservableObject {
+    nonisolated private static let defaultDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/AgentWatch/logs", isDirectory: true)
     static let shared = LeakDiagnosticTrace()
     private static let allowed: Set<String> = [
         "schedule_ready", "schedule_running", "schedule_context_missing", "schedule_source_manual",
@@ -21,17 +23,59 @@ final class LeakDiagnosticTrace: ObservableObject {
         "http_request_timeout", "http_request_network", "http_request_http_status", "http_request_invalid_response",
         "geoip_request_timeout", "geoip_request_network", "geoip_request_http_status", "geoip_request_invalid_response"
     ]
-    private var file: FileHandle?
-    private var directoryFD: Int32 = -1
-    private var count = 0
-    private let limit: Int
+    private final class DiskWriter: @unchecked Sendable {
+        private var file: FileHandle?
+        private var directoryFD: Int32
+        private var count = 0
+        private let limit: Int
+        let ioQueue = DispatchQueue(label: "io.local.watchpanel.leak-diagnostic-trace", qos: .utility)
+
+        init(directoryFD: Int32, limit: Int) throws {
+            self.directoryFD = directoryFD
+            self.limit = limit
+            try openNextFile()
+        }
+
+        deinit {
+            try? file?.close()
+            if directoryFD >= 0 { close(directoryFD) }
+        }
+
+        private func openNextFile() throws {
+            let name = "leak-diagnostics-\(UUID().uuidString).jsonl"
+            let fd = openat(directoryFD, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            count = 0
+        }
+
+        func writeRow(_ data: Data) -> Int? {
+            guard file != nil else { return nil }
+            do {
+                if count >= limit { try file?.close(); file = nil; try openNextFile() }
+                try file?.write(contentsOf: data)
+                count += 1
+                return nil
+            } catch {
+                let errCode = (error as NSError).code
+                try? file?.close()
+                file = nil
+                return errCode
+            }
+        }
+    }
+
+    private var writer: DiskWriter?
+    private let asyncDiskWrites: Bool
     @Published private(set) var error: String?
     private var lastSchedule: [String: (String, Date)] = [:]
 
-    init(directory: URL? = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/AgentWatch/logs", isDirectory: true), enabled: Bool = true,
+    init(directory: URL? = LeakDiagnosticTrace.defaultDirectory, enabled: Bool = true,
          recordLimit: Int = 50_000) {
-        self.limit = max(1, recordLimit)
+        let boundedLimit = max(1, recordLimit)
+        self.asyncDiskWrites = directory.map {
+            $0.standardizedFileURL == Self.defaultDirectory.standardizedFileURL
+        } ?? false
         guard enabled, let directory else { return }
         do {
             func privateDirectory(_ url: URL) -> Bool {
@@ -48,20 +92,16 @@ final class LeakDiagnosticTrace: ObservableObject {
             guard privateDirectory(directory) else { throw CocoaError(.fileWriteNoPermission) }
             let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             guard dirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            directoryFD = dirFD
-            try openNextFile()
+            do {
+                self.writer = try DiskWriter(directoryFD: dirFD, limit: boundedLimit)
+            } catch {
+                close(dirFD)
+                throw error
+            }
         } catch {
             self.error = "leak_diagnostic_open_failed"
             NSLog("Agent Watch: leak diagnostic log unavailable (%d).", (error as NSError).code)
         }
-    }
-    deinit { if directoryFD >= 0 { close(directoryFD) } }
-    private func openNextFile() throws {
-        let name = "leak-diagnostics-\(UUID().uuidString).jsonl"
-        let fd = openat(directoryFD, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        count = 0
     }
 
     func schedule(kind: String, event: String, now: Date = Date()) {
@@ -71,7 +111,7 @@ final class LeakDiagnosticTrace: ObservableObject {
     }
 
     func record(kind: String, event: String, run: UUID? = nil, attached: Bool? = nil) {
-        guard file != nil, ["dns", "webrtc", "all"].contains(kind), Self.allowed.contains(event) else { return }
+        guard let writer, ["dns", "webrtc", "all"].contains(kind), Self.allowed.contains(event) else { return }
         var row: [String: Any] = ["schema": 1, "time": Date().timeIntervalSince1970,
                                   "kind": kind, "event": event]
         if let run { row["run_id"] = run.uuidString }
@@ -83,15 +123,23 @@ final class LeakDiagnosticTrace: ObservableObject {
         }
         if let version = safeVersion(Bundle.main.infoDictionary?["CFBundleShortVersionString"]) { row["version"] = version }
         if let build = safeVersion(Bundle.main.infoDictionary?["CFBundleVersion"]) { row["build"] = build }
-        do {
-            if count >= limit { try file?.close(); file = nil; try openNextFile() }
-            let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) + Data([10])
-            try file?.write(contentsOf: data)
-            count += 1
-        } catch {
+        guard let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else {
             self.error = "leak_diagnostic_write_failed"
-            NSLog("Agent Watch: leak diagnostic write failed (%d).", (error as NSError).code)
-            try? file?.close(); file = nil
+            return
+        }
+        let line = data + Data([10])
+        if asyncDiskWrites {
+            writer.ioQueue.async { [weak self] in
+                if let errCode = writer.writeRow(line) {
+                    NSLog("Agent Watch: leak diagnostic write failed (%d).", errCode)
+                    Task { @MainActor [weak self] in
+                        self?.error = "leak_diagnostic_write_failed"
+                    }
+                }
+            }
+        } else if let errCode = writer.writeRow(line) {
+            self.error = "leak_diagnostic_write_failed"
+            NSLog("Agent Watch: leak diagnostic write failed (%d).", errCode)
         }
     }
 

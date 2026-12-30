@@ -16,9 +16,21 @@ final class BoundedDiagnosticLog {
     private let identity: [String: Any]
     private var fileURL: URL?
     private var recent: [String] = []
-    private(set) var runID = UUID().uuidString
-    private(set) var writeError = ""
-    private(set) var paths: [String] = []
+    private var _runID = UUID().uuidString
+    private var _writeError = ""
+    private var _paths: [String] = []
+    private let ioQueue = DispatchQueue(label: "io.local.watchpanel.bounded-diagnostic-log", qos: .utility)
+    private let asyncDiskWrites: Bool
+
+    var runID: String {
+        asyncDiskWrites ? ioQueue.sync { _runID } : _runID
+    }
+    var writeError: String {
+        asyncDiskWrites ? ioQueue.sync { _writeError } : _writeError
+    }
+    var paths: [String] {
+        asyncDiskWrites ? ioQueue.sync { _paths } : _paths
+    }
 
     init(component: String, directory: URL = defaultDirectory, overrideFile: URL? = nil,
          maxBytes: Int = 256 * 1024, maxFiles: Int = 16,
@@ -26,9 +38,12 @@ final class BoundedDiagnosticLog {
         self.component = Self.code(component)
         self.prefix = Self.code(component).replacingOccurrences(of: "_", with: "-") + "-"
         self.overrideFile = overrideFile
-        self.directory = overrideFile?.deletingLastPathComponent() ?? directory
+        let targetDirectory = overrideFile?.deletingLastPathComponent() ?? directory
+        self.directory = targetDirectory
         self.maxBytes = max(4096, maxBytes); self.maxFiles = max(1, min(32, maxFiles))
         self.identity = Self.sanitizedIdentity(identity ?? Self.readIdentity(runtimeDirectory: runtimeDirectory))
+        self.asyncDiskWrites = overrideFile == nil
+            && targetDirectory.standardizedFileURL == Self.defaultDirectory.standardizedFileURL
     }
     static func code(_ value: String) -> String {
         guard !value.isEmpty, value.utf8.count <= 96,
@@ -71,7 +86,14 @@ final class BoundedDiagnosticLog {
                 "source_tree_digest": digest("SourceTreeDigest", lengths: [64]),
                 "source_dirty": (value["SourceDirty"] as? Bool).map { $0 as Any } ?? NSNull()]
     }
-    func begin() { runID = UUID().uuidString; fileURL = nil; writeError = "" }
+    func begin() {
+        let reset = {
+            self._runID = UUID().uuidString
+            self.fileURL = nil
+            self._writeError = ""
+        }
+        if asyncDiskWrites { ioQueue.sync(execute: reset) } else { reset() }
+    }
     private func checkedDirectory() throws -> Int32 {
         if !FileManager.default.fileExists(atPath: directory.path) {
             let parent = directory.deletingLastPathComponent()
@@ -114,61 +136,75 @@ final class BoundedDiagnosticLog {
         }
     }
     func append(_ fields: [String: Any]) {
-        do {
-            var row = identity
-            row.merge(fields) { _, new in new }
-            row["schema"] = 1; row["component"] = component; row["run_id"] = runID
-            let now = Date().timeIntervalSince1970
-            row["time"] = (fields["time"] as? Double).flatMap { $0.isFinite ? $0 : nil } ?? now
-            row["recorded_at"] = now; row["producer_pid"] = getpid()
-            let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) + Data([10])
-            guard data.count <= 8192 else { throw POSIXError(.EFBIG) }
-            recent.append(String(decoding: data, as: UTF8.self)); if recent.count > 256 { recent.removeFirst() }
-            let dirFD = try checkedDirectory(); defer { close(dirFD) }
-            for _ in 0..<2 {
-                if fileURL == nil {
-                    if overrideFile == nil { try retainRecentFiles(directoryFD: dirFD) }
-                    fileURL = overrideFile ?? directory.appendingPathComponent(prefix + UUID().uuidString + ".jsonl")
-                    paths.append(fileURL!.path); if paths.count > maxFiles { paths.removeFirst() }
-                }
-                let fd = openat(dirFD, fileURL!.lastPathComponent, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(0o600))
-                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-                defer { close(fd) }
-                // Logging must not stall initialization or an AppleEvent reply
-                // behind another writer. A busy file is a visible log failure.
-                guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-                defer { flock(fd, LOCK_UN) }
-                var info = stat()
-                guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
-                      info.st_mode & 0o077 == 0, info.st_nlink == 1 else { throw POSIXError(.EACCES) }
-                if info.st_size + Int64(data.count) > Int64(maxBytes) {
-                    guard overrideFile == nil else { throw POSIXError(.EFBIG) }
-                    fileURL = nil; continue
-                }
-                try data.withUnsafeBytes { bytes in
-                    var offset = 0
-                    while offset < bytes.count {
-                        let written = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
-                        if written < 0 && errno == EINTR { continue }
-                        guard written > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-                        offset += written
+        let now = Date().timeIntervalSince1970
+        let producerPID = getpid()
+        let work = { [self] in
+            do {
+                var row = self.identity
+                row.merge(fields) { _, new in new }
+                row["schema"] = 1; row["component"] = self.component; row["run_id"] = self._runID
+                row["time"] = (fields["time"] as? Double).flatMap { $0.isFinite ? $0 : nil } ?? now
+                row["recorded_at"] = now; row["producer_pid"] = producerPID
+                let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) + Data([10])
+                guard data.count <= 8192 else { throw POSIXError(.EFBIG) }
+                self.recent.append(String(decoding: data, as: UTF8.self))
+                if self.recent.count > 256 { self.recent.removeFirst() }
+                let dirFD = try self.checkedDirectory(); defer { close(dirFD) }
+                for _ in 0..<2 {
+                    if self.fileURL == nil {
+                        if self.overrideFile == nil { try self.retainRecentFiles(directoryFD: dirFD) }
+                        self.fileURL = self.overrideFile ?? self.directory.appendingPathComponent(self.prefix + UUID().uuidString + ".jsonl")
+                        self._paths.append(self.fileURL!.path)
+                        if self._paths.count > self.maxFiles { self._paths.removeFirst() }
                     }
+                    let fd = openat(dirFD, self.fileURL!.lastPathComponent, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(0o600))
+                    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                    defer { close(fd) }
+                    // Logging must not stall initialization or an AppleEvent reply
+                    // behind another writer. A busy file is a visible log failure.
+                    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                    defer { flock(fd, LOCK_UN) }
+                    var info = stat()
+                    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+                          info.st_mode & 0o077 == 0, info.st_nlink == 1 else { throw POSIXError(.EACCES) }
+                    if info.st_size + Int64(data.count) > Int64(self.maxBytes) {
+                        guard self.overrideFile == nil else { throw POSIXError(.EFBIG) }
+                        self.fileURL = nil; continue
+                    }
+                    try data.withUnsafeBytes { bytes in
+                        var offset = 0
+                        while offset < bytes.count {
+                            let written = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                            if written < 0 && errno == EINTR { continue }
+                            guard written > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                            offset += written
+                        }
+                    }
+                    guard fsync(fd) == 0 else { throw POSIXError(.EIO) }
+                    return
                 }
-                guard fsync(fd) == 0 else { throw POSIXError(.EIO) }
-                return
+                throw POSIXError(.EFBIG)
+            } catch {
+                let failure = "diagnostic_write_failed_\((error as NSError).code)"
+                if self._writeError != failure {
+                    // Never interpolate the original NSError: it can contain paths.
+                    fputs("AgentWatch \(self.component): \(failure)\n", stderr)
+                }
+                self._writeError = failure
             }
-            throw POSIXError(.EFBIG)
-        } catch {
-            let failure = "diagnostic_write_failed_\((error as NSError).code)"
-            if writeError != failure {
-                // Never interpolate the original NSError: it can contain paths.
-                fputs("AgentWatch \(component): \(failure)\n", stderr)
-            }
-            writeError = failure
+        }
+        if asyncDiskWrites {
+            ioQueue.async(execute: work)
+        } else {
+            work()
         }
     }
     var report: String {
-        (["日志组件：\(component)", "记录文件："] + paths + (writeError.isEmpty ? [] : ["日志写入失败：\(writeError)"])
-         + recent).joined(separator: "\n")
+        let format = {
+            (["日志组件：\(self.component)", "记录文件："] + self._paths
+             + (self._writeError.isEmpty ? [] : ["日志写入失败：\(self._writeError)"])
+             + self.recent).joined(separator: "\n")
+        }
+        return asyncDiskWrites ? ioQueue.sync(execute: format) : format()
     }
 }

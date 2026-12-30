@@ -177,7 +177,7 @@ fn ensure_guard_launch_agent(store: &StateStore) -> Result<()> {
 }
 pub fn record_guard_heartbeat(store: &StateStore, producer: &agent_watch_core::processes::Identity, now: f64) -> Result<()> {
     let _lock = store.lock("guard-service-heartbeat", None)?;
-    store.atomic_json(&store.paths.watch().join("state/guard-service-heartbeat.json"),
+    store.atomic_ephemeral_json(&store.paths.watch().join("state/guard-service-heartbeat.json"),
         &json!({"schema":1,"pid":producer.pid,"start_stamp":producer.start_stamp,"time":now}))
 }
 pub fn read_guard_heartbeat(store: &StateStore) -> Result<Value> {

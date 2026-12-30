@@ -395,7 +395,7 @@ private func resolveValidStagedUpdateDirectory(_ raw: String?) -> String? {
     return nil
 }
 
-struct UpdateProgressModel: Decodable, Equatable {
+struct UpdateProgressModel: Decodable, Equatable, Sendable {
     let phase: String
     let percent: Int?
     let downloaded_bytes: UInt64?
@@ -404,13 +404,50 @@ struct UpdateProgressModel: Decodable, Equatable {
     let updated_at: Double?
     let message: String?
     let error_code: String?
+    let validStagedDir: String?
 
-    var validStagedDir: String? {
-        resolveValidStagedUpdateDirectory(stage_dir)
+    private enum CodingKeys: String, CodingKey {
+        case phase, percent, downloaded_bytes, total_bytes, stage_dir, updated_at, message, error_code
+    }
+
+    init(
+        phase: String,
+        percent: Int?,
+        downloaded_bytes: UInt64?,
+        total_bytes: UInt64?,
+        stage_dir: String? = nil,
+        updated_at: Double?,
+        message: String?,
+        error_code: String?
+    ) {
+        self.phase = phase
+        self.percent = percent
+        self.downloaded_bytes = downloaded_bytes
+        self.total_bytes = total_bytes
+        self.stage_dir = stage_dir
+        self.updated_at = updated_at
+        self.message = message
+        self.error_code = error_code
+        self.validStagedDir = resolveValidStagedUpdateDirectory(stage_dir)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedStageDir = try c.decodeIfPresent(String.self, forKey: .stage_dir)
+        self.init(
+            phase: try c.decode(String.self, forKey: .phase),
+            percent: try c.decodeIfPresent(Int.self, forKey: .percent),
+            downloaded_bytes: try c.decodeIfPresent(UInt64.self, forKey: .downloaded_bytes),
+            total_bytes: try c.decodeIfPresent(UInt64.self, forKey: .total_bytes),
+            stage_dir: decodedStageDir,
+            updated_at: try c.decodeIfPresent(Double.self, forKey: .updated_at),
+            message: try c.decodeIfPresent(String.self, forKey: .message),
+            error_code: try c.decodeIfPresent(String.self, forKey: .error_code)
+        )
     }
 }
 
-struct UpdateStatusReceipt: Decodable, Equatable {
+struct UpdateStatusReceipt: Decodable, Equatable, Sendable {
     let checked_at: Double?
     let status: String
     let version: String?
@@ -423,12 +460,62 @@ struct UpdateStatusReceipt: Decodable, Equatable {
     var stage_dir: String? = nil
     let source_builtin: Bool?
     let message: String?
+    let validStagedDir: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case checked_at, status, version, build, current_version, current_build
+        case release_notes, archive_size, staged_dir, stage_dir, source_builtin, message
+    }
+
+    init(
+        checked_at: Double?,
+        status: String,
+        version: String?,
+        build: Int?,
+        current_version: String?,
+        current_build: Int?,
+        release_notes: String? = nil,
+        archive_size: UInt64? = nil,
+        staged_dir: String? = nil,
+        stage_dir: String? = nil,
+        source_builtin: Bool?,
+        message: String?
+    ) {
+        self.checked_at = checked_at
+        self.status = status
+        self.version = version
+        self.build = build
+        self.current_version = current_version
+        self.current_build = current_build
+        self.release_notes = release_notes
+        self.archive_size = archive_size
+        self.staged_dir = staged_dir
+        self.stage_dir = stage_dir
+        self.source_builtin = source_builtin
+        self.message = message
+        self.validStagedDir = resolveValidStagedUpdateDirectory(staged_dir ?? stage_dir)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            checked_at: try c.decodeIfPresent(Double.self, forKey: .checked_at),
+            status: try c.decode(String.self, forKey: .status),
+            version: try c.decodeIfPresent(String.self, forKey: .version),
+            build: try c.decodeIfPresent(Int.self, forKey: .build),
+            current_version: try c.decodeIfPresent(String.self, forKey: .current_version),
+            current_build: try c.decodeIfPresent(Int.self, forKey: .current_build),
+            release_notes: try c.decodeIfPresent(String.self, forKey: .release_notes),
+            archive_size: try c.decodeIfPresent(UInt64.self, forKey: .archive_size),
+            staged_dir: try c.decodeIfPresent(String.self, forKey: .staged_dir),
+            stage_dir: try c.decodeIfPresent(String.self, forKey: .stage_dir),
+            source_builtin: try c.decodeIfPresent(Bool.self, forKey: .source_builtin),
+            message: try c.decodeIfPresent(String.self, forKey: .message)
+        )
+    }
 
     var isAvailable: Bool {
         (status == "available" || status == "staged") && !(version ?? "").isEmpty
-    }
-    var validStagedDir: String? {
-        resolveValidStagedUpdateDirectory(staged_dir ?? stage_dir)
     }
     var versionLabel: String {
         guard let version, !version.isEmpty else { return "" }
@@ -1461,7 +1548,15 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var hasUnsavedSettings = false
     @Published private(set) var proxyGroups: [String] = []
     @Published private(set) var updateRecoveryRequired = false
-    @Published private(set) var updateStatus: UpdateStatusReceipt?
+    @Published private(set) var updateStatus: UpdateStatusReceipt? {
+        didSet {
+            let nextReady = updateStatus?.validStagedDir != nil
+            if isStagedUpdateReady != nextReady {
+                isStagedUpdateReady = nextReady
+            }
+        }
+    }
+    @Published private(set) var isStagedUpdateReady = false
     @Published private(set) var environment: EnvironmentObservation?
     @Published private(set) var candidate: EnvironmentCandidate?
     @Published private(set) var setupPlan: EnvironmentSetupPlan?
@@ -1743,8 +1838,33 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    func advanceLoginClock(_ date: Date) {
-        loginClock = date
+    private var hasActiveLoginOrCountdown: Bool {
+        if launchingBrowserSlot != nil { return true }
+        let nowEpoch = Date().timeIntervalSince1970
+        if let until = sessionDisplayEvidence?.session.valid_until,
+           until.isFinite,
+           abs(until - nowEpoch) <= 15.0 {
+            return true
+        }
+        if let observed = background?.observed_at,
+           observed.isFinite,
+           abs((observed + 35.0) - nowEpoch) <= 5.0 {
+            return true
+        }
+        return false
+    }
+
+    func advanceLoginClock(_ date: Date, force: Bool = false) {
+        let uninitialized = !loaded && background == nil && currentEnvironment == nil
+        guard force
+            || uninitialized
+            || hasActiveLoginOrCountdown
+            || abs(date.timeIntervalSince(loginClock)) >= 15.0 else {
+            return
+        }
+        if loginClock != date {
+            loginClock = date
+        }
     }
     static func isLoginHistorical(observedAt: Double, now: Double) -> Bool {
         now - observedAt > 90
@@ -2493,7 +2613,7 @@ final class SwitcherStore: ObservableObject {
             }
             if !isFixture { GuardDiagnosticLogger.submit(from: data) }
             guard generation == environmentGeneration else { return false }
-            advanceLoginClock(Date())
+            advanceLoginClock(Date(), force: true)
             if let previous = currentEnvironment, previous.observation_id != result.observation_id {
                 previousEnvironment = previous
             }
@@ -3108,24 +3228,7 @@ final class SwitcherStore: ObservableObject {
     }
 
     private func scheduleEvidencePolicyRefreshIfNeeded() {
-        guard allowAutomaticEvidenceEnvironmentRefresh, !isFixture, !currentEnvironmentIsHistorical else {
-            return
-        }
-        let leakGateIDs: Set<String> = ["dns", "stun", "webrtc"]
-        let leakRiskIDs: Set<String> = [
-            "dns", "webrtc", "dns_risk", "webrtc_risk",
-            "dns_egress_changed", "webrtc_egress_changed", "dns_and_webrtc_egress_changed",
-            "network_leak_risk"
-        ]
-        let claudeBlockedOnLeak = currentPolicyEvaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
-        let gptBlockedOnLeak = currentEnvironment?.chatgpt_policy_evaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
-        let agyBlockedOnLeak = currentEnvironment?.antigravity_policy_evaluation?.blocked.contains(where: { leakGateIDs.contains($0) }) == true
-        let envRowPendingLeak = currentEnvironment?.rows.contains(where: {
-            leakGateIDs.contains($0.id) && $0.state != "ok"
-        }) == true
-        let envFactsLeakRisk = currentEnvironment?.facts?.risks?.contains(where: { leakRiskIDs.contains($0.id) }) == true
-        let policyMissing = (currentEnvironment != nil && currentPolicyEvaluation == nil && !hasUnsavedSettings)
-        guard claudeBlockedOnLeak || gptBlockedOnLeak || agyBlockedOnLeak || envRowPendingLeak || envFactsLeakRisk || policyMissing else {
+        guard allowAutomaticEvidenceEnvironmentRefresh, !isFixture, currentEnvironment == nil else {
             return
         }
         evidenceRefreshTask?.cancel()
@@ -3133,6 +3236,7 @@ final class SwitcherStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled, let self else { return }
             guard self.allowAutomaticEvidenceEnvironmentRefresh,
+                  self.currentEnvironment == nil,
                   !self.isFixture,
                   !self.busy,
                   !self.readingEnvironment else {
@@ -3202,14 +3306,25 @@ final class SwitcherStore: ObservableObject {
             }
             if item.stored {
                 onDNSReceiptRecorded?()
-                scheduleEvidencePolicyRefreshIfNeeded()
+                if currentEnvironment == nil {
+                    scheduleEvidencePolicyRefreshIfNeeded()
+                }
             }
         } else {
+            let previousWebRTC = initializationWebRTCReceipt
             initializationWebRTCReceipt = metadata
             webRTCReceiptError = item.stored ? "" : item.detail
             if item.stored {
-                onWebRTCRiskRecorded?()
-                scheduleEvidencePolicyRefreshIfNeeded()
+                let stateChanged = previousWebRTC != nil
+                    && (previousWebRTC?.state != item.state || previousWebRTC?.context != reply.context_id)
+                if item.state != "ok" || stateChanged {
+                    onWebRTCRiskRecorded?()
+                } else {
+                    onDNSReceiptRecorded?()
+                }
+                if currentEnvironment == nil {
+                    scheduleEvidencePolicyRefreshIfNeeded()
+                }
             }
         }
     }
@@ -3270,7 +3385,7 @@ final class SwitcherStore: ObservableObject {
         // from the receipt, so future timestamps remain invalid.
         if let previous = background, previous.observed_at.isFinite, previous.observed_at <= Date().timeIntervalSince1970,
            value.observed_at.isFinite, value.observed_at < previous.observed_at { return }
-        advanceLoginClock(Date())
+        advanceLoginClock(Date(), force: true)
         background = value; backgroundError = ""; backgroundReadFailureCode = nil
         onBackgroundUpdated?()
     }
@@ -4148,33 +4263,66 @@ final class SwitcherStore: ObservableObject {
     private var lastClaudeAccountsReadAt: Date? = nil
     private var lastChatGPTAccountsReadAt: Date? = nil
     private var lastAntigravityAccountsReadAt: Date? = nil
+    private var claudeAccountsRefreshTask: Task<Void, Never>? = nil
+    private var chatGPTAccountsRefreshTask: Task<Void, Never>? = nil
+    private var antigravityAccountsRefreshTask: Task<Void, Never>? = nil
 
     func refreshClaudeAccounts(maxAge: TimeInterval = 0) async {
-        guard !busy, !isFixture else { return }
+        guard !isFixture else { return }
         if maxAge > 0, accounts != nil,
            let last = lastClaudeAccountsReadAt,
            Date().timeIntervalSince(last) < maxAge {
             return
         }
-        do {
-            let data = try await Task.detached {
-                try SwitcherCommandRunner.run(["status"])
-            }.value
-            guard !Task.isCancelled, !busy else { return }
-            try consumeStatus(data)
-            loaded = true
-            lastClaudeAccountsReadAt = Date()
-        } catch {}
+        if let existing = claudeAccountsRefreshTask {
+            await existing.value
+            return
+        }
+        guard !busy else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.claudeAccountsRefreshTask = nil }
+            do {
+                let data = try await Task.detached {
+                    try SwitcherCommandRunner.run(["status"])
+                }.value
+                guard !Task.isCancelled, !self.busy else { return }
+                try self.consumeStatus(data)
+                self.loaded = true
+                self.lastClaudeAccountsReadAt = Date()
+            } catch {}
+        }
+        claudeAccountsRefreshTask = task
+        await task.value
     }
 
     func refreshChatGPTAccounts(maxAge: TimeInterval = 0) async {
-        guard loaded, !busy, switchingChatGPTSlot == nil, !isFixture else { return }
+        guard !isFixture, switchingChatGPTSlot == nil else { return }
         if maxAge > 0, chatGPTAccounts != nil,
            let last = lastChatGPTAccountsReadAt,
            Date().timeIntervalSince(last) < maxAge {
             return
         }
-        await readChatGPTAccounts()
+        if let statusTask = claudeAccountsRefreshTask {
+            await statusTask.value
+            if chatGPTAccounts != nil,
+               let last = lastChatGPTAccountsReadAt,
+               Date().timeIntervalSince(last) < max(maxAge, 2.0) {
+                return
+            }
+        }
+        if let existing = chatGPTAccountsRefreshTask {
+            await existing.value
+            return
+        }
+        guard loaded, !busy, switchingChatGPTSlot == nil else { return }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.chatGPTAccountsRefreshTask = nil }
+            await self.readChatGPTAccounts()
+        }
+        chatGPTAccountsRefreshTask = task
+        await task.value
     }
 
     func refreshAntigravityAccounts(maxAge: TimeInterval = 0) async {
@@ -4184,17 +4332,24 @@ final class SwitcherStore: ObservableObject {
            Date().timeIntervalSince(last) < maxAge {
             return
         }
-        await readAntigravityAccounts()
+        if let existing = antigravityAccountsRefreshTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.antigravityAccountsRefreshTask = nil }
+            await self.readAntigravityAccounts()
+        }
+        antigravityAccountsRefreshTask = task
+        await task.value
     }
 
     func refreshLocalizedReceiptsAfterLanguageChange() async {
         guard !isFixture, !busy else { return }
-        await refreshBackground(maximumAge: 0)
-        await refreshChatGPTAccounts()
-        await refreshAntigravityAccounts()
-        if currentEnvironment != nil && !readingEnvironment && !busy {
-            _ = await detectCurrentEnvironment(refreshStun: false)
-        }
+        async let claude: Void = refreshClaudeAccounts(maxAge: 0)
+        async let antigravity: Void = refreshAntigravityAccounts(maxAge: 0)
+        _ = await (claude, antigravity)
     }
 
     func readAntigravityAccounts() async {
@@ -4916,6 +5071,7 @@ final class SwitcherStore: ObservableObject {
         }
         if let object = raw["accounts"], !(object is NSNull) {
             accounts = try JSONDecoder().decode(SwitcherAccountState.self, from: JSONSerialization.data(withJSONObject: object))
+            lastClaudeAccountsReadAt = Date()
         }
         consumeChatGPTAccounts(raw["chatgpt_accounts"])
         if let object = raw["audit"], !(object is NSNull) {

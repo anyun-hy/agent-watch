@@ -113,17 +113,23 @@ struct NetworkPanoramaPage: View {
         .task {
             if !store.switcher.isFixture {
                 ipIntel.loadIpapiKeyStatus()
-                if ipIntel.currentReport == nil && !ipIntel.isRunning {
+                if ipIntel.currentReport == nil && !ipIntel.isRunning,
+                   (store.liveEgress?.ip != nil || store.snapshot != nil) {
                     ipIntel.queryCurrentExit(force: false)
                 }
                 if aiChecks.all.result == nil && !aiChecks.all.running {
                     aiChecks.start(.all)
                 }
-                leakChecks.autoLoadIfNeeded(.dns)
-                leakChecks.autoLoadIfNeeded(.webrtc)
+                leakChecks.autoLoadAllIfNeeded()
             } else {
                 ipIntel.loadFixture()
                 if aiChecks.all.result == nil { aiChecks.loadFixture(.ready) }
+            }
+        }
+        .onChange(of: store.snapshot != nil) { _, hasSnapshot in
+            guard hasSnapshot, !store.switcher.isFixture else { return }
+            if ipIntel.currentReport == nil && !ipIntel.isRunning && store.liveEgress?.ip == nil {
+                ipIntel.queryCurrentExit(force: false)
             }
         }
         .sheet(isPresented: $showApiKeySheet) {
@@ -135,8 +141,7 @@ struct NetworkPanoramaPage: View {
     private func runFullPanoramaScan() {
         ipIntel.queryCurrentExit(force: true)
         aiChecks.start(.all)
-        leakChecks.start(.dns)
-        leakChecks.start(.webrtc)
+        leakChecks.forceRefreshAll()
     }
 
     private func cancelAllScans() {

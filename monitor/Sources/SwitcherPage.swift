@@ -51,6 +51,20 @@ struct SwitcherPage: View {
     @State private var coldStartIPMasked = false
     @State private var autoSaveTask: Task<Void, Never>?
     @State private var autoSavingPolicy = false
+    @State private var gatewayBrokerAdminReady = false
+
+    nonisolated fileprivate static func probeGatewayBrokerAdminReady() -> Bool {
+        FileManager.default.fileExists(atPath: "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/control.sock")
+    }
+
+    private func refreshGatewayBrokerAdminReady() async {
+        let ready = await Task.detached(priority: .utility) {
+            Self.probeGatewayBrokerAdminReady()
+        }.value
+        if gatewayBrokerAdminReady != ready {
+            gatewayBrokerAdminReady = ready
+        }
+    }
 
     private func confirm(_ title: String, _ message: String, _ args: [String], action: String, destructive: Bool = false) {
         pendingTitle = title; pendingMessage = message; pendingArguments = args
@@ -138,15 +152,24 @@ struct SwitcherPage: View {
             }
         }
             .task(id: section) {
+                await refreshGatewayBrokerAdminReady()
                 if !store.loaded { await store.load() }
                 if store.chatGPTAccounts == nil {
-                    await store.refreshChatGPTAccounts()
+                    await store.refreshChatGPTAccounts(maxAge: 10.0)
                 }
                 if store.antigravityAccounts == nil {
-                    await store.refreshAntigravityAccounts()
+                    await store.refreshAntigravityAccounts(maxAge: 10.0)
+                }
+            }
+            .onChange(of: showReview) { _, isPresented in
+                if isPresented {
+                    Task { await refreshGatewayBrokerAdminReady() }
                 }
             }
             .onChange(of: store.busy) { _, busy in
+                if !busy && showReview {
+                    Task { await refreshGatewayBrokerAdminReady() }
+                }
                 if section == .protection, !busy, store.hasUnsavedSettings, !store.failure {
                     schedulePolicyAutoSave(immediate: true)
                 }
@@ -2711,9 +2734,6 @@ struct SwitcherPage: View {
             }
         }.padding(24).frame(width: 590).foregroundStyle(p.text).background(p.surface).interactiveDismissDisabled(store.busy)
     }
-    private var gatewayBrokerAdminReady: Bool {
-        FileManager.default.fileExists(atPath: "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/control.sock")
-    }
     private func changeRow(_ action: SwitcherRepairAction) -> some View {
         let adminReady = gatewayBrokerAdminReady
         let badgeText: String = {
@@ -3681,6 +3701,7 @@ private struct EnvironmentSettingsSheet: View {
     @State private var selectedTimezone: String = "Asia/Tokyo"
     @State private var syncSystem: Bool = true
     @State private var initialized = false
+    @State private var gatewayBrokerAdminReady = false
 
     private var selectedOption: EnvironmentRegionCatalog.RegionOption {
         EnvironmentRegionCatalog.presets.first(where: { $0.code == selectedCountry })
@@ -3937,9 +3958,7 @@ private struct EnvironmentSettingsSheet: View {
                     Text(tr("将同步执行的本机系统修改（\(plan.actions.count) 项）"))
                         .font(WatchTypography.small.weight(.semibold))
                         .foregroundStyle(p.secondary)
-                    let adminReady = FileManager.default.fileExists(
-                        atPath: "/Library/PrivilegedHelperTools/io.local.watchpanel.gateway/control.sock"
-                    )
+                    let adminReady = gatewayBrokerAdminReady
                     ForEach(plan.actions) { action in
                         HStack {
                             Text("• \(tr(action.title))")
@@ -4002,6 +4021,12 @@ private struct EnvironmentSettingsSheet: View {
     }
 
     private func requestPreview() async {
+        let ready = await Task.detached(priority: .utility) {
+            SwitcherPage.probeGatewayBrokerAdminReady()
+        }.value
+        if gatewayBrokerAdminReady != ready {
+            gatewayBrokerAdminReady = ready
+        }
         switch mode {
         case .followEgress:
             await store.previewEnvironmentSettingsUpdate(syncSystem: syncSystem)

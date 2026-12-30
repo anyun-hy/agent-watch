@@ -17,7 +17,7 @@ use std::time::Duration;
 
 pub const VERSION: &str = match option_env!("APP_VERSION") {
     Some(v) => v,
-    None => "5.2.0",
+    None => "5.2.1",
 };
 pub const MONITORED: [&str; 5] = [
     "claude",
@@ -618,13 +618,79 @@ pub(crate) fn present_event(e: Event) -> Value {
     };
     json!({"id":id,"timestamp":format!("{:.0}",e.time),"epoch":e.time,"severity":severity,"category":category,"title":title,"detail":detail,"rawDetail":raw,"explanation":explanation})
 }
+type EventFileStamp = (u64, u64, i64, i64, i64, i64, u64);
+
+struct CachedFormattedEvents {
+    base: std::path::PathBuf,
+    events_stamp: Option<EventFileStamp>,
+    traffic_stamp: Option<EventFileStamp>,
+    rows: Vec<Value>,
+}
+
+static LAST_FORMATTED_EVENTS: std::sync::Mutex<Option<CachedFormattedEvents>> =
+    std::sync::Mutex::new(None);
+
+fn event_file_stamp(path: &std::path::Path) -> std::result::Result<Option<EventFileStamp>, ()> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 2_000_000 {
+                return Err(());
+            }
+            Ok(Some((
+                meta.dev(),
+                meta.ino(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.len(),
+            )))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 pub fn events(store: &StateStore) -> Result<Vec<Value>> {
-    Ok(EventStore::new(store.clone())
+    let base = store.paths.base();
+    let events_path = base.join("events.jsonl");
+    let traffic_path = base.join("traffic-events.jsonl");
+    store.guarded(&events_path)?;
+    let stamps = event_file_stamp(&events_path)
+        .ok()
+        .zip(event_file_stamp(&traffic_path).ok());
+    if let Some((ev_stamp, tr_stamp)) = stamps {
+        let guard = LAST_FORMATTED_EVENTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref cached) = *guard {
+            if cached.base == base
+                && cached.events_stamp == ev_stamp
+                && cached.traffic_stamp == tr_stamp
+            {
+                return Ok(cached.rows.clone());
+            }
+        }
+    }
+    let rows: Vec<Value> = EventStore::new(store.clone())
         .recent_non_traffic(100)?
         .into_iter()
         .rev()
         .map(present_event)
-        .collect())
+        .collect();
+    if let Some((ev_stamp, tr_stamp)) = stamps {
+        let mut guard = LAST_FORMATTED_EVENTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedFormattedEvents {
+            base,
+            events_stamp: ev_stamp,
+            traffic_stamp: tr_stamp,
+            rows: rows.clone(),
+        });
+    }
+    Ok(rows)
 }
 
 #[derive(Deserialize)]
@@ -939,7 +1005,21 @@ fn hash_snapshot_content(hasher: &mut sha2::Sha256, value: &Value, parent: Optio
                     (Some("health"), "heartbeatAge") => true,
                     (Some("channelSupervision"), "captured_at") => true,
                     (Some("vpnSupervision"), "captured_at") => true,
-                    (Some("samplingDiagnostics"), "process_sampled_at") => true,
+                    (Some("proxy"), "observedAt") => true,
+                    (Some("connectionObservation"), "observedAt" | "roundID") => true,
+                    (Some("activity"), "observed_at") => true,
+                    (
+                        Some("samplingDiagnostics"),
+                        "process_sampled_at"
+                            | "network_sampled_at"
+                            | "network_round_id"
+                            | "network_reused"
+                            | "activity_sampled_at",
+                    ) => true,
+                    (
+                        Some("observation"),
+                        "observed_at" | "sample_started_at" | "valid_until" | "sample_seq",
+                    ) => true,
                     _ => false,
                 };
                 if skip {
@@ -947,10 +1027,21 @@ fn hash_snapshot_content(hasher: &mut sha2::Sha256, value: &Value, parent: Optio
                 }
                 hasher.update((k.len() as u64).to_le_bytes());
                 hasher.update(k.as_bytes());
-                let child_parent = if parent.is_none() {
-                    Some(k.as_str())
-                } else {
-                    None
+                let child_parent = match (parent, k.as_str()) {
+                    (
+                        None,
+                        "health"
+                            | "channelSupervision"
+                            | "vpnSupervision"
+                            | "proxy"
+                            | "activity"
+                            | "samplingDiagnostics",
+                    ) => Some(k.as_str()),
+                    (Some("proxy"), "connectionObservation") => Some("connectionObservation"),
+                    (Some("vpnSupervision" | "channelSupervision"), "observation") => {
+                        Some("observation")
+                    }
+                    _ => None,
                 };
                 hash_snapshot_content(hasher, v, child_parent);
             }
@@ -1015,7 +1106,7 @@ pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Res
             })
             .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
             data.push(b'\n');
-            store.atomic_bytes(&path, &data, 0o600)
+            store.atomic_ephemeral_bytes(&path, &data, 0o600)
         } else {
             let mut data = serde_json::to_vec(&PublishedFrameRef {
                 schema: 1,
@@ -1024,7 +1115,7 @@ pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Res
             })
             .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
             data.push(b'\n');
-            store.atomic_bytes(&path, &data, 0o600)
+            store.atomic_ephemeral_bytes(&path, &data, 0o600)
         }
     } else {
         let mut data = serde_json::to_vec(&PublishedFrameRef {
@@ -1034,7 +1125,7 @@ pub fn publish(store: &StateStore, snapshot: &Value, producer: &Identity) -> Res
         })
         .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
         data.push(b'\n');
-        store.atomic_bytes(&path, &data, 0o600)
+        store.atomic_ephemeral_bytes(&path, &data, 0o600)
     };
     written?;
     if let Some(cur_at) = captured_at.filter(|v| v.is_finite()) {
@@ -1128,6 +1219,17 @@ fn merge_live_channel_supervision(
     true
 }
 
+struct CachedVerifiedProducer {
+    watch_dir: std::path::PathBuf,
+    uid: u32,
+    worker: Identity,
+    supervisor: Option<Identity>,
+    verified_at: std::time::Instant,
+}
+
+static VERIFIED_LIVE_PRODUCER: std::sync::Mutex<Option<CachedVerifiedProducer>> =
+    std::sync::Mutex::new(None);
+
 fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Result<(Value, bool)> {
     let at = native::now();
     let Some(bytes) = store.read_bytes(&published_path(store), 8 * 1024 * 1024)? else {
@@ -1146,28 +1248,98 @@ fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Resu
     {
         return Ok((empty(store, at, "后台快照已过期或字段无效"), false));
     }
-    let env = Observer { runner }.environment()?;
-    if env["uid"] != producer.uid {
-        return Ok((empty(store, at, "后台快照不属于当前用户"), false));
-    }
-    let job = runner.run(
-        ReadCommand::LaunchctlGuiAgent { uid: producer.uid },
-        &[],
-        Duration::from_secs(3),
-        256 * 1024,
-    )?;
-    let direct_job = job.status == 0
-        && crate::commands::loaded_agent_identity(job.text()?) == Some(("running", producer.pid));
-    if !direct_job && !crate::native_listener::registered_worker(store, runner, producer.pid) {
-        return Ok((empty(store, at, "后台任务与快照生产者不一致"), false));
-    }
-    let current =
-        Observer { runner }.identities(std::slice::from_ref(&producer), "snapshot-producer")?;
-    if !current
-        .get(&producer.pid)
-        .is_some_and(|p| p.same_process(&producer))
-    {
-        return Ok((empty(store, at, "后台进程启动身份未通过核对"), false));
+    if runner.is_live_system_runner() {
+        if agent_watch_system::effective_uid() != producer.uid {
+            return Ok((empty(store, at, "后台快照不属于当前用户"), false));
+        }
+        if !runner
+            .process_identity(producer.pid)
+            .is_some_and(|p| p.same_process(&producer))
+        {
+            return Ok((empty(store, at, "后台进程启动身份未通过核对"), false));
+        }
+        let watch_dir = store.paths.watch();
+        let cached_ok = {
+            let guard = VERIFIED_LIVE_PRODUCER
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().is_some_and(|c| {
+                c.watch_dir == watch_dir
+                    && c.uid == producer.uid
+                    && c.worker.same_process(&producer)
+                    && c.verified_at.elapsed() < Duration::from_secs(15)
+                    && c.supervisor.as_ref().is_none_or(|sup| {
+                        runner
+                            .process_identity(sup.pid)
+                            .is_some_and(|live| live.same_process(sup))
+                    })
+            })
+        };
+        if !cached_ok {
+            if let Some(supervisor) =
+                crate::native_listener::fast_verify_live_registered_worker(store, &producer)
+            {
+                let mut guard = VERIFIED_LIVE_PRODUCER
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *guard = Some(CachedVerifiedProducer {
+                    watch_dir,
+                    uid: producer.uid,
+                    worker: producer.clone(),
+                    supervisor: Some(supervisor),
+                    verified_at: std::time::Instant::now(),
+                });
+            } else {
+                let job = runner.run(
+                    ReadCommand::LaunchctlGuiAgent { uid: producer.uid },
+                    &[],
+                    Duration::from_secs(3),
+                    256 * 1024,
+                )?;
+                let direct_job = job.status == 0
+                    && crate::commands::loaded_agent_identity(job.text()?)
+                        == Some(("running", producer.pid));
+                if !direct_job
+                    && !crate::native_listener::registered_worker(store, runner, producer.pid)
+                {
+                    return Ok((empty(store, at, "后台任务与快照生产者不一致"), false));
+                }
+                let mut guard = VERIFIED_LIVE_PRODUCER
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *guard = Some(CachedVerifiedProducer {
+                    watch_dir,
+                    uid: producer.uid,
+                    worker: producer.clone(),
+                    supervisor: None,
+                    verified_at: std::time::Instant::now(),
+                });
+            }
+        }
+    } else {
+        let env = Observer { runner }.environment()?;
+        if env["uid"] != producer.uid {
+            return Ok((empty(store, at, "后台快照不属于当前用户"), false));
+        }
+        let job = runner.run(
+            ReadCommand::LaunchctlGuiAgent { uid: producer.uid },
+            &[],
+            Duration::from_secs(3),
+            256 * 1024,
+        )?;
+        let direct_job = job.status == 0
+            && crate::commands::loaded_agent_identity(job.text()?) == Some(("running", producer.pid));
+        if !direct_job && !crate::native_listener::registered_worker(store, runner, producer.pid) {
+            return Ok((empty(store, at, "后台任务与快照生产者不一致"), false));
+        }
+        let current =
+            Observer { runner }.identities(std::slice::from_ref(&producer), "snapshot-producer")?;
+        if !current
+            .get(&producer.pid)
+            .is_some_and(|p| p.same_process(&producer))
+        {
+            return Ok((empty(store, at, "后台进程启动身份未通过核对"), false));
+        }
     }
     let age = at - snapshot["capturedAt"].as_f64().unwrap();
     let mut result = raw["snapshot"].take();

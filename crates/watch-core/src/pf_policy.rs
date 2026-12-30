@@ -714,40 +714,52 @@ pub fn verify_kernel_anchor_output(
         };
         max_dns_idx = max_dns_idx.max(idx);
     }
-    let mdns_v4_rules: Vec<String> = if spec.lan_policy == PfLanPolicy::StrictClosed {
-        vec![
-            "block drop out quick inet proto udp from any to any port = 5353 user != 0".into(),
-            "block drop out quick inet proto tcp from any to any port = 5353 user != 0".into(),
-        ]
-    } else {
-        vec![
-            format!("block drop out quick inet proto udp from any to any port = 5353 user = {uid}"),
-            format!("block drop out quick inet proto tcp from any to any port = 5353 user = {uid}"),
-            format!("block drop out quick inet proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
-            format!("block drop out quick inet proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
-        ]
-    };
-    let mdns_v6_rules: Vec<String> = if spec.lan_policy == PfLanPolicy::StrictClosed {
-        vec![
-            "block drop out quick inet6 proto udp from any to any port = 5353 user != 0".into(),
-            "block drop out quick inet6 proto tcp from any to any port = 5353 user != 0".into(),
-        ]
-    } else {
-        vec![
-            format!("block drop out quick inet6 proto udp from any to any port = 5353 user = {uid}"),
-            format!("block drop out quick inet6 proto tcp from any to any port = 5353 user = {uid}"),
-            format!("block drop out quick inet6 proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
-            format!("block drop out quick inet6 proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
-        ]
-    };
-    for rule in &mdns_v4_rules {
+    let strict_mdns_v4 = [
+        "block drop out quick inet proto udp from any to any port = 5353 user != 0".to_string(),
+        "block drop out quick inet proto tcp from any to any port = 5353 user != 0".to_string(),
+    ];
+    let scoped_mdns_v4 = [
+        format!("block drop out quick inet proto udp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick inet proto tcp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick inet proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+        format!("block drop out quick inet proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+    ];
+    let strict_mdns_v6 = [
+        "block drop out quick inet6 proto udp from any to any port = 5353 user != 0".to_string(),
+        "block drop out quick inet6 proto tcp from any to any port = 5353 user != 0".to_string(),
+    ];
+    let scoped_mdns_v6 = [
+        format!("block drop out quick inet6 proto udp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick inet6 proto tcp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick inet6 proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+        format!("block drop out quick inet6 proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+    ];
+    let (expected_mdns_v4, alt_mdns_v4): (&[String], &[String]) =
+        if spec.lan_policy == PfLanPolicy::StrictClosed {
+            (&strict_mdns_v4, &scoped_mdns_v4)
+        } else {
+            (&scoped_mdns_v4, &strict_mdns_v4)
+        };
+    let (expected_mdns_v6, alt_mdns_v6): (&[String], &[String]) =
+        if spec.lan_policy == PfLanPolicy::StrictClosed {
+            (&strict_mdns_v6, &scoped_mdns_v6)
+        } else {
+            (&scoped_mdns_v6, &strict_mdns_v6)
+        };
+    for rule in expected_mdns_v4 {
         let Some(idx) = exact_pos(rule) else {
+            if alt_mdns_v4.iter().all(|r| exact_pos(r).is_some()) {
+                return Err("pf_nic_lan_policy_mismatch");
+            }
             return Err("pf_nic_dns_v4_lock_missing");
         };
         max_dns_idx = max_dns_idx.max(idx);
     }
-    for rule in &mdns_v6_rules {
+    for rule in expected_mdns_v6 {
         let Some(idx) = exact_pos(rule) else {
+            if alt_mdns_v6.iter().all(|r| exact_pos(r).is_some()) {
+                return Err("pf_nic_lan_policy_mismatch");
+            }
             return Err("pf_nic_dns_v6_lock_missing");
         };
         max_dns_idx = max_dns_idx.max(idx);

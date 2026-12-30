@@ -15,7 +15,7 @@ enum ManagedVpnMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct ManagedVpnCoreStatus: Codable, Equatable {
+struct ManagedVpnCoreStatus: Codable, Equatable, Sendable {
     let available: Bool
     let source: String?
     let sha256_prefix: String?
@@ -23,7 +23,7 @@ struct ManagedVpnCoreStatus: Codable, Equatable {
     let message: String?
 }
 
-struct ManagedVpnRuntimeInfo: Codable, Equatable {
+struct ManagedVpnRuntimeInfo: Codable, Equatable, Sendable {
     let schema: Int?
     let mode: String
     let state: String
@@ -43,11 +43,11 @@ struct ManagedVpnRuntimeInfo: Codable, Equatable {
     let error_message: String?
 }
 
-struct ManagedVpnConfigPayload: Codable, Equatable {
+struct ManagedVpnConfigPayload: Codable, Equatable, Sendable {
     var relay_via_host_vpn: Bool? = nil
 }
 
-struct ManagedVpnServiceSummary: Codable, Equatable {
+struct ManagedVpnServiceSummary: Codable, Equatable, Sendable {
     let configured: Bool
     let label: String
     let host: String
@@ -57,7 +57,7 @@ struct ManagedVpnServiceSummary: Codable, Equatable {
     let notice: String?
 }
 
-struct ManagedVpnNodeProbe: Codable, Equatable {
+struct ManagedVpnNodeProbe: Codable, Equatable, Sendable {
     let latency_ms: UInt64?
     let egress_ip: String?
     let country: String?
@@ -67,7 +67,7 @@ struct ManagedVpnNodeProbe: Codable, Equatable {
     let error: String?
 }
 
-struct ManagedVpnNode: Codable, Equatable, Identifiable {
+struct ManagedVpnNode: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let provider_kind: String
@@ -81,20 +81,179 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
     let flow: String?
     let reality: Bool
     let protocol_note: String?
-    var probe: ManagedVpnNodeProbe?
+    var probe: ManagedVpnNodeProbe? {
+        didSet {
+            guard probe != oldValue else { return }
+            refreshProbeDependentFields()
+        }
+    }
 
-    var isBuiltinService: Bool { provider_kind == "builtin_service" }
+    let cleanDisplayName: String
+    let compactProtocolLabel: String
+    let engineerBadgeLabel: String
+    let engineerBadgeObfs: String?
+    private let fallbackRegionCode: String
+    private let baseSearchHaystack: String
+    private(set) var regionCode: String
+    private(set) var searchHaystack: String
 
-    var compactProtocolLabel: String {
-        protocol_label
+    private enum CodingKeys: String, CodingKey {
+        case id, name, provider_kind, source_id
+        case `protocol` = "protocol"
+        case protocol_label, server_masked, port, sni, fingerprint, flow, reality, protocol_note, probe
+    }
+
+    init(
+        id: String,
+        name: String,
+        provider_kind: String,
+        source_id: String?,
+        protocol proto: String,
+        protocol_label: String,
+        server_masked: String,
+        port: UInt16,
+        sni: String?,
+        fingerprint: String?,
+        flow: String?,
+        reality: Bool,
+        protocol_note: String?,
+        probe: ManagedVpnNodeProbe? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.provider_kind = provider_kind
+        self.source_id = source_id
+        self.`protocol` = proto
+        self.protocol_label = protocol_label
+        self.server_masked = server_masked
+        self.port = port
+        self.sni = sni
+        self.fingerprint = fingerprint
+        self.flow = flow
+        self.reality = reality
+        self.protocol_note = protocol_note
+        self.probe = probe
+
+        let normalizedClean = Self.normalizeEscapedUnicode(name)
+        let displayClean = normalizedClean.replacingOccurrences(of: "\u{1F1F9}\u{1F1FC}", with: "[TW]")
+        let compactProto = protocol_label
             .replacingOccurrences(of: "Shadowsocks", with: "SS")
             .replacingOccurrences(of: "Hysteria2", with: "Hy2")
+        let badge = Self.computeEngineerBadge(
+            proto: proto,
+            rawLabel: protocol_label,
+            reality: reality,
+            protocolNote: protocol_note
+        )
+        let nameRegion = Self.detectRegionFromNormalizedName(normalizedClean)
+        let resolvedRegion = Self.resolveRegionCode(probe: probe, fallback: nameRegion)
+        let baseHaystack = [
+            name,
+            displayClean,
+            server_masked,
+            protocol_label,
+            compactProto,
+            badge.label,
+            badge.obfs ?? "",
+            nameRegion
+        ].joined(separator: "\n").lowercased()
+
+        self.cleanDisplayName = displayClean
+        self.compactProtocolLabel = compactProto
+        self.engineerBadgeLabel = badge.label
+        self.engineerBadgeObfs = badge.obfs
+        self.fallbackRegionCode = nameRegion
+        self.baseSearchHaystack = baseHaystack
+        self.regionCode = resolvedRegion
+        self.searchHaystack = Self.composeSearchHaystack(base: baseHaystack, region: resolvedRegion, probe: probe)
     }
 
-    var cleanDisplayName: String {
-        Self.normalizeEscapedUnicode(name)
-            .replacingOccurrences(of: "\u{1F1F9}\u{1F1FC}", with: "[TW]")
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            name: try c.decode(String.self, forKey: .name),
+            provider_kind: try c.decode(String.self, forKey: .provider_kind),
+            source_id: try c.decodeIfPresent(String.self, forKey: .source_id),
+            protocol: try c.decode(String.self, forKey: .protocol),
+            protocol_label: try c.decode(String.self, forKey: .protocol_label),
+            server_masked: try c.decode(String.self, forKey: .server_masked),
+            port: try c.decode(UInt16.self, forKey: .port),
+            sni: try c.decodeIfPresent(String.self, forKey: .sni),
+            fingerprint: try c.decodeIfPresent(String.self, forKey: .fingerprint),
+            flow: try c.decodeIfPresent(String.self, forKey: .flow),
+            reality: try c.decode(Bool.self, forKey: .reality),
+            protocol_note: try c.decodeIfPresent(String.self, forKey: .protocol_note),
+            probe: try c.decodeIfPresent(ManagedVpnNodeProbe.self, forKey: .probe)
+        )
     }
+
+    private mutating func refreshProbeDependentFields() {
+        let resolved = Self.resolveRegionCode(probe: probe, fallback: fallbackRegionCode)
+        regionCode = resolved
+        searchHaystack = Self.composeSearchHaystack(base: baseSearchHaystack, region: resolved, probe: probe)
+    }
+
+    private static func resolveRegionCode(probe: ManagedVpnNodeProbe?, fallback: String) -> String {
+        if let cc = probe?.country?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           cc.count == 2, cc.allSatisfy(\.isLetter) {
+            return cc == "UK" ? "GB" : cc
+        }
+        return fallback
+    }
+
+    private static func composeSearchHaystack(base: String, region: String, probe: ManagedVpnNodeProbe?) -> String {
+        var result = base
+        if !region.isEmpty {
+            result.append("\n")
+            result.append(region.lowercased())
+        }
+        if let ip = probe?.egress_ip, !ip.isEmpty {
+            result.append("\n")
+            result.append(ip.lowercased())
+        }
+        return result
+    }
+
+    private static func computeEngineerBadge(
+        proto: String,
+        rawLabel: String,
+        reality: Bool,
+        protocolNote: String?
+    ) -> (label: String, obfs: String?) {
+        let protoLower = proto.lowercased()
+        let tokens = rawLabel
+            .components(separatedBy: "·")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let extras = tokens.dropFirst().filter { tok in
+            let low = tok.lowercased()
+            return low != "reality" && low != "tls"
+        }
+        if protoLower == "vless" || rawLabel.localizedCaseInsensitiveContains("vless") {
+            let isReality = reality || rawLabel.localizedCaseInsensitiveContains("reality")
+            return (isReality ? "VLESS-Reality" : "VLESS", extras.isEmpty ? nil : extras.joined(separator: "+"))
+        }
+        if protoLower == "trojan" || rawLabel.localizedCaseInsensitiveContains("trojan") {
+            return ("Trojan", extras.isEmpty ? nil : extras.joined(separator: "+"))
+        }
+        if protoLower == "hysteria2" || protoLower == "hy2" || rawLabel.localizedCaseInsensitiveContains("hysteria2") {
+            let obfs = extras.isEmpty ? (protocolNote?.isEmpty == false ? "Obfs" : nil) : extras.joined(separator: "+")
+            return ("Hysteria2", obfs)
+        }
+        if protoLower == "vmess" || rawLabel.localizedCaseInsensitiveContains("vmess") {
+            return ("VMess", extras.isEmpty ? nil : extras.joined(separator: "+"))
+        }
+        if protoLower == "shadowsocks" || protoLower == "ss" || rawLabel.localizedCaseInsensitiveContains("shadowsocks") {
+            return ("Shadowsocks", extras.isEmpty ? nil : extras.joined(separator: "+"))
+        }
+        if protoLower == "tuic" || rawLabel.localizedCaseInsensitiveContains("tuic") {
+            return ("TUIC", extras.isEmpty ? nil : extras.joined(separator: "+"))
+        }
+        return (rawLabel.isEmpty ? proto.uppercased() : rawLabel, nil)
+    }
+
+    var isBuiltinService: Bool { provider_kind == "builtin_service" }
 
     static func normalizeEscapedUnicode(_ raw: String) -> String {
         guard raw.contains("\\U") || raw.contains("\\u") else { return raw }
@@ -127,50 +286,42 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
         return out
     }
 
-    private static func hasCountryToken(_ upper: String, _ code: String) -> Bool {
-        let tokens = upper.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        return tokens.contains(code)
-    }
+    private static let countryRules: [(code: String, flagsAndNames: [String], tokens: Set<String>, cities: [String])] = [
+        ("HK", ["🇭🇰", "香港"], ["HK", "HKG"], ["HONG KONG", "HONGKONG"]),
+        ("MO", ["🇲🇴", "澳门", "澳門"], ["MO", "MAC"], ["MACAU", "MACAO"]),
+        ("TW", ["🇹🇼", "台湾", "台灣"], ["TW", "TWN"], ["TAIPEI", "TAICHUNG", "KAOHSIUNG"]),
+        ("JP", ["🇯🇵", "日本"], ["JP", "JPN"], ["TOKYO", "OSAKA", "NAGOYA"]),
+        ("SG", ["🇸🇬", "新加坡", "狮城"], ["SG", "SGP"], ["SINGAPORE"]),
+        ("US", ["🇺🇸", "美国", "美國"], ["US", "USA"], ["LOS ANGELES", "NEW YORK", "SAN JOSE", "SEATTLE", "DALLAS", "SILICON"]),
+        ("GB", ["🇬🇧", "英国", "英國"], ["GB", "UK", "GBR"], ["LONDON", "MANCHESTER"]),
+        ("DE", ["🇩🇪", "德国", "德國"], ["DE", "DEU"], ["FRANKFURT", "BERLIN"]),
+        ("KR", ["🇰🇷", "韩国", "韓國"], ["KR", "KOR"], ["SEOUL", "BUSAN"]),
+        ("FR", ["🇫🇷", "法国", "法國"], ["FR", "FRA"], ["PARIS", "MARSEILLE"]),
+        ("NL", ["🇳🇱", "荷兰", "荷蘭"], ["NL", "NLD"], ["AMSTERDAM"]),
+        ("CA", ["🇨🇦", "加拿大"], ["CA", "CAN"], ["TORONTO", "VANCOUVER", "MONTREAL"]),
+        ("AU", ["🇦🇺", "澳大利亚", "澳洲"], ["AU", "AUS"], ["SYDNEY", "MELBOURNE"]),
+        ("IN", ["🇮🇳", "印度"], ["IN", "IND"], ["MUMBAI", "DELHI", "CHENNAI"]),
+        ("TR", ["🇹🇷", "土耳其"], ["TR", "TUR"], ["ISTANBUL", "ANKARA"]),
+        ("RU", ["🇷🇺", "俄罗斯", "俄羅斯"], ["RU", "RUS"], ["MOSCOW", "PETERSBURG"]),
+        ("BR", ["🇧🇷", "巴西"], ["BR", "BRA"], ["SAO PAULO"]),
+        ("TH", ["🇹🇭", "泰国", "泰國"], ["TH", "THA"], ["BANGKOK"]),
+        ("MY", ["🇲🇾", "马来西亚", "大马"], ["MY", "MYS"], ["KUALA LUMPUR", "JOHOR"]),
+        ("VN", ["🇻🇳", "越南"], ["VN", "VNM"], ["HANOI", "HO CHI MINH"]),
+        ("ID", ["🇮🇩", "印尼", "印度尼西亚"], ["ID", "IDN"], ["JAKARTA"]),
+        ("PH", ["🇵🇭", "菲律宾"], ["PH", "PHL"], ["MANILA"]),
+        ("AE", ["🇦🇪", "阿联酋", "迪拜"], ["AE", "UAE"], ["DUBAI", "ABU DHABI"]),
+        ("CH", ["🇨🇭", "瑞士"], ["CH", "CHE"], ["ZURICH", "GENEVA"]),
+        ("SE", ["🇸🇪", "瑞典"], ["SE", "SWE"], ["STOCKHOLM"]),
+        ("IT", ["🇮🇹", "意大利"], ["IT", "ITA"], ["MILAN", "ROME"]),
+        ("ES", ["🇪🇸", "西班牙"], ["ES", "ESP"], ["MADRID", "BARCELONA"]),
+    ]
 
-    var regionCode: String {
-        if let cc = probe?.country?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-           cc.count == 2, cc.allSatisfy(\.isLetter) {
-            return cc == "UK" ? "GB" : cc
-        }
-        let clean = Self.normalizeEscapedUnicode(name)
+    private static func detectRegionFromNormalizedName(_ clean: String) -> String {
         let upper = clean.uppercased()
-        let rules: [(code: String, flagsAndNames: [String], tokens: [String], cities: [String])] = [
-            ("HK", ["🇭🇰", "香港"], ["HK", "HKG"], ["HONG KONG", "HONGKONG"]),
-            ("MO", ["🇲🇴", "澳门", "澳門"], ["MO", "MAC"], ["MACAU", "MACAO"]),
-            ("TW", ["🇹🇼", "台湾", "台灣"], ["TW", "TWN"], ["TAIPEI", "TAICHUNG", "KAOHSIUNG"]),
-            ("JP", ["🇯🇵", "日本"], ["JP", "JPN"], ["TOKYO", "OSAKA", "NAGOYA"]),
-            ("SG", ["🇸🇬", "新加坡", "狮城"], ["SG", "SGP"], ["SINGAPORE"]),
-            ("US", ["🇺🇸", "美国", "美國"], ["US", "USA"], ["LOS ANGELES", "NEW YORK", "SAN JOSE", "SEATTLE", "DALLAS", "SILICON"]),
-            ("GB", ["🇬🇧", "英国", "英國"], ["GB", "UK", "GBR"], ["LONDON", "MANCHESTER"]),
-            ("DE", ["🇩🇪", "德国", "德國"], ["DE", "DEU"], ["FRANKFURT", "BERLIN"]),
-            ("KR", ["🇰🇷", "韩国", "韓國"], ["KR", "KOR"], ["SEOUL", "BUSAN"]),
-            ("FR", ["🇫🇷", "法国", "法國"], ["FR", "FRA"], ["PARIS", "MARSEILLE"]),
-            ("NL", ["🇳🇱", "荷兰", "荷蘭"], ["NL", "NLD"], ["AMSTERDAM"]),
-            ("CA", ["🇨🇦", "加拿大"], ["CA", "CAN"], ["TORONTO", "VANCOUVER", "MONTREAL"]),
-            ("AU", ["🇦🇺", "澳大利亚", "澳洲"], ["AU", "AUS"], ["SYDNEY", "MELBOURNE"]),
-            ("IN", ["🇮🇳", "印度"], ["IN", "IND"], ["MUMBAI", "DELHI", "CHENNAI"]),
-            ("TR", ["🇹🇷", "土耳其"], ["TR", "TUR"], ["ISTANBUL", "ANKARA"]),
-            ("RU", ["🇷🇺", "俄罗斯", "俄羅斯"], ["RU", "RUS"], ["MOSCOW", "PETERSBURG"]),
-            ("BR", ["🇧🇷", "巴西"], ["BR", "BRA"], ["SAO PAULO"]),
-            ("TH", ["🇹🇭", "泰国", "泰國"], ["TH", "THA"], ["BANGKOK"]),
-            ("MY", ["🇲🇾", "马来西亚", "大马"], ["MY", "MYS"], ["KUALA LUMPUR", "JOHOR"]),
-            ("VN", ["🇻🇳", "越南"], ["VN", "VNM"], ["HANOI", "HO CHI MINH"]),
-            ("ID", ["🇮🇩", "印尼", "印度尼西亚"], ["ID", "IDN"], ["JAKARTA"]),
-            ("PH", ["🇵🇭", "菲律宾"], ["PH", "PHL"], ["MANILA"]),
-            ("AE", ["🇦🇪", "阿联酋", "迪拜"], ["AE", "UAE"], ["DUBAI", "ABU DHABI"]),
-            ("CH", ["🇨🇭", "瑞士"], ["CH", "CHE"], ["ZURICH", "GENEVA"]),
-            ("SE", ["🇸🇪", "瑞典"], ["SE", "SWE"], ["STOCKHOLM"]),
-            ("IT", ["🇮🇹", "意大利"], ["IT", "ITA"], ["MILAN", "ROME"]),
-            ("ES", ["🇪🇸", "西班牙"], ["ES", "ESP"], ["MADRID", "BARCELONA"]),
-        ]
-        for rule in rules {
+        let wordTokens = Set(upper.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        for rule in countryRules {
             if rule.flagsAndNames.contains(where: { clean.contains($0) }) { return rule.code }
-            if rule.tokens.contains(where: { Self.hasCountryToken(upper, $0) }) { return rule.code }
+            if !wordTokens.isDisjoint(with: rule.tokens) { return rule.code }
             if rule.cities.contains(where: { upper.contains($0) }) { return rule.code }
         }
         return "OTHER"
@@ -211,7 +362,7 @@ struct ManagedVpnNode: Codable, Equatable, Identifiable {
     }
 }
 
-struct ManagedVpnSubscription: Codable, Equatable, Identifiable {
+struct ManagedVpnSubscription: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let label: String
     let host: String
@@ -224,7 +375,7 @@ struct ManagedVpnSubscription: Codable, Equatable, Identifiable {
     let last_error: String?
 }
 
-struct ExternalVpnGroupOption: Codable, Equatable, Identifiable {
+struct ExternalVpnGroupOption: Codable, Equatable, Identifiable, Sendable {
     var id: String { name }
     let name: String
     let kind: String?
@@ -233,7 +384,7 @@ struct ExternalVpnGroupOption: Codable, Equatable, Identifiable {
     let nodes: [String]
 }
 
-struct ExternalVpnControllerInfo: Codable, Equatable {
+struct ExternalVpnControllerInfo: Codable, Equatable, Sendable {
     let available: Bool
     let client_label: String?
     let current_mode: String?
@@ -245,7 +396,7 @@ struct ExternalVpnControllerInfo: Codable, Equatable {
 
 typealias ExternalControllerSummary = ExternalVpnControllerInfo
 
-struct ManagedVpnStatusPayload: Codable, Equatable {
+struct ManagedVpnStatusPayload: Codable, Equatable, Sendable {
     let status: String
     let mode: String
     var managed_config: ManagedVpnConfigPayload? = nil
@@ -321,6 +472,8 @@ final class ManagedVpnStore: ObservableObject {
     private var messageClearTask: Task<Void, Never>?
     private var lastRefreshedAt: Date? = nil
     private var refreshGeneration: UInt64 = 0
+    private var inFlightRefreshTask: Task<Void, Never>?
+    private var inFlightRefreshGeneration: UInt64 = 0
     var onConfigurationPersisted: (() async -> Void)?
 
     init(isFixture: Bool = false) {
@@ -385,23 +538,44 @@ final class ManagedVpnStore: ObservableObject {
 
     func refresh() async {
         guard !isFixture else { return }
-        let generation = refreshGeneration
-        do {
-            let data = try await runCommand(["vpn", "status"])
-            guard !Task.isCancelled, generation == refreshGeneration else { return }
-            let decoded = try JSONDecoder().decode(ManagedVpnStatusPayload.self, from: data)
-            lastRefreshedAt = Date()
-            applyStatus(decoded)
-            if errorMessage != nil {
-                errorMessage = nil
+        if let existing = inFlightRefreshTask {
+            if inFlightRefreshGeneration == refreshGeneration {
+                await existing.value
+                return
             }
-        } catch {
-            guard !Task.isCancelled, generation == refreshGeneration else { return }
-            let nextErr = extractErrorMessage(error)
-            if errorMessage != nextErr {
-                errorMessage = nextErr
+            existing.cancel()
+            inFlightRefreshTask = nil
+        }
+        let generation = refreshGeneration
+        inFlightRefreshGeneration = generation
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.inFlightRefreshGeneration == generation {
+                    self.inFlightRefreshTask = nil
+                }
+            }
+            do {
+                let decoded = try await Task.detached(priority: .utility) {
+                    let data = try SwitcherCommandRunner.run(["vpn", "status"])
+                    return try JSONDecoder().decode(ManagedVpnStatusPayload.self, from: data)
+                }.value
+                guard !Task.isCancelled, generation == self.refreshGeneration else { return }
+                self.lastRefreshedAt = Date()
+                self.applyStatus(decoded)
+                if self.errorMessage != nil {
+                    self.errorMessage = nil
+                }
+            } catch {
+                guard !Task.isCancelled, generation == self.refreshGeneration else { return }
+                let nextErr = self.extractErrorMessage(error)
+                if self.errorMessage != nextErr {
+                    self.errorMessage = nextErr
+                }
             }
         }
+        inFlightRefreshTask = task
+        await task.value
     }
 
     func dismissMessage() {
@@ -645,6 +819,12 @@ final class ManagedVpnStore: ObservableObject {
 
     func refreshSelectedNodeLatency(silent: Bool = false) async {
         guard let id = selectedNodeID, !busy, !batchProbing else { return }
+        if silent,
+           let checkedAt = selectedNode?.probe?.checked_at,
+           checkedAt.isFinite,
+           Date().timeIntervalSince1970 - checkedAt < 60.0 {
+            return
+        }
         await probeNode(id: id, silent: silent)
     }
 

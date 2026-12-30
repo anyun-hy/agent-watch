@@ -42,6 +42,13 @@ private func kernelExecPath(_ pid: Int32) -> String? {
           !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else { return nil }
     return path
 }
+private let posixStampFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+    return formatter
+}()
+
 private func currentIdentity(_ pid: Int32, allowUnlinkedExecPath: Bool = false) -> Identity? {
     #if OBSERVER_TESTING
     if let count = observerIdentityMisses[pid], count > 0 {
@@ -71,14 +78,20 @@ private func currentIdentity(_ pid: Int32, allowUnlinkedExecPath: Bool = false) 
     } else {
         return nil
     }
-    let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
     return Identity(pid: pid, parent: Int32(info.pbi_ppid), uid: info.pbi_uid,
         executable: executable, start_seconds: info.pbi_start_tvsec, start_microseconds: info.pbi_start_tvusec,
-        start_stamp: formatter.string(from: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec))))
+        start_stamp: posixStampFormatter.string(from: Date(timeIntervalSince1970: Double(info.pbi_start_tvsec))))
 }
 private func encoded(_ value: Identity) throws -> [String: Any] {
-    try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
+    [
+        "pid": NSNumber(value: value.pid),
+        "parent": NSNumber(value: value.parent),
+        "uid": NSNumber(value: value.uid),
+        "executable": value.executable,
+        "start_seconds": NSNumber(value: value.start_seconds),
+        "start_microseconds": NSNumber(value: value.start_microseconds),
+        "start_stamp": value.start_stamp,
+    ]
 }
 private func exited(_ pid: Int32) -> Bool {
     if Darwin.kill(pid, 0) != 0 && errno == ESRCH { return true }
@@ -115,12 +128,19 @@ private func inventory() throws -> [String: Any] {
     // deadline only costs time on a genuinely hung system.
     let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
     var values = [[String: Any]](), unavailable = [[String: Any]](), ended = [Int32](), pending = [Int32]()
+    var bundleIdCache = [String: String]()
     func appendIdentity(_ identity: Identity) throws {
         var value = try encoded(identity)
         if let range = identity.executable.range(of: ".app/Contents/") {
             let bundle = String(identity.executable[..<range.lowerBound]) + ".app"
             value["bundle_path"] = bundle
-            value["bundle_id"] = Bundle(path: bundle)?.bundleIdentifier ?? ""
+            if let cached = bundleIdCache[bundle] {
+                value["bundle_id"] = cached
+            } else {
+                let resolved = Bundle(path: bundle)?.bundleIdentifier ?? ""
+                bundleIdCache[bundle] = resolved
+                value["bundle_id"] = resolved
+            }
         }
         values.append(value)
     }

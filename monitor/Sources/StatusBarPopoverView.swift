@@ -392,6 +392,22 @@ struct StatusBarPopoverView: View {
     }
 
     var body: some View {
+        Group {
+            if popoverState.isShown {
+                popoverBodyContent
+            } else {
+                Color.clear.frame(width: 1, height: 1)
+            }
+        }
+        .onAppear {
+            let openMain = openWindow
+            onRegisterOpenWindow? {
+                openMain(id: "main")
+            }
+        }
+    }
+
+    private var popoverBodyContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             headerSection
 
@@ -425,12 +441,6 @@ struct StatusBarPopoverView: View {
         .environment(\.locale, displayPrefs.activeLocale)
         .environment(\.watchLanguageRevision, displayPrefs.revision)
         .preferredColorScheme(themePrefs.preferredColorScheme)
-        .onAppear {
-            let openMain = openWindow
-            onRegisterOpenWindow? {
-                openMain(id: "main")
-            }
-        }
     }
 
     // MARK: - 1. Header

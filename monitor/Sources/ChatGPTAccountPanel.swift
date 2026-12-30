@@ -125,15 +125,16 @@ struct AccountsPlatformSwitcherBar: View {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 guard !Task.isCancelled else { return }
             }
-            await store.refreshChatGPTAccounts(maxAge: 8.0)
-            guard !Task.isCancelled else { return }
-            await store.refreshAntigravityAccounts(maxAge: 8.0)
+            async let chatgpt: Void = store.refreshChatGPTAccounts(maxAge: 10.0)
+            async let antigravity: Void = store.refreshAntigravityAccounts(maxAge: 10.0)
+            _ = await (chatgpt, antigravity)
         }
         .onChange(of: store.loaded) { _, isLoaded in
             if isLoaded {
                 Task {
-                    await store.refreshChatGPTAccounts()
-                    await store.refreshAntigravityAccounts()
+                    async let chatgpt: Void = store.refreshChatGPTAccounts(maxAge: 10.0)
+                    async let antigravity: Void = store.refreshAntigravityAccounts(maxAge: 10.0)
+                    _ = await (chatgpt, antigravity)
                 }
             }
         }

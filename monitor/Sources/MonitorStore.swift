@@ -67,20 +67,30 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var updateCheckNote: String?
     @Published private(set) var updateCheckFailed = false
     @Published var showUpdateSheet = false
-    @Published private(set) var installingUpdate = false
-    @Published private(set) var restartingForUpdate = false
-    @Published private(set) var updateProgress: UpdateProgressModel? = nil
+    @Published private(set) var installingUpdate = false {
+        didSet { syncUpdateReadyState() }
+    }
+    @Published private(set) var restartingForUpdate = false {
+        didSet { syncUpdateReadyState() }
+    }
+    @Published private(set) var updateProgress: UpdateProgressModel? = nil {
+        didSet { syncUpdateReadyState() }
+    }
+    @Published private(set) var isUpdateReadyToRestart = false
     private var updateProgressTask: Task<Void, Never>?
 
     var stagedUpdateDirectory: String? {
         updateProgress?.validStagedDir ?? switcher.updateStatus?.validStagedDir
     }
 
-    var isUpdateReadyToRestart: Bool {
-        stagedUpdateDirectory != nil
+    private func syncUpdateReadyState() {
+        let ready = stagedUpdateDirectory != nil
             && !installingUpdate
             && !restartingForUpdate
             && updateProgress?.phase != "failed"
+        if isUpdateReadyToRestart != ready {
+            isUpdateReadyToRestart = ready
+        }
     }
     private var referenceQueryRunning = false
     private var referenceQueriesEnabled = false
@@ -104,6 +114,7 @@ final class MonitorStore: ObservableObject {
     private var pendingBackgroundRead = false
     private var backgroundRetry: DispatchWorkItem?
     private var switcherReady: AnyCancellable?
+    private var updateStatusCancellable: AnyCancellable?
     private var languageRevisionCancellable: AnyCancellable?
     private var environmentRefreshScheduler = EnvironmentRefreshScheduler()
     private var diagnosticContext = DiagnosticContextTracker()
@@ -114,6 +125,23 @@ final class MonitorStore: ObservableObject {
     private var latestRawSnapshot: MonitorSnapshot?
     private var latestChannelStore = ChannelMonitorSubscriptionStore()
     private var lastSnapshotClock: Date = .distantPast
+    private var isMenuBarPopoverShown = false
+    private var wasForegroundUIVisible = false
+    private var lastRuntimeMismatchCheckAt: Date = .distantPast
+    private var runtimeMismatchCheckTask: Task<Void, Never>?
+
+    private struct GraphDisplayCacheKey: Equatable {
+        let snapshotCapturedAt: Double?
+        let proxyObservedAt: Double?
+        let continuityGeneration: UInt64
+        let selection: NetworkGraphSelection
+        let evaluationSecond: Int64
+        let error: String?
+        let egressIP: String?
+        let egressObservedAt: Double?
+        let safetyBlocked: Bool
+    }
+    private var cachedGraphDisplays: [MonitoredProduct: (key: GraphDisplayCacheKey, state: GraphDisplayState)] = [:]
 
     private var effectiveSnapshot: MonitorSnapshot? { latestRawSnapshot ?? snapshot }
     private var effectiveNow: Date { max(now, lastSnapshotClock) }
@@ -148,6 +176,12 @@ final class MonitorStore: ObservableObject {
                     self.refreshEnvironmentIfNeeded()
                 }
             }
+        updateStatusCancellable = self.switcher.$updateStatus
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncUpdateReadyState()
+            }
+        self.syncUpdateReadyState()
         let bindingContext: () -> String? = { [weak self] in self?.retainedDiagnosticContext() }
         let currentContext: () -> String? = { [weak self] in self?.currentDiagnosticContext() }
         self.leakChecks.contextProvider = bindingContext
@@ -253,8 +287,7 @@ final class MonitorStore: ObservableObject {
                         self.environmentRefreshScheduler.requestRefresh()
                         self.refreshEnvironmentIfNeeded()
                         self.ipIntel.refreshIfStaleOnWake()
-                        self.leakChecks.autoLoadIfNeeded(.dns)
-                        self.leakChecks.autoLoadIfNeeded(.webrtc)
+                        self.leakChecks.autoLoadAllIfNeeded()
                     }
                 }
             }
@@ -295,7 +328,7 @@ final class MonitorStore: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    self?.resumeForegroundRefreshIfNeeded()
+                    self?.reconcileForegroundVisibility()
                 }
             }
             occlusionToken = NotificationCenter.default.addObserver(
@@ -304,11 +337,11 @@ final class MonitorStore: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.isForegroundUIVisible else { return }
-                    self.resumeForegroundRefreshIfNeeded()
+                    self?.reconcileForegroundVisibility()
                 }
             }
         }
+        wasForegroundUIVisible = isForegroundUIVisible
         refreshRuntimeVersionSync()
         refreshBackgroundIfNeeded(at: Date())
         referenceQueriesEnabled = !initializing
@@ -341,13 +374,32 @@ final class MonitorStore: ObservableObject {
         }
     }
     func refreshRuntimeVersionSync() {
+        refreshRuntimeMismatchIfNeeded(force: true)
+    }
+    func refreshRuntimeMismatchIfNeeded(force: Bool = false) {
         guard !switcher.isFixture else {
             runtimeVersionMismatch = nil
             return
         }
-        runtimeVersionMismatch = RuntimeVersionSync.currentMismatch()
-        if runtimeVersionMismatch == nil {
-            runtimeSyncError = nil
+        let nowDate = Date()
+        if !force {
+            if runtimeMismatchCheckTask != nil { return }
+            if nowDate.timeIntervalSince(lastRuntimeMismatchCheckAt) < 15.0 { return }
+        }
+        lastRuntimeMismatchCheckAt = nowDate
+        runtimeMismatchCheckTask?.cancel()
+        runtimeMismatchCheckTask = Task { @MainActor [weak self] in
+            let mismatch = await Task.detached(priority: .utility) {
+                RuntimeVersionSync.currentMismatch()
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.runtimeMismatchCheckTask = nil
+            if self.runtimeVersionMismatch != mismatch {
+                self.runtimeVersionMismatch = mismatch
+            }
+            if mismatch == nil && self.runtimeSyncError != nil {
+                self.runtimeSyncError = nil
+            }
         }
     }
     func syncRuntimeFromBundle() async {
@@ -406,7 +458,7 @@ final class MonitorStore: ObservableObject {
         }
     }
 
-    private static var updateProgressFileURL: URL {
+    nonisolated private static func resolveUpdateProgressFileURL() -> URL {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let primary = home.appendingPathComponent("Library/Application Support/AgentWatch/state/update-progress.json")
         if FileManager.default.fileExists(atPath: primary.path) {
@@ -414,6 +466,16 @@ final class MonitorStore: ObservableObject {
         }
         let legacy = home.appendingPathComponent("Library/Application Support/ClaudeWatch/state/update-progress.json")
         return FileManager.default.fileExists(atPath: legacy.path) ? legacy : primary
+    }
+
+    nonisolated private static func readPersistedUpdateProgress(minUpdatedAt: Double) -> UpdateProgressModel? {
+        let progressURL = resolveUpdateProgressFileURL()
+        guard let data = try? Data(contentsOf: progressURL),
+              let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
+              (decoded.updated_at ?? 0) >= minUpdatedAt else {
+            return nil
+        }
+        return decoded
     }
 
     /// Phase 1: Download & cryptographically verify the signed update archive into
@@ -436,14 +498,16 @@ final class MonitorStore: ObservableObject {
             error_code: nil
         )
         updateProgressTask?.cancel()
-        let progressURL = Self.updateProgressFileURL
+        let minUpdatedAt = startedAt - 2.0
         updateProgressTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 140_000_000)
-                guard let self else { break }
-                if let data = try? Data(contentsOf: progressURL),
-                   let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
-                   (decoded.updated_at ?? 0) >= startedAt - 2.0 {
+                guard !Task.isCancelled, let self else { break }
+                let decoded = await Task.detached(priority: .utility) {
+                    Self.readPersistedUpdateProgress(minUpdatedAt: minUpdatedAt)
+                }.value
+                guard !Task.isCancelled else { break }
+                if let decoded, self.updateProgress != decoded {
                     self.updateProgress = decoded
                 }
             }
@@ -472,9 +536,10 @@ final class MonitorStore: ObservableObject {
         }
 
         // Read final persisted progress or synthesize 100% ready state from `switcher.updateStatus`.
-        if let data = try? Data(contentsOf: progressURL),
-           let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
-           (decoded.updated_at ?? 0) >= startedAt - 2.0,
+        let finalDecoded = await Task.detached(priority: .utility) {
+            Self.readPersistedUpdateProgress(minUpdatedAt: minUpdatedAt)
+        }.value
+        if let decoded = finalDecoded,
            decoded.phase == "ready_to_restart",
            decoded.validStagedDir != nil {
             updateProgress = decoded
@@ -517,15 +582,19 @@ final class MonitorStore: ObservableObject {
             error_code: nil
         )
         updateProgressTask?.cancel()
-        let progressURL = Self.updateProgressFileURL
+        let minUpdatedAt = startedAt - 2.0
         updateProgressTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 140_000_000)
-                guard let self else { break }
-                if let data = try? Data(contentsOf: progressURL),
-                   let decoded = try? JSONDecoder().decode(UpdateProgressModel.self, from: data),
-                   (decoded.updated_at ?? 0) >= startedAt - 2.0 {
-                    self.updateProgress = decoded
+                guard !Task.isCancelled, let self else { break }
+                let decoded = await Task.detached(priority: .utility) {
+                    Self.readPersistedUpdateProgress(minUpdatedAt: minUpdatedAt)
+                }.value
+                guard !Task.isCancelled else { break }
+                if let decoded {
+                    if self.updateProgress != decoded {
+                        self.updateProgress = decoded
+                    }
                     let hasErrorCode = !(decoded.error_code?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                     if decoded.phase == "failed" || hasErrorCode {
                         self.restartingForUpdate = false
@@ -598,7 +667,8 @@ final class MonitorStore: ObservableObject {
 
     private func scheduleEvidenceExpiry() {
         expiryTask?.cancel()
-        guard started else { return }
+        expiryTask = nil
+        guard started, isForegroundUIVisible || initializing else { return }
         let time = Date().timeIntervalSince1970
         var deadlines = leakChecks.evidenceDeadlines
         if !initializing, let due = environmentRefreshScheduler.nextCheck {
@@ -661,15 +731,70 @@ final class MonitorStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, next - time), execute: task)
     }
 
-    private var isForegroundUIVisible: Bool {
+    var isForegroundUIVisible: Bool {
         if switcher.isFixture { return true }
-        guard NSApplication.shared.isActive else { return false }
-        let windows = NSApplication.shared.windows
-        return windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+        if isMenuBarPopoverShown { return true }
+        return NSApplication.shared.windows.contains { window in
+            (StatusBarController.isMainWindow(window) || window.className.contains("Popover"))
+                && window.isVisible
+                && !window.isMiniaturized
+                && window.occlusionState.contains(.visible)
+        }
+    }
+
+    func setMenuBarPopoverShown(_ shown: Bool) {
+        guard isMenuBarPopoverShown != shown else { return }
+        isMenuBarPopoverShown = shown
+        if shown {
+            noteForegroundUIOpened()
+        } else {
+            reconcileForegroundVisibility()
+        }
+    }
+
+    func noteMainWindowVisibilityChanged(_ visible: Bool) {
+        if visible {
+            noteForegroundUIOpened()
+        } else {
+            reconcileForegroundVisibility()
+        }
+    }
+
+    private func noteForegroundUIOpened() {
+        guard started, !switcher.isFixture else { return }
+        wasForegroundUIVisible = true
+        snapshotThrottleRetry?.cancel()
+        snapshotThrottleRetry = nil
+        if pendingHistoryBroadcast {
+            pendingHistoryBroadcast = false
+            historyUpdated.send()
+        }
+        refresh(manual: false)
+        refreshBackgroundIfNeeded(at: Date())
+        scheduleEvidenceExpiry()
+    }
+
+    private func reconcileForegroundVisibility() {
+        guard started, !switcher.isFixture else { return }
+        let visible = isForegroundUIVisible
+        if visible {
+            if !wasForegroundUIVisible {
+                noteForegroundUIOpened()
+            } else {
+                resumeForegroundRefreshIfNeeded()
+            }
+        } else {
+            wasForegroundUIVisible = false
+            expiryTask?.cancel()
+            expiryTask = nil
+            backgroundRetry?.cancel()
+            backgroundRetry = nil
+        }
     }
 
     private func resumeForegroundRefreshIfNeeded() {
         guard started, isForegroundUIVisible else { return }
+        wasForegroundUIVisible = true
         let hadThrottledSnapshot = (snapshotThrottleRetry != nil)
             || Date().timeIntervalSince(lastSnapshotRead) >= 2.5
         snapshotThrottleRetry?.cancel()
@@ -681,9 +806,10 @@ final class MonitorStore: ObservableObject {
         if hadThrottledSnapshot {
             refresh()
         }
-        if Date().timeIntervalSince(lastBackgroundRead) >= 5.0 {
+        if pendingBackgroundRead || Date().timeIntervalSince(lastBackgroundRead) >= 5.0 {
             refreshBackgroundIfNeeded(at: Date())
         }
+        scheduleEvidenceExpiry()
     }
 
     private func requestAutomaticSnapshotRefresh(at date: Date = Date()) {
@@ -740,8 +866,7 @@ final class MonitorStore: ObservableObject {
             ipIntel.queryBgpTopology(ip: nil, date: ipIntel.selectedBgpDate, force: true)
         }
         aiChecks.start(.all)
-        leakChecks.forceRefresh(.dns)
-        leakChecks.forceRefresh(.webrtc)
+        leakChecks.forceRefreshAll()
         if !switcher.readingEnvironment && !switcher.busy {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -908,11 +1033,9 @@ final class MonitorStore: ObservableObject {
             if (transition == .changed || liveExitChanged) && currentDiagnosticContext() != nil {
                 leakChecks.cancel(.dns)
                 leakChecks.cancel(.webrtc)
-                leakChecks.forceRefresh(.dns)
-                leakChecks.forceRefresh(.webrtc)
+                leakChecks.forceRefreshAll()
             } else if currentDiagnosticContext() != nil {
-                leakChecks.autoLoadIfNeeded(.dns)
-                leakChecks.autoLoadIfNeeded(.webrtc)
+                leakChecks.autoLoadAllIfNeeded()
             }
         }
         if !initializing {
@@ -1015,9 +1138,14 @@ final class MonitorStore: ObservableObject {
     }
     private func refreshBackgroundIfNeeded(at date: Date, force: Bool = false) {
         pendingBackgroundRead = true
+        if !force && !isForegroundUIVisible && !initializing {
+            backgroundRetry?.cancel()
+            backgroundRetry = nil
+            return
+        }
         guard !backgroundReadRunning, !switcher.busy else { return }
         backgroundRetry?.cancel()
-        let minInterval: TimeInterval = (isForegroundUIVisible || initializing) ? 5 : 30
+        let minInterval: TimeInterval = 5.0
         let remaining = lastBackgroundRead.addingTimeInterval(minInterval).timeIntervalSince(date)
         if !force && remaining > 0 {
             let retry = DispatchWorkItem { [weak self] in self?.drainPendingBackgroundRead() }
@@ -1271,9 +1399,37 @@ final class MonitorStore: ObservableObject {
             references: serverReferences)
     }
     func graphDisplay(for product: MonitoredProduct) -> GraphDisplayState {
-        graphContinuity.display(product: product, snapshot: effectiveSnapshot, selection: networkSelection,
-            now: effectiveNow.timeIntervalSince1970, error: error, automatic: true,
-            claudeEgressIP: graphEgress.ip, egressObservedAt: graphEgress.time, safetyBlocked: isConfirmedFlowBlocked(for: product))
+        let snap = effectiveSnapshot
+        let nowSec = effectiveNow.timeIntervalSince1970
+        let egress = graphEgress
+        let blocked = isConfirmedFlowBlocked(for: product)
+        let cacheKey = GraphDisplayCacheKey(
+            snapshotCapturedAt: snap?.capturedAt,
+            proxyObservedAt: snap?.proxy?.observedAt,
+            continuityGeneration: graphContinuity.mutationGeneration,
+            selection: networkSelection,
+            evaluationSecond: nowSec.isFinite ? Int64(nowSec) : 0,
+            error: error,
+            egressIP: product == .claude ? egress.ip : nil,
+            egressObservedAt: product == .claude ? egress.time : nil,
+            safetyBlocked: blocked
+        )
+        if let hit = cachedGraphDisplays[product], hit.key == cacheKey {
+            return hit.state
+        }
+        let computed = graphContinuity.display(
+            product: product,
+            snapshot: snap,
+            selection: networkSelection,
+            now: nowSec,
+            error: error,
+            automatic: true,
+            claudeEgressIP: egress.ip,
+            egressObservedAt: egress.time,
+            safetyBlocked: blocked
+        )
+        cachedGraphDisplays[product] = (cacheKey, computed)
+        return computed
     }
     func reference(for flow: Flow?) -> ServerReference? {
         guard let request = ServerReferenceRequest(flow: flow), let value = serverReferences[request.key],

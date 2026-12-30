@@ -32,17 +32,53 @@ struct GraphDisplayState: Sendable {
     let archivedSample: GraphPathSample?
     let isHistorical: Bool
     let countsAvailable: Bool
-    var safetyBlocked = false
-    var sampledAt: Double? { sample?.observedAt ?? currentProxy?.observedAt }
-    var projection: ConnectionGraphProjection {
+    var safetyBlocked: Bool
+    let projection: ConnectionGraphProjection
+
+    init(
+        phase: GraphDisplayPhase,
+        title: String,
+        detail: String,
+        currentProxy: ProxySnapshot?,
+        currentProcesses: [WatchedProcess],
+        currentFlows: [Flow],
+        sample: GraphPathSample?,
+        archivedSample: GraphPathSample?,
+        isHistorical: Bool,
+        countsAvailable: Bool,
+        safetyBlocked: Bool = false
+    ) {
+        self.phase = phase
+        self.title = title
+        self.detail = detail
+        self.currentProxy = currentProxy
+        self.currentProcesses = currentProcesses
+        self.currentFlows = currentFlows
+        self.sample = sample
+        self.archivedSample = archivedSample
+        self.isHistorical = isHistorical
+        self.countsAvailable = countsAvailable
+        self.safetyBlocked = safetyBlocked
         if let sample {
-            return ConnectionGraphProjection(proxy: sample.proxy, processes: sample.processes,
-                selectedFlowID: sample.flowID, fresh: !isHistorical && phase == .live,
-                showConfigurationReference: false)
+            self.projection = ConnectionGraphProjection(
+                proxy: sample.proxy,
+                processes: sample.processes,
+                selectedFlowID: sample.flowID,
+                fresh: !isHistorical && phase == .live,
+                showConfigurationReference: false
+            )
+        } else {
+            self.projection = ConnectionGraphProjection(
+                proxy: nil,
+                processes: currentProcesses,
+                selectedFlowID: nil,
+                fresh: false,
+                showConfigurationReference: false
+            )
         }
-        return ConnectionGraphProjection(proxy: nil, processes: currentProcesses,
-            selectedFlowID: nil, fresh: false, showConfigurationReference: false)
     }
+
+    var sampledAt: Double? { sample?.observedAt ?? currentProxy?.observedAt }
     var canAnimate: Bool {
         phase == .live && !isHistorical && !safetyBlocked && projection.supportsPathAnimation
     }
@@ -86,6 +122,7 @@ struct GraphContinuityStore {
     private var recent: [MonitoredProduct: GraphPathSample] = [:]
     private var retired: [MonitoredProduct: GraphPathSample] = [:]
     private var minimumObservation: [MonitoredProduct: Double] = [:]
+    private(set) var mutationGeneration: UInt64 = 0
 
     private static func networkKey(_ proxy: ProxySnapshot) -> String? {
         guard proxy.entryState == "verified", proxy.apiState == "available",
@@ -127,6 +164,7 @@ struct GraphContinuityStore {
                           error: String?, automatic: Bool, claudeEgressIP: String? = nil,
                           egressObservedAt: Double? = nil, blockedProducts: Set<MonitoredProduct> = [],
                           references: [String: ServerReference] = [:]) {
+        mutationGeneration &+= 1
         // A positively observed context change is latched. A later missing
         // snapshot must not bring the old network back into the main canvas.
         if let snapshot {

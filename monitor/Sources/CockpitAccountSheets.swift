@@ -752,7 +752,7 @@ struct UnifiedProductAccountCard: View {
         }
         .task(id: activation) {
             if product == .openAI {
-                await store.refreshChatGPTAccounts()
+                await store.refreshChatGPTAccounts(maxAge: 10.0)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

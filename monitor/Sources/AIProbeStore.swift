@@ -13,7 +13,7 @@ enum AIService: String, CaseIterable, Sendable {
     var product: MonitoredProduct { self == .claude ? .claude : .openAI }
 }
 
-struct AIEndpointResult: Codable, Identifiable, Sendable {
+struct AIEndpointResult: Codable, Identifiable, Equatable, Sendable {
     let url, status: String
     var family: String? = nil
     var label: String? = nil
@@ -33,7 +33,7 @@ struct AIEndpointResult: Codable, Identifiable, Sendable {
     var id: String { url }
 }
 
-struct AIProbeResult: Codable, Sendable {
+struct AIProbeResult: Codable, Equatable, Sendable {
     let service, status: String
     let startedAt, finishedAt: Double
     let exitIP, referenceIP, exitSource: String
@@ -54,7 +54,7 @@ struct AIProbeResult: Codable, Sendable {
     }
 }
 
-struct AIProbeState {
+struct AIProbeState: Equatable {
     var running = false
     var result: AIProbeResult?
     var verdict = LeakVerdict(state: .idle, title: "未检测", detail: "点击全景扫描后并发探测双平台服务端点与边缘协议栈。")
@@ -203,9 +203,12 @@ final class AIProbeStore: ObservableObject {
 
     private func set(_ state: AIProbeState, _ service: AIService) {
         switch service {
-        case .claude: claude = state
-        case .gpt: gpt = state
-        case .all: all = state
+        case .claude:
+            if claude != state { claude = state }
+        case .gpt:
+            if gpt != state { gpt = state }
+        case .all:
+            if all != state { all = state }
         }
     }
 
@@ -248,12 +251,15 @@ final class AIProbeStore: ObservableObject {
     private func refresh(_ service: AIService) {
         var value = state(service)
         guard !value.running, let result = value.result else { return }
+        let nextVerdict: LeakVerdict
         if let context = contexts[service], context.required,
            context.value == nil || contextProvider?() == nil || contextProvider?() != context.value {
-            value.verdict = .init(state: .incomplete, title: "上下文待核对", detail: "代理采样未就绪或检测期间发生变化，请在环境稳定后重新检测。")
+            nextVerdict = .init(state: .incomplete, title: "上下文待核对", detail: "代理采样未就绪或检测期间发生变化，请在环境稳定后重新检测。")
         } else {
-            value.verdict = AIProbePolicy.evaluate(result, service: service, now: now.timeIntervalSince1970)
+            nextVerdict = AIProbePolicy.evaluate(result, service: service, now: now.timeIntervalSince1970)
         }
+        guard value.verdict != nextVerdict else { return }
+        value.verdict = nextVerdict
         set(value, service)
     }
 

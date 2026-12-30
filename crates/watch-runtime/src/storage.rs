@@ -192,7 +192,13 @@ impl StateStore {
             }
         }
         // Do not change permissions on unrelated existing ancestors such as ~/Library.
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)
+        let needs_chmod = fs::symlink_metadata(path)
+            .map(|meta| (meta.mode() & 0o777) != 0o700)
+            .unwrap_or(true);
+        if needs_chmod {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+        }
+        Ok(())
     }
     pub fn initialize(&self) -> Result<()> {
         for path in [self.paths.watch(), self.paths.base(), self.paths.accounts()] {
@@ -229,7 +235,13 @@ impl StateStore {
         };
         strict_json(&data)
     }
-    pub fn atomic_bytes(&self, path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    fn write_atomic_bytes(
+        &self,
+        path: &Path,
+        data: &[u8],
+        mode: u32,
+        durable_sync: bool,
+    ) -> Result<()> {
         self.guarded(path)?;
         let parent = path
             .parent()
@@ -263,23 +275,42 @@ impl StateStore {
             file.set_permissions(fs::Permissions::from_mode(mode))
                 .map_err(io_error)?;
             file.write_all(data).map_err(io_error)?;
-            file.sync_all().map_err(io_error)?;
+            if durable_sync {
+                file.sync_all().map_err(io_error)?;
+            }
             self.guarded(path)?;
             fs::rename(&temp, path).map_err(io_error)?;
-            File::open(parent)
-                .and_then(|f| f.sync_all())
-                .map_err(io_error)
+            if durable_sync {
+                File::open(parent)
+                    .and_then(|f| f.sync_all())
+                    .map_err(io_error)?;
+            }
+            Ok(())
         })();
         if temp.exists() {
             let _ = fs::remove_file(temp);
         }
         result
     }
+    pub fn atomic_bytes(&self, path: &Path, data: &[u8], mode: u32) -> Result<()> {
+        self.write_atomic_bytes(path, data, mode, true)
+    }
     pub fn atomic_json(&self, path: &Path, value: &Value) -> Result<()> {
         let mut data = serde_json::to_vec(value)
             .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
         data.push(b'\n');
         self.atomic_bytes(path, &data, 0o600)
+    }
+    /// Atomic temp-file + `rename` replacement without `F_FULLFSYNC` (`sync_all`),
+    /// reserved exclusively for high-frequency ephemeral telemetry snapshots.
+    pub fn atomic_ephemeral_bytes(&self, path: &Path, data: &[u8], mode: u32) -> Result<()> {
+        self.write_atomic_bytes(path, data, mode, false)
+    }
+    pub fn atomic_ephemeral_json(&self, path: &Path, value: &Value) -> Result<()> {
+        let mut data = serde_json::to_vec(value)
+            .map_err(|_| CoreError::new("invalid_state", "状态无法序列化"))?;
+        data.push(b'\n');
+        self.atomic_ephemeral_bytes(path, &data, 0o600)
     }
     pub fn lock(&self, name: &str, recovery: Option<&str>) -> Result<OperationLock> {
         if name.is_empty()

@@ -612,6 +612,7 @@ impl EnforcerInner {
 pub struct LocalTunnelEnforcer {
     inner: Arc<Mutex<EnforcerInner>>,
     receipt_publication: Arc<Mutex<ReceiptPublication>>,
+    last_protocol_coverage: Arc<Mutex<Option<(std::path::PathBuf, serde_json::Value)>>>,
     next_flow_id: Arc<AtomicU64>,
     gateway_budget: Arc<GatewayBudget>,
 }
@@ -683,6 +684,7 @@ impl LocalTunnelEnforcer {
             next_flow_id: Arc::new(AtomicU64::new(1)),
             gateway_budget: Arc::new(GatewayBudget::default()),
             receipt_publication: Arc::new(Mutex::new(ReceiptPublication::default())),
+            last_protocol_coverage: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -4507,8 +4509,28 @@ impl LocalTunnelEnforcer {
     }
 
     pub fn publish_protocol_coverage(&self, store: &crate::storage::StateStore) -> Result<()> {
+        let path = store.paths.watch().join("state/channel-protocol-coverage.json");
+        let boundaries = self.protocol_coverage_boundaries();
+        {
+            let cached = self
+                .last_protocol_coverage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cached
+                .as_ref()
+                .is_some_and(|(prev_path, prev_val)| prev_path == &path && prev_val == &boundaries)
+                && path.is_file()
+            {
+                return Ok(());
+            }
+        }
         let _lock = store.lock("channel-protocol-coverage", None)?;
-        store.atomic_json(&store.paths.watch().join("state/channel-protocol-coverage.json"), &self.protocol_coverage_boundaries())
+        store.atomic_ephemeral_json(&path, &boundaries)?;
+        *self
+            .last_protocol_coverage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((path, boundaries));
+        Ok(())
     }
     pub fn protocol_coverage_boundaries(&self) -> serde_json::Value {
         let ready = self.is_ready().unwrap_or(false);

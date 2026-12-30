@@ -66,6 +66,9 @@ collect() {
     [[ "$request" == S ]] || collector_error 'invalid sample request'
     /bin/kill -0 "$supervisor_pid" 2>/dev/null || break
     (( seq += 1 ))
+    if (( seq % 60 == 1 )); then
+      /usr/bin/touch -c -- "${CW_NATIVE_LISTENER_SOCKET:h}" "$CW_NATIVE_LISTENER_SOCKET" 2>/dev/null || true
+    fi
     local before="$temp_dir/before" net="$temp_dir/net" err="$temp_dir/net.err" after="$temp_dir/after"
     : > "$before"; : > "$net"; : > "$err"; : > "$after"
     local start_epoch=$EPOCHREALTIME
@@ -141,6 +144,7 @@ supervise() {
   export CW_NATIVE_LISTENER_SUPERVISOR_PID=$$
   zmodload zsh/net/socket || fail 'collector socket unavailable'
   zmodload zsh/parameter || fail 'owned worker job table unavailable'
+  zmodload zsh/datetime || fail 'collector clock unavailable'
   # A fresh connected stream per collector keeps partial frames from crossing
   # process lifetimes. Only the engine inherits the listening descriptor.
   local ipc_dir
@@ -148,7 +152,7 @@ supervise() {
   export CW_NATIVE_LISTENER_SOCKET="$ipc_dir/input"
   trap '/bin/rm -rf -- "$ipc_dir"' EXIT
   zsocket -l "$CW_NATIVE_LISTENER_SOCKET" || fail 'cannot open collector listener'
-  local listen_fd=$REPLY worker_pid='' collector_pid='' reap_deadline='' stop_requested=0 signal_generation=0
+  local listen_fd=$REPLY worker_pid='' collector_pid='' reap_deadline='' stop_requested=0 signal_generation=0 consecutive_failures=0
   owned_job_running() {
     local job_state
     [[ "$1" == <-> ]] || return 1
@@ -185,6 +189,12 @@ supervise() {
   exec {listen_fd}<&-
   if (( stop_requested )); then stop_supervised_worker; fi
   while (( !stop_requested )) && owned_job_running "$worker_pid"; do
+    if [[ ! -S "$CW_NATIVE_LISTENER_SOCKET" ]]; then
+      print -u2 -r -- 'watch-native-collector: listener socket unlinked; restarting supervised worker'
+      stop_supervised_worker
+      break
+    fi
+    local collect_started=$EPOCHSECONDS
     "$script_path" --collect "$$" &
     collector_pid=$!
     if (( stop_requested )); then stop_supervised_worker; fi
@@ -198,7 +208,32 @@ supervise() {
     collector_pid=''
     /bin/rm -rf -- "$ipc_dir/sample"
     # Retry only after child termination. Bound repeated startup failures.
-    if (( collector_rc != 0 && !stop_requested )) && owned_job_running "$worker_pid"; then /bin/sleep 1; fi
+    if (( collector_rc != 0 && !stop_requested )) && owned_job_running "$worker_pid"; then
+      if [[ ! -S "$CW_NATIVE_LISTENER_SOCKET" ]]; then
+        print -u2 -r -- 'watch-native-collector: listener socket missing after failure; restarting supervised worker'
+        stop_supervised_worker
+        break
+      fi
+      if (( EPOCHSECONDS - collect_started >= 10 )); then
+        consecutive_failures=0
+      else
+        (( consecutive_failures += 1 ))
+      fi
+      if (( consecutive_failures >= 10 )); then
+        print -u2 -r -- 'watch-native-collector: collector failed repeatedly; restarting supervised worker'
+        stop_supervised_worker
+        break
+      fi
+      local backoff=1
+      if (( consecutive_failures >= 6 )); then
+        backoff=5
+      elif (( consecutive_failures >= 3 )); then
+        backoff=2
+      fi
+      /bin/sleep "$backoff"
+    else
+      consecutive_failures=0
+    fi
   done
   local worker_rc=0 before_signal
   while true; do

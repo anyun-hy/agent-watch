@@ -184,19 +184,57 @@ fn get_unix(
     serde_json::from_slice(&body_bytes).map_err(|_| Error::Json)
 }
 
+fn build_local_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .max_response_header_size(MAX_HEADERS)
+        .build()
+        .into()
+}
+
+fn shared_keep_alive_agent(timeout: Duration) -> ureq::Agent {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    static POOL: OnceLock<Mutex<BTreeMap<u64, ureq::Agent>>> = OnceLock::new();
+    let key = timeout.as_millis().min(u64::MAX as u128) as u64;
+    let pool = POOL.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(agent) = guard.get(&key) {
+        return agent.clone();
+    }
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    let agent = build_local_agent(timeout);
+    guard.insert(key, agent.clone());
+    agent
+}
+
 pub struct Client {
     credentials: Credentials,
     timeout: Duration,
+    keep_alive: bool,
+    default_agent: std::sync::OnceLock<ureq::Agent>,
 }
 impl Client {
     pub fn new(credentials: Credentials) -> Self {
         Self {
             credentials,
             timeout: Duration::from_millis(1500),
+            keep_alive: false,
+            default_agent: std::sync::OnceLock::new(),
         }
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout.clamp(Duration::from_millis(1), Duration::from_millis(1500));
+        self.default_agent = std::sync::OnceLock::new();
+        self
+    }
+    pub fn with_keep_alive(mut self, keep_alive: bool) -> Self {
+        self.keep_alive = keep_alive;
         self
     }
     pub fn base(&self) -> String {
@@ -247,19 +285,30 @@ impl Client {
                 }
             }
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(timeout))
-            .max_response_header_size(MAX_HEADERS)
-            .build()
-            .into();
+        let agent: ureq::Agent = if self.keep_alive {
+            // Bucket sub-second deadlines to 50ms steps only when tighter than self.timeout
+            // so routine steady-state polls reuse one persistent keep-alive connection pool.
+            let effective = if timeout >= self.timeout {
+                self.timeout
+            } else {
+                let ms = (timeout.as_millis() as u64).max(1);
+                Duration::from_millis(((ms + 49) / 50) * 50)
+            };
+            shared_keep_alive_agent(effective)
+        } else if timeout == self.timeout {
+            self.default_agent
+                .get_or_init(|| build_local_agent(self.timeout))
+                .clone()
+        } else {
+            build_local_agent(timeout)
+        };
         let mut request = agent
             .get(format!("{}{path}", self.base()))
             .header("Accept", "application/json")
-            .header("Accept-Encoding", "identity")
-            .header("Connection", "close");
+            .header("Accept-Encoding", "identity");
+        if !self.keep_alive {
+            request = request.header("Connection", "close");
+        }
         if let Some(authorization) = self.credentials.authorization() {
             request = request.header("Authorization", authorization);
         }

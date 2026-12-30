@@ -111,10 +111,39 @@ fn cli_alias_signature(paths: &Paths) -> CliAliasSignature {
         (path, kind_tag, facts, resolved)
     }).collect()
 }
+type McpFileStamp = (u64, u64, i64, i64, i64, i64, u64);
+
+fn mcp_file_stamp(store: &StateStore, path: &Path) -> Option<McpFileStamp> {
+    if store.guarded(path).is_err() {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    Some((
+        meta.dev(),
+        meta.ino(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        meta.len(),
+    ))
+}
+
+static MCP_SPECS_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<
+        std::collections::BTreeMap<
+            PathBuf,
+            (std::ffi::OsString, [Option<McpFileStamp>; 3], Vec<McpSpec>),
+        >,
+    >,
+> = std::sync::OnceLock::new();
+
 fn load_mcp_specs(paths: &Paths) -> Vec<McpSpec> {
     let store = StateStore::new(paths.clone());
-    let mut result = Vec::new();
-    for (path, toml) in [
+    let sources = [
         (paths.home.join(".codex/config.toml"), true),
         (
             paths
@@ -123,11 +152,33 @@ fn load_mcp_specs(paths: &Paths) -> Vec<McpSpec> {
             false,
         ),
         (paths.home.join(".claude.json"), false),
-    ] {
-        let Ok(Some(bytes)) = store.read_bytes(&path, 2 * 1024 * 1024) else {
+    ];
+    let stamps = [
+        mcp_file_stamp(&store, &sources[0].0),
+        mcp_file_stamp(&store, &sources[1].0),
+        mcp_file_stamp(&store, &sources[2].0),
+    ];
+    let env_path = std::env::var_os("PATH").unwrap_or_default();
+    let cache = MCP_SPECS_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    if let Some((prev_env, prev_stamps, prev_specs)) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&paths.home)
+    {
+        if *prev_env == env_path && *prev_stamps == stamps {
+            return prev_specs.clone();
+        }
+    }
+    let mut result = Vec::new();
+    for (idx, (path, toml)) in sources.iter().enumerate() {
+        if stamps[idx].is_none() {
+            continue;
+        }
+        let Ok(Some(bytes)) = store.read_bytes(path, 2 * 1024 * 1024) else {
             continue;
         };
-        let data = if toml {
+        let data = if *toml {
             std::str::from_utf8(&bytes)
                 .ok()
                 .and_then(|s| toml::from_str::<toml::Value>(s).ok())
@@ -136,7 +187,7 @@ fn load_mcp_specs(paths: &Paths) -> Vec<McpSpec> {
             crate::storage::strict_json(&bytes).ok()
         };
         let Some(data) = data else { continue };
-        let key = if toml { "mcp_servers" } else { "mcpServers" };
+        let key = if *toml { "mcp_servers" } else { "mcpServers" };
         for (name, entry) in data[key].as_object().into_iter().flatten() {
             let Some(command) = entry["command"].as_str() else {
                 continue;
@@ -152,6 +203,11 @@ fn load_mcp_specs(paths: &Paths) -> Vec<McpSpec> {
             }
         }
     }
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 16 && !guard.contains_key(&paths.home) {
+        guard.clear();
+    }
+    guard.insert(paths.home.clone(), (env_path, stamps, result.clone()));
     result
 }
 #[derive(Clone)]
@@ -762,6 +818,7 @@ impl<R: ReadRunner> Sampler<R> {
             .into_iter()
             .find(|p| p.exists() && std::os::unix::net::UnixStream::connect(p).is_ok());
 
+        let keep_alive = self.runner.is_live_system_runner();
         let client = config
             .as_deref()
             .and_then(|s| tag_config::controller_credentials(s).ok())
@@ -774,18 +831,18 @@ impl<R: ReadRunner> Sampler<R> {
                         creds = creds.with_unix_socket(sock.clone());
                     }
                 }
-                Client::new(creds)
+                Client::new(creds).with_keep_alive(keep_alive)
             })
             .or_else(|| {
                 if let Some(sock) = live_socket {
                     if let Ok(creds) = tag_config::Credentials::from_parts("127.0.0.1:9097", String::new()) {
-                        return Some(Client::new(creds.with_unix_socket(sock)));
+                        return Some(Client::new(creds.with_unix_socket(sock)).with_keep_alive(keep_alive));
                     }
                 }
                 if entry["state"] == "verified" {
                     if let Some(mode) = owner_mode.filter(|m| *m != "tag") {
                         if let Ok(creds) = crate::vpn_observer::resolve_vpn_controller_credentials(&store, mode) {
-                            return Some(Client::new(creds));
+                            return Some(Client::new(creds).with_keep_alive(keep_alive));
                         }
                     }
                 }
