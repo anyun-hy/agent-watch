@@ -137,7 +137,7 @@ struct AntigravityAccountPanel: View {
     }
 
     private func isClientUnmanaged(kindPrefix: String, isRunning: Bool) -> Bool {
-        guard isRunning else { return false }
+        guard isRunning, !store.isSavedGuardPaused else { return false }
         let matching = (monitor?.snapshot?.processes ?? []).filter { $0.kind.hasPrefix(kindPrefix) }
         if !matching.isEmpty {
             return matching.contains {
@@ -198,6 +198,9 @@ struct AntigravityAccountPanel: View {
         }
         if let sw = switchingSlotID ?? store.switchingAntigravityAccountID {
             return ("正在切换至槽位 \(sw)…", p.blue)
+        }
+        if hasAnyRunningProcess && store.isSavedGuardPaused {
+            return ("服务在线 · 保护已暂停", p.amber)
         }
         if isAnyFamilyUnmanaged {
             return ("⚠ 未受控运行中", p.amber)
@@ -616,7 +619,7 @@ struct AntigravityAccountPanel: View {
                 Button {
                     Task {
                         refreshing = true
-                        await store.readAntigravityAccounts()
+                        await store.readAntigravityAccounts(online: true)
                         refreshing = false
                     }
                 } label: {
@@ -851,19 +854,7 @@ struct AntigravityAccountPanel: View {
         Task { @MainActor in
             fastLaunchError = nil
             await ensureAccountSettingsReady(store)
-            let targetSlot: String? = {
-                if case .antigravity(_, let s, _) = req {
-                    return s ?? state?.activeSlotLetter
-                }
-                return state?.activeSlotLetter
-            }()
-            let targetUnmanaged = isAnyFamilyUnmanaged
-            if !targetUnmanaged,
-               store.canFastPathControlledLaunch(product: .antigravity, targetSlot: targetSlot, monitor: monitor) {
-                await executeFastPathLaunch(req)
-            } else {
-                launchRequest = req
-            }
+            launchRequest = req
         }
     }
 

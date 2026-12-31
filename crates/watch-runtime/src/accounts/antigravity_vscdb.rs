@@ -1053,6 +1053,7 @@ fn parse_cockpit_account_value(
         name,
         notes,
         plan_type,
+        tier_verified: false,
         access_token,
         refresh_token,
         expiry_timestamp,
@@ -1145,35 +1146,89 @@ pub fn normalize_antigravity_tier_badge(raw: &str) -> String {
         "ULTRA".into()
     } else if has_token("STARTER") || upper.starts_with("ANTIGRAVITY STAR") {
         "STARTER".into()
+    } else if has_token("PLUS") {
+        "PLUS".into()
     } else if has_token("PRO")
         && !upper.contains("NON-PRO")
         && !upper.contains("NON PRO")
         && !upper.contains("NON_PRO")
     {
         "PRO".into()
+    } else if has_token("FREE")
+        || has_token("STANDARD")
+        || has_token("INDIVIDUAL")
+        || has_token("LEGACY")
+        || has_token("UNLICENSED")
+    {
+        "FREE".into()
     } else if has_token("ENTERPRISE") || has_token("GCP") || has_token("TEAM") {
         "GCP".into()
-    } else if has_token("FREE") {
-        "FREE".into()
-    } else if has_token("STANDARD") || has_token("INDIVIDUAL") {
-        "STANDARD".into()
     } else {
         raw.trim().chars().take(24).collect()
     }
 }
 
+pub fn extract_tier_from_load_code_assist_json(resp: &Value) -> (Option<String>, Option<String>) {
+    let non_empty = |ptr: &str| -> Option<&str> {
+        resp.pointer(ptr)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let raw_tier = non_empty("/paidTier/id")
+        .or_else(|| non_empty("/paidTier/name"))
+        .or_else(|| non_empty("/currentTier/id"))
+        .or_else(|| non_empty("/currentTier/name"));
+    let tier = raw_tier
+        .map(normalize_antigravity_tier_badge)
+        .filter(|s| !s.is_empty());
+    let project_id = non_empty("/cloudaicompanionProject")
+        .or_else(|| non_empty("/cloudaicompanionProject/id"))
+        .filter(|&s| s != "aicode-consumers")
+        .map(str::to_owned);
+    (tier, project_id)
+}
+
 #[cfg(test)]
 mod tier_badge_tests {
-    use super::normalize_antigravity_tier_badge;
+    use super::{extract_tier_from_load_code_assist_json, normalize_antigravity_tier_badge};
+    use serde_json::json;
 
     #[test]
     fn standard_and_individual_tiers_never_masquerade_as_pro() {
-        assert_eq!(normalize_antigravity_tier_badge("standard-tier"), "STANDARD");
-        assert_eq!(normalize_antigravity_tier_badge("individual"), "STANDARD");
+        assert_eq!(normalize_antigravity_tier_badge("standard-tier"), "FREE");
+        assert_eq!(normalize_antigravity_tier_badge("gcp-standard-tier"), "FREE");
+        assert_eq!(normalize_antigravity_tier_badge("individual"), "FREE");
+        assert_eq!(normalize_antigravity_tier_badge("legacy-tier"), "FREE");
+        assert_eq!(normalize_antigravity_tier_badge("unlicensed-tier"), "FREE");
         assert_eq!(normalize_antigravity_tier_badge("free-tier"), "FREE");
+        assert_eq!(normalize_antigravity_tier_badge("g1-plus-tier"), "PLUS");
         assert_eq!(normalize_antigravity_tier_badge("g1-pro-tier"), "PRO");
         assert_eq!(normalize_antigravity_tier_badge("g1-ultra-tier"), "ULTRA");
+        assert_eq!(normalize_antigravity_tier_badge("g1-ultra-lite-tier"), "ULTRA");
         assert_eq!(normalize_antigravity_tier_badge("ULTRA 5X"), "ULTRA 5X");
         assert_eq!(normalize_antigravity_tier_badge("Antigravity Starter"), "STARTER");
+    }
+
+    #[test]
+    fn extracts_paid_and_free_tiers_from_load_code_assist_payload() {
+        let ultra_resp = json!({
+            "currentTier": { "id": "free-tier", "name": "Antigravity" },
+            "paidTier": { "id": "g1-ultra-lite-tier", "name": "Google AI Ultra" },
+            "cloudaicompanionProject": "proj-123"
+        });
+        assert_eq!(
+            extract_tier_from_load_code_assist_json(&ultra_resp),
+            (Some("ULTRA".into()), Some("proj-123".into()))
+        );
+
+        let free_resp = json!({
+            "currentTier": { "id": "standard-tier", "name": "Antigravity" },
+            "paidTier": null
+        });
+        assert_eq!(
+            extract_tier_from_load_code_assist_json(&free_resp),
+            (Some("FREE".into()), None)
+        );
     }
 }

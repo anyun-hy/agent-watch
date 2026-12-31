@@ -226,8 +226,9 @@ struct VpnNodesPage: View {
         let isManaged = store.mode == .managed
         let managedRunning = store.runtime?.state == "running"
         let guardPaused = switcher.isSavedGuardPaused
+        let pfChannelActive = channelState(.claude)?.backend == "pf_kernel" && channelState(.claude)?.reason_code != "guard_disabled"
         let bgFresh = switcher.backgroundError.isEmpty && (switcher.background.map { Date().timeIntervalSince1970 - $0.observed_at <= 35 } ?? false)
-        let guardHealthy = bgFresh && switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let guardHealthy = pfChannelActive || (bgFresh && switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true)
         let pfActive = !guardPaused && guardHealthy
         let pfLabel = guardPaused ? "已暂停解除" : (guardHealthy ? "保护就绪" : "待核对")
         let tunnelTitle = isManaged ? "内置隧道" : (store.externalController?.client_label?.isEmpty == false ? (store.externalController?.client_label ?? "外部代理") : "外部代理")

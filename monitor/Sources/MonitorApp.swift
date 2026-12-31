@@ -607,12 +607,13 @@ struct MonitorView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Divider()
                 let guardPaused = switcher.isSavedGuardPaused
-                let guardHealthy = switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+                let pfArmed = store.snapshot?.pfKernelStatus?.armed == true
+                let guardHealthy = switcher.background?.services.first(where: { $0.id == "guard" })?.healthy == true || pfArmed
                 let statusTint: Color = !store.live ? p.amber : (guardPaused ? p.amber : (guardHealthy ? p.mintIndicator : p.amber))
                 let statusText: String = !store.live
                     ? (store.snapshot == nil ? "等待后台心跳" : "后台心跳待核对")
                     : (guardPaused ? "服务在线 · 保护已暂停" : (guardHealthy ? "守护心跳正常" : "守护待核验"))
-                let pfLabel = guardPaused ? "已暂停解除" : (store.live && guardHealthy ? "保护就绪" : "待核对")
+                let pfLabel = guardPaused ? "已暂停解除" : (store.live && (pfArmed || guardHealthy) ? "保护就绪" : "待核对")
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Circle().fill(statusTint).frame(width: 6.5, height: 6.5)

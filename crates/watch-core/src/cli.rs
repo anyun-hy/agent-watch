@@ -132,6 +132,7 @@ impl Request {
                     "isolated-cli",
                     "copy-only",
                     "no-browser",
+                    "online",
                 ],
                 &["product", "client", "mode"],
             ),
@@ -283,6 +284,9 @@ impl Request {
                 if request.flag("no-browser") && action != Some("oauth-login") {
                     return Err(invalid());
                 }
+                if request.flag("online") && action != Some("status") {
+                    return Err(invalid());
+                }
                 if let Some(client) = request.value("client") {
                     if !matches!(client, "antigravity" | "antigravity_ide" | "cli") {
                         return Err(invalid());
@@ -329,6 +333,7 @@ impl Request {
                     || request.flag("isolated-cli")
                     || request.flag("copy-only")
                     || request.flag("no-browser")
+                    || request.flag("online")
                 {
                     return Err(invalid());
                 }
@@ -805,6 +810,9 @@ mod cli_target_contracts {
         assert_eq!(pf_rel_apply.namespace()["keep_guard_setting"], true);
         assert!(parse(&["pf-release", "extra", "--apply"]).is_err());
 
+        let agy_online = parse(&["account", "status", "--product", "antigravity", "--online"]).unwrap();
+        assert!(agy_online.flag("online"));
+
         for bad in [
             &["account", "oauth-login", "--product", "antigravity", "--apply"][..],
             &["account", "oauth-login", "12", "--product", "antigravity", "--apply"],
@@ -812,6 +820,8 @@ mod cli_target_contracts {
             &["account", "oauth-login", "A", "--product", "claude", "--apply"],
             &["account", "oauth-login", "A", "--product", "chatgpt", "--apply"],
             &["account", "status", "--product", "antigravity", "--no-browser"],
+            &["account", "status", "--product", "claude", "--online"],
+            &["account", "check", "--product", "antigravity", "--online"],
         ] {
             assert!(parse(bad).is_err(), "expected invalid: {bad:?}");
         }

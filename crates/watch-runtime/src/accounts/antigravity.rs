@@ -43,8 +43,8 @@ use uuid::Uuid;
 use super::antigravity_vscdb::{
     clear_vscdb_account_atomic, count_cockpit_importable_accounts,
     extract_email_from_user_status_b64, extract_oauth_info_from_topic_b64,
-    inject_vscdb_account_atomic, locate_cockpit_root, normalize_antigravity_tier_badge,
-    read_cockpit_accounts_readonly, read_cockpit_cached_tiers_by_email, read_vscdb_items,
+    extract_tier_from_load_code_assist_json, inject_vscdb_account_atomic, locate_cockpit_root,
+    normalize_antigravity_tier_badge, read_cockpit_accounts_readonly, read_vscdb_items,
     restore_vscdb_backup, VscdbBackup,
     SERVICE_MACHINE_ID_KEY, UNIFIED_OAUTH_KEY, USER_STATUS_KEY,
 };
@@ -199,6 +199,8 @@ pub struct AntigravityStoredAccount {
     pub notes: Option<String>,
     #[serde(default)]
     pub plan_type: Option<String>,
+    #[serde(default)]
+    pub tier_verified: bool,
     pub access_token: String,
     pub refresh_token: String,
     pub expiry_timestamp: i64,
@@ -1516,6 +1518,11 @@ pub(super) fn store_oauth_result(
     {
         return Err(agy_err("oauth_status_invalid_email", "授权登录邮箱格式无效"));
     }
+    let (probed_tier, probed_project) =
+        match probe_google_code_assist_tier_with_token(store, &result.access_token) {
+            Ok((tier, proj)) => (tier, proj),
+            Err(_) => (None, None),
+        };
     let op = store.lock("operation", None)?;
     let now_secs = native::now() as i64;
     let home = &store.paths.home;
@@ -1548,6 +1555,11 @@ pub(super) fn store_oauth_result(
             existing.access_token = result.access_token;
             existing.refresh_token = result.refresh_token;
             existing.expiry_timestamp = result.expiry_timestamp;
+            existing.plan_type = probed_tier.clone();
+            existing.tier_verified = probed_tier.is_some();
+            if probed_project.is_some() {
+                existing.project_id = probed_project;
+            }
             let _ = sync_oauth_mode_fields(
                 existing,
                 result.unified_oauth,
@@ -1588,13 +1600,14 @@ pub(super) fn store_oauth_result(
                 email: clean_email,
                 name: None,
                 notes: None,
-                plan_type: None,
+                plan_type: probed_tier.clone(),
+                tier_verified: probed_tier.is_some(),
                 access_token: result.access_token,
                 refresh_token: result.refresh_token,
                 expiry_timestamp: result.expiry_timestamp,
                 id_token: result.id_token,
                 granted_scopes: result.granted_scopes,
-                project_id: None,
+                project_id: probed_project,
                 is_gcp_tos: None,
                 unified_oauth: result.unified_oauth,
                 fingerprint: fp,
@@ -1878,6 +1891,7 @@ fn auto_write_back_if_needed(
                 name: None,
                 notes: None,
                 plan_type: None,
+                tier_verified: false,
                 access_token: obs.access_token.clone(),
                 refresh_token: obs.refresh_token.clone(),
                 expiry_timestamp: obs.expiry_timestamp,
@@ -1900,12 +1914,311 @@ fn auto_write_back_if_needed(
     false
 }
 
+fn resolve_tier_probe_proxy(store: &StateStore) -> std::result::Result<Option<String>, ()> {
+    let frame = crate::channel_policy_status::read_frame(store);
+    let live_cc = frame
+        .pointer("/live_egress/country")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let last_detect = store
+        .read_json(
+            &store.paths.base().join("last-environment-detection.json"),
+            Value::Null,
+        )
+        .unwrap_or(Value::Null);
+    let detect_cc = last_detect
+        .pointer("/egress_reference/country")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let effective_cc = live_cc.or(detect_cc);
+    let Some(cc) = effective_cc else {
+        return Err(());
+    };
+    if cc.eq_ignore_ascii_case("CN") {
+        return Err(());
+    }
+
+    let cfg = crate::config_store::ConfigStore {
+        storage: store.clone(),
+    }
+    .load()
+    .unwrap_or_default();
+    let pf_armed = store
+        .read_json(
+            &store.paths.watch().join("state/pf-kernel-status.json"),
+            Value::Null,
+        )
+        .ok()
+        .and_then(|v| v.get("armed").and_then(Value::as_bool))
+        .unwrap_or(false);
+
+    if cfg.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed {
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], 18990).into();
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok() {
+            return Ok(Some("http://127.0.0.1:18990".into()));
+        }
+        return if pf_armed { Ok(None) } else { Err(()) };
+    }
+    let proxy = cfg.proxy_url.trim();
+    if !proxy.is_empty() {
+        Ok(Some(proxy.to_owned()))
+    } else if pf_armed {
+        Ok(None)
+    } else {
+        Err(())
+    }
+}
+
+fn probe_google_code_assist_tier_with_token(
+    store: &StateStore,
+    access_token: &str,
+) -> std::result::Result<(Option<String>, Option<String>), bool> {
+    let tok = access_token.trim();
+    if tok.is_empty()
+        || tok.len() > 4096
+        || tok
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\')
+    {
+        return Err(false);
+    }
+    if !Path::new("/usr/bin/curl").is_file() {
+        return Err(false);
+    }
+    let Ok(proxy_opt) = resolve_tier_probe_proxy(store) else {
+        return Err(false);
+    };
+    if let Some(ref p) = proxy_opt {
+        if p.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+            return Err(false);
+        }
+    }
+
+    for endpoint in [
+        "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+    ] {
+        let mut curl_cfg = format!(
+            "url = \"{endpoint}\"\nheader = \"Authorization: Bearer {tok}\"\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: antigravity/2.43.1 darwin/arm64\"\ndata = \"{{\\\"metadata\\\":{{\\\"ideType\\\":\\\"ANTIGRAVITY\\\",\\\"platform\\\":\\\"DARWIN_ARM64\\\",\\\"pluginType\\\":\\\"GEMINI\\\"}}}}\"\n"
+        );
+        if let Some(ref p) = proxy_opt {
+            curl_cfg.push_str(&format!("proxy = \"{p}\"\n"));
+        }
+        let mut child = match Command::new("/usr/bin/curl")
+            .args(["-sS", "--max-time", "5", "-w", "\n%{http_code}", "-K", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => return Err(false),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(curl_cfg.as_bytes());
+        }
+        let Ok(out) = child.wait_with_output() else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let Some((body, status_line)) = text.trim_end().rsplit_once('\n') else {
+            continue;
+        };
+        let code = status_line.trim();
+        if code == "401" {
+            return Err(true);
+        }
+        if code == "200" {
+            if let Ok(val) = serde_json::from_str::<Value>(body) {
+                let (tier, proj) = extract_tier_from_load_code_assist_json(&val);
+                if tier.is_some() {
+                    return Ok((tier, proj));
+                }
+            }
+        }
+    }
+    Err(false)
+}
+
+fn refresh_account_access_token_via_isolated_agy(
+    store: &StateStore,
+    acct: &AntigravityStoredAccount,
+    now_secs: i64,
+) -> Option<(String, i64)> {
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let proxy_opt = resolve_tier_probe_proxy(store).ok()?;
+    let clients = detect_all_clients(&store.paths.home, &AntigravityClientPaths::default());
+    let agy_bin = clients
+        .iter()
+        .find(|c| c.client == "cli" && c.installed)
+        .map(|c| PathBuf::from(&c.resolved_path))
+        .filter(|p| p.is_file())?;
+    let canon_agy = fs::canonicalize(&agy_bin).ok()?;
+
+    let temp_root = std::env::temp_dir().join(format!("watch-agy-tier-{}", Uuid::new_v4()));
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(&temp_root).ok()?;
+    let _guard = TempDirGuard(temp_root.clone());
+
+    let gemini_dir = temp_root.join(".gemini");
+    let cli_dir = gemini_dir.join("antigravity-cli");
+    ensure_private_0700_dir_no_symlink(&gemini_dir).ok()?;
+    ensure_private_0700_dir_no_symlink(&cli_dir).ok()?;
+
+    let mut expired_copy = acct.clone();
+    expired_copy.expiry_timestamp = now_secs.saturating_sub(120);
+    let payload = build_system_credential_json(&expired_copy, acct.unified_oauth, expired_copy.expiry_timestamp, now_secs);
+    let (active_file, label) = if acct.unified_oauth {
+        (CLI_UNIFIED_TOKEN_FILE, "cli_unified_file")
+    } else {
+        (CLI_TOKEN_FILE, "cli_personal_file")
+    };
+    let tok_path = cli_dir.join(active_file);
+    atomic_write_0600(&tok_path, payload.as_bytes()).ok()?;
+    if acct.unified_oauth {
+        let _ = atomic_write_0600(&cli_dir.join(CLI_UNIFIED_SESSION_FILE), b"");
+    }
+
+    let mut cmd = Command::new(&canon_agy);
+    cmd.args(["usage", "--json"])
+        .current_dir(&temp_root)
+        .env("HOME", &temp_root)
+        .env("USERPROFILE", &temp_root)
+        .env("TMPDIR", &temp_root)
+        .env("GEMINI_HOME", &gemini_dir)
+        .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("NO_BROWSER", "1")
+        .env("AGY_UNIFIED_LOGIN", if acct.unified_oauth { "1" } else { "0" })
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(ref p) = proxy_opt {
+        cmd.env("HTTPS_PROXY", p)
+            .env("HTTP_PROXY", p)
+            .env("https_proxy", p)
+            .env("http_proxy", p);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(60));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let refreshed_raw = fs::read_to_string(&tok_path).ok()?;
+    let obs = parse_credential_json_str(&refreshed_raw, label, now_secs)?;
+    if !obs.access_token.is_empty() && obs.access_token != acct.access_token {
+        Some((obs.access_token, obs.expiry_timestamp.max(now_secs + 1800)))
+    } else {
+        None
+    }
+}
+
+fn verify_slot_tier_against_google(
+    store: &StateStore,
+    acct: &mut AntigravityStoredAccount,
+    allow_agy_token_refresh: bool,
+    now_secs: i64,
+) -> bool {
+    let mut dirty = false;
+    let token_seemingly_fresh = !acct.access_token.is_empty() && acct.expiry_timestamp > now_secs + 30;
+    let mut probe_res = if token_seemingly_fresh {
+        Some(probe_google_code_assist_tier_with_token(store, &acct.access_token))
+    } else {
+        None
+    };
+
+    let needs_refresh = matches!(probe_res, None | Some(Err(true)));
+    if needs_refresh && allow_agy_token_refresh && !acct.refresh_token.trim().is_empty() {
+        if let Some((new_access, new_exp)) =
+            refresh_account_access_token_via_isolated_agy(store, acct, now_secs)
+        {
+            acct.access_token = new_access;
+            acct.expiry_timestamp = new_exp;
+            acct.updated_at = now_secs;
+            dirty = true;
+            probe_res = Some(probe_google_code_assist_tier_with_token(
+                store,
+                &acct.access_token,
+            ));
+        }
+    }
+
+    if let Some(Ok((Some(tier), proj))) = probe_res {
+        if acct.plan_type.as_deref() != Some(tier.as_str()) {
+            acct.plan_type = Some(tier);
+            dirty = true;
+        }
+        if !acct.tier_verified {
+            acct.tier_verified = true;
+            dirty = true;
+        }
+        if let Some(p) = proj {
+            if acct.project_id.as_deref() != Some(p.as_str()) {
+                acct.project_id = Some(p);
+                dirty = true;
+            }
+        }
+    }
+    dirty
+}
+
 pub fn status(store: &StateStore) -> Result<Value> {
+    status_with_options(store, false)
+}
+
+pub fn status_with_options(store: &StateStore, online_refresh: bool) -> Result<Value> {
+    let _online_lock = if online_refresh {
+        store.lock("operation", None).ok()
+    } else {
+        None
+    };
     let now_secs = native::now() as i64;
     let home = &store.paths.home;
     let mut doc = load_vault_readonly(store);
     let live = observe_live_antigravity_readonly(home, now_secs);
-    let _ = auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs);
+    let mut vault_dirty = auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs);
+
+    for acct in &mut doc.accounts {
+        let should_probe = online_refresh
+            || (!acct.tier_verified
+                && !acct.access_token.is_empty()
+                && acct.expiry_timestamp > now_secs + 30);
+        if should_probe
+            && verify_slot_tier_against_google(store, acct, online_refresh, now_secs)
+        {
+            vault_dirty = true;
+        }
+    }
+    if vault_dirty && !doc.read_degraded {
+        let _ = save_vault(store, &doc);
+    }
 
     let matched_idx = live
         .as_ref()
@@ -1961,11 +2274,9 @@ pub fn status(store: &StateStore) -> Result<Value> {
     let clients = detect_all_clients(home, &doc.client_paths);
     let cockpit_total = count_cockpit_importable_accounts(home);
     let cockpit_root = locate_cockpit_root(home).map(|p| p.to_string_lossy().into_owned());
-    let cockpit_tiers = read_cockpit_cached_tiers_by_email(home);
 
     let resolve_plan_type = |acct: &AntigravityStoredAccount| -> Option<String> {
-        let normalized_stored = acct
-            .plan_type
+        acct.plan_type
             .as_deref()
             .map(str::trim)
             .filter(|s| {
@@ -1973,24 +2284,7 @@ pub fn status(store: &StateStore) -> Result<Value> {
                     && !s.eq_ignore_ascii_case("personal")
                     && !s.eq_ignore_ascii_case("unified")
             })
-            .map(normalize_antigravity_tier_badge);
-        let cached = cockpit_tiers
-            .get(&acct.email.trim().to_ascii_lowercase())
-            .cloned();
-        match (normalized_stored, cached) {
-            (Some(s), Some(c))
-                if (s == "ULTRA" && c == "ULTRA 5X")
-                    || (s == "PRO"
-                        && matches!(c.as_str(), "STANDARD" | "FREE" | "STARTER" | "ULTRA" | "ULTRA 5X"))
-                    || (matches!(s.as_str(), "STANDARD" | "FREE" | "STARTER")
-                        && matches!(c.as_str(), "PRO" | "ULTRA" | "ULTRA 5X")) =>
-            {
-                Some(c)
-            }
-            (Some(s), _) => Some(s),
-            (None, Some(c)) => Some(c),
-            (None, None) => None,
-        }
+            .map(normalize_antigravity_tier_badge)
     };
 
     let accounts_json: Vec<Value> = doc
@@ -2259,6 +2553,7 @@ pub fn save_or_update(
                 if let Some(plan) = inp.get("plan_type").and_then(Value::as_str) {
                     let t = plan.trim();
                     acct.plan_type = (!t.is_empty()).then(|| normalize_antigravity_tier_badge(t));
+                    acct.tier_verified = acct.plan_type.is_some();
                 }
                 acct.updated_at = now_secs;
                 save_vault(store, &doc)?;
@@ -2342,12 +2637,25 @@ pub fn save_or_update(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
 
+    let (live_probed_tier, live_probed_proj) =
+        match probe_google_code_assist_tier_with_token(store, &obs.access_token) {
+            Ok((tier, proj)) => (tier, proj),
+            Err(_) => (None, None),
+        };
+
     let (saved_id, saved_slot) = if let Some(idx) = existing_idx {
         let acct = &mut doc.accounts[idx];
         acct.email = email.clone();
         acct.access_token = obs.access_token;
         acct.refresh_token = obs.refresh_token;
         acct.expiry_timestamp = obs.expiry_timestamp;
+        if let Some(t) = live_probed_tier {
+            acct.plan_type = Some(t);
+            acct.tier_verified = true;
+        }
+        if live_probed_proj.is_some() {
+            acct.project_id = live_probed_proj;
+        }
         if obs.is_gcp_tos.is_some() {
             acct.is_gcp_tos = obs.is_gcp_tos;
         }
@@ -2379,13 +2687,14 @@ pub fn save_or_update(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
-            plan_type: None,
+            plan_type: live_probed_tier.clone(),
+            tier_verified: live_probed_tier.is_some(),
             access_token: obs.access_token,
             refresh_token: obs.refresh_token,
             expiry_timestamp: obs.expiry_timestamp,
             id_token: obs.id_token,
             granted_scopes: obs.granted_scopes,
-            project_id: None,
+            project_id: live_probed_proj,
             is_gcp_tos: obs.is_gcp_tos,
             unified_oauth: obs.unified_oauth,
             fingerprint: fp,
@@ -2549,6 +2858,7 @@ fn import_pasted_token_payload(
                 name: None,
                 notes,
                 plan_type,
+                tier_verified: false,
                 access_token: access,
                 refresh_token: rt.to_owned(),
                 expiry_timestamp: expiry,
@@ -3709,6 +4019,7 @@ pub fn switch_account(
                             name: None,
                             notes: None,
                             plan_type: None,
+                            tier_verified: false,
                             access_token: obs.access_token.clone(),
                             refresh_token: obs.refresh_token.clone(),
                             expiry_timestamp: obs.expiry_timestamp,
@@ -4172,6 +4483,7 @@ mod tests {
             name: None,
             notes: None,
             plan_type: None,
+            tier_verified: false,
             access_token: "ya29.a".into(),
             refresh_token: "1//a".into(),
             expiry_timestamp: 1_900_000_000,

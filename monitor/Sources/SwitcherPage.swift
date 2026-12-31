@@ -1185,8 +1185,9 @@ struct SwitcherPage: View {
         let totalProcs = monitor?.snapshot?.processes.count ?? 0
         let isManaged = monitor?.managedVpn.mode == .managed
         let guardPaused = store.isSavedGuardPaused
+        let pfArmed = monitor?.snapshot?.pfKernelStatus?.armed == true
         let bgFresh = store.backgroundError.isEmpty && (store.background.map { Date().timeIntervalSince1970 - $0.observed_at <= 35 } ?? false)
-        let guardHealthy = bgFresh && store.background?.services.first(where: { $0.id == "guard" })?.healthy == true
+        let guardHealthy = pfArmed || (bgFresh && store.background?.services.first(where: { $0.id == "guard" })?.healthy == true)
         let pfLabel = guardPaused ? "已暂停解除" : (monitor?.live == true && guardHealthy ? "保护就绪" : "待核对")
         let pfTint: Color = guardPaused ? p.amber : (monitor?.live == true && guardHealthy ? p.mint : p.amber)
         let proxyLabel = isManaged

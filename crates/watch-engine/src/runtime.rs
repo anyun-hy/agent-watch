@@ -665,7 +665,9 @@ pub(crate) fn dispatch_launch(
         Ok(OperationOutcome::CliExit(controller.launch_cli(desktop, &request.child_args)?))
     } else {
         let _operation = storage.lock("operation", None)?;
-        Ok(OperationOutcome::Receipt(controller.launch(desktop)?))
+        Ok(OperationOutcome::Receipt(
+            controller.launch_with_held_operation_lock(desktop)?,
+        ))
     }
 }
 pub(crate) fn native_desktop_for_request<R: agent_watch_runtime::commands::ReadRunner>(

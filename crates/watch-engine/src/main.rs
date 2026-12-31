@@ -331,7 +331,11 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 .map(Some)
         }
         ("account", Some("status")) if request.value("product") == Some("antigravity") => {
-            agent_watch_runtime::accounts::antigravity::status(&storage).map(Some)
+            agent_watch_runtime::accounts::antigravity::status_with_options(
+                &storage,
+                request.flag("online"),
+            )
+            .map(Some)
         }
         ("account", Some("status")) if request.value("product") == Some("chatgpt") =>
             agent_watch_runtime::accounts::chatgpt::status_with_login(&storage, runtime::runner()?.as_ref()).map(Some),

@@ -127,6 +127,9 @@ func cockpitHasUnmanagedProcesses(
     store: SwitcherStore,
     monitor: MonitorStore?
 ) -> Bool {
+    if store.isSavedGuardPaused {
+        return false
+    }
     if let channel = monitor?.channelState(for: product) {
         if channel.managedMemberCount > 0 && !channel.hasUnmanagedMembers {
             return false
@@ -512,6 +515,9 @@ struct UnifiedProductAccountCard: View {
         }
         if let sw = switchingSlotID ?? (product == .openAI ? store.switchingChatGPTSlot : nil) {
             return ("正在切换至 \(sw)…", p.blue)
+        }
+        if isDesktopRunning && store.isSavedGuardPaused {
+            return ("服务在线 · 保护已暂停", p.amber)
         }
         if isDesktopRunningUnprotected {
             return ("⚠ 未受控运行中", p.amber)
@@ -927,16 +933,7 @@ struct UnifiedProductAccountCard: View {
         Task { @MainActor in
             fastLaunchError = nil
             await ensureAccountSettingsReady(store)
-            let targetSlot: String? = {
-                if case .switchAndLaunch(_, let s, _) = req { return s }
-                return activeSlotInfo.slotID ?? accountState?.current ?? accountState?.selected
-            }()
-            if !hasUnmanagedRunningProcess,
-               store.canFastPathControlledLaunch(product: product, targetSlot: targetSlot, monitor: monitor) {
-                await executeFastPathLaunch(req)
-            } else {
-                launchRequest = req
-            }
+            launchRequest = req
         }
     }
 

@@ -3349,7 +3349,6 @@ final class SwitcherStore: ObservableObject {
     }
     func refreshBackground(maximumAge: TimeInterval = 0) async {
         if let request = backgroundRequest { await request.value; return }
-        guard !busy else { return }
         if maximumAge > 0, let background, backgroundError.isEmpty,
            (0..<maximumAge).contains(Date().timeIntervalSince1970 - background.observed_at) { return }
         let request = Task { await self.readBackground() }
@@ -4352,12 +4351,15 @@ final class SwitcherStore: ObservableObject {
         _ = await (claude, antigravity)
     }
 
-    func readAntigravityAccounts() async {
+    func readAntigravityAccounts(online: Bool = false) async {
         antigravityAccountRevision &+= 1
         let revision = antigravityAccountRevision
+        let cmdArgs = online
+            ? ["account", "status", "--product", "antigravity", "--online"]
+            : ["account", "status", "--product", "antigravity"]
         do {
             let data = try await Task.detached {
-                try SwitcherCommandRunner.run(["account", "status", "--product", "antigravity"])
+                try SwitcherCommandRunner.run(cmdArgs)
             }.value
             guard !Task.isCancelled, revision == antigravityAccountRevision else { return }
             consumeAntigravityAccounts(try JSONSerialization.jsonObject(with: data), bumpRevision: false)
