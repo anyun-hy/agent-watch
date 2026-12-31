@@ -448,7 +448,7 @@ pub fn compile_pf_anchors(spec: &PfKernelPolicySpec) -> Result<CompiledPfAnchors
     if let (Some(ref utun), Some(ref raw_peer)) = (&spec.vpn_utun, &spec.vpn_utun_peer_v4) {
         let peer = raw_peer.trim();
         tables.push(
-            "table <non_steerable_v4> const { 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255/32 }"
+            "table <non_steerable_v4> const { 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.19.248.0/21, 224.0.0.0/4, 255.255.255.255/32 }"
                 .to_string(),
         );
         nat_rules.push(format!(
@@ -955,10 +955,12 @@ mod tests {
         let dns_pos = compiled.nic_rules.find("port { 53, 853 }").unwrap();
         let ssh_pos = compiled.nic_rules.find("port = 22 no state").unwrap();
         let steer_pos = compiled.nic_rules.find("route-to (utun6 198.18.0.1)").unwrap();
-        let deny_pos = compiled.nic_rules.find("user { 501, 205 }\nblock drop out quick inet6 proto { tcp, udp }").unwrap();
+        let deny_pos = compiled.nic_rules.find("from any to any user { 501, 205 }").unwrap();
         assert!(dns_pos < ssh_pos);
         assert!(ssh_pos < steer_pos);
         assert!(steer_pos < deny_pos);
+        assert!(compiled.nic_rules.contains("10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.19.248.0/21"));
+        assert!(!compiled.nic_rules.contains("198.18.0.0"));
         assert!(compiled.nic_rules.contains("nat on utun6 inet from ! (utun6) to any -> (utun6)"));
         assert!(compiled.nic_rules.contains("pass out quick on utun6 all no state"));
         assert!(!compiled.nic_rules.contains("fc00::/7"));

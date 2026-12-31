@@ -1160,10 +1160,11 @@ impl LocalTunnelEnforcer {
             }
             let rev_key = (cmd.session_id.clone(), cmd.permit_generation, reason.clone());
             let already_severed = st.last_severed_revocation_key.as_ref() == Some(&rev_key);
-            st.last_severed_revocation_key = Some(rev_key);
-            Some((store, cmd.allowed_processes, already_severed))
+            st.last_severed_revocation_key = Some(rev_key.clone());
+            let already_frozen = st.frozen_processes.clone();
+            Some((store, cmd.allowed_processes, already_severed, rev_key, already_frozen))
         };
-        let Some((store, allowed_processes, already_severed)) = work else {
+        let Some((store, allowed_processes, already_severed, rev_key, already_frozen)) = work else {
             return;
         };
         let Ok(cfg) = (crate::config_store::ConfigStore {
@@ -1179,6 +1180,7 @@ impl LocalTunnelEnforcer {
         };
 
         let keep_windows = cfg.effective_pf_keep_windows_on_cutoff();
+        let mut retained_frozen = BTreeMap::new();
         let mut newly_frozen = BTreeMap::new();
         let mut all_live_suspended = keep_windows;
         if keep_windows {
@@ -1215,6 +1217,10 @@ impl LocalTunnelEnforcer {
                 }
             }
             for kern_id in target_identities {
+                if already_frozen.get(&kern_id.pid) == Some(&kern_id) {
+                    retained_frozen.insert(kern_id.pid, kern_id);
+                    continue;
+                }
                 match agent_watch_system::suspend_bound_process(&kern_id) {
                     agent_watch_system::BoundSignalResult::Sent => {
                         newly_frozen.insert(kern_id.pid, kern_id);
@@ -1228,7 +1234,15 @@ impl LocalTunnelEnforcer {
         }
 
         if let Ok(mut guard) = self.lock() {
+            let backend_active = guard.backend == NetworkBackendKind::PfKernel && guard.pf_broker_managed;
             if let Some(st) = guard.families.get_mut(family) {
+                if !backend_active || st.last_severed_revocation_key.as_ref() != Some(&rev_key) {
+                    for (_, kern_id) in newly_frozen {
+                        let _ = agent_watch_system::resume_bound_process(&kern_id);
+                    }
+                    st.thaw_all_frozen();
+                    return;
+                }
                 if severed > 0 {
                     st.terminated_flows_count = st.terminated_flows_count.saturating_add(severed);
                 }
@@ -1241,8 +1255,16 @@ impl LocalTunnelEnforcer {
                 }
                 if keep_windows {
                     for (pid, kern_id) in newly_frozen {
-                        st.frozen_processes.insert(pid, kern_id);
+                        retained_frozen.insert(pid, kern_id);
                     }
+                    for (old_pid, old_id) in std::mem::take(&mut st.frozen_processes) {
+                        if !retained_frozen.contains_key(&old_pid)
+                            && !agent_watch_system::is_process_definitely_dead(old_pid)
+                        {
+                            retained_frozen.insert(old_pid, old_id);
+                        }
+                    }
+                    st.frozen_processes = retained_frozen;
                     st.pf_suspended = all_live_suspended && !st.frozen_processes.is_empty();
                 } else {
                     st.thaw_all_frozen();
@@ -1260,9 +1282,6 @@ impl LocalTunnelEnforcer {
             Self::pf_sync_dirty_flag().store(true, std::sync::atomic::Ordering::Release);
             return;
         };
-        let current_route_utun = crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces()
-            .ok()
-            .and_then(|(u, _)| u);
         let maybe_sync = {
             let Ok(mut guard) = self.lock() else {
                 return;
@@ -1279,15 +1298,9 @@ impl LocalTunnelEnforcer {
             } else {
                 agent_watch_core::pf_policy::PfCutoffMode::HardCutoff
             };
-            let utun_matches = match (&guard.pf_vpn_utun, &current_route_utun) {
-                (Some(prev), Some(curr)) => prev == curr,
-                (None, Some(_)) if desired == agent_watch_core::pf_policy::PfCutoffMode::Permitted => false,
-                _ => true,
-            };
             if guard.pf_kernel_ready
                 && guard.pf_cutoff_mode == desired
                 && guard.pf_ai_cutoff_ips == targets
-                && utun_matches
             {
                 None
             } else {
