@@ -780,18 +780,7 @@ fn migrate_legacy_chatgpt_bundles_locked(store: &StateStore) {
     }
 }
 
-fn try_migrate_legacy_chatgpt_bundles(store: &StateStore) {
-    let legacy_root = legacy_bundles_root(store);
-    if store.guarded(&legacy_root).is_err() || !legacy_root.is_dir() {
-        return;
-    }
-    if let Ok(_op) = store.lock("operation", None) {
-        migrate_legacy_chatgpt_bundles_locked(store);
-    }
-}
-
 pub fn read_bundle_state(store: &StateStore) -> BundleState {
-    try_migrate_legacy_chatgpt_bundles(store);
     if let Some(st) = crate::encrypted_vault::read_blob_json::<BundleState>(store, BUNDLE_STATE_KEY)
         .ok()
         .flatten()
@@ -821,7 +810,6 @@ fn write_bundle_state(store: &StateStore, active_slot: Option<Slot>) -> Result<(
 }
 
 pub fn read_bundle_metadata(store: &StateStore, slot: Slot) -> Option<BundleMetadata> {
-    try_migrate_legacy_chatgpt_bundles(store);
     if let Some(meta) =
         crate::encrypted_vault::read_blob_json::<BundleMetadata>(store, &bundle_meta_key(slot))
             .ok()
@@ -841,7 +829,6 @@ pub fn read_bundle_metadata(store: &StateStore, slot: Slot) -> Option<BundleMeta
 }
 
 pub fn has_saved_bundle(store: &StateStore, slot: Slot) -> bool {
-    try_migrate_legacy_chatgpt_bundles(store);
     if crate::encrypted_vault::blob_exists(store, &bundle_capsule_key(slot)) {
         return true;
     }
@@ -2943,7 +2930,6 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
         rc_id: Option<String>,
     }
 
-    try_migrate_legacy_chatgpt_bundles(store);
     let bundle_state = read_bundle_state(store);
     let active_codex = active_codex_dir(store);
     let active_app = active_codex_app_support_dir(store);

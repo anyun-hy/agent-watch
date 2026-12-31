@@ -81,11 +81,27 @@ impl Paths {
 pub struct StateStore {
     pub paths: Paths,
 }
+fn held_locks_in_process() -> &'static std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
 pub struct OperationLock {
     _file: File,
+    tracked_path: PathBuf,
 }
 impl Drop for OperationLock {
     fn drop(&mut self) {
+        if let Ok(mut map) = held_locks_in_process().lock() {
+            if let Some(count) = map.get_mut(&self.tracked_path) {
+                if *count <= 1 {
+                    map.remove(&self.tracked_path);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
         // Forked OS helpers can briefly retain a duplicate of the descriptor.
         // Release this transaction's lock now, rather than waiting for the last
         // inherited descriptor to close after the owner has finished.
@@ -324,6 +340,11 @@ impl StateStore {
         self.initialize()?;
         let path = self.paths.base().join(format!("{name}.lock"));
         self.guarded(&path)?;
+        let tracked_path = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let held_by_current_process = held_locks_in_process()
+            .lock()
+            .map(|m| m.get(&tracked_path).copied().unwrap_or(0) > 0)
+            .unwrap_or(false);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -331,16 +352,21 @@ impl StateStore {
             .truncate(false)
             .mode(0o600)
             .custom_flags(NOFOLLOW)
-            .open(path)
+            .open(&path)
             .map_err(io_error)?;
-        let max_attempts = if matches!(
+        let (max_attempts, retry_sleep_ms) = if matches!(
             name,
             "events" | "traffic-events" | "diagnostic-events" | "receipts"
         ) || name.starts_with("session-guard")
         {
-            12usize
+            (12usize, 5u64)
+        } else if matches!(name, "operation" | "launch") && !held_by_current_process {
+            // Bounded cross-process backoff (up to 1.0s) absorbs short concurrent CLI/UI
+            // config or state mutations without spurious `busy` failures, while same-process
+            // re-acquisition fails immediately in 1 attempt.
+            (40usize, 25u64)
         } else {
-            1usize
+            (1usize, 5u64)
         };
         let mut attempt = 0usize;
         loop {
@@ -351,11 +377,18 @@ impl StateStore {
                     if attempt >= max_attempts {
                         return Err(CoreError::new("busy", "已有切换、修复或升级操作正在进行"));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    std::thread::sleep(std::time::Duration::from_millis(retry_sleep_ms));
                 }
                 Err(TryLockError::Error(error)) => return Err(io_error(error)),
             }
         }
+        if let Ok(mut map) = held_locks_in_process().lock() {
+            *map.entry(tracked_path.clone()).or_insert(0) += 1;
+        }
+        let guard_lock = OperationLock {
+            _file: file,
+            tracked_path,
+        };
         if name == "operation" {
             let agent_journal = self.paths.watch().join("agent-install-transaction.json");
             self.guarded(&agent_journal)?;
@@ -390,7 +423,7 @@ impl StateStore {
                 }
             }
         }
-        Ok(OperationLock { _file: file })
+        Ok(guard_lock)
     }
 }
 

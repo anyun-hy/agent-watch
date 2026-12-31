@@ -1180,9 +1180,12 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopRuntime
             if !(0.0..=MAX_IN_FLIGHT_PROBE_SPAN).contains(&(native::now() - round.observed_at)) {
                 return Err(CoreError::new("process_observation_stale", "出口采样跨度超时"));
             }
+            let loopback_unblocking_transition =
+                before["tag_entry_loopback_blocked"] == true
+                    || after["tag_entry_loopback_blocked"] == true;
             if config.value()? != latest.value()? || after["context_id"].as_str() != Some(context)
                 || before["network"] != after["network"]
-                || before["guard_listener"] != after["guard_listener"]
+                || (!loopback_unblocking_transition && before["guard_listener"] != after["guard_listener"])
                 || before["guard_identity_evidence"] != after["guard_identity_evidence"] {
                 return Err(CoreError::new("audit_context_changed", "出口采样期间环境变化"));
             }

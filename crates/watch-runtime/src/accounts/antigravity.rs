@@ -1905,19 +1905,7 @@ pub fn status(store: &StateStore) -> Result<Value> {
     let home = &store.paths.home;
     let mut doc = load_vault_readonly(store);
     let live = observe_live_antigravity_readonly(home, now_secs);
-
-    let mut preview_doc = doc.clone();
-    if auto_write_back_if_needed(&mut preview_doc, live.as_ref(), now_secs) {
-        if let Ok(_op) = store.lock("operation", None) {
-            let mut locked_doc = load_vault(store);
-            if auto_write_back_if_needed(&mut locked_doc, live.as_ref(), now_secs) {
-                let _ = save_vault(store, &locked_doc);
-            }
-            doc = locked_doc;
-        } else {
-            doc = preview_doc;
-        }
-    }
+    let _ = auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs);
 
     let matched_idx = live
         .as_ref()

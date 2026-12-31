@@ -1448,7 +1448,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     started: Instant::now(),
                     cli: None,
                 };
-                Controller::new(storage.clone()).launch(&mut desktop_runtime)
+                Controller::new(storage.clone()).launch_with_held_operation_lock(&mut desktop_runtime)
             })?;
             return Ok(Some(OperationOutcome::Receipt(res)));
         }

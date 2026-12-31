@@ -84,7 +84,8 @@ pub fn lookup_packaged_network_backend(
 
 /// Inspects the macOS IPv4 kernel routing table (`netstat -rn -f inet`) to identify:
 /// 1. The single authoritative route-bearing VPN `utunX` interface (rejecting multi-TUN collisions);
-/// 2. The active physical default-gateway LAN interface (e.g. `en0`).
+/// 2. The active physical default-gateway LAN interface (e.g. `en0`), falling back to hardware
+///    port / `ifconfig` discovery if a full-default TUN route obscures the underlying physical NIC.
 pub fn resolve_kernel_tunnel_and_lan_interfaces() -> Result<(Option<String>, Option<String>)> {
     let out = Command::new("/usr/sbin/netstat")
         .env_clear()
@@ -97,7 +98,113 @@ pub fn resolve_kernel_tunnel_and_lan_interfaces() -> Result<(Option<String>, Opt
         return Err(pf_err("pf_route_probe_failed", "读取内核 IPv4 路由表返回失败"));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_ipv4_routing_table(&text)
+    let (utun, lan) = parse_ipv4_routing_table(&text)?;
+    let resolved_lan = lan.or_else(detect_active_physical_lan_interface);
+    Ok((utun, resolved_lan))
+}
+
+fn is_physical_en_name(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("en") else {
+        return false;
+    };
+    !rest.is_empty() && rest.len() <= 2 && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn detect_active_physical_lan_interface() -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(hw_out) = Command::new("/usr/sbin/networksetup")
+        .env_clear()
+        .env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .arg("-listallhardwareports")
+        .output()
+    {
+        if hw_out.status.success() {
+            let hw_text = String::from_utf8_lossy(&hw_out.stdout);
+            let mut excluded_port = false;
+            for line in hw_text.lines() {
+                let trimmed = line.trim();
+                if let Some(port_name) = trimmed.strip_prefix("Hardware Port:") {
+                    let lower = port_name.trim().to_ascii_lowercase();
+                    excluded_port = lower.contains("bridge")
+                        || lower.contains("vpn")
+                        || lower.contains("tailscale")
+                        || lower.contains("vlan")
+                        || lower.contains("loopback");
+                } else if let Some(dev_raw) = trimmed.strip_prefix("Device:") {
+                    let dev = dev_raw.trim();
+                    if !excluded_port
+                        && is_physical_en_name(dev)
+                        && valid_pf_lan_interface_name(dev)
+                        && !candidates.iter().any(|c| c == dev)
+                    {
+                        candidates.push(dev.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(if_out) = Command::new("/sbin/ifconfig")
+        .env_clear()
+        .env("PATH", "/sbin:/usr/sbin:/bin:/usr/bin")
+        .env("LC_ALL", "C")
+        .output()
+    {
+        if if_out.status.success() {
+            let if_text = String::from_utf8_lossy(&if_out.stdout);
+            let mut active_set = BTreeSet::new();
+            let mut all_en = Vec::new();
+            let mut current_dev: Option<String> = None;
+            let mut current_active = false;
+            let mut current_has_ipv4 = false;
+            let flush = |dev: &Option<String>,
+                         active: bool,
+                         has_v4: bool,
+                         active_out: &mut BTreeSet<String>| {
+                if let Some(ref d) = dev {
+                    if active || has_v4 {
+                        active_out.insert(d.clone());
+                    }
+                }
+            };
+            for line in if_text.lines() {
+                if !line.starts_with('\t') && !line.starts_with(' ') {
+                    flush(&current_dev, current_active, current_has_ipv4, &mut active_set);
+                    current_active = false;
+                    current_has_ipv4 = false;
+                    current_dev = line
+                        .split_once(':')
+                        .map(|(name, _)| name.trim())
+                        .filter(|name| {
+                            is_physical_en_name(name) && valid_pf_lan_interface_name(name)
+                        })
+                        .map(str::to_string);
+                    if let Some(ref d) = current_dev {
+                        if !all_en.iter().any(|c| c == d) {
+                            all_en.push(d.clone());
+                        }
+                    }
+                } else if current_dev.is_some() {
+                    let trimmed = line.trim();
+                    if trimmed == "status: active" {
+                        current_active = true;
+                    } else if trimmed.starts_with("inet ") {
+                        current_has_ipv4 = true;
+                    }
+                }
+            }
+            flush(&current_dev, current_active, current_has_ipv4, &mut active_set);
+            if candidates.is_empty() {
+                candidates = all_en;
+            }
+            if let Some(active_hw) = candidates.iter().find(|c| active_set.contains(*c)) {
+                return Some(active_hw.clone());
+            }
+        }
+    }
+
+    candidates.into_iter().next()
 }
 
 pub fn parse_ipv4_routing_table(text: &str) -> Result<(Option<String>, Option<String>)> {
@@ -499,11 +606,15 @@ fn resolve_effective_pf_target_state(
             Ok((utun, lan)) => Ok((Some(utun), lan, PfCutoffMode::Permitted, true, None)),
             Err(err) if strict_require_tunnel_when_permitted => Err(err),
             Err(err) => {
-                let (maybe_utun, lan) = routes.unwrap_or((None, None));
+                // Keep 005.watchpanel.nic locked on the physical NIC (claude-switcher model:
+                // 0 direct fallback on en*) while leaving 000.watchpanel.cutoff Permitted so
+                // lo0 (:7890) and utun* are never cut off for normal user apps or daemon probes.
+                let (maybe_utun, lan) =
+                    routes.unwrap_or_else(|_| (None, detect_active_physical_lan_interface()));
                 Ok((
                     maybe_utun,
                     lan,
-                    PfCutoffMode::HardCutoff,
+                    PfCutoffMode::Permitted,
                     false,
                     Some(err.code),
                 ))

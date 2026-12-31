@@ -17,7 +17,7 @@ use std::time::Duration;
 
 pub const VERSION: &str = match option_env!("APP_VERSION") {
     Some(v) => v,
-    None => "5.2.1",
+    None => "5.2.2",
 };
 pub const MONITORED: [&str; 5] = [
     "claude",

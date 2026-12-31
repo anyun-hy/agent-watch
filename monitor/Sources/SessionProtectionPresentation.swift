@@ -36,7 +36,7 @@ struct SessionProtectionEvidence {
             : nil
         return .init(
             session: session,
-            observedAt: (session.state == "idle" || session.state == "missing" || session.state == "pending" || session.state == "unmanaged") ? receipt.observed_at : (session.sampled_at ?? 0),
+            observedAt: (session.state == "idle" || session.state == "missing" || session.state == "pending" || session.state == "unmanaged" || session.phase == "ended") ? receipt.observed_at : (session.sampled_at ?? 0),
             backendReady: backendReady,
             product: product,
             readError: error,

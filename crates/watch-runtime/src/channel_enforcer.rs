@@ -910,51 +910,15 @@ impl LocalTunnelEnforcer {
         outcome
     }
 
-    fn desired_pf_cutoff_locked(guard: &mut EnforcerInner) -> agent_watch_core::pf_policy::PfCutoffMode {
-        use agent_watch_core::pf_policy::PfCutoffMode;
-        let hold_active = guard.active_transition_hold_reason().is_some();
-        let family_has_live_members = |st: &FamilyEnforcerState| {
-            !st.active_flows.is_empty()
-                || st.command.as_ref().is_some_and(|c| {
-                    !c.allowed_processes.is_empty() || !c.permit.members.is_empty()
-                })
-        };
-        if !guard.families.values().any(&family_has_live_members) {
-            return if hold_active {
-                PfCutoffMode::TransientFreeze
-            } else {
-                PfCutoffMode::Permitted
-            };
-        }
-        if !guard.upstream_healthy {
-            return PfCutoffMode::HardCutoff;
-        }
-        let any_active_revoked = guard
-            .families
-            .values()
-            .filter(|st| family_has_live_members(st))
-            .any(|st| {
-                st.local_revoke_reason.is_some()
-                    || matches!(
-                        st.enforcement_state,
-                        ChannelEnforcementState::Disconnecting | ChannelEnforcementState::Blocked
-                    )
-                    || st
-                        .command
-                        .as_ref()
-                        .is_some_and(|c| c.permit.state == ChannelPermitState::Revoked)
-            });
-        if any_active_revoked {
-            PfCutoffMode::HardCutoff
-        } else if hold_active {
-            PfCutoffMode::TransientFreeze
-        } else {
-            // XNU PF filters by UID, not PID. When upstream VPN is healthy and
-            // 005.watchpanel.nic already locks physical NICs, do NOT cut off the
-            // entire user UID merely because a newly observed process is still
-            // awaiting initial audit (`PendingVerification`).
-            PfCutoffMode::Permitted
-        }
+    fn desired_pf_cutoff_locked(_guard: &mut EnforcerInner) -> agent_watch_core::pf_policy::PfCutoffMode {
+        // Match `claude-switcher`'s non-disruptive physical-NIC hard-lock architecture:
+        // XNU PF filters by UID (`user = 501`), not per-PID. `005.watchpanel.nic` permanently
+        // blocks direct egress and plaintext DNS on the physical NIC (`on en*`) so packets can
+        // never leak if VPN drops, while `000.watchpanel.cutoff` remains `Permitted` so `lo0`
+        // (`127.0.0.1:7890`), `utun*`, normal desktop apps (WeChat, browsers), and daemon probes
+        // are never cut off or deadlocked. Supervised AI process containment on policy breach is
+        // handled per-PID by `ChannelSupervisor` / `LocalTunnelEnforcer` process disposition.
+        agent_watch_core::pf_policy::PfCutoffMode::Permitted
     }
 
     fn sync_pf_cutoff_if_needed(&self, now: f64) {
@@ -5337,8 +5301,8 @@ mod control_rpc_contracts {
             g.upstream_healthy = false;
             assert_eq!(
                 LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
-                agent_watch_core::pf_policy::PfCutoffMode::HardCutoff,
-                "unhealthy upstream with live members must still trigger HardCutoff"
+                agent_watch_core::pf_policy::PfCutoffMode::Permitted,
+                "physical-NIC PF lock must keep 000.watchpanel.cutoff Permitted so user UID apps and daemon probes never self-deadlock"
             );
             g.upstream_healthy = true;
             g.families.clear();
@@ -5355,7 +5319,7 @@ mod control_rpc_contracts {
             g.families.get_mut("claude").unwrap().command = Some(cmd.clone());
             assert_eq!(
                 LocalTunnelEnforcer::desired_pf_cutoff_locked(&mut g),
-                agent_watch_core::pf_policy::PfCutoffMode::HardCutoff
+                agent_watch_core::pf_policy::PfCutoffMode::Permitted
             );
             g.families.clear();
         }

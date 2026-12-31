@@ -749,7 +749,7 @@ pub fn status(session: &Session, now: f64, running: Option<bool>) -> Value {
         .as_ref()
         .is_some_and(|v| (0.0..=10.0).contains(&(now - v.observed_at)));
     let state = if session.state == Phase::Ended {
-        if running == Some(false) {
+        if running != Some(true) {
             "idle"
         } else {
             "unknown"

@@ -1332,12 +1332,18 @@ struct SwitcherPage: View {
         let unmanagedRunning = heroHasUnmanagedProcesses(for: product)
         let controlledDesktopRunning = desktopRunning && !unmanagedRunning
 
+        let isGlobalGuardPaused = session.title == "后台守护已暂停"
+            || channel?.reason_code == "guard_disabled"
+
         let protectionBadge: (text: String, color: Color) = {
             if unmanagedRunning {
                 return ("未受控运行", p.amber)
             }
             if controlledDesktopRunning {
                 return (channel?.protectionScopeLabel ?? "PF 原生受控运行中", p.mint)
+            }
+            if isGlobalGuardPaused {
+                return (channel?.protectionScopeLabel ?? "PF 内核守护待命", p.secondary)
             }
             return (channel?.protectionScopeLabel ?? session.title, sessionGuardTint(session))
         }()
@@ -1410,7 +1416,7 @@ struct SwitcherPage: View {
                         }
                     }
 
-                    if session.tone == "danger" || session.tone == "warning" {
+                    if session.tone == "danger" || (session.tone == "warning" && !isGlobalGuardPaused) {
                         Text(tr(session.detail))
                             .font(WatchTypography.small)
                             .foregroundStyle(session.tone == "danger" ? p.red : p.amber)

@@ -1,11 +1,12 @@
 //! Anchor evaluation order inside `/etc/pf.conf` (`anchor "com.apple/*"` alphabetical):
-//! 1. `com.apple/000.watchpanel.cutoff` — Tunnel and loopback-proxy gate for `target_uid`
-//!    (`Permitted` = empty, `TransientFreeze` = silent drop, `HardCutoff` = `RST` + `ICMP`/`ICMPv6`).
-//! 2. `com.apple/005.watchpanel.nic` — Stateless default-deny non-tunnel whitelist:
-//!    allows only `lo0` and (when `Permitted`) the single verified `$vpn_utun`, blocks non-root
-//!    plaintext DNS/DoT/mDNS above all LAN rules, optionally permits surgical L2-subnet SSH (`:22`)
-//!    or subnet dev traffic, and drops all remaining non-tunnel TCP/UDP/ICMP egress for `target_uid`
-//!    and `_locationd` (`205`).
+//! 1. `com.apple/000.watchpanel.cutoff` — Optional emergency cutoff gate (kept empty / `Permitted`
+//!    in steady-state `PfKernel` supervision so `target_uid` traffic on `lo0` and `utun*` is never disrupted).
+//! 2. `com.apple/005.watchpanel.nic` — Stateless physical-NIC (`on en*`) fail-closed lock:
+//!    explicitly allows `lo0` and verified `$vpn_utun`, blocks non-root plaintext DNS/DoT/mDNS on the
+//!    physical NIC above all LAN rules, optionally permits surgical L2-subnet SSH (`:22`) or subnet dev
+//!    traffic on `$lan_if`, and drops all remaining physical-NIC TCP/UDP/ICMP egress for `target_uid`
+//!    and `_locationd` (`205`) so non-VPN fallback is impossible while `lo0`, `utun*`, and local
+//!    container bridges stay 100% unobstructed.
 
 use crate::error::{CoreError, Result};
 use serde::{Deserialize, Serialize};
@@ -412,27 +413,33 @@ pub fn compile_pf_anchors(spec: &PfKernelPolicySpec) -> Result<CompiledPfAnchors
         trusted_interfaces.push(format!("pass out quick on {utun} all no state"));
     }
 
+    let if_scope = spec
+        .lan_interface
+        .as_deref()
+        .map(|lan_if| format!("on {lan_if} "))
+        .unwrap_or_default();
+
     let mut non_root_dns_blocks = vec![
-        "block drop out quick inet proto { tcp, udp } from any to any port { 53, 853 } user != 0"
-            .to_string(),
-        "block drop out quick inet6 proto { tcp, udp } from any to any port { 53, 853 } user != 0"
-            .to_string(),
+        format!(
+            "block drop out quick {if_scope}inet proto {{ tcp, udp }} from any to any port {{ 53, 853 }} user != 0"
+        ),
+        format!(
+            "block drop out quick {if_scope}inet6 proto {{ tcp, udp }} from any to any port {{ 53, 853 }} user != 0"
+        ),
     ];
     if spec.lan_policy == PfLanPolicy::StrictClosed {
-        non_root_dns_blocks.push(
-            "block drop out quick inet proto { tcp, udp } from any to any port = 5353 user != 0"
-                .to_string(),
-        );
-        non_root_dns_blocks.push(
-            "block drop out quick inet6 proto { tcp, udp } from any to any port = 5353 user != 0"
-                .to_string(),
-        );
-    } else {
         non_root_dns_blocks.push(format!(
-            "block drop out quick inet proto {{ tcp, udp }} from any to any port = 5353 user {{ {uid}, {MACOS_LOCATIOND_UID} }}"
+            "block drop out quick {if_scope}inet proto {{ tcp, udp }} from any to any port = 5353 user != 0"
         ));
         non_root_dns_blocks.push(format!(
-            "block drop out quick inet6 proto {{ tcp, udp }} from any to any port = 5353 user {{ {uid}, {MACOS_LOCATIOND_UID} }}"
+            "block drop out quick {if_scope}inet6 proto {{ tcp, udp }} from any to any port = 5353 user != 0"
+        ));
+    } else {
+        non_root_dns_blocks.push(format!(
+            "block drop out quick {if_scope}inet proto {{ tcp, udp }} from any to any port = 5353 user {{ {uid}, {MACOS_LOCATIOND_UID} }}"
+        ));
+        non_root_dns_blocks.push(format!(
+            "block drop out quick {if_scope}inet6 proto {{ tcp, udp }} from any to any port = 5353 user {{ {uid}, {MACOS_LOCATIOND_UID} }}"
         ));
     }
 
@@ -461,60 +468,61 @@ pub fn compile_pf_anchors(spec: &PfKernelPolicySpec) -> Result<CompiledPfAnchors
         };
         if let Some(port) = entry.port {
             lan_passes.push(format!(
-                "pass out quick inet {proto_clause} from any to {cidr} port = {port} no state"
+                "pass out quick {if_scope}inet {proto_clause} from any to {cidr} port = {port} no state"
             ));
         } else {
             lan_passes.push(format!(
-                "pass out quick inet {proto_clause} from any to {cidr} no state"
+                "pass out quick {if_scope}inet {proto_clause} from any to {cidr} no state"
             ));
         }
     }
-    if spec.lan_policy == PfLanPolicy::StrictClosed {
-        lan_passes.push(
-            "pass out quick inet6 proto ipv6-icmp from any to <lan_v6> no state".to_string(),
-        );
-    } else if let Some(ref lan_if) = spec.lan_interface {
+    if let Some(ref lan_if) = spec.lan_interface {
         lan_passes.push(format!(
             "pass out quick on {lan_if} inet6 proto ipv6-icmp from any to <lan_v6> no state"
         ));
+    } else if spec.lan_policy == PfLanPolicy::StrictClosed {
+        lan_passes.push(
+            "pass out quick inet6 proto ipv6-icmp from any to <lan_v6> no state".to_string(),
+        );
     }
 
     let mut egress_blocks = if let Some(exempt_gid) = spec.exempt_gid {
         vec![
             format!(
-                "block drop out quick inet proto {{ tcp, udp }} from any to any user = {} group != {}",
+                "block drop out quick {if_scope}inet proto {{ tcp, udp }} from any to any user = {} group != {}",
                 spec.target_uid, exempt_gid
             ),
             format!(
-                "block drop out quick inet6 proto {{ tcp, udp }} from any to any user = {} group != {}",
+                "block drop out quick {if_scope}inet6 proto {{ tcp, udp }} from any to any user = {} group != {}",
                 spec.target_uid, exempt_gid
             ),
             format!(
-                "block drop out quick inet proto {{ tcp, udp }} from any to any user = {}",
+                "block drop out quick {if_scope}inet proto {{ tcp, udp }} from any to any user = {}",
                 MACOS_LOCATIOND_UID
             ),
             format!(
-                "block drop out quick inet6 proto {{ tcp, udp }} from any to any user = {}",
+                "block drop out quick {if_scope}inet6 proto {{ tcp, udp }} from any to any user = {}",
                 MACOS_LOCATIOND_UID
             ),
         ]
     } else {
         vec![
             format!(
-                "block drop out quick inet proto {{ tcp, udp }} from any to any user {{ {}, {} }}",
+                "block drop out quick {if_scope}inet proto {{ tcp, udp }} from any to any user {{ {}, {} }}",
                 spec.target_uid, MACOS_LOCATIOND_UID
             ),
             format!(
-                "block drop out quick inet6 proto {{ tcp, udp }} from any to any user {{ {}, {} }}",
+                "block drop out quick {if_scope}inet6 proto {{ tcp, udp }} from any to any user {{ {}, {} }}",
                 spec.target_uid, MACOS_LOCATIOND_UID
             ),
         ]
     };
-    egress_blocks.push(
-        "block drop out quick inet proto icmp from any to any icmp-type echoreq".to_string(),
-    );
-    egress_blocks
-        .push("block drop out quick inet6 proto ipv6-icmp from any to ! <lan_v6>".to_string());
+    egress_blocks.push(format!(
+        "block drop out quick {if_scope}inet proto icmp from any to any icmp-type echoreq"
+    ));
+    egress_blocks.push(format!(
+        "block drop out quick {if_scope}inet6 proto ipv6-icmp from any to ! <lan_v6>"
+    ));
 
     let nic = OrderedNicRuleset {
         tables,
@@ -656,16 +664,22 @@ pub fn verify_kernel_anchor_output(
         return Err("pf_nic_loopback_rule_missing");
     }
 
+    let if_scope = spec
+        .lan_interface
+        .as_deref()
+        .map(|lan_if| format!("on {lan_if} "))
+        .unwrap_or_default();
+    let custom_pass_prefix = format!("pass out quick {if_scope}inet proto ");
+
     // Reject any wildcard/unscoped pass rule in the NIC anchor that omits an interface or
     // broadens beyond the compiled explicit rules (e.g. `pass out quick all`, `pass quick on en0 all`).
     for line in &nic_lines {
-        if line.starts_with("pass ")
-            && *line != "pass quick on lo0 all no state"
-            && !line.starts_with("pass out quick on utun")
-            && !line.starts_with("pass out quick on ")
-            && !line.starts_with("pass out quick inet proto ")
-            && !line.starts_with("pass out quick inet6 ")
-        {
+        let allowed_pass = *line == "pass quick on lo0 all no state"
+            || line.starts_with("pass out quick on utun")
+            || (line.starts_with("pass out quick on ") && line.contains(":network)"))
+            || (line.starts_with(&custom_pass_prefix) && line.contains(" from any to "))
+            || (line.starts_with("pass out quick ") && line.ends_with("inet6 proto ipv6-icmp from any to <lan_v6> no state"));
+        if line.starts_with("pass ") && !allowed_pass {
             return Err("pf_nic_unexpected_pass_rule");
         }
     }
@@ -690,49 +704,49 @@ pub fn verify_kernel_anchor_output(
     }
 
     let required_dns_v4 = [
-        "block drop out quick inet proto udp from any to any port = 53 user != 0",
-        "block drop out quick inet proto tcp from any to any port = 53 user != 0",
-        "block drop out quick inet proto tcp from any to any port = 853 user != 0",
-        "block drop out quick inet proto udp from any to any port = 853 user != 0",
+        format!("block drop out quick {if_scope}inet proto udp from any to any port = 53 user != 0"),
+        format!("block drop out quick {if_scope}inet proto tcp from any to any port = 53 user != 0"),
+        format!("block drop out quick {if_scope}inet proto tcp from any to any port = 853 user != 0"),
+        format!("block drop out quick {if_scope}inet proto udp from any to any port = 853 user != 0"),
     ];
     let required_dns_v6 = [
-        "block drop out quick inet6 proto udp from any to any port = 53 user != 0",
-        "block drop out quick inet6 proto tcp from any to any port = 53 user != 0",
-        "block drop out quick inet6 proto tcp from any to any port = 853 user != 0",
-        "block drop out quick inet6 proto udp from any to any port = 853 user != 0",
+        format!("block drop out quick {if_scope}inet6 proto udp from any to any port = 53 user != 0"),
+        format!("block drop out quick {if_scope}inet6 proto tcp from any to any port = 53 user != 0"),
+        format!("block drop out quick {if_scope}inet6 proto tcp from any to any port = 853 user != 0"),
+        format!("block drop out quick {if_scope}inet6 proto udp from any to any port = 853 user != 0"),
     ];
     let mut max_dns_idx: usize = 0;
-    for rule in required_dns_v4 {
+    for rule in &required_dns_v4 {
         let Some(idx) = exact_pos(rule) else {
             return Err("pf_nic_dns_v4_lock_missing");
         };
         max_dns_idx = max_dns_idx.max(idx);
     }
-    for rule in required_dns_v6 {
+    for rule in &required_dns_v6 {
         let Some(idx) = exact_pos(rule) else {
             return Err("pf_nic_dns_v6_lock_missing");
         };
         max_dns_idx = max_dns_idx.max(idx);
     }
     let strict_mdns_v4 = [
-        "block drop out quick inet proto udp from any to any port = 5353 user != 0".to_string(),
-        "block drop out quick inet proto tcp from any to any port = 5353 user != 0".to_string(),
+        format!("block drop out quick {if_scope}inet proto udp from any to any port = 5353 user != 0"),
+        format!("block drop out quick {if_scope}inet proto tcp from any to any port = 5353 user != 0"),
     ];
     let scoped_mdns_v4 = [
-        format!("block drop out quick inet proto udp from any to any port = 5353 user = {uid}"),
-        format!("block drop out quick inet proto tcp from any to any port = 5353 user = {uid}"),
-        format!("block drop out quick inet proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
-        format!("block drop out quick inet proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+        format!("block drop out quick {if_scope}inet proto udp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick {if_scope}inet proto tcp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick {if_scope}inet proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+        format!("block drop out quick {if_scope}inet proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
     ];
     let strict_mdns_v6 = [
-        "block drop out quick inet6 proto udp from any to any port = 5353 user != 0".to_string(),
-        "block drop out quick inet6 proto tcp from any to any port = 5353 user != 0".to_string(),
+        format!("block drop out quick {if_scope}inet6 proto udp from any to any port = 5353 user != 0"),
+        format!("block drop out quick {if_scope}inet6 proto tcp from any to any port = 5353 user != 0"),
     ];
     let scoped_mdns_v6 = [
-        format!("block drop out quick inet6 proto udp from any to any port = 5353 user = {uid}"),
-        format!("block drop out quick inet6 proto tcp from any to any port = 5353 user = {uid}"),
-        format!("block drop out quick inet6 proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
-        format!("block drop out quick inet6 proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+        format!("block drop out quick {if_scope}inet6 proto udp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick {if_scope}inet6 proto tcp from any to any port = 5353 user = {uid}"),
+        format!("block drop out quick {if_scope}inet6 proto udp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
+        format!("block drop out quick {if_scope}inet6 proto tcp from any to any port = 5353 user = {MACOS_LOCATIOND_UID}"),
     ];
     let (expected_mdns_v4, alt_mdns_v4): (&[String], &[String]) =
         if spec.lan_policy == PfLanPolicy::StrictClosed {
@@ -778,12 +792,7 @@ pub fn verify_kernel_anchor_output(
     let actual_iface_lan_passes: Vec<&str> = nic_lines
         .iter()
         .copied()
-        .filter(|l| {
-            l.starts_with("pass out quick on ")
-                && !l.contains(" on lo0 ")
-                && !l.starts_with("pass out quick on utun")
-                && !l.contains(" to <lan_v6>")
-        })
+        .filter(|l| l.starts_with("pass out quick on ") && l.contains(":network)"))
         .collect();
     match (&spec.lan_interface, spec.lan_policy) {
         (Some(lan_if), PfLanPolicy::SshOnly) => {
@@ -825,25 +834,27 @@ pub fn verify_kernel_anchor_output(
             .unwrap_or_default();
         for proto in protos {
             expected_custom.insert(format!(
-                "pass out quick inet proto {proto} from any to {cidr}{port_suffix} no state"
+                "pass out quick {if_scope}inet proto {proto} from any to {cidr}{port_suffix} no state"
             ));
         }
     }
     let actual_custom: std::collections::BTreeSet<String> = nic_lines
         .iter()
-        .filter(|l| l.starts_with("pass out quick inet "))
+        .filter(|l| l.starts_with(&custom_pass_prefix) && l.contains(" from any to "))
         .map(|l| (*l).to_string())
         .collect();
     if actual_custom != expected_custom {
         return Err("pf_nic_custom_lan_mismatch");
     }
 
-    let expected_lan_v6_rule: Option<String> = if spec.lan_policy == PfLanPolicy::StrictClosed {
+    let expected_lan_v6_rule: Option<String> = if let Some(ref lan_if) = spec.lan_interface {
+        Some(format!(
+            "pass out quick on {lan_if} inet6 proto ipv6-icmp from any to <lan_v6> no state"
+        ))
+    } else if spec.lan_policy == PfLanPolicy::StrictClosed {
         Some("pass out quick inet6 proto ipv6-icmp from any to <lan_v6> no state".into())
     } else {
-        spec.lan_interface.as_ref().map(|lan_if| {
-            format!("pass out quick on {lan_if} inet6 proto ipv6-icmp from any to <lan_v6> no state")
-        })
+        None
     };
     if let Some(ref rule) = expected_lan_v6_rule {
         if !nic_lines.iter().any(|l| *l == rule.as_str()) {
@@ -857,17 +868,17 @@ pub fn verify_kernel_anchor_output(
         for proto in ["tcp", "udp"] {
             let uid_rule = if let Some(gid) = spec.exempt_gid {
                 format!(
-                    "block drop out quick {fam} proto {proto} all user = {} group != {}",
+                    "block drop out quick {if_scope}{fam} proto {proto} all user = {} group != {}",
                     spec.target_uid, gid
                 )
             } else {
                 format!(
-                    "block drop out quick {fam} proto {proto} all user = {}",
+                    "block drop out quick {if_scope}{fam} proto {proto} all user = {}",
                     spec.target_uid
                 )
             };
             let loc_rule = format!(
-                "block drop out quick {fam} proto {proto} all user = {}",
+                "block drop out quick {if_scope}{fam} proto {proto} all user = {}",
                 MACOS_LOCATIOND_UID
             );
             if !nic_lines.iter().any(|l| *l == uid_rule) {
@@ -878,9 +889,11 @@ pub fn verify_kernel_anchor_output(
             }
         }
     }
-    if exact_pos("block drop out quick inet proto icmp all icmp-type echoreq").is_none()
-        || exact_pos("block drop out quick inet6 proto ipv6-icmp from any to ! <lan_v6>").is_none()
-    {
+    let icmp_v4_rule =
+        format!("block drop out quick {if_scope}inet proto icmp all icmp-type echoreq");
+    let icmp_v6_rule =
+        format!("block drop out quick {if_scope}inet6 proto ipv6-icmp from any to ! <lan_v6>");
+    if exact_pos(&icmp_v4_rule).is_none() || exact_pos(&icmp_v6_rule).is_none() {
         return Err("pf_nic_icmp_lock_missing");
     }
     Ok(())
@@ -908,6 +921,8 @@ mod tests {
         let ssh_pos = compiled.nic_rules.find("port = 22 no state").unwrap();
         assert!(dns_pos < ssh_pos);
         assert!(compiled.nic_rules.contains("pass out quick on utun6 all no state"));
+        assert!(compiled.nic_rules.contains("block drop out quick on en0 inet proto { tcp, udp } from any to any port { 53, 853 } user != 0"));
+        assert!(compiled.nic_rules.contains("block drop out quick on en0 inet proto { tcp, udp } from any to any user { 501, 205 }"));
         assert!(!compiled.nic_rules.contains("fc00::/7"));
         assert!(!compiled.nic_rules.contains("ff00::/8"));
         assert!(!compiled.nic_rules.contains("keep state"));

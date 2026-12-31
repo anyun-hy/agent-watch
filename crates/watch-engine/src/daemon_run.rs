@@ -2756,10 +2756,11 @@ fn wait_for_sampling_event(watcher: &mut NetworkEventWatcher, mut frames: Option
             && requested.is_none()
             && revision == *last_revision
             && last_collector_request
-                .is_some_and(|at| at.elapsed() < agent_watch_runtime::daemon::NETWORK_INTERVAL)
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(6))
         {
             // Inventory-only tick: skip spawning `watch-native-collector.zsh` (`netstat` + 2x `ps`)
-            // until the 10s `NETWORK_INTERVAL` or an explicit route/config/wake event.
+            // until 6s have elapsed (keeping a 9s cushion inside `native_listener`'s 15s MAX_AGE)
+            // or an explicit route/config/wake event arrives.
             break;
         }
         let demand = change || (expired && requested.is_none() && revision == *last_revision);

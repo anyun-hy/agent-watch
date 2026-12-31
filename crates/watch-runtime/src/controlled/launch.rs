@@ -31,6 +31,12 @@ impl Controller {
             return Err(CoreError::new("invalid_target_entry", "CLI必须使用带生命周期的共享入口"));
         }
         let _operation = self.storage.lock("operation", None)?;
+        self.launch_with_held_operation_lock(system)
+    }
+    pub fn launch_with_held_operation_lock<S: DesktopSystem>(&self, system: &mut S) -> Result<Value> {
+        if system.launch_target().cli() {
+            return Err(CoreError::new("invalid_target_entry", "CLI必须使用带生命周期的共享入口"));
+        }
         let _launch = self.storage.lock("launch", None)?;
         self.launch_observation(system, None)
     }
@@ -77,6 +83,16 @@ impl Controller {
             return Err(CoreError::new("invalid_target_entry", "CLI必须使用带生命周期的共享入口"));
         }
         let _operation = self.storage.lock("operation", None)?;
+        self.launch_for_claude_slot_with_held_operation_lock(system, claude_slot)
+    }
+    pub fn launch_for_claude_slot_with_held_operation_lock<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        claude_slot: Option<&str>,
+    ) -> Result<Value> {
+        if system.launch_target().cli() {
+            return Err(CoreError::new("invalid_target_entry", "CLI必须使用带生命周期的共享入口"));
+        }
         let _launch = self.storage.lock("launch", None)?;
         system.set_claude_slot_override(claude_slot);
         let result = self.launch_observation_inner(system, None, claude_slot);

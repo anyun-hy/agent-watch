@@ -2533,6 +2533,11 @@ struct MandatoryLaunchPreflightSheet: View {
         } else {
             slotCheck = nil
         }
+        if allGatesPassed,
+           let err = actionError,
+           err.contains("已有切换、修复或升级操作正在进行") {
+            actionError = nil
+        }
         checking = false
     }
 
