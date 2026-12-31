@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Settings Auto-Sync Helper (Zero `hasUnsavedSettings` Button Lockout!)
 
@@ -398,6 +399,7 @@ struct UnifiedProductAccountCard: View {
     @State private var resettingCLISlotID: String?
     @State private var showHealthSheet = false
     @State private var showConfigSheet = false
+    @State private var chatGPTImportPreferredSlot: String?
     @State private var openConfigAfterHealthDismiss = false
     @State private var savingSlotID: String?
     @State private var switchingSlotID: String?
@@ -672,61 +674,7 @@ struct UnifiedProductAccountCard: View {
                         }
 
                         // Compact "+" add-account card: strictly appends to a new empty slot, never overwrites existing ones.
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(nextFreeSlotID == nil ? p.secondary : p.blue)
-                                VStack(alignment: .leading, spacing: 1.5) {
-                                    Text(tr(nextFreeSlotID == nil ? "已达槽位上限（4 个）" : "添加账号"))
-                                        .font(WatchTypography.bodyStrong)
-                                        .foregroundStyle(p.text)
-                                    Text(tr(nextFreeSlotID.map { "仅新增至空闲槽位 \($0)，不会覆盖已有账号" } ?? "请先解绑不用的账号后再添加"))
-                                        .font(WatchTypography.small)
-                                        .foregroundStyle(p.secondary)
-                                        .lineLimit(2)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            if let freeSlot = nextFreeSlotID {
-                                HStack(spacing: 6) {
-                                    Button {
-                                        let req = CockpitLaunchRequest.switchAndLaunch(product, slot: freeSlot, isFreshLogin: true)
-                                        if isDesktopRunningUnprotected {
-                                            Task { await quitUnmanagedAndTriggerLaunch(req) }
-                                        } else {
-                                            triggerLaunchRequest(req)
-                                        }
-                                    } label: {
-                                        Label(tr("登新号"), systemImage: "plus")
-                                            .font(WatchTypography.captionStrong)
-                                    }
-                                    .buttonStyle(WatchSoftAccentButtonStyle(p: p))
-                                    .disabled(isCardBusy || store.busy || fastLaunching)
-
-                                    Button {
-                                        Task {
-                                            await ensureAccountSettingsReady(store)
-                                            await store.launchControlledBrowser(product: product, slot: freeSlot)
-                                            monitor?.refresh(manual: true)
-                                        }
-                                    } label: {
-                                        Label(tr("隔离网页"), systemImage: "globe")
-                                            .font(WatchTypography.small.weight(.medium))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(isCardBusy || store.busy)
-                                }
-                            }
-                        }
-                        .padding(13)
-                        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-                        .background(p.elevated.opacity(p.dark ? 0.36 : 0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(p.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                        )
+                        addAccountSlotCard(nextFreeSlotID: nextFreeSlotID)
                     }
                 } else {
                     Text(tr(product == .openAI
@@ -837,6 +785,20 @@ struct UnifiedProductAccountCard: View {
             )
             .watchDisplayEnvironment()
         }
+        .sheet(isPresented: Binding(
+            get: { chatGPTImportPreferredSlot != nil },
+            set: { if !$0 { chatGPTImportPreferredSlot = nil } }
+        )) {
+            if let slotID = chatGPTImportPreferredSlot {
+                ChatGPTTokenImportSheet(
+                    preferredSlot: slotID,
+                    store: store,
+                    p: p,
+                    onClose: { chatGPTImportPreferredSlot = nil }
+                )
+                .watchDisplayEnvironment()
+            }
+        }
         .alert(
             tr("解绑 \(moduleTitle) 槽位 \(confirmUnbindSlotID ?? "")？"),
             isPresented: Binding(
@@ -901,6 +863,79 @@ struct UnifiedProductAccountCard: View {
                 Text(tr("槽位 \(targetSlot) 中原有的账号快照将被当前本机已登录的新账号替换覆盖。"))
             }
         }
+    }
+
+    private func addAccountSlotCard(nextFreeSlotID: String?) -> some View {
+        let headerTitle = nextFreeSlotID == nil ? tr("已达槽位上限（4 个）") : tr("添加账号")
+        let headerSubtitle = nextFreeSlotID.map { tr("仅新增至空闲槽位 \($0)，不会覆盖已有账号") }
+            ?? tr("请先解绑不用的账号后再添加")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(nextFreeSlotID == nil ? p.secondary : p.blue)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(headerTitle)
+                        .font(WatchTypography.bodyStrong)
+                        .foregroundStyle(p.text)
+                    Text(headerSubtitle)
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            if let freeSlot = nextFreeSlotID {
+                HStack(spacing: 6) {
+                    Button {
+                        let req = CockpitLaunchRequest.switchAndLaunch(product, slot: freeSlot, isFreshLogin: true)
+                        if isDesktopRunningUnprotected {
+                            Task { await quitUnmanagedAndTriggerLaunch(req) }
+                        } else {
+                            triggerLaunchRequest(req)
+                        }
+                    } label: {
+                        Label(tr("登新号"), systemImage: "plus")
+                            .font(WatchTypography.captionStrong)
+                    }
+                    .buttonStyle(WatchSoftAccentButtonStyle(p: p))
+                    .disabled(isCardBusy || store.busy || fastLaunching)
+
+                    Button {
+                        Task {
+                            await ensureAccountSettingsReady(store)
+                            await store.launchControlledBrowser(product: product, slot: freeSlot)
+                            monitor?.refresh(manual: true)
+                        }
+                    } label: {
+                        Label(tr("隔离网页"), systemImage: "globe")
+                            .font(WatchTypography.small.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isCardBusy || store.busy)
+
+                    if product == .openAI {
+                        Button {
+                            chatGPTImportPreferredSlot = freeSlot
+                        } label: {
+                            Text(tr("导入 JSON…"))
+                                .font(WatchTypography.small.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isCardBusy || store.busy)
+                    }
+                }
+            }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .background(p.elevated.opacity(p.dark ? 0.36 : 0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(p.border, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        )
     }
 
     // MARK: - Sanitized Slot Telemetry Export (`⋯` Menu)
@@ -4373,5 +4408,141 @@ struct SlotPassportBindSheet: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(WatchPressButtonStyle())
+    }
+}
+
+// MARK: - ChatGPT / Codex JSON Credential Import Sheet (Empty-Slot Only · Zero Overwrite)
+
+struct ChatGPTTokenImportSheet: View {
+    let preferredSlot: String
+    @ObservedObject var store: SwitcherStore
+    let p: Palette
+    let onClose: () -> Void
+
+    @State private var rawJSON = ""
+    @State private var fallbackEmail = ""
+    @State private var importing = false
+    @State private var errorText: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                BrandLogo(brand: .chatgpt, size: 22)
+                Text(tr("从 JSON 导入 ChatGPT / Codex 账号"))
+                    .font(WatchTypography.section)
+                Spacer()
+                Button {
+                    pickJSONFiles()
+                } label: {
+                    Label(tr("选择 .json 文件…"), systemImage: "doc.badge.plus")
+                        .font(WatchTypography.smallStrong)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(importing)
+            }
+
+            Text(tr("支持选择 auth.json 文件或直接粘贴标准 Codex auth.json / 扁平 OAuth JSON / 账号数组；仅加密存入空闲槽位（A–D），绝不覆盖已有存档。"))
+                .font(WatchTypography.small)
+                .foregroundStyle(p.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            TextEditor(text: $rawJSON)
+                .font(WatchTypography.monoSmall)
+                .frame(height: 165)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(p.border.opacity(0.6), lineWidth: 0.5)
+                )
+
+            TextField(tr("备用邮箱（仅无 JWT 的裸 refresh_token JSON 选填）"), text: $fallbackEmail)
+                .textFieldStyle(.roundedBorder)
+
+            if let err = errorText, !err.isEmpty {
+                InlineNotice(
+                    title: "导入失败",
+                    detail: err,
+                    symbol: "exclamationmark.triangle",
+                    tint: p.amber,
+                    p: p
+                )
+            }
+
+            HStack {
+                Spacer()
+                Button(tr("取消")) {
+                    onClose()
+                }
+                .buttonStyle(.bordered)
+                .disabled(importing)
+
+                Button {
+                    Task {
+                        importing = true
+                        errorText = nil
+                        await ensureAccountSettingsReady(store)
+                        let res = await store.importChatGPTAuthJSON(
+                            preferredSlot: preferredSlot,
+                            rawJSON: rawJSON,
+                            email: fallbackEmail
+                        )
+                        importing = false
+                        switch res {
+                        case .success:
+                            onClose()
+                        case .failure(let err):
+                            errorText = err.localizedDescription
+                        }
+                    }
+                } label: {
+                    Text(tr(importing ? "正在导入…" : "加密导入空闲槽位"))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accentFill)
+                .disabled(importing || rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .background(p.background)
+        .foregroundStyle(p.text)
+    }
+
+    private func pickJSONFiles() {
+        let panel = NSOpenPanel()
+        panel.title = tr("选择要导入的 ChatGPT / Codex JSON 凭据文件")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+
+        errorText = nil
+        if panel.urls.count == 1,
+           let text = try? String(contentsOf: panel.urls[0], encoding: .utf8),
+           (try? JSONSerialization.jsonObject(with: Data(text.utf8))) != nil {
+            rawJSON = text
+            return
+        }
+
+        var combined: [Any] = []
+        for url in panel.urls {
+            guard let data = try? Data(contentsOf: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) else {
+                errorText = tr("无法读取或解析所选 JSON 文件，请确认文件内容为合法 UTF-8 JSON。")
+                return
+            }
+            if let arr = obj as? [Any] {
+                combined.append(contentsOf: arr)
+            } else {
+                combined.append(obj)
+            }
+        }
+        if let mergedData = try? JSONSerialization.data(withJSONObject: combined, options: [.prettyPrinted, .sortedKeys]),
+           let mergedText = String(data: mergedData, encoding: .utf8) {
+            rawJSON = mergedText
+        } else {
+            errorText = tr("无法读取或解析所选 JSON 文件，请确认文件内容为合法 UTF-8 JSON。")
+        }
     }
 }

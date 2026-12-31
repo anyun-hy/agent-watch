@@ -58,6 +58,7 @@ pub fn supervision_inventory(round: &crate::sampler::ProcessRound, provider: Pro
     for mut token in tokens {
         let target = round.targets.iter().find(|t| t.identity.pid == token.pid)
             .ok_or_else(|| CoreError::new("channel_identity_unavailable", "通道进程身份丢失"))?;
+        let mut exec_changed_to_child = false;
         token.audit_token = match agent_watch_system::process_audit_token(token.pid, token.uid,
             token.start_seconds, token.start_microseconds, &target.identity.executable) {
             Some(audit) => Some(audit),
@@ -73,10 +74,44 @@ pub fn supervision_inventory(round: &crate::sampler::ProcessRound, provider: Pro
                 // (never granted gateway permits) so they do not wedge the family in
                 // `channel_inventory_incomplete` and block cleanup.
                 Some(audit) => Some(audit),
-                None => return Err(CoreError::new("channel_identity_unavailable", "未取得当前进程的原始系统身份，通道保持阻断")),
+                None => {
+                    let rebound_exec_child =
+                        (token.role != agent_watch_core::processes::ProcessRole::DesktopMain)
+                            .then(|| agent_watch_system::inspect_process_identity(token.pid))
+                            .flatten()
+                            .filter(|live| {
+                                live.pid == token.pid
+                                    && live.uid == token.uid
+                                    && live.start_seconds == token.start_seconds
+                                    && live.start_microseconds == token.start_microseconds
+                                    && !live.executable_path.is_empty()
+                                    && live.executable_path != target.identity.executable
+                            })
+                            .and_then(|live| {
+                                agent_watch_system::process_audit_token(
+                                    live.pid,
+                                    live.uid,
+                                    live.start_seconds,
+                                    live.start_microseconds,
+                                    &live.executable_path,
+                                )
+                            });
+                    if let Some(audit) = rebound_exec_child {
+                        token.role = agent_watch_core::processes::ProcessRole::Child;
+                        exec_changed_to_child = true;
+                        Some(audit)
+                    } else if agent_watch_system::is_process_definitely_dead(token.pid) {
+                        continue;
+                    } else {
+                        return Err(CoreError::new(
+                            "channel_identity_unavailable",
+                            "未取得当前进程的原始系统身份，通道保持阻断",
+                        ));
+                    }
+                }
             },
         };
-        if target.kind.desktop() {
+        if target.kind.desktop() && !exec_changed_to_child {
             desktops.push((Desktop { pid:token.pid, start_seconds:token.start_seconds, start_microseconds:token.start_microseconds },
                 token.role == agent_watch_core::processes::ProcessRole::DesktopMain, target.identity.start_stamp.clone()));
         }

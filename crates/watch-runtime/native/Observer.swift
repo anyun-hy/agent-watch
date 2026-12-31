@@ -108,6 +108,26 @@ private func exited(_ pid: Int32) -> Bool {
         && process.kp_eproc.e_ucred.cr_uid == getuid()
         && Int32(process.kp_proc.p_stat) == SZOMB
 }
+private func hasForeignEffectiveUID(_ pid: Int32) -> Bool {
+    #if OBSERVER_TESTING
+    if let count = observerIdentityMisses[pid], count > 0 { return false }
+    #endif
+    guard pid > 1 else { return false }
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status != SZOMB {
+        return info.pbi_uid != getuid()
+    }
+    var process = kinfo_proc()
+    var length = MemoryLayout<kinfo_proc>.size
+    var mib = [Int32(CTL_KERN), Int32(KERN_PROC), Int32(KERN_PROC_PID), pid]
+    if sysctl(&mib, UInt32(mib.count), &process, &length, nil, 0) == 0
+        && length == MemoryLayout<kinfo_proc>.size
+        && Int32(process.kp_proc.p_stat) != SZOMB {
+        return process.kp_eproc.e_ucred.cr_uid != getuid()
+    }
+    return false
+}
 private func pidList() throws -> ([Int32], Bool) {
     let expected = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), nil, 0)
     guard expected > 0 else { throw ObservationFailure(code: "pid_inventory_unavailable") }
@@ -128,6 +148,7 @@ private func inventory() throws -> [String: Any] {
     // deadline only costs time on a genuinely hung system.
     let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
     var values = [[String: Any]](), unavailable = [[String: Any]](), ended = [Int32](), pending = [Int32]()
+    var foreignUIDCount = 0
     var bundleIdCache = [String: String]()
     func appendIdentity(_ identity: Identity) throws {
         var value = try encoded(identity)
@@ -148,30 +169,44 @@ private func inventory() throws -> [String: Any] {
         if DispatchTime.now().uptimeNanoseconds > deadline {
             unavailable.append(["pid": pid, "code": "inventory_deadline"]); break
         }
-        guard let identity = currentIdentity(pid, allowUnlinkedExecPath: true), identity.uid == getuid() else {
-            if exited(pid) { ended.append(pid) } else { pending.append(pid) }
+        if let identity = currentIdentity(pid, allowUnlinkedExecPath: true) {
+            if identity.uid == getuid() {
+                try appendIdentity(identity)
+            } else {
+                foreignUIDCount += 1
+            }
             continue
         }
-        try appendIdentity(identity)
+        if exited(pid) { ended.append(pid) }
+        else if hasForeignEffectiveUID(pid) { foreignUIDCount += 1 }
+        else { pending.append(pid) }
     }
     #if OBSERVER_TESTING
     observerAfterInventoryScan?()
     #endif
     // Recheck unresolved PIDs after the rest of the scan. A process which is
-    // still unreadable stays unknown; only a confirmed exit can be excluded.
+    // still unreadable stays unknown; only a confirmed exit or foreign-euid
+    // (e.g. setuid-root child listed by ruid) can be excluded from this user's inventory.
     for pid in pending {
         if DispatchTime.now().uptimeNanoseconds > deadline {
             unavailable.append(["pid": pid, "code": "inventory_deadline"]); break
         }
-        if let identity = currentIdentity(pid, allowUnlinkedExecPath: true), identity.uid == getuid() { try appendIdentity(identity) }
+        if let identity = currentIdentity(pid, allowUnlinkedExecPath: true) {
+            if identity.uid == getuid() {
+                try appendIdentity(identity)
+            } else {
+                foreignUIDCount += 1
+            }
+        }
         else if exited(pid) { ended.append(pid) }
+        else if hasForeignEffectiveUID(pid) { foreignUIDCount += 1 }
         else { unavailable.append(["pid": pid, "code": "identity_unavailable"]) }
     }
     // Unresolved identities remain in unavailable and are treated as an
     // incomplete inventory by the Rust decoder; this state does not hide them.
     let fatal = truncated || unavailable.contains { ($0["code"] as? String) == "inventory_deadline" }
     return ["processes": values, "unavailable": unavailable, "exited": ended, "truncated": truncated,
-        "state": fatal ? "partial" : "ok", "requested_count": pids.count]
+        "state": fatal ? "partial" : "ok", "requested_count": max(0, pids.count - foreignUIDCount)]
 }
 private func request() throws -> Request {
     var data = Data()

@@ -1873,6 +1873,7 @@
 "仅部分目标退出" = "Only some targets exited";
 "仍有 Watch 数据未能清理。" = "Some Watch data could not be cleaned up.";
 "仍有进程运行或身份无法确认，未确认全部退出。" = "Processes are still running or their identity could not be confirmed; full exit unconfirmed.";
+"从 JSON 导入 ChatGPT / Codex 账号" = "Import ChatGPT / Codex Account from JSON";
 "从「受控启动 ▾ → 终端启动受控 CLI」或槽位卡片「>_ CLI」打开的目标终端。" = "Target terminal opened via \"Controlled Launch ▾ → Launch Controlled CLI in Terminal\" or Slot card \">_ CLI\".";
 "从「受控启动 ▾ → 终端启动受控 CLI」通过预检后打开的目标终端。" = "Target terminal opened after passing pre-launch checks via \"Controlled Launch ▾ → Launch Controlled CLI in Terminal\".";
 "从「启动与账号」受控启动 AI 后，此处会实时列出受控进程与 PID。" = "After launching an AI under control from \"Launch & Accounts\", controlled processes and PIDs will be listed here in real time.";
@@ -2663,6 +2664,7 @@
 "加密存档头格式无效或已损坏" = "Encrypted archive header invalid or corrupted";
 "加密存档完整性校验失败" = "Encrypted archive integrity check failed";
 "加密导入字母槽位" = "Encrypted Import to Letter Slot";
+"加密导入空闲槽位" = "Encrypt & Import to Free Slot";
 "加密归档内单文件超出安全上限" = "Single file in encrypted archive exceeds safety limit";
 "加密归档包含非法路径条目" = "Encrypted archive contains illegal path entry";
 "加密归档单文件超出安全上限" = "Single file in encrypted archive exceeds safety limit";
@@ -3512,6 +3514,7 @@
 "处置：%@" = "Action: %@";
 "处置：%lld" = "Action: %lld";
 "处置：%llu" = "Action: %llu";
+"备用邮箱（仅无 JWT 的裸 refresh_token JSON 选填）" = "Fallback email (optional, only for bare refresh_token JSON without JWT)";
 "复制" = "Copy";
 "复制 IP 地址" = "Copy IP Address";
 "复制 Markdown 报告" = "Copy Markdown Report";
@@ -3830,6 +3833,7 @@
 "对齐至空槽 %@" = "Align to Empty Slot %@";
 "对齐至空槽 %lld" = "Align to Empty Slot %lld";
 "对齐至空槽 %llu" = "Align to Empty Slot %llu";
+"导入 JSON…" = "Import JSON…";
 "导入 Token / JSON…" = "Import Token / JSON…";
 "导入 Token…" = "Import Token…";
 "导入中…" = "Importing…";
@@ -5564,6 +5568,7 @@
 "支持独立容器" = "Isolated Container Supported";
 "支持粘贴单条/数组导出的账号 JSON（含 email 与 refresh_token），或直接粘贴 1// 开头的 Google OAuth Refresh Token；自动分配至下一个空闲大写字母槽位。" = "Paste exported single/array account JSON (with email and refresh_token) or a Google OAuth Refresh Token starting with 1//; automatically assigned to the next available uppercase Slot.";
 "支持粘贴导出的 JSON 或 Google 1// Refresh Token 离线导入账号至下一个空槽位。" = "Paste exported JSON or a Google 1// Refresh Token to import an account offline into the next empty Slot.";
+"支持选择 auth.json 文件或直接粘贴标准 Codex auth.json / 扁平 OAuth JSON / 账号数组；仅加密存入空闲槽位（A–D），绝不覆盖已有存档。" = "Select an auth.json file or paste a standard Codex auth.json, flat OAuth JSON, or account array; encrypts strictly into unoccupied slots (A–D) without overwriting existing accounts.";
 "收到较旧的连接样本" = "Received older connection sample";
 "收到非目标服务器响应" = "Received response from non-target server";
 "收起拓扑" = "Collapse Topology";
@@ -5767,6 +5772,7 @@
 "无法读取受控 CLI shim 权限" = "Failed to read managed CLI shim permissions";
 "无法读取受控入口权限" = "Failed to read managed entry permissions";
 "无法读取归档凭据" = "Failed to read archived credentials";
+"无法读取或解析所选 JSON 文件，请确认文件内容为合法 UTF-8 JSON。" = "Unable to read or parse the selected JSON file. Please verify it contains valid UTF-8 JSON.";
 "无法读取本地回环端口" = "Failed to read local loopback port";
 "无法读取路径信息：%@" = "Failed to read path metadata: %@";
 "无法读取路径信息：%lld" = "Failed to read path metadata: %lld";
@@ -8897,10 +8903,12 @@
 "选中拓扑节点网络所属地址详情 · %lld" = "Selected Topology Node Jurisdiction Details · %lld";
 "选中拓扑节点网络所属地址详情 · %llu" = "Selected Topology Node Jurisdiction Details · %llu";
 "选定节点 (nodeName)" = "Selected Node (nodeName)";
+"选择 .json 文件…" = "Choose .json File…";
 "选择…" = "Choose…";
 "选择客户端" = "Select Client";
 "选择家宽 IP 校验策略" = "Select residential IP verification policy";
 "选择此应用遇到该项风险时的处置" = "Select how this app responds when encountering this risk";
+"选择要导入的 ChatGPT / Codex JSON 凭据文件" = "Choose ChatGPT / Codex JSON Credential File to Import";
 "逐槽核验通过" = "All Slots Verified";
 "递归出口" = "Recursive Egress";
 "通知内容无效" = "Invalid notification content";

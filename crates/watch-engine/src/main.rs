@@ -295,10 +295,30 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
         ("account", Some("save")) if request.value("product") == Some("chatgpt") => {
             use agent_watch_runtime::accounts::chatgpt;
             request.require_apply()?;
-            let input = bounded_input(4096)?;
-            let token = input["source_token"].as_str().unwrap_or("");
+            let input = bounded_input(131_072)?;
             let slot = chatgpt::Slot::parse(request.target.as_deref())?;
-            chatgpt::save(&storage, runtime::runner()?.as_ref(), slot, token).map(Some)
+            if let Some(raw_json) = input
+                .get("raw_auth_json")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let fallback_email = input
+                    .get("email")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                agent_watch_runtime::accounts::chatgpt_bundle::import_chatgpt_auth_json(
+                    &storage,
+                    slot,
+                    raw_json,
+                    fallback_email,
+                )
+                .map(Some)
+            } else {
+                let token = input["source_token"].as_str().unwrap_or("");
+                chatgpt::save(&storage, runtime::runner()?.as_ref(), slot, token).map(Some)
+            }
         }
         ("account", Some("current")) if request.value("product").unwrap_or("claude") == "claude" =>
             AccountStore::new(storage, ReadOnlyAccounts).current_source().map(Some),

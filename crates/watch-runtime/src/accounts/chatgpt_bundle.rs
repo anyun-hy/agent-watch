@@ -1201,6 +1201,431 @@ fn save_chatgpt_bundle_inner(
     }))
 }
 
+fn extract_auth_refresh_token_sha256(bytes: &[u8]) -> Option<String> {
+    let doc = serde_json::from_slice::<Value>(bytes).ok()?;
+    let tok = doc
+        .get("tokens")
+        .or_else(|| doc.get("token"))
+        .or_else(|| doc.get("credentials"))
+        .unwrap_or(&doc);
+    let rt = tok
+        .get("refresh_token")
+        .or_else(|| tok.get("refreshToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(sha256(rt.as_bytes()))
+}
+
+fn normalize_imported_chatgpt_auth_item(
+    item: &Value,
+    fallback_email: Option<&str>,
+) -> Result<(Value, Option<String>, Option<String>, Option<String>)> {
+    let Some(item_obj) = item.as_object() else {
+        return Err(CoreError::new(
+            "invalid_chatgpt_json",
+            "导入的 JSON 记录必须是对象（如标准 auth.json 或含 tokens / refresh_token 的 JSON）",
+        ));
+    };
+    let tok = item
+        .get("tokens")
+        .or_else(|| item.get("token"))
+        .or_else(|| item.get("credentials"))
+        .unwrap_or(item);
+    let pick_str = |keys: &[&str]| -> Option<String> {
+        for &k in keys {
+            if let Some(v) = tok
+                .get(k)
+                .or_else(|| item.get(k))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(v.to_owned());
+            }
+        }
+        None
+    };
+
+    let refresh_tok = pick_str(&["refresh_token", "refreshToken"]);
+    let access_tok = pick_str(&["access_token", "accessToken"]);
+    let id_tok = pick_str(&["id_token", "idToken"]);
+    let account_id = pick_str(&["account_id", "accountId", "chatgpt_account_id"]);
+    if refresh_tok.is_none() && access_tok.is_none() {
+        return Err(CoreError::new(
+            "missing_chatgpt_oauth_tokens",
+            "导入的 JSON 缺少有效的 refresh_token 或 access_token，无法建立 ChatGPT / Codex 登录凭据",
+        ));
+    }
+
+    let rt_hash = refresh_tok.as_deref().map(|rt| sha256(rt.as_bytes()));
+    let hint_email = clean_email(
+        item.get("email")
+            .or_else(|| tok.get("email"))
+            .and_then(Value::as_str),
+    )
+    .or_else(|| clean_email(fallback_email));
+    let hint_plan = normalize_plan_label(
+        item.get("plan_type")
+            .or_else(|| item.get("chatgpt_plan_type"))
+            .or_else(|| tok.get("plan_type"))
+            .and_then(Value::as_str),
+    );
+
+    let canonical = if let Some(existing_tokens) = item_obj.get("tokens").and_then(Value::as_object) {
+        let mut cloned_root = item_obj.clone();
+        let mut tokens_map = existing_tokens.clone();
+        if let Some(rt) = refresh_tok {
+            tokens_map.insert("refresh_token".into(), Value::String(rt));
+        }
+        if let Some(at) = access_tok {
+            tokens_map.insert("access_token".into(), Value::String(at));
+        }
+        if let Some(idt) = id_tok {
+            tokens_map.insert("id_token".into(), Value::String(idt));
+        }
+        if let Some(aid) = account_id {
+            tokens_map.insert("account_id".into(), Value::String(aid));
+        }
+        cloned_root
+            .entry("auth_mode".to_string())
+            .or_insert_with(|| Value::String("chatgpt".into()));
+        cloned_root.insert("tokens".into(), Value::Object(tokens_map));
+        Value::Object(cloned_root)
+    } else {
+        let mut tokens_map = serde_json::Map::new();
+        if let Some(idt) = id_tok {
+            tokens_map.insert("id_token".into(), Value::String(idt));
+        }
+        if let Some(at) = access_tok {
+            tokens_map.insert("access_token".into(), Value::String(at));
+        }
+        if let Some(rt) = refresh_tok {
+            tokens_map.insert("refresh_token".into(), Value::String(rt));
+        }
+        if let Some(aid) = account_id {
+            tokens_map.insert("account_id".into(), Value::String(aid));
+        }
+        let api_key = item
+            .get("OPENAI_API_KEY")
+            .or_else(|| item.get("api_key"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_owned()))
+            .unwrap_or(Value::Null);
+        let last_refresh = item
+            .get("last_refresh")
+            .or_else(|| item.get("lastRefresh"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_owned()))
+            .unwrap_or(Value::Null);
+        json!({
+            "auth_mode": item.get("auth_mode").and_then(Value::as_str).unwrap_or("chatgpt"),
+            "OPENAI_API_KEY": api_key,
+            "tokens": Value::Object(tokens_map),
+            "last_refresh": last_refresh,
+        })
+    };
+
+    Ok((canonical, rt_hash, hint_email, hint_plan))
+}
+
+/// Imports one or more ChatGPT / Codex OAuth JSON payloads (`auth.json`, flat OAuth JSON,
+/// or a JSON array of records) strictly into unoccupied slots (`A..D`) without overwriting
+/// any archived or active unarchived account and without interrupting running sessions.
+pub fn import_chatgpt_auth_json(
+    store: &StateStore,
+    preferred_slot: Slot,
+    raw_json: &str,
+    fallback_email: Option<&str>,
+) -> Result<Value> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::new(
+            "empty_chatgpt_json",
+            "请粘贴或选择有效的 ChatGPT / Codex auth.json 内容",
+        ));
+    }
+    let parsed: Value = serde_json::from_str(trimmed).map_err(|_| {
+        CoreError::new(
+            "invalid_chatgpt_json",
+            "JSON 语法解析失败，请确认文件或粘贴内容为合法 JSON",
+        )
+    })?;
+    let items: Vec<Value> = match parsed {
+        Value::Array(arr) if !arr.is_empty() => arr,
+        obj @ Value::Object(_) => vec![obj],
+        _ => {
+            return Err(CoreError::new(
+                "invalid_chatgpt_json",
+                "导入的 JSON 必须为单条对象或非空对象数组",
+            ))
+        }
+    };
+
+    let _op = store.lock("operation", None)?;
+    check_external_codex_mutation_locks(store)?;
+    migrate_legacy_chatgpt_bundles_locked(store);
+    recover_pending_chatgpt_switch_locked(store)?;
+
+    let bundle_state = read_bundle_state(store);
+    let active_slot_opt = bundle_state
+        .active_slot
+        .as_deref()
+        .and_then(|s| Slot::parse(Some(s)).ok());
+    let active_dir = active_codex_dir(store);
+    let active_reading = inspect_codex_auth(store, &active_dir);
+    let active_rt_hash = store
+        .read_bytes(&active_dir.join("auth.json"), 128 * 1024)
+        .ok()
+        .flatten()
+        .and_then(|b| extract_auth_refresh_token_sha256(&b));
+
+    let mut occupied_slots: Vec<Slot> = Vec::new();
+    let mut existing_identities: Vec<(Slot, BundleMetadata, Option<String>)> = Vec::new();
+    let mut used_device_shorts: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    if let Some(ref d) = active_reading.device_id_short {
+        used_device_shorts.insert(d.clone());
+    }
+
+    for sl in Slot::ALL {
+        let has_b = has_saved_bundle(store, sl);
+        let meta_opt = read_bundle_metadata(store, sl);
+        let has_legacy = super::chatgpt::slot_has_legacy_binding(store, sl);
+        let is_unarchived_live = active_slot_opt.is_none()
+            && sl == Slot::A
+            && active_reading.login_state == "logged_in";
+        let is_active_live =
+            active_slot_opt == Some(sl) && active_reading.login_state == "logged_in";
+
+        if has_b || meta_opt.is_some() || has_legacy || is_unarchived_live || is_active_live {
+            occupied_slots.push(sl);
+        }
+        if let Some(ref m) = meta_opt {
+            if let Some(ref d) = m.device_id_short {
+                used_device_shorts.insert(d.clone());
+            }
+        }
+        let slot_rt_hash = if is_active_live || is_unarchived_live {
+            active_rt_hash.clone()
+        } else if has_b {
+            crate::encrypted_vault::inspect_blob_archive(
+                store,
+                &bundle_capsule_key(sl),
+                &["codex/auth.json"],
+            )
+            .ok()
+            .flatten()
+            .and_then(|inv| inv.sampled_bytes("codex/auth.json").and_then(extract_auth_refresh_token_sha256))
+        } else {
+            None
+        };
+        if let Some(m) = meta_opt {
+            existing_identities.push((sl, m, slot_rt_hash));
+        } else if is_active_live || is_unarchived_live {
+            let synth = BundleMetadata {
+                schema: 1,
+                slot: sl.label().to_string(),
+                email: active_reading.email.clone(),
+                display_name: active_reading.display_name.clone(),
+                plan_type: active_reading.plan_type.clone(),
+                account_id: active_reading.account_id.clone(),
+                user_id: active_reading.user_id.clone(),
+                organization_id: active_reading.organization_id.clone(),
+                token_exp: active_reading.token_exp,
+                device_id_short: active_reading.device_id_short.clone(),
+                ..Default::default()
+            };
+            existing_identities.push((sl, synth, slot_rt_hash));
+        }
+    }
+
+    let mut free_slots: Vec<Slot> = Vec::new();
+    if !occupied_slots.contains(&preferred_slot) {
+        free_slots.push(preferred_slot);
+    }
+    for sl in Slot::ALL {
+        if !occupied_slots.contains(&sl) && !free_slots.contains(&sl) {
+            free_slots.push(sl);
+        }
+    }
+    if free_slots.len() < items.len() {
+        return Err(CoreError::new(
+            "chatgpt_no_free_slots",
+            &format!(
+                "当前空闲槽位数（{} 个）少于待导入账号数（{} 个）；为防止覆盖已有账号，请先解绑不用的槽位后再导入",
+                free_slots.len(),
+                items.len()
+            ),
+        ));
+    }
+
+    let mut imported_slots: Vec<String> = Vec::new();
+    let mut imported_labels: Vec<String> = Vec::new();
+    let mut last_meta: Option<(Slot, BundleMetadata)> = None;
+
+    for (idx, item) in items.iter().enumerate() {
+        let target_slot = free_slots[idx];
+        let (canonical_auth, rt_hash, hint_email, hint_plan) =
+            normalize_imported_chatgpt_auth_item(item, if items.len() == 1 { fallback_email } else { None })?;
+        let auth_bytes = serde_json::to_vec_pretty(&canonical_auth)
+            .map_err(|_| CoreError::new("chatgpt_bundle_io", "序列化导入 auth.json 失败"))?;
+
+        let stage = temp_stage_dir(store, &format!("import-{}", target_slot.label()))?;
+        let staged_res: Result<BundleMetadata> = (|| {
+            store.private_dir(&stage)?;
+            let codex_dst = stage.join("codex");
+            store.private_dir(&codex_dst)?;
+            store.atomic_bytes(&codex_dst.join("auth.json"), &auth_bytes, 0o600)?;
+
+            let fresh_inst_id = loop {
+                let candidate = format!("{}\n", Uuid::new_v4());
+                let short = short_device_id(&candidate).unwrap_or_default();
+                if short.is_empty() || !used_device_shorts.contains(&short) {
+                    if !short.is_empty() {
+                        used_device_shorts.insert(short);
+                    }
+                    break candidate;
+                }
+            };
+            store.atomic_bytes(
+                &codex_dst.join("installation_id"),
+                fresh_inst_id.as_bytes(),
+                0o600,
+            )?;
+
+            let mut reading = inspect_codex_auth(store, &codex_dst);
+            if reading.email.is_none() {
+                reading.email = hint_email.clone();
+            }
+            if reading.plan_type.is_none() {
+                reading.plan_type = hint_plan.clone();
+            }
+            if reading.login_state != "logged_in" {
+                return Err(CoreError::new(
+                    "invalid_chatgpt_json",
+                    "导入的 JSON 未能通过离线登录凭据核验（缺少有效 OAuth 令牌）",
+                ));
+            }
+
+            let has_comparable_identity = reading.account_id.is_some()
+                || reading.user_id.is_some()
+                || reading.email.is_some();
+            for (ex_slot, ex_meta, ex_rt) in &existing_identities {
+                let same_rt = match (rt_hash.as_deref(), ex_rt.as_deref()) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    _ => false,
+                };
+                let same_id = has_comparable_identity && is_same_openai_meta_vs_live(ex_meta, &reading);
+                if same_rt || same_id {
+                    let lbl = ex_meta
+                        .email
+                        .clone()
+                        .or_else(|| reading.email.clone())
+                        .unwrap_or_else(|| format!("槽位 {}", ex_slot.label()));
+                    return Err(CoreError::new(
+                        "duplicate_account_across_slots",
+                        &format!(
+                            "账号「{}」已存在于槽位 {}；为防止覆盖已有存档，如需重新导入请先解绑槽位 {}",
+                            lbl,
+                            ex_slot.label(),
+                            ex_slot.label()
+                        ),
+                    ));
+                }
+            }
+
+            let total_bytes = (auth_bytes.len() + fresh_inst_id.len()) as u64;
+            let meta = BundleMetadata {
+                schema: 1,
+                slot: target_slot.label().to_string(),
+                email: reading.email,
+                display_name: reading.display_name,
+                plan_type: reading.plan_type,
+                account_id: reading.account_id,
+                user_id: reading.user_id,
+                organization_id: reading.organization_id,
+                token_exp: reading.token_exp,
+                device_id_short: reading.device_id_short,
+                saved_at: crate::native::now(),
+                auto_writeback_at: None,
+                total_bytes,
+                file_count: 2,
+            };
+            store.atomic_json(&stage.join("metadata.json"), &json!(meta))?;
+            publish_staged_bundle(store, target_slot, &stage, &meta)?;
+            Ok(meta)
+        })();
+        if stage.exists() {
+            crate::encrypted_vault::scrub_and_remove_tree(&stage);
+        }
+        let meta = staged_res?;
+
+        crate::controlled_browser::purge_slot_browser_profile(
+            store,
+            "chatgpt",
+            target_slot.label(),
+        );
+        crate::accounts::purge_product_slot_runtime_cache(
+            store,
+            "chatgpt",
+            target_slot.label(),
+        );
+
+        let lbl = meta
+            .email
+            .clone()
+            .or_else(|| meta.display_name.clone())
+            .unwrap_or_else(|| format!("槽位 {}", target_slot.label()));
+        imported_slots.push(target_slot.label().to_string());
+        imported_labels.push(format!("槽位 {}（{}）", target_slot.label(), lbl));
+        existing_identities.push((target_slot, meta.clone(), rt_hash));
+        last_meta = Some((target_slot, meta));
+    }
+
+    let (self_check_ok, self_check_summary, slot_audits) = audit_chatgpt_slots(store);
+    let (primary_slot, primary_meta) = last_meta.unwrap();
+    let primary_label = primary_meta
+        .email
+        .clone()
+        .or_else(|| primary_meta.display_name.clone())
+        .unwrap_or_else(|| format!("ChatGPT 槽位 {}", primary_slot.label()));
+
+    let msg = if imported_slots.len() == 1 {
+        format!(
+            "已从 JSON 加密导入 ChatGPT 账号至{}（独立设备指纹 id:{}，未改动当前活动会话）。",
+            imported_labels[0],
+            primary_meta.device_id_short.as_deref().unwrap_or("--")
+        )
+    } else {
+        format!(
+            "已从 JSON 批量加密导入 {} 个 ChatGPT 账号：{}（均已分配独立设备指纹，未改动当前活动会话）。",
+            imported_slots.len(),
+            imported_labels.join("、")
+        )
+    };
+
+    Ok(json!({
+        "status": "ok",
+        "product": "chatgpt",
+        "saved": true,
+        "imported_count": imported_slots.len(),
+        "imported_slots": imported_slots,
+        "account": primary_slot,
+        "account_label": primary_label,
+        "plan_type": primary_meta.plan_type,
+        "device_id_short": primary_meta.device_id_short,
+        "self_check_passed": self_check_ok,
+        "self_check_summary": self_check_summary,
+        "slot_audits": slot_audits,
+        "message": msg,
+    }))
+}
+
 /// Unbinds an archived ChatGPT / Codex account slot (`A..D`) and its linked
 /// `SlotEnvironmentPassport` while preserving the currently active local
 /// `~/.codex` / `Application Support/Codex` login and conversation history untouched.
@@ -3957,6 +4382,85 @@ mod tests {
         let r2 = inspect_codex_auth(&store, &codex);
         assert_eq!(r2.login_state, "logged_in");
         assert!(!r2.token_expired, "fresh login JWT must clear token_expired immediately");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn import_chatgpt_auth_json_supports_canonical_and_flat_json_without_overwriting_occupied_slots() {
+        let root = std::env::temp_dir().join(format!("cw-gpt-import-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        let codex = store.paths.home.join(".codex");
+        fs::create_dir_all(&codex).unwrap();
+
+        // Occupy Slot A with an active local account
+        let jwt_a = make_fake_jwt(&json!({
+            "email": "active_a@example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-a",
+                "chatgpt_plan_type": "plus"
+            }
+        }));
+        fs::write(
+            codex.join("auth.json"),
+            serde_json::to_vec(&json!({
+                "auth_mode": "chatgpt",
+                "tokens": { "id_token": jwt_a, "access_token": jwt_a, "refresh_token": "rt_slot_a", "account_id": "acct-a" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        save_chatgpt_bundle(&store, Slot::A, None).unwrap();
+
+        // 1. Even if caller passes preferred_slot = Slot::A, import must never overwrite Slot A -> lands in Slot B!
+        let jwt_b = make_fake_jwt(&json!({
+            "email": "imported_b@example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-b",
+                "chatgpt_plan_type": "team"
+            }
+        }));
+        let canonical_b = serde_json::to_string(&json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "id_token": jwt_b,
+                "access_token": jwt_b,
+                "refresh_token": "rt_slot_b",
+                "account_id": "acct-b"
+            }
+        }))
+        .unwrap();
+        let res_b = import_chatgpt_auth_json(&store, Slot::A, &canonical_b, None).unwrap();
+        assert_eq!(res_b["account"], "B");
+        assert_eq!(res_b["plan_type"], "Team");
+        assert_eq!(res_b["self_check_passed"], true);
+        // Active slot remains A untouched!
+        assert_eq!(read_bundle_state(&store).active_slot.as_deref(), Some("A"));
+
+        // 2. Flat OAuth JSON format lands in Slot C with distinct installation_id
+        let jwt_c = make_fake_jwt(&json!({
+            "email": "flat_c@example.com",
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct-c",
+                "chatgpt_plan_type": "pro"
+            }
+        }));
+        let flat_c = serde_json::to_string(&json!({
+            "id_token": jwt_c,
+            "access_token": jwt_c,
+            "refresh_token": "rt_slot_c",
+            "account_id": "acct-c"
+        }))
+        .unwrap();
+        let res_c = import_chatgpt_auth_json(&store, Slot::C, &flat_c, None).unwrap();
+        assert_eq!(res_c["account"], "C");
+        assert_eq!(res_c["plan_type"], "Pro");
+        assert_ne!(res_b["device_id_short"], res_c["device_id_short"]);
+
+        // 3. Re-importing duplicate account B is rejected cleanly
+        let dup_err = import_chatgpt_auth_json(&store, Slot::D, &canonical_b, None).unwrap_err();
+        assert_eq!(dup_err.code, "duplicate_account_across_slots");
 
         fs::remove_dir_all(root).unwrap();
     }

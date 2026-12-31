@@ -4618,6 +4618,40 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
+    func importChatGPTAuthJSON(
+        preferredSlot: String,
+        rawJSON: String,
+        email: String? = nil
+    ) async -> Result<String, Error> {
+        let targetSlot = Self.validAccountSlots.contains(preferredSlot) ? preferredSlot : "A"
+        if isFixture && accountCommandFixture == nil {
+            let msg = "隔离预览：已从 JSON 模拟导入 ChatGPT 账号至空闲槽位 \(targetSlot)。"
+            accountFeedback[.openAI] = msg
+            return .success(msg)
+        }
+        do {
+            var payload: [String: Any] = ["raw_auth_json": rawJSON]
+            if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                payload["email"] = email
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(
+                ["account", "save", targetSlot, "--product", "chatgpt", "--apply"],
+                input: body
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已从 JSON 导入 ChatGPT 账号。"
+            accountFeedback[.openAI] = msg
+            if !isFixture {
+                await readChatGPTAccounts()
+            }
+            return .success(msg)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func updateAntigravityAccountNotes(
         accountID: String,
         notes: String,

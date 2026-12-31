@@ -1,6 +1,54 @@
 {
   "version": 1,
   "exact": {
+    "导入 JSON…": {
+      "zh-Hant": "匯入 JSON…",
+      "en": "Import JSON…",
+      "ja": "JSON をインポート…",
+      "ko": "JSON 가져오기…"
+    },
+    "从 JSON 导入 ChatGPT / Codex 账号": {
+      "zh-Hant": "從 JSON 匯入 ChatGPT / Codex 帳號",
+      "en": "Import ChatGPT / Codex Account from JSON",
+      "ja": "JSON から ChatGPT / Codex アカウントをインポート",
+      "ko": "JSON에서 ChatGPT / Codex 계정 가져오기"
+    },
+    "支持选择 auth.json 文件或直接粘贴标准 Codex auth.json / 扁平 OAuth JSON / 账号数组；仅加密存入空闲槽位（A–D），绝不覆盖已有存档。": {
+      "zh-Hant": "支援選擇 auth.json 檔案或直接貼上標準 Codex auth.json / 扁平 OAuth JSON / 帳號陣列；僅加密存入空閒槽位（A–D），絕不覆蓋已有存檔。",
+      "en": "Select an auth.json file or paste a standard Codex auth.json, flat OAuth JSON, or account array; encrypts strictly into unoccupied slots (A–D) without overwriting existing accounts.",
+      "ja": "auth.json ファイルの選択、または標準 Codex auth.json / フラット OAuth JSON / アカウント配列の貼り付けに対応。空きスロット（A〜D）にのみ暗号化保存し、既存データを上書きしません。",
+      "ko": "auth.json 파일을 선택하거나 표준 Codex auth.json, 평면 OAuth JSON 또는 계정 배열을 붙여넣을 수 있습니다. 비어 있는 슬롯(A–D)에만 암호화 저장하며 기존 계정을 덮어쓰지 않습니다."
+    },
+    "选择 .json 文件…": {
+      "zh-Hant": "選擇 .json 檔案…",
+      "en": "Choose .json File…",
+      "ja": ".json ファイルを選択…",
+      "ko": ".json 파일 선택…"
+    },
+    "备用邮箱（仅无 JWT 的裸 refresh_token JSON 选填）": {
+      "zh-Hant": "備用信箱（僅無 JWT 的裸 refresh_token JSON 選填）",
+      "en": "Fallback email (optional, only for bare refresh_token JSON without JWT)",
+      "ja": "予備メールアドレス（JWT なしの refresh_token のみ JSON の場合のみ任意入力）",
+      "ko": "대체 이메일 (JWT가 없는 순수 refresh_token JSON인 경우에만 선택 입력)"
+    },
+    "加密导入空闲槽位": {
+      "zh-Hant": "加密匯入空閒槽位",
+      "en": "Encrypt & Import to Free Slot",
+      "ja": "空きスロットへ暗号化インポート",
+      "ko": "빈 슬롯으로 암호화 가져오기"
+    },
+    "选择要导入的 ChatGPT / Codex JSON 凭据文件": {
+      "zh-Hant": "選擇要匯入的 ChatGPT / Codex JSON 憑據檔案",
+      "en": "Choose ChatGPT / Codex JSON Credential File to Import",
+      "ja": "インポートする ChatGPT / Codex JSON 認証ファイルを選択",
+      "ko": "가져올 ChatGPT / Codex JSON 자격 증명 파일 선택"
+    },
+    "无法读取或解析所选 JSON 文件，请确认文件内容为合法 UTF-8 JSON。": {
+      "zh-Hant": "無法讀取或解析所選 JSON 檔案，請確認檔案內容為合法 UTF-8 JSON。",
+      "en": "Unable to read or parse the selected JSON file. Please verify it contains valid UTF-8 JSON.",
+      "ja": "選択した JSON ファイルを読み取りまたは解析できません。有効な UTF-8 JSON であることを確認してください。",
+      "ko": "선택한 JSON 파일을 읽거나 구문 분석할 수 없습니다. 유효한 UTF-8 JSON인지 확인하세요."
+    },
     "启动前强制核验 5 项安全门禁（环境已核对时毫秒级秒开）；命中阻断时可在下方卡片内一键自愈并自动重检。": {
       "zh-Hant": "啟動前強制核驗 5 項安全門禁（環境已核對時毫秒級秒開）；命中阻斷時可在下方卡片內一鍵自癒並自動重檢。",
       "en": "Mandatory 5-gate preflight verification before launch (opens in milliseconds when environment is verified); inline 1-click self-healing and recheck on any blocker.",
