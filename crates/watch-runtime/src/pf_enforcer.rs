@@ -4,7 +4,8 @@ use agent_watch_core::{
     error::{CoreError, Result},
     pf_policy::{
         compile_pf_anchors, is_global_tun_route_destination, valid_pf_lan_interface_name,
-        valid_pf_utun_name, verify_kernel_anchor_output, PfCutoffMode, PfKernelPolicySpec,
+        valid_pf_utun_name, verify_kernel_anchor_output_with_nat, PfCutoffMode,
+        PfKernelPolicySpec,
     },
     processes::LaunchTarget,
     vpn::{ObservedField, VpnObservation},
@@ -27,16 +28,44 @@ use std::{
     process::Command,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PfSyncReceipt {
     pub armed: bool,
     pub tunnel_ready: bool,
     pub cutoff_mode: PfCutoffMode,
     pub vpn_utun: Option<String>,
+    pub vpn_utun_peer_v4: Option<String>,
     pub lan_interface: Option<String>,
+    pub route_to_active: bool,
+    pub external_pf_active: bool,
+    pub external_pf_allows_lan: bool,
+    pub system_utun_count: usize,
+    pub foreign_vpn_utuns: Vec<String>,
     pub cutoff_digest: String,
     pub nic_digest: String,
     pub prerequisite_error: Option<String>,
+}
+
+pub const PF_KERNEL_STATUS_PATH: &str = "state/pf-kernel-status.json";
+
+fn persist_pf_kernel_status(store: &StateStore, receipt: &PfSyncReceipt, now: f64) {
+    let payload = json!({
+        "schema": 1,
+        "observed_at": now,
+        "armed": receipt.armed,
+        "tunnel_ready": receipt.tunnel_ready,
+        "cutoff_mode": receipt.cutoff_mode.as_str(),
+        "designated_utun": receipt.vpn_utun,
+        "designated_peer_v4": receipt.vpn_utun_peer_v4,
+        "lan_interface": receipt.lan_interface,
+        "route_to_active": receipt.route_to_active,
+        "external_pf_active": receipt.external_pf_active,
+        "external_pf_allows_lan": receipt.external_pf_allows_lan,
+        "system_utun_count": receipt.system_utun_count,
+        "foreign_vpn_utuns": receipt.foreign_vpn_utuns,
+        "prerequisite_error": receipt.prerequisite_error,
+    });
+    let _ = store.atomic_ephemeral_json(&store.paths.watch().join(PF_KERNEL_STATUS_PATH), &payload);
 }
 
 fn pf_err(code: &str, detail: &str) -> CoreError {
@@ -265,6 +294,156 @@ pub fn verify_external_proxy_core_is_root(proxy_mode: &str, target_uid: u32) -> 
     }
     let text = String::from_utf8_lossy(&out.stdout);
     check_proxy_core_uid_rows(&text, proxy_mode, target_uid)
+}
+
+fn probe_utun_ipv4_peer_from_ifconfig(utun: &str) -> Option<String> {
+    if !valid_pf_utun_name(utun) {
+        return None;
+    }
+    let out = Command::new("/sbin/ifconfig")
+        .env_clear()
+        .env("PATH", "/sbin:/usr/sbin:/bin:/usr/bin")
+        .env("LC_ALL", "C")
+        .arg(utun)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("inet ") {
+            let mut toks = rest.split_whitespace();
+            let local_ip = toks.next()?;
+            let mut peer_ip = local_ip;
+            if toks.next() == Some("-->") {
+                if let Some(dst) = toks.next() {
+                    peer_ip = dst;
+                }
+            }
+            if let Ok(parsed) = peer_ip.parse::<std::net::Ipv4Addr>() {
+                if !parsed.is_unspecified() && !parsed.is_loopback() {
+                    return Some(parsed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn kernel_utun_matches_external_mode(
+    u: &agent_watch_system::KernelUtunInterface,
+    proxy_mode: &str,
+    target_uid: u32,
+) -> bool {
+    if !u.up_and_running || u.ipv4_peer.is_none() || u.owner_uid == Some(target_uid) {
+        return false;
+    }
+    let Some(ref exe) = u.owner_executable else {
+        return false;
+    };
+    let lower = exe.to_ascii_lowercase();
+    if lower.contains("watch-vpn-core")
+        || lower.contains("agentwatch")
+        || lower.contains("identityservicesd")
+        || lower.contains("rapportd")
+    {
+        return false;
+    }
+    let mode_norm = proxy_mode.trim().to_ascii_lowercase();
+    match mode_norm.as_str() {
+        "tag" => {
+            lower.contains("mihomo")
+                || lower.contains("tag-service")
+                || lower.contains("clash")
+                || lower.ends_with("/tag")
+        }
+        "clash-verge" | "flclash" | "clashx" => {
+            lower.contains("mihomo") || lower.contains("flclash") || lower.contains("clash")
+        }
+        "sing-box" => lower.contains("sing-box"),
+        "surge" => lower.contains("surge"),
+        "shadowrocket" => lower.contains("shadowrocket") || lower.contains("packettunnel"),
+        _ => is_packet_forwarding_core_binary(&lower),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct KernelUtunTopology {
+    designated_utun: Option<String>,
+    designated_peer_v4: Option<String>,
+    system_utun_count: usize,
+    foreign_vpn_utuns: Vec<String>,
+}
+
+fn classify_kernel_utuns(
+    store: &StateStore,
+    config: &Config,
+    target_uid: u32,
+    kernel_utuns: &[agent_watch_system::KernelUtunInterface],
+    route_utun_fallback: Option<&str>,
+) -> KernelUtunTopology {
+    let is_managed = config.effective_vpn_source_mode() == VpnSourceMode::Managed;
+    let mut designated_utun: Option<String> = None;
+    let mut designated_peer_v4: Option<String> = None;
+    let mut system_utun_count = 0usize;
+    let mut foreign_vpn_utuns = Vec::new();
+
+    if is_managed {
+        let rt = crate::managed_vpn::read_runtime_state(store);
+        if rt.state == "running" {
+            if let Some(ref exp_utun) = rt.utun_interface {
+                if let Some(ku) = kernel_utuns.iter().find(|u| &u.name == exp_utun && u.up_and_running) {
+                    designated_utun = Some(ku.name.clone());
+                    designated_peer_v4 = ku
+                        .ipv4_peer
+                        .clone()
+                        .or_else(|| probe_utun_ipv4_peer_from_ifconfig(&ku.name));
+                } else if valid_pf_utun_name(exp_utun) {
+                    designated_utun = Some(exp_utun.clone());
+                    designated_peer_v4 = probe_utun_ipv4_peer_from_ifconfig(exp_utun);
+                }
+            }
+        }
+    } else {
+        let matched: Vec<_> = kernel_utuns
+            .iter()
+            .filter(|u| kernel_utun_matches_external_mode(u, &config.proxy_mode, target_uid))
+            .collect();
+        if let Some(chosen) = route_utun_fallback
+            .and_then(|ru| matched.iter().copied().find(|u| u.name == ru))
+            .or_else(|| matched.first().copied())
+        {
+            designated_utun = Some(chosen.name.clone());
+            designated_peer_v4 = chosen.ipv4_peer.clone();
+        } else if let Some(ru) = route_utun_fallback.filter(|u| valid_pf_utun_name(u)) {
+            designated_utun = Some(ru.to_string());
+            designated_peer_v4 = kernel_utuns
+                .iter()
+                .find(|u| u.name == ru)
+                .and_then(|u| u.ipv4_peer.clone())
+                .or_else(|| probe_utun_ipv4_peer_from_ifconfig(ru));
+        }
+    }
+
+    for u in kernel_utuns {
+        if Some(u.name.as_str()) == designated_utun.as_deref() {
+            continue;
+        }
+        if u.ipv4_peer.is_some() && u.up_and_running {
+            foreign_vpn_utuns.push(u.name.clone());
+        } else {
+            system_utun_count += 1;
+        }
+    }
+
+    KernelUtunTopology {
+        designated_utun,
+        designated_peer_v4,
+        system_utun_count,
+        foreign_vpn_utuns,
+    }
 }
 
 fn is_packet_forwarding_core_binary(comm_lower: &str) -> bool {
@@ -568,26 +747,43 @@ pub fn build_pf_spec(
     lan_interface: Option<String>,
     cutoff_mode: PfCutoffMode,
 ) -> PfKernelPolicySpec {
-    build_pf_spec_with_store(None, config, target_uid, vpn_utun, lan_interface, cutoff_mode)
+    let peer = vpn_utun
+        .as_deref()
+        .and_then(probe_utun_ipv4_peer_from_ifconfig);
+    build_pf_spec_with_store(
+        None,
+        config,
+        target_uid,
+        vpn_utun,
+        peer,
+        lan_interface,
+        cutoff_mode,
+        Vec::new(),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_pf_spec_with_store(
     store: Option<&StateStore>,
     config: &Config,
     target_uid: u32,
     vpn_utun: Option<String>,
+    vpn_utun_peer_v4: Option<String>,
     lan_interface: Option<String>,
     cutoff_mode: PfCutoffMode,
+    ai_cutoff_ipv4: Vec<String>,
 ) -> PfKernelPolicySpec {
     PfKernelPolicySpec {
         target_uid,
         vpn_utun,
+        vpn_utun_peer_v4,
         lan_interface,
         lan_policy: config.effective_pf_lan_policy(),
         custom_lan_allows: config.pf_lan_allow_targets.clone(),
         exempt_gid: config.pf_exempt_gid,
         cutoff_mode,
         cutoff_loopback_ports: collect_cutoff_loopback_ports(store, config),
+        ai_cutoff_ipv4,
     }
 }
 
@@ -596,46 +792,65 @@ fn resolve_effective_pf_target_state(
     config: &Config,
     requested_cutoff: PfCutoffMode,
     strict_require_tunnel_when_permitted: bool,
+    kernel_utuns: &[agent_watch_system::KernelUtunInterface],
     now: f64,
-) -> Result<(Option<String>, Option<String>, PfCutoffMode, bool, Option<String>)> {
+) -> Result<(KernelUtunTopology, Option<String>, PfCutoffMode, bool, Option<String>)> {
+    let target_uid = agent_watch_system::effective_uid();
     let routes = resolve_kernel_tunnel_and_lan_interfaces();
-    if requested_cutoff == PfCutoffMode::Permitted {
-        match routes.clone().and_then(|r| {
-            verify_pf_external_tunnel_prerequisites_with_routes(store, config, r, now)
-        }) {
-            Ok((utun, lan)) => Ok((Some(utun), lan, PfCutoffMode::Permitted, true, None)),
-            Err(err) if strict_require_tunnel_when_permitted => Err(err),
-            Err(err) => {
-                // Keep 005.watchpanel.nic locked on the physical NIC (claude-switcher model:
-                // 0 direct fallback on en*) while leaving 000.watchpanel.cutoff Permitted so
-                // lo0 (:7890) and utun* are never cut off for normal user apps or daemon probes.
-                let (maybe_utun, lan) =
-                    routes.unwrap_or_else(|_| (None, detect_active_physical_lan_interface()));
-                Ok((
-                    maybe_utun,
-                    lan,
-                    PfCutoffMode::Permitted,
-                    false,
-                    Some(err.code),
-                ))
+    let (route_utun, lan_if) = match &routes {
+        Ok((u, l)) => (u.clone(), l.clone()),
+        Err(_) => (None, detect_active_physical_lan_interface()),
+    };
+    let mut topo = classify_kernel_utuns(
+        store,
+        config,
+        target_uid,
+        kernel_utuns,
+        route_utun.as_deref(),
+    );
+
+    // When kernel socket ownership already identified our designated tunnel (e.g. TAG `utun6`
+    // or Managed `utun_managed`) even while another VPN (`utun7`) added competing routes,
+    // pass our designated `(topo.designated_utun, lan_if)` to prerequisite verification!
+    let effective_routes_for_verify = match (&topo.designated_utun, &routes) {
+        (Some(du), _) => Ok((Some(du.clone()), lan_if.clone())),
+        (None, Ok(r)) => Ok(r.clone()),
+        (None, Err(e)) => Err(e.clone()),
+    };
+
+    match effective_routes_for_verify
+        .and_then(|r| verify_pf_external_tunnel_prerequisites_with_routes(store, config, r, now))
+    {
+        Ok((verified_utun, verified_lan)) => {
+            if topo.designated_utun.is_none() {
+                topo.designated_peer_v4 = probe_utun_ipv4_peer_from_ifconfig(&verified_utun);
+                topo.designated_utun = Some(verified_utun);
             }
+            Ok((topo, verified_lan.or(lan_if), requested_cutoff, true, None))
         }
-    } else {
-        let (maybe_utun, lan) = routes.clone().unwrap_or((None, None));
-        let (tunnel_ready, prereq_err) = match routes.and_then(|r| {
-            verify_pf_external_tunnel_prerequisites_with_routes(store, config, r, now)
-        }) {
-            Ok(_) => (true, None),
-            Err(err) => (false, Some(err.code)),
-        };
-        Ok((maybe_utun, lan, requested_cutoff, tunnel_ready, prereq_err))
+        Err(err) if strict_require_tunnel_when_permitted && requested_cutoff == PfCutoffMode::Permitted => {
+            Err(err)
+        }
+        Err(err) => {
+            // Only preserve `$designated_utun` in steady-state during transient observation cache
+            // expiry when the root tunnel core and kernel utun are still alive; drop `$designated_utun`
+            // (sealing all physical & virtual egress fail-closed) if the tunnel itself went down
+            // or left Global+TUN mode!
+            let preserve_live_tunnel = matches!(
+                err.code.as_str(),
+                "pf_vpn_observation_stale" | "pf_vpn_observation_unavailable"
+            );
+            if !preserve_live_tunnel {
+                topo.designated_utun = None;
+                topo.designated_peer_v4 = None;
+            }
+            Ok((topo, lan_if, requested_cutoff, false, Some(err.code)))
+        }
     }
 }
 
 /// Atomically applies both PF anchors through the kernel-authenticated root `watch-gateway-broker`
-/// and verifies live kernel `pfctl -sr` readback before returning success.
-/// When `strict_require_tunnel` is `false` (daemon steady-state guard), physical NIC lock
-/// `005.watchpanel.nic` stays armed and lease-renewed even when TAG is offline or in `Rule` mode.
+/// and verifies live kernel `pfctl -sr` + `-sn` readback before returning success.
 pub fn sync_pf_anchors_via_broker(
     store: &StateStore,
     config: &Config,
@@ -643,7 +858,34 @@ pub fn sync_pf_anchors_via_broker(
     claim_lease: bool,
     now: f64,
 ) -> Result<PfSyncReceipt> {
-    sync_pf_anchors_via_broker_inner(store, config, cutoff_mode, claim_lease, false, now)
+    sync_pf_anchors_via_broker_with_targets(store, config, cutoff_mode, Vec::new(), claim_lease, false, now)
+}
+
+pub fn sync_pf_anchors_via_broker_with_targets(
+    store: &StateStore,
+    config: &Config,
+    cutoff_mode: PfCutoffMode,
+    ai_cutoff_ipv4: Vec<String>,
+    claim_lease: bool,
+    strict_require_tunnel: bool,
+    now: f64,
+) -> Result<PfSyncReceipt> {
+    let probe_resp = send_gateway_pf_request(&GatewayPfRequest::InspectAndRenew { renew_lease: false }).ok();
+    let kernel_utuns = probe_resp
+        .as_ref()
+        .map(|r| r.kernel_utuns.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(agent_watch_system::enumerate_kernel_utun_interfaces);
+    sync_pf_anchors_via_broker_inner(
+        store,
+        config,
+        cutoff_mode,
+        ai_cutoff_ipv4,
+        claim_lease,
+        strict_require_tunnel,
+        &kernel_utuns,
+        now,
+    )
 }
 
 fn has_live_supervised_ai_processes(store: &StateStore) -> bool {
@@ -659,21 +901,25 @@ fn has_live_supervised_ai_processes(store: &StateStore) -> bool {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_pf_anchors_via_broker_inner(
     store: &StateStore,
     config: &Config,
     cutoff_mode: PfCutoffMode,
+    ai_cutoff_ipv4: Vec<String>,
     claim_lease: bool,
     strict_require_tunnel: bool,
+    kernel_utuns: &[agent_watch_system::KernelUtunInterface],
     now: f64,
 ) -> Result<PfSyncReceipt> {
     let target_uid = agent_watch_system::effective_uid();
-    let (vpn_utun, lan_if, effective_cutoff, tunnel_ready, prereq_err) =
+    let (topo, lan_if, effective_cutoff, tunnel_ready, prereq_err) =
         resolve_effective_pf_target_state(
             store,
             config,
             cutoff_mode,
             strict_require_tunnel,
+            kernel_utuns,
             now,
         )?;
 
@@ -682,25 +928,36 @@ fn sync_pf_anchors_via_broker_inner(
         && !has_live_supervised_ai_processes(store)
     {
         let _ = release_pf_anchors_with_retry();
-        return Ok(PfSyncReceipt {
+        let unloaded = PfSyncReceipt {
             armed: false,
             tunnel_ready: false,
             cutoff_mode: PfCutoffMode::Permitted,
-            vpn_utun,
+            vpn_utun: topo.designated_utun,
+            vpn_utun_peer_v4: topo.designated_peer_v4,
             lan_interface: lan_if,
+            route_to_active: false,
+            external_pf_active: false,
+            external_pf_allows_lan: false,
+            system_utun_count: topo.system_utun_count,
+            foreign_vpn_utuns: topo.foreign_vpn_utuns,
             cutoff_digest: String::new(),
             nic_digest: String::new(),
             prerequisite_error: prereq_err,
-        });
+        };
+        persist_pf_kernel_status(store, &unloaded, now);
+        return Ok(unloaded);
     }
 
+    let route_to_active = topo.designated_utun.is_some() && topo.designated_peer_v4.is_some();
     let spec = build_pf_spec_with_store(
         Some(store),
         config,
         target_uid,
-        vpn_utun.clone(),
+        topo.designated_utun.clone(),
+        topo.designated_peer_v4.clone(),
         lan_if.clone(),
         effective_cutoff,
+        ai_cutoff_ipv4,
     );
     let compiled = compile_pf_anchors(&spec)?;
 
@@ -726,8 +983,9 @@ fn sync_pf_anchors_via_broker_inner(
         ));
     }
 
+    let sn_opt = (!resp.live_nic_sn.is_empty()).then_some(resp.live_nic_sn.as_str());
     if let Err(mismatch) =
-        verify_kernel_anchor_output(&spec, &resp.live_cutoff_sr, &resp.live_nic_sr)
+        verify_kernel_anchor_output_with_nat(&spec, &resp.live_cutoff_sr, &resp.live_nic_sr, sn_opt)
     {
         return Err(pf_err(
             mismatch,
@@ -735,19 +993,27 @@ fn sync_pf_anchors_via_broker_inner(
         ));
     }
 
-    Ok(PfSyncReceipt {
+    let receipt = PfSyncReceipt {
         armed: true,
         tunnel_ready,
         cutoff_mode: effective_cutoff,
-        vpn_utun,
+        vpn_utun: topo.designated_utun,
+        vpn_utun_peer_v4: topo.designated_peer_v4,
         lan_interface: lan_if,
+        route_to_active,
+        external_pf_active: resp.external_pf_active,
+        external_pf_allows_lan: resp.external_pf_allows_lan,
+        system_utun_count: topo.system_utun_count,
+        foreign_vpn_utuns: topo.foreign_vpn_utuns,
         cutoff_digest: compiled.cutoff_digest,
         nic_digest: compiled.nic_digest,
         prerequisite_error: prereq_err,
-    })
+    };
+    persist_pf_kernel_status(store, &receipt, now);
+    Ok(receipt)
 }
 
-/// Reads back live kernel `pfctl -sr` rules on every heartbeat and idempotently
+/// Reads back live kernel `pfctl -sr` / `-sn` rules on every heartbeat and idempotently
 /// re-hydrates both anchors if an external `pfctl -f /etc/pf.conf` reload flushed them.
 pub fn inspect_or_heal_pf_anchors(
     store: &StateStore,
@@ -756,52 +1022,79 @@ pub fn inspect_or_heal_pf_anchors(
     renew_lease: bool,
     now: f64,
 ) -> Result<PfSyncReceipt> {
-    inspect_or_heal_pf_anchors_inner(store, config, expected_cutoff, renew_lease, false, now)
+    inspect_or_heal_pf_anchors_with_targets(store, config, expected_cutoff, Vec::new(), renew_lease, false, now)
 }
 
-fn inspect_or_heal_pf_anchors_inner(
+pub fn inspect_or_heal_pf_anchors_with_targets(
     store: &StateStore,
     config: &Config,
     expected_cutoff: PfCutoffMode,
+    ai_cutoff_ipv4: Vec<String>,
     renew_lease: bool,
     strict_require_tunnel: bool,
     now: f64,
 ) -> Result<PfSyncReceipt> {
+    let inspect_resp = send_gateway_pf_request(&GatewayPfRequest::InspectAndRenew { renew_lease }).ok();
+    let kernel_utuns = inspect_resp
+        .as_ref()
+        .map(|r| r.kernel_utuns.clone())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(agent_watch_system::enumerate_kernel_utun_interfaces);
+
     let target_uid = agent_watch_system::effective_uid();
-    let (vpn_utun, lan_if, effective_cutoff, tunnel_ready, prereq_err) =
+    let (topo, lan_if, effective_cutoff, tunnel_ready, prereq_err) =
         resolve_effective_pf_target_state(
             store,
             config,
             expected_cutoff,
             strict_require_tunnel,
+            &kernel_utuns,
             now,
         )?;
 
+    let route_to_active = topo.designated_utun.is_some() && topo.designated_peer_v4.is_some();
     let spec = build_pf_spec_with_store(
         Some(store),
         config,
         target_uid,
-        vpn_utun.clone(),
+        topo.designated_utun.clone(),
+        topo.designated_peer_v4.clone(),
         lan_if.clone(),
         effective_cutoff,
+        ai_cutoff_ipv4.clone(),
     );
     let compiled = compile_pf_anchors(&spec)?;
 
-    if let Ok(resp) = send_gateway_pf_request(&GatewayPfRequest::InspectAndRenew { renew_lease }) {
+    if let Some(resp) = inspect_resp {
+        let sn_opt = (!resp.live_nic_sn.is_empty()).then_some(resp.live_nic_sn.as_str());
         if resp.ok
             && resp.armed
-            && verify_kernel_anchor_output(&spec, &resp.live_cutoff_sr, &resp.live_nic_sr).is_ok()
+            && verify_kernel_anchor_output_with_nat(
+                &spec,
+                &resp.live_cutoff_sr,
+                &resp.live_nic_sr,
+                sn_opt,
+            )
+            .is_ok()
         {
-            return Ok(PfSyncReceipt {
+            let receipt = PfSyncReceipt {
                 armed: true,
                 tunnel_ready,
                 cutoff_mode: effective_cutoff,
-                vpn_utun,
+                vpn_utun: topo.designated_utun,
+                vpn_utun_peer_v4: topo.designated_peer_v4,
                 lan_interface: lan_if,
+                route_to_active,
+                external_pf_active: resp.external_pf_active,
+                external_pf_allows_lan: resp.external_pf_allows_lan,
+                system_utun_count: topo.system_utun_count,
+                foreign_vpn_utuns: topo.foreign_vpn_utuns,
                 cutoff_digest: compiled.cutoff_digest,
                 nic_digest: compiled.nic_digest,
                 prerequisite_error: prereq_err,
-            });
+            };
+            persist_pf_kernel_status(store, &receipt, now);
+            return Ok(receipt);
         }
     }
 
@@ -809,8 +1102,10 @@ fn inspect_or_heal_pf_anchors_inner(
         store,
         config,
         expected_cutoff,
+        ai_cutoff_ipv4,
         renew_lease,
         strict_require_tunnel,
+        &kernel_utuns,
         now,
     )
 }
@@ -849,7 +1144,15 @@ pub fn ensure_pf_ready_for_native_launch(
     let mut active_families = BTreeSet::new();
     active_families.insert(family.to_string());
     sync_slot_directory_custody(store, &active_families, Some((family, explicit_slot)))?;
-    inspect_or_heal_pf_anchors_inner(store, config, PfCutoffMode::Permitted, false, true, now)
+    inspect_or_heal_pf_anchors_with_targets(
+        store,
+        config,
+        PfCutoffMode::Permitted,
+        Vec::new(),
+        false,
+        true,
+        now,
+    )
 }
 
 /// Fast O(1) stat guard: if `dir` is currently frozen as `root:wheel` (`uid == 0`),
@@ -1190,6 +1493,7 @@ pub fn release_pf_anchors_with_retry() -> bool {
 
 pub fn release_pf_and_restore_user_vault_detailed(store: &StateStore) -> (bool, bool) {
     invalidate_slot_custody_cache();
+    persist_pf_kernel_status(store, &PfSyncReceipt::default(), crate::native::now());
     if !is_real_process_user_home(&store.paths.home) {
         return (true, true);
     }

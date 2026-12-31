@@ -24,6 +24,7 @@ use std::{
 
 pub const PF_CUTOFF_ANCHOR: &str = "com.apple/000.watchpanel.cutoff";
 pub const PF_NIC_ANCHOR: &str = "com.apple/005.watchpanel.nic";
+pub const EXTERNAL_CLAUDE_SWITCHER_ANCHOR: &str = "com.apple/000.claude-switcher";
 pub const ADMIN_STATE_ROOT: &str = "/Library/Application Support/AgentWatch";
 pub const PF_LEASE_STATE_PATH: &str = "/Library/Application Support/AgentWatch/pf_lease.json";
 pub const TUN_LEASE_STATE_PATH: &str = "/Library/Application Support/AgentWatch/tun_lease.json";
@@ -69,6 +70,14 @@ pub struct GatewayPfResponse {
     pub armed: bool,
     pub live_cutoff_sr: String,
     pub live_nic_sr: String,
+    #[serde(default)]
+    pub live_nic_sn: String,
+    #[serde(default)]
+    pub external_pf_active: bool,
+    #[serde(default)]
+    pub external_pf_allows_lan: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kernel_utuns: Vec<crate::KernelUtunInterface>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -141,6 +150,9 @@ struct ActivePfLease {
     last_verified_at: Option<Instant>,
     last_cutoff_rules: String,
     last_nic_rules: String,
+    last_nic_nat_rules: String,
+    last_external_pf_active: bool,
+    last_external_pf_allows_lan: bool,
 }
 
 type PfAnchorFlushOp = fn() -> io::Result<()>;
@@ -218,6 +230,9 @@ impl PfBrokerController {
                 last_verified_at: None,
                 last_cutoff_rules: String::new(),
                 last_nic_rules: String::new(),
+                last_nic_nat_rules: String::new(),
+                last_external_pf_active: false,
+                last_external_pf_allows_lan: false,
             }),
             watchdog_wake: Condvar::new(),
         }
@@ -248,6 +263,7 @@ impl PfBrokerController {
                 guard.last_verified_at = None;
                 guard.last_cutoff_rules.clear();
                 guard.last_nic_rules.clear();
+                guard.last_nic_nat_rules.clear();
             }
             let _ = fs::remove_file(self.lease_file_path());
             true
@@ -258,6 +274,7 @@ impl PfBrokerController {
                 guard.last_verified_at = None;
                 guard.last_cutoff_rules.clear();
                 guard.last_nic_rules.clear();
+                guard.last_nic_nat_rules.clear();
                 if !t_ok && guard.pf_token.is_none() {
                     guard.pf_token = persisted_tok;
                 }
@@ -479,9 +496,7 @@ impl PfBrokerController {
                     };
                 }
 
-                if let Some(ref iface) = kill_states_interface {
-                    let _ = kill_interface_states(iface);
-                }
+                let _ = kill_states_interface;
 
                 guard.armed = true;
                 if claim_lease || guard.owner.is_some() {
@@ -502,15 +517,25 @@ impl PfBrokerController {
 
                 let live_cutoff_sr = read_anchor_rules(PF_CUTOFF_ANCHOR).unwrap_or_default();
                 let live_nic_sr = read_anchor_rules(PF_NIC_ANCHOR).unwrap_or_default();
+                let live_nic_sn = read_anchor_nat_rules(PF_NIC_ANCHOR).unwrap_or_default();
+                let (external_pf_active, external_pf_allows_lan) = inspect_external_pf_coexistence();
+                let kernel_utuns = crate::enumerate_kernel_utun_interfaces();
                 guard.last_verified_at = Some(Instant::now());
                 guard.last_cutoff_rules = live_cutoff_sr.clone();
                 guard.last_nic_rules = live_nic_sr.clone();
+                guard.last_nic_nat_rules = live_nic_sn.clone();
+                guard.last_external_pf_active = external_pf_active;
+                guard.last_external_pf_allows_lan = external_pf_allows_lan;
                 self.watchdog_wake.notify_all();
                 GatewayPfResponse {
                     ok: true,
                     armed: true,
                     live_cutoff_sr,
                     live_nic_sr,
+                    live_nic_sn,
+                    external_pf_active,
+                    external_pf_allows_lan,
+                    kernel_utuns,
                     error: None,
                 }
             }
@@ -527,6 +552,7 @@ impl PfBrokerController {
                     }
                 }
                 let now = Instant::now();
+                let kernel_utuns = crate::enumerate_kernel_utun_interfaces();
                 if guard.armed
                     && self.uses_default_pfctl_ops
                     && guard
@@ -543,6 +569,10 @@ impl PfBrokerController {
                         armed: true,
                         live_cutoff_sr: guard.last_cutoff_rules.clone(),
                         live_nic_sr: guard.last_nic_rules.clone(),
+                        live_nic_sn: guard.last_nic_nat_rules.clone(),
+                        external_pf_active: guard.last_external_pf_active,
+                        external_pf_allows_lan: guard.last_external_pf_allows_lan,
+                        kernel_utuns,
                         error: None,
                     };
                 }
@@ -552,10 +582,12 @@ impl PfBrokerController {
                     guard.last_verified_at = None;
                     guard.last_cutoff_rules.clear();
                     guard.last_nic_rules.clear();
+                    guard.last_nic_nat_rules.clear();
                     let _ = self.persist_lease(&guard);
                     return GatewayPfResponse {
                         ok: false,
                         armed: false,
+                        kernel_utuns,
                         error: Some("pf_externally_disabled".into()),
                         ..Default::default()
                     };
@@ -567,16 +599,25 @@ impl PfBrokerController {
                 }
                 let live_cutoff_sr = read_anchor_rules(PF_CUTOFF_ANCHOR).unwrap_or_default();
                 let live_nic_sr = read_anchor_rules(PF_NIC_ANCHOR).unwrap_or_default();
+                let live_nic_sn = read_anchor_nat_rules(PF_NIC_ANCHOR).unwrap_or_default();
+                let (external_pf_active, external_pf_allows_lan) = inspect_external_pf_coexistence();
                 if guard.armed {
                     guard.last_verified_at = Some(Instant::now());
                     guard.last_cutoff_rules = live_cutoff_sr.clone();
                     guard.last_nic_rules = live_nic_sr.clone();
+                    guard.last_nic_nat_rules = live_nic_sn.clone();
+                    guard.last_external_pf_active = external_pf_active;
+                    guard.last_external_pf_allows_lan = external_pf_allows_lan;
                 }
                 GatewayPfResponse {
                     ok: true,
                     armed: guard.armed,
                     live_cutoff_sr,
                     live_nic_sr,
+                    live_nic_sn,
+                    external_pf_active,
+                    external_pf_allows_lan,
+                    kernel_utuns,
                     error: None,
                 }
             }
@@ -584,16 +625,13 @@ impl PfBrokerController {
                 Ok(()) => GatewayPfResponse {
                     ok: true,
                     armed: false,
-                    live_cutoff_sr: String::new(),
-                    live_nic_sr: String::new(),
-                    error: None,
+                    ..Default::default()
                 },
                 Err(err) => GatewayPfResponse {
                     ok: false,
                     armed: guard.armed,
-                    live_cutoff_sr: String::new(),
-                    live_nic_sr: String::new(),
                     error: Some(format!("pf_release_incomplete:{err}")),
+                    ..Default::default()
                 },
             },
         }
@@ -631,6 +669,7 @@ impl PfBrokerController {
         guard.last_verified_at = None;
         guard.last_cutoff_rules.clear();
         guard.last_nic_rules.clear();
+        guard.last_nic_nat_rules.clear();
         if errors.is_empty() {
             guard.armed = false;
             guard.release_pending = false;
@@ -804,6 +843,28 @@ fn read_anchor_rules(anchor: &str) -> io::Result<String> {
     }
 }
 
+fn read_anchor_nat_rules(anchor: &str) -> io::Result<String> {
+    let (code, stdout, _) = run_pfctl_bounded(&["-a", anchor, "-sn"], None)?;
+    if code == 0 {
+        Ok(stdout)
+    } else {
+        Err(io::Error::other("pfctl_read_nat_rules_failed"))
+    }
+}
+
+fn inspect_external_pf_coexistence() -> (bool, bool) {
+    let Ok(sr) = read_anchor_rules(EXTERNAL_CLAUDE_SWITCHER_ANCHOR) else {
+        return (false, false);
+    };
+    let active = sr.lines().any(|l| !l.trim().is_empty());
+    let allows_lan = active
+        && sr.lines().any(|l| {
+            let t = l.trim();
+            t.starts_with("pass out quick") && t.contains("<lan_v4>")
+        });
+    (active, allows_lan)
+}
+
 fn enable_pf_with_token() -> io::Result<Option<String>> {
     let (code, stdout, stderr) = run_pfctl_bounded(&["-E"], None)?;
     let combined = format!("{stdout}\n{stderr}");
@@ -848,30 +909,6 @@ fn release_pf_token(token: &str) -> io::Result<()> {
         return Ok(());
     }
     Err(io::Error::other("pfctl_token_release_failed"))
-}
-
-fn kill_interface_states(iface: &str) -> io::Result<()> {
-    if !is_valid_utun_name(iface) {
-        return Err(invalid("invalid_utun_for_state_kill"));
-    }
-    let _ = run_pfctl_bounded(&["-i", iface, "-k", "0.0.0.0/0"], None);
-    let _ = run_pfctl_bounded(&["-i", iface, "-k", "::/0"], None);
-    if let Ok(out) = run_command_bounded("/sbin/ifconfig", &[iface], Duration::from_millis(800)) {
-        for line in out.lines() {
-            let mut toks = line.split_whitespace();
-            if let Some(kind) = toks.next() {
-                if matches!(kind, "inet" | "inet6") {
-                    if let Some(raw_ip) = toks.next() {
-                        let clean_ip = raw_ip.split('%').next().unwrap_or(raw_ip);
-                        if clean_ip.parse::<std::net::IpAddr>().is_ok() {
-                            let _ = run_pfctl_bounded(&["-k", clean_ip], None);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 struct VaultFlockGuard(OwnedFd);

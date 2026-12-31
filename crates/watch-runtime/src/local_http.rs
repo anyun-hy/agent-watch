@@ -184,6 +184,70 @@ fn get_unix(
     serde_json::from_slice(&body_bytes).map_err(|_| Error::Json)
 }
 
+#[cfg(unix)]
+fn delete_unix(
+    socket_path: &std::path::Path,
+    path: &str,
+    auth: Option<&str>,
+    timeout: Duration,
+) -> Result<(), Error> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket_path).map_err(|_| Error::Transport)?;
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
+
+    let mut request =
+        format!("DELETE {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    if let Some(token) = auth {
+        request.push_str(&format!("Authorization: {token}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| Error::Transport)?;
+
+    let mut response_bytes = Vec::new();
+    let mut chunk = [0u8; 2048];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                response_bytes.extend_from_slice(&chunk[..n]);
+                if response_bytes.len() > MAX_HEADERS {
+                    break;
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    || e.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                return Err(Error::Timeout);
+            }
+            Err(_) => return Err(Error::Transport),
+        }
+    }
+    let header_end = response_bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(response_bytes.len());
+    let header_str =
+        std::str::from_utf8(&response_bytes[..header_end]).map_err(|_| Error::Protocol)?;
+    let status_line = header_str.lines().next().ok_or(Error::Protocol)?;
+    let mut parts = status_line.split_whitespace();
+    let _proto = parts.next().ok_or(Error::Protocol)?;
+    let status_code: u16 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(Error::Protocol)?;
+    if (200..300).contains(&status_code) || status_code == 404 {
+        Ok(())
+    } else {
+        Err(Error::Status(status_code))
+    }
+}
+
 fn build_local_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
@@ -245,6 +309,64 @@ impl Client {
     }
     pub fn get(&self, path: &str) -> Result<Value, Error> {
         self.get_before(path, Instant::now() + self.timeout)
+    }
+
+    /// Surgically closes a single active tunnel connection (`DELETE /connections/{id}`)
+    /// without disrupting any non-AI sockets sharing the same TUN or proxy listener.
+    pub fn delete_connection(&self, connection_id: &str) -> Result<(), Error> {
+        let clean = connection_id.trim();
+        if clean.is_empty()
+            || clean.len() > 128
+            || !clean
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::Path);
+        }
+        let path = format!("/connections/{clean}");
+        #[cfg(unix)]
+        if let Some(sock_path) = self.credentials.unix_socket() {
+            let mut candidates: Vec<std::path::PathBuf> = vec![sock_path.to_path_buf()];
+            let uid = agent_watch_system::effective_uid();
+            let default_sock =
+                std::path::PathBuf::from(format!("/var/run/tag-service/users/{uid}/tag-mihomo.sock"));
+            if !candidates.contains(&default_sock) && default_sock.exists() {
+                candidates.push(default_sock);
+            }
+            for sock in &candidates {
+                if sock.exists() {
+                    match delete_unix(
+                        sock,
+                        &path,
+                        self.credentials.authorization().as_deref(),
+                        self.timeout,
+                    ) {
+                        Ok(()) => return Ok(()),
+                        Err(Error::Status(s)) => {
+                            if candidates.len() <= 1 || sock == candidates.last().unwrap() {
+                                return Err(Error::Status(s));
+                            }
+                        }
+                        Err(Error::Timeout) => return Err(Error::Timeout),
+                        Err(_) => continue,
+                    }
+                }
+            }
+        }
+        let agent = build_local_agent(self.timeout);
+        let mut request = agent
+            .delete(format!("{}{path}", self.base()))
+            .header("Connection", "close");
+        if let Some(authorization) = self.credentials.authorization() {
+            request = request.header("Authorization", authorization);
+        }
+        let response = request.call().map_err(|e| map_error(&e))?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) || status == 404 {
+            Ok(())
+        } else {
+            Err(Error::Status(status))
+        }
     }
     fn get_before(&self, path: &str, deadline: Instant) -> Result<Value, Error> {
         if !API_PATHS.contains(&path) {

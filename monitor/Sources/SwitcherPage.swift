@@ -2213,20 +2213,50 @@ struct SwitcherPage: View {
     private func pfBackendModeControlSection() -> some View {
         let lanPolicy = store.choice(Setting.pfLanPolicy).wrappedValue
         let guardPaused = !store.isOn(Setting.enabled) || !store.isOn(Setting.guardEnabled)
+        let pfStatus = monitor?.snapshot?.pfKernelStatus
         return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(tr("底层网络防漏引擎"))
                         .font(WatchTypography.captionStrong)
                     Badge(
-                        text: guardPaused ? "XNU PF 内核引擎（已暂停）" : "XNU PF 内核原生双死锁 (v5.0)",
+                        text: guardPaused
+                            ? "XNU PF 内核引擎（已暂停）"
+                            : (pfStatus?.route_to_active == true
+                                ? "XNU PF 反向加固 · route-to 强制牵引"
+                                : "XNU PF 内核原生双死锁 (v5.0)"),
                         color: guardPaused ? p.secondary : p.mint
                     )
+                    if let utun = pfStatus?.designated_utun, !utun.isEmpty, !guardPaused {
+                        let peerSuffix = (pfStatus?.designated_peer_v4).map { " (\($0))" } ?? ""
+                        Badge(text: "钦定隧道 \(utun)\(peerSuffix)", color: p.blue)
+                    }
+                    if let foreign = pfStatus?.foreign_vpn_utuns, !foreign.isEmpty, !guardPaused {
+                        Badge(text: "已牵引异己隧道 \(foreign.joined(separator: ","))", color: p.amber)
+                    }
                 }
                 Text(tr("XNU 内核 PF 双锚点（000.cutoff + 005.nic）统一焊死物理网卡防回落、守护外部 Global+TUN 与内置 Root TUN 双隧道 1ms 瞬断；Claude、Codex 与 Antigravity 以 100% 原生无沙箱形态运行，直点 Dock 图标或任意终端启动均自动受控。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if pfStatus?.external_pf_active == true {
+                    let extLanOverride = pfStatus?.external_pf_allows_lan == true && lanPolicy != "subnet_dev"
+                    HStack(spacing: 6) {
+                        Image(systemName: extLanOverride ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(extLanOverride ? p.amber : p.mint)
+                        Text(extLanOverride
+                             ? "检测到外部 claude-switcher PF (000.claude-switcher) 同时在线且放行了局域网；公网防直连完全兼容，若需严格零局域网请同步关闭外部工具局域网放行。"
+                             : "已检测到外部 claude-switcher PF (000.claude-switcher) 共存运行（内核引用计数独立，互不冲突）。")
+                            .font(WatchTypography.small)
+                            .foregroundStyle(extLanOverride ? p.amber : p.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background((extLanOverride ? p.amber : p.mint).opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {

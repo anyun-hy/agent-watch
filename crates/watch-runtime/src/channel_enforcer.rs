@@ -436,6 +436,10 @@ struct FamilyEnforcerState {
     last_updated_at: f64,
     block_window: Option<BlockedWindowAccumulator>,
     last_suppressed_diag_flow_id: Option<String>,
+    frozen_processes: BTreeMap<u32, agent_watch_system::ProcessKernelIdentity>,
+    pf_suspended: bool,
+    ai_cutoff_ips: Vec<String>,
+    last_severed_revocation_key: Option<(Option<String>, u64, String)>,
 }
 impl FamilyEnforcerState {
     fn lease_to_check(&self) -> Option<&ChannelEnforcementCommand> {
@@ -469,7 +473,19 @@ impl FamilyEnforcerState {
             last_updated_at: now,
             block_window: None,
             last_suppressed_diag_flow_id: None,
+            frozen_processes: BTreeMap::new(),
+            pf_suspended: false,
+            ai_cutoff_ips: Vec::new(),
+            last_severed_revocation_key: None,
         }
+    }
+
+    fn thaw_all_frozen(&mut self) {
+        for (_, kern_id) in std::mem::take(&mut self.frozen_processes) {
+            let _ = agent_watch_system::resume_bound_process(&kern_id);
+        }
+        self.pf_suspended = false;
+        self.ai_cutoff_ips.clear();
     }
 }
 
@@ -532,6 +548,7 @@ struct EnforcerInner {
     pf_kernel_ready: bool,
     pf_broker_managed: bool,
     pf_cutoff_mode: agent_watch_core::pf_policy::PfCutoffMode,
+    pf_ai_cutoff_ips: Vec<String>,
     pf_vpn_utun: Option<String>,
     local_proxy_ready: bool,
     interception_active: bool,
@@ -609,6 +626,14 @@ impl EnforcerInner {
     }
 }
 
+impl Drop for EnforcerInner {
+    fn drop(&mut self) {
+        for st in self.families.values_mut() {
+            st.thaw_all_frozen();
+        }
+    }
+}
+
 pub struct LocalTunnelEnforcer {
     inner: Arc<Mutex<EnforcerInner>>,
     receipt_publication: Arc<Mutex<ReceiptPublication>>,
@@ -646,6 +671,7 @@ impl LocalTunnelEnforcer {
                 pf_kernel_ready: false,
                 pf_broker_managed: false,
                 pf_cutoff_mode: agent_watch_core::pf_policy::PfCutoffMode::Permitted,
+                pf_ai_cutoff_ips: Vec::new(),
                 pf_vpn_utun: None,
                 local_proxy_ready: false,
                 interception_active: false,
@@ -760,11 +786,14 @@ impl LocalTunnelEnforcer {
             guard.interception_active = false;
             guard.direct_fallback_blocked = false;
             guard.pf_cutoff_mode = agent_watch_core::pf_policy::PfCutoffMode::Permitted;
+            guard.pf_ai_cutoff_ips.clear();
             guard.pf_vpn_utun = None;
             guard.activation_error_code = Some("guard_disabled".into());
             // Clear pending lease timers so disarming protection never causes
             // late `permit_lease_expired` receipts from the background watchdog.
             for st in guard.families.values_mut() {
+                st.thaw_all_frozen();
+                st.last_severed_revocation_key = None;
                 st.command = None;
                 st.local_revoke_reason = None;
                 st.requires_supervisor_revocation = false;
@@ -792,15 +821,23 @@ impl LocalTunnelEnforcer {
         let _pf_serial = Self::pf_broker_sync_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let desired_cutoff = {
+        let (desired_cutoff, desired_targets) = {
             let mut guard = self.lock()?;
-            Self::desired_pf_cutoff_locked(&mut guard)
+            let targets = Self::collect_pf_ai_cutoff_targets_locked(&guard);
+            let mode = if targets.is_empty() {
+                Self::desired_pf_cutoff_locked(&mut guard)
+            } else {
+                agent_watch_core::pf_policy::PfCutoffMode::HardCutoff
+            };
+            (mode, targets)
         };
-        let sync_res = crate::pf_enforcer::inspect_or_heal_pf_anchors(
+        let sync_res = crate::pf_enforcer::inspect_or_heal_pf_anchors_with_targets(
             store,
             config,
             desired_cutoff,
+            desired_targets.clone(),
             claim_lease,
+            false,
             now,
         );
         let (outcome, refreshed_receipts) = {
@@ -814,32 +851,43 @@ impl LocalTunnelEnforcer {
                 Ok(receipt) => {
                     guard.pf_kernel_ready = receipt.armed;
                     guard.pf_cutoff_mode = receipt.cutoff_mode;
+                    guard.pf_ai_cutoff_ips = desired_targets;
                     guard.pf_vpn_utun = receipt.vpn_utun;
                     guard.interception_active = receipt.armed;
                     guard.direct_fallback_blocked = receipt.armed;
                     guard.upstream_healthy = receipt.tunnel_ready;
                     guard.activation_error_code = receipt.prerequisite_error.clone();
                     if Self::pf_sync_dirty_flag().swap(false, std::sync::atomic::Ordering::AcqRel) {
-                        let follow_desired = Self::desired_pf_cutoff_locked(&mut guard);
-                        if follow_desired != receipt.cutoff_mode {
+                        let follow_targets = Self::collect_pf_ai_cutoff_targets_locked(&guard);
+                        let follow_desired = if follow_targets.is_empty() {
+                            Self::desired_pf_cutoff_locked(&mut guard)
+                        } else {
+                            agent_watch_core::pf_policy::PfCutoffMode::HardCutoff
+                        };
+                        if follow_desired != receipt.cutoff_mode || follow_targets != guard.pf_ai_cutoff_ips {
                             drop(guard);
-                            let _ = crate::pf_enforcer::sync_pf_anchors_via_broker(
+                            let _ = crate::pf_enforcer::sync_pf_anchors_via_broker_with_targets(
                                 store,
                                 config,
                                 follow_desired,
+                                follow_targets.clone(),
+                                false,
                                 false,
                                 now,
                             );
                             guard = self.lock()?;
-                            if let Ok(follow_receipt) = crate::pf_enforcer::inspect_or_heal_pf_anchors(
+                            if let Ok(follow_receipt) = crate::pf_enforcer::inspect_or_heal_pf_anchors_with_targets(
                                 store,
                                 config,
                                 follow_desired,
+                                follow_targets.clone(),
+                                false,
                                 false,
                                 now,
                             ) {
                                 guard.pf_kernel_ready = follow_receipt.armed;
                                 guard.pf_cutoff_mode = follow_receipt.cutoff_mode;
+                                guard.pf_ai_cutoff_ips = follow_targets;
                                 guard.pf_vpn_utun = follow_receipt.vpn_utun;
                                 guard.upstream_healthy = follow_receipt.tunnel_ready;
                             }
@@ -910,14 +958,300 @@ impl LocalTunnelEnforcer {
         outcome
     }
 
+    fn collect_pf_ai_cutoff_targets_locked(guard: &EnforcerInner) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for st in guard.families.values() {
+            for ip in &st.ai_cutoff_ips {
+                out.insert(ip.clone());
+            }
+        }
+        out.into_iter().take(128).collect()
+    }
+
+    fn is_confirmed_pf_breach_reason(reason: &str) -> bool {
+        let r = reason.trim();
+        !r.is_empty()
+            && !matches!(
+                r,
+                "initial_audit_pending"
+                    | "local_guard_unverified"
+                    | "vpn_observation_stale"
+                    | "vpn_observation_unavailable"
+                    | "audit_context_changed"
+                    | "process_observation_changed"
+                    | "process_observation_stale"
+                    | "guard_disabled"
+                    | "controlled_probe_failed"
+                    | "pending_verification_hold"
+            )
+    }
+
+    fn sever_family_tunnel_connections(
+        store: &crate::storage::StateStore,
+        config: &agent_watch_core::config::Config,
+        family: &str,
+        allowed_processes: &[BoundProcessToken],
+        now: f64,
+    ) -> (u32, Vec<String>) {
+        if config.effective_vpn_source_mode() == agent_watch_core::vpn_profile::VpnSourceMode::Managed {
+            return (0, Vec::new());
+        }
+        let Ok(creds) =
+            crate::vpn_observer::resolve_vpn_controller_credentials(store, &config.proxy_mode)
+        else {
+            return (0, Vec::new());
+        };
+        let client = crate::local_http::Client::new(creds).with_timeout(Duration::from_millis(300));
+        let Ok(payload) = client.get("/connections") else {
+            return (0, Vec::new());
+        };
+        let Some(connections) = payload.get("connections").and_then(serde_json::Value::as_array) else {
+            return (0, Vec::new());
+        };
+        let root_pids: Vec<u32> = allowed_processes
+            .iter()
+            .filter(|t| t.has_valid_identity())
+            .map(|t| t.pid)
+            .collect();
+        let mut all_family_pids = root_pids.clone();
+        let uid = agent_watch_system::effective_uid();
+        if !root_pids.is_empty() && uid > 0 {
+            all_family_pids.extend(agent_watch_system::list_descendant_pids(&root_pids, uid));
+        }
+        all_family_pids.sort_unstable();
+        all_family_pids.dedup();
+        let owned_ports = agent_watch_system::list_process_local_ports(&all_family_pids);
+        let owned_exes: BTreeSet<String> = all_family_pids
+            .iter()
+            .filter_map(|&pid| agent_watch_system::inspect_process_identity(pid))
+            .map(|k| k.executable_path.to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut severed = 0u32;
+        let mut dest_ips = BTreeSet::new();
+        let mut severed_targets: BTreeMap<String, u32> = BTreeMap::new();
+        for conn in connections {
+            let Some(conn_id) = conn.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let meta = &conn["metadata"];
+            let host = meta
+                .get("host")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let sniff_host = meta
+                .get("sniffHost")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let src_port = meta
+                .get("sourcePort")
+                .and_then(|v| {
+                    v.as_u64()
+                        .and_then(|n| u16::try_from(n).ok())
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u16>().ok()))
+                })
+                .unwrap_or(0);
+            let proc_path = meta
+                .get("processPath")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            let host_matched = agent_watch_core::tag_config::family_matches_ai_host(family, host)
+                || agent_watch_core::tag_config::family_matches_ai_host(family, sniff_host);
+            let port_matched = src_port > 0 && owned_ports.contains(&src_port);
+            let path_matched = !proc_path.is_empty() && owned_exes.contains(&proc_path);
+
+            if host_matched || port_matched || path_matched {
+                if let Some(dst_s) = meta.get("destinationIP").and_then(serde_json::Value::as_str) {
+                    if let Ok(ip) = dst_s.trim().parse::<std::net::Ipv4Addr>() {
+                        if agent_watch_core::pf_policy::is_safe_ai_cutoff_target_ipv4(ip) {
+                            dest_ips.insert(ip.to_string());
+                        }
+                    }
+                }
+                if client.delete_connection(conn_id).is_ok() {
+                    severed = severed.saturating_add(1);
+                    let chosen_host = if !host.is_empty() { host } else { sniff_host };
+                    let sanitized = if !chosen_host.is_empty() {
+                        crate::events::normalize_blocked_target_host_port(&format!("{chosen_host}:443"))
+                    } else {
+                        "ip_literal:443".to_string()
+                    };
+                    if severed_targets.len() < 16 || severed_targets.contains_key(&sanitized) {
+                        *severed_targets.entry(sanitized).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        if severed > 0 {
+            let _ = crate::events::EventStore::new(store.clone()).append(
+                "ai-connections-severed",
+                crate::events::EventFields {
+                    family: Some(family.to_string()),
+                    operation: Some("controller-connection-cutoff".into()),
+                    status: Some("ok".into()),
+                    count: Some(severed),
+                    gateway_block_summary: Some(crate::events::GatewayBlockSummary {
+                        window_seconds: 0.0,
+                        total_blocked: severed,
+                        reason_code: "controller_ai_flow_severed".into(),
+                        targets: severed_targets,
+                    }),
+                    ..Default::default()
+                },
+                now,
+            );
+        }
+        (severed, dest_ips.into_iter().take(64).collect())
+    }
+
+    fn enforce_pf_family_containment(&self, family: &str, now: f64) {
+        let work = {
+            let Ok(mut guard) = self.lock() else {
+                return;
+            };
+            if guard.backend != NetworkBackendKind::PfKernel || !guard.pf_broker_managed {
+                return;
+            }
+            let Some(store) = guard.event_store.clone() else {
+                return;
+            };
+            let Some(st) = guard.families.get_mut(family) else {
+                return;
+            };
+            let Some(cmd) = st.command.clone() else {
+                st.thaw_all_frozen();
+                st.last_severed_revocation_key = None;
+                return;
+            };
+            let (eff_state, eff_reason) = cmd.permit.effective_state_with_clock(
+                now,
+                None,
+                false,
+                &cmd.policy_version,
+            );
+            let revoked = cmd.permit.state == ChannelPermitState::Revoked
+                || eff_state == ChannelPermitState::Revoked
+                || st.local_revoke_reason.is_some();
+            if !revoked || cmd.allowed_processes.is_empty() {
+                st.thaw_all_frozen();
+                if !revoked {
+                    st.last_severed_revocation_key = None;
+                }
+                return;
+            }
+            let reason = st
+                .local_revoke_reason
+                .clone()
+                .unwrap_or_else(|| {
+                    if !cmd.permit.reason_code.is_empty() {
+                        cmd.permit.reason_code.clone()
+                    } else {
+                        eff_reason.to_string()
+                    }
+                });
+            if !Self::is_confirmed_pf_breach_reason(&reason) {
+                // Transient observation gap while 005.watchpanel.nic holds all physical NICs
+                // & off-path interfaces locked: do not freeze apps or sever connections.
+                st.thaw_all_frozen();
+                return;
+            }
+            let rev_key = (cmd.session_id.clone(), cmd.permit_generation, reason.clone());
+            let already_severed = st.last_severed_revocation_key.as_ref() == Some(&rev_key);
+            st.last_severed_revocation_key = Some(rev_key);
+            Some((store, cmd.allowed_processes, already_severed))
+        };
+        let Some((store, allowed_processes, already_severed)) = work else {
+            return;
+        };
+        let Ok(cfg) = (crate::config_store::ConfigStore {
+            storage: store.clone(),
+        })
+        .load() else {
+            return;
+        };
+        let (severed, cutoff_ips) = if already_severed {
+            (0, Vec::new())
+        } else {
+            Self::sever_family_tunnel_connections(&store, &cfg, family, &allowed_processes, now)
+        };
+
+        let keep_windows = cfg.effective_pf_keep_windows_on_cutoff();
+        let mut newly_frozen = BTreeMap::new();
+        let mut all_live_suspended = keep_windows;
+        if keep_windows {
+            let uid = agent_watch_system::effective_uid();
+            let root_pids: Vec<u32> = allowed_processes
+                .iter()
+                .filter(|t| t.has_valid_identity())
+                .map(|t| t.pid)
+                .collect();
+            let mut target_identities = Vec::new();
+            for tok in &allowed_processes {
+                if let Some(live) = agent_watch_system::inspect_process_identity(tok.pid) {
+                    if tok.matches_process(
+                        live.pid,
+                        live.uid,
+                        live.start_seconds,
+                        live.start_microseconds,
+                        Some(&live.audit_token),
+                    ) {
+                        target_identities.push(live);
+                    }
+                }
+            }
+            if !root_pids.is_empty() && uid > 0 {
+                for child_pid in agent_watch_system::list_descendant_pids(&root_pids, uid) {
+                    if target_identities.iter().any(|k| k.pid == child_pid) {
+                        continue;
+                    }
+                    if let Some(child_id) = agent_watch_system::inspect_process_identity(child_pid) {
+                        if child_id.uid == uid {
+                            target_identities.push(child_id);
+                        }
+                    }
+                }
+            }
+            for kern_id in target_identities {
+                match agent_watch_system::suspend_bound_process(&kern_id) {
+                    agent_watch_system::BoundSignalResult::Sent => {
+                        newly_frozen.insert(kern_id.pid, kern_id);
+                    }
+                    agent_watch_system::BoundSignalResult::AlreadyExited => {}
+                    _ => {
+                        all_live_suspended = false;
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.lock() {
+            if let Some(st) = guard.families.get_mut(family) {
+                if severed > 0 {
+                    st.terminated_flows_count = st.terminated_flows_count.saturating_add(severed);
+                }
+                if !cutoff_ips.is_empty() {
+                    for ip in cutoff_ips {
+                        if !st.ai_cutoff_ips.contains(&ip) && st.ai_cutoff_ips.len() < 64 {
+                            st.ai_cutoff_ips.push(ip);
+                        }
+                    }
+                }
+                if keep_windows {
+                    for (pid, kern_id) in newly_frozen {
+                        st.frozen_processes.insert(pid, kern_id);
+                    }
+                    st.pf_suspended = all_live_suspended && !st.frozen_processes.is_empty();
+                } else {
+                    st.thaw_all_frozen();
+                }
+            }
+        }
+    }
+
     fn desired_pf_cutoff_locked(_guard: &mut EnforcerInner) -> agent_watch_core::pf_policy::PfCutoffMode {
-        // Match `claude-switcher`'s non-disruptive physical-NIC hard-lock architecture:
-        // XNU PF filters by UID (`user = 501`), not per-PID. `005.watchpanel.nic` permanently
-        // blocks direct egress and plaintext DNS on the physical NIC (`on en*`) so packets can
-        // never leak if VPN drops, while `000.watchpanel.cutoff` remains `Permitted` so `lo0`
-        // (`127.0.0.1:7890`), `utun*`, normal desktop apps (WeChat, browsers), and daemon probes
-        // are never cut off or deadlocked. Supervised AI process containment on policy breach is
-        // handled per-PID by `ChannelSupervisor` / `LocalTunnelEnforcer` process disposition.
         agent_watch_core::pf_policy::PfCutoffMode::Permitted
     }
 
@@ -935,30 +1269,49 @@ impl LocalTunnelEnforcer {
             };
             if guard.backend != NetworkBackendKind::PfKernel || !guard.pf_broker_managed {
                 return;
-            }
+            };
             let Some(store) = guard.event_store.clone() else {
                 return;
             };
-            let desired = Self::desired_pf_cutoff_locked(&mut guard);
+            let targets = Self::collect_pf_ai_cutoff_targets_locked(&guard);
+            let desired = if targets.is_empty() {
+                Self::desired_pf_cutoff_locked(&mut guard)
+            } else {
+                agent_watch_core::pf_policy::PfCutoffMode::HardCutoff
+            };
             let utun_matches = match (&guard.pf_vpn_utun, &current_route_utun) {
                 (Some(prev), Some(curr)) => prev == curr,
                 (None, Some(_)) if desired == agent_watch_core::pf_policy::PfCutoffMode::Permitted => false,
                 _ => true,
             };
-            if guard.pf_kernel_ready && guard.pf_cutoff_mode == desired && utun_matches {
+            if guard.pf_kernel_ready
+                && guard.pf_cutoff_mode == desired
+                && guard.pf_ai_cutoff_ips == targets
+                && utun_matches
+            {
                 None
             } else {
-                Some((store, desired))
+                Some((store, desired, targets))
             }
         };
-        let Some((store, desired)) = maybe_sync else {
+        let Some((store, desired, targets)) = maybe_sync else {
             return;
         };
         let sync_outcome = (crate::config_store::ConfigStore {
             storage: store.clone(),
         })
         .load()
-        .and_then(|cfg| crate::pf_enforcer::sync_pf_anchors_via_broker(&store, &cfg, desired, false, now));
+        .and_then(|cfg| {
+            crate::pf_enforcer::sync_pf_anchors_via_broker_with_targets(
+                &store,
+                &cfg,
+                desired,
+                targets.clone(),
+                false,
+                false,
+                now,
+            )
+        });
 
         if let Ok(mut guard) = self.lock() {
             if guard.backend == NetworkBackendKind::PfKernel && guard.pf_broker_managed {
@@ -966,6 +1319,7 @@ impl LocalTunnelEnforcer {
                     Ok(receipt) => {
                         guard.pf_kernel_ready = receipt.armed;
                         guard.pf_cutoff_mode = receipt.cutoff_mode;
+                        guard.pf_ai_cutoff_ips = targets;
                         guard.pf_vpn_utun = receipt.vpn_utun;
                         guard.interception_active = receipt.armed;
                         guard.direct_fallback_blocked = receipt.armed;
@@ -3805,8 +4159,13 @@ impl LocalTunnelEnforcer {
             ));
         };
         let active_count = state.active_flows.len() as u32;
+        let pf_live_containment_verified = !guard.pf_broker_managed
+            || guard.backend != NetworkBackendKind::PfKernel
+            || cmd.allowed_processes.is_empty()
+            || state.pf_suspended;
         let new_connections_blocked = guard.interception_active
             && guard.direct_fallback_blocked
+            && pf_live_containment_verified
             && (cmd.permit.state != ChannelPermitState::Permitted
                 || state.enforcement_state != ChannelEnforcementState::Forwarding);
         let mut receipt = ChannelEnforcementReceipt {
@@ -4307,6 +4666,7 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
         };
         Self::emit_gateway_block_summary(event_store.as_ref(), flushed_summary);
         if is_pf_cmd {
+            self.enforce_pf_family_containment(&command.family, exec_now);
             self.sync_pf_cutoff_if_needed(exec_now);
         }
         let receipt = {

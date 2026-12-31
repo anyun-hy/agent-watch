@@ -17,7 +17,7 @@ use std::time::Duration;
 
 pub const VERSION: &str = match option_env!("APP_VERSION") {
     Some(v) => v,
-    None => "5.2.2",
+    None => "5.2.3",
 };
 pub const MONITORED: [&str; 5] = [
     "claude",
@@ -277,6 +277,7 @@ pub(crate) fn present_event(e: Event) -> Value {
         "background-evidence" => ("后台保护证据更新", "info", "service"),
         "vpn-transition" => ("VPN 节点与通道状态变更", "notice", "network"),
         "gateway-block-summary" => ("受控网关阻断拦截汇总", "notice", "network"),
+        "ai-connections-severed" => ("AI 隧道连接精准切断", "warning", "network"),
         _ => ("监控记录", "info", "service"),
     };
     let fields = &e.fields;

@@ -91,6 +91,22 @@ pub struct ProcessKernelIdentity {
     pub audit_token: [u32; 8],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub struct KernelUtunInterface {
+    pub name: String,
+    pub up_and_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4_local: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv4_peer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_executable: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxPeerVerifier {
     pub expected_uid: u32,
@@ -184,6 +200,18 @@ pub fn signal_bound_process(expected: &ProcessKernelIdentity) -> BoundSignalResu
 /// Normal CLI exit never escalates to SIGKILL.
 pub fn terminate_bound_process(expected: &ProcessKernelIdentity) -> BoundSignalResult {
     send_bound_signal(expected, libc::SIGTERM)
+}
+
+/// Suspends a verified supervised process (SIGSTOP) to guarantee zero outbound packets
+/// while preserving its window and unsaved memory state during an egress cutoff.
+pub fn suspend_bound_process(expected: &ProcessKernelIdentity) -> BoundSignalResult {
+    send_bound_signal(expected, libc::SIGSTOP)
+}
+
+/// Resumes a previously suspended supervised process (SIGCONT) after verifying that
+/// the exact same kernel lifetime and audit token still occupy `expected.pid`.
+pub fn resume_bound_process(expected: &ProcessKernelIdentity) -> BoundSignalResult {
+    send_bound_signal(expected, libc::SIGCONT)
 }
 
 fn send_bound_signal(expected: &ProcessKernelIdentity, signal: i32) -> BoundSignalResult {
@@ -534,6 +562,33 @@ pub fn list_user_pids(expected_uid: u32) -> Vec<u32> {
     {
         let _ = expected_uid;
         Vec::new()
+    }
+}
+
+/// Enumerates all kernel `utun*` interfaces (`getifaddrs`) alongside their exact owning
+/// userspace/root tunnel daemon via `PROC_PIDFDSOCKETINFO` (`com.apple.net.utun_control`).
+pub fn enumerate_kernel_utun_interfaces() -> Vec<KernelUtunInterface> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::enumerate_utun_interfaces()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Returns all local TCP/UDP ephemeral or bound ports currently held by `pids`
+/// via `PROC_PIDFDSOCKETINFO` without spawning `lsof`.
+pub fn list_process_local_ports(pids: &[u32]) -> std::collections::BTreeSet<u16> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::collect_process_local_ports(pids)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pids;
+        std::collections::BTreeSet::new()
     }
 }
 
@@ -1344,9 +1399,23 @@ mod macos {
     }
 
     const PROC_PIDFDSOCKETINFO: i32 = 3;
+    const SOCKINFO_IN: i32 = 1;
     const SOCKINFO_TCP: i32 = 2;
+    const SOCKINFO_KERN_CTL: i32 = 6;
     const INI_IPV4: u8 = 0x1;
     const INI_IPV6: u8 = 0x2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KernCtlInfo {
+        kcsi_id: u32,
+        kcsi_reg_unit: u32,
+        kcsi_flags: u32,
+        kcsi_recvbufsize: u32,
+        kcsi_sendbufsize: u32,
+        kcsi_unit: u32,
+        kcsi_name: [u8; 96],
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1462,6 +1531,227 @@ mod macos {
             Some((info.psi.soi_kind, info.psi.soi_type, info.psi.soi_protocol,
                 info.psi.soi_options as u16))
         }
+    }
+
+    pub fn collect_process_local_ports(pids: &[u32]) -> std::collections::BTreeSet<u16> {
+        let mut ports = std::collections::BTreeSet::new();
+        let fd_size = std::mem::size_of::<libc::proc_fdinfo>() as i32;
+        let sock_info_size = std::mem::size_of::<SocketFdInfo>() as i32;
+        for &pid in pids {
+            if pid <= 1 || pid > i32::MAX as u32 {
+                continue;
+            }
+            unsafe {
+                let cap_bytes = libc::proc_pidinfo(pid as i32, libc::PROC_PIDLISTFDS, 0, ptr::null_mut(), 0);
+                if cap_bytes <= 0 {
+                    continue;
+                }
+                let count = ((cap_bytes / fd_size).max(16) as usize + 16).min(4096);
+                let mut fds = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; count];
+                let got_bytes = libc::proc_pidinfo(
+                    pid as i32,
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    fds.as_mut_ptr().cast(),
+                    (count * std::mem::size_of::<libc::proc_fdinfo>()) as i32,
+                );
+                if got_bytes <= 0 {
+                    continue;
+                }
+                let actual_len = ((got_bytes / fd_size) as usize).min(count);
+                for item in fds.iter().take(actual_len) {
+                    if item.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                        continue;
+                    }
+                    let mut sock_info: SocketFdInfo = std::mem::zeroed();
+                    let got = libc::proc_pidfdinfo(
+                        pid as i32,
+                        item.proc_fd,
+                        PROC_PIDFDSOCKETINFO,
+                        (&mut sock_info as *mut SocketFdInfo).cast(),
+                        sock_info_size,
+                    );
+                    if got != sock_info_size {
+                        continue;
+                    }
+                    if matches!(sock_info.psi.soi_kind, SOCKINFO_IN | SOCKINFO_TCP) {
+                        let port = u16::from_be(sock_info.psi.soi_proto_ini.insi_lport as u16);
+                        if port > 0 {
+                            ports.insert(port);
+                        }
+                    }
+                }
+            }
+        }
+        ports
+    }
+
+    pub fn enumerate_utun_interfaces() -> Vec<super::KernelUtunInterface> {
+        use std::collections::BTreeMap;
+        let mut by_name: BTreeMap<String, super::KernelUtunInterface> = BTreeMap::new();
+        unsafe {
+            let mut ifap: *mut libc::ifaddrs = ptr::null_mut();
+            if libc::getifaddrs(&mut ifap) == 0 && !ifap.is_null() {
+                let mut cur = ifap;
+                while !cur.is_null() {
+                    let ifa = &*cur;
+                    if !ifa.ifa_name.is_null() {
+                        if let Ok(name) = std::ffi::CStr::from_ptr(ifa.ifa_name).to_str() {
+                            if let Some(rest) = name.strip_prefix("utun") {
+                                if !rest.is_empty() && rest.len() <= 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
+                                    let entry = by_name.entry(name.to_owned()).or_insert_with(|| {
+                                        super::KernelUtunInterface {
+                                            name: name.to_owned(),
+                                            ..Default::default()
+                                        }
+                                    });
+                                    let flags = ifa.ifa_flags as i32;
+                                    if (flags & (libc::IFF_UP | libc::IFF_RUNNING))
+                                        == (libc::IFF_UP | libc::IFF_RUNNING)
+                                    {
+                                        entry.up_and_running = true;
+                                    }
+                                    if !ifa.ifa_addr.is_null()
+                                        && i32::from((*ifa.ifa_addr).sa_family) == libc::AF_INET
+                                    {
+                                        let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                                        let local_v4 = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                                        entry.ipv4_local = Some(local_v4.to_string());
+                                        if !ifa.ifa_dstaddr.is_null()
+                                            && i32::from((*ifa.ifa_dstaddr).sa_family) == libc::AF_INET
+                                        {
+                                            let dst = &*(ifa.ifa_dstaddr as *const libc::sockaddr_in);
+                                            let peer_v4 = std::net::Ipv4Addr::from(u32::from_be(dst.sin_addr.s_addr));
+                                            entry.ipv4_peer = Some(peer_v4.to_string());
+                                        } else if entry.ipv4_peer.is_none() {
+                                            entry.ipv4_peer = Some(local_v4.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cur = ifa.ifa_next;
+                }
+                libc::freeifaddrs(ifap);
+            }
+
+            const PROC_ALL_PIDS: u32 = 1;
+            const UTUN_CTL_PREFIX: &[u8] = b"com.apple.net.utun_control\0";
+            let byte_count = libc::proc_listpids(PROC_ALL_PIDS, 0, ptr::null_mut(), 0);
+            if byte_count > 0 {
+                let cap = ((byte_count as usize / std::mem::size_of::<i32>()).max(64) + 64).min(16384);
+                let mut pids = vec![0i32; cap];
+                let actual = libc::proc_listpids(
+                    PROC_ALL_PIDS,
+                    0,
+                    pids.as_mut_ptr().cast(),
+                    (cap * std::mem::size_of::<i32>()) as i32,
+                );
+                if actual > 0 {
+                    let len = (actual as usize / std::mem::size_of::<i32>()).min(cap);
+                    let fd_size = std::mem::size_of::<libc::proc_fdinfo>() as i32;
+                    let sock_info_size = std::mem::size_of::<SocketFdInfo>() as i32;
+                    for &pid in pids.iter().take(len) {
+                        if pid <= 1 {
+                            continue;
+                        }
+                        let cap_fds = libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, ptr::null_mut(), 0);
+                        if cap_fds <= 0 {
+                            continue;
+                        }
+                        let fd_count = ((cap_fds / fd_size).max(8) as usize + 8).min(2048);
+                        let mut fds = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; fd_count];
+                        let got_fds = libc::proc_pidinfo(
+                            pid,
+                            libc::PROC_PIDLISTFDS,
+                            0,
+                            fds.as_mut_ptr().cast(),
+                            (fd_count * std::mem::size_of::<libc::proc_fdinfo>()) as i32,
+                        );
+                        if got_fds <= 0 {
+                            continue;
+                        }
+                        let actual_fds = ((got_fds / fd_size) as usize).min(fd_count);
+                        for item in fds.iter().take(actual_fds) {
+                            if item.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                                continue;
+                            }
+                            let mut sock_info: SocketFdInfo = std::mem::zeroed();
+                            let got = libc::proc_pidfdinfo(
+                                pid,
+                                item.proc_fd,
+                                PROC_PIDFDSOCKETINFO,
+                                (&mut sock_info as *mut SocketFdInfo).cast(),
+                                sock_info_size,
+                            );
+                            if got != sock_info_size || sock_info.psi.soi_kind != SOCKINFO_KERN_CTL {
+                                continue;
+                            }
+                            let kctl: KernCtlInfo =
+                                (&sock_info.psi.soi_proto_ini as *const InSockInfo as *const KernCtlInfo)
+                                    .read_unaligned();
+                            if kctl.kcsi_unit == 0
+                                || kctl.kcsi_unit > 9999
+                                || !kctl.kcsi_name.starts_with(UTUN_CTL_PREFIX)
+                            {
+                                continue;
+                            }
+                            let utun_name = format!("utun{}", kctl.kcsi_unit - 1);
+                            let mut bsd: libc::proc_bsdinfo = std::mem::zeroed();
+                            let bsd_sz = std::mem::size_of_val(&bsd) as i32;
+                            let proc_uid = if libc::proc_pidinfo(
+                                pid,
+                                libc::PROC_PIDTBSDINFO,
+                                0,
+                                (&mut bsd as *mut libc::proc_bsdinfo).cast(),
+                                bsd_sz,
+                            ) == bsd_sz
+                            {
+                                Some(bsd.pbi_uid)
+                            } else {
+                                None
+                            };
+                            let mut path_buf = [0i8; 4096];
+                            let exe_opt = if libc::proc_pidpath(
+                                pid,
+                                path_buf.as_mut_ptr().cast(),
+                                path_buf.len() as u32,
+                            ) > 0
+                            {
+                                std::ffi::CStr::from_ptr(path_buf.as_ptr())
+                                    .to_str()
+                                    .ok()
+                                    .map(str::to_owned)
+                            } else {
+                                None
+                            };
+                            let entry = by_name.entry(utun_name.clone()).or_insert_with(|| {
+                                super::KernelUtunInterface {
+                                    name: utun_name,
+                                    ..Default::default()
+                                }
+                            });
+                            let replace = entry.owner_pid.is_none()
+                                || (entry.owner_uid != Some(0) && proc_uid == Some(0));
+                            if replace {
+                                entry.owner_pid = Some(pid as u32);
+                                entry.owner_uid = proc_uid;
+                                entry.owner_executable = exe_opt;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut list: Vec<super::KernelUtunInterface> = by_name.into_values().collect();
+        list.sort_by_key(|u| {
+            u.name
+                .strip_prefix("utun")
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(u32::MAX)
+        });
+        list
     }
 
     fn addr_bytes_match(vflag: u8, addr_union: &[u8; 16], expected: std::net::IpAddr) -> bool {

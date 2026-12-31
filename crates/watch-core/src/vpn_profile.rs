@@ -94,7 +94,7 @@ impl ManagedVpnProviderKind {
 /// Non-sensitive managed VPN selection persisted inside `config.json`.
 /// All secrets (UUIDs, passwords, Reality keys, subscription URLs/tokens) live
 /// exclusively in `vpn-vault.json` (`0600`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ManagedVpnConfig {
     pub enabled: bool,
@@ -112,9 +112,30 @@ pub struct ManagedVpnConfig {
     /// that requires host VPN transit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_via_host_vpn: bool,
+    /// When true (default), domestic daily apps (WeChat, QQ, DingTalk, Feishu/Lark, WeCom,
+    /// NetEaseMusic) entering the mandatory Root TUN are routed directly on the physical NIC
+    /// inside `watch-vpn-core` (for non-AI domains only) so they never consume overseas
+    /// residential node bandwidth or suffer proxy latency.
+    #[serde(default = "default_true")]
+    pub bypass_domestic_apps: bool,
     /// Reserved extension slot for future per-AI-family independent egress routing.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub per_family_node_ids: BTreeMap<String, String>,
+}
+
+impl Default for ManagedVpnConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            selected_node_id: None,
+            selected_node_name: String::new(),
+            provider_kind: ManagedVpnProviderKind::default(),
+            expected_country: String::new(),
+            relay_via_host_vpn: false,
+            bypass_domestic_apps: true,
+            per_family_node_ids: BTreeMap::new(),
+        }
+    }
 }
 
 impl ManagedVpnConfig {
@@ -979,6 +1000,18 @@ pub fn compile_singbox_tun_config_with_route(
     listen_port: u16,
     route: Option<&ManagedOutboundRoute>,
 ) -> Result<Value> {
+    compile_singbox_tun_config_with_options(node, listen_port, route, false)
+}
+
+pub const DOMESTIC_DAILY_APP_PATH_REGEX: &str =
+    r"^/Applications/(WeChat|QQ|DingTalk|Feishu|Lark|WeCom|NeteaseMusic)\.app/";
+
+pub fn compile_singbox_tun_config_with_options(
+    node: &NormalizedOutboundNode,
+    listen_port: u16,
+    route: Option<&ManagedOutboundRoute>,
+    bypass_domestic_apps: bool,
+) -> Result<Value> {
     if let Some(ManagedOutboundRoute::HostSystemTun(tun_iface)) = route {
         return Err(CoreError::new(
             "managed_vpn_external_tun_conflict",
@@ -1015,29 +1048,78 @@ pub fn compile_singbox_tun_config_with_route(
             }
         ]),
     );
+    let mut route_rules = vec![
+        json!({
+            "inbound": ["watch-tun"],
+            "action": "sniff"
+        }),
+        json!({
+            "inbound": ["watch-tun"],
+            "protocol": "dns",
+            "action": "hijack-dns"
+        }),
+        json!({
+            "inbound": ["watch-tun"],
+            "port": 53,
+            "action": "hijack-dns"
+        }),
+    ];
+    if bypass_domestic_apps {
+        if let Some(ManagedOutboundRoute::PhysicalInterface(iface)) = route {
+            let trimmed_if = iface.trim();
+            if valid_physical_interface_name(trimmed_if) {
+                if let Some(outbounds) = root.get_mut("outbounds").and_then(Value::as_array_mut) {
+                    outbounds.push(json!({
+                        "type": "direct",
+                        "tag": "direct-domestic-apps",
+                        "bind_interface": trimmed_if,
+                        "connect_timeout": "5s"
+                    }));
+                }
+                let mut protected_ai_suffixes: Vec<String> =
+                    crate::tag_config::PINNED_RULE_DOMAINS
+                        .iter()
+                        .map(|d| d.trim_start_matches('.').to_ascii_lowercase())
+                        .collect();
+                protected_ai_suffixes.sort();
+                protected_ai_suffixes.dedup();
+                if let Some(dns_rules) = root
+                    .get_mut("dns")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|d| d.get_mut("rules"))
+                    .and_then(Value::as_array_mut)
+                {
+                    dns_rules.push(json!({
+                        "domain_suffix": protected_ai_suffixes.clone(),
+                        "server": "dns-remote"
+                    }));
+                    dns_rules.push(json!({
+                        "process_path_regex": [DOMESTIC_DAILY_APP_PATH_REGEX],
+                        "server": "dns-bootstrap"
+                    }));
+                }
+                // AI domains ALWAYS force `proxy-out` first, even inside an embedded WebView of a domestic app.
+                route_rules.push(json!({
+                    "inbound": ["watch-tun"],
+                    "domain_suffix": protected_ai_suffixes,
+                    "outbound": "proxy-out"
+                }));
+                route_rules.push(json!({
+                    "inbound": ["watch-tun"],
+                    "process_path_regex": [DOMESTIC_DAILY_APP_PATH_REGEX],
+                    "outbound": "direct-domestic-apps"
+                }));
+            }
+        }
+    }
+    route_rules.push(json!({
+        "inbound": ["watch-in", "watch-tun"],
+        "outbound": "proxy-out"
+    }));
     root.insert(
         "route".into(),
         json!({
-            "rules": [
-                {
-                    "inbound": ["watch-tun"],
-                    "action": "sniff"
-                },
-                {
-                    "inbound": ["watch-tun"],
-                    "protocol": "dns",
-                    "action": "hijack-dns"
-                },
-                {
-                    "inbound": ["watch-tun"],
-                    "port": 53,
-                    "action": "hijack-dns"
-                },
-                {
-                    "inbound": ["watch-in", "watch-tun"],
-                    "outbound": "proxy-out"
-                }
-            ],
+            "rules": route_rules,
             "final": "block"
         }),
     );

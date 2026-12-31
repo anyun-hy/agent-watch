@@ -209,6 +209,14 @@ enum SnapshotRunner {
         decoder: JSONDecoder,
         snapshot: inout MonitorSnapshot
     ) -> Bool {
+        let pfURL = watchRoot.appendingPathComponent("state/pf-kernel-status.json")
+        if let pfBytes = readRegularFileBounded(at: pfURL, maxBytes: 16 * 1024),
+           let pfStatus = try? decoder.decode(PfKernelLiveStatusModel.self, from: pfBytes),
+           pfStatus.observed_at.isFinite,
+           (-5.0...120.0).contains(now - pfStatus.observed_at) {
+            snapshot.pfKernelStatus = pfStatus
+        }
+
         let frameURL = watchRoot.appendingPathComponent("state/channel-supervision.json")
         guard let bytes = readRegularFileBounded(at: frameURL, maxBytes: maxSnapshotBytes) else {
             var info = stat()

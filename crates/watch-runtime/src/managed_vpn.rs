@@ -17,7 +17,7 @@ use agent_watch_core::{
     },
     vpn_profile::{
         compile_singbox_batch_probe_config_with_route, compile_singbox_config_with_route,
-        compile_singbox_tun_config_with_route, valid_physical_interface_name,
+        compile_singbox_tun_config_with_options, valid_physical_interface_name,
         valid_tunnel_interface_name, ManagedOutboundRoute, NodeProbeStats, NormalizedOutboundNode,
     },
 };
@@ -757,7 +757,14 @@ impl ManagedVpnProcess {
         node: &NormalizedOutboundNode,
     ) -> Result<Self> {
         let route = resolve_managed_root_tun_route(storage, None, None)?;
-        Self::start_root_tun_with_route(core, node, route)
+        let bypass_domestic = (crate::config_store::ConfigStore {
+            storage: storage.clone(),
+        })
+        .load()
+        .ok()
+        .and_then(|c| c.managed_vpn)
+        .map_or(true, |m| m.bypass_domestic_apps);
+        Self::start_root_tun_with_options(core, node, route, bypass_domestic)
     }
 
     pub fn start_on_interface(
@@ -774,8 +781,18 @@ impl ManagedVpnProcess {
         node: &NormalizedOutboundNode,
         route: ManagedOutboundRoute,
     ) -> Result<Self> {
+        Self::start_root_tun_with_options(core, node, route, true)
+    }
+
+    pub fn start_root_tun_with_options(
+        core: &VerifiedCoreBinary,
+        node: &NormalizedOutboundNode,
+        route: ManagedOutboundRoute,
+        bypass_domestic_apps: bool,
+    ) -> Result<Self> {
         let port = allocate_managed_tunnel_port()?;
-        let config_json = compile_singbox_tun_config_with_route(node, port, Some(&route))?;
+        let config_json =
+            compile_singbox_tun_config_with_options(node, port, Some(&route), bypass_domestic_apps)?;
         let config_str = serde_json::to_string(&config_json).map_err(|_| {
             CoreError::new("managed_vpn_config_encode", "内置 Root TUN 配置序列化失败")
         })?;

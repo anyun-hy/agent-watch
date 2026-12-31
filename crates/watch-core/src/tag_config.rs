@@ -80,6 +80,35 @@ pub const PINNED_RULE_DOMAINS: [&str; 27] = [
 ];
 pub const API_PATHS: [&str; 5] = ["/configs", "/proxies", "/connections", "/rules", "/logs"];
 
+pub fn family_matches_ai_host(family: &str, raw_host: &str) -> bool {
+    let host = raw_host
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let domains: &[&str] = match family {
+        "claude" => &["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com"],
+        "openai" => &[
+            "chatgpt.com",
+            "openai.com",
+            "oaistatic.com",
+            "oaiusercontent.com",
+            "sora.com",
+        ],
+        "antigravity" => &[
+            "cloudaicompanion.googleapis.com",
+            "generativelanguage.googleapis.com",
+            "antigravity.google",
+        ],
+        _ => &[],
+    };
+    domains
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
 pub fn is_allowed_stream_path(path: &str) -> bool {
     let base = path.split_once('?').map_or(path, |(b, _)| b);
     if !matches!(base, "/logs" | "/connections") {

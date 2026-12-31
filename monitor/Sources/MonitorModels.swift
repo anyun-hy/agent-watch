@@ -1005,6 +1005,22 @@ struct TargetDiscoveryStatusModel: Decodable, Equatable, Sendable {
     let issues: [String]
 }
 
+struct PfKernelLiveStatusModel: Codable, Equatable, Sendable {
+    let observed_at: Double
+    let armed: Bool
+    let tunnel_ready: Bool
+    var cutoff_mode: String? = nil
+    var designated_utun: String? = nil
+    var designated_peer_v4: String? = nil
+    var lan_interface: String? = nil
+    var route_to_active: Bool? = nil
+    var external_pf_active: Bool? = nil
+    var external_pf_allows_lan: Bool? = nil
+    var system_utun_count: Int? = nil
+    var foreign_vpn_utuns: [String]? = nil
+    var prerequisite_error: String? = nil
+}
+
 struct MonitorSnapshot: Decodable, Sendable {
     let capturedAt: Double
     var health: Health
@@ -1016,6 +1032,7 @@ struct MonitorSnapshot: Decodable, Sendable {
     let proxyError: String?
     var channelSupervision: ChannelMonitorSnapshot? = nil
     var vpnSupervision: VpnSupervisionSnapshotModel? = nil
+    var pfKernelStatus: PfKernelLiveStatusModel? = nil
     var targetDiscovery: TargetDiscoveryStatusModel? = nil
     let logPath: String
     /// Absent when an older installed script has not yet published multi-product capability.
