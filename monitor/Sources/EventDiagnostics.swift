@@ -27,13 +27,13 @@ final class LeakDiagnosticTrace: ObservableObject {
         private var file: FileHandle?
         private var directoryFD: Int32
         private var count = 0
+        private var failed = false
         private let limit: Int
         let ioQueue = DispatchQueue(label: "io.local.watchpanel.leak-diagnostic-trace", qos: .utility)
 
-        init(directoryFD: Int32, limit: Int) throws {
+        init(directoryFD: Int32, limit: Int) {
             self.directoryFD = directoryFD
             self.limit = limit
-            try openNextFile()
         }
 
         deinit {
@@ -50,18 +50,50 @@ final class LeakDiagnosticTrace: ObservableObject {
         }
 
         func writeRow(_ data: Data) -> Int? {
-            guard file != nil else { return nil }
+            guard !failed else { return nil }
             do {
-                if count >= limit { try file?.close(); file = nil; try openNextFile() }
+                if file == nil {
+                    try openNextFile()
+                } else if count >= limit {
+                    try file?.close()
+                    file = nil
+                    try openNextFile()
+                }
                 try file?.write(contentsOf: data)
                 count += 1
                 return nil
             } catch {
                 let errCode = (error as NSError).code
+                failed = true
                 try? file?.close()
                 file = nil
                 return errCode
             }
+        }
+    }
+
+    private static func pruneStaleTraceFiles(in directory: URL, maxRetained: Int = 10) {
+        guard maxRetained >= 1,
+              let urls = try? FileManager.default.contentsOfDirectory(
+                  at: directory,
+                  includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return
+        }
+        let candidates: [(URL, Date)] = urls.compactMap { url in
+            let name = url.lastPathComponent
+            guard name.hasPrefix("leak-diagnostics-"), name.hasSuffix(".jsonl") else { return nil }
+            guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  vals.isRegularFile == true else {
+                return nil
+            }
+            return (url, vals.contentModificationDate ?? .distantPast)
+        }
+        guard candidates.count > maxRetained else { return }
+        let sorted = candidates.sorted { $0.1 > $1.1 }
+        for (staleURL, _) in sorted.dropFirst(maxRetained) {
+            try? FileManager.default.removeItem(at: staleURL)
         }
     }
 
@@ -90,14 +122,10 @@ final class LeakDiagnosticTrace: ObservableObject {
                                                         attributes: [.posixPermissions: 0o700])
             }
             guard privateDirectory(directory) else { throw CocoaError(.fileWriteNoPermission) }
+            Self.pruneStaleTraceFiles(in: directory, maxRetained: 10)
             let dirFD = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             guard dirFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            do {
-                self.writer = try DiskWriter(directoryFD: dirFD, limit: boundedLimit)
-            } catch {
-                close(dirFD)
-                throw error
-            }
+            self.writer = DiskWriter(directoryFD: dirFD, limit: boundedLimit)
         } catch {
             self.error = "leak_diagnostic_open_failed"
             NSLog("Agent Watch: leak diagnostic log unavailable (%d).", (error as NSError).code)

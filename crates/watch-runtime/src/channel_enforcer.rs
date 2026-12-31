@@ -970,20 +970,38 @@ impl LocalTunnelEnforcer {
 
     fn is_confirmed_pf_breach_reason(reason: &str) -> bool {
         let r = reason.trim();
-        !r.is_empty()
+        if r.is_empty() {
+            return false;
+        }
+        if agent_watch_core::policy::PolicyCatalog::criterion_for(r).is_some() {
+            return true;
+        }
+        if matches!(
+            r,
+            "egress_ip_changed"
+                | "egress_country_cn"
+                | "egress_country_changed"
+                | "egress_country_mismatch"
+                | "egress_cn_blocked"
+                | "egress_city_changed"
+                | "egress_asn_changed"
+                | "egress_hosting_risk"
+                | "china_egress"
+                | "dns_leak_detected"
+                | "webrtc_leak_detected"
+                | "stun_leak_detected"
+        ) {
+            return true;
+        }
+        if r.starts_with("vpn_")
             && !matches!(
                 r,
-                "initial_audit_pending"
-                    | "local_guard_unverified"
-                    | "vpn_observation_stale"
-                    | "vpn_observation_unavailable"
-                    | "audit_context_changed"
-                    | "process_observation_changed"
-                    | "process_observation_stale"
-                    | "guard_disabled"
-                    | "controlled_probe_failed"
-                    | "pending_verification_hold"
+                "vpn_observation_stale" | "vpn_observation_unavailable" | "vpn_refresh_pending"
             )
+        {
+            return true;
+        }
+        r.starts_with("slot_passport_")
     }
 
     fn sever_family_tunnel_connections(
@@ -1021,12 +1039,6 @@ impl LocalTunnelEnforcer {
         all_family_pids.sort_unstable();
         all_family_pids.dedup();
         let owned_ports = agent_watch_system::list_process_local_ports(&all_family_pids);
-        let owned_exes: BTreeSet<String> = all_family_pids
-            .iter()
-            .filter_map(|&pid| agent_watch_system::inspect_process_identity(pid))
-            .map(|k| k.executable_path.to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
 
         let mut severed = 0u32;
         let mut dest_ips = BTreeSet::new();
@@ -1052,18 +1064,14 @@ impl LocalTunnelEnforcer {
                         .or_else(|| v.as_str().and_then(|s| s.parse::<u16>().ok()))
                 })
                 .unwrap_or(0);
-            let proc_path = meta
-                .get("processPath")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
 
             let host_matched = agent_watch_core::tag_config::family_matches_ai_host(family, host)
                 || agent_watch_core::tag_config::family_matches_ai_host(family, sniff_host);
             let port_matched = src_port > 0 && owned_ports.contains(&src_port);
-            let path_matched = !proc_path.is_empty() && owned_exes.contains(&proc_path);
+            let should_sever =
+                host_matched || (host.is_empty() && sniff_host.is_empty() && port_matched);
 
-            if host_matched || port_matched || path_matched {
+            if should_sever {
                 if let Some(dst_s) = meta.get("destinationIP").and_then(serde_json::Value::as_str) {
                     if let Ok(ip) = dst_s.trim().parse::<std::net::Ipv4Addr>() {
                         if agent_watch_core::pf_policy::is_safe_ai_cutoff_target_ipv4(ip) {
@@ -1153,9 +1161,14 @@ impl LocalTunnelEnforcer {
                     }
                 });
             if !Self::is_confirmed_pf_breach_reason(&reason) {
-                // Transient observation gap while 005.watchpanel.nic holds all physical NICs
-                // & off-path interfaces locked: do not freeze apps or sever connections.
-                st.thaw_all_frozen();
+                let keep_existing_containment =
+                    matches!(reason.trim(), "awaiting_recovery_verification" | "session_locked")
+                        && (!st.frozen_processes.is_empty() || !st.ai_cutoff_ips.is_empty());
+                if !keep_existing_containment {
+                    // Transient observation gap while 005.watchpanel.nic holds all physical NICs
+                    // & off-path interfaces locked: do not freeze apps or sever connections.
+                    st.thaw_all_frozen();
+                }
                 return;
             }
             let rev_key = (cmd.session_id.clone(), cmd.permit_generation, reason.clone());

@@ -1170,7 +1170,7 @@ fn launch_reuses_fresh_online_detection_within_30m_with_zero_network_probes_and_
                     "vpn_mode": "rule",
                     "selected_node": "US-Seattle",
                     "proxy_chain": ["US-Seattle"],
-                    "context_id": "ctx",
+                    "context_id": Value::Null,
                     "vpn_epoch_id": "epoch-1"
                 }
             }),

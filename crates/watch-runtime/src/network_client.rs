@@ -308,13 +308,14 @@ fn purge_ipapi_disk_caches(store: &StateStore) {
 /// idle `netmeta-<prefix48>.lock` files from `switcher/` so long-uptime daemons do
 /// not accumulate hundreds of stale files.
 pub fn prune_stale_network_meta_caches(store: &StateStore, max_age: Duration) {
+    const MAX_RETAINED_META_FILES: usize = 16;
     let base = store.paths.base();
     let Ok(entries) = std::fs::read_dir(&base) else {
         return;
     };
     let now_sys = std::time::SystemTime::now();
-    let min_lock_idle = Duration::from_secs(600);
-    let mut live_prefixes = std::collections::HashSet::new();
+    let min_lock_idle = Duration::from_secs(60);
+    let mut fresh_meta_files: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = Vec::new();
     let mut lock_candidates: Vec<(String, String, std::path::PathBuf)> = Vec::new();
 
     for entry in entries.flatten() {
@@ -328,16 +329,18 @@ pub fn prune_stale_network_meta_caches(store: &StateStore, max_age: Duration) {
             .and_then(|s| s.strip_suffix(".json"))
         {
             if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                let expired = entry
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
+                let mtime_opt = entry.metadata().ok().and_then(|m| m.modified().ok());
+                let expired = mtime_opt
                     .and_then(|mtime| now_sys.duration_since(mtime).ok())
                     .is_some_and(|age| age > max_age);
                 if expired {
                     let _ = std::fs::remove_file(&path);
                 } else {
-                    live_prefixes.insert(hex[..48].to_owned());
+                    fresh_meta_files.push((
+                        mtime_opt.unwrap_or(std::time::UNIX_EPOCH),
+                        hex[..48].to_owned(),
+                        path,
+                    ));
                 }
             }
         } else if let Some(prefix) = name_str
@@ -356,6 +359,16 @@ pub fn prune_stale_network_meta_caches(store: &StateStore, max_age: Duration) {
                     lock_candidates.push((prefix.to_owned(), stem, path));
                 }
             }
+        }
+    }
+
+    fresh_meta_files.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut live_prefixes = std::collections::HashSet::new();
+    for (idx, (_, prefix, path)) in fresh_meta_files.into_iter().enumerate() {
+        if idx < MAX_RETAINED_META_FILES {
+            live_prefixes.insert(prefix);
+        } else {
+            let _ = std::fs::remove_file(&path);
         }
     }
 

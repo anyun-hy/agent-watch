@@ -1,6 +1,48 @@
 {
   "version": 1,
   "exact": {
+    "启动前强制核验 5 项安全门禁（环境已核对时毫秒级秒开）；命中阻断时可在下方卡片内一键自愈并自动重检。": {
+      "zh-Hant": "啟動前強制核驗 5 項安全門禁（環境已核對時毫秒級秒開）；命中阻斷時可在下方卡片內一鍵自癒並自動重檢。",
+      "en": "Mandatory 5-gate preflight verification before launch (opens in milliseconds when environment is verified); inline 1-click self-healing and recheck on any blocker.",
+      "ja": "起動前に 5 つの安全ゲートを強制検証（検証済み環境ではミリ秒で即表示）。ブロック時は下のカードからワンクリックで自動修復・再検証できます。",
+      "ko": "실행 전 5개 보안 게이트를 필수 검증합니다(검증된 환경에서는 밀리초 단위로 즉시 표시). 차단 시 아래 카드에서 원클릭 자동 복구 및 재검증이 가능합니다."
+    },
+    "点击启动或切号时强制弹出 5 项安全门禁确认（环境已核对时毫秒级秒开），命中阻断支持就地一键自愈。": {
+      "zh-Hant": "點擊啟動或切號時強制彈出 5 項安全門禁確認（環境已核對時毫秒級秒開），命中阻斷支援就地一鍵自癒。",
+      "en": "Launching or switching accounts always presents the 5-gate security preflight (instant when environment is verified) with inline 1-click self-healing.",
+      "ja": "起動またはアカウント切替時は常に 5 項目の安全ゲート確認を表示（検証済み環境ではミリ秒で即開）。ブロック時はその場でワンクリック修復に対応。",
+      "ko": "실행 또는 계정 전환 시 항상 5개 보안 게이트 확인 창을 표시하며(검증 완료 시 즉시 열림), 차단 항목은 원클릭 자동 복구를 지원합니다."
+    },
+    "Root 特权守护 (UID 0)：已驻留核验（PF 开关经已授权 Root 守护进程直达内核，免重复弹窗输密码）": {
+      "zh-Hant": "Root 特權守護 (UID 0)：已駐留核驗（PF 開關經已授權 Root 守護行程直達內核，免重複彈窗輸密碼）",
+      "en": "Root Privileged Daemon (UID 0): Resident & Verified (PF toggles execute directly via authorized Root daemon without repeated password prompts)",
+      "ja": "Root 特権デーモン (UID 0)：常駐検証済み（PF 切替は認可済み Root デーモン経由でカーネルへ直達、パスワード再入力不要）",
+      "ko": "Root 권한 데몬 (UID 0): 상주 및 검증 완료 (인증된 Root 데몬을 통해 PF 토글이 커널에 직접 반영되어 반복 비밀번호 입력 불필요)"
+    },
+    "Root 特权守护 (UID 0)：待授权校验（点击右侧弹出 macOS 管理员密码框完成 Root 组件签发）": {
+      "zh-Hant": "Root 特權守護 (UID 0)：待授權校驗（點擊右側彈出 macOS 管理員密碼框完成 Root 組件簽發）",
+      "en": "Root Privileged Daemon (UID 0): Authorization Pending (click right to prompt macOS Administrator password and verify Root helper)",
+      "ja": "Root 特権デーモン (UID 0)：認可待ち（右ボタンから macOS 管理者パスワード入力画面を開き Root コンポーネントを検証）",
+      "ko": "Root 권한 데몬 (UID 0): 권한 검증 대기 (오른쪽 버튼을 눌러 macOS 관리자 암호 창에서 Root 구성 요소 서명 확인)"
+    },
+    "重验 Root 授权": {
+      "zh-Hant": "重驗 Root 授權",
+      "en": "Re-verify Root Auth",
+      "ja": "Root 認可を再検証",
+      "ko": "Root 권한 재검증"
+    },
+    "立即授权 Root": {
+      "zh-Hant": "立即授權 Root",
+      "en": "Authorize Root Now",
+      "ja": "今すぐ Root 認可",
+      "ko": "지금 Root 권한 부여"
+    },
+    "弹出 macOS 系统管理员密码授权框，重新校验 UID 0 Root 特权辅助组件与 PF 内核守护身份": {
+      "zh-Hant": "彈出 macOS 系統管理員密碼授權框，重新校驗 UID 0 Root 特權輔助組件與 PF 內核守護身份",
+      "en": "Prompt macOS Administrator password dialog to re-verify UID 0 Root privileged helper and PF kernel daemon identity",
+      "ja": "macOS 管理者パスワードダイアログを表示し、UID 0 Root 特権ヘルパーと PF カーネルデーモンの身元を再検証します",
+      "ko": "macOS 시스템 관리자 암호 창을 띄워 UID 0 Root 권한 헬퍼 및 PF 커널 데몬 신원을 재검증합니다"
+    },
     "PF 物理网卡锁：已启用": {
       "zh-Hant": "PF 物理網卡鎖：已啟用",
       "en": "PF Physical NIC Lock: Armed",

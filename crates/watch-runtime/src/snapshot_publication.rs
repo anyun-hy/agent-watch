@@ -654,12 +654,41 @@ fn record_activity_inner(
         }
     }
     {
+        static SEEN_LAUNCHD_CANDIDATES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashSet<(u32, u64, u32, String)>>,
+        > = std::sync::OnceLock::new();
+
         let before = previous["services"]["candidates"].as_array();
         for row in current["services"]["candidates"].as_array().into_iter().flatten() {
             if before.is_some_and(|values| values.contains(row)) {
                 continue;
             }
+            let label = row["label"].as_str().unwrap_or("");
+            let label_lower = label.to_ascii_lowercase();
+            if label_lower.contains("claude-switcher")
+                || label_lower.contains("agent-watch")
+                || label_lower.contains("watchpanel")
+            {
+                continue;
+            }
             let pid = row["pid"].as_u64().and_then(|v| u32::try_from(v).ok());
+            if let Some((identities, _, _)) = lifetime_state.as_ref() {
+                let p = pid.unwrap_or(0);
+                let birth = identities
+                    .get(&p)
+                    .map(|id| (id.start_seconds, id.start_microseconds))
+                    .unwrap_or((0, 0));
+                let seen_mutex = SEEN_LAUNCHD_CANDIDATES
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+                if let Ok(mut seen) = seen_mutex.lock() {
+                    if !seen.insert((p, birth.0, birth.1, label.to_owned())) {
+                        continue;
+                    }
+                    if seen.len() > 2048 {
+                        seen.clear();
+                    }
+                }
+            }
             log.append(
                 "launchd-label-candidate",
                 EventFields {

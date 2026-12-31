@@ -622,7 +622,7 @@ impl Controller {
                                 .get("context_id")
                                 .and_then(Value::as_str)
                                 .map(str::trim)
-                                .filter(|s| !s.is_empty())?;
+                                .filter(|s| !s.is_empty());
                             if ip.is_empty()
                                 || country.is_empty()
                                 || Some(ip)
@@ -631,7 +631,8 @@ impl Controller {
                                     != cached
                                         .pointer("/egress_reference/country")
                                         .and_then(Value::as_str)
-                                || Some(live_ctx) != cached["context_id"].as_str()
+                                || live_ctx
+                                    .is_some_and(|ctx| Some(ctx) != cached["context_id"].as_str())
                             {
                                 return None;
                             }

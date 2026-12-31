@@ -2206,7 +2206,7 @@ struct MandatoryLaunchPreflightSheet: View {
     }
 
     private var targetBlockReason: String? {
-        if checking || store.readingEnvironment || store.busy || healingSystemEnv || confirmingBaseline {
+        if !executing && (checking || store.readingEnvironment || store.busy || healingSystemEnv || confirmingBaseline) {
             return "正在实时核验网络出口、防漏探针与 PF 内核锚点…"
         }
         if store.hasUnsavedSettings {
@@ -2277,7 +2277,7 @@ struct MandatoryLaunchPreflightSheet: View {
                             Badge(text: "检测到 \(activeBlockerCount) 项待就地修复", color: p.amber)
                         }
                     }
-                    Text(tr("环境全绿时支持 <1s 免弹窗直通启动；命中门禁阻断时可直接在下方卡片内一键自愈并自动重检。"))
+                    Text(tr("启动前强制核验 5 项安全门禁（环境已核对时毫秒级秒开）；命中阻断时可在下方卡片内一键自愈并自动重检。"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.secondary)
                 }
@@ -2446,13 +2446,15 @@ struct MandatoryLaunchPreflightSheet: View {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(allGatesPassed ? p.mint : (isSelfHealingBusy ? p.blue : p.amber))
+                        .fill(executing ? p.blue : (allGatesPassed ? p.mint : (isSelfHealingBusy ? p.blue : p.amber)))
                         .frame(width: 8, height: 8)
-                    Text(tr(allGatesPassed
-                         ? "5 项安全门禁已实时核验全绿，可安全放行启动"
-                         : (isSelfHealingBusy ? "正在执行实时核验或就地自愈，请稍候…" : "请点击上方阻断卡片内的一键自愈按钮就地修复")))
+                    Text(tr(executing
+                         ? "正在受控启动…"
+                         : (allGatesPassed
+                             ? "5 项安全门禁已实时核验全绿，可安全放行启动"
+                             : (isSelfHealingBusy ? "正在执行实时核验或就地自愈，请稍候…" : "请点击上方阻断卡片内的一键自愈按钮就地修复"))))
                         .font(WatchTypography.captionStrong)
-                        .foregroundStyle(allGatesPassed ? p.mint : p.secondary)
+                        .foregroundStyle(executing ? p.blue : (allGatesPassed ? p.mint : p.secondary))
                 }
 
                 Spacer()
@@ -2506,6 +2508,51 @@ struct MandatoryLaunchPreflightSheet: View {
 
     // MARK: - Live Preflight Verification & 1-Click Self-Healing Actions
 
+    private var canReuseFreshEnvironmentWithoutNetworkProbe: Bool {
+        guard !store.isFixture,
+              !store.hasUnsavedSettings,
+              !store.isSavedGuardPaused,
+              !isSessionLocked,
+              !isExternalVpnDrifted,
+              !cockpitHasUnmanagedProcesses(product: product, store: store, monitor: monitor),
+              !claudeHeartbeatPending,
+              let env = store.currentEnvironment,
+              !store.currentEnvironmentIsHistorical,
+              env.context_transition?.state == "stable",
+              let eval = activeEvaluation,
+              eval.ready,
+              eval.blocked.isEmpty else {
+            return false
+        }
+        let now = Date().timeIntervalSince1970
+        let age = now - env.observed_at
+        let freshEnough = env.observed_at.isFinite
+            && age >= -5.0
+            && (age <= 300.0 || monitor?.isEnvironmentReceiptStillLiveSupervised(env) == true)
+        guard freshEnough else { return false }
+        let evalIP = (eval.egress_reference?.ip ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let evalCC = (eval.egress_reference?.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !evalIP.isEmpty, evalCC != "CN" else { return false }
+        if let monitor, monitor.live {
+            guard let live = monitor.liveEgress else { return false }
+            let liveIP = live.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            let liveCC = live.country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if liveIP.isEmpty || liveIP != evalIP || liveCC == "CN" {
+                return false
+            }
+            if !liveCC.isEmpty && !evalCC.isEmpty && liveCC != evalCC {
+                return false
+            }
+            if live.vpn_mode.trimmingCharacters(in: .whitespacesAndNewlines) == "direct"
+                && monitor.managedVpn.mode != .managed {
+                return false
+            }
+        } else if age > 60.0 {
+            return false
+        }
+        return true
+    }
+
     private func runLivePreflightCheck(forceLeakRefresh: Bool = false, preserveInitialError: Bool = false) async {
         guard !checking else { return }
         checking = true
@@ -2514,6 +2561,24 @@ struct MandatoryLaunchPreflightSheet: View {
         }
         await ensureAccountSettingsReady(store)
         monitor?.ipIntel.queryCurrentExit(force: forceLeakRefresh)
+        if !forceLeakRefresh && canReuseFreshEnvironmentWithoutNetworkProbe {
+            if let s = resolvedTargetSlotID {
+                slotCheck = await store.checkSlotPassport(
+                    product,
+                    slot: s,
+                    liveIntel: monitor?.ipIntel.currentReport
+                )
+            } else {
+                slotCheck = nil
+            }
+            if allGatesPassed,
+               let err = actionError,
+               err.contains("已有切换、修复或升级操作正在进行") {
+                actionError = nil
+            }
+            checking = false
+            return
+        }
         if let leakChecks = monitor?.leakChecks {
             async let dnsDone = leakChecks.ensureInitializationReceipt(.dns, forceNew: forceLeakRefresh)
             async let rtcDone = leakChecks.ensureInitializationReceipt(.webrtc, forceNew: forceLeakRefresh)
@@ -2635,18 +2700,23 @@ struct MandatoryLaunchPreflightSheet: View {
         actionError = nil
         store.dismissMessage()
         await ensureAccountSettingsReady(store)
+        let storeRef = store
+        let monitorRef = monitor
 
         switch request {
         case .desktop(let prod):
             let args = GraphLaunchTarget(product: prod).arguments
-            await store.perform(args)
+            await store.perform(args, refresh: false)
             if store.failure {
                 actionError = store.message.isEmpty ? store.auditOperationMessage : store.message
                 executing = false
             } else {
-                monitor?.refresh(manual: true)
                 executing = false
                 onCompleted()
+                Task { @MainActor in
+                    monitorRef?.refresh(manual: true)
+                    await storeRef.refreshBackground()
+                }
             }
 
         case .cli(let prod):
@@ -2661,6 +2731,9 @@ struct MandatoryLaunchPreflightSheet: View {
             case .success:
                 executing = false
                 onCompleted()
+                Task { @MainActor in
+                    monitorRef?.refresh(manual: true)
+                }
             case .failure(let err):
                 actionError = err.localizedDescription
                 executing = false
@@ -2670,16 +2743,22 @@ struct MandatoryLaunchPreflightSheet: View {
             if prod == .openAI {
                 await store.switchChatGPTAccount(to: slot, launchAfter: true)
             } else {
-                await store.perform(["account", "switch", slot, "--apply", "--ack-unverified-version"])
+                await store.perform(["account", "switch", slot, "--apply", "--ack-unverified-version"], refresh: false)
             }
-            await store.refreshBackground()
             if store.failure {
+                await store.refreshBackground()
                 actionError = store.message.isEmpty ? "切换并启动未完成，请核对当前环境状态。" : store.message
                 executing = false
             } else {
-                monitor?.refresh(manual: true)
                 executing = false
                 onCompleted()
+                Task { @MainActor in
+                    monitorRef?.refresh(manual: true)
+                    if prod == .claude {
+                        await storeRef.refreshClaudeAccounts(maxAge: 0)
+                    }
+                    await storeRef.refreshBackground()
+                }
             }
 
         case .antigravity(let client, let slot, _):
@@ -2700,10 +2779,12 @@ struct MandatoryLaunchPreflightSheet: View {
                     )
                     switch switchRes {
                     case .success:
-                        await store.refreshBackground()
-                        monitor?.refresh(manual: true)
                         executing = false
                         onCompleted()
+                        Task { @MainActor in
+                            monitorRef?.refresh(manual: true)
+                            await storeRef.refreshBackground()
+                        }
                     case .failure(let err):
                         actionError = err.localizedDescription
                         executing = false
@@ -2718,9 +2799,11 @@ struct MandatoryLaunchPreflightSheet: View {
                 }
                 switch store.launchControlledCLIInTerminal(.antigravity, preferredTerminal: preferredTerminal) {
                 case .success:
-                    monitor?.refresh(manual: true)
                     executing = false
                     onCompleted()
+                    Task { @MainActor in
+                        monitorRef?.refresh(manual: true)
+                    }
                 case .failure(let err):
                     actionError = err.localizedDescription
                     executing = false
@@ -2740,10 +2823,12 @@ struct MandatoryLaunchPreflightSheet: View {
                 )
                 switch res {
                 case .success:
-                    await store.refreshBackground()
-                    monitor?.refresh(manual: true)
                     executing = false
                     onCompleted()
+                    Task { @MainActor in
+                        monitorRef?.refresh(manual: true)
+                        await storeRef.refreshBackground()
+                    }
                 case .failure(let err):
                     actionError = err.localizedDescription
                     executing = false
@@ -2751,10 +2836,12 @@ struct MandatoryLaunchPreflightSheet: View {
             } else {
                 switch await store.launchControlledAntigravityDesktopClient(client.rawValue) {
                 case .success:
-                    await store.refreshBackground()
-                    monitor?.refresh(manual: true)
                     executing = false
                     onCompleted()
+                    Task { @MainActor in
+                        monitorRef?.refresh(manual: true)
+                        await storeRef.refreshBackground()
+                    }
                 case .failure(let err):
                     actionError = err.localizedDescription
                     executing = false

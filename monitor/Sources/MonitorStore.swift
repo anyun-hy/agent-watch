@@ -916,6 +916,7 @@ final class MonitorStore: ObservableObject {
         }
         snapshot = value
         channelSubscription = latestChannelStore
+        switcher.reconcileCurrentEnvironmentGuardRow(pfArmed: value.pfKernelStatus?.armed == true)
         advanceClock(at: snapshotClock, force: forceClockEvaluation)
     }
     func acceptSnapshot(_ value: MonitorSnapshot, receivedAt: Date) {
@@ -1189,7 +1190,10 @@ final class MonitorStore: ObservableObject {
             switcherBusy: busy,
             observedAt: effectiveSnapshot?.proxy.map { Date(timeIntervalSince1970: $0.observedAt) }
         ) else {
-            if usableContext == nil, !didLogScheduleContextMissing, case .rustCandidate? = BundledBackendVariant.current() {
+            if usableContext == nil,
+               effectiveSnapshot != nil,
+               !didLogScheduleContextMissing,
+               case .rustCandidate? = BundledBackendVariant.current() {
                 didLogScheduleContextMissing = true
                 LeakDiagnosticTrace.shared.schedule(kind: "dns", event: "schedule_context_missing")
             }

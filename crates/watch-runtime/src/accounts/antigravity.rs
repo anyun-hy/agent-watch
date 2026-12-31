@@ -2205,14 +2205,38 @@ pub fn status_with_options(store: &StateStore, online_refresh: bool) -> Result<V
     let live = observe_live_antigravity_readonly(home, now_secs);
     let mut vault_dirty = auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs);
 
-    for acct in &mut doc.accounts {
-        let should_probe = online_refresh
-            || (!acct.tier_verified
-                && !acct.access_token.is_empty()
-                && acct.expiry_timestamp > now_secs + 30);
-        if should_probe
-            && verify_slot_tier_against_google(store, acct, online_refresh, now_secs)
-        {
+    let mut probe_targets: Vec<&mut AntigravityStoredAccount> = doc
+        .accounts
+        .iter_mut()
+        .filter(|acct| {
+            online_refresh
+                || (!acct.tier_verified
+                    && !acct.access_token.is_empty()
+                    && acct.expiry_timestamp > now_secs + 30)
+        })
+        .collect();
+    if probe_targets.len() == 1 {
+        if verify_slot_tier_against_google(store, probe_targets[0], online_refresh, now_secs) {
+            vault_dirty = true;
+        }
+    } else if probe_targets.len() > 1 {
+        let probed_dirty = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(probe_targets.len());
+            for acct in probe_targets {
+                let st = store.clone();
+                handles.push(s.spawn(move || {
+                    verify_slot_tier_against_google(&st, acct, online_refresh, now_secs)
+                }));
+            }
+            let mut any = false;
+            for h in handles {
+                if h.join().unwrap_or(false) {
+                    any = true;
+                }
+            }
+            any
+        });
+        if probed_dirty {
             vault_dirty = true;
         }
     }

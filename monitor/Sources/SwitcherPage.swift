@@ -1864,7 +1864,7 @@ struct SwitcherPage: View {
                 }
             )
             HStack {
-                Text(tr("环境与守护就绪时支持 <1s 直通受控启动；存在未过门禁项时自动弹出安全预检并支持就地一键修复。"))
+                Text(tr("点击启动或切号时强制弹出 5 项安全门禁确认（环境已核对时毫秒级秒开），命中阻断支持就地一键自愈。"))
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                 Spacer()
@@ -2240,6 +2240,36 @@ struct SwitcherPage: View {
                     .font(WatchTypography.small)
                     .foregroundStyle(p.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                let rootHelperTrusted = store.background?.admin_helper?.trusted == true || pfStatus?.armed == true
+                HStack(spacing: 8) {
+                    Image(systemName: rootHelperTrusted ? "checkmark.seal.fill" : "exclamationmark.shield.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(rootHelperTrusted ? p.mint : p.amber)
+                    Text(tr(rootHelperTrusted
+                         ? "Root 特权守护 (UID 0)：已驻留核验（PF 开关经已授权 Root 守护进程直达内核，免重复弹窗输密码）"
+                         : "Root 特权守护 (UID 0)：待授权校验（点击右侧弹出 macOS 管理员密码框完成 Root 组件签发）"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(rootHelperTrusted ? p.secondary : p.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button {
+                        Task {
+                            _ = await store.refreshAdminHelperTrust()
+                            monitor?.refresh(manual: true)
+                        }
+                    } label: {
+                        Text(tr(rootHelperTrusted ? "重验 Root 授权" : "立即授权 Root"))
+                            .font(WatchTypography.smallStrong)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(store.busy || store.releasingPfLock)
+                    .help(tr("弹出 macOS 系统管理员密码授权框，重新校验 UID 0 Root 特权辅助组件与 PF 内核守护身份"))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background((rootHelperTrusted ? p.mint : p.amber).opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 if pfStatus?.external_pf_active == true {
                     let extLanOverride = pfStatus?.external_pf_allows_lan == true && lanPolicy != "subnet_dev"

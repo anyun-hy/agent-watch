@@ -1210,6 +1210,8 @@
 "Reality short-id 必须为不超过 16 位的十六进制字符串" = "Reality short-id must be a hex string up to 16 characters";
 "Reality 节点必须提供 SNI / servername" = "Reality nodes must specify SNI / servername";
 "ReceiptStore；与环境页、启动校验共用DNS泄漏回执；以回执采样时间为准" = "ReceiptStore; shares DNS leak receipt with Environment & Network and pre-launch checks; governed by receipt timestamp";
+"Root 特权守护 (UID 0)：已驻留核验（PF 开关经已授权 Root 守护进程直达内核，免重复弹窗输密码）" = "Root Privileged Daemon (UID 0): Resident & Verified (PF toggles execute directly via authorized Root daemon without repeated password prompts)";
+"Root 特权守护 (UID 0)：待授权校验（点击右侧弹出 macOS 管理员密码框完成 Root 组件签发）" = "Root Privileged Daemon (UID 0): Authorization Pending (click right to prompt macOS Administrator password and verify Root helper)";
 "STUN 公网候选 %@ 个 · 含本机双栈路由核对" = "%@ STUN Public Candidates · Dual-Stack Local Route Checked";
 "STUN 公网候选 %lld 个 · 含本机双栈路由核对" = "%lld STUN Public Candidates · Dual-Stack Local Route Checked";
 "STUN 公网候选 %llu 个 · 含本机双栈路由核对" = "%llu STUN Public Candidates · Dual-Stack Local Route Checked";
@@ -3345,6 +3347,7 @@
 "启动与账号" = "Launch & Accounts";
 "启动中…" = "Launching…";
 "启动前 Claude 重新出现" = "Claude reappeared before launch completed";
+"启动前强制核验 5 项安全门禁（环境已核对时毫秒级秒开）；命中阻断时可在下方卡片内一键自愈并自动重检。" = "Mandatory 5-gate preflight verification before launch (opens in milliseconds when environment is verified); inline 1-click self-healing and recheck on any blocker.";
 "启动前必须通过 5 项实时环境与网关安全预检。" = "Must pass all 5 live environment & gateway safety gates before launching.";
 "启动前脚本、解释器或来源文件变化" = "Script, interpreter, or source file changed before launch";
 "启动前要求 DNS 探针递归出口通过" = "Require DNS recursive exit probe to pass before launch";
@@ -4775,6 +4778,7 @@
 "异常断流与分流规则覆盖" = "Emergency Cutoff & Routing Rule Coverage";
 "异常熔断时保留窗口与代码现场（推荐开启）" = "Preserve App Windows on Tunnel Cutoff (Recommended)";
 "弗吉尼亚 (Ashburn)" = "Virginia (Ashburn)";
+"弹出 macOS 系统管理员密码授权框，重新校验 UID 0 Root 特权辅助组件与 PF 内核守护身份" = "Prompt macOS Administrator password dialog to re-verify UID 0 Root privileged helper and PF kernel daemon identity";
 "强制代理网关就绪 · 已封死 QUIC/UDP 直连旁路 · 子进程白名单生效" = "Mandatory proxy gateway ready · Direct QUIC/UDP bypass blocked · Child process allowlist active";
 "强制关闭" = "Force Quit";
 "强制安全门禁：必须实时核验出口纯净度、隧道规则、DNS/UDP 防漏与 Seatbelt 沙箱全部通过后才解锁启动。" = "Strict security gate: real-time checks for egress purity, tunnel rules, DNS/UDP leak prevention, and Seatbelt sandbox must all pass before unlocking launch.";
@@ -7382,6 +7386,7 @@
 "点击卡片查看完整轨迹" = "Click card to view full trace";
 "点击右上角「一键全景深度扫描」或在输入框填入任意公网 IP 即可获取完整十维风控分析。" = "Click \"Full Deep Scan\" in the top right or enter any public IP for a complete 10-dimension risk analysis.";
 "点击右侧「刷新拓扑」立即拉取当前受控出口 IP 的全球 BGP 上游路径与各节点网络所属地址。" = "Click \"Refresh Topology\" on the right to fetch global BGP upstream paths and registered network addresses for the controlled egress IP.";
+"点击启动或切号时强制弹出 5 项安全门禁确认（环境已核对时毫秒级秒开），命中阻断支持就地一键自愈。" = "Launching or switching accounts always presents the 5-gate security preflight (instant when environment is verified) with inline 1-click self-healing.";
 "点击开始后进行一次检测，页面刷新不会自动发起探测。" = "Click Start to run a single check; refreshing the page will not trigger network probes automatically.";
 "点击打开 5 项实时安全预检单，全部通过后才可受控启动。" = "Click to open the 5-item live security preflight checklist; all items must pass before controlled launch.";
 "点击查看 %@ 取证并筛选下方列表" = "Click to inspect %@ forensics and filter the list below";
@@ -7722,6 +7727,7 @@
 "立即强杀 (SIGKILL · 最严)" = "Force Kill Immediately (SIGKILL · Strictest)";
 "立即强杀 (SIGKILL)" = "Force Kill Immediately (SIGKILL)";
 "立即拉取 BGP 拓扑" = "Fetch BGP Topology Now";
+"立即授权 Root" = "Authorize Root Now";
 "立即重启软件" = "Restart Now";
 "立即重启软件并完成更新" = "Restart Now & Complete Update";
 "立即重测 DNS 与 WebRTC" = "Retest DNS & WebRTC Now";
@@ -9082,6 +9088,7 @@
 "重装需要交互确认，请在终端里直接运行 monitor/reinstall.sh；只想看预演请加 --dry-run。" = "Reinstall requires interactive confirmation; run monitor/reinstall.sh directly in Terminal, or pass --dry-run to preview.";
 "重试同步" = "Retry Sync";
 "重试退出（事后记录）" = "Retry Quit (Post-Action Record)";
+"重验 Root 授权" = "Re-verify Root Auth";
 "钛金石墨" = "Graphite Pro";
 "链式借道 · %@" = "Chained Relay · %@";
 "链式借道 · %lld" = "Chained Relay · %lld";

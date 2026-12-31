@@ -533,6 +533,14 @@ struct UpdateStatusReceipt: Decodable, Equatable, Sendable {
         return String(format: "%.1f MB", mb)
     }
 }
+struct AdminHelperStatusReceipt: Decodable, Equatable {
+    let trusted: Bool?
+    let abi: Int?
+    let root_owned: Bool?
+    var sha256: String? = nil
+    var expected_sha256: String? = nil
+    var source: String? = nil
+}
 struct BackgroundServiceReceipt: Decodable {
     let observed_at: Double
     let backend_healthy, update_source_ready: Bool
@@ -540,6 +548,7 @@ struct BackgroundServiceReceipt: Decodable {
     let backend_sampling_state: String?
     let services: [BackgroundServiceRow]
     let policy_issues: [PolicyIssue]
+    var admin_helper: AdminHelperStatusReceipt? = nil
     var egress_reference: EgressReference?
     var facts: ProtectionFacts?
     var session_guard: SessionGuardStatus?
@@ -2521,6 +2530,7 @@ final class SwitcherStore: ObservableObject {
         recomputeUnsavedSettings()
         audit = nil
         policySyncState = PolicySyncState(rawValue: raw["policy_sync_state"] as? String ?? "pending_apply") ?? .pendingApply
+        reconcileCurrentEnvironmentGuardRow()
         onConfigUpdated?()
     }
 
@@ -3227,6 +3237,152 @@ final class SwitcherStore: ObservableObject {
         )
     }
 
+    private static func applyingGuardRowUpdate(
+        to eval: EnvironmentPolicyEvaluation,
+        state: String,
+        currentValue: String,
+        detail: String,
+        sampledAt: Double
+    ) -> EnvironmentPolicyEvaluation {
+        guard let idx = eval.rows.firstIndex(where: { $0.id == "guard" }) else { return eval }
+        var nextRows = eval.rows
+        let existing = nextRows[idx]
+        var updated = EnvironmentCheckRow(
+            id: existing.id,
+            name: existing.name,
+            state: state,
+            detail: detail,
+            scope: existing.scope,
+            required: existing.required
+        )
+        updated.current = currentValue
+        updated.reference = existing.reference
+        updated.source = existing.source
+        updated.sampled_at = sampledAt
+        updated.sample_reused = false
+        nextRows[idx] = updated
+
+        var nextBlocked = eval.blocked.filter { $0 != "guard" }
+        if existing.required && state != "ok" {
+            nextBlocked.append("guard")
+        }
+        var nextFacts = eval.facts
+        if state == "ok", let facts = eval.facts {
+            let remainingRisks = (facts.risks ?? []).filter { !$0.id.contains("guard") }
+            let hasRequiredRisk = remainingRisks.contains { $0.required != false }
+            nextFacts = ProtectionFacts(
+                state: hasRequiredRisk ? facts.state : "ok",
+                risks: remainingRisks,
+                evidence: facts.evidence
+            )
+        }
+        let nextReady = nextBlocked.isEmpty && (nextFacts?.state != "fail")
+        return EnvironmentPolicyEvaluation(
+            purpose: eval.purpose,
+            grants_launch_permission: eval.grants_launch_permission,
+            observed_at: eval.observed_at,
+            expires_at: eval.expires_at,
+            observation_id: eval.observation_id,
+            context_id: eval.context_id,
+            policy: eval.policy,
+            rows: nextRows,
+            blocked: nextBlocked,
+            ready: nextReady,
+            message: eval.message,
+            egress_reference: eval.egress_reference,
+            facts: nextFacts,
+            session_guard: eval.session_guard,
+            launch_target: eval.launch_target
+        )
+    }
+
+    func reconcileCurrentEnvironmentGuardRow(pfArmed: Bool = false) {
+        guard !isFixture, var env = currentEnvironment else { return }
+        guard let idx = env.rows.firstIndex(where: { $0.id == "guard" }) else { return }
+        let guardEnabled = !isSavedGuardPaused
+        let guardService = background?.services.first(where: { $0.id == "guard" })
+        let guardHealthy = pfArmed
+            || background?.protection_ready == true
+            || guardService?.healthy == true
+        let targetState: String
+        let targetCurrent: String
+        let targetDetail: String
+        if !guardEnabled {
+            targetState = "fail"
+            targetCurrent = "保护未启用"
+            targetDetail = "自动守护与 PF 内核锁当前已暂停；开启后恢复实时断流保护。"
+        } else if guardHealthy {
+            targetState = "ok"
+            targetCurrent = "保护心跳已确认"
+            targetDetail = "后台守护心跳与 XNU PF 内核双锚点保护已就绪。"
+        } else {
+            return
+        }
+        let existing = env.rows[idx]
+        let evalNeedsSync = currentPolicyEvaluation.map { eval in
+            (targetState == "ok" && eval.blocked.contains("guard"))
+                || (targetState != "ok" && existing.required && !eval.blocked.contains("guard"))
+        } ?? false
+        guard existing.state != targetState || evalNeedsSync else { return }
+
+        let now = Date().timeIntervalSince1970
+        var updatedRow = EnvironmentCheckRow(
+            id: existing.id,
+            name: existing.name,
+            state: targetState,
+            detail: targetDetail,
+            scope: existing.scope,
+            required: existing.required
+        )
+        updatedRow.current = targetCurrent
+        updatedRow.reference = existing.reference
+        updatedRow.source = existing.source
+        updatedRow.sampled_at = now
+        updatedRow.sample_reused = false
+        env.rows[idx] = updatedRow
+
+        if let pEval = env.policy_evaluation {
+            env.policy_evaluation = Self.applyingGuardRowUpdate(
+                to: pEval,
+                state: targetState,
+                currentValue: targetCurrent,
+                detail: targetDetail,
+                sampledAt: now
+            )
+        }
+        if let gptEval = env.chatgpt_policy_evaluation {
+            env.chatgpt_policy_evaluation = Self.applyingGuardRowUpdate(
+                to: gptEval,
+                state: targetState,
+                currentValue: targetCurrent,
+                detail: targetDetail,
+                sampledAt: now
+            )
+        }
+        if let agyEval = env.antigravity_policy_evaluation {
+            env.antigravity_policy_evaluation = Self.applyingGuardRowUpdate(
+                to: agyEval,
+                state: targetState,
+                currentValue: targetCurrent,
+                detail: targetDetail,
+                sampledAt: now
+            )
+        }
+        currentEnvironment = env
+        if let curEval = currentPolicyEvaluation {
+            currentPolicyEvaluation = Self.applyingGuardRowUpdate(
+                to: curEval,
+                state: targetState,
+                currentValue: targetCurrent,
+                detail: targetDetail,
+                sampledAt: now
+            )
+        } else if let preview = env.policy_evaluation,
+                  Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: hasUnsavedSettings) {
+            currentPolicyEvaluation = preview
+        }
+    }
+
     private func scheduleEvidencePolicyRefreshIfNeeded() {
         guard allowAutomaticEvidenceEnvironmentRefresh, !isFixture, currentEnvironment == nil else {
             return
@@ -3386,6 +3542,7 @@ final class SwitcherStore: ObservableObject {
            value.observed_at.isFinite, value.observed_at < previous.observed_at { return }
         advanceLoginClock(Date(), force: true)
         background = value; backgroundError = ""; backgroundReadFailureCode = nil
+        reconcileCurrentEnvironmentGuardRow()
         onBackgroundUpdated?()
     }
     #if UI_REVIEW
@@ -4078,6 +4235,20 @@ final class SwitcherStore: ObservableObject {
         recomputeUnsavedSettings()
         await save()
         await refreshBackground(maximumAge: 0)
+        reconcileCurrentEnvironmentGuardRow(pfArmed: !failure)
+        if !failure && !isFixture {
+            Task { @MainActor [weak self] in
+                _ = await self?.detectCurrentEnvironment()
+            }
+        }
+        return !failure
+    }
+
+    @discardableResult
+    func refreshAdminHelperTrust() async -> Bool {
+        guard !busy, !releasingPfLock else { return false }
+        await perform(["services", "refresh-admin", "--apply"], refresh: false)
+        await refreshBackground(maximumAge: 0)
         return !failure
     }
 
@@ -4135,6 +4306,7 @@ final class SwitcherStore: ObservableObject {
             }
             message = msg
             pfReleaseNotice = msg
+            reconcileCurrentEnvironmentGuardRow(pfArmed: false)
             await refreshBackground(maximumAge: 0)
             onConfigUpdated?()
             return ok
@@ -4242,7 +4414,7 @@ final class SwitcherStore: ObservableObject {
             }
         }
         args.append("--apply")
-        await perform(args)
+        await perform(args, refresh: false)
         if failure {
             let errText = message.isEmpty ? "受控启动 \(displayName) 未通过安全门禁核验。" : message
             antigravityFeedback = errText
