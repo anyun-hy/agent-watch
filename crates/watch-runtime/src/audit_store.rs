@@ -591,7 +591,8 @@ impl AuditStore {
             && config.online_enabled
             && transport
             && !reusable_launch_leaks
-            && !pf_cutoff_blocked_user_uid;
+            && !pf_cutoff_blocked_user_uid
+            && !pf_recovery_loopback_blocked;
         let mut dns_refresh_error = None;
         if dns_refresh_requested {
             match system.refresh_leaks(&bound_before, scope == AuditScope::Full && options.launch) {
@@ -605,7 +606,10 @@ impl AuditStore {
                         }
                     }
                 }
-                Err(error) if scope == AuditScope::Dns => {
+                Err(error)
+                    if scope == AuditScope::Dns
+                        || (channel_recovery && error.code == "pf_hard_cutoff_user_uid_blocked") =>
+                {
                     dns_refresh_error = Some(json!({"code":error.code,"message":error.message}))
                 }
                 Err(error) => return Err(error),

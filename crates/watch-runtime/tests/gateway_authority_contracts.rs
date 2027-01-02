@@ -183,6 +183,9 @@ fn failed_inventory_revokes_but_retains_managed_cli_membership() {
     let root = std::env::temp_dir().join(format!("cw-inventory-contract-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
     let store = StateStore::new(Paths::new(&root).unwrap());
+    let mut cfg = agent_watch_core::config::Config::default_for_new_install();
+    cfg.guard_enabled = true;
+    store.atomic_json(&store.paths.config(), &cfg.value().unwrap()).unwrap();
     let enforcer = Arc::new(LocalTunnelEnforcer::new("boot"));
     enforcer.activate_interception(100.).unwrap();
     let mut supervisor = ChannelSupervisor::new(store.clone(), Some(enforcer.clone()), None).unwrap();
@@ -269,6 +272,9 @@ fn unchanged_observation_does_not_outrun_acknowledgements_but_identity_change_do
     let root = std::env::temp_dir().join(format!("cw-command-contract-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
     let store = StateStore::new(Paths::new(&root).unwrap());
+    let mut cfg = agent_watch_core::config::Config::default_for_new_install();
+    cfg.guard_enabled = true;
+    store.atomic_json(&store.paths.config(), &cfg.value().unwrap()).unwrap();
     let mut supervisor = ChannelSupervisor::new(store, None, None).unwrap();
     let event = |time, processes| SupervisionEvent::ProcessInventoryUpdated {
         family: "claude".into(),

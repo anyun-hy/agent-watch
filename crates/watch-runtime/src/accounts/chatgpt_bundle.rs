@@ -4955,7 +4955,7 @@ mod tests {
         .unwrap();
         assert_eq!(unb_a["status"], "ok");
         assert_eq!(unb_a["preserved_active_login"], true);
-        assert_eq!(unb_a["passport_removed"], true);
+        assert_eq!(unb_a["slot_released"], true);
         assert!(!has_saved_bundle(&store, Slot::A));
         assert!(read_bundle_state(&store).active_slot.is_none());
         assert!(crate::slot_passport_store::read_slot_passport(&store, "chatgpt", "A").is_none());

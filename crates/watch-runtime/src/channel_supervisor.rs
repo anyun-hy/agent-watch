@@ -206,7 +206,9 @@ mod logging_tests {
         let enforcer = Arc::new(crate::channel_enforcer::LocalTunnelEnforcer::new("receipt-fixture"));
         enforcer.set_local_proxy_ready(true, now).unwrap();
         enforcer.configure_seatbelt_backend(true, now).unwrap();
-        let supervisor = ChannelSupervisor::new_with_config(storage, Config::default_for_new_install(), None,
+        let mut cfg = Config::default_for_new_install();
+        cfg.guard_enabled = true;
+        let supervisor = ChannelSupervisor::new_with_config(storage, cfg, None,
             Some(enforcer.clone()), None).unwrap();
         (supervisor, enforcer)
     }
@@ -729,6 +731,7 @@ mod logging_tests {
         enforcer.set_local_proxy_ready(true, now).unwrap();
         enforcer.configure_seatbelt_backend(true, now).unwrap();
         let mut config = Config::default_for_new_install();
+        config.guard_enabled = true;
         config.proxy_url = "http://127.0.0.1:7890".into();
         config.vpn_expectation = Some(VpnExpectation {
             configured: true,
@@ -1153,7 +1156,9 @@ mod logging_tests {
         fs::create_dir_all(&root).unwrap();
         let storage = StateStore::new(Paths::new(&root).unwrap());
         let enforcer = Arc::new(FailingEnforcer(AtomicUsize::new(0)));
-        let mut supervisor = ChannelSupervisor::new_with_config(storage.clone(), Config::default(), None,
+        let mut cfg = Config::default();
+        cfg.guard_enabled = true;
+        let mut supervisor = ChannelSupervisor::new_with_config(storage.clone(), cfg, None,
             Some(enforcer.clone()), None).unwrap();
         let logger = ChannelDiagnostics::new(storage.clone());
         supervisor.set_diagnostics(logger.clone());
@@ -3870,6 +3875,8 @@ impl ChannelSupervisor {
         let Some(family_spec) = PolicyCatalog::family(family) else {
             return Ok(());
         };
+        let vpn_match = self.compute_vpn_match(now);
+        self.latest_vpn_match = vpn_match.clone();
         if !self.config.enabled || !self.config.guard_enabled {
             self.cancel_process_intent(family, now);
             if let Some(track) = self.tracks.get_mut(family) {
@@ -3899,9 +3906,6 @@ impl ChannelSupervisor {
             .get(family)
             .map(|t| t.desktops.clone())
             .unwrap_or_default();
-
-        let vpn_match = self.compute_vpn_match(now);
-        self.latest_vpn_match = vpn_match.clone();
 
         // Hard VPN Gate: When VPN expectation/observation is active and not Matched,
         // immediately revoke the AI network permit without waiting for egress IP change

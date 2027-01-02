@@ -897,6 +897,11 @@ mod tests {
         use crate::channel_supervisor::{ChannelSupervisor, SupervisionEvent};
         use std::os::unix::fs::MetadataExt;
         let (path, store) = temp();
+        let mut cfg = agent_watch_core::config::Config::default_for_new_install();
+        cfg.guard_enabled = true;
+        store
+            .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+            .unwrap();
         let fake = Fake { wrong: AtomicBool::new(false) };
         let mut first = ChannelSupervisor::new(store.clone(), None, None).unwrap();
         let at = native::now();

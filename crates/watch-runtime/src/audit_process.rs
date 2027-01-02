@@ -44,11 +44,30 @@ impl AuditCancellation {
 fn reap_group(child: &mut Child) -> bool {
     // Only the process group created by process_group(0) below is signalled.
     agent_watch_system::terminate_owned_group(child);
-    if child.try_wait().ok().flatten().is_some() { return true; }
+    if child.try_wait().ok().flatten().is_some() {
+        return true;
+    }
     let until = Instant::now() + Duration::from_millis(500);
-    if let Ok(events) = ProcessEvents::new() {
-        if events.watch_exit(child.id()).is_ok() && child.try_wait().ok().flatten().is_none() {
-            let _ = events.wait(Some(until));
+    let events = ProcessEvents::new().ok();
+    if let Some(ref ev) = events {
+        let _ = ev.watch_exit(child.id());
+    }
+    while Instant::now() < until {
+        if child.try_wait().ok().flatten().is_some() {
+            return true;
+        }
+        let slice_until = (Instant::now() + Duration::from_millis(20)).min(until);
+        if let Some(ref ev) = events {
+            let _ = ev.wait(Some(slice_until));
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            return true;
+        }
+        let nap = until
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(5));
+        if !nap.is_zero() {
+            std::thread::sleep(nap);
         }
     }
     child.try_wait().ok().flatten().is_some()

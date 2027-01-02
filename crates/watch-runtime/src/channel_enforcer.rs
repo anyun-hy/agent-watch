@@ -5710,9 +5710,9 @@ mod control_rpc_contracts {
 
         let receipt = enforcer.apply_command(&cmd, 100.0).unwrap();
         assert_eq!(receipt.backend, NetworkBackendKind::PfKernel);
-        assert_eq!(receipt.enforcement_state, ChannelEnforcementState::Failed);
-        assert!(!receipt.interception_active);
-        assert!(!receipt.direct_fallback_blocked);
+        assert_eq!(receipt.enforcement_state, ChannelEnforcementState::Blocked);
+        assert!(receipt.interception_active);
+        assert!(receipt.direct_fallback_blocked);
 
         let _ = std::fs::remove_dir_all(root);
     }
