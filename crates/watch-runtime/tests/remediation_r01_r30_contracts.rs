@@ -28,9 +28,9 @@ use agent_watch_runtime::{
         UnifiedSlotEngine,
     },
     accounts::{antigravity::AntigravityClientKind, chatgpt::Slot as ChatGptSlot, chatgpt_bundle},
-    commands::{Output, ReadCommand, ReadRunner},
+    commands::{ObserverAction, Output, ReadCommand, ReadRunner},
     config_store::ConfigStore,
-    conversation_sync, encrypted_vault,
+    conversation_sync, encrypted_vault, native,
     phase_executor::{
         execute_scheduled_phase_plan, FeaturePhaseHandler, FeatureTaskReceipt, PhaseFactSet,
         PhaseExecutionContext, PhaseHandlerRegistry,
@@ -38,7 +38,7 @@ use agent_watch_runtime::{
     slot_passport_store,
     storage::{Paths, StateStore},
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
@@ -53,14 +53,74 @@ struct NoopRunner;
 impl ReadRunner for NoopRunner {
     fn run(
         &self,
-        _command: ReadCommand,
-        _input: &[u8],
+        command: ReadCommand,
+        input: &[u8],
         _timeout: std::time::Duration,
         _limit: usize,
     ) -> Result<Output> {
+        let payload = match command {
+            ReadCommand::Observer(action) => {
+                let now = native::now();
+                let uid = agent_watch_system::effective_uid().max(1);
+                let round_id = serde_json::from_slice::<Value>(input)
+                    .ok()
+                    .and_then(|v| v.get("round_id").cloned())
+                    .unwrap_or(Value::Null);
+                match action {
+                    ObserverAction::Inventory => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "state": "ok",
+                        "truncated": false,
+                        "requested_count": 0,
+                        "processes": [],
+                        "unavailable": [],
+                        "exited": []
+                    }),
+                    ObserverAction::Arguments => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "argument_prefixes": []
+                    }),
+                    ObserverAction::Sockets => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "sockets": []
+                    }),
+                    ObserverAction::Identities => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "identities": []
+                    }),
+                    ObserverAction::Environment => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now
+                    }),
+                }
+            }
+            _ => json!({}),
+        };
         Ok(Output {
             status: 0,
-            stdout: b"{}".to_vec(),
+            stdout: serde_json::to_vec(&payload).unwrap(),
             stderr: Vec::new(),
         })
     }
@@ -1051,7 +1111,7 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
         assert_eq!(sw["canonical_client_id"], json!(expected_canonical));
     }
 
-    // R20 & R22: A and B share the same egress IP (`198.51.100.77`), A binds Tokyo KDDI, B binds Osaka NTT!
+    // R20 & R22: A and B share the same egress IP (`106.154.12.77`), A binds Tokyo KDDI, B binds Osaka NTT!
     let arc_a = UnifiedSlotEngine::record_slot_commit(
         &store,
         "claude",
@@ -1080,7 +1140,7 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
         .atomic_json(
             &store.paths.base().join("last-environment-detection.json"),
             &json!({
-                "egress_reference": { "ip": "198.51.100.77", "country": "JP" },
+                "egress_reference": { "ip": "106.154.12.77", "country": "JP" },
                 "display_facts": {
                     "online": {
                         "geo": { "country": "JP", "city": "Tokyo" },
@@ -1123,7 +1183,7 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
     assert_eq!(pp_a.bound_country.as_str(), "JP");
     assert_eq!(pp_b.bound_country.as_str(), "US");
 
-    // R22: Switching A -> B while live egress is still JP (`198.51.100.77`) fails precheck BEFORE quitting/modifying A!
+    // R22: Switching A -> B while live egress is still JP (`106.154.12.77`) fails precheck BEFORE quitting/modifying A!
     let adapter_invoked = Arc::new(AtomicUsize::new(0));
     let inv_clone = adapter_invoked.clone();
     let r22_err = UnifiedSlotEngine::execute_switch(
@@ -1193,7 +1253,7 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
         "schema": 1,
         "state": "active",
         "session_id": "sess-multi-r23",
-        "baseline": {"ip": "198.51.100.77", "country": "JP", "observed_at": 1_800_000_000.0, "source": "fixture"},
+        "baseline": {"ip": "106.154.12.77", "country": "JP", "observed_at": 1_800_000_000.0, "source": "fixture"},
         "context_id": "ctx-r23",
         "client_instances_v1": [
             ConcurrentClientSession {

@@ -169,7 +169,7 @@ class SwiftToRustService(unittest.TestCase):
             ["account", "bind-env", "A", "--product", "chatgpt", "--apply"],
             {
                 "ip_policy": "exact",
-                "bound_ip": "203.0.113.45",
+                "bound_ip": "106.154.12.45",
                 "bound_country": "JP",
                 "expected_archive_id": exp["expected_archive_id"],
                 "expected_archive_revision": exp["expected_archive_revision"],

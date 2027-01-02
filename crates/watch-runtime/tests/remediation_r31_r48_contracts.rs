@@ -23,8 +23,9 @@ use agent_watch_core::{
 use agent_watch_runtime::{
     account_engine::UnifiedSlotEngine,
     accounts::{chatgpt::Slot as ChatGptSlot, chatgpt_bundle},
-    commands::{Output, ReadCommand, ReadRunner},
+    commands::{ObserverAction, Output, ReadCommand, ReadRunner},
     config_store::ConfigStore,
+    native,
     phase_executor::{execute_scheduled_phase_plan, PhaseExecutionContext, PhaseHandlerRegistry},
     storage::{Paths, StateStore},
 };
@@ -37,14 +38,74 @@ struct NoopRunner;
 impl ReadRunner for NoopRunner {
     fn run(
         &self,
-        _command: ReadCommand,
-        _input: &[u8],
+        command: ReadCommand,
+        input: &[u8],
         _timeout: std::time::Duration,
         _limit: usize,
     ) -> Result<Output> {
+        let payload = match command {
+            ReadCommand::Observer(action) => {
+                let now = native::now();
+                let uid = agent_watch_system::effective_uid().max(1);
+                let round_id = serde_json::from_slice::<Value>(input)
+                    .ok()
+                    .and_then(|v| v.get("round_id").cloned())
+                    .unwrap_or(Value::Null);
+                match action {
+                    ObserverAction::Inventory => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "state": "ok",
+                        "truncated": false,
+                        "requested_count": 0,
+                        "processes": [],
+                        "unavailable": [],
+                        "exited": []
+                    }),
+                    ObserverAction::Arguments => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "argument_prefixes": []
+                    }),
+                    ObserverAction::Sockets => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "sockets": []
+                    }),
+                    ObserverAction::Identities => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "identities": []
+                    }),
+                    ObserverAction::Environment => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now
+                    }),
+                }
+            }
+            _ => json!({}),
+        };
         Ok(Output {
             status: 0,
-            stdout: b"{}".to_vec(),
+            stdout: serde_json::to_vec(&payload).unwrap(),
             stderr: Vec::new(),
         })
     }

@@ -17,27 +17,87 @@ use agent_watch_runtime::{
     accounts::{chatgpt::Slot as ChatGptSlot, chatgpt_bundle},
     channel_enforcer::{ChannelEnforcer, LocalTunnelEnforcer},
     channel_supervisor::{ChannelSupervisor, SupervisionEvent},
-    commands::{Output, ReadCommand, ReadRunner},
+    commands::{ObserverAction, Output, ReadCommand, ReadRunner},
     config_store::ConfigStore,
-    conversation_sync,
+    conversation_sync, native,
     slot_passport_store,
     storage::{Paths, StateStore},
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
 
 struct EmptyRunner;
 impl ReadRunner for EmptyRunner {
     fn run(
         &self,
-        _command: ReadCommand,
-        _input: &[u8],
+        command: ReadCommand,
+        input: &[u8],
         _timeout: std::time::Duration,
         _limit: usize,
     ) -> agent_watch_core::error::Result<Output> {
+        let payload = match command {
+            ReadCommand::Observer(action) => {
+                let now = native::now();
+                let uid = agent_watch_system::effective_uid().max(1);
+                let round_id = serde_json::from_slice::<Value>(input)
+                    .ok()
+                    .and_then(|v| v.get("round_id").cloned())
+                    .unwrap_or(Value::Null);
+                match action {
+                    ObserverAction::Inventory => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "state": "ok",
+                        "truncated": false,
+                        "requested_count": 0,
+                        "processes": [],
+                        "unavailable": [],
+                        "exited": []
+                    }),
+                    ObserverAction::Arguments => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "argument_prefixes": []
+                    }),
+                    ObserverAction::Sockets => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "sockets": []
+                    }),
+                    ObserverAction::Identities => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "identities": []
+                    }),
+                    ObserverAction::Environment => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now
+                    }),
+                }
+            }
+            _ => json!({}),
+        };
         Ok(Output {
             status: 0,
-            stdout: b"{}".to_vec(),
+            stdout: serde_json::to_vec(&payload).unwrap(),
             stderr: Vec::new(),
         })
     }
@@ -167,7 +227,7 @@ fn t06_t43_scoped_policy_reevaluation_preserves_unaffected_permits_and_generatio
         "schema": 1,
         "state": "active",
         "session_id": "sess-claude-1",
-        "baseline": {"ip": "203.0.113.10", "country": "JP", "observed_at": now, "source": "fixture"},
+        "baseline": {"ip": "106.154.12.10", "country": "JP", "observed_at": now, "source": "fixture"},
         "context_id": "ctx-jp-1",
     }))
     .unwrap();
@@ -187,7 +247,7 @@ fn t06_t43_scoped_policy_reevaluation_preserves_unaffected_permits_and_generatio
         egress: json!({
             "families": {
                 "claude": {
-                    "ip": "203.0.113.10",
+                    "ip": "106.154.12.10",
                     "country": "JP",
                     "family": "claude",
                     "upstream_endpoint": "http://127.0.0.1:7890",
@@ -256,7 +316,20 @@ fn t06_t43_scoped_policy_reevaluation_preserves_unaffected_permits_and_generatio
 fn t20_t22_t23_t24_t31_t32_archive_id_non_reuse_operation_idempotency_and_passport_isolation() {
     let (root, store) = temp_store("cw-t20-t31");
 
-    // Commit Slot B with initial account `old-b@example.com` -> receives `arc_old`
+    // Seed native ChatGPT bundle for Slot B and commit Slot B with initial account `old-b@example.com` -> receives `arc_old`
+    let old_b_token = fake_jwt("uid-old-b", "old-b@example.com", "plus");
+    chatgpt_bundle::import_chatgpt_auth_json(
+        &store,
+        ChatGptSlot::B,
+        &json!({
+            "access_token": old_b_token,
+            "id_token": old_b_token,
+            "refresh_token": "fixture-refresh-old-b"
+        })
+        .to_string(),
+        None,
+    )
+    .unwrap();
     let entry_old = UnifiedSlotEngine::record_slot_commit(
         &store,
         "chatgpt",
@@ -926,7 +999,7 @@ fn r0_r5_audit_regressions_history_preservation_passport_isolation_conflict_fork
         .atomic_json(
             &store.paths.base().join("last-environment-detection.json"),
             &json!({
-                "egress_reference": { "ip": "198.51.100.88", "country": "JP" },
+                "egress_reference": { "ip": "106.154.12.88", "country": "JP" },
                 "display_facts": {
                     "online": {
                         "geo": { "country": "JP", "region": "Tokyo", "city": "Shibuya" },
@@ -952,7 +1025,7 @@ fn r0_r5_audit_regressions_history_preservation_passport_isolation_conflict_fork
     )
     .unwrap();
     // Session bound to `gpt_a.archive_id` gets A's dedicated passport;
-    // another session on the SAME egress IP (`198.51.100.88`) bound to `gpt_b.archive_id` gets `None` (follows global)!
+    // another session on the SAME egress IP (`106.154.12.88`) bound to `gpt_b.archive_id` gets `None` (follows global)!
     assert!(
         slot_passport_store::read_slot_passport_for_session(
             &store,

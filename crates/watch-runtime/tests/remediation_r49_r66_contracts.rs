@@ -11,9 +11,9 @@ use agent_watch_core::{
 use agent_watch_runtime::{
     account_engine::UnifiedSlotEngine,
     accounts::{chatgpt::Slot, chatgpt_bundle},
-    commands::{Output, ReadCommand, ReadRunner},
+    commands::{ObserverAction, Output, ReadCommand, ReadRunner},
     config_store::ConfigStore,
-    conversation_sync,
+    conversation_sync, native,
     storage::{Paths, StateStore},
 };
 use serde_json::{json, Value};
@@ -46,10 +46,70 @@ impl Drop for FixtureHome {
 
 struct LocalRunner;
 impl ReadRunner for LocalRunner {
-    fn run(&self, _: ReadCommand, _: &[u8], _: Duration, _: usize) -> Result<Output> {
+    fn run(&self, command: ReadCommand, input: &[u8], _: Duration, _: usize) -> Result<Output> {
+        let payload = match command {
+            ReadCommand::Observer(action) => {
+                let now = native::now();
+                let uid = agent_watch_system::effective_uid().max(1);
+                let round_id = serde_json::from_slice::<Value>(input)
+                    .ok()
+                    .and_then(|v| v.get("round_id").cloned())
+                    .unwrap_or(Value::Null);
+                match action {
+                    ObserverAction::Inventory => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "state": "ok",
+                        "truncated": false,
+                        "requested_count": 0,
+                        "processes": [],
+                        "unavailable": [],
+                        "exited": []
+                    }),
+                    ObserverAction::Arguments => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "argument_prefixes": []
+                    }),
+                    ObserverAction::Sockets => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "sockets": []
+                    }),
+                    ObserverAction::Identities => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now,
+                        "round_id": round_id,
+                        "identities": []
+                    }),
+                    ObserverAction::Environment => json!({
+                        "schema": 1,
+                        "status": "ok",
+                        "uid": uid,
+                        "started_at": now,
+                        "finished_at": now
+                    }),
+                }
+            }
+            _ => json!({}),
+        };
         Ok(Output {
             status: 0,
-            stdout: b"{}".into(),
+            stdout: serde_json::to_vec(&payload).unwrap(),
             stderr: vec![],
         })
     }
@@ -1398,11 +1458,16 @@ impl agent_watch_runtime::accounts::AccountOs for ControllableClaudeSwitchOs {
 }
 
 fn seed_claude_native_slot_profile(home: &FixtureHome, store: &StateStore, slot: &str, uid: &str) {
-    let slot_dir = store.paths.accounts().join(slot);
-    fs::create_dir_all(&slot_dir).unwrap();
+    let profile_dir = store.paths.accounts().join(slot).join("profile");
+    fs::create_dir_all(&profile_dir).unwrap();
     fs::write(
-        slot_dir.join("config.json"),
-        json!({"oauth:tokenCache": format!("tok-{uid}"), "userID": uid}).to_string(),
+        profile_dir.join("config.json"),
+        json!({
+            "windowSizeWasSignedIn": true,
+            "lastKnownAccountUuid": uid,
+            "oauth:tokenCache": format!("tok-{uid}")
+        })
+        .to_string(),
     )
     .unwrap();
     let cli_dir = agent_watch_runtime::accounts::claude_slot_config_dir(&home.0, slot).unwrap();
@@ -1472,7 +1537,7 @@ fn r53_to_r56_native_chatgpt_claude_antigravity_switch_stage_interruptions_and_l
             "expected_archive_id": b_entry.archive_id,
             "expected_archive_revision": b_entry.revision,
             "expected_environment_revision": 0,
-            "bound_ip": "198.51.100.77",
+            "bound_ip": "50.78.44.77",
             "bound_country": "US",
             "ip_policy": "strict"
         }),
@@ -1724,7 +1789,12 @@ fn r53_to_r56_native_chatgpt_claude_antigravity_switch_stage_interruptions_and_l
     fs::create_dir_all(claude_store.paths.active()).unwrap();
     fs::write(
         claude_store.paths.active().join("config.json"),
-        json!({"oauth:tokenCache": "tok-claude-uid-a", "userID": "claude-uid-a"}).to_string(),
+        json!({
+            "windowSizeWasSignedIn": true,
+            "lastKnownAccountUuid": "claude-uid-a",
+            "oauth:tokenCache": "tok-claude-uid-a"
+        })
+        .to_string(),
     )
     .unwrap();
     claude_store
@@ -2084,7 +2154,7 @@ fn r57_unbind_every_persistence_fault_point_and_preserve_concurrent_user_revocat
                 "expected_archive_id": entry.archive_id,
                 "expected_archive_revision": entry.revision,
                 "expected_environment_revision": 0,
-                "bound_ip": "203.0.113.10",
+                "bound_ip": "106.154.12.10",
                 "bound_country": "JP",
             }),
         )
@@ -2887,6 +2957,8 @@ fn p0_3_standalone_export_binds_source_archive_content_digest_and_overwrite_conf
     let (store, ids) = claude_pair(&home, 1);
     // Disable cross-account sync policy and unbind B so ONLY Slot A exists -> standalone export MUST still work!
     set_conversations(&store, "claude", false);
+    // Create native slot dir for B so unbind precondition sees native archive present
+    seed_claude_native_slot_profile(&home, &store, "B", "B");
     let conf_b = UnifiedSlotEngine::prepare_destructive_confirmation(
         &store,
         &LocalRunner,
@@ -2896,8 +2968,6 @@ fn p0_3_standalone_export_binds_source_archive_content_digest_and_overwrite_conf
         "archive_only",
     )
     .unwrap();
-    // Create native slot dir for B so unbind precondition sees native archive present
-    seed_claude_native_slot_profile(&home, &store, "B", "B");
     UnifiedSlotEngine::unbind_slot_with_confirmation(
         &store,
         &LocalRunner,
