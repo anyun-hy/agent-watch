@@ -173,7 +173,9 @@ fn t06_t43_scoped_policy_reevaluation_preserves_unaffected_permits_and_generatio
     let mut cfg = Config::default_for_new_install();
     cfg.enabled = true;
     cfg.guard_enabled = true;
+    cfg.proxy_mode = "tag".into();
     cfg.proxy_url = "http://127.0.0.1:7890".into();
+    cfg.proxy_group = "GLOBAL".into();
     cfg.vpn_expectation = Some(VpnExpectation {
         configured: true,
         proxy_mode: "tag".into(),
