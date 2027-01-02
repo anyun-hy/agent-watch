@@ -16,109 +16,66 @@ func ensureAccountSettingsReady(_ store: SwitcherStore) async {
 
 // MARK: - Graceful Process Termination & Unmanaged Detection Helpers
 
+enum GracefulQuitOutcome: Equatable, Sendable {
+    case confirmed
+    case incomplete(String)
+
+    var isConfirmed: Bool {
+        if case .confirmed = self { return true }
+        return false
+    }
+
+    var failureMessage: String? {
+        if case .incomplete(let message) = self { return message }
+        return nil
+    }
+}
+
 @MainActor
 enum CockpitGracefulProcessTerminator {
+    /// Delegates target selection, kernel audit-token revalidation, AppKit quit dispatch, and exit
+    /// verification strictly to Rust `process-exit` (`prepareGraceful` + `executeGraceful`).
+    /// Never enumerates `NSWorkspace` bundles in Swift, never sends direct signals from UI Views,
+    /// and never escalates a graceful quit request into a forced SIGKILL.
     static func quitAll(
         product: MonitoredProduct,
         store: SwitcherStore,
         monitor: MonitorStore?,
         presence: WorkspaceDesktopPresence? = nil,
         antigravityClientFilter: String? = nil
-    ) async -> Bool {
+    ) async -> GracefulQuitOutcome {
+        _ = presence
+        _ = antigravityClientFilter
         if store.isFixture || monitor?.processControl.isFixture == true {
-            return true
+            return .confirmed
         }
-
-        var appsByPID: [pid_t: NSRunningApplication] = [:]
-        if let pres = presence ?? monitor?.desktopPresence {
-            for pid in pres.processIDs(for: product) where pid > 1 {
-                if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
-                    appsByPID[pid] = app
-                }
-            }
-        }
-        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-            guard let bundle = app.bundleIdentifier else { continue }
-            let matched: Bool = {
-                switch product {
-                case .claude:
-                    return bundle == "com.anthropic.claudefordesktop"
-                case .openAI:
-                    return bundle == "com.openai.chat" || bundle == "com.openai.codex"
-                case .antigravity:
-                    if antigravityClientFilter == "antigravity" {
-                        return bundle == "com.google.antigravity"
-                    }
-                    if antigravityClientFilter == "antigravity_ide" {
-                        return bundle == "com.google.antigravity-ide"
-                    }
-                    return bundle == "com.google.antigravity" || bundle == "com.google.antigravity-ide"
-                }
-            }()
-            if matched {
-                appsByPID[app.processIdentifier] = app
-            }
-        }
-        let sampledProcesses = (monitor?.snapshot?.processes ?? []).filter { $0.product == product }
-        for proc in sampledProcesses where proc.sourceRole == .desktop && proc.pid > 1 {
-            let pid = pid_t(proc.pid)
-            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
-                appsByPID[pid] = app
-            }
-        }
-
-        // 1. Graceful AppKit Quit (`NSRunningApplication.terminate()`) first — never brute-force SIGKILL upfront!
-        for app in appsByPID.values where !app.isTerminated {
-            _ = app.terminate()
-        }
-
-        // Also send graceful SIGTERM to verified standalone CLI processes not backed by NSRunningApplication
-        var cliIdentities: [AIProcessIdentity] = []
-        for proc in sampledProcesses where proc.sourceRole == .cli && proc.pid > 1 {
-            let pid32 = Int32(proc.pid)
-            if appsByPID[pid32] == nil, let current = AIProcessInventory.identity(pid32) {
-                let uidMatches = proc.uid.map { $0 == current.uid } ?? true
-                let startMatches = proc.startSeconds.map { $0 == current.startSeconds } ?? true
-                if uidMatches && startMatches {
-                    cliIdentities.append(current)
-                    _ = Darwin.kill(current.pid, SIGTERM)
-                }
-            }
-        }
-
-        // 2. Poll up to ~3.0s for clean graceful exit
-        for _ in 0..<12 {
-            let appsAlive = appsByPID.values.contains { !$0.isTerminated }
-            let cliAlive = cliIdentities.contains { expected in
-                guard let nowID = AIProcessInventory.identity(expected.pid) else { return false }
-                return expected.sameProcess(as: nowID)
-            }
-            if !appsAlive && !cliAlive {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-        }
-
-        // 3. Fallback to verified process control ONLY if processes remained hung past the graceful timeout
-        let stillAlive = appsByPID.values.contains { !$0.isTerminated }
-            || cliIdentities.contains { expected in
-                guard let nowID = AIProcessInventory.identity(expected.pid) else { return false }
-                return expected.sameProcess(as: nowID)
-            }
-        if stillAlive, let monitor, !monitor.processControl.busy {
-            if let plan = try? await monitor.processControl.prepare(
+        let control = monitor?.processControl ?? AIProcessControl()
+        let sampled = monitor?.snapshot?.processes ?? []
+        let backendPID = monitor?.snapshot?.health.pid
+        let outcome: GracefulQuitOutcome
+        do {
+            let plan = try await control.prepareGraceful(
                 product,
-                sampled: monitor.snapshot?.processes ?? [],
-                backendPID: monitor.snapshot?.health.pid
-            ), !plan.targets.isEmpty {
-                _ = await monitor.processControl.execute(plan)
+                sampled: sampled,
+                backendPID: backendPID
+            )
+            if plan.targets.isEmpty {
+                outcome = .confirmed
+            } else {
+                let receipt = try await control.executeGraceful(plan)
+                outcome = receipt.complete
+                    ? .confirmed
+                    : .incomplete(receipt.message.isEmpty ? "目标客户端尚未确认退出，已中止后续动作。" : receipt.message)
             }
+        } catch is CancellationError {
+            outcome = .incomplete("已有关闭操作正在进行，请稍候再试。")
+        } catch {
+            outcome = .incomplete(error.localizedDescription)
         }
 
         monitor?.refresh(manual: true)
         await store.refreshBackground()
-        try? await Task.sleep(nanoseconds: 180_000_000)
-        return true
+        return outcome
     }
 }
 
@@ -258,9 +215,11 @@ enum CockpitLaunchRequest: Identifiable, Equatable {
     }
 }
 
-// MARK: - High-Density Engineer 4-Slot Account Workspace (`CockpitAccountWorkspaceView`)
+// MARK: - Unified Catalog-Driven Multi-Agent Slot Workspace (`AgentSlotWorkspaceView`)
 
-struct CockpitAccountWorkspaceView: View {
+typealias CockpitAccountWorkspaceView = AgentSlotWorkspaceView
+
+struct AgentSlotWorkspaceView: View {
     @ObservedObject var store: SwitcherStore
     var monitor: MonitorStore? = nil
     var presence: WorkspaceDesktopPresence? = nil
@@ -275,20 +234,121 @@ struct CockpitAccountWorkspaceView: View {
     var onFinishedSwitch: (() -> Void)? = nil
 
     @AppStorage("accountsWorkspacePlatformTab") private var rawTab = "claude"
+    @State private var showConversationSyncSheet = false
 
     private var activeTab: AccountsWorkspacePlatformTab {
         AccountsWorkspacePlatformTab.resolved(rawTab)
     }
 
+    private var activeMonitoredProduct: MonitoredProduct {
+        switch activeTab {
+        case .claude: return .claude
+        case .chatgpt: return .openAI
+        case .antigravity: return .antigravity
+        }
+    }
+
+    private var dynamicSelectedAgent: MatrixProjectedAgentMeta? {
+        let key = rawTab.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.policyMatrix.agents.first(where: {
+            $0.supports_accounts && $0.monitoredProduct == nil && $0.agent_id == key
+        })
+    }
+
+    private var activeAgentId: String {
+        dynamicSelectedAgent?.agent_id ?? activeMonitoredProduct.accountProductArg
+    }
+
+    private var activeAgentTitle: String {
+        dynamicSelectedAgent?.display_name ?? activeMonitoredProduct.title
+    }
+
+    private var accountCapableAgents: [MatrixProjectedAgentMeta] {
+        store.policyMatrix.agents.filter(\.supports_accounts)
+    }
+
     var body: some View {
         let currentTab = activeTab
+        let currentAgentId = activeAgentId
+        let currentTitle = activeAgentTitle
+        let syncEnabled = store.matrixBoolValue(
+            agentId: currentAgentId,
+            policyId: "conversation_sync"
+        )
         VStack(alignment: .leading, spacing: 11) {
             AccountsPlatformSwitcherBar(store: store, monitor: monitor, p: p)
 
-            Group {
-                platformPanel(for: currentTab)
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.left.arrow.right.square")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(syncEnabled ? p.mint : p.secondary)
+                Text(tr(syncEnabled
+                     ? "\(currentTitle) 跨账号对话同步已授权开启：支持选择指定对话定向同步 (A → B) 或导出纯净 JSON 会话包"
+                     : "\(currentTitle) 跨账号对话同步当前默认关闭：随时可独立导出会话文件，或开启同产品定向对话同步"))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button {
+                    showConversationSyncSheet = true
+                } label: {
+                    Label(tr("跨账号对话同步 / 导出会话…"), systemImage: "bubble.left.and.bubble.right")
+                        .font(WatchTypography.smallStrong)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .animation(nil, value: currentTab)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(p.border.opacity(0.55), lineWidth: 0.6)
+            )
+
+            Group {
+                if let extra = dynamicSelectedAgent {
+                    dynamicRegisteredAgentPanel(extra)
+                } else {
+                    platformPanel(for: currentTab)
+                }
+            }
+            .animation(nil, value: rawTab)
+        }
+        .sheet(isPresented: $showConversationSyncSheet) {
+            ConversationSyncWorkspaceSheet(
+                agentId: activeAgentId,
+                agentTitle: activeAgentTitle,
+                store: store,
+                p: p,
+                onClose: { showConversationSyncSheet = false }
+            )
+        }
+    }
+
+    private func dynamicRegisteredAgentPanel(_ agent: MatrixProjectedAgentMeta) -> some View {
+        Surface(p) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.blue)
+                    Text(agent.display_name)
+                        .font(WatchTypography.title)
+                        .foregroundStyle(p.text)
+                    Spacer()
+                    Badge(text: agent.agent_id, color: p.secondary)
+                }
+                Divider()
+                AgentPrivilegeCheckboxPanel(
+                    agentId: agent.agent_id,
+                    store: store,
+                    monitor: monitor,
+                    p: p,
+                    compact: true,
+                    includeRiskActions: false
+                )
+            }
         }
     }
 
@@ -392,6 +452,9 @@ struct UnifiedProductAccountCard: View {
     @State private var bindingSlotID: String?
     @State private var confirmUnbindSlotID: String?
     @State private var confirmOverwriteSlotID: String?
+    @State private var confirmUnbindPassportSlotID: String?
+    @State private var confirmResetCLISlotID: String?
+    @State private var confirmClearUnassignedLive = false
     @State private var unbindingSlotID: String?
     @State private var unbindingPassportSlotID: String?
     @State private var reconcilingSlotID: String?
@@ -536,10 +599,7 @@ struct UnifiedProductAccountCard: View {
             }
             return (isControlledDesktopRunning ? "受控运行中 · 槽位 \(id)" : "当前生效 · 槽位 \(id)", p.mint)
         }
-        if accountState?.accounts.contains(where: { $0.profile_state == "active_unarchived" }) == true {
-            return ("本机已登录 · 待存槽", p.blue)
-        }
-        return ("四槽位待命", p.secondary)
+        return ("动态槽位待命", p.secondary)
     }
 
     // NOTE: Never block slot switching or controlled launch on `store.hasUnsavedSettings`!
@@ -548,7 +608,6 @@ struct UnifiedProductAccountCard: View {
             || savingSlotID != nil || switchingSlotID != nil
             || reconcilingSlotID != nil || importingLegacySlots || unbindingSlotID != nil || unbindingPassportSlotID != nil
             || (product == .openAI && store.switchingChatGPTSlot != nil)
-            || accountState?.active_unassigned != nil
             || store.accounts?.recovery_required == true
             || accountState?.recovery_required == true
             || (product == .claude && store.accounts?.legacy_conflict != nil)
@@ -571,11 +630,9 @@ struct UnifiedProductAccountCard: View {
 
                 if let state = accountState {
                     let occupiedSlots = state.accounts.filter {
-                        $0.stored || $0.saved == true || $0.profile_state == "active_unarchived" || $0.current
+                        $0.stored || $0.saved == true
                     }
-                    let nextFreeSlotID = SwitcherStore.validAccountSlots.first { id in
-                        !occupiedSlots.contains(where: { $0.id == id })
-                    }
+                    let nextFreeSlotID: String? = SwitcherStore.nextFreeSlotID(occupied: occupiedSlots.map(\.id))
                     LazyVGrid(
                         columns: [
                             GridItem(.flexible(), spacing: 12, alignment: .top),
@@ -646,23 +703,13 @@ struct UnifiedProductAccountCard: View {
                                     bindingSlotID = targetSlot
                                 },
                                 onUnbindPassport: { targetSlot in
-                                    Task {
-                                        unbindingPassportSlotID = targetSlot
-                                        await ensureAccountSettingsReady(store)
-                                        _ = await store.unbindSlotPassport(product, slot: targetSlot)
-                                        unbindingPassportSlotID = nil
-                                    }
+                                    confirmUnbindPassportSlotID = targetSlot
                                 },
                                 onRequestUnbindSlot: { targetSlot in
                                     confirmUnbindSlotID = targetSlot
                                 },
                                 onResetSlotCLI: { targetSlot in
-                                    Task {
-                                        resettingCLISlotID = targetSlot
-                                        await ensureAccountSettingsReady(store)
-                                        _ = await store.resetClaudeSlotCLI(slot: targetSlot)
-                                        resettingCLISlotID = nil
-                                    }
+                                    confirmResetCLISlotID = targetSlot
                                 },
                                 onExportSlotDiagnostic: { targetSlot in
                                     copySanitizedSlotDiagnostic(slotID: targetSlot)
@@ -799,24 +846,71 @@ struct UnifiedProductAccountCard: View {
                 .watchDisplayEnvironment()
             }
         }
+        .onChange(of: confirmUnbindSlotID) { _, slot in
+            guard let slot else { return }
+            store.beginDestructiveConfirmation(product, slot: slot, actions: [.unbindArchive, .unbindAndPurgeLive])
+        }
+        .onChange(of: confirmOverwriteSlotID) { _, slot in
+            guard let slot else { return }
+            store.beginDestructiveConfirmation(product, slot: slot, actions: [.overwriteArchive])
+        }
+        .onChange(of: confirmUnbindPassportSlotID) { _, slot in
+            guard let slot else { return }
+            store.beginDestructiveConfirmation(product, slot: slot, actions: [.cleanupEnvironment])
+        }
+        .onChange(of: confirmResetCLISlotID) { _, slot in
+            guard let slot else { return }
+            store.beginDestructiveConfirmation(.claude, slot: slot, actions: [.resetCLI])
+        }
+        .onChange(of: confirmClearUnassignedLive) { _, active in
+            guard active else { return }
+            store.beginDestructiveConfirmation(product, slot: nil, actions: [.clearUnassignedLive])
+        }
         .alert(
-            tr("解绑 \(moduleTitle) 槽位 \(confirmUnbindSlotID ?? "")？"),
+            tr("删除 / 解绑 \(moduleTitle) 槽位 \(confirmUnbindSlotID ?? "")？"),
             isPresented: Binding(
                 get: { confirmUnbindSlotID != nil },
                 set: { if !$0 { confirmUnbindSlotID = nil } }
             )
         ) {
+            let cancelledSlot = confirmUnbindSlotID
             Button(tr("取消"), role: .cancel) {
+                if let cancelledSlot {
+                    store.cancelDestructiveConfirmation(product, slot: cancelledSlot, actions: [.unbindArchive, .unbindAndPurgeLive])
+                }
                 confirmUnbindSlotID = nil
             }
             if let targetSlot = confirmUnbindSlotID {
-                Button(tr("确认解绑槽位 \(targetSlot)"), role: .destructive) {
-                    confirmUnbindSlotID = nil
-                    Task {
-                        unbindingSlotID = targetSlot
-                        await ensureAccountSettingsReady(store)
-                        _ = await store.unbindAccountSlot(product, slot: targetSlot)
-                        unbindingSlotID = nil
+                let isCur = accountState?.current == targetSlot
+                    || (accountState?.current == nil && accountState?.selected == targetSlot)
+                if isCur {
+                    Button(tr("彻底移除并退出本机登录"), role: .destructive) {
+                        confirmUnbindSlotID = nil
+                        Task {
+                            unbindingSlotID = targetSlot
+                            await ensureAccountSettingsReady(store)
+                            _ = await store.unbindAccountSlot(product, slot: targetSlot, purgeLiveLogin: true)
+                            unbindingSlotID = nil
+                        }
+                    }
+                    Button(tr("仅解绑槽位归档（保留本机登录）")) {
+                        confirmUnbindSlotID = nil
+                        Task {
+                            unbindingSlotID = targetSlot
+                            await ensureAccountSettingsReady(store)
+                            _ = await store.unbindAccountSlot(product, slot: targetSlot, purgeLiveLogin: false)
+                            unbindingSlotID = nil
+                        }
+                    }
+                } else {
+                    Button(tr("确认删除并清空槽位 \(targetSlot)"), role: .destructive) {
+                        confirmUnbindSlotID = nil
+                        Task {
+                            unbindingSlotID = targetSlot
+                            await ensureAccountSettingsReady(store)
+                            _ = await store.unbindAccountSlot(product, slot: targetSlot, purgeLiveLogin: false)
+                            unbindingSlotID = nil
+                        }
                     }
                 }
             }
@@ -825,8 +919,8 @@ struct UnifiedProductAccountCard: View {
             let isCur = accountState?.current == targetSlot
                 || (accountState?.current == nil && accountState?.selected == targetSlot)
             Text(tr(isCur
-                ? "将解除槽位 \(targetSlot) 的加密归档快照与专属 IP/环境绑定，回退为「本机已登录 · 待存槽」。不会退出或删除您本机当前已登录的账号与聊天记录。"
-                : "将清除槽位 \(targetSlot) 已保存的加密凭据快照、独立浏览器缓存与专属 IP/环境绑定，使槽位 \(targetSlot) 恢复为空槽以便重新绑定新账号。"))
+                ? "槽位 \(targetSlot) 是当前生效槽位（请先确认客户端已退出）：\n•「彻底移除并退出本机登录」：删除槽位存档并安全退出本机活动登录凭证（本地代码与会话历史完整保留），卡片彻底消失；\n•「仅解绑槽位归档」：删除槽位存档但保留本机当前已登录状态。"
+                : "将清除槽位 \(targetSlot) 已保存的加密凭据快照、独立浏览器缓存与专属 IP/环境绑定，槽位卡片将立即从列表移除。"))
         }
         .alert(
             tr("用当前新账号覆盖 \(moduleTitle) 槽位 \(confirmOverwriteSlotID ?? "")？"),
@@ -835,7 +929,11 @@ struct UnifiedProductAccountCard: View {
                 set: { if !$0 { confirmOverwriteSlotID = nil } }
             )
         ) {
+            let cancelledSlot = confirmOverwriteSlotID
             Button(tr("取消"), role: .cancel) {
+                if let cancelledSlot {
+                    store.cancelDestructiveConfirmation(product, slot: cancelledSlot, actions: [.overwriteArchive])
+                }
                 confirmOverwriteSlotID = nil
             }
             if let targetSlot = confirmOverwriteSlotID {
@@ -863,17 +961,94 @@ struct UnifiedProductAccountCard: View {
                 Text(tr("槽位 \(targetSlot) 中原有的账号快照将被当前本机已登录的新账号替换覆盖。"))
             }
         }
+        .alert(
+            tr("解除 \(moduleTitle) 槽位 \(confirmUnbindPassportSlotID ?? "") 专属环境绑定？"),
+            isPresented: Binding(
+                get: { confirmUnbindPassportSlotID != nil },
+                set: { if !$0 { confirmUnbindPassportSlotID = nil } }
+            )
+        ) {
+            let cancelledSlot = confirmUnbindPassportSlotID
+            Button(tr("取消"), role: .cancel) {
+                if let cancelledSlot {
+                    store.cancelDestructiveConfirmation(product, slot: cancelledSlot, actions: [.cleanupEnvironment])
+                }
+                confirmUnbindPassportSlotID = nil
+            }
+            if let targetSlot = confirmUnbindPassportSlotID {
+                Button(tr("解除此槽位绑定"), role: .destructive) {
+                    confirmUnbindPassportSlotID = nil
+                    Task {
+                        unbindingPassportSlotID = targetSlot
+                        await ensureAccountSettingsReady(store)
+                        _ = await store.unbindSlotPassport(product, slot: targetSlot)
+                        unbindingPassportSlotID = nil
+                    }
+                }
+            }
+        } message: {
+            Text(tr("解除专属环境绑定后，该槽位账号恢复跟随全局环境基准，已保存的账号凭据与会话历史不受影响。"))
+        }
+        .alert(
+            tr("重置 Claude 槽位 \(confirmResetCLISlotID ?? "") 的独立 CLI 登录态？"),
+            isPresented: Binding(
+                get: { confirmResetCLISlotID != nil },
+                set: { if !$0 { confirmResetCLISlotID = nil } }
+            )
+        ) {
+            let cancelledSlot = confirmResetCLISlotID
+            Button(tr("取消"), role: .cancel) {
+                if let cancelledSlot {
+                    store.cancelDestructiveConfirmation(.claude, slot: cancelledSlot, actions: [.resetCLI])
+                }
+                confirmResetCLISlotID = nil
+            }
+            if let targetSlot = confirmResetCLISlotID {
+                Button(tr("重置本槽 CLI 登录"), role: .destructive) {
+                    confirmResetCLISlotID = nil
+                    Task {
+                        resettingCLISlotID = targetSlot
+                        await ensureAccountSettingsReady(store)
+                        _ = await store.resetClaudeSlotCLI(slot: targetSlot)
+                        resettingCLISlotID = nil
+                    }
+                }
+            }
+        } message: {
+            Text(tr("仅清理指定槽位的独立 CLI 授权凭据，不影响桌面端登录、其他槽位及本地代码与会话历史。"))
+        }
+        .alert(
+            tr("清空未归槽登录态？"),
+            isPresented: Binding(
+                get: { confirmClearUnassignedLive },
+                set: { if !$0 { confirmClearUnassignedLive = false } }
+            )
+        ) {
+            Button(tr("取消"), role: .cancel) {
+                store.cancelDestructiveConfirmation(product, slot: nil, actions: [.clearUnassignedLive])
+                confirmClearUnassignedLive = false
+            }
+            Button(tr("清空未归槽登录态"), role: .destructive) {
+                confirmClearUnassignedLive = false
+                Task {
+                    await ensureAccountSettingsReady(store)
+                    _ = await store.clearUnassignedLiveLogin(product)
+                }
+            }
+        } message: {
+            Text(tr("将退出当前本机尚未归入任何槽位的登录凭证；所有已归档槽位的存档与会话历史保持不变。"))
+        }
     }
 
     private func addAccountSlotCard(nextFreeSlotID: String?) -> some View {
-        let headerTitle = nextFreeSlotID == nil ? tr("已达槽位上限（4 个）") : tr("添加账号")
-        let headerSubtitle = nextFreeSlotID.map { tr("仅新增至空闲槽位 \($0)，不会覆盖已有账号") }
-            ?? tr("请先解绑不用的账号后再添加")
+        let resolvedFreeSlot = nextFreeSlotID ?? "A"
+        let headerTitle = tr("添加账号")
+        let headerSubtitle = tr("仅新增至空闲槽位 \(resolvedFreeSlot)，按需自动扩展，不会覆盖已有账号")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "plus.circle.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(nextFreeSlotID == nil ? p.secondary : p.blue)
+                    .foregroundStyle(p.blue)
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(headerTitle)
                         .font(WatchTypography.bodyStrong)
@@ -885,7 +1060,7 @@ struct UnifiedProductAccountCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            if let freeSlot = nextFreeSlotID {
+            if let freeSlot = Optional(resolvedFreeSlot) {
                 HStack(spacing: 6) {
                     Button {
                         let req = CockpitLaunchRequest.switchAndLaunch(product, slot: freeSlot, isFreshLogin: true)
@@ -975,14 +1150,21 @@ struct UnifiedProductAccountCard: View {
     private func quitUnmanagedAndTriggerLaunch(_ req: CockpitLaunchRequest) async {
         guard !quittingProcesses else { return }
         quittingProcesses = true
+        fastLaunchError = nil
         await ensureAccountSettingsReady(store)
-        _ = await CockpitGracefulProcessTerminator.quitAll(
+        let outcome = await CockpitGracefulProcessTerminator.quitAll(
             product: product,
             store: store,
             monitor: monitor,
             presence: presence
         )
         quittingProcesses = false
+        guard outcome.isConfirmed else {
+            let msg = outcome.failureMessage ?? "现有客户端实例尚未退出，已取消后续受控启动请求。"
+            fastLaunchError = msg
+            store.setAccountNotice(product, msg, isError: true)
+            return
+        }
         triggerLaunchRequest(req)
     }
 
@@ -1131,26 +1313,32 @@ struct UnifiedProductAccountCard: View {
             }
 
             if let feedback = localNotice ?? store.accountFeedback[product], !feedback.isEmpty {
+                let isErr = (localNotice == nil && store.accountFeedbackIsError[product] == true)
+                    || (fastLaunchError != nil && localNotice == fastLaunchError)
+                let bannerTint = isErr ? p.red : p.blue
                 HStack(spacing: 6) {
-                    Image(systemName: "info.circle.fill")
+                    Image(systemName: isErr ? "exclamationmark.triangle.fill" : "info.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(p.blue)
+                        .foregroundStyle(bannerTint)
                     Text(tr(feedback))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.text)
-                        .lineLimit(2)
+                        .font(WatchTypography.small.weight(isErr ? .medium : .regular))
+                        .foregroundStyle(isErr ? p.red : p.text)
+                        .lineLimit(3)
                         .textSelection(.enabled)
                     Spacer()
-                    Button {
-                        showHealthSheet = true
-                    } label: {
-                        Text(tr("四槽自检报告"))
-                            .font(WatchTypography.small.weight(.semibold))
-                            .foregroundStyle(p.blue)
+                    if !isErr {
+                        Button {
+                            showHealthSheet = true
+                        } label: {
+                            Text(tr("多槽隔离体检"))
+                                .font(WatchTypography.small.weight(.semibold))
+                                .foregroundStyle(p.blue)
+                        }
+                        .buttonStyle(.borderless)
                     }
-                    .buttonStyle(.borderless)
                     Button {
                         localNotice = nil
+                        fastLaunchError = nil
                         store.forgetManualAccount(product)
                     } label: {
                         Image(systemName: "xmark")
@@ -1160,8 +1348,14 @@ struct UnifiedProductAccountCard: View {
                     .buttonStyle(WatchPressButtonStyle())
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.vertical, 6)
+                .background(bannerTint.opacity(isErr ? 0.11 : 0.08), in: RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    if isErr {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(p.red.opacity(0.32), lineWidth: 0.6)
+                    }
+                }
             }
         }
     }
@@ -1327,9 +1521,12 @@ struct UnifiedProductAccountCard: View {
                                 }
                             }
                         } else if signedIn {
-                            ForEach(SwitcherStore.validAccountSlots, id: \.self) { slotID in
-                                Button(tr("替换槽位 \(slotID) 存档…")) {
-                                    confirmOverwriteSlotID = slotID
+                            let occupiedSlots = (accountState?.accounts ?? []).filter {
+                                $0.stored || $0.saved == true
+                            }
+                            ForEach(occupiedSlots, id: \.id) { occupied in
+                                Button(tr("替换槽位 \(occupied.id) 存档…")) {
+                                    confirmOverwriteSlotID = occupied.id
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -1362,13 +1559,16 @@ struct UnifiedProductAccountCard: View {
                         Button {
                             Task {
                                 quittingProcesses = true
-                                _ = await CockpitGracefulProcessTerminator.quitAll(
+                                let outcome = await CockpitGracefulProcessTerminator.quitAll(
                                     product: product,
                                     store: store,
                                     monitor: monitor,
                                     presence: presence
                                 )
                                 quittingProcesses = false
+                                if let msg = outcome.failureMessage {
+                                    store.setAccountNotice(product, msg, isError: true)
+                                }
                             }
                         } label: {
                             Label(quittingProcesses ? "正在退出进程…" : "退出运行中进程", systemImage: "power")
@@ -1377,6 +1577,17 @@ struct UnifiedProductAccountCard: View {
                         .tint(p.amberFill)
                         .controlSize(.small)
                         .disabled(quittingProcesses || store.busy || monitor?.processControl.busy == true)
+                    }
+
+                    if signedIn && !hasAnyRunningProcess && !isExternalLocked {
+                        Button(role: .destructive) {
+                            confirmClearUnassignedLive = true
+                        } label: {
+                            Text(tr("清空未归槽登录态"))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.busy || reconcilingSlotID != nil)
                     }
 
                     Button(tr("重新核对")) {
@@ -1430,13 +1641,16 @@ struct UnifiedProductAccountCard: View {
                     Button {
                         Task {
                             quittingProcesses = true
-                            _ = await CockpitGracefulProcessTerminator.quitAll(
+                            let outcome = await CockpitGracefulProcessTerminator.quitAll(
                                 product: product,
                                 store: store,
                                 monitor: monitor,
                                 presence: presence
                             )
                             quittingProcesses = false
+                            if let msg = outcome.failureMessage {
+                                store.setAccountNotice(product, msg, isError: true)
+                            }
                         }
                     } label: {
                         Label(quittingProcesses ? "正在退出进程…" : "退出运行中进程", systemImage: "power")
@@ -2045,7 +2259,7 @@ private struct CockpitSlotCard: View {
             Button {
                 onOpenHealthSheet()
             } label: {
-                Label(tr("查看 A–D 四槽隔离体检报告…"), systemImage: "checkmark.shield")
+                Label(tr("查看动态多槽隔离体检报告…"), systemImage: "checkmark.shield")
             }
 
             if isArchived || isCurrentActive {
@@ -2418,8 +2632,7 @@ struct MandatoryLaunchPreflightSheet: View {
             }
 
             if let targetSlot = resolvedTargetSlotID,
-               (SwitcherStore.validAccountSlots.contains(targetSlot)
-                || (product == .antigravity && !targetSlot.isEmpty && targetSlot.allSatisfy { $0 >= "A" && $0 <= "Z" })) {
+               SwitcherStore.isValidLetterSlot(targetSlot) {
                 let isFreshLogin: Bool = {
                     switch request {
                     case .switchAndLaunch(_, _, let fresh): return fresh
@@ -2495,6 +2708,9 @@ struct MandatoryLaunchPreflightSheet: View {
                 Spacer()
 
                 Button(tr("取消")) {
+                    if let s = resolvedTargetSlotID {
+                        store.cancelDestructiveConfirmation(product, slot: s, actions: [.cleanupEnvironment, .resetCLI])
+                    }
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -2603,6 +2819,9 @@ struct MandatoryLaunchPreflightSheet: View {
                     slot: s,
                     liveIntel: monitor?.ipIntel.currentReport
                 )
+                var preflightActions: [DestructiveAccountAction] = [.cleanupEnvironment]
+                if product == .claude { preflightActions.append(.resetCLI) }
+                store.beginDestructiveConfirmation(product, slot: s, actions: preflightActions)
             } else {
                 slotCheck = nil
             }
@@ -2627,6 +2846,9 @@ struct MandatoryLaunchPreflightSheet: View {
                 slot: s,
                 liveIntel: monitor?.ipIntel.currentReport
             )
+            var preflightActions: [DestructiveAccountAction] = [.cleanupEnvironment]
+            if product == .claude { preflightActions.append(.resetCLI) }
+            store.beginDestructiveConfirmation(product, slot: s, actions: preflightActions)
         } else {
             slotCheck = nil
         }
@@ -2710,12 +2932,15 @@ struct MandatoryLaunchPreflightSheet: View {
         guard !quittingConflict else { return }
         quittingConflict = true
         actionError = nil
-        _ = await CockpitGracefulProcessTerminator.quitAll(
+        let outcome = await CockpitGracefulProcessTerminator.quitAll(
             product: product,
             store: store,
             monitor: monitor
         )
         quittingConflict = false
+        if let msg = outcome.failureMessage {
+            actionError = msg
+        }
         await runLivePreflightCheck(forceLeakRefresh: false)
     }
 
@@ -3444,7 +3669,8 @@ struct MandatoryLaunchPreflightSheet: View {
                                                 slot: effectiveSlot,
                                                 ipPolicy: pp.ip_policy,
                                                 ipIntelReport: monitor?.ipIntel.currentReport,
-                                                liveObservation: sc.observation
+                                                liveObservation: sc.observation,
+                                                expectation: sc.write_expectation
                                             )
                                             if case .failure(let err) = result {
                                                 actionError = err.localizedDescription
@@ -3657,7 +3883,7 @@ struct ProductHealthCheckSheet: View {
                                     Image(systemName: "person.2.badge.key.fill")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(report.slot_audit_passed == false ? p.red : p.mint)
-                                    Text(tr("A–D 四卡槽资料完整性与防关联深度自检"))
+                                    Text(tr("动态多槽资料完整性与防关联深度自检"))
                                         .font(WatchTypography.captionStrong)
                                     Spacer()
                                     if let passed = report.slot_audit_passed {
@@ -3948,63 +4174,41 @@ struct ProductLaunchConfigSheet: View {
             .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
 
-            // 3. Read-Only Current Protection & Prelaunch Policy Summary
-            let pfLockArmed = store.isOn(Setting.enabled) && store.isOn(Setting.guardEnabled)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(tr("当前生效防漏与异常处置策略摘要（只读）")).font(WatchTypography.captionStrong)
-                    Badge(
-                        text: pfLockArmed ? "PF 物理网卡锁：已启用" : "PF 物理网卡锁：已暂停",
-                        color: pfLockArmed ? p.mint : p.amber
+            // 3. Interactive Per-Agent Privilege & Prelaunch Gate Checkboxes ("打对号 ✓")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    AgentPrivilegeCheckboxPanel(
+                        product: product,
+                        store: store,
+                        monitor: monitor,
+                        p: p,
+                        compact: true
                     )
-                    Spacer()
-                }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(policy.criteria) { criterion in
-                        let actionID = store.choice(policy.setting(criterion)).wrappedValue
-                        let actionLabel = policy.actionTitle(actionID)
-                        let tint: Color = actionID == "force" ? p.red : actionID == "close" ? p.amber : p.blue
-                        HStack(spacing: 6) {
-                            Circle().fill(tint).frame(width: 6, height: 6)
-                            Text(tr(criterion.title))
-                                .font(WatchTypography.small)
-                                .foregroundStyle(p.secondary)
-                            Spacer()
-                            Text(tr(actionLabel))
-                                .font(WatchTypography.small.weight(.semibold))
-                                .foregroundStyle(p.text)
+                    HStack {
+                        Text(tr("勾选即自动同步保存，仅作用于 \(productTitle)，绝不连坐影响其他 AI 软件。"))
+                            .font(WatchTypography.small)
+                            .foregroundStyle(p.secondary)
+                        Spacer(minLength: 8)
+                        Button {
+                            onClose()
+                            if let onOpenProtectionSettings {
+                                onOpenProtectionSettings()
+                            } else {
+                                monitor?.page = .protection
+                            }
+                        } label: {
+                            Label(tr("前往策略总览页"), systemImage: "slider.horizontal.3")
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                }
-                .padding(8)
-                .background(p.elevated.opacity(0.42), in: RoundedRectangle(cornerRadius: 7))
-
-                HStack {
-                    Text(tr("各细项启动前门禁与四维风险处置档位统一在《门禁与守护策略》按应用独立保存。"))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.secondary)
-                    Spacer(minLength: 8)
-                    Button {
-                        onClose()
-                        if let onOpenProtectionSettings {
-                            onOpenProtectionSettings()
-                        } else {
-                            monitor?.page = .protection
-                        }
-                    } label: {
-                        Label(tr("前往调整门禁与守护策略"), systemImage: "slider.horizontal.3")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
                 }
             }
-            .padding(12)
-            .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
+            .frame(maxHeight: 370)
         }
         .padding(20)
-        .frame(width: 610)
+        .frame(width: 660)
         .background(p.background)
         .foregroundStyle(p.text)
     }
@@ -4140,6 +4344,7 @@ struct SlotPassportBindSheet: View {
     @State private var refreshing = false
     @State private var errorText: String?
     @State private var liveObservation: LiveSlotObservationModel?
+    @State private var environmentExpectation: SlotEnvironmentWriteExpectation?
 
     private var productTitle: String { product.title }
 
@@ -4213,6 +4418,7 @@ struct SlotPassportBindSheet: View {
     private func reloadLiveObservation() async {
         let resp = await store.checkSlotPassport(product, slot: slotID)
         liveObservation = resp?.observation
+        if environmentExpectation == nil { environmentExpectation = resp?.write_expectation }
     }
 
     private var sharedNodeSibling: SlotPassportModel? {
@@ -4324,7 +4530,10 @@ struct SlotPassportBindSheet: View {
                     .disabled(saving)
                 }
                 Spacer()
-                Button(tr("取消")) { onClose() }
+                Button(tr("取消")) {
+                    store.cancelDestructiveConfirmation(product, slot: slotID, actions: [.cleanupEnvironment])
+                    onClose()
+                }
                     .disabled(saving)
                 Button {
                     Task {
@@ -4336,7 +4545,8 @@ struct SlotPassportBindSheet: View {
                             slot: slotID,
                             ipPolicy: ipPolicy,
                             ipIntelReport: liveReport,
-                            liveObservation: liveObservation
+                            liveObservation: liveObservation,
+                            expectation: environmentExpectation
                         ) {
                         case .success:
                             saving = false
@@ -4361,6 +4571,9 @@ struct SlotPassportBindSheet: View {
         .onAppear {
             if let existing = existingPassport {
                 ipPolicy = existing.ip_policy
+                if existing.enabled {
+                    store.beginDestructiveConfirmation(product, slot: slotID, actions: [.cleanupEnvironment])
+                }
             }
             if liveReport == nil {
                 monitor?.ipIntel.queryCurrentExit(force: false)
@@ -4442,7 +4655,7 @@ struct ChatGPTTokenImportSheet: View {
                 .disabled(importing)
             }
 
-            Text(tr("支持选择 auth.json 文件或直接粘贴标准 Codex auth.json / 扁平 OAuth JSON / 账号数组；仅加密存入空闲槽位（A–D），绝不覆盖已有存档。"))
+            Text(tr("支持选择 auth.json 文件或直接粘贴标准 Codex auth.json / 扁平 OAuth JSON / 账号数组；仅加密存入空闲字母槽位（按需自动扩展），绝不覆盖已有存档。"))
                 .font(WatchTypography.small)
                 .foregroundStyle(p.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -112,11 +112,22 @@ pub(crate) fn run_with_worker(
     let deadline = Instant::now() + Duration::from_secs_f64(remaining);
     let fallback = AuditCancellation::default();
     let cancel = req.cancellation.as_deref().unwrap_or(&fallback);
+    let start_agent_digest = ConfigStore {
+        storage: StateStore::new(paths.clone()),
+    }
+    .load()
+    .ok()
+    .and_then(|cfg| {
+        agent_watch_runtime::config_store::effective_agent_policy_digest(&cfg, &req.family).ok()
+    });
     let invoke = |kind: &str, mut input: Value| {
         input["home"] = json!(paths.home);
         input["family"] = json!(req.family);
         input["launch_target"] = json!(req.target);
         input["policy_version"] = json!(req.policy_version);
+        if let Some(ref d) = start_agent_digest {
+            input["effective_agent_digest"] = json!(d);
+        }
         worker(kind, &input, deadline, cancel)
     };
     let (combined, mut evidence) = enforcer.probe_via_controlled_diagnostic_channel(
@@ -191,14 +202,32 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
         storage: host.storage.clone(),
     };
     let config = config_store.load()?;
-    if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(&config)?
-        != expected
-    {
+    let expected_agent_digest = input["effective_agent_digest"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let matches_expected = |cfg: &agent_watch_core::config::Config| -> Result<bool> {
+        if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(cfg)?
+            == expected
+        {
+            return Ok(true);
+        }
+        if let Some(exp_d) = expected_agent_digest {
+            return Ok(
+                agent_watch_runtime::config_store::effective_agent_policy_digest(cfg, family.id)?
+                    == exp_d,
+            );
+        }
+        Ok(false)
+    };
+    if !matches_expected(&config)? {
         return Err(CoreError::new(
             "audit_policy_changed",
             "审计开始前策略已经变化",
         ));
     }
+    let start_effective_agent_digest =
+        agent_watch_runtime::config_store::effective_agent_policy_digest(&config, family.id)?;
     if kind == "audit-and-egress" {
         let proxy = input["proxy"]
             .as_str()
@@ -214,10 +243,14 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
                 move || controlled_network.fast_egress_for_controlled_upstream(&proxy),
             )?;
         let latest = config_store.load()?;
-        if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
-            &latest,
-        )? != expected
-            || audit["policy"].as_str() != Some(expected.policy_digest.as_str())
+        let latest_effective_agent_digest =
+            agent_watch_runtime::config_store::effective_agent_policy_digest(&latest, family.id)?;
+        let audit_doc_digest_ok = audit["policy"].as_str() == Some(expected.policy_digest.as_str())
+            || (expected_agent_digest.is_some()
+                && latest_effective_agent_digest == start_effective_agent_digest);
+        if !matches_expected(&latest)?
+            || latest_effective_agent_digest != start_effective_agent_digest
+            || !audit_doc_digest_ok
         {
             return Err(CoreError::new(
                 "audit_policy_changed",
@@ -254,10 +287,14 @@ pub fn worker(kind: &str, input: Value) -> Result<Value> {
             target,
         )?;
         let latest = config_store.load()?;
-        if agent_watch_runtime::channel_supervisor::ChannelSupervisor::compute_policy_version(
-            &latest,
-        )? != expected
-            || audit["policy"].as_str() != Some(expected.policy_digest.as_str())
+        let latest_effective_agent_digest =
+            agent_watch_runtime::config_store::effective_agent_policy_digest(&latest, family.id)?;
+        let audit_doc_digest_ok = audit["policy"].as_str() == Some(expected.policy_digest.as_str())
+            || (expected_agent_digest.is_some()
+                && latest_effective_agent_digest == start_effective_agent_digest);
+        if !matches_expected(&latest)?
+            || latest_effective_agent_digest != start_effective_agent_digest
+            || !audit_doc_digest_ok
         {
             return Err(CoreError::new(
                 "audit_policy_changed",

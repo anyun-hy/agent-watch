@@ -17,7 +17,7 @@
 use crate::{
     encrypted_vault, native,
     slot_passport_store::{
-        migrate_slot_passport_key_unlocked, read_slot_passport_value, remove_slot_passport_unlocked,
+        migrate_slot_passport_key_unlocked, read_slot_passport_value,
     },
     storage::{sha256, StateStore},
 };
@@ -113,15 +113,31 @@ pub enum AntigravityClientKind {
 }
 
 impl AntigravityClientKind {
-    pub fn parse(raw: Option<&str>) -> Result<Self> {
-        match raw.unwrap_or("antigravity_ide").trim() {
-            "antigravity" => Ok(Self::Desktop),
-            "antigravity_ide" => Ok(Self::Ide),
-            "cli" | "antigravity_cli" => Ok(Self::Cli),
+    /// Accepts ONLY canonical `ClientId` normalized by `CatalogRegistry` at the protocol boundary (§5.1).
+    /// Never defaults to an arbitrary client or re-parses product alias strings independently.
+    pub fn from_canonical_client_id(canonical_id: Option<&str>) -> Result<Self> {
+        let Some(cid) = canonical_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(agy_err(
+                "ambiguous_client",
+                "产品 antigravity 含多个客户端，当前动作必须显式指定唯一 client_id",
+            ));
+        };
+        match cid {
+            "desktop" => Ok(Self::Desktop),
+            "ide" => Ok(Self::Ide),
+            "cli" => Ok(Self::Cli),
             _ => Err(agy_err(
-                "invalid_antigravity_client",
-                "客户端类型必须为 antigravity、antigravity_ide 或 cli",
+                "unknown_client",
+                "客户端类型必须为 desktop、ide 或 cli",
             )),
+        }
+    }
+
+    pub fn canonical_id(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Ide => "ide",
+            Self::Cli => "cli",
         }
     }
 
@@ -421,13 +437,19 @@ fn save_vault(store: &StateStore, doc: &AntigravityVaultDoc) -> Result<()> {
 }
 
 pub fn has_stored_account(store: &StateStore, account_id: &str) -> bool {
+    verify_stored_account_readonly(store, account_id).unwrap_or(false)
+}
+
+pub(crate) fn verify_stored_account_readonly(store: &StateStore, account_id: &str) -> Result<bool> {
     let trimmed = account_id.trim();
     if trimmed.is_empty() {
-        return false;
+        return Ok(false);
     }
     let doc = load_vault_readonly(store);
-    find_account_index_by_slot_or_id(&doc.accounts, trimmed).is_some()
-        || slot_letter_to_index(&trimmed.to_ascii_uppercase()).is_some()
+    if doc.read_degraded {
+        return Err(agy_err("antigravity_vault_unreadable", "无法核验 Antigravity 槽位是否仍有归档"));
+    }
+    Ok(find_account_index_by_slot_or_id(&doc.accounts, trimmed).is_some())
 }
 
 // MARK: - JWT & OAuth Mode Helpers
@@ -957,6 +979,28 @@ fn delete_keychain_secret_explicit(account_user: &str) {
         .output();
 }
 
+fn has_any_shared_antigravity_credentials(home: &Path) -> bool {
+    let gemini = home.join(".gemini");
+    let cli_dir = gemini.join("antigravity-cli");
+    for path in [
+        ide_vscdb_path(home),
+        desktop_vscdb_path(home),
+        desktop_profile_dir(home).join("credential-user-scope"),
+        gemini.join(DESKTOP_FALLBACK_FILE),
+        gemini.join(DESKTOP_UNIFIED_FILE),
+        gemini.join(DESKTOP_UNIFIED_SESSION_MARKER),
+        gemini.join(DESKTOP_FILE_UNIFIED_SESSION_MARKER),
+        cli_dir.join(CLI_TOKEN_FILE),
+        cli_dir.join(CLI_UNIFIED_TOKEN_FILE),
+        cli_dir.join(CLI_UNIFIED_SESSION_FILE),
+    ] {
+        if fs::symlink_metadata(&path).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn clear_shared_credentials_for_fresh_login(home: &Path) -> Result<()> {
     let gemini = home.join(".gemini");
     let cli_dir = gemini.join("antigravity-cli");
@@ -975,7 +1019,14 @@ fn clear_shared_credentials_for_fresh_login(home: &Path) -> Result<()> {
         cli_dir.join(CLI_UNIFIED_TOKEN_FILE),
         cli_dir.join(CLI_UNIFIED_SESSION_FILE),
     ] {
-        let _ = fs::remove_file(path);
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path).map_err(|e| {
+                agy_err(
+                    "shared_credential_cleanup_failed",
+                    &format!("清除 Antigravity 共享登录文件失败 ({}): {e}", path.display()),
+                )
+            })?;
+        }
     }
     if !should_skip_keychain_storage(home) {
         delete_keychain_secret_explicit(KEYCHAIN_UNIFIED_USER);
@@ -1433,6 +1484,60 @@ pub fn live_isolated_cli_profile_dirs(store: &StateStore) -> BTreeSet<PathBuf> {
     dirs
 }
 
+/// Enumerates live isolated `agy` CLI containers as `(slot_id, pid)` pairs for per-instance
+/// session & environment tracking (§8.4, R23).
+pub fn active_isolated_cli_slot_leases(store: &StateStore) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    let doc = load_vault(store);
+    let mut seen = BTreeSet::new();
+    let lease_path = store.paths.watch().join("state/isolated-cli-leases.json");
+    if let Ok(serde_json::Value::Object(map)) = store.read_json(&lease_path, serde_json::json!({})) {
+        for (dir_str, val) in &map {
+            let Some((pid_s, start_s)) = val.as_str().and_then(|s| s.trim().split_once(':')) else {
+                continue;
+            };
+            let (Ok(pid), Ok(start_secs)) = (pid_s.parse::<u32>(), start_s.parse::<u64>()) else {
+                continue;
+            };
+            if !agent_watch_system::inspect_process_identity(pid)
+                .is_some_and(|live| live.start_seconds == start_secs)
+            {
+                continue;
+            }
+            let dir_path = Path::new(dir_str);
+            if let Some(acct) = doc.accounts.iter().find(|a| {
+                isolated_cli_home_dir(store, &a.id) == dir_path
+                    || legacy_isolated_cli_home_dir(store, &a.id) == dir_path
+            }) {
+                if seen.insert((acct.slot.clone(), pid)) {
+                    out.push((acct.slot.clone(), pid));
+                }
+            }
+        }
+    }
+    for acct in &doc.accounts {
+        let dir_path = isolated_cli_home_dir(store, &acct.id);
+        let marker = dir_path.join(".isolated_cli.pid");
+        let Ok(raw) = fs::read_to_string(&marker) else {
+            continue;
+        };
+        let Some((pid_s, start_s)) = raw.trim().split_once(':') else {
+            continue;
+        };
+        let (Ok(pid), Ok(start_secs)) = (pid_s.parse::<u32>(), start_s.parse::<u64>()) else {
+            continue;
+        };
+        if agent_watch_system::inspect_process_identity(pid)
+            .is_some_and(|live| live.start_seconds == start_secs)
+        {
+            if seen.insert((acct.slot.clone(), pid)) {
+                out.push((acct.slot.clone(), pid));
+            }
+        }
+    }
+    out
+}
+
 fn active_isolated_cli_pids(store: &StateStore) -> BTreeSet<u32> {
     let mut out = BTreeSet::new();
     let lease_path = store.paths.watch().join("state/isolated-cli-leases.json");
@@ -1645,6 +1750,7 @@ pub(super) fn store_oauth_result(
                 &saved_account,
                 AntigravityClientKind::Desktop,
                 now_secs,
+                None,
             ) {
                 Ok(()) => (true, None),
                 Err(err) => (false, Some(err.message)),
@@ -2203,17 +2309,12 @@ pub fn status_with_options(store: &StateStore, online_refresh: bool) -> Result<V
     let home = &store.paths.home;
     let mut doc = load_vault_readonly(store);
     let live = observe_live_antigravity_readonly(home, now_secs);
-    let mut vault_dirty = auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs);
+    let mut vault_dirty = online_refresh && auto_write_back_if_needed(&mut doc, live.as_ref(), now_secs);
 
     let mut probe_targets: Vec<&mut AntigravityStoredAccount> = doc
         .accounts
         .iter_mut()
-        .filter(|acct| {
-            online_refresh
-                || (!acct.tier_verified
-                    && !acct.access_token.is_empty()
-                    && acct.expiry_timestamp > now_secs + 30)
-        })
+        .filter(|_| online_refresh)
         .collect();
     if probe_targets.len() == 1 {
         if verify_slot_tier_against_google(store, probe_targets[0], online_refresh, now_secs) {
@@ -2324,6 +2425,7 @@ pub fn status_with_options(store: &StateStore, online_refresh: bool) -> Result<V
                 "slot": acct.slot,
                 "index": idx + 1,
                 "stored": true,
+                "account_uid": acct.id,
                 "email": acct.email,
                 "name": acct.name,
                 "notes": acct.notes,
@@ -2555,7 +2657,9 @@ pub fn save_or_update(
         }
         save_vault(store, &doc)?;
         if input.and_then(|v| v.get("only_paths")).and_then(Value::as_bool) == Some(true) {
-            return status(store);
+            let mut st = status(store)?;
+            st["only_paths"] = json!(true);
+            return Ok(st);
         }
     }
 
@@ -2580,8 +2684,11 @@ pub fn save_or_update(
                     acct.tier_verified = acct.plan_type.is_some();
                 }
                 acct.updated_at = now_secs;
+                let edited_slot = acct.slot.clone();
                 save_vault(store, &doc)?;
-                return status(store);
+                let mut st = status(store)?;
+                st["slot"] = json!(edited_slot);
+                return Ok(st);
             }
         }
     }
@@ -2597,15 +2704,19 @@ pub fn save_or_update(
             let preferred_slot = target_id
                 .map(|s| s.trim().to_ascii_uppercase())
                 .filter(|s| slot_letter_to_index(s).is_some());
-            let count = import_pasted_token_payload(
+            let imported_slots = import_pasted_token_payload(
                 &mut doc,
                 raw_payload,
                 inp,
                 preferred_slot.as_deref(),
                 now_secs,
             )?;
+            let count = imported_slots.len();
+            let first_slot = imported_slots[0].clone();
             save_vault(store, &doc)?;
             let mut st = status(store)?;
+            st["slot"] = json!(first_slot);
+            st["imported_slots"] = json!(imported_slots);
             st["message"] = json!(format!("已成功导入 {count} 个 Antigravity 账号"));
             return Ok(st);
         }
@@ -2735,6 +2846,7 @@ pub fn save_or_update(
     doc.pending_fresh_fingerprint = None;
     save_vault(store, &doc)?;
     let mut st = status(store)?;
+    st["slot"] = json!(saved_slot);
     st["message"] = json!(format!(
         "已将当前登录账号 {email} 加密归档至槽位 {saved_slot}（保留原生设备标识只读不变）"
     ));
@@ -2747,7 +2859,7 @@ fn import_pasted_token_payload(
     extra: &Value,
     mut preferred_first_slot: Option<&str>,
     now_secs: i64,
-) -> Result<usize> {
+) -> Result<Vec<String>> {
     let items: Vec<Value> = if let Ok(val) = serde_json::from_str::<Value>(raw) {
         match val {
             Value::Array(arr) => arr,
@@ -2777,7 +2889,7 @@ fn import_pasted_token_payload(
         ));
     };
 
-    let mut imported = 0usize;
+    let mut imported_slots: Vec<String> = Vec::new();
     for item in items {
         let tok = item.get("token").unwrap_or(&item);
         let Some(rt) = tok
@@ -2902,17 +3014,19 @@ fn import_pasted_token_payload(
                 last_switched_at: None,
                 updated_at: now_secs,
             });
+            if let Some(last) = doc.accounts.last() {
+                imported_slots.push(last.slot.clone());
+            }
         }
-        imported += 1;
     }
 
-    if imported == 0 {
+    if imported_slots.is_empty() {
         return Err(agy_err(
             "no_valid_tokens_found",
             "输入内容中未找到包含有效 refresh_token 的账号记录",
         ));
     }
-    Ok(imported)
+    Ok(imported_slots)
 }
 
 pub fn import_from_cockpit(store: &StateStore, apply: bool) -> Result<Value> {
@@ -2996,6 +3110,60 @@ pub fn import_from_cockpit(store: &StateStore, apply: bool) -> Result<Value> {
 }
 
 pub fn unbind_account(store: &StateStore, account_id: &str) -> Result<Value> {
+    unbind_account_with_options(store, account_id, false)
+}
+
+pub fn clear_unassigned_antigravity_live_login(store: &StateStore) -> Result<Value> {
+    let _op = store.lock("operation", None)?;
+    let (d_pids, i_pids, c_pids) = collect_running_client_pids();
+    if !d_pids.is_empty() || !i_pids.is_empty() || !c_pids.is_empty() {
+        return Err(agy_err(
+            "antigravity_client_running",
+            "请先退出正在运行的 Antigravity 客户端，再清空本机未归槽登录凭证",
+        ));
+    }
+    let mut doc = load_vault(store);
+    let now_secs = crate::native::now() as i64;
+    match observe_live_antigravity_readonly(&store.paths.home, now_secs) {
+        Some(live_obs) => {
+            if let Some(archived) = doc.accounts.iter().find(|acc| {
+                (!acc.refresh_token.is_empty() && live_obs.refresh_token == acc.refresh_token)
+                    || live_obs
+                        .email
+                        .as_deref()
+                        .is_some_and(|e| !acc.email.is_empty() && e.eq_ignore_ascii_case(&acc.email))
+            }) {
+                return Err(agy_err(
+                    "live_login_is_archived_slot",
+                    &format!(
+                        "本机当前登录账号已归属槽位 {}（{}），不属于未归槽登录；如需退出该槽位请对该槽位执行解绑并退出登录",
+                        archived.slot, archived.email
+                    ),
+                ));
+            }
+        }
+        None if has_any_shared_antigravity_credentials(&store.paths.home) => {
+            return Err(agy_err(
+                "live_identity_unverified",
+                "无法核实当前本机 Antigravity 实际登录身份，已拒绝清除共享凭证",
+            ));
+        }
+        None => {}
+    }
+    clear_shared_credentials_for_fresh_login(&store.paths.home)?;
+    doc.current_account_id = None;
+    save_vault(store, &doc)?;
+    let mut st = status(store)?;
+    st["cleared_live_login"] = json!(true);
+    st["message"] = json!("已安全退出并清空本机未归槽的 Antigravity 登录凭证。");
+    Ok(st)
+}
+
+pub fn unbind_account_with_options(
+    store: &StateStore,
+    account_id: &str,
+    purge_live_login: bool,
+) -> Result<Value> {
     let trimmed = account_id.trim();
     if trimmed.is_empty() {
         return Err(agy_err("invalid_account", "请指定要解绑的 Antigravity 槽位"));
@@ -3004,6 +3172,44 @@ pub fn unbind_account(store: &StateStore, account_id: &str) -> Result<Value> {
     let mut doc = load_vault(store);
     let idx = find_account_index_by_slot_or_id(&doc.accounts, trimmed)
         .ok_or_else(|| agy_err("account_not_found", "未找到要解绑的 Antigravity 槽位账号"))?;
+    let target_preview = &doc.accounts[idx];
+    let was_current = doc.current_account_id.as_deref() == Some(target_preview.id.as_str());
+
+    // §4.3, R15: Before clearing shared live credentials, we MUST positively verify the live
+    // local client holds THIS account's identity. If live identity cannot be read (`None`) while
+    // shared credential files exist on disk, NEVER fall back to `was_current` — refuse to clear!
+    let now_secs = crate::native::now() as i64;
+    let live_obs = observe_live_antigravity_readonly(&store.paths.home, now_secs);
+    let live_matches_removed = match live_obs.as_ref() {
+        Some(obs) => {
+            (!target_preview.refresh_token.is_empty()
+                && obs.refresh_token == target_preview.refresh_token)
+                || (!target_preview.email.is_empty()
+                    && obs
+                        .email
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(&target_preview.email)))
+        }
+        None => {
+            if purge_live_login && has_any_shared_antigravity_credentials(&store.paths.home) {
+                return Err(agy_err(
+                    "live_identity_unverified",
+                    "无法读取当前本机 Antigravity 实际登录身份，已拒绝清除共享登录凭证",
+                ));
+            }
+            false
+        }
+    };
+    if purge_live_login && live_matches_removed {
+        let (d_pids, i_pids, c_pids) = collect_running_client_pids();
+        if !d_pids.is_empty() || !i_pids.is_empty() || !c_pids.is_empty() {
+            return Err(agy_err(
+                "antigravity_client_running",
+                "请先退出正在运行的 Antigravity 客户端，再彻底移除并退出当前本机登录凭证",
+            ));
+        }
+    }
+
     let removed = doc.accounts.remove(idx);
     crate::current_review::record_pre_reset_egress_snapshot(
         store,
@@ -3011,20 +3217,65 @@ pub fn unbind_account(store: &StateStore, account_id: &str) -> Result<Value> {
         &removed.slot,
         "unbind",
     );
-    if doc.current_account_id.as_deref() == Some(removed.id.as_str()) {
+    if was_current {
         doc.current_account_id = None;
     }
     save_vault(store, &doc)?;
-    let _ = remove_slot_passport_unlocked(store, "antigravity", &removed.slot);
-    let _ = remove_slot_passport_unlocked(store, "antigravity", &removed.id);
+
+    let mut actually_purged_live = false;
+    let mut preserved_distinct_live = false;
+    let mut cleanup_pending: Vec<String> = Vec::new();
+    let mut cleanup_error_msg: Option<String> = None;
+    if purge_live_login {
+        if live_matches_removed {
+            match clear_shared_credentials_for_fresh_login(&store.paths.home) {
+                Ok(()) => {
+                    actually_purged_live = true;
+                }
+                Err(clean_err) => {
+                    cleanup_pending.push(clean_err.code);
+                    cleanup_error_msg = Some(clean_err.message);
+                }
+            }
+        } else {
+            preserved_distinct_live = true;
+        }
+    }
     remove_isolated_cli_tokens(store, &removed.id);
     crate::controlled_browser::purge_slot_browser_profile(store, "antigravity", &removed.slot);
 
     let mut st = status(store)?;
-    st["message"] = json!(format!(
-        "已解绑并清空槽位 {} ({}) 的存档（不会强制退出正在运行的客户端）",
-        removed.slot, removed.email
-    ));
+    st["purged_live_login"] = json!(actually_purged_live);
+    if preserved_distinct_live {
+        st["preserved_distinct_live_login"] = json!(true);
+    }
+    if !cleanup_pending.is_empty() {
+        st["cleanup_pending"] = json!(cleanup_pending);
+        if let Some(ref em) = cleanup_error_msg {
+            st["cleanup_error"] = json!(em);
+        }
+        st["message"] = json!(format!(
+            "槽位 {} 归档已移除，但共享登录凭证清理未完全确认（进入 cleanup_pending 隔离核验，槽位暂不释放）",
+            removed.slot
+        ));
+        return Ok(st);
+    }
+    st["message"] = json!(if actually_purged_live {
+        format!(
+            "已彻底移除槽位 {} ({}) 存档并退出本机当前匹配的登录凭证",
+            removed.slot, removed.email
+        )
+    } else if preserved_distinct_live {
+        format!(
+            "已移除槽位 {} ({}) 存档；检测到本机当前共享登录属于另一账号，已安全保留当前登录态不被误删",
+            removed.slot, removed.email
+        )
+    } else {
+        format!(
+            "已解绑并清空槽位 {} ({}) 的存档（不会强制退出正在运行的客户端）",
+            removed.slot, removed.email
+        )
+    });
     Ok(st)
 }
 
@@ -3205,6 +3456,7 @@ fn publish_shared_credentials_atomic(
     account: &AntigravityStoredAccount,
     target_client: AntigravityClientKind,
     now_secs: i64,
+    driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
 ) -> Result<()> {
     let gemini = home.join(".gemini");
     let cli_dir = gemini.join("antigravity-cli");
@@ -3215,37 +3467,6 @@ fn publish_shared_credentials_atomic(
         now_secs,
     );
     let payload = build_system_credential_json(account, unified, effective_expiry, now_secs);
-
-    // Step A: Update IDE `state.vscdb` and (when present) Desktop `state.vscdb`
-    // Read-only supervision mode: pass empty service_machine_id so `storage.serviceMachineId` is never modified.
-    let mut vscdb_backups: Vec<VscdbBackup> = Vec::new();
-    let ide_db = ide_vscdb_path(home);
-    if target_client == AntigravityClientKind::Ide || ide_db.is_file() {
-        let vb = inject_vscdb_account_atomic(
-            &ide_db,
-            account,
-            effective_expiry,
-            "",
-            now_secs,
-        )?;
-        vscdb_backups.push(vb);
-    }
-    let desktop_db = desktop_vscdb_path(home);
-    if desktop_db.is_file() {
-        match inject_vscdb_account_atomic(
-            &desktop_db,
-            account,
-            effective_expiry,
-            "",
-            now_secs,
-        ) {
-            Ok(vb) => vscdb_backups.push(vb),
-            Err(err) => {
-                rollback_vscdb_backups(&vscdb_backups);
-                return Err(err);
-            }
-        }
-    }
 
     // Step B: Stage atomic `~/.gemini/*`, `credential-user-scope`, and `app_storage.json`
     // updates, removing the opposite mode's stale files so unified/personal never collide.
@@ -3296,6 +3517,42 @@ fn publish_shared_credentials_atomic(
         file_ops.push((cli_dir.join(CLI_UNIFIED_SESSION_FILE), None));
         (Some(dp), cp)
     };
+
+    if let Some(driver) = driver {
+        driver.complete_stage(crate::account_engine::AccountTxStage::Staged, "antigravity_shared_credential_payload_prepared")?;
+        driver.record_intent("apply_antigravity_shared_credential_payload")?;
+    }
+
+    // Apply the staged payload to Update IDE `state.vscdb` and (when present) Desktop `state.vscdb`
+    // Read-only supervision mode: pass empty service_machine_id so `storage.serviceMachineId` is never modified.
+    let mut vscdb_backups: Vec<VscdbBackup> = Vec::new();
+    let ide_db = ide_vscdb_path(home);
+    if target_client == AntigravityClientKind::Ide || ide_db.is_file() {
+        let vb = inject_vscdb_account_atomic(
+            &ide_db,
+            account,
+            effective_expiry,
+            "",
+            now_secs,
+        )?;
+        vscdb_backups.push(vb);
+    }
+    let desktop_db = desktop_vscdb_path(home);
+    if desktop_db.is_file() {
+        match inject_vscdb_account_atomic(
+            &desktop_db,
+            account,
+            effective_expiry,
+            "",
+            now_secs,
+        ) {
+            Ok(vb) => vscdb_backups.push(vb),
+            Err(err) => {
+                rollback_vscdb_backups(&vscdb_backups);
+                return Err(err);
+            }
+        }
+    }
 
     let files_backup = match FileChangesBackup::apply(file_ops) {
         Ok(b) => b,
@@ -3914,8 +4171,19 @@ pub fn switch_account(
     store: &StateStore,
     opts: &AntigravitySwitchOptions,
     preflight_gate: impl FnOnce() -> Result<()>,
-    mut controlled_desktop_launcher: impl FnMut(AntigravityClientKind, &str) -> Result<Value>,
+    controlled_desktop_launcher: impl FnMut(AntigravityClientKind, &str) -> Result<Value>,
 ) -> Result<Value> {
+    switch_account_with_stage_driver(store, opts, preflight_gate, controlled_desktop_launcher, None)
+}
+
+pub fn switch_account_with_stage_driver(
+    store: &StateStore,
+    opts: &AntigravitySwitchOptions,
+    preflight_gate: impl FnOnce() -> Result<()>,
+    mut controlled_desktop_launcher: impl FnMut(AntigravityClientKind, &str) -> Result<Value>,
+    mut driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
+) -> Result<Value> {
+    use crate::account_engine::AccountTxStage;
     let target_id = opts.account_id.trim();
     if target_id.is_empty() {
         return Err(agy_err("invalid_account", "请选择要切换的 Antigravity 槽位"));
@@ -3958,6 +4226,9 @@ pub fn switch_account(
             AntigravityClientKind::Cli => {
                 doc.client_paths.antigravity_cli = Some((*custom_path).to_owned());
             }
+        }
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.record_intent("save_antigravity_client_path")?;
         }
         save_vault(store, &doc)?;
     }
@@ -4067,6 +4338,9 @@ pub fn switch_account(
                 .into_iter()
                 .filter(|p| !iso_cli_pids.contains(p))
                 .collect();
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.record_intent("stop_antigravity_shared_clients")?;
+            }
             if !pre_desktop_pids.is_empty() {
                 graceful_quit_target_client(AntigravityClientKind::Desktop, &pre_desktop_pids)?;
             }
@@ -4077,29 +4351,53 @@ pub fn switch_account(
                 terminate_shared_cli_pids(&pre_shared_cli_pids);
             }
             let _ = stop_antigravity_hubs(None, Duration::from_millis(2000));
+            let remaining = collect_running_client_pids();
+            if !remaining.0.is_empty() || !remaining.1.is_empty()
+                || remaining.2.iter().any(|pid| !iso_cli_pids.contains(pid))
+            {
+                return Err(agy_err("antigravity_client_running", "共享凭据客户端尚未退出"));
+            }
             let fresh_fp = AntigravityDeviceFingerprint::fresh();
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Quiesced, "antigravity_shared_clients_stopped")?;
+                driver.record_intent("clear_antigravity_shared_credentials")?;
+            }
             clear_shared_credentials_for_fresh_login(home)?;
             doc.current_account_id = None;
             doc.pending_fresh_slot = Some(upper_slot.clone());
             doc.pending_fresh_fingerprint = Some(fresh_fp);
             save_vault(store, &doc)?;
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Applied, "antigravity_empty_workspace_prepared")?;
+            }
             drop(_op);
 
+            let mut launched = false;
+            let mut fresh_launch_receipt: Option<Value> = None;
+            let mut terminal_requested = false;
             if opts.launch {
+                if let Some(driver) = driver.as_deref_mut() {
+                    driver.record_launch_intent("launch_antigravity_client")?;
+                }
                 match opts.client {
                     AntigravityClientKind::Desktop | AntigravityClientKind::Ide => {
-                        if let Err(err) =
-                            controlled_desktop_launcher(opts.client, &client_status.resolved_path)
-                        {
-                            record_antigravity_switch_audit_event(
-                                store,
-                                opts.client,
-                                &upper_slot,
-                                true,
-                                "failed",
-                                Some(&err.code),
-                            );
-                            return Err(err);
+                        match controlled_desktop_launcher(opts.client, &client_status.resolved_path) {
+                            Ok(receipt) => {
+                                launched = receipt["status"] == "ok"
+                                    && receipt["pid"].as_u64().is_some_and(|pid| pid > 0);
+                                fresh_launch_receipt = Some(receipt);
+                            }
+                            Err(err) => {
+                                record_antigravity_switch_audit_event(
+                                    store,
+                                    opts.client,
+                                    &upper_slot,
+                                    true,
+                                    "failed",
+                                    Some(&err.code),
+                                );
+                                return Err(err);
+                            }
                         }
                     }
                     AntigravityClientKind::Cli => {
@@ -4111,6 +4409,7 @@ pub fn switch_account(
                             None,
                         )?;
                         let _ = open_macos_terminal_with_command(&cmd_str, opts.terminal.as_deref())?;
+                        terminal_requested = true;
                     }
                 }
             }
@@ -4123,9 +4422,22 @@ pub fn switch_account(
                 None,
             );
             let mut st = status(store)?;
-            st["launched"] = json!(opts.launch);
+            st["launched"] = json!(launched);
             st["fresh_slot"] = json!(upper_slot);
             st["client"] = json!(opts.client.as_str());
+            if terminal_requested {
+                st["terminal_requested"] = json!(true);
+                st["launch_execution"] = json!({"status": "pending_verification", "receipts": []});
+            }
+            if let Some(receipt) = fresh_launch_receipt {
+                if let Some(pid) = receipt.get("pid") {
+                    st["pid"] = pid.clone();
+                }
+                if let Some(exec) = receipt.get("launch_execution") {
+                    st["launch_execution"] = exec.clone();
+                }
+                st["launch_receipt"] = receipt;
+            }
             st["message"] = json!(format!(
                 "已为槽位 {} 准备好空白登录环境（原账号已自动保护归档，保留原生设备标识只读不变）",
                 upper_slot
@@ -4215,6 +4527,14 @@ pub fn switch_account(
     let any_shared_client_running =
         !pre_desktop_pids.is_empty() || !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty();
 
+    let require_exit_by_policy = (crate::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .map(|c| c.require_exit_before_switch_for_agent("antigravity"))
+    .unwrap_or(false);
+    let allow_online_hot_reload = !require_exit_by_policy && (opts.hot_reload || !opts.launch);
+
     if !opts.launch && !opts.copy_only {
         let sibling_running = match opts.client {
             AntigravityClientKind::Desktop => !pre_ide_pids.is_empty() || !pre_cli_pids.is_empty(),
@@ -4227,10 +4547,18 @@ pub fn switch_account(
                 "检测到另一共享凭据客户端正在运行，为防止跨端账号脑裂，请先关闭另一客户端或使用标准切换启动",
             ));
         }
-        if !opts.hot_reload && any_shared_client_running && !is_same_active_slot {
+        if !allow_online_hot_reload && any_shared_client_running && !is_same_active_slot {
             return Err(agy_err(
-                "antigravity_client_running",
-                "检测到共享凭据客户端正在运行，请先退出运行中客户端或使用「热重载」切换",
+                if require_exit_by_policy {
+                    "hot_reload_disabled_by_policy"
+                } else {
+                    "antigravity_client_running"
+                },
+                if require_exit_by_policy {
+                    "当前权限矩阵已开启 Antigravity“切换前完全退出”，已禁止在线热重载切号；请先退出正在运行的客户端或使用标准切换启动"
+                } else {
+                    "检测到共享凭据客户端正在运行，请先退出运行中客户端或使用「热重载」切换"
+                },
             ));
         }
     }
@@ -4238,6 +4566,9 @@ pub fn switch_account(
     let preserve_same_slot_siblings = opts.launch && is_same_active_slot && any_shared_client_running;
     let mut hubs_cleaned_before = 0usize;
 
+    if let Some(driver) = driver.as_deref_mut() {
+        driver.record_intent("prepare_antigravity_shared_client_transition")?;
+    }
     if preserve_same_slot_siblings {
         if opts.client == AntigravityClientKind::Ide && !ide_vscdb_path(home).is_file() {
             let effective_expiry = effective_oauth_expiry_for_write(
@@ -4282,11 +4613,23 @@ pub fn switch_account(
             0
         };
 
+        let (desktop, ide, cli) = collect_running_client_pids();
+        let shared_processes_running = !desktop.is_empty()
+            || !ide.is_empty()
+            || cli.iter().any(|pid| !iso_cli_pids.contains(pid));
+        if opts.launch && shared_processes_running {
+            return Err(agy_err("antigravity_client_running", "共享凭据客户端尚未退出"));
+        }
+        if let Some(driver) = driver.as_deref_mut() {
+            let evidence = if shared_processes_running { "antigravity_hot_reload_allowed" } else { "antigravity_shared_clients_stopped" };
+            driver.complete_stage(AccountTxStage::Quiesced, evidence)?;
+            driver.record_intent("publish_antigravity_shared_credentials")?;
+        }
         let refreshed_target = found_idx
             .map(|i| doc.accounts[i].clone())
             .unwrap_or_else(|| target_account.clone());
         if let Err(err) =
-            publish_shared_credentials_atomic(home, &refreshed_target, opts.client, now_secs)
+            publish_shared_credentials_atomic(home, &refreshed_target, opts.client, now_secs, driver.as_deref_mut())
         {
             record_antigravity_switch_audit_event(
                 store,
@@ -4312,6 +4655,9 @@ pub fn switch_account(
     doc.pending_fresh_slot = None;
     doc.pending_fresh_fingerprint = None;
     save_vault(store, &doc)?;
+    if let Some(driver) = driver.as_deref_mut() {
+        driver.complete_stage(AccountTxStage::Applied, "antigravity_native_credentials_and_selection_published")?;
+    }
     drop(_op);
 
     if opts.client == AntigravityClientKind::Cli && opts.copy_only {
@@ -4389,6 +4735,9 @@ pub fn switch_account(
         return Ok(st);
     }
 
+    if let Some(driver) = driver.as_deref_mut() {
+        driver.record_launch_intent("launch_antigravity_client")?;
+    }
     match opts.client {
         AntigravityClientKind::Desktop | AntigravityClientKind::Ide => {
             let launch_receipt =
@@ -4415,9 +4764,16 @@ pub fn switch_account(
                 None,
             );
             let mut st = status(store)?;
-            st["launched"] = json!(true);
+            st["launched"] = json!(launch_receipt["status"] == "ok"
+                && launch_receipt["pid"].as_u64().is_some_and(|pid| pid > 0));
             st["hubs_cleaned"] = json!(hubs_cleaned_before);
             st["client"] = json!(opts.client.as_str());
+            if let Some(pid) = launch_receipt.get("pid") {
+                st["pid"] = pid.clone();
+            }
+            if let Some(exec) = launch_receipt.get("launch_execution") {
+                st["launch_execution"] = exec.clone();
+            }
             st["launch_receipt"] = launch_receipt;
             st["message"] = json!(format!(
                 "已完成环境核验、切换至槽位 {} ({}) 并在 PF 内核原生无沙箱保护下启动 {}",
@@ -4459,7 +4815,9 @@ pub fn switch_account(
                 None,
             );
             let mut st = status(store)?;
-            st["launched"] = json!(true);
+            st["launched"] = json!(false);
+            st["terminal_requested"] = json!(true);
+            st["launch_execution"] = json!({"status": "pending_verification", "receipts": []});
             st["hubs_cleaned"] = json!(hubs_cleaned_before);
             st["client"] = json!("cli");
             st["terminal"] = json!(opened_term);
@@ -4469,6 +4827,48 @@ pub fn switch_account(
             ));
             Ok(st)
         }
+    }
+}
+
+/// Real live-credential identity observer for `UnifiedSlotEngine` (R36, R38, R39).
+/// Reads shared `state.vscdb` / `.gemini` OAuth credentials directly and matches against archived slots.
+pub(crate) fn observe_live_antigravity_identity_for_engine(
+    store: &StateStore,
+) -> crate::account_engine::LiveAccountObservation {
+    let now_secs = crate::native::now() as i64;
+    let doc = load_vault_readonly(store);
+    if doc.read_degraded {
+        return crate::account_engine::LiveAccountObservation::Unreadable {
+            reason: "antigravity_vault_unreadable".into(),
+        };
+    }
+    match observe_live_antigravity_readonly(&store.paths.home, now_secs) {
+        Some(live_obs) => {
+            let matched_slot = find_matching_account_index(&doc.accounts, &live_obs)
+                .map(|i| doc.accounts[i].slot.clone());
+            let matched_archive_id = matched_slot.as_deref().and_then(|sl| {
+                crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(
+                    store,
+                    "antigravity",
+                    sl,
+                )
+                .ok()
+                .flatten()
+                .map(|e| e.archive_id)
+            });
+            let identity = sha256(live_obs.email.as_deref().unwrap_or(&live_obs.refresh_token).as_bytes());
+            crate::account_engine::LiveAccountObservation::SignedIn {
+                identity,
+                matched_slot,
+                matched_archive_id,
+            }
+        }
+        None if has_any_shared_antigravity_credentials(&store.paths.home) => {
+            crate::account_engine::LiveAccountObservation::Unreadable {
+                reason: "antigravity_shared_credentials_unreadable".into(),
+            }
+        }
+        None => crate::account_engine::LiveAccountObservation::SignedOut,
     }
 }
 

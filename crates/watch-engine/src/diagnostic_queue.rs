@@ -254,11 +254,15 @@ impl GuardHistory {
         let rows: Vec<&Value> = receipt["families"].as_array()
             .map(|rows| rows.iter().collect()).unwrap_or_else(|| vec![receipt]);
         for row in rows {
-            let family = row["family"].as_str();
-            if family.is_some_and(|f| agent_watch_core::policy::PolicyCatalog::family(f).is_none()) {
+            let Some(family) = row["family"].as_str() else {
+                continue;
+            };
+            if agent_watch_core::policy::PolicyCatalog::family(family).is_none() {
                 continue;
             }
-            self.families.entry(family.unwrap_or("claude").into()).or_default()
+            self.families
+                .entry(family.into())
+                .or_default()
                 .observe(queue, row, at);
         }
     }

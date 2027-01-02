@@ -791,9 +791,28 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         return Ok(Some(receipt));
     }
 
-    let size_hint = read_update_status(&storage)
+    let prev_status_for_reuse = read_update_status(&storage);
+    let size_hint = prev_status_for_reuse
         .get("archive_size")
         .and_then(Value::as_u64);
+    let existing_stage_candidate = prev_status_for_reuse
+        .get("staged_dir")
+        .or_else(|| prev_status_for_reuse.get("stage_dir"))
+        .and_then(Value::as_str)
+        .and_then(|dir| validate_staged_dir(&storage, dir).ok())
+        .or_else(|| {
+            let progress_path = paths.watch().join("state/update-progress.json");
+            fs::read(&progress_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| {
+                    v.get("stage_dir")
+                        .or_else(|| v.get("staged_dir"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .and_then(|dir| validate_staged_dir(&storage, &dir).ok())
+        });
     let mut updater = Updater {
         paths: UpdatePaths {
             base: paths.base(),
@@ -809,7 +828,11 @@ pub fn dispatch(request: &Request, paths: Paths) -> Result<Option<Value>> {
         },
     };
 
-    let stage_outcome = updater.fetch_and_verify_staging(&source.url, &source.public_key);
+    let stage_outcome = updater.fetch_and_verify_staging_with_existing(
+        &source.url,
+        &source.public_key,
+        existing_stage_candidate.as_deref(),
+    );
     let stage = match stage_outcome {
         Ok(s) => s,
         Err(error) => {

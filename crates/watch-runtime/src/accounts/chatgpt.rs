@@ -13,36 +13,50 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::PathBuf, process::Command};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum Slot {
-    A,
-    B,
-    C,
-    D,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Slot(u32);
+
+impl Serialize for Slot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.label())
+    }
+}
+
+impl<'de> Deserialize<'de> for Slot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(Some(&raw)).map_err(serde::de::Error::custom)
+    }
 }
 
 impl Slot {
+    pub const A: Self = Self(0);
+    pub const B: Self = Self(1);
+    pub const C: Self = Self(2);
+    pub const D: Self = Self(3);
     pub const ALL: [Self; 4] = [Self::A, Self::B, Self::C, Self::D];
 
+    pub fn from_index(idx: usize) -> Option<Self> {
+        (idx < agent_watch_core::account::MAX_DYNAMIC_ACCOUNT_SLOTS).then_some(Self(idx as u32))
+    }
+
     pub fn parse(value: Option<&str>) -> Result<Self> {
-        match value {
-            Some("A") => Ok(Self::A),
-            Some("B") => Ok(Self::B),
-            Some("C") => Ok(Self::C),
-            Some("D") => Ok(Self::D),
-            _ => Err(CoreError::new(
-                "invalid_account",
-                "请选择 ChatGPT 账号槽位 A、B、C 或 D",
-            )),
+        if let Some(raw) = value {
+            if let Some(canon) = agent_watch_core::account::canonical_account_slot(raw) {
+                if let Some(idx) = agent_watch_core::account::slot_letter_to_index(canon) {
+                    if let Some(sl) = Self::from_index(idx) {
+                        return Ok(sl);
+                    }
+                }
+            }
         }
+        Err(CoreError::new(
+            "invalid_account",
+            "请选择有效的 ChatGPT 字母槽位（A、B、C…）",
+        ))
     }
     pub fn label(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::B => "B",
-            Self::C => "C",
-            Self::D => "D",
-        }
+        agent_watch_core::account::interned_slot_label(self.0 as usize).unwrap_or("A")
     }
     pub(crate) fn other(self) -> Self {
         match self {
@@ -50,23 +64,17 @@ impl Slot {
             Self::B => Self::A,
             Self::C => Self::D,
             Self::D => Self::C,
-        }
-    }
-    pub(crate) fn others(self) -> [Self; 3] {
-        match self {
-            Self::A => [Self::B, Self::C, Self::D],
-            Self::B => [Self::A, Self::C, Self::D],
-            Self::C => [Self::A, Self::B, Self::D],
-            Self::D => [Self::A, Self::B, Self::C],
+            other => {
+                if other.0 % 2 == 0 {
+                    Self(other.0.saturating_add(1))
+                } else {
+                    Self(other.0.saturating_sub(1))
+                }
+            }
         }
     }
     pub(crate) fn index(self) -> usize {
-        match self {
-            Self::A => 0,
-            Self::B => 1,
-            Self::C => 2,
-            Self::D => 3,
-        }
+        self.0 as usize
     }
 }
 
@@ -162,14 +170,15 @@ fn validate_selection(mut value: Selection) -> Result<Option<Selection>> {
     };
     if !matches!((value.schema, value.profile), (1, None) | (2, Some(_)))
         || !value.process.valid()
-        || value.labels.len() > Slot::ALL.len()
+        || value.labels.len() > agent_watch_core::account::MAX_DYNAMIC_ACCOUNT_SLOTS
         || value.labels.iter().flatten().any(|label| {
             label.is_empty() || label.len() > 320 || label.chars().any(char::is_control)
         })
     {
         return Err(invalid());
     }
-    value.labels.resize(Slot::ALL.len(), None);
+    let min_len = value.labels.len().max(Slot::ALL.len());
+    value.labels.resize(min_len, None);
     Ok(Some(value))
 }
 
@@ -184,7 +193,8 @@ pub(crate) fn record(store: &StateStore, slot: Slot, process: &Identity) -> Resu
         previous.as_ref().map_or(slot, |s| s.physical_slot(slot))
     };
     let mut labels = previous.map(|s| s.labels).unwrap_or_default();
-    labels.resize(Slot::ALL.len(), None);
+    let needed_len = labels.len().max(Slot::ALL.len()).max(slot.index() + 1);
+    labels.resize(needed_len, None);
     write_selection(
         store,
         &Selection {
@@ -224,12 +234,10 @@ fn secondary_root(store: &StateStore) -> PathBuf {
 }
 
 pub(crate) fn secondary_root_for_slot(store: &StateStore, slot: Slot) -> Option<PathBuf> {
-    let dir = match slot {
-        Slot::A => return None,
-        Slot::B => "p1",
-        Slot::C => "p2",
-        Slot::D => "p3",
-    };
+    if slot == Slot::A {
+        return None;
+    }
+    let dir = format!("p{}", slot.index());
     Some(
         store
             .paths
@@ -255,9 +263,7 @@ impl Profile {
             .active_slot
             .is_some()
             || store.paths.home.join(".codex/auth.json").is_file()
-            || Slot::ALL
-                .into_iter()
-                .any(|s| crate::accounts::chatgpt_bundle::has_saved_bundle(store, s));
+            || !crate::accounts::chatgpt_bundle::discover_stored_chatgpt_slots(store).is_empty();
         let slot = if bundle_mode {
             Slot::A
         } else {
@@ -338,14 +344,25 @@ fn status_receipt<R: ReadRunner>(
                     )
                 })
     });
-    let selected = if in_place_changed { None } else { raw_selected };
-    let current = if in_place_changed { None } else { raw_current };
+    let stored_bundle_slots = crate::accounts::chatgpt_bundle::discover_stored_chatgpt_slots(store);
+    let unarchived_live = bundle_slot.is_none()
+        && !any_saved_legacy
+        && active_auth.login_state == "logged_in";
+    let selected = if in_place_changed || unarchived_live {
+        None
+    } else {
+        raw_selected
+    };
+    let current = if in_place_changed || unarchived_live {
+        None
+    } else {
+        raw_current
+    };
 
-    let active_unassigned = if in_place_changed {
+    let active_unassigned = if in_place_changed || unarchived_live {
         let matching_existing_slot = (active_auth.login_state == "logged_in").then(|| {
-            Slot::ALL.into_iter().find(|&s| {
+            stored_bundle_slots.iter().copied().find(|&s| {
                 Some(s) != bundle_slot
-                    && crate::accounts::chatgpt_bundle::has_saved_bundle(store, s)
                     && crate::accounts::chatgpt_bundle::read_bundle_metadata(store, s).is_some_and(|m| {
                         agent_watch_core::account::is_same_account_identity(
                             None,
@@ -356,26 +373,22 @@ fn status_receipt<R: ReadRunner>(
                     })
             })
         }).flatten();
-        let empty_slot = [Slot::B, Slot::C, Slot::D, Slot::A]
-            .into_iter()
-            .find(|&s| !crate::accounts::chatgpt_bundle::has_saved_bundle(store, s))
-            .map(|s| s.label().to_owned());
+        let occupied_strs: Vec<&'static str> = stored_bundle_slots
+            .iter()
+            .map(|s| s.label())
+            .collect();
+        let empty_slot = Some(
+            agent_watch_core::account::next_free_slot_label(occupied_strs).to_owned(),
+        );
         let recommended_slot = matching_existing_slot
             .map(|s| s.label().to_owned())
             .or_else(|| empty_slot.clone())
-            .unwrap_or_else(|| {
-                Slot::ALL
-                    .into_iter()
-                    .find(|&s| Some(s) != bundle_slot)
-                    .unwrap_or(Slot::B)
-                    .label()
-                    .to_owned()
-            });
+            .unwrap_or_else(|| "A".to_owned());
         let prev_label = bundle_slot
             .and_then(|s| crate::accounts::chatgpt_bundle::read_bundle_metadata(store, s))
             .and_then(|m| m.email.or(m.display_name));
         Some(json!({
-            "reason": "in_place_account_change",
+            "reason": if in_place_changed { "in_place_account_change" } else { "unarchived_local_login" },
             "login_state": active_auth.login_state,
             "account_label": active_auth.public_label(),
             "email": active_auth.email,
@@ -394,7 +407,25 @@ fn status_receipt<R: ReadRunner>(
         None
     };
 
-    let slot_rows: Vec<(Slot, Slot, Option<&str>, bool, Value)> = Slot::ALL
+    let mut candidate_slots: Vec<Slot> = Slot::ALL.to_vec();
+    for &sl in &stored_bundle_slots {
+        if !candidate_slots.contains(&sl) {
+            candidate_slots.push(sl);
+        }
+    }
+    if let Some(bs) = bundle_slot {
+        if !candidate_slots.contains(&bs) {
+            candidate_slots.push(bs);
+        }
+    }
+    if let Some(cs) = current {
+        if !candidate_slots.contains(&cs) {
+            candidate_slots.push(cs);
+        }
+    }
+    candidate_slots.sort_unstable();
+
+    let slot_rows: Vec<(Slot, Slot, Option<&str>, bool, Value)> = candidate_slots
         .into_iter()
         .map(|slot| {
             let physical = selection.as_ref().map_or(slot, |s| s.physical_slot(slot));
@@ -403,7 +434,7 @@ fn status_receipt<R: ReadRunner>(
             let login_row = login::slot_info(
                 store,
                 physical,
-                current == Some(slot) && !in_place_changed,
+                current == Some(slot) && !in_place_changed && !unarchived_live,
                 login.unwrap_or_default(),
             );
             (slot, physical, label, has_bundle, login_row)
@@ -415,13 +446,8 @@ fn status_receipt<R: ReadRunner>(
         .filter(|(slot, _physical, label, has_bundle, login_row)| {
             *has_bundle
                 || label.is_some()
-                || (current == Some(*slot) && !in_place_changed)
-                || (bundle_slot == Some(*slot) && active_auth.login_state == "logged_in")
-                || (*slot == Slot::A
-                    && bundle_slot.is_none()
-                    && !any_saved_legacy
-                    && active_auth.login_state == "logged_in")
-                || login_row["login_state"] == "logged_in"
+                || (current == Some(*slot) && !in_place_changed && !unarchived_live)
+                || login_row["stored"] == true
         })
         .map(|(slot, _, _, _, _)| slot.label())
         .collect();
@@ -467,6 +493,8 @@ fn status_receipt<R: ReadRunner>(
                 })
                 .unwrap_or("logged_in"));
             row["account_label"] = json!(resolved_label);
+            row["email"] = json!(meta.as_ref().and_then(|value| value.email.as_deref()));
+            row["account_uid"] = json!(meta.as_ref().and_then(|value| value.user_id.as_deref()));
             row["plan_type"] = json!(slot_auth
                 .as_ref()
                 .and_then(|a| a.plan_type.clone())
@@ -475,46 +503,11 @@ fn status_receipt<R: ReadRunner>(
                 .as_ref()
                 .and_then(|a| a.device_id_short.clone())
                 .or_else(|| meta.as_ref().and_then(|m| m.device_id_short.clone())));
-        } else if bundle_slot == Some(slot) {
-            row["current"] = json!(true);
+        } else if label.is_none() && row["stored"] == false {
+            row["current"] = json!(false);
             row["saved"] = json!(false);
-            row["stored"] = json!(false);
-            if active_auth.login_state == "logged_in" {
-                row["profile_state"] = json!("active_unarchived");
-                row["login_state"] = json!(if active_auth.token_expired {
-                    "token_expired"
-                } else {
-                    "logged_in"
-                });
-                row["account_label"] = json!(active_auth.public_label());
-                row["plan_type"] = json!(active_auth.plan_type.clone());
-                row["device_id_short"] = json!(active_auth.device_id_short.clone());
-            } else {
-                row["profile_state"] = json!("absent");
-                row["login_state"] = json!("signed_out");
-                row["device_id_short"] = json!(active_auth.device_id_short.clone());
-            }
-        } else if slot == Slot::A
-            && bundle_slot.is_none()
-            && !any_saved_legacy
-            && active_auth.login_state == "logged_in"
-        {
-            row["profile_state"] = json!("active_unarchived");
-            row["login_state"] = json!(if active_auth.token_expired {
-                "token_expired"
-            } else {
-                "logged_in"
-            });
-            row["saved"] = json!(false);
-            row["stored"] = json!(false);
-            row["account_label"] = json!(active_auth.public_label());
-            row["plan_type"] = json!(active_auth.plan_type.clone());
-            row["device_id_short"] = json!(active_auth.device_id_short.clone());
-        } else if label.is_none()
-            && row["stored"] == false
-            && row["login_state"] != "logged_in"
-        {
             row["profile_state"] = json!("absent");
+            row["login_state"] = json!("uninitialized");
         }
         row["slot_passport"] = json!(crate::slot_passport_store::read_slot_passport_value(
             store,
@@ -679,7 +672,8 @@ pub(crate) fn clear_legacy_slot_unlocked(
 ) -> Result<bool> {
     let mut had_legacy = false;
     if let Some(mut sel) = selection(store)? {
-        sel.labels.resize(Slot::ALL.len(), None);
+        let needed_len = sel.labels.len().max(Slot::ALL.len()).max(target.index() + 1);
+        sel.labels.resize(needed_len, None);
         if sel.labels[target.index()].take().is_some() {
             had_legacy = true;
         }
@@ -696,10 +690,9 @@ pub(crate) fn clear_legacy_slot_unlocked(
             }
         } else {
             if sel.slot == target && sibling_has_bundle {
-                sel.slot = target
-                    .others()
+                sel.slot = crate::accounts::chatgpt_bundle::discover_stored_chatgpt_slots(store)
                     .into_iter()
-                    .find(|&s| crate::accounts::chatgpt_bundle::has_saved_bundle(store, s))
+                    .find(|&s| s != target)
                     .unwrap_or_else(|| target.other());
             }
             write_selection(store, &sel)?;
@@ -719,6 +712,18 @@ pub(crate) fn clear_legacy_slot_unlocked(
 
 pub fn unbind(store: &StateStore, target: Slot) -> Result<Value> {
     crate::accounts::chatgpt_bundle::unbind_chatgpt_slot(store, target)
+}
+
+pub fn unbind_with_options(
+    store: &StateStore,
+    target: Slot,
+    purge_live_login: bool,
+) -> Result<Value> {
+    crate::accounts::chatgpt_bundle::unbind_chatgpt_slot_with_options(
+        store,
+        target,
+        purge_live_login,
+    )
 }
 
 fn save_verified<R: ReadRunner>(
@@ -760,7 +765,12 @@ fn save_verified<R: ReadRunner>(
         return Err(changed());
     }
     let mut labels = previous.map(|s| s.labels).unwrap_or_default();
-    labels.resize(Slot::ALL.len(), None);
+    let needed_len = labels
+        .len()
+        .max(Slot::ALL.len())
+        .max(source.index() + 1)
+        .max(destination.index() + 1);
+    labels.resize(needed_len, None);
     let occupied = || {
         CoreError::new(
             "chatgpt_slot_occupied",

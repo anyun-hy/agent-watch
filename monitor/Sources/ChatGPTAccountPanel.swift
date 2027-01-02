@@ -39,7 +39,7 @@ struct AccountsPlatformSwitcherBar: View {
     private func slotMetaAndBadge(for product: MonitoredProduct) -> (meta: String, badgeText: String, badgeColor: Color) {
         let state = product == .claude ? store.accounts : store.chatGPTAccounts
         let storedCount = state?.accounts.filter {
-            $0.stored == true || $0.saved == true || $0.profile_state == "active_unarchived" || $0.current
+            $0.stored == true || $0.saved == true
         }.count ?? 0
         let countText = "\(storedCount) 个账号"
         if product == .claude, state?.legacy_conflict != nil {
@@ -82,10 +82,13 @@ struct AccountsPlatformSwitcherBar: View {
         let claudeInfo = slotMetaAndBadge(for: .claude)
         let codexInfo = slotMetaAndBadge(for: .openAI)
         let agyInfo = antigravityMetaAndBadge
+        let extraAgents = store.policyMatrix.agents.filter {
+            $0.supports_accounts && $0.monitoredProduct == nil
+        }
 
         HStack(spacing: 8) {
             platformRailCard(
-                tab: .claude,
+                tabId: AccountsWorkspacePlatformTab.claude.rawValue,
                 title: "Claude",
                 meta: claudeInfo.meta,
                 badgeText: claudeInfo.badgeText,
@@ -95,7 +98,7 @@ struct AccountsPlatformSwitcherBar: View {
             }
 
             platformRailCard(
-                tab: .chatgpt,
+                tabId: AccountsWorkspacePlatformTab.chatgpt.rawValue,
                 title: "ChatGPT / Codex",
                 meta: codexInfo.meta,
                 badgeText: codexInfo.badgeText,
@@ -105,13 +108,27 @@ struct AccountsPlatformSwitcherBar: View {
             }
 
             platformRailCard(
-                tab: .antigravity,
+                tabId: AccountsWorkspacePlatformTab.antigravity.rawValue,
                 title: "Antigravity",
                 meta: agyInfo.meta,
                 badgeText: agyInfo.badgeText,
                 badgeColor: agyInfo.badgeColor
             ) {
                 BrandLogo(brand: .antigravity, size: 18)
+            }
+
+            ForEach(extraAgents) { extra in
+                platformRailCard(
+                    tabId: extra.agent_id,
+                    title: extra.display_name,
+                    meta: "槽位待命",
+                    badgeText: extra.agent_id,
+                    badgeColor: p.secondary
+                ) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.secondary)
+                }
             }
         }
         .padding(5)
@@ -144,22 +161,31 @@ struct AccountsPlatformSwitcherBar: View {
     }
 
     private func platformRailCard<Icon: View>(
-        tab: AccountsWorkspacePlatformTab,
+        tabId: String,
         title: String,
         meta: String,
         badgeText: String,
         badgeColor: Color,
         @ViewBuilder icon: () -> Icon
     ) -> some View {
-        let selected = activeTab == tab
+        let normalizedRaw = rawTab.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selected: Bool = {
+            if let builtin = AccountsWorkspacePlatformTab(rawValue: tabId) {
+                let isExtraSelected = store.policyMatrix.agents.contains(where: {
+                    $0.supports_accounts && $0.monitoredProduct == nil && $0.agent_id == normalizedRaw
+                })
+                return !isExtraSelected && activeTab == builtin
+            }
+            return normalizedRaw == tabId
+        }()
         return Button {
-            guard activeTab != tab else { return }
+            guard !selected else { return }
             if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
                 withAnimation(anim) {
-                    rawTab = tab.rawValue
+                    rawTab = tabId
                 }
             } else {
-                rawTab = tab.rawValue
+                rawTab = tabId
             }
         } label: {
             HStack(spacing: 9) {

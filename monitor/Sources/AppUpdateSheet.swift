@@ -9,7 +9,7 @@ struct AppUpdateCenterSheet: View {
     private var status: UpdateStatusReceipt? { store.switcher.updateStatus }
     private var progress: UpdateProgressModel? { store.updateProgress }
     private var isReadyToRestart: Bool { store.isUpdateReadyToRestart }
-    private var isLocked: Bool { store.installingUpdate || store.restartingForUpdate }
+    private var isLocked: Bool { store.installingUpdate || store.restartingForUpdate || store.quittingClientsForUpdate }
 
     private var currentVersionText: String {
         if let cur = status?.currentVersionLabel, !cur.isEmpty {
@@ -45,7 +45,7 @@ struct AppUpdateCenterSheet: View {
     }
 
     private var activeStageIndex: Int {
-        if store.restartingForUpdate { return 3 }
+        if store.restartingForUpdate || store.quittingClientsForUpdate { return 3 }
         if isReadyToRestart { return 3 }
         switch progress?.phase {
         case "checking": return 0
@@ -58,7 +58,7 @@ struct AppUpdateCenterSheet: View {
     }
 
     private var progressPercent: Double {
-        if isReadyToRestart || store.restartingForUpdate { return 100.0 }
+        if isReadyToRestart || store.restartingForUpdate || store.quittingClientsForUpdate { return 100.0 }
         return Double(min(max(progress?.percent ?? 0, 0), 100))
     }
 
@@ -181,7 +181,7 @@ struct AppUpdateCenterSheet: View {
             }
 
             // Live Progress / Ready-to-Restart / Preservation Notice
-            if store.installingUpdate || store.restartingForUpdate || isReadyToRestart || progress != nil {
+            if store.installingUpdate || store.restartingForUpdate || store.quittingClientsForUpdate || isReadyToRestart || progress != nil {
                 upgradeProgressCard
             } else {
                 preservationNoticeCard
@@ -213,12 +213,30 @@ struct AppUpdateCenterSheet: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.9)
                 }
+            } else if store.quittingClientsForUpdate {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(tr("正在优雅退出运行中的受控 AI 客户端，确认退出后立即重启完成升级…"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.amber)
+                        .lineLimit(1)
+                }
             } else if store.restartingForUpdate {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text(tr("正在关闭旧版窗口、原子替换组件并重新启动新版…"))
                         .font(WatchTypography.small)
                         .foregroundStyle(p.mint)
+                        .lineLimit(1)
+                }
+            } else if isReadyToRestart && store.isUpdateBlockedByRunningClients {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.amber)
+                    Text(tr("更新包已下载就绪（无需重下），退出运行中的客户端后即可重启生效。"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.text)
                         .lineLimit(1)
                 }
             } else if isReadyToRestart {
@@ -245,17 +263,27 @@ struct AppUpdateCenterSheet: View {
                 .keyboardShortcut(.cancelAction)
             }
 
-            if isReadyToRestart || store.restartingForUpdate {
+            if isReadyToRestart || store.restartingForUpdate || store.quittingClientsForUpdate {
+                if store.isUpdateBlockedByRunningClients && !isLocked {
+                    Button {
+                        Task { await store.quitRunningClientsAndRestartForUpdate() }
+                    } label: {
+                        Label(tr("优雅退出客户端并重启"), systemImage: "power.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isLocked || store.switcher.busy || store.switcher.hasUnsavedSettings || store.switcher.isFixture || store.processControl.busy)
+                }
+
                 Button {
                     Task { await store.restartToApplyStagedUpdate() }
                 } label: {
                     HStack(spacing: 6) {
-                        if store.restartingForUpdate {
+                        if store.restartingForUpdate || store.quittingClientsForUpdate {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                         }
-                        Text(tr(store.restartingForUpdate ? "正在重启软件…" : "立即重启软件并完成更新"))
+                        Text(tr(store.restartingForUpdate ? "正在重启软件…" : (store.quittingClientsForUpdate ? "正在退出客户端…" : "立即重启软件并完成更新")))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -325,19 +353,24 @@ struct AppUpdateCenterSheet: View {
     private var upgradeProgressCard: some View {
         let hasErrorCode = !(progress?.error_code?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let isFailed = progress?.phase == "failed" || hasErrorCode
+        let isStagedInstallBlocked = isReadyToRestart && isFailed
         let ready = isReadyToRestart && !isFailed
         let stages = stageTitles
-        let cardTint: Color = isFailed ? p.red : (ready ? p.mint : p.blue)
+        let cardTint: Color = isStagedInstallBlocked ? p.amber : (isFailed ? p.red : (ready ? p.mint : p.blue))
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 8) {
                 ForEach(0..<stages.count, id: \.self) { idx in
-                    let done = !isFailed && (activeStageIndex > idx || (store.restartingForUpdate && idx == 3))
-                    let active = !isFailed && !done && activeStageIndex == idx
+                    let done = isStagedInstallBlocked
+                        ? (idx < 3)
+                        : (!isFailed && (activeStageIndex > idx || (store.restartingForUpdate && idx == 3)))
+                    let active = isStagedInstallBlocked
+                        ? (idx == 3)
+                        : (!isFailed && !done && activeStageIndex == idx)
                     HStack(spacing: 4) {
-                        Image(systemName: done ? "checkmark.circle.fill" : (active ? (ready && idx == 3 ? "hand.tap.fill" : "record.circle") : "circle"))
+                        Image(systemName: done ? "checkmark.circle.fill" : (active ? (isStagedInstallBlocked ? "exclamationmark.circle.fill" : (ready && idx == 3 ? "hand.tap.fill" : "record.circle")) : "circle"))
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(done ? p.mint : (active ? (ready ? p.mint : p.blue) : p.secondary.opacity(0.6)))
+                            .foregroundStyle(done ? p.mint : (active ? (isStagedInstallBlocked ? p.amber : (ready ? p.mint : p.blue)) : p.secondary.opacity(0.6)))
                         Text(stages[idx])
                             .font(active || done ? WatchTypography.small.weight(.semibold) : WatchTypography.small)
                             .foregroundStyle(done ? p.mint : (active ? p.text : p.secondary))
@@ -360,7 +393,11 @@ struct AppUpdateCenterSheet: View {
                 .tint(cardTint)
 
             HStack(spacing: 8) {
-                if isFailed {
+                if isStagedInstallBlocked {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.amber)
+                } else if isFailed {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(p.red)
@@ -377,7 +414,7 @@ struct AppUpdateCenterSheet: View {
                         : tr(progress?.message ?? "正在执行安全升级准备流程…")
                 )
                 .font(WatchTypography.caption)
-                .foregroundStyle(isFailed ? p.red : (ready ? p.mint : p.text))
+                .foregroundStyle(isStagedInstallBlocked ? p.amber : (isFailed ? p.red : (ready ? p.mint : p.text)))
                 .lineLimit(2)
 
                 Spacer(minLength: 6)

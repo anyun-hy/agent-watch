@@ -1104,11 +1104,42 @@ impl VpnSourceReader for HttpControllerVpnReader {
         epoch: VpnEpoch,
         now: f64,
     ) -> VpnObservation {
-        self.read_observation_with_probes(
-            expectation, include_rules, sample_seq, epoch, now,
-            self.listener_owner_probe.as_deref().map(|probe| probe as &dyn Fn(u16, Duration) -> Option<u32>),
-            self.listener_snapshot_probe.as_deref().map(|probe| probe as &dyn Fn(Duration) -> Result<KernelListenerSnapshot>), None,
-        )
+        let first = self.read_observation_with_probes(
+            expectation,
+            include_rules,
+            sample_seq,
+            epoch.clone(),
+            now,
+            self.listener_owner_probe
+                .as_deref()
+                .map(|probe| probe as &dyn Fn(u16, Duration) -> Option<u32>),
+            self.listener_snapshot_probe
+                .as_deref()
+                .map(|probe| probe as &dyn Fn(Duration) -> Result<KernelListenerSnapshot>),
+            None,
+        );
+        if !VpnObservationState::healthy(&first) && self.client.base().contains("127.0.0.1") {
+            std::thread::sleep(Duration::from_millis(60));
+            let retry_now = crate::native::now().max(now);
+            let second = self.read_observation_with_probes(
+                expectation,
+                include_rules,
+                sample_seq,
+                epoch,
+                retry_now,
+                self.listener_owner_probe
+                    .as_deref()
+                    .map(|probe| probe as &dyn Fn(u16, Duration) -> Option<u32>),
+                self.listener_snapshot_probe
+                    .as_deref()
+                    .map(|probe| probe as &dyn Fn(Duration) -> Result<KernelListenerSnapshot>),
+                None,
+            );
+            if VpnObservationState::healthy(&second) {
+                return second;
+            }
+        }
+        first
     }
 }
 

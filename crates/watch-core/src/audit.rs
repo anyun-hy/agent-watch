@@ -634,6 +634,9 @@ pub fn evaluate_target(
     let require_dns = config.require_dns_for(target);
     let require_stun = config.require_stun_for(target);
     let require_pinned_rules = config.require_pinned_rules_for(target);
+    let require_residential_asn = config.require_residential_asn_for(target);
+    let require_guard_lease = config.require_guard_lease_for(target);
+    let require_english = config.require_english_for(target);
     if let Some(raw_loc) = local.get("location").filter(|v| !v.is_null()) {
         let raw_state = raw_loc
             .as_str()
@@ -811,7 +814,7 @@ pub fn evaluate_target(
         json!({})
     };
     rows.push(stun_row);
-    let guard_state = if !target.protected() {
+    let guard_state = if !require_guard_lease {
         if local["backend_healthy"] == true && local["backend_native"] == true {
             "ok"
         } else {
@@ -832,7 +835,7 @@ pub fn evaluate_target(
     rows.push(row(
         "guard",
         guard_state,
-        if !target.protected() {
+        if !require_guard_lease {
             if text(local, "backend_detail").is_empty() {
                 "需要支持原生观察租约的采集后台；不代表Claude专属保护已开启"
             } else {
@@ -846,7 +849,7 @@ pub fn evaluate_target(
         true,
         "本机环境",
     ));
-    if !target.protected() {
+    if !require_guard_lease {
         rows.last_mut().unwrap()["name"] = json!("采集后台");
     }
     let load_balance_active = local["load_balance_active"] == true;
@@ -894,7 +897,7 @@ pub fn evaluate_target(
     let english = language
         .as_ref()
         .is_some_and(|v| v.split(['-', '_']).next() == Some("en"));
-    if target.protected() {
+    if target.protected() || require_english {
         rows.push(row(
             "language",
             if language.is_none() {
@@ -905,7 +908,7 @@ pub fn evaluate_target(
                 "fail"
             },
             "系统首选语言（AppleLanguages）",
-            config.require_english,
+            require_english,
             "本机环境",
         ));
     }
@@ -950,7 +953,7 @@ pub fn evaluate_target(
                 }
             })
             .unwrap_or_default();
-        if is_cn_exit || config.require_residential_asn {
+        if is_cn_exit || require_residential_asn {
             (
                 "fail",
                 format!(
@@ -1085,7 +1088,7 @@ pub fn evaluate_target(
             &mut rows,
             &automatic,
             require_stun,
-            config.require_residential_asn,
+            require_residential_asn,
         )
     }
     if let Some(message) = local["desktop_compatibility_error"]["message"].as_str() {

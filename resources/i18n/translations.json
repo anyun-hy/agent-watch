@@ -1,6 +1,66 @@
 {
   "version": 1,
   "exact": {
+    "正在优雅退出运行中的受控 AI 客户端，确认退出后立即重启完成升级…": {
+      "zh-Hant": "正在優雅退出執行中的受控 AI 用戶端，確認退出後立即重啟完成升級…",
+      "en": "Gracefully quitting running supervised AI clients; restarting to finish the update once exited…",
+      "ja": "実行中の管理対象 AI クライアントを正常終了しています。終了確認後すぐに再起動して更新を完了します…",
+      "ko": "실행 중인 제어 AI 클라이언트를 정상 종료하는 중입니다. 종료 확인 후 즉시 재시작하여 업데이트를 완료합니다…"
+    },
+    "更新包已下载就绪（无需重下），退出运行中的客户端后即可重启生效。": {
+      "zh-Hant": "更新包已下載就緒（無需重下），退出執行中的用戶端後即可重啟生效。",
+      "en": "Update package is downloaded and verified (no re-download needed); quit running AI clients to restart and apply.",
+      "ja": "更新パッケージはダウンロード・検証済みです（再取得不要）。実行中のクライアントを終了すると再起動して適用できます。",
+      "ko": "업데이트 패키지가 이미 다운로드 및 검증되었습니다(재다운로드 불필요). 실행 중인 클라이언트를 종료한 후 재시작하세요."
+    },
+    "优雅退出客户端并重启": {
+      "zh-Hant": "優雅退出用戶端並重啟",
+      "en": "Quit Clients & Restart",
+      "ja": "クライアントを終了して再起動",
+      "ko": "클라이언트 종료 후 재시작"
+    },
+    "正在退出客户端…": {
+      "zh-Hant": "正在退出用戶端…",
+      "en": "Quitting Clients…",
+      "ja": "クライアントを終了中…",
+      "ko": "클라이언트 종료 중…"
+    },
+    "清空未归槽登录态？": {
+      "zh-Hant": "清空未歸槽登入態？",
+      "en": "Clear unassigned live sign-in?",
+      "ja": "スロット未割当のログイン状態を消去しますか？",
+      "ko": "슬롯 미할당 로그인 상태를 비우시겠습니까?"
+    },
+    "解除专属环境绑定后，该槽位账号恢复跟随全局环境基准，已保存的账号凭据保持不变。": {
+      "zh-Hant": "解除專屬環境綁定後，該槽位帳號恢復跟隨全域環境基準，已儲存的帳號憑據保持不變。",
+      "en": "After unbinding the dedicated environment, this slot follows the global baseline; saved account credentials remain intact.",
+      "ja": "専用環境の紐付けを解除すると、このスロットはグローバル基準に従います。保存済みのアカウント認証情報はそのまま保持されます。",
+      "ko": "전용 환경 연결을 해제하면 해당 슬롯 계정은 전역 기준을 따르며, 저장된 계정 자격 증명은 그대로 유지됩니다."
+    },
+    "将退出当前本机尚未归入任何槽位的 Antigravity 登录凭证；所有已归档槽位存档保持不变。": {
+      "zh-Hant": "將登出目前本機尚未歸入任何槽位的 Antigravity 登入憑證；所有已歸檔槽位存檔保持不變。",
+      "en": "Signs out the active local Antigravity credentials not assigned to any slot; all archived slot profiles remain untouched.",
+      "ja": "スロットに割り当てられていない現在のローカル Antigravity 認証情報をサインアウトします。保存済みスロットのデータは変更されません。",
+      "ko": "슬롯에 할당되지 않은 현재 로컬 Antigravity 로그인 자격 증명을 로그아웃합니다. 보관된 모든 슬롯 데이터는 그대로 유지됩니다."
+    },
+    "解除专属环境绑定后，该槽位账号恢复跟随全局环境基准，已保存的账号凭据与会话历史不受影响。": {
+      "zh-Hant": "解除專屬環境綁定後，該槽位帳號恢復跟隨全域環境基準，已儲存的帳號憑據與會話歷史不受影響。",
+      "en": "After unbinding the dedicated environment, this slot follows the global baseline; saved credentials and conversation history remain unaffected.",
+      "ja": "専用環境の紐付けを解除すると、このスロットはグローバル基準に従います。保存済み認証情報や会話履歴には影響しません。",
+      "ko": "전용 환경 연결을 해제하면 해당 슬롯 계정은 전역 기준을 따르며, 저장된 자격 증명과 대화 기록에는 영향을 주지 않습니다."
+    },
+    "仅清理指定槽位的独立 CLI 授权凭据，不影响桌面端登录、其他槽位及本地代码与会话历史。": {
+      "zh-Hant": "僅清理指定槽位的獨立 CLI 授權憑據，不影響桌面端登入、其他槽位及本機程式碼與會話歷史。",
+      "en": "Clears only the isolated CLI credentials for this slot; desktop sign-in, other slots, local code, and conversation history are unaffected.",
+      "ja": "指定スロットの独立 CLI 認証情報のみを消去します。デスクトップのログイン、他スロット、ローカルコードや会話履歴には影響しません。",
+      "ko": "지정한 슬롯의 독립 CLI 인증 자격 증명만 정리하며, 데스크톱 로그인, 다른 슬롯, 로컬 코드 및 대화 기록에는 영향을 주지 않습니다."
+    },
+    "将退出当前本机尚未归入任何槽位的登录凭证；所有已归档槽位的存档与会话历史保持不变。": {
+      "zh-Hant": "將登出目前本機尚未歸入任何槽位的登入憑證；所有已歸檔槽位的存檔與會話歷史保持不變。",
+      "en": "Signs out the active local credentials not assigned to any slot; all archived slot profiles and conversation history remain intact.",
+      "ja": "スロットに割り当てられていない現在のローカル認証情報をサインアウトします。保存済みスロットのデータと会話履歴は保持されます。",
+      "ko": "슬롯에 할당되지 않은 현재 로컬 로그인 자격 증명을 로그아웃합니다. 보관된 모든 슬롯 데이터와 대화 기록은 그대로 유지됩니다."
+    },
     "导入 JSON…": {
       "zh-Hant": "匯入 JSON…",
       "en": "Import JSON…",
@@ -35910,6 +35970,798 @@
       "en": "Background guard is on standby; full checks run automatically on the next controlled launch.",
       "ja": "バックグラウンド保護は待機中です。次回起動時に完全な検証を実行します。",
       "ko": "백그라운드 보호가 대기 중이며 다음 제어 실행 시 전체 검사를 수행합니다."
+    },
+    "彻底移除并退出本机登录": {
+      "zh-Hant": "徹底移除並登出本機登入",
+      "en": "Remove Completely & Sign Out Local Session",
+      "ja": "完全に削除してローカルログインからサインアウト",
+      "ko": "완전 제거 및 로컬 로그인 로그아웃"
+    },
+    "仅解绑槽位存档（保留本机登录）": {
+      "zh-Hant": "僅解綁槽位存檔（保留本機登入）",
+      "en": "Unbind Slot Archive Only (Keep Local Login)",
+      "ja": "スロットアーカイブのみ解除（ローカルログインを維持）",
+      "ko": "슬롯 보관함만 해제 (로컬 로그인 유지)"
+    },
+    "仅解绑槽位归档（保留本机登录）": {
+      "zh-Hant": "僅解綁槽位歸檔（保留本機登入）",
+      "en": "Unbind Slot Archive Only (Keep Local Login)",
+      "ja": "スロットアーカイブのみ解除（ローカルログインを維持）",
+      "ko": "슬롯 보관함만 해제 (로컬 로그인 유지)"
+    },
+    "多槽隔离体检": {
+      "zh-Hant": "多槽隔離體檢",
+      "en": "Multi-Slot Isolation Audit",
+      "ja": "マルチスロット隔離診断",
+      "ko": "다중 슬롯 격리 점검"
+    },
+    "清空未归槽登录态": {
+      "zh-Hant": "清空未歸槽登入態",
+      "en": "Clear Unassigned Login",
+      "ja": "未割当ログイン状態をクリア",
+      "ko": "미할당 로그인 상태 지우기"
+    },
+    "查看动态多槽隔离体检报告…": {
+      "zh-Hant": "查看動態多槽隔離體檢報告…",
+      "en": "View Dynamic Multi-Slot Isolation Report…",
+      "ja": "動的マルチスロット隔離診断レポートを表示…",
+      "ko": "동적 다중 슬롯 격리 점검 보고서 보기…"
+    },
+    "动态多槽资料完整性与防关联深度自检": {
+      "zh-Hant": "動態多槽資料完整性與防關聯深度自檢",
+      "en": "Dynamic Multi-Slot Integrity & Anti-Correlation Audit",
+      "ja": "動的マルチスロット整合性・関連付け防止ディープ診断",
+      "ko": "동적 다중 슬롯 무결성 및 연관 방지 심층 점검"
+    },
+    "动态槽位待命": {
+      "zh-Hant": "動態槽位待命",
+      "en": "Dynamic Slots Standby",
+      "ja": "動的スロット待機中",
+      "ko": "동적 슬롯 대기 중"
+    },
+    "前往策略总览页": {
+      "zh-Hant": "前往策略總覽頁",
+      "en": "Open Policy Overview",
+      "ja": "ポリシー一覧ページへ",
+      "ko": "정책 개요 페이지로 이동"
+    },
+    "支持选择 auth.json 文件或直接粘贴标准 Codex auth.json / 扁平 OAuth JSON / 账号数组；仅加密存入空闲字母槽位（按需自动扩展），绝不覆盖已有存档。": {
+      "zh-Hant": "支援選擇 auth.json 檔案或直接貼上標準 Codex auth.json / 扁平 OAuth JSON / 帳號陣列；僅加密存入空閒字母槽位（按需自動擴展），絕不覆蓋已有存檔。",
+      "en": "Select an auth.json file or paste a standard Codex auth.json, flat OAuth JSON, or account array; encrypts strictly into unoccupied letter slots (auto-expanding on demand) without overwriting existing archives.",
+      "ja": "auth.json ファイルの選択、または標準 Codex auth.json / フラット OAuth JSON / アカウント配列の貼り付けに対応。空き英字スロット（必要に応じて自動拡張）にのみ暗号化保存し、既存データを上書きしません。",
+      "ko": "auth.json 파일을 선택하거나 표준 Codex auth.json, 평면 OAuth JSON 또는 계정 배열을 붙여넣을 수 있습니다. 비어 있는 알파벳 슬롯(필요 시 자동 확장)에만 암호화 저장하며 기존 보관함을 덮어쓰지 않습니다."
+    },
+    "快捷档位预设：": {
+      "zh-Hant": "快捷檔位預設：",
+      "en": "Quick Security Presets:",
+      "ja": "クイックプリセット：",
+      "ko": "빠른 보안 프리셋:"
+    },
+    "打对号即自动保存至当前软件独立策略": {
+      "zh-Hant": "勾選即自動儲存至目前軟體獨立策略",
+      "en": "Checking saves immediately to this app's independent policy",
+      "ja": "チェックするとこのアプリの独立ポリシーに即時自動保存されます",
+      "ko": "체크 시 현재 앱의 독립 정책에 즉시 자동 저장됩니다"
+    },
+    "内置 VPN 免检": {
+      "zh-Hant": "內建 VPN 免檢",
+      "en": "Skipped on Built-in VPN",
+      "ja": "内蔵 VPN では対象外",
+      "ko": "내장 VPN 면제"
+    },
+    "独立内置 VPN 模式下直通内置隧道，自动跳过外部规则表核验": {
+      "zh-Hant": "獨立內建 VPN 模式下直通內建隧道，自動跳過外部規則表核驗",
+      "en": "Built-in VPN routes traffic directly through the managed tunnel, skipping external rule table checks",
+      "ja": "内蔵 VPN モードでは専用トンネルを直通するため、外部ルール表検証を自動スキップします",
+      "ko": "독립 내장 VPN 모드에서는 내장 터널로 직통하므로 외부 규칙표 검증을 자동으로 건너뜁니다"
+    },
+    "最高风控特权预设": {
+      "zh-Hant": "最高風控特權預設",
+      "en": "Max Anti-Ban Hardening",
+      "ja": "最高リスク対策特権プリセット",
+      "ko": "최고 위험 관리 특권 프리셋"
+    },
+    "标准受控预设": {
+      "zh-Hant": "標準受控預設",
+      "en": "Standard Controlled",
+      "ja": "標準管理プリセット",
+      "ko": "표준 제어 프리셋"
+    },
+    "轻量开发预设": {
+      "zh-Hant": "輕量開發預設",
+      "en": "Lightweight Dev",
+      "ja": "軽量開発プリセット",
+      "ko": "경량 개발 프리셋"
+    },
+    "Claude 默认": {
+      "zh-Hant": "Claude 預設",
+      "en": "Claude Default",
+      "ja": "Claude 既定",
+      "ko": "Claude 기본값"
+    },
+    "ChatGPT 默认": {
+      "zh-Hant": "ChatGPT 預設",
+      "en": "ChatGPT Default",
+      "ja": "ChatGPT 既定",
+      "ko": "ChatGPT 기본값"
+    },
+    "AGY / IDE 默认": {
+      "zh-Hant": "AGY / IDE 預設",
+      "en": "AGY / IDE Default",
+      "ja": "AGY / IDE 既定",
+      "ko": "AGY / IDE 기본값"
+    },
+    "强制原生守护实时心跳租约": {
+      "zh-Hant": "強制原生守護即時心跳租約",
+      "en": "Require Live Native Guard Heartbeat Lease",
+      "ja": "ネイティブ守護のリアルタイム心拍リースを必須化",
+      "ko": "네이티브 가드 실시간 하트비트 임대 강제"
+    },
+    "守护后台失联或未就绪时拦截启动，严防高风控客户端裸奔": {
+      "zh-Hant": "守護後台失聯或未就緒時攔截啟動，嚴防高風控用戶端裸奔",
+      "en": "Blocks launch if the background guard is unreachable or unready",
+      "ja": "バックグラウンド守護が応答しない場合は起動を遮断し、無保護実行を防ぎます",
+      "ko": "백그라운드 가드 연결이 끊기거나 준비되지 않은 경우 실행을 차단합니다"
+    },
+    "要求客户端首选英文环境 (en-US)": {
+      "zh-Hant": "要求用戶端首選英文環境 (en-US)",
+      "en": "Require English Client Locale (en-US)",
+      "ja": "クライアントの優先言語を英語 (en-US) に制限",
+      "ko": "클라이언트 기본 언어 영어(en-US) 요구"
+    },
+    "核对系统与客户端首选语言为英文，防中文 Locale 关联封号": {
+      "zh-Hant": "核對系統與用戶端首選語言為英文，防中文 Locale 關聯封號",
+      "en": "Verifies preferred client language is en-US to prevent locale correlation flags",
+      "ja": "優先言語が en-US であることを確認し、ロケール関連付けリスクを防ぎます",
+      "ko": "클라이언트 기본 언어가 en-US인지 확인하여 로케일 연관 정지를 방지합니다"
+    },
+    "切号严格要求进程完全退出": {
+      "zh-Hant": "切號嚴格要求行程完全退出",
+      "en": "Require Full Process Exit Before Switching",
+      "ja": "切替前にプロセスの完全終了を必須化",
+      "ko": "계정 전환 전 프로세스 완전 종료 요구"
+    },
+    "开启时禁止运行中热改凭据（配合 WAL 恢复）；关闭且支持时允许 IDE 热重载": {
+      "zh-Hant": "開啟時禁止執行中熱改憑據（配合 WAL 恢復）；關閉且支援時允許 IDE 熱重載",
+      "en": "Prevents live file swaps while running (with WAL recovery); uncheck to allow IDE hot-reload when supported",
+      "ja": "有効時は実行中の認証情報書き換えを禁止（WAL 復旧対応）。無効時は対応 IDE のホットリロードを許可",
+      "ko": "활성화 시 실행 중 자격 증명 변경 금지(WAL 복구 지원); 비활성화 시 지원되는 IDE 핫 리로드 허용"
+    },
+    "强制桌面端与 CLI 双端同号防串锁": {
+      "zh-Hant": "強制桌面端與 CLI 雙端同號防串鎖",
+      "en": "Enforce Desktop & CLI Same-Account Lock",
+      "ja": "デスクトップと CLI の同一アカウント一致ロック",
+      "ko": "데스크톱 및 CLI 동일 계정 잠금 강제"
+    },
+    "双端身份不一致时阻断启动；关闭且支持时允许多槽独立 CLI 并发运行": {
+      "zh-Hant": "雙端身份不一致時阻斷啟動；關閉且支援時允許多槽獨立 CLI 並行執行",
+      "en": "Blocks launch if Desktop and CLI accounts differ; uncheck to allow concurrent isolated CLIs when supported",
+      "ja": "デスクトップと CLI のアカウント不一致時に起動を遮断。無効時は独立 CLI の並列実行を許可",
+      "ko": "데스크톱과 CLI 계정이 다를 경우 실행 차단; 비활성화 시 다중 슬롯 격리 CLI 동시 실행 허용"
+    },
+    "未验证客户端新版本启动前需确认": {
+      "zh-Hant": "未驗證用戶端新版本啟動前需確認",
+      "en": "Confirm Unverified New Client Versions",
+      "ja": "未検証クライアント新バージョンの事前確認",
+      "ko": "미검증 클라이언트 새 버전 실행 전 확인 요구"
+    },
+    "客户端升级至未登记版本时弹窗确认兼容性边界": {
+      "zh-Hant": "用戶端升級至未登記版本時彈窗確認相容性邊界",
+      "en": "Prompts for confirmation before switching profiles on an newly updated client version",
+      "ja": "未登録バージョンへの更新時に互換性確認を表示します",
+      "ko": "등록되지 않은 새 버전으로 업데이트된 경우 호환성 확인을 요청합니다"
+    },
+    "自动接管外部直点 Dock 启动实例": {
+      "zh-Hant": "自動接管外部直點 Dock 啟動實例",
+      "en": "Auto-Adopt External Dock Launches",
+      "ja": "Dock 等から直接起動されたプロセスを自動保護",
+      "ko": "외부 Dock 직접 실행 인스턴스 자동 인계"
+    },
+    "从 Dock 或终端直接打开客户端时自动纳入通道与 PF 保护": {
+      "zh-Hant": "從 Dock 或終端直接打開用戶端時自動納入通道與 PF 保護",
+      "en": "Automatically supervises instances launched directly from macOS Dock or Terminal",
+      "ja": "Dock やターミナルから直接起動した際も自動的にチャネルと PF 保護下に置きます",
+      "ko": "Dock이나 터미널에서 직접 실행할 때도 자동으로 채널 및 PF 보호에 포함합니다"
+    },
+    "特权": {
+      "zh-Hant": "特權",
+      "en": "Privilege",
+      "ja": "特権",
+      "ko": "특권"
+    },
+    "防风控": {
+      "zh-Hant": "防風控",
+      "en": "Anti-Ban",
+      "ja": "リスク防止",
+      "ko": "위험 방지"
+    },
+    "独立": {
+      "zh-Hant": "獨立",
+      "en": "Independent",
+      "ja": "独立",
+      "ko": "독립"
+    },
+    "跨账号对话同步 / 导出会话…": {
+      "zh-Hant": "跨帳號對話同步 / 匯出工作階段…",
+      "en": "Cross-Account Chat Sync / Export…",
+      "ja": "アカウント間チャット同期 / エクスポート…",
+      "ko": "계정 간 대화 동기화 / 내보내기…"
+    },
+    "严格仅搬运所选对话消息载荷，绝不复制登录令牌、Cookie、环境护照或运行许可（零网络请求）。": {
+      "zh-Hant": "嚴格僅搬運所選對話訊息載荷，絕不複製登入權杖、Cookie、環境護照或執行許可（零網路請求）。",
+      "en": "Strictly transfers selected conversation message payloads only—never copies auth tokens, cookies, environment passports, or runtime permits (zero network requests).",
+      "ja": "選択した会話メッセージデータのみを厳密に転送し、認証トークン・Cookie・環境パスポート・実行許可は一切複製しません（通信ゼロ）。",
+      "ko": "선택한 대화 메시지 페이로드만 엄격하게 전달하며, 로그인 토큰·쿠키·환경 패스포트·실행 허가는 절대 복사하지 않습니다(네트워크 요청 없음)."
+    },
+    "来源槽位：": {
+      "zh-Hant": "來源槽位：",
+      "en": "Source Slot:",
+      "ja": "転送元スロット：",
+      "ko": "원본 슬롯:"
+    },
+    "目标槽位：": {
+      "zh-Hant": "目標槽位：",
+      "en": "Target Slot:",
+      "ja": "転送先スロット：",
+      "ko": "대상 슬롯:"
+    },
+    "刷新对话列表": {
+      "zh-Hant": "重新整理對話清單",
+      "en": "Refresh Conversations",
+      "ja": "会話一覧を更新",
+      "ko": "대화 목록 새로고침"
+    },
+    "正在读取本地会话快照…": {
+      "zh-Hant": "正在讀取本機對話快照…",
+      "en": "Reading local conversation snapshot…",
+      "ja": "ローカル会話スナップショットを読み込み中…",
+      "ko": "로컬 대화 스냅샷을 읽는 중…"
+    },
+    "取消全选": {
+      "zh-Hant": "取消全選",
+      "en": "Deselect All",
+      "ja": "すべて選択解除",
+      "ko": "전체 선택 해제"
+    },
+    "全选": {
+      "zh-Hant": "全選",
+      "en": "Select All",
+      "ja": "すべて選択",
+      "ko": "전체 선택"
+    },
+    "您仍可点击下方「从文件导入到目标槽位…」导入已导出的 UTF-8 JSON 会话包。": {
+      "zh-Hant": "您仍可點擊下方「從檔案匯入到目標槽位…」匯入已匯出的 UTF-8 JSON 工作階段包。",
+      "en": "You can still click \"Import from File into Slot…\" below to import an exported UTF-8 JSON conversation bundle.",
+      "ja": "下の「ファイルからスロットへインポート…」からエクスポート済みの UTF-8 JSON 会話バンドルをインポートできます。",
+      "ko": "아래의 \"파일에서 슬롯으로 가져오기…\"를 클릭하여 내보낸 UTF-8 JSON 대화 번들을 가져올 수 있습니다."
+    },
+    "我已知晓目标客户端仅支持导入本地查看副本（不承诺原生续聊），确认以查看模式导入": {
+      "zh-Hant": "我已知曉目標用戶端僅支援匯入本機檢視副本（不承諾原生續聊），確認以檢視模式匯入",
+      "en": "I understand the target client only supports local read-only copies (native continuation not guaranteed) and confirm importing in view-only mode",
+      "ja": "転送先クライアントはローカル閲覧用コピーのみ対応（ネイティブ継続チャット非保証）であることを理解し、閲覧モードでインポートします",
+      "ko": "대상 클라이언트가 로컬 열람용 사본만 지원함(네이티브 이어서 대화하기 미보장)을 이해하며 열람 모드로 가져오기를 확인합니다"
+    },
+    "导出所选会话为 JSON…": {
+      "zh-Hant": "匯出所選對話為 JSON…",
+      "en": "Export Selected as JSON…",
+      "ja": "選択した会話を JSON でエクスポート…",
+      "ko": "선택한 대화를 JSON으로 내보내기…"
+    },
+    "开启跨账号同步权限": {
+      "zh-Hant": "開啟跨帳號同步權限",
+      "en": "Enable Cross-Account Sync Policy",
+      "ja": "アカウント間同期ポリシーを有効化",
+      "ko": "계정 간 동기화 권한 활성화"
+    },
+    "02 · 公共功能与权限矩阵": {
+      "zh-Hant": "02 · 公共功能與權限矩陣",
+      "en": "02 · Public Features & Policy Matrix",
+      "ja": "02 · 共通機能・ポリシーマトリクス",
+      "ko": "02 · 공통 기능 및 권한 매트릭스"
+    },
+    "功能适用性表": {
+      "zh-Hant": "功能適用性表",
+      "en": "Feature Applicability",
+      "ja": "機能適用一覧",
+      "ko": "기능 적용성 표"
+    },
+    "返回全表对比": {
+      "zh-Hant": "返回全表對比",
+      "en": "Back to Full Matrix",
+      "ja": "全体比較へ戻る",
+      "ko": "전체 매트릭스로 돌아가기"
+    },
+    "公共功能适用性总表（由微内核按客户端能力自动计算 · 无手写支持开关）": {
+      "zh-Hant": "公共功能適用性總表（由微內核按用戶端能力自動計算 · 無手寫支援開關）",
+      "en": "Public Feature Applicability Matrix (Computed automatically by microkernel from client capabilities · No manual override switches)",
+      "ja": "共通機能適用一覧（クライアント能力に基づきマイクロカーネルが自動算出・手動切替なし）",
+      "ko": "공통 기능 적용성 총표 (클라이언트 역량에 따라 마이크로커널이 자동 계산 · 수동 지원 스위치 없음)"
+    },
+    "公共功能 ↓  Agent →": {
+      "zh-Hant": "公共功能 ↓  Agent →",
+      "en": "Public Feature ↓  Agent →",
+      "ja": "共通機能 ↓  Agent →",
+      "ko": "공통 기능 ↓  Agent →"
+    },
+    "不适用": {
+      "zh-Hant": "不適用",
+      "en": "N/A",
+      "ja": "対象外",
+      "ko": "해당 없음"
+    },
+    "交叉点由 (AgentId, PolicyId) 唯一定位：全表、单列、单行与 CLI 读写同一份稀疏配置，修改单格仅重评该列依赖目标。": {
+      "zh-Hant": "交叉點由 (AgentId, PolicyId) 唯一定位：全表、單欄、單列與 CLI 讀寫同一份稀疏設定，修改單格僅重評該欄依賴目標。",
+      "en": "Each cell is uniquely addressed by (AgentId, PolicyId): full matrix, single column, single row, and CLI share one sparse config; editing one cell re-evaluates only affected targets in that column.",
+      "ja": "各セルは (AgentId, PolicyId) で一意に特定されます。全体表・単一列・単一行・CLI が同一の疎設定を読み書きし、単一セルの変更はその列の影響対象のみを再評価します。",
+      "ko": "교차점은 (AgentId, PolicyId)로 고유하게 식별됩니다. 전체 표, 단일 열, 단일 행 및 CLI가 동일한 희소 구성을 읽고 쓰며, 단일 셀 수정 시 해당 열의 의존 대상만 재평가합니다."
+    },
+    "权限 ↓  Agent →": {
+      "zh-Hant": "權限 ↓  Agent →",
+      "en": "Policy ↓  Agent →",
+      "ja": "ポリシー ↓  Agent →",
+      "ko": "권한 ↓  Agent →"
+    },
+    "套用预设": {
+      "zh-Hant": "套用預設",
+      "en": "Apply Preset",
+      "ja": "プリセット適用",
+      "ko": "프리셋 적용"
+    },
+    "当前产品不适用此配置项": {
+      "zh-Hant": "目前產品不適用此設定項",
+      "en": "Not applicable to this product",
+      "ja": "この製品には適用されません",
+      "ko": "현재 제품에 해당하지 않는 설정입니다"
+    },
+    "关": {
+      "zh-Hant": "關",
+      "en": "Off",
+      "ja": "オフ",
+      "ko": "끔"
+    },
+    "当前模式不执行": {
+      "zh-Hant": "目前模式不執行",
+      "en": "Inactive in Current Mode",
+      "ja": "現在のモードでは非実行",
+      "ko": "현재 모드에서 실행 안 함"
+    },
+    "预设提案（确认差异后写入）：": {
+      "zh-Hant": "預設提案（確認差異後寫入）：",
+      "en": "Preset Proposal (Review diff before saving):",
+      "ja": "プリセット提案（差分確認後に保存）：",
+      "ko": "프리셋 제안 (차이 확인 후 저장):"
+    },
+    "单格原子提交 · 不影响其他列运行许可": {
+      "zh-Hant": "單格原子提交 · 不影響其他欄執行許可",
+      "en": "Atomic cell commit · Does not revoke permits of other columns",
+      "ja": "セル単位のアトミック保存・他列の実行許可に影響しません",
+      "ko": "단일 셀 원자적 커밋 · 다른 열의 실행 허가에 영향 없음"
+    },
+    "批量…": {
+      "zh-Hant": "批次…",
+      "en": "Batch…",
+      "ja": "一括…",
+      "ko": "일괄…"
+    },
+    "目标设定值：": {
+      "zh-Hant": "目標設定值：",
+      "en": "Target Value:",
+      "ja": "目標設定値：",
+      "ko": "목표 설정값:"
+    },
+    "✓ 开启": {
+      "zh-Hant": "✓ 開啟",
+      "en": "✓ Enabled",
+      "ja": "✓ 有効",
+      "ko": "✓ 켜짐"
+    },
+    "关（明确关闭）": {
+      "zh-Hant": "關（明確關閉）",
+      "en": "Off (Explicitly Disabled)",
+      "ja": "オフ（明示的に無効）",
+      "ko": "끔 (명시적 비활성화)"
+    },
+    "选择要纳入本次清单的产品列（仅锁定所选当前产品，不波及未来新增产品）：": {
+      "zh-Hant": "選擇要納入本次清單的產品欄（僅鎖定所選目前產品，不波及未來新增產品）：",
+      "en": "Select product columns for this proposal (locks selected current products only; does not affect future products):",
+      "ja": "今回の変更リストに含める製品列を選択（選択した現在の製品のみ対象・将来追加される製品には波及しません）：",
+      "ko": "이번 변경 목록에 포함할 제품 열 선택 (선택한 현재 제품만 고정하며 향후 추가될 제품에는 영향을 주지 않음):"
+    },
+    "全选产品": {
+      "zh-Hant": "全選產品",
+      "en": "Select All Products",
+      "ja": "すべての製品を選択",
+      "ko": "모든 제품 선택"
+    },
+    "预览修改清单与排除项…": {
+      "zh-Hant": "預覽修改清單與排除項…",
+      "en": "Preview Changes & Exclusions…",
+      "ja": "変更リストと除外項目をプレビュー…",
+      "ko": "변경 목록 및 제외 항목 미리보기…"
+    },
+    "所选范围内没有实际配置变化，无需写入。": {
+      "zh-Hant": "所選範圍內沒有實際設定變化，無需寫入。",
+      "en": "No actual configuration changes in the selected scope; nothing to save.",
+      "ja": "選択範囲に実際の設定変更がないため、保存は不要です。",
+      "ko": "선택한 범위에 실제 설정 변경 사항이 없어 저장할 필요가 없습니다."
+    },
+    "强退 (Force / SIGKILL) 逐项授权确认：": {
+      "zh-Hant": "強退 (Force / SIGKILL) 逐項授權確認：",
+      "en": "Per-Cell Force Kill (SIGKILL) Authorization:",
+      "ja": "強制終了 (Force / SIGKILL) 個別承認確認：",
+      "ko": "강제 종료 (Force / SIGKILL) 항목별 승인 확인:"
+    },
+    "无变更关闭": {
+      "zh-Hant": "無變更關閉",
+      "en": "Close (No Changes)",
+      "ja": "変更なしで閉じる",
+      "ko": "변경 없이 닫기"
+    },
+    "进程识别": {
+      "zh-Hant": "行程識別",
+      "en": "Process Discovery",
+      "ja": "プロセス識別",
+      "ko": "프로세스 식별"
+    },
+    "账号切换": {
+      "zh-Hant": "帳號切換",
+      "en": "Account Switching",
+      "ja": "アカウント切替",
+      "ko": "계정 전환"
+    },
+    "归档加密与事务恢复": {
+      "zh-Hant": "歸檔加密與交易復原",
+      "en": "Vault Encryption & Recovery",
+      "ja": "アーカイブ暗号化と復旧",
+      "ko": "아카이브 암호화 및 트랜잭션 복구"
+    },
+    "账号独立环境": {
+      "zh-Hant": "帳號獨立環境",
+      "en": "Per-Account Environment",
+      "ja": "アカウント別独立環境",
+      "ko": "계정별 독립 환경"
+    },
+    "跨账号对话同步": {
+      "zh-Hant": "跨帳號對話同步",
+      "en": "Cross-Account Chat Sync",
+      "ja": "アカウント間チャット同期",
+      "ko": "계정 간 대화 동기화"
+    },
+    "DNS 出口核验": {
+      "zh-Hant": "DNS 出口核驗",
+      "en": "DNS Egress Verification",
+      "ja": "DNS 出口検証",
+      "ko": "DNS 출구 검증"
+    },
+    "异常响应": {
+      "zh-Hant": "異常回應",
+      "en": "Anomaly Response",
+      "ja": "異常時レスポンス",
+      "ko": "이상 징후 대응"
+    },
+    "支持": {
+      "zh-Hant": "支援",
+      "en": "Supported",
+      "ja": "対応",
+      "ko": "지원"
+    },
+    "部分支持": {
+      "zh-Hant": "部分支援",
+      "en": "Partial",
+      "ja": "一部対応",
+      "ko": "부분 지원"
+    },
+    "不支持": {
+      "zh-Hant": "不支援",
+      "en": "Unsupported",
+      "ja": "非対応",
+      "ko": "미지원"
+    },
+    "必需": {
+      "zh-Hant": "必需",
+      "en": "Required",
+      "ja": "必須",
+      "ko": "필수"
+    },
+    "按账号核验": {
+      "zh-Hant": "按帳號核驗",
+      "en": "Verified per Account",
+      "ja": "アカウント毎に検証",
+      "ko": "계정별 검증"
+    },
+    "仅告警": {
+      "zh-Hant": "僅告警",
+      "en": "Warn Only",
+      "ja": "警告のみ",
+      "ko": "경고만"
+    },
+    "跨账号会话同步": {
+      "zh-Hant": "跨帳號會話同步",
+      "en": "Cross-Account Conversation Sync",
+      "ja": "アカウント間会話同期",
+      "ko": "계정 간 대화 동기화"
+    },
+    "功能权限": {
+      "zh-Hant": "功能權限",
+      "en": "Feature Permission",
+      "ja": "機能権限",
+      "ko": "기능 권한"
+    },
+    "允许跨账号会话同步": {
+      "zh-Hant": "允許跨帳號會話同步",
+      "en": "Allow Cross-Account Conversation Sync",
+      "ja": "アカウント間の会話同期を許可",
+      "ko": "계정 간 대화 동기화 허용"
+    },
+    "当前产品暂无已保存的归档账号": {
+      "zh-Hant": "當前產品暫無已保存的歸檔帳號",
+      "en": "No Archived Accounts Saved for Current Product",
+      "ja": "この製品には保存済みのアーカイブアカウントがありません",
+      "ko": "현재 제품에 저장된 보관 계정이 없습니다"
+    },
+    "请先在账号与切号页面保存至少两个归档账号后再配置跨账号同步关系（系统不会生成虚拟槽位）。": {
+      "zh-Hant": "請先在帳號與切號頁面保存至少兩個歸檔帳號後再配置跨帳號同步關係（系統不會生成虛擬槽位）。",
+      "en": "Save at least two archived accounts on the Accounts page before configuring cross-account sync (virtual slots are never synthesized).",
+      "ja": "アカウント画面で2つ以上のアーカイブアカウントを保存してから同期関係を設定してください（仮想スロットは生成されません）。",
+      "ko": "계정 페이지에서 최소 두 개의 보관 계정을 저장한 후 동기화 관계를 설정하세요(가상 슬롯은 생성되지 않습니다)."
+    },
+    "来源账号": {
+      "zh-Hant": "來源帳號",
+      "en": "Source Account",
+      "ja": "同期元アカウント",
+      "ko": "원본 계정"
+    },
+    "目标账号": {
+      "zh-Hant": "目標帳號",
+      "en": "Target Account",
+      "ja": "同期先アカウント",
+      "ko": "대상 계정"
+    },
+    "刷新": {
+      "zh-Hant": "重新整理",
+      "en": "Refresh",
+      "ja": "更新",
+      "ko": "새로고침"
+    },
+    "当前仅保存 1 个归档账号：可勾选对话导出本地 JSON 会话包；保存第 2 个归档账号后即可配置单向同步授权。": {
+      "zh-Hant": "當前僅保存 1 個歸檔帳號：可勾選對話匯出本機 JSON 會話包；保存第 2 個歸檔帳號後即可配置單向同步授權。",
+      "en": "Only 1 archived account is saved: you can export selected conversations to a local JSON bundle; save a 2nd archived account to configure directional sync authorization.",
+      "ja": "現在保存済みのアーカイブは1件のみです。会話のJSONエクスポートは可能ですが、単方向同期認可には2件目のアカウント保存が必要です。",
+      "ko": "현재 1개의 보관 계정만 저장되어 있습니다. 선택한 대화를 로컬 JSON으로 내보낼 수 있으며, 두 번째 계정을 저장하면 단방향 동기화 권한을 설정할 수 있습니다."
+    },
+    "来源账号与目标账号不能相同，请选择两个不同的已保存账号。": {
+      "zh-Hant": "來源帳號與目標帳號不能相同，請選擇兩個不同的已保存帳號。",
+      "en": "Source and target accounts cannot be identical; select two distinct saved accounts.",
+      "ja": "同期元と同期先に同じアカウントは指定できません。異なる保存済みアカウントを選択してください。",
+      "ko": "원본 계정과 대상 계정은 같을 수 없습니다. 서로 다른 저장된 계정을 선택하세요."
+    },
+    "触发方式": {
+      "zh-Hant": "觸發方式",
+      "en": "Trigger Mode",
+      "ja": "トリガー方式",
+      "ko": "트리거 방식"
+    },
+    "允许手动同步": {
+      "zh-Hant": "允許手動同步",
+      "en": "Allow Manual Sync",
+      "ja": "手動同期を許可",
+      "ko": "수동 동기화 허용"
+    },
+    "切换到目标账号后自动同步": {
+      "zh-Hant": "切換到目標帳號後自動同步",
+      "en": "Auto-Sync After Switching to Target Account",
+      "ja": "対象アカウントへの切替後に自動同期",
+      "ko": "대상 계정으로 전환 후 자동 동기화"
+    },
+    "已知晓目标仅支持查看对话副本（不承诺原生续聊），确认允许查看模式写入": {
+      "zh-Hant": "已知曉目標僅支援查看對話副本（不承諾原生續聊），確認允許查看模式寫入",
+      "en": "I understand the target only supports viewing conversation copies (native continuation not promised) and confirm view-only write",
+      "ja": "同期先が閲覧用コピーのみ対応（ネイティブ継続保証なし）であることを理解し、閲覧モード書込を許可します",
+      "ko": "대상이 대화 사본 열람만 지원함(네이티브 이어하기 미보장)을 이해하며 열람 모드 쓰기를 확인합니다"
+    },
+    "正在从 Rust 服务核验本地会话与授权状态…": {
+      "zh-Hant": "正在從 Rust 服務核驗本機會話與授權狀態…",
+      "en": "Verifying local conversations and authorization state via Rust service…",
+      "ja": "Rust サービスからローカル会話と認可状態を検証中…",
+      "ko": "Rust 서비스에서 로컬 대화 및 권한 상태를 검증하는 중…"
+    },
+    "全选当前列表": {
+      "zh-Hant": "全選當前列表",
+      "en": "Select All in List",
+      "ja": "現在のリストを全選択",
+      "ko": "현재 목록 전체 선택"
+    },
+    "目标能力：": {
+      "zh-Hant": "目標能力：",
+      "en": "Target Capability:",
+      "ja": "対象機能：",
+      "ko": "대상 기능:"
+    },
+    "授权状态：": {
+      "zh-Hant": "授權狀態：",
+      "en": "Authorization Status:",
+      "ja": "認可状態：",
+      "ko": "권한 상태:"
+    },
+    "最近执行：": {
+      "zh-Hant": "最近執行：",
+      "en": "Last Execution:",
+      "ja": "最終実行：",
+      "ko": "최근 실행:"
+    },
+    "差异预览（只读核验，尚未写入目标账号）：": {
+      "zh-Hant": "差異預覽（唯讀核驗，尚未寫入目標帳號）：",
+      "en": "Diff Preview (read-only check, not yet written to target account):",
+      "ja": "差分プレビュー（読み取り専用検証、同期先には未書込）：",
+      "ko": "차이 미리보기(읽기 전용 검증, 대상 계정에 아직 기록되지 않음):"
+    },
+    "导出会话": {
+      "zh-Hant": "匯出會話",
+      "en": "Export Conversations",
+      "ja": "会話をエクスポート",
+      "ko": "대화 내보내기"
+    },
+    "导入文件": {
+      "zh-Hant": "匯入檔案",
+      "en": "Import File",
+      "ja": "ファイルをインポート",
+      "ko": "파일 가져오기"
+    },
+    "预览差异": {
+      "zh-Hant": "預覽差異",
+      "en": "Preview Diff",
+      "ja": "差分をプレビュー",
+      "ko": "차이 미리보기"
+    },
+    "保存授权": {
+      "zh-Hant": "保存授權",
+      "en": "Save Authorization",
+      "ja": "認可を保存",
+      "ko": "권한 저장"
+    },
+    "撤销授权": {
+      "zh-Hant": "撤銷授權",
+      "en": "Revoke Authorization",
+      "ja": "認可を取消",
+      "ko": "권한 철회"
+    },
+    "立即同步": {
+      "zh-Hant": "立即同步",
+      "en": "Sync Now",
+      "ja": "今すぐ同期",
+      "ko": "지금 동기화"
+    },
+    "产品矩阵：已开启": {
+      "zh-Hant": "產品矩陣：已開啟",
+      "en": "Product Matrix: Enabled",
+      "ja": "製品マトリクス：有効",
+      "ko": "제품 매트릭스: 켜짐"
+    },
+    "产品矩阵：已关闭（仍可导出会话）": {
+      "zh-Hant": "產品矩陣：已關閉（仍可匯出會話）",
+      "en": "Product Matrix: Disabled (Export Still Available)",
+      "ja": "製品マトリクス：無効（エクスポートは可能）",
+      "ko": "제품 매트릭스: 꺼짐(대화 내보내기는 가능)"
+    },
+    "已冻结（涉及解绑或身份变更）": {
+      "zh-Hant": "已凍結（涉及解綁或身份變更）",
+      "en": "Frozen (Account Unbound or Identity Changed)",
+      "ja": "凍結済み（解除またはID変更）",
+      "ko": "동결됨(연결 해제 또는 신원 변경)"
+    },
+    "已撤销": {
+      "zh-Hant": "已撤銷",
+      "en": "Revoked",
+      "ja": "取消済み",
+      "ko": "철회됨"
+    },
+    "待配置确认": {
+      "zh-Hant": "待配置確認",
+      "en": "Unconfigured",
+      "ja": "未設定",
+      "ko": "설정 대기"
+    },
+    "待读取核验": {
+      "zh-Hant": "待讀取核驗",
+      "en": "Pending Verification",
+      "ja": "検証待ち",
+      "ko": "검증 대기"
+    },
+    "暂无该方向的同步执行记录": {
+      "zh-Hant": "暫無該方向的同步執行記錄",
+      "en": "No sync execution history for this direction",
+      "ja": "この方向の同期実行履歴はありません",
+      "ko": "이 방향의 동기화 실행 기록이 없습니다"
+    },
+    "待核验（请先加载已保存的目标账号）": {
+      "zh-Hant": "待核驗（請先載入已保存的目標帳號）",
+      "en": "Pending Verification (Load a saved target account first)",
+      "ja": "検証待ち（保存済みの対象アカウントを読み込んでください）",
+      "ko": "검증 대기(저장된 대상 계정을 먼저 불러오세요)"
+    },
+    "切号后自动同步": {
+      "zh-Hant": "切號後自動同步",
+      "en": "Auto-sync after switching",
+      "ja": "切り替え後に自動同期",
+      "ko": "전환 후 자동 동기화"
+    },
+    "全选手动": {
+      "zh-Hant": "全選手動",
+      "en": "Select all manual",
+      "ja": "手動をすべて選択",
+      "ko": "수동 모두 선택"
+    },
+    "清空手动": {
+      "zh-Hant": "清空手動",
+      "en": "Clear manual",
+      "ja": "手動をクリア",
+      "ko": "수동 지우기"
+    },
+    "全选自动": {
+      "zh-Hant": "全選自動",
+      "en": "Select all auto",
+      "ja": "自動をすべて選択",
+      "ko": "자동 모두 선택"
+    },
+    "清空自动": {
+      "zh-Hant": "清空自動",
+      "en": "Clear auto",
+      "ja": "自動をクリア",
+      "ko": "자동 지우기"
+    },
+    "全选导出": {
+      "zh-Hant": "全選匯出",
+      "en": "Select all export",
+      "ja": "エクスポートをすべて選択",
+      "ko": "내보내기 모두 선택"
+    },
+    "清空导出": {
+      "zh-Hant": "清空匯出",
+      "en": "Clear export",
+      "ja": "エクスポートをクリア",
+      "ko": "내보내기 지우기"
+    },
+    "指定对话": {
+      "zh-Hant": "指定對話",
+      "en": "Selected conversations",
+      "ja": "指定した会話",
+      "ko": "지정한 대화"
+    },
+    "手动同步": {
+      "zh-Hant": "手動同步",
+      "en": "Manual sync",
+      "ja": "手動同期",
+      "ko": "수동 동기화"
+    },
+    "切号自动": {
+      "zh-Hant": "切號自動",
+      "en": "Auto on switch",
+      "ja": "切替時に自動",
+      "ko": "전환 시 자동"
+    },
+    "文件导出": {
+      "zh-Hant": "檔案匯出",
+      "en": "File export",
+      "ja": "ファイル書き出し",
+      "ko": "파일 내보내기"
+    },
+    "预览单次同步": {
+      "zh-Hant": "預覽單次同步",
+      "en": "Preview one-time sync",
+      "ja": "1 回限りの同期をプレビュー",
+      "ko": "일회성 동기화 미리 보기"
+    },
+    "确认单次同步": {
+      "zh-Hant": "確認單次同步",
+      "en": "Confirm one-time sync",
+      "ja": "1 回限りの同期を確定",
+      "ko": "일회성 동기화 확인"
+    },
+    "当前仅保存 1 个归档账号：可在导出列勾选对话导出本地 JSON 会话包；保存第 2 个归档账号后即可配置单向同步授权。": {
+      "zh-Hant": "目前僅儲存 1 個歸檔帳號：可在匯出欄勾選對話匯出本機 JSON 會話包；儲存第 2 個歸檔帳號後即可設定單向同步授權。",
+      "en": "Only 1 archived account is saved: tick conversations in the Export column to export a local JSON bundle. Save a second archived account to configure one-way sync authorization.",
+      "ja": "保存済みのアーカイブアカウントは 1 件のみです。エクスポート列で会話を選ぶとローカル JSON パッケージとして書き出せます。2 件目を保存すると一方向の同期許可を設定できます。",
+      "ko": "저장된 보관 계정이 1개뿐입니다. 내보내기 열에서 대화를 선택하면 로컬 JSON 패키지로 내보낼 수 있으며, 두 번째 보관 계정을 저장하면 단방향 동기화 권한을 설정할 수 있습니다."
     }
   },
   "templates": [
@@ -43781,6 +44633,319 @@
       "en": "No running {0} processes (sampling pending check)",
       "ja": "実行中の {0} プロセスはありません（サンプリング確認待ち）",
       "ko": "실행 중인 {0} 프로세스 없음 (샘플링 확인 대기)",
+      "swift_interp": true
+    },
+    {
+      "zh": "删除 / 解绑 Antigravity 槽位 {0}？",
+      "zh-Hant": "刪除 / 解綁 Antigravity 槽位 {0}？",
+      "en": "Delete / Unbind Antigravity Slot {0}?",
+      "ja": "Antigravity スロット {0} を削除 / 解除しますか？",
+      "ko": "Antigravity 슬롯 {0}을(를) 삭제 / 해제하시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "删除 / 解绑 {0} 槽位 {1}？",
+      "zh-Hant": "刪除 / 解綁 {0} 槽位 {1}？",
+      "en": "Delete / Unbind {0} Slot {1}?",
+      "ja": "{0} スロット {1} を削除 / 解除しますか？",
+      "ko": "{0} 슬롯 {1}을(를) 삭제 / 해제하시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "确认删除并清空槽位 {0}",
+      "zh-Hant": "確認刪除並清空槽位 {0}",
+      "en": "Delete & Clear Slot {0}",
+      "ja": "スロット {0} を削除してクリア",
+      "ko": "슬롯 {0} 삭제 및 비우기 확인",
+      "swift_interp": true
+    },
+    {
+      "zh": "仅新增至空闲槽位 {0}，按需自动扩展，不会覆盖已有账号",
+      "zh-Hant": "僅新增至空閒槽位 {0}，按需自動擴展，不會覆蓋已有帳號",
+      "en": "Adds to free Slot {0} only; auto-expands on demand without overwriting existing accounts",
+      "ja": "空きスロット {0} にのみ追加（自動拡張・既存アカウント上書きなし）",
+      "ko": "빈 슬롯 {0}에만 추가하며 필요 시 자동 확장되고 기존 계정을 덮어쓰지 않음",
+      "swift_interp": true
+    },
+    {
+      "zh": "将清除槽位 {0} 已保存的加密凭据快照、独立浏览器缓存与专属 IP/环境绑定，槽位卡片将立即从列表移除。",
+      "zh-Hant": "將清除槽位 {0} 已儲存的加密憑據快照、獨立瀏覽器快取與專屬 IP/環境綁定，槽位卡片將立即從列表移除。",
+      "en": "Clears Slot {0}'s encrypted credential snapshot, isolated browser cache, and Environment Passport binding, immediately removing the slot card from the list.",
+      "ja": "スロット {0} の暗号化スナップショット、独立ブラウザキャッシュ、専用環境パスポート紐付けを消去し、一覧から即座に削除します。",
+      "ko": "슬롯 {0}의 암호화된 자격 증명 스냅샷, 격리 브라우저 캐시 및 전용 IP/환경 바인딩을 지우고 목록에서 카드를 즉시 제거합니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "勾选即自动同步保存，仅作用于 {0}，绝不连坐影响其他 AI 软件。",
+      "zh-Hant": "勾選即自動同步儲存，僅作用於 {0}，絕不連坐影響其他 AI 軟體。",
+      "en": "Changes save automatically and apply exclusively to {0} without affecting other AI apps.",
+      "ja": "チェックすると自動保存され、{0} のみに適用されます（他の AI アプリには影響しません）。",
+      "ko": "체크 시 자동 저장되며 다른 AI 앱에 영향을 주지 않고 {0}에만 독립 적용됩니다.",
+      "swift_interp": true
+    },
+    {
+      "zh": "{0} 专属特权与切号隔离（勾选生效 ✓）",
+      "zh-Hant": "{0} 專屬特權與切號隔離（勾選生效 ✓）",
+      "en": "{0} Privileges & Switch Isolation (Check to Enable ✓)",
+      "ja": "{0} 専用特権と切替隔離（チェックで有効 ✓）",
+      "ko": "{0} 전용 특권 및 전환 격리 (체크하여 활성화 ✓)",
+      "swift_interp": true
+    },
+    {
+      "zh": "{0} 启动前网络与防漏门禁（独立勾选 · 零连坐 ✓）",
+      "zh-Hant": "{0} 啟動前網路與防漏門禁（獨立勾選 · 零連坐 ✓）",
+      "en": "{0} Pre-Launch Network & Leak Gates (Independent ✓)",
+      "ja": "{0} 起動前ネットワーク・漏洩防止ゲート（独立設定 ✓）",
+      "ko": "{0} 실행 전 네트워크 및 유출 방지 게이트 (독립 체크 ✓)",
+      "swift_interp": true
+    },
+    {
+      "zh": "{0} 跨账号对话同步已授权开启：支持选择指定对话定向同步 (A → B) 或导出纯净 JSON 会话包",
+      "zh-Hant": "{0} 跨帳號對話同步已授權開啟：支援選擇指定對話定向同步 (A → B) 或匯出純淨 JSON 工作階段包",
+      "en": "{0} Cross-account chat sync is enabled: select conversations for directed sync (A → B) or export clean JSON bundles",
+      "ja": "{0} アカウント間チャット同期が有効：指定した会話の方向付き同期 (A → B) または純粋な JSON バンドルのエクスポートに対応",
+      "ko": "{0} 계정 간 대화 동기화 활성화됨: 지정 대화를 선택해 방향성 동기화(A → B)하거나 순수 JSON 번들로 내보낼 수 있습니다"
+    },
+    {
+      "zh": "{0} 跨账号对话同步当前默认关闭：随时可独立导出会话文件，或开启同产品定向对话同步",
+      "zh-Hant": "{0} 跨帳號對話同步目前預設關閉：隨時可獨立匯出工作階段檔案，或開啟同產品定向對話同步",
+      "en": "{0} Cross-account chat sync is off by default: you can export conversation files anytime, or enable same-product directed sync",
+      "ja": "{0} アカウント間チャット同期は既定でオフです：いつでも会話ファイルを個別エクスポート、または同一製品内の同期を有効化できます",
+      "ko": "{0} 계정 간 대화 동기화가 기본 꺼짐 상태입니다: 언제든지 대화 파일을 개별 내보내거나 동일 제품 내 방향성 동기화를 켤 수 있습니다"
+    },
+    {
+      "zh": "{0} · 跨账号对话同步与独立导出",
+      "zh-Hant": "{0} · 跨帳號對話同步與獨立匯出",
+      "en": "{0} · Cross-Account Chat Sync & Export",
+      "ja": "{0} · アカウント間チャット同期と個別エクスポート",
+      "ko": "{0} · 계정 간 대화 동기화 및 개별 내보내기"
+    },
+    {
+      "zh": "目标客户端续聊能力核验：{0}",
+      "zh-Hant": "目標用戶端續聊能力核驗：{0}",
+      "en": "Target Client Continuation Capability: {0}",
+      "ja": "転送先クライアントの継続チャット能力検証：{0}",
+      "ko": "대상 클라이언트 이어서 대화하기 역량 검증: {0}"
+    },
+    {
+      "zh": "选择要同步或导出的对话（已选 {0} / {1} 段）：",
+      "zh-Hant": "選擇要同步或匯出的對話（已選 {0} / {1} 段）：",
+      "en": "Select conversations to sync or export ({0} / {1} selected):",
+      "ja": "同期またはエクスポートする会話を選択（{0} / {1} 件選択中）：",
+      "ko": "동기화하거나 내보낼 대화 선택 ({0} / {1}개 선택됨):"
+    },
+    {
+      "zh": "{0} 条消息",
+      "zh-Hant": "{0} 則訊息",
+      "en": "{0} messages",
+      "ja": "{0} 件のメッセージ",
+      "ko": "메시지 {0}개"
+    },
+    {
+      "zh": "从文件导入到槽位 {0}…",
+      "zh-Hant": "從檔案匯入到槽位 {0}…",
+      "en": "Import from File into Slot {0}…",
+      "ja": "ファイルからスロット {0} へインポート…",
+      "ko": "파일에서 슬롯 {0}(으)로 가져오기…"
+    },
+    {
+      "zh": "定向同步 {0} → {1} ({2})",
+      "zh-Hant": "定向同步 {0} → {1} ({2})",
+      "en": "Sync {0} → {1} ({2})",
+      "ja": "方向付き同期 {0} → {1} ({2})",
+      "ko": "방향성 동기화 {0} → {1} ({2})"
+    },
+    {
+      "zh": "目录版本 {0}",
+      "zh-Hant": "目錄版本 {0}",
+      "en": "Catalog {0}",
+      "ja": "カタログ版 {0}",
+      "ko": "카탈로그 버전 {0}"
+    },
+    {
+      "zh": "整行批量编辑：选择多个产品统一设置 {0}",
+      "zh-Hant": "整列批次編輯：選擇多個產品統一設定 {0}",
+      "en": "Batch edit row: set {0} across selected products",
+      "ja": "行一括編集：複数製品を選択して {0} を一括設定",
+      "ko": "행 일괄 편집: 여러 제품을 선택해 {0} 일괄 설정"
+    },
+    {
+      "zh": "切换至 {0} 单列详情视图",
+      "zh-Hant": "切換至 {0} 單欄詳情檢視",
+      "en": "Switch to {0} single-column view",
+      "ja": "{0} の単一列詳細ビューへ切替",
+      "ko": "{0} 단일 열 상세 보기로 전환"
+    },
+    {
+      "zh": "保留原值: {0}",
+      "zh-Hant": "保留原值: {0}",
+      "en": "Retained value: {0}",
+      "ja": "元の値を保持: {0}",
+      "ko": "기존 값 유지: {0}"
+    },
+    {
+      "zh": "整行批量设置 {0}",
+      "zh-Hant": "整列批次設定 {0}",
+      "en": "Batch set row {0}",
+      "ja": "{0} を行一括設定",
+      "ko": "{0} 행 일괄 설정"
+    },
+    {
+      "zh": "{0} 运行期异常响应档位",
+      "zh-Hant": "{0} 執行期異常回應檔位",
+      "en": "{0} Runtime Anomaly Response",
+      "ja": "{0} 実行時異常レスポンス段階",
+      "ko": "{0} 런타임 이상 징후 대응 단계"
+    },
+    {
+      "zh": "整行批量编辑 · {0}",
+      "zh-Hant": "整列批次編輯 · {0}",
+      "en": "Row Batch Edit · {0}",
+      "ja": "行一括編集 · {0}",
+      "ko": "행 일괄 편집 · {0}"
+    },
+    {
+      "zh": "当前: {0}",
+      "zh-Hant": "目前: {0}",
+      "en": "Current: {0}",
+      "ja": "現在: {0}",
+      "ko": "현재: {0}"
+    },
+    {
+      "zh": "注意：本次提案将关闭或放宽 {0} 项现有保护要求，请逐项核对。",
+      "zh-Hant": "注意：本次提案將關閉或放寬 {0} 項現有保護要求，請逐項核對。",
+      "en": "Notice: This proposal disables or relaxes {0} active protection rule(s). Please verify each item.",
+      "ja": "注意：この提案は既存の保護要件を {0} 件無効化または緩和します。各項目を確認してください。",
+      "ko": "주의: 이번 제안은 기존 보호 요구사항 {0}개를 끄거나 완화합니다. 항목별로 확인해 주세요."
+    },
+    {
+      "zh": "将写入的交叉点变更（共 {0} 项）：",
+      "zh-Hant": "將寫入的交叉點變更（共 {0} 項）：",
+      "en": "Matrix cell changes to commit ({0} total):",
+      "ja": "保存されるセル変更（計 {0} 件）：",
+      "ko": "커밋할 교차점 변경 사항 (총 {0}개):"
+    },
+    {
+      "zh": "我确认在异常触发时对 {0} 立即执行强制结束（可能丢失未保存内容）",
+      "zh-Hant": "我確認在異常觸發時對 {0} 立即執行強制結束（可能遺失未儲存內容）",
+      "en": "I confirm immediate force-termination (SIGKILL) for {0} on anomaly (may lose unsaved work)",
+      "ja": "異常検知時に {0} を即時強制終了（未保存データが失われる可能性あり）することを承認します",
+      "ko": "이상 징후 발생 시 {0}을(를) 즉시 강제 종료함(저장되지 않은 내용 손실 가능)을 확인합니다"
+    },
+    {
+      "zh": "不适用或不支持的排除项（共 {0} 项，提交时保持原状）：",
+      "zh-Hant": "不適用或不支援的排除項（共 {0} 項，提交時保持原狀）：",
+      "en": "Excluded N/A or unsupported items ({0} total, left unchanged on commit):",
+      "ja": "対象外または非対応の除外項目（計 {0} 件・保存時は変更されません）：",
+      "ko": "해당 없음 또는 미지원 제외 항목 (총 {0}개, 커밋 시 기존 상태 유지):"
+    },
+    {
+      "zh": "未覆盖并保留原值的独立权限行：{0}",
+      "zh-Hant": "未覆蓋並保留原值的獨立權限列：{0}",
+      "en": "Uncovered independent policy rows retaining existing values: {0}",
+      "ja": "対象外のため現在値を維持する独立ポリシー行：{0}",
+      "ko": "포함되지 않아 기존 값을 유지하는 독립 권한 행: {0}"
+    },
+    {
+      "zh": "确认原子提交 ({0} 项)",
+      "zh-Hant": "確認原子提交 ({0} 項)",
+      "en": "Confirm Atomic Commit ({0})",
+      "ja": "アトミック保存を確定 ({0} 件)",
+      "ko": "원자적 커밋 확인 ({0}개)"
+    },
+    {
+      "zh": "切号后自动增量同步此方向（当从槽位 {0} 切到槽位 {1} 时自动增量同步所选对话）",
+      "zh-Hant": "切號後自動增量同步此方向（當從槽位 {0} 切到槽位 {1} 時自動增量同步所選對話）",
+      "en": "Auto-sync incrementally after switch (syncs selected chats automatically when switching from Slot {0} to Slot {1})",
+      "ja": "アカウント切替後にこの方向を自動増分同期（スロット {0} からスロット {1} への切替時に選択した会話を自動同期）",
+      "ko": "계정 전환 후 이 방향 자동 증분 동기화 (슬롯 {0}에서 슬롯 {1}(으)로 전환할 때 선택한 대화 자동 동기화)"
+    },
+    {
+      "zh": "当前产品：{0} · 四层独立授权（功能权限 / 单向关系 / 指定对话 / 触发方式）· 零凭据复制",
+      "zh-Hant": "當前產品：{0} · 四層獨立授權（功能權限 / 單向關係 / 指定對話 / 觸發方式）· 零憑據複製",
+      "en": "Current Product: {0} · 4-Layer Independent Authorization (Feature / Unidirectional / Selected Chats / Trigger) · Zero Credentials Copied",
+      "ja": "現在の製品：{0} · 4層独立認可（機能権限 / 単方向関係 / 指定会話 / トリガー）· 認証情報コピーなし",
+      "ko": "현재 제품: {0} · 4단계 독립 권한(기능 권한 / 단방향 관계 / 지정 대화 / 트리거) · 자격 증명 복사 없음",
+      "swift_interp": true
+    },
+    {
+      "zh": "允许此方向同步（仅授权 {0} → {1}，绝不反向或传递授权）",
+      "zh-Hant": "允許此方向同步（僅授權 {0} → {1}，絕不反向或傳遞授權）",
+      "en": "Allow Sync in This Direction (Authorizes {0} → {1} only; never reverse or transitive)",
+      "ja": "この方向の同期を許可（{0} → {1} のみ認可、逆方向や推移的認可はしません）",
+      "ko": "이 방향 동기화 허용({0} → {1}만 승인하며 역방향 또는 전이 승인 안 함)",
+      "swift_interp": true
+    },
+    {
+      "zh": "同步内容（已选 {0} / {1} 段指定对话）：",
+      "zh-Hant": "同步內容（已選 {0} / {1} 段指定對話）：",
+      "en": "Sync Scope ({0} / {1} conversations selected):",
+      "ja": "同期対象（{0} / {1} 件の指定会話を選択中）：",
+      "ko": "동기화 범위({0} / {1}개 지정 대화 선택됨):",
+      "swift_interp": true
+    },
+    {
+      "zh": "来源槽位 {0} 暂无已验证归属的本地对话记录",
+      "zh-Hant": "來源槽位 {0} 暫無已驗證歸屬的本機對話記錄",
+      "en": "Source slot {0} has no local conversations with verified archive ownership",
+      "ja": "同期元スロット {0} に所有権確認済みのローカル会話記録はありません",
+      "ko": "원본 슬롯 {0}에 소유권이 확인된 로컬 대화 기록이 없습니다",
+      "swift_interp": true
+    },
+    {
+      "zh": "已保存（修订 v{0}）",
+      "zh-Hant": "已保存（修訂 v{0}）",
+      "en": "Saved (Revision v{0})",
+      "ja": "保存済み（リビジョン v{0}）",
+      "ko": "저장됨(리비전 v{0})",
+      "swift_interp": true
+    },
+    {
+      "zh": "当前产品：{0} · 四层独立授权（功能权限 / 单向关系 / 手动与自动独立对话范围 / 触发方式）· 零凭据复制",
+      "zh-Hant": "目前產品：{0} · 四層獨立授權（功能權限 / 單向關係 / 手動與自動獨立對話範圍 / 觸發方式）· 零憑據複製",
+      "en": "Current product: {0} · Four independent authorization layers (feature permission / one-way relation / separate manual and auto conversation scopes / trigger) · No credentials copied",
+      "ja": "現在の製品：{0} · 4 層の独立した許可（機能許可 / 一方向の関係 / 手動と自動で別々の会話範囲 / トリガー）· 認証情報はコピーしません",
+      "ko": "현재 제품: {0} · 4단계 독립 권한(기능 권한 / 단방향 관계 / 수동·자동 별도 대화 범위 / 트리거) · 자격 증명 복사 없음",
+      "swift_interp": true
+    },
+    {
+      "zh": "允许 {0} → {1} 同步（单向绑定稳定归档身份，不反向或传递授权）",
+      "zh-Hant": "允許 {0} → {1} 同步（單向綁定穩定歸檔身分，不反向或傳遞授權）",
+      "en": "Allow {0} → {1} sync (one-way, bound to stable archive identities; never reversed or transitive)",
+      "ja": "{0} → {1} の同期を許可（安定したアーカイブ ID に一方向で紐付け、逆方向や連鎖の許可はしません）",
+      "ko": "{0} → {1} 동기화 허용(안정적인 보관 ID에 단방향으로 연결되며 역방향이나 전이 권한은 없음)",
+      "swift_interp": true
+    },
+    {
+      "zh": "对话授权与导出（手动 {0} · 自动 {1} · 导出 {2} / 共 {3} 段）",
+      "zh-Hant": "對話授權與匯出（手動 {0} · 自動 {1} · 匯出 {2} / 共 {3} 段）",
+      "en": "Conversation authorization & export (manual {0} · auto {1} · export {2} / {3} total)",
+      "ja": "会話の許可とエクスポート（手動 {0} · 自動 {1} · エクスポート {2} / 全 {3} 件）",
+      "ko": "대화 권한 및 내보내기(수동 {0} · 자동 {1} · 내보내기 {2} / 총 {3}개)",
+      "swift_interp": true
+    },
+    {
+      "zh": "解除 Antigravity 槽位 {0} 专属环境绑定？",
+      "zh-Hant": "解除 Antigravity 槽位 {0} 專屬環境綁定？",
+      "en": "Unbind dedicated environment for Antigravity slot {0}?",
+      "ja": "Antigravity スロット {0} の専用環境の紐付けを解除しますか？",
+      "ko": "Antigravity 슬롯 {0}의 전용 환경 연결을 해제하시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "解除 {0} 槽位 {1} 专属环境绑定？",
+      "zh-Hant": "解除 {0} 槽位 {1} 專屬環境綁定？",
+      "en": "Unbind dedicated environment for {0} slot {1}?",
+      "ja": "{0} スロット {1} の専用環境の紐付けを解除しますか？",
+      "ko": "{0} 슬롯 {1}의 전용 환경 연결을 해제하시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "重置 Claude 槽位 {0} 的独立 CLI 登录态？",
+      "zh-Hant": "重設 Claude 槽位 {0} 的獨立 CLI 登入態？",
+      "en": "Reset isolated CLI sign-in for Claude slot {0}?",
+      "ja": "Claude スロット {0} の独立 CLI ログイン状態をリセットしますか？",
+      "ko": "Claude 슬롯 {0}의 독립 CLI 로그인 상태를 초기화하시겠습니까?",
       "swift_interp": true
     }
   ]

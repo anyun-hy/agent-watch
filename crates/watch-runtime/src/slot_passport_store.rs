@@ -19,8 +19,8 @@ use agent_watch_core::{
     region::locale_for,
     slot_passport::{
         canonical_city, evaluate_slot_passport_with_siblings, ipv4_or_v6_prefixes, normalize_asn,
-        validate_no_siblings_collision, LiveSlotObservation, SlotEnvironmentPassport, SlotIpPolicy,
-        SlotPassportVerdict,
+        validate_no_siblings_collision, EnvironmentVerificationState, LiveSlotObservation,
+        SlotEnvironmentPassport, SlotIpPolicy, SlotPassportBlocker, SlotPassportVerdict,
     },
     vpn_profile::VpnSourceMode,
 };
@@ -33,6 +33,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 struct SlotBindingsDoc {
     schema: u32,
     bindings: BTreeMap<String, SlotEnvironmentPassport>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    retired_binding_revisions: BTreeMap<String, u64>,
     #[serde(skip)]
     read_degraded: bool,
 }
@@ -44,61 +46,37 @@ fn legacy_store_path(store: &StateStore) -> PathBuf {
 }
 
 fn normalize_product(raw: &str) -> Result<&'static str> {
-    match raw.trim() {
-        "claude" => Ok("claude"),
-        "chatgpt" | "openai" => Ok("chatgpt"),
-        "antigravity" => Ok("antigravity"),
-        _ => Err(CoreError::new(
-            "invalid_product",
-            "产品标识必须为 claude、chatgpt 或 antigravity",
-        )),
-    }
-}
-
-fn normalize_slot(raw: &str) -> Result<&'static str> {
-    match raw.trim() {
-        "A" => Ok("A"),
-        "B" => Ok("B"),
-        "C" => Ok("C"),
-        "D" => Ok("D"),
-        _ => Err(CoreError::new("invalid_account", "账号槽位必须为 A、B、C 或 D")),
-    }
+    agent_watch_core::agent_registry::lookup_agent_manifest(raw)
+        .map(|m| m.id)
+        .ok_or_else(|| {
+            CoreError::new(
+                "invalid_product",
+                "产品标识无效，未在 AgentManifest 注册表中登记",
+            )
+        })
 }
 
 fn normalize_slot_for_product<'a>(prod: &str, raw: &'a str) -> Result<&'a str> {
     let trimmed = raw.trim();
-    if prod == "antigravity" {
-        if !trimmed.is_empty()
-            && trimmed.len() <= 128
-            && trimmed
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        {
-            Ok(trimmed)
-        } else {
-            Err(CoreError::new("invalid_account", "Antigravity 账号标识无效"))
-        }
+    if crate::account_engine::UnifiedSlotEngine::adapter_for(prod)?.valid_slot_reference(trimmed) {
+        Ok(trimmed)
     } else {
-        normalize_slot(trimmed)
+        Err(CoreError::new("invalid_account", "账号槽位标识无效"))
     }
 }
 
 fn sibling_slots_for_doc(doc: &SlotBindingsDoc, prod: &str, slot: &str) -> Vec<String> {
-    if prod == "antigravity" {
-        let prefix = format!("{prod}:");
-        doc.bindings
-            .keys()
-            .filter_map(|k| k.strip_prefix(&prefix))
-            .filter(|&s| s != slot)
-            .map(str::to_owned)
-            .collect()
-    } else {
-        agent_watch_core::account::ACCOUNT_SLOTS
-            .into_iter()
-            .filter(|&s| s != slot)
-            .map(str::to_owned)
-            .collect()
-    }
+    let prefix = format!("{prod}:");
+    let mut out: Vec<String> = doc
+        .bindings
+        .keys()
+        .filter_map(|k| k.strip_prefix(&prefix))
+        .filter(|&s| s != slot)
+        .map(str::to_owned)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 fn key_for(product: &str, slot: &str) -> String {
@@ -140,8 +118,8 @@ fn load_doc(store: &StateStore) -> SlotBindingsDoc {
             // Preserve the unreadable encrypted blob; mark degraded so callers cannot wipe it.
             return SlotBindingsDoc {
                 schema: 1,
-                bindings: BTreeMap::new(),
                 read_degraded: true,
+                ..Default::default()
             };
         }
     }
@@ -158,9 +136,169 @@ fn load_doc(store: &StateStore) -> SlotBindingsDoc {
     }
     SlotBindingsDoc {
         schema: 1,
-        bindings: BTreeMap::new(),
-        read_degraded: false,
+        ..Default::default()
     }
+}
+
+/// Explicit 6-state account environment binding & resolution classification (§8.2, R20–R22).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SlotEnvironmentBindingState {
+    /// Slot has no dedicated environment binding; follows global environment.
+    FollowGlobal,
+    /// Slot has a verified dedicated environment bound to the live `ArchiveId`.
+    DedicatedConfigured(Box<SlotEnvironmentPassport>),
+    /// Dedicated environment exists and matches live `ArchiveId`, but live network/host does not satisfy it.
+    DedicatedMismatch {
+        passport: Box<SlotEnvironmentPassport>,
+        summary: String,
+    },
+    /// Environment vault (`slot-bindings-v1`) failed decryption or integrity check; pause admission!
+    EnvironmentReadFailed(String),
+    /// Archive index `index-v2` could not be read or slot holds an account whose `ArchiveId` cannot be confirmed; pause admission!
+    ArchiveIdentityUnconfirmed(String),
+    /// Historical passport was bound to a retired `ArchiveId` (`old_arc != new_arc` or slot unbound); quarantined.
+    HistoricalBindingQuarantined {
+        passport_archive_id: String,
+        live_archive_id: Option<String>,
+    },
+}
+
+impl SlotEnvironmentBindingState {
+    pub const fn status_code(&self) -> &'static str {
+        match self {
+            Self::FollowGlobal => "follow_global",
+            Self::DedicatedConfigured(_) => "dedicated_configured",
+            Self::DedicatedMismatch { .. } => "dedicated_mismatch",
+            Self::EnvironmentReadFailed(_) => "environment_read_failed",
+            Self::ArchiveIdentityUnconfirmed(_) => "archive_identity_unconfirmed",
+            Self::HistoricalBindingQuarantined { .. } => "historical_binding_quarantined",
+        }
+    }
+}
+
+fn load_doc_strict(store: &StateStore) -> Result<SlotBindingsDoc> {
+    let doc = load_doc(store);
+    if doc.read_degraded {
+        return Err(CoreError::new(
+            "slot_passport_vault_unreadable",
+            "账号专属环境护照金库无法读取或解密，已按安全闭锁原则拒绝放行（请先修复金库密钥或恢复状态）",
+        ));
+    }
+    Ok(doc)
+}
+
+/// Evaluates whether `entry` matches the live `ArchiveId` of `(prod, sl)` under strict fail-closed rules (§8.2, R21):
+/// - If `index-v2` is corrupted/unreadable -> `Err(archive_identity_unconfirmed)` (NEVER treat as `None`!);
+/// - If `entry.archive_id == Some(bound_arc)` and `live_arc == Some(cur_arc)`:
+///   - `bound_arc == cur_arc` -> `Ok(Some(entry))`
+///   - `bound_arc != cur_arc` -> `Ok(None)` (`HistoricalBindingQuarantined`, new account follows global unless bound)
+/// - If `entry.archive_id == Some(_)` and `live_arc == None`:
+///   - If `slot_has_bound_account(store, prod, sl)` is true, an account exists on disk whose `ArchiveId`
+///     could NOT be confirmed -> `Err(archive_identity_unconfirmed)` (NEVER reuse old passport AND NEVER silently allow!);
+///   - If the slot is genuinely empty/unbound -> `Ok(None)` (`HistoricalBindingQuarantined`).
+fn evaluate_passport_archive_binding_strict<'a>(
+    store: &StateStore,
+    prod: &str,
+    sl: &str,
+    entry: &'a SlotEnvironmentPassport,
+) -> Result<Option<&'a SlotEnvironmentPassport>> {
+    // First ensure `index-v2` itself is readable (fail closed if `index-v2` is corrupted!)
+    let _ = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod).map_err(|e| {
+        CoreError::new(
+            "archive_identity_unconfirmed",
+            &format!("无法读取产品 {prod} 的归档身份索引 ({})，已暂停环境准入", e.message),
+        )
+    })?;
+    let current_arc =
+        crate::account_engine::UnifiedSlotEngine::current_archive_id_for_slot(store, prod, sl);
+    match (&entry.archive_id, &current_arc) {
+        (Some(bound_arc), Some(live_arc)) => {
+            if bound_arc == live_arc {
+                Ok(Some(entry))
+            } else {
+                Ok(None)
+            }
+        }
+        (Some(_), None) => {
+            if slot_has_bound_account(store, prod, sl) {
+                Err(CoreError::new(
+                    "archive_identity_unconfirmed",
+                    &format!(
+                        "槽位 {sl} 存在本地账号资料但无法确认当前稳定归档身份 (ArchiveId)，已暂停环境关联与放行"
+                    ),
+                ))
+            } else {
+                Ok(None)
+            }
+        }
+        (None, _) => Ok(None),
+    }
+}
+
+/// Inspects the exact 6-state `SlotEnvironmentBindingState` for `(product, slot)` (§8.2).
+pub fn inspect_slot_environment_binding_state(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+) -> SlotEnvironmentBindingState {
+    let Ok(prod) = normalize_product(product) else {
+        return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(
+            "未知的产品标识".into(),
+        );
+    };
+    let Ok(sl) = normalize_slot_for_product(prod, slot) else {
+        return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(
+            "无效的账号槽位标识".into(),
+        );
+    };
+    let doc = match load_doc_strict(store) {
+        Ok(d) => d,
+        Err(e) => return SlotEnvironmentBindingState::EnvironmentReadFailed(e.message),
+    };
+    if let Err(e) = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod) {
+        return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(e.message);
+    }
+    let Some(entry) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
+        return SlotEnvironmentBindingState::FollowGlobal;
+    };
+    match evaluate_passport_archive_binding_strict(store, prod, sl, entry) {
+        Ok(Some(matched)) => {
+            let siblings = effective_siblings_for_gate(store, &doc, prod, sl);
+            let obs = collect_live_observation(store, None, None);
+            let has_signal = obs.egress_ip.is_some()
+                || obs.active_node_name.is_some()
+                || obs.active_managed_node_id.is_some();
+            if has_signal {
+                let verdict = evaluate_slot_passport_with_siblings(matched, &obs, &siblings);
+                if !verdict.passed {
+                    return SlotEnvironmentBindingState::DedicatedMismatch {
+                        passport: Box::new(matched.clone()),
+                        summary: verdict.summary,
+                    };
+                }
+            }
+            SlotEnvironmentBindingState::DedicatedConfigured(Box::new(matched.clone()))
+        }
+        Ok(None) => SlotEnvironmentBindingState::HistoricalBindingQuarantined {
+            passport_archive_id: entry.archive_id.clone().unwrap_or_default(),
+            live_archive_id: crate::account_engine::UnifiedSlotEngine::current_archive_id_for_slot(
+                store, prod, sl,
+            ),
+        },
+        Err(e) => SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(e.message),
+    }
+}
+
+fn passport_matches_live_slot_archive(
+    store: &StateStore,
+    prod: &str,
+    sl: &str,
+    entry: &SlotEnvironmentPassport,
+) -> bool {
+    matches!(
+        evaluate_passport_archive_binding_strict(store, prod, sl, entry),
+        Ok(Some(_))
+    )
 }
 
 fn save_doc(store: &StateStore, doc: &SlotBindingsDoc) -> Result<()> {
@@ -187,15 +325,63 @@ pub fn read_slot_passport(
 ) -> Option<SlotEnvironmentPassport> {
     let prod = normalize_product(product).ok()?;
     let sl = normalize_slot_for_product(prod, slot).ok()?;
-    load_doc(store)
-        .bindings
-        .get(&key_for(prod, sl))
-        .filter(|p| p.enabled)
-        .cloned()
+    let doc = load_doc_strict(store).ok()?;
+    let entry = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled)?;
+    if !passport_matches_live_slot_archive(store, prod, sl, entry) {
+        return None;
+    }
+    Some(entry.clone())
+}
+
+/// Resolves the dedicated passport for an active supervised session strictly by its bound
+/// `archive_id` (or `(bound_slot, bound_archive_id)`), NEVER guessing by egress IP (§1.3, §8.1, T30–T32).
+pub fn read_slot_passport_for_session(
+    store: &StateStore,
+    product: &str,
+    bound_slot: Option<&str>,
+    bound_archive_id: Option<&str>,
+) -> Option<SlotEnvironmentPassport> {
+    let prod = normalize_product(product).ok()?;
+    let doc = load_doc_strict(store).ok()?;
+    if let Some(arc_id) = bound_archive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let index = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod).ok()?;
+        let archived = index.stored_slots.values().any(|entry| {
+            entry.stored && entry.archive_id == arc_id && bound_slot.is_none_or(|slot| slot == entry.slot_id)
+        });
+        if !archived { return None; }
+        return doc.bindings.values()
+            .find(|p| p.enabled && p.product == prod && p.archive_id.as_deref() == Some(arc_id))
+            .cloned();
+    }
+    if let Some(sl) = bound_slot.and_then(|s| normalize_slot_for_product(prod, s).ok()) {
+        let entry = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled)?;
+        if passport_matches_live_slot_archive(store, prod, sl, entry) {
+            return Some(entry.clone());
+        }
+    }
+    None
 }
 
 pub fn read_slot_passport_value(store: &StateStore, product: &str, slot: &str) -> Option<Value> {
     read_slot_passport(store, product, slot).and_then(|p| serde_json::to_value(p).ok())
+}
+
+pub fn list_bound_slot_passports(
+    store: &StateStore,
+    product: &str,
+) -> Vec<(String, SlotEnvironmentPassport)> {
+    let Ok(prod) = normalize_product(product) else {
+        return Vec::new();
+    };
+    let prefix = format!("{prod}:");
+    load_doc(store)
+        .bindings
+        .into_iter()
+        .filter_map(|(k, p)| {
+            let sl = k.strip_prefix(&prefix)?.to_owned();
+            p.enabled.then_some((sl, p))
+        })
+        .collect()
 }
 
 pub fn migrate_slot_passport_key_unlocked(
@@ -210,7 +396,7 @@ pub fn migrate_slot_passport_key_unlocked(
     let Ok(prod) = normalize_product(product) else {
         return;
     };
-    let mut doc = load_doc(store);
+    let Ok(mut doc) = load_doc_strict(store) else { return; };
     let old_key = key_for(prod, old_slot.trim());
     let new_key = key_for(prod, new_slot.trim());
     if let Some(mut entry) = doc.bindings.remove(&old_key) {
@@ -257,13 +443,7 @@ pub fn collect_live_observation(
         })
         .and_then(public_unicast);
 
-    let last_detect_ip = last_detect
-        .pointer("/egress_reference/ip")
-        .or_else(|| last_detect.pointer("/display_facts/online/trace/ip"))
-        .and_then(Value::as_str)
-        .and_then(public_unicast);
-    let can_use_last_detect =
-        audit_override.is_none() || (egress_ip.is_some() && egress_ip == last_detect_ip);
+    let can_use_last_detect = audit_override.is_none() && egress_override.is_none();
 
     let egress_country = egress_override
         .and_then(|e| e.get("country").and_then(Value::as_str))
@@ -456,7 +636,7 @@ pub fn collect_live_observation(
     } else {
         let api = source_audit
             .pointer("/display_facts/local/tag/api")
-            .or_else(|| last_detect.pointer("/display_facts/local/tag/api"));
+            .or_else(|| can_use_last_detect.then(|| last_detect.pointer("/display_facts/local/tag/api")).flatten());
         let mode = api
             .and_then(|a| a.get("mode"))
             .and_then(Value::as_str)
@@ -499,12 +679,55 @@ pub fn bind_slot_passport(
     slot: &str,
     input: &Value,
 ) -> Result<Value> {
-    let prod = normalize_product(product)?;
-    let sl = normalize_slot_for_product(prod, slot)?;
-    let _op = store.lock("operation", None)?;
+    bind_slot_passport_in(
+        store, agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(), product, slot, input,
+    )
+}
 
-    let mut doc = load_doc(store);
-    let existing = doc.bindings.get(&key_for(prod, sl)).cloned();
+pub fn bind_slot_passport_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    slot: &str,
+    input: &Value,
+) -> Result<Value> {
+    use crate::account_engine::{account_tx_lock_name, tx_journal_v2_logical_key, AccountTxJournalV2, UnifiedSlotEngine};
+    let adapter = adapters.require(catalog, product)?;
+    let prod = adapter.descriptor().id;
+    let _tx = store.lock(&account_tx_lock_name(prod), None)?;
+    let _op = store.lock("operation", None)?;
+    if crate::encrypted_vault::read_blob_json::<AccountTxJournalV2>(store, &tx_journal_v2_logical_key(prod))?.is_some() {
+        return Err(CoreError::new("account_transaction_in_progress", "账号事务尚未完成，环境写入已暂停"));
+    }
+    let resolved = adapter.resolve_slot_key(store, slot)?;
+    let sl = resolved.as_str();
+    if !adapter.valid_slot_reference(sl) {
+        return Err(CoreError::new("invalid_account", "账号槽位标识无效"));
+    }
+    let archive = UnifiedSlotEngine::lookup_committed_archive_slot_readonly_in(store, catalog, prod, sl)?
+        .ok_or_else(|| CoreError::new("archive_identity_unconfirmed", "保存独立环境前必须确认账号归档"))?;
+    let expected_archive_id = input["expected_archive_id"].as_str();
+    let expected_archive_revision = input["expected_archive_revision"].as_u64();
+    let expected_environment_revision = input["expected_environment_revision"].as_u64();
+    if expected_archive_id.is_none() || expected_archive_revision.is_none() || expected_environment_revision.is_none() {
+        return Err(CoreError::new("missing_environment_expectation", "保存独立环境必须携带所见归档与环境修订"));
+    }
+    let mut doc = load_doc_strict(store)?;
+    let existing = doc.bindings.get(&key_for(prod, sl))
+        .filter(|passport| passport.archive_id.as_deref() == Some(archive.archive_id.as_str()))
+        .cloned();
+    let env_revision = existing.as_ref().map_or_else(
+        || doc.retired_binding_revisions.get(&archive.archive_id).copied().unwrap_or(0),
+        |passport| passport.environment_revision,
+    );
+    if expected_archive_id != Some(archive.archive_id.as_str())
+        || expected_archive_revision != Some(archive.revision)
+        || expected_environment_revision != Some(env_revision)
+    {
+        return Err(CoreError::new("stale_environment_expectation", "账号或独立环境已变更，请重新打开编辑界面"));
+    }
     let last_detect = store
         .read_json(
             &store.paths.base().join("last-environment-detection.json"),
@@ -746,9 +969,12 @@ pub fn bind_slot_passport(
         .unwrap_or((None, None));
 
     let passport = SlotEnvironmentPassport {
-        schema: 1,
+        schema: 2,
         product: prod.into(),
         slot: sl.into(),
+        archive_id: Some(archive.archive_id),
+        environment_mode: "dedicated".into(),
+        environment_revision: env_revision.saturating_add(1),
         enabled: true,
         ip_policy,
         bound_ip: bound_ip.clone(),
@@ -773,6 +999,7 @@ pub fn bind_slot_passport(
         .collect();
     validate_no_siblings_collision(&passport, &siblings)?;
 
+    if let Some(id) = &passport.archive_id { doc.retired_binding_revisions.remove(id); }
     doc.bindings.insert(key_for(prod, sl), passport.clone());
     save_doc(store, &doc)?;
 
@@ -786,11 +1013,7 @@ pub fn bind_slot_passport(
     .collect::<Vec<_>>()
     .join(" · ");
 
-    let prod_title = match prod {
-        "claude" => "Claude",
-        "antigravity" => "Antigravity",
-        _ => "ChatGPT / Codex",
-    };
+    let prod_title = adapter.descriptor().display_name;
 
     Ok(json!({
         "status": "ok",
@@ -808,19 +1031,22 @@ pub fn bind_slot_passport(
 }
 
 /// Removes a slot passport while the caller already holds `store.lock("operation", None)`.
-pub(crate) fn remove_slot_passport_unlocked(
-    store: &StateStore,
-    product: &str,
-    slot: &str,
+/// Retires only passports bound to the confirmed retired archive under the operation lock.
+pub(crate) fn remove_slot_passport_for_retired_archive_unlocked(
+    store: &StateStore, product: &str, retired_archive_id: &str,
 ) -> Result<bool> {
-    let prod = normalize_product(product)?;
-    let sl = normalize_slot_for_product(prod, slot)?;
-    let mut doc = load_doc(store);
-    let existed = doc.bindings.remove(&key_for(prod, sl)).is_some();
-    if existed {
-        save_doc(store, &doc)?;
+    if retired_archive_id.is_empty() {
+        return Err(CoreError::new("archive_identity_unconfirmed", "缺少待退役归档身份"));
     }
-    Ok(existed)
+    let mut doc = load_doc_strict(store)?;
+    let before = doc.bindings.len();
+    doc.bindings.retain(|_, passport| {
+        passport.product != product || passport.archive_id.as_deref() != Some(retired_archive_id)
+    });
+    let removed = doc.bindings.len() != before;
+    let had_retired_revision = doc.retired_binding_revisions.remove(retired_archive_id).is_some();
+    if removed || had_retired_revision { save_doc(store, &doc)?; }
+    Ok(removed)
 }
 
 /// True when `slot` (`"A"`..`"D"` or Antigravity account ID) currently holds an archived
@@ -832,25 +1058,10 @@ pub fn slot_has_bound_account(store: &StateStore, product: &str, slot: &str) -> 
     let Ok(sl) = normalize_slot_for_product(prod, slot) else {
         return false;
     };
-    if prod == "antigravity" {
-        crate::accounts::antigravity::has_stored_account(store, sl)
-    } else if prod == "claude" {
-        let slot_dir = store.paths.accounts().join(sl);
-        slot_dir.join("c0.dat").is_file()
-            || slot_dir.join("profile").is_dir()
-            || crate::accounts::active_claude_slot_for_home(&store.paths.home).as_deref()
-                == Some(sl)
-    } else {
-        let Ok(parsed_slot) = crate::accounts::chatgpt::Slot::parse(Some(sl)) else {
-            return false;
-        };
-        crate::accounts::chatgpt_bundle::has_saved_bundle(store, parsed_slot)
-            || crate::accounts::chatgpt_bundle::read_bundle_state(store)
-                .active_slot
-                .as_deref()
-                == Some(sl)
-            || crate::accounts::chatgpt::slot_has_legacy_binding(store, parsed_slot)
-    }
+    crate::account_engine::UnifiedSlotEngine::adapter_for(prod)
+        .is_ok_and(|adapter| adapter.has_legacy_slot(store, sl))
+        || crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(store, prod, sl)
+            .is_ok_and(|entry| entry.is_some())
 }
 
 /// Returns all enabled sibling passports where cross-slot collision is meaningful:
@@ -877,11 +1088,29 @@ fn effective_siblings_for_gate(
         .collect()
 }
 
-pub fn unbind_slot_passport(store: &StateStore, product: &str, slot: &str) -> Result<Value> {
+pub(crate) fn unbind_slot_passport(
+    store: &StateStore, product: &str, slot: &str, expected_archive_id: &str, expected_revision: u64,
+) -> Result<Value> {
     let prod = normalize_product(product)?;
     let sl = normalize_slot_for_product(prod, slot)?;
     let _op = store.lock("operation", None)?;
-    let _ = remove_slot_passport_unlocked(store, prod, sl)?;
+    let mut doc = load_doc_strict(store)?;
+    let key = key_for(prod, sl);
+    let current = doc.bindings.get(&key).filter(|passport| {
+        passport.archive_id.as_deref() == Some(expected_archive_id)
+    });
+    let revision = current.map_or_else(
+        || doc.retired_binding_revisions.get(expected_archive_id).copied().unwrap_or(0),
+        |passport| passport.environment_revision,
+    );
+    if expected_revision != revision {
+        return Err(CoreError::new("stale_environment_expectation", "独立环境已经变更，请重新确认解绑"));
+    }
+    if current.is_some() {
+        doc.bindings.remove(&key);
+        doc.retired_binding_revisions.insert(expected_archive_id.to_owned(), revision.saturating_add(1));
+        save_doc(store, &doc)?;
+    }
     Ok(json!({
         "status": "ok",
         "product": prod,
@@ -899,8 +1128,71 @@ pub fn check_slot_passport(
 ) -> Result<Value> {
     let prod = normalize_product(product)?;
     let sl = normalize_slot_for_product(prod, slot)?;
-    let doc = load_doc(store);
-    let mut obs = collect_live_observation(store, None, None);
+    let eval = evaluate_slot_environment_five_state(
+        store,
+        prod,
+        Some(sl),
+        None,
+        None,
+        None,
+        extra_obs,
+    );
+    if eval.state == EnvironmentVerificationState::Error {
+        return Err(CoreError::new(
+            eval.error_code
+                .as_deref()
+                .unwrap_or("slot_passport_vault_unreadable"),
+            &eval.verdict.summary,
+        ));
+    }
+    let env_state = match eval.state {
+        EnvironmentVerificationState::Passed => "dedicated_configured",
+        EnvironmentVerificationState::Failed => "dedicated_mismatch",
+        EnvironmentVerificationState::Unknown => "dedicated_unknown_facts",
+        EnvironmentVerificationState::NotApplicable => eval.binding_state.status_code(),
+        EnvironmentVerificationState::Error => "environment_read_failed",
+    };
+    let archive = crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(store, prod, sl)?;
+    let doc = load_doc_strict(store)?;
+    let expectation = archive.filter(|entry| eval.resolved_archive_id.as_deref() == Some(entry.archive_id.as_str()))
+        .map(|entry| json!({
+            "expected_archive_id": entry.archive_id,
+            "expected_archive_revision": entry.revision,
+            "expected_environment_revision": eval.passport.as_ref().map_or_else(
+                || doc.retired_binding_revisions.get(&entry.archive_id).copied().unwrap_or(0),
+                |passport| passport.environment_revision,
+            ),
+        }));
+    Ok(json!({
+        "status": "ok",
+        "product": prod,
+        "slot": sl,
+        "environment_state": env_state,
+        "write_expectation": expectation,
+        "verification_state": eval.state.as_str(),
+        "configured": eval.verdict.configured,
+        "passed": eval.verdict.passed,
+        "slot_passport": eval.passport,
+        "verdict": eval.verdict,
+        "observation": eval.observation,
+    }))
+}
+
+/// Unified 5-state account environment evaluation result shared across ordinary launch,
+/// quiet switch, hot reload, automatic recovery, external client adoption, and background supervision (R40).
+#[derive(Debug, Clone)]
+pub struct SlotEnvironmentEvaluation {
+    pub state: EnvironmentVerificationState,
+    pub binding_state: SlotEnvironmentBindingState,
+    pub resolved_slot: Option<String>,
+    pub resolved_archive_id: Option<String>,
+    pub passport: Option<SlotEnvironmentPassport>,
+    pub verdict: SlotPassportVerdict,
+    pub observation: LiveSlotObservation,
+    pub error_code: Option<String>,
+}
+
+fn enrich_observation_with_extra(mut obs: LiveSlotObservation, extra_obs: Option<&Value>) -> LiveSlotObservation {
     if let Some(extra) = extra_obs {
         if obs.egress_ip.is_none() {
             obs.egress_ip = extra
@@ -953,37 +1245,469 @@ pub fn check_slot_passport(
             obs.is_hosting = true;
         }
     }
-    let siblings = effective_siblings_for_gate(store, &doc, prod, sl);
-    let Some(passport) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
-        return Ok(json!({
-            "status": "ok",
-            "product": prod,
-            "slot": sl,
-            "configured": false,
-            "passed": true,
-            "slot_passport": Value::Null,
-            "verdict": SlotPassportVerdict {
+    obs
+}
+
+fn error_evaluation(
+    binding_state: SlotEnvironmentBindingState,
+    code: &str,
+    message: String,
+    obs: LiveSlotObservation,
+) -> SlotEnvironmentEvaluation {
+    SlotEnvironmentEvaluation {
+        state: EnvironmentVerificationState::Error,
+        binding_state,
+        resolved_slot: None,
+        resolved_archive_id: None,
+        passport: None,
+        verdict: SlotPassportVerdict {
+            configured: false,
+            passed: false,
+            state: EnvironmentVerificationState::Error,
+            ip_policy: "error".into(),
+            subnet_note: None,
+            blockers: vec![SlotPassportBlocker {
+                code: code.to_owned(),
+                field: "environment_vault".into(),
+                expected: "可读且归档身份一致".into(),
+                observed: "读取失败或归档未确认".into(),
+                detail: message.clone(),
+            }],
+            summary: message,
+        },
+        observation: obs,
+        error_code: Some(code.to_owned()),
+    }
+}
+
+/// Evaluates the exact 5-state (`Passed | Failed | Unknown | NotApplicable | Error`) environment
+/// requirement for `(product, explicit_slot, explicit_archive_id)` (R40):
+/// - Never borrows global environment when a dedicated passport fails to read (`Error`);
+/// - Never treats missing live IP/country/city/ASN facts as `Passed` (`Unknown`);
+/// - Binds strictly by `ArchiveId` so two accounts on the same egress IP never inherit each other's settings.
+pub fn evaluate_slot_environment_five_state(
+    store: &StateStore,
+    product: &str,
+    explicit_slot: Option<&str>,
+    explicit_archive_id: Option<&str>,
+    audit: Option<&Value>,
+    egress: Option<&Value>,
+    extra_obs: Option<&Value>,
+) -> SlotEnvironmentEvaluation {
+    evaluate_slot_environment_five_state_in(
+        store, agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(), product,
+        explicit_slot, explicit_archive_id, audit, egress, extra_obs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_slot_environment_five_state_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    explicit_slot: Option<&str>,
+    explicit_archive_id: Option<&str>,
+    audit: Option<&Value>,
+    egress: Option<&Value>,
+    extra_obs: Option<&Value>,
+) -> SlotEnvironmentEvaluation {
+    let obs = enrich_observation_with_extra(collect_live_observation(store, audit, egress), extra_obs);
+    let manifest = match catalog.agent(product) {
+        Some(m) => m,
+        None => {
+            return error_evaluation(
+                SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed("未知产品".into()),
+                "invalid_product",
+                format!("未知的产品标识: '{product}'"),
+                obs,
+            );
+        }
+    };
+    if !manifest.supports_accounts() {
+        return SlotEnvironmentEvaluation {
+            state: EnvironmentVerificationState::NotApplicable,
+            binding_state: SlotEnvironmentBindingState::FollowGlobal,
+            resolved_slot: None,
+            resolved_archive_id: None,
+            passport: None,
+            verdict: SlotPassportVerdict {
                 configured: false,
                 passed: true,
+                state: EnvironmentVerificationState::NotApplicable,
+                ip_policy: "none".into(),
+                subnet_note: None,
+                blockers: Vec::new(),
+                summary: "该产品无账号归档机制，不适用账号独立环境".into(),
+            },
+            observation: obs,
+            error_code: None,
+        };
+    }
+    let prod = manifest.id;
+    let adapter = match adapters.require(catalog, prod) {
+        Ok(adapter) => adapter,
+        Err(error) => return error_evaluation(
+            SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(error.message.clone()),
+            &error.code, error.message, obs,
+        ),
+    };
+    let doc = match load_doc_strict(store) {
+        Ok(d) => d,
+        Err(e) => {
+            return error_evaluation(
+                SlotEnvironmentBindingState::EnvironmentReadFailed(e.message.clone()),
+                &e.code,
+                e.message,
+                obs,
+            );
+        }
+    };
+    let idx = match crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod) {
+        Ok(i) => i,
+        Err(e) => {
+            return error_evaluation(
+                SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(e.message.clone()),
+                "archive_identity_unconfirmed",
+                format!("无法读取产品 {prod} 的归档身份索引 ({})，已拒绝降级为全局环境", e.message),
+                obs,
+            );
+        }
+    };
+
+    let resolved_slot = match explicit_slot {
+        Some(raw) => match adapter.resolve_slot_key(store, raw) {
+            Ok(slot) if adapter.valid_slot_reference(&slot) => Some(slot),
+            _ => return error_evaluation(
+                SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed("槽位无效".into()),
+                "invalid_account", "无法核验目标账号槽位".into(), obs,
+            ),
+        },
+        None => explicit_archive_id.and_then(|archive| {
+            idx.stored_slots.values().find(|entry| entry.stored && entry.archive_id == archive)
+                .map(|entry| entry.slot_id.clone())
+        }).or_else(|| adapter.active_slot_hint(store)),
+    };
+    let live_arc = resolved_slot.as_ref().and_then(|slot| {
+        idx.stored_slots.get(slot).filter(|entry| entry.stored).map(|entry| entry.archive_id.clone())
+    });
+    if explicit_archive_id.is_some_and(|archive| live_arc.as_deref() != Some(archive)) {
+        return error_evaluation(
+            SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed("归档未绑定到当前槽位".into()),
+            "archive_identity_unconfirmed", "指定归档与当前账号槽位不一致".into(), obs,
+        );
+    }
+    if live_arc.is_none() && resolved_slot.as_ref().is_some_and(|slot| adapter.has_legacy_slot(store, slot)) {
+        return error_evaluation(
+            SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed("旧账号归档待确认".into()),
+            "archive_identity_unconfirmed", "无法确认账号的稳定归档身份".into(), obs,
+        );
+    }
+
+    let raw_entry = resolved_slot.as_ref().and_then(|slot| {
+        doc.bindings.get(&key_for(prod, slot)).filter(|passport| passport.enabled)
+    });
+    let matched_opt = raw_entry.filter(|passport| {
+        live_arc.is_some() && passport.archive_id == live_arc
+    });
+
+    let Some(passport) = matched_opt else {
+        let b_state = if let Some(stale) = raw_entry {
+            SlotEnvironmentBindingState::HistoricalBindingQuarantined {
+                passport_archive_id: stale.archive_id.clone().unwrap_or_default(),
+                live_archive_id: live_arc.clone(),
+            }
+        } else {
+            SlotEnvironmentBindingState::FollowGlobal
+        };
+        return SlotEnvironmentEvaluation {
+            state: EnvironmentVerificationState::NotApplicable,
+            binding_state: b_state,
+            resolved_slot: resolved_slot.clone(),
+            resolved_archive_id: live_arc,
+            passport: None,
+            verdict: SlotPassportVerdict {
+                configured: false,
+                passed: true,
+                state: EnvironmentVerificationState::NotApplicable,
                 ip_policy: "none".into(),
                 subnet_note: None,
                 blockers: Vec::new(),
                 summary: "当前槽位未配置专属环境（沿用全局环境设置）".into(),
             },
-            "observation": obs,
-        }));
+            observation: obs,
+            error_code: None,
+        };
     };
+
+    let siblings = idx.stored_slots.values()
+        .filter(|entry| entry.stored && Some(&entry.slot_id) != resolved_slot.as_ref())
+        .filter_map(|entry| doc.bindings.get(&key_for(prod, &entry.slot_id))
+            .filter(|binding| binding.enabled && binding.archive_id.as_deref() == Some(&entry.archive_id))
+            .cloned())
+        .collect::<Vec<_>>();
     let verdict = evaluate_slot_passport_with_siblings(passport, &obs, &siblings);
-    Ok(json!({
-        "status": "ok",
-        "product": prod,
-        "slot": sl,
-        "configured": true,
-        "passed": verdict.passed,
-        "slot_passport": passport,
-        "verdict": verdict,
-        "observation": obs,
-    }))
+    let binding_state = if verdict.passed {
+        SlotEnvironmentBindingState::DedicatedConfigured(Box::new(passport.clone()))
+    } else {
+        SlotEnvironmentBindingState::DedicatedMismatch {
+            passport: Box::new(passport.clone()),
+            summary: verdict.summary.clone(),
+        }
+    };
+    SlotEnvironmentEvaluation {
+        state: verdict.state,
+        binding_state,
+        resolved_slot: resolved_slot.clone(),
+        resolved_archive_id: live_arc,
+        passport: Some(passport.clone()),
+        verdict,
+        observation: obs,
+        error_code: None,
+    }
+}
+
+/// Enforces `SlotEnvironmentPassport` during quiet slot switches (`--no-launch`) and hot switches
+/// using the unified 5-state evaluator (R40).
+/// NEVER silently allows switching when a dedicated environment is configured and live egress facts
+/// are missing (`Unknown`) or unreadable (`Error`) — blocks switch to preserve original account A!
+pub fn verify_quiet_switch_slot_passport_gate(
+    store: &StateStore,
+    product: &str,
+    target_slot: &str,
+) -> Result<()> {
+    verify_quiet_switch_slot_passport_gate_in(
+        store, agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(), product, target_slot,
+    )
+}
+
+pub fn verify_quiet_switch_slot_passport_gate_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    target_slot: &str,
+) -> Result<()> {
+    let live_egress = recent_switch_egress(store).map(|sample| json!(sample));
+    let eval = evaluate_slot_environment_five_state_in(
+        store, catalog, adapters, product, Some(target_slot), None, Some(&Value::Null), live_egress.as_ref(), None,
+    );
+    match eval.state {
+        EnvironmentVerificationState::Passed | EnvironmentVerificationState::NotApplicable => Ok(()),
+        EnvironmentVerificationState::Unknown => Err(CoreError::new(
+            "slot_environment_evidence_unknown",
+            &format!(
+                "目标槽位已绑定独立环境，但缺少必要的实时网络/出口观测事实（{}），已拒绝切换并保留原账号",
+                eval.verdict.summary
+            ),
+        )),
+        EnvironmentVerificationState::Failed => {
+            Err(CoreError::new("slot_environment_mismatch", &eval.verdict.summary))
+        }
+        EnvironmentVerificationState::Error => Err(CoreError::new(
+            eval.error_code
+                .as_deref()
+                .unwrap_or("slot_passport_vault_unreadable"),
+            &eval.verdict.summary,
+        )),
+    }
+}
+
+/// Reads the supervisor's independently collected host-wide exit observation for switch admission.
+pub fn recent_switch_egress(store: &StateStore) -> Option<crate::egress_watch::LiveEgressSnapshot> {
+    let frame = crate::channel_policy_status::read_frame(store);
+    if !crate::channel_policy_status::producer_is_current(&frame) { return None; }
+    let now = crate::native::now();
+    let fresh = |at: f64| at.is_finite() && at > 0.0 && (-1.0..=30.0).contains(&(now - at));
+    if !frame["captured_at"].as_f64().is_some_and(fresh) { return None; }
+    let sample: crate::egress_watch::LiveEgressSnapshot = serde_json::from_value(frame["live_egress"].clone()).ok()?;
+    let observation: agent_watch_core::vpn::VpnObservation =
+        serde_json::from_value(frame.pointer("/vpn_supervision/observation")?.clone()).ok()?;
+    let mode = ConfigStore { storage: store.clone() }.load().ok()?.effective_vpn_source_mode();
+    let mode = if mode == VpnSourceMode::Managed { "managed" } else { "external" };
+    let epoch = crate::egress_watch::format_vpn_epoch_id(Some(&observation.epoch))?;
+    if !fresh(sample.observed_at) || sample.vpn_mode != mode
+        || !observation.is_fresh(now) || !observation.consistency.is_consistent()
+        || observation.source_error.is_some() || sample.vpn_epoch_id.as_deref() != Some(&epoch)
+        || !observation.selected_node.known().is_some_and(|node| sample.selected_node.as_ref() == Some(node))
+        || sample.context_id.as_ref().is_none_or(|id| id.trim().is_empty())
+        || public_unicast(&sample.ip).is_none()
+    {
+        return None;
+    }
+    Some(sample)
+}
+
+/// Enforces `SlotEnvironmentPassport` inside the controlled-launch gate using the unified 5-state evaluator (R40).
+pub fn verify_launch_slot_passport_gate(
+    store: &StateStore,
+    target: LaunchTarget,
+    explicit_slot: Option<&str>,
+    audit: &Value,
+    egress: &Value,
+) -> Result<()> {
+    let prod = agent_watch_core::agent_registry::try_manifest_for_target(target)
+        .map(|(m, _)| m.id)
+        .ok_or_else(|| CoreError::new("unknown_client", "目标客户端未注册"))?;
+    let eval = evaluate_slot_environment_five_state(
+        store,
+        prod,
+        explicit_slot,
+        None,
+        Some(audit),
+        Some(egress),
+        None,
+    );
+    match eval.state {
+        EnvironmentVerificationState::Passed | EnvironmentVerificationState::NotApplicable => Ok(()),
+        EnvironmentVerificationState::Unknown => Err(CoreError::new(
+            "slot_environment_evidence_unknown",
+            &eval.verdict.summary,
+        )),
+        EnvironmentVerificationState::Failed => {
+            Err(CoreError::new("slot_environment_mismatch", &eval.verdict.summary))
+        }
+        EnvironmentVerificationState::Error => Err(CoreError::new(
+            eval.error_code
+                .as_deref()
+                .unwrap_or("slot_passport_vault_unreadable"),
+            &eval.verdict.summary,
+        )),
+    }
+}
+
+/// Verifies active supervised sessions (including concurrent CLI & Desktop instances bound to distinct
+/// `ArchiveId`s) against their respective dedicated environment passports and `environment_revision`s (R40).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_supervised_session_environment_drift(
+    store: &StateStore,
+    family: &str,
+    session: &agent_watch_core::session::Session,
+    exit_ip: &str,
+    exit_country: &str,
+    obs_city: Option<&str>,
+    obs_region: Option<&str>,
+    obs_asn: Option<&str>,
+    obs_hosting: bool,
+) -> Option<String> {
+    let prod = agent_watch_core::agent_registry::lookup_agent_manifest(family)?.id;
+    let extra_obs = json!({
+        "ip": exit_ip,
+        "country": exit_country,
+        "city": obs_city,
+        "region": obs_region,
+        "asn": obs_asn,
+        "is_hosting": obs_hosting,
+    });
+
+    // Collect `(slot_opt, arc_opt, bound_env_rev_opt)` across the primary session and any concurrent client instances!
+    let mut targets: Vec<(Option<String>, Option<String>, Option<u64>)> = Vec::new();
+    let primary_slot = session
+        .extra
+        .get(crate::session_store::SESSION_BOUND_SLOT_KEY)
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let primary_arc = session
+        .extra
+        .get(crate::session_store::SESSION_BOUND_ARCHIVE_KEY)
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let primary_rev = session
+        .extra
+        .get(crate::session_store::SESSION_BOUND_ENV_REV_KEY)
+        .and_then(Value::as_u64);
+    if primary_slot.is_some() || primary_arc.is_some() {
+        targets.push((primary_slot, primary_arc, primary_rev));
+    }
+    if let Some(instances) = session
+        .extra
+        .get(crate::session_store::SESSION_CLIENT_INSTANCES_KEY)
+        .and_then(|v| {
+            serde_json::from_value::<Vec<agent_watch_core::scheduler::ConcurrentClientSession>>(
+                v.clone(),
+            )
+            .ok()
+        })
+    {
+        for inst in instances {
+            if inst.agent_id == prod && (inst.slot_id.is_some() || inst.archive_id.is_some()) {
+                targets.push((inst.slot_id, inst.archive_id, inst.environment_revision));
+            }
+        }
+    }
+
+    // Even if session has no explicit archive tag yet, ensure vault readability is checked!
+    if targets.is_empty() {
+        if load_doc_strict(store).is_err() {
+            return Some("slot_passport_vault_unreadable".into());
+        }
+        return None;
+    }
+
+    for (slot_opt, arc_opt, bound_rev_opt) in targets {
+        let eval = evaluate_slot_environment_five_state(
+            store,
+            prod,
+            slot_opt.as_deref(),
+            arc_opt.as_deref(),
+            Some(&Value::Null),
+            Some(&extra_obs),
+            None,
+        );
+        if eval.state == EnvironmentVerificationState::Error {
+            return Some(
+                eval.error_code
+                    .unwrap_or_else(|| "slot_passport_vault_unreadable".into()),
+            );
+        }
+        // R40: When bound `environment_revision` changes (or a dedicated passport is newly bound / updated),
+        // prior runtime permits immediately invalidate for re-verification!
+        let current_rev = eval.passport.as_ref().map(|p| p.environment_revision);
+        if let Some(bound_rev) = bound_rev_opt {
+            if current_rev != Some(bound_rev) {
+                return Some("slot_environment_revision_changed".into());
+            }
+        } else if current_rev.is_some() {
+            // Session was admitted under FollowGlobal (`bound_rev == None`), and user just bound a dedicated passport:
+            // if the new dedicated passport is not `Passed`, immediately flag drift!
+            if eval.state != EnvironmentVerificationState::Passed {
+                return Some("slot_environment_revision_changed".into());
+            }
+        }
+        match eval.state {
+            EnvironmentVerificationState::Passed | EnvironmentVerificationState::NotApplicable => {}
+            EnvironmentVerificationState::Failed => {
+                let code = eval
+                    .verdict
+                    .blockers
+                    .first()
+                    .map(|b| b.code.clone())
+                    .unwrap_or_else(|| "slot_environment_mismatch".into());
+                return Some(code);
+            }
+            EnvironmentVerificationState::Unknown => {
+                return Some("slot_environment_evidence_unknown".into());
+            }
+            EnvironmentVerificationState::Error => {
+                return Some("slot_passport_vault_unreadable".into());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_slot_reference(
+    store: &StateStore,
+    product: &str,
+    explicit_slot: Option<&str>,
+) -> Result<Option<String>> {
+    let adapter = crate::account_engine::UnifiedSlotEngine::adapter_for(product)?;
+    match explicit_slot {
+        Some(slot) => adapter.resolve_slot_key(store, slot).map(Some),
+        None => Ok(adapter.active_slot_hint(store)),
+    }
 }
 
 /// Resolves the enabled `SlotEnvironmentPassport` bound to `explicit_slot` (when provided)
@@ -993,114 +1717,123 @@ pub fn resolve_effective_slot_passport(
     target: LaunchTarget,
     explicit_slot: Option<&str>,
 ) -> Option<SlotEnvironmentPassport> {
-    let is_antigravity = matches!(
-        target,
-        LaunchTarget::AntigravityDesktop
-            | LaunchTarget::AntigravityIde
-            | LaunchTarget::AntigravityCli
-    );
-    let is_openai = matches!(
-        target,
-        LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop | LaunchTarget::CodexCli
-    );
-    let prod = if is_antigravity {
-        "antigravity"
-    } else if is_openai {
-        "chatgpt"
-    } else {
-        "claude"
-    };
-    let resolved_slot: Option<String> = if let Some(s) = explicit_slot {
-        Some(if is_antigravity {
-            crate::accounts::antigravity::resolve_slot_letter_for_store(store, s)
-                .unwrap_or_else(|| s.trim().to_ascii_uppercase())
-        } else {
-            s.to_owned()
-        })
-    } else if is_antigravity {
-        crate::accounts::antigravity::active_antigravity_slot_for_store(store)
-    } else if is_openai {
-        crate::accounts::chatgpt_bundle::read_bundle_state(store)
-            .active_slot
-            .or_else(|| {
-                crate::accounts::chatgpt::selection(store)
-                    .ok()
-                    .flatten()
-                    .map(|s| s.slot.label().to_string())
-            })
-    } else {
-        crate::accounts::active_claude_slot_for_home(&store.paths.home).or_else(|| {
-            store
-                .read_json(&store.paths.accounts().join("state.json"), Value::Null)
-                .ok()
-                .and_then(|v| v.get("current").and_then(Value::as_str).map(str::to_owned))
-        })
-    };
+    let (agent, _) = agent_watch_core::agent_registry::try_manifest_for_target(target)?;
+    let prod = agent.id;
+    let resolved_slot = resolve_slot_reference(store, prod, explicit_slot).ok()?;
     let slot_id = resolved_slot
         .as_deref()
         .and_then(|s| normalize_slot_for_product(prod, s).ok())?;
-    let doc = load_doc(store);
+    let doc = load_doc_strict(store).ok()?;
     doc.bindings
         .get(&key_for(prod, slot_id))
-        .filter(|p| p.enabled)
+        .filter(|p| p.enabled && passport_matches_live_slot_archive(store, prod, slot_id, p))
         .cloned()
 }
 
-/// Enforces `SlotEnvironmentPassport` during quiet slot switches (`--no-launch`)
-/// whenever live VPN/egress state is observable.
-pub fn verify_quiet_switch_slot_passport_gate(
-    store: &StateStore,
-    product: &str,
-    target_slot: &str,
-) -> Result<()> {
-    let prod = normalize_product(product)?;
-    let slot_id = normalize_slot_for_product(prod, target_slot)?;
-    let doc = load_doc(store);
-    let Some(passport) = doc.bindings.get(&key_for(prod, slot_id)).filter(|p| p.enabled) else {
-        return Ok(());
-    };
-    let siblings = effective_siblings_for_gate(store, &doc, prod, slot_id);
-    let obs = collect_live_observation(store, None, None);
-    let has_live_signal = obs.egress_ip.is_some()
-        || obs.active_node_name.is_some()
-        || obs.active_managed_node_id.is_some();
-    if !has_live_signal {
-        return Ok(());
-    }
-    let verdict = evaluate_slot_passport_with_siblings(passport, &obs, &siblings);
-    if !verdict.passed {
-        return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
-    }
-    Ok(())
-}
-
-/// Resolves which slot (`A`..`D`) is currently active for `target` and enforces its
-/// `SlotEnvironmentPassport` (if enabled) inside the Rust controlled-launch gate!
-pub fn verify_launch_slot_passport_gate(
+/// Resolves `(resolved_slot_id, resolved_archive_id, verified_passport)` for `target` under
+/// strict vault-readability checks (failing closed if `slot-bindings-v1` is unreadable/corrupted).
+pub fn resolve_launch_slot_and_archive_strict(
     store: &StateStore,
     target: LaunchTarget,
     explicit_slot: Option<&str>,
-    audit: &Value,
-    egress: &Value,
-) -> Result<()> {
-    let Some(passport) = resolve_effective_slot_passport(store, target, explicit_slot) else {
-        return Ok(());
+) -> Result<(
+    Option<String>,
+    Option<String>,
+    Option<SlotEnvironmentPassport>,
+)> {
+    let doc = load_doc_strict(store)?;
+    let (agent, _) = agent_watch_core::agent_registry::try_manifest_for_target(target)
+        .ok_or_else(|| CoreError::new("unknown_client", "目标客户端未注册"))?;
+    let prod = agent.id;
+    let Some(slot_id) = resolve_slot_reference(store, prod, explicit_slot)? else {
+        return Ok((None, None, None));
     };
-    let doc = load_doc(store);
-    let siblings = effective_siblings_for_gate(store, &doc, &passport.product, &passport.slot);
-    let obs = collect_live_observation(store, Some(audit), Some(egress));
-    let verdict = evaluate_slot_passport_with_siblings(&passport, &obs, &siblings);
-    if !verdict.passed {
-        return Err(CoreError::new("slot_environment_mismatch", &verdict.summary));
+    normalize_slot_for_product(prod, &slot_id)?;
+    // §8.2, R21: Fail closed if `index-v2` is unreadable or if `slot_id` holds an account whose
+    // `ArchiveId` cannot be confirmed!
+    let _ = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod).map_err(|e| {
+        CoreError::new(
+            "archive_identity_unconfirmed",
+            &format!("目标产品 {prod} 的归档身份索引无法读取 ({})，已拒绝放行", e.message),
+        )
+    })?;
+    let archive_id =
+        crate::account_engine::UnifiedSlotEngine::current_archive_id_for_slot(store, prod, &slot_id);
+    if archive_id.is_none() && slot_has_bound_account(store, prod, &slot_id) {
+        return Err(CoreError::new(
+            "archive_identity_unconfirmed",
+            &format!("无法确认槽位 {slot_id} 的稳定归档身份 (ArchiveId)，已按闭锁原则拒绝放行"),
+        ));
     }
-    Ok(())
+    let passport = match doc.bindings.get(&key_for(prod, &slot_id)).filter(|p| p.enabled) {
+        Some(entry) => evaluate_passport_archive_binding_strict(store, prod, &slot_id, entry)?
+            .cloned(),
+        None => None,
+    };
+    Ok((Some(slot_id), archive_id, passport))
 }
+
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::Paths;
     use uuid::Uuid;
+
+    fn bind_expected(store: &StateStore, product: &str, slot: &str, mut input: Value) -> Result<Value> {
+        use crate::account_engine::UnifiedSlotEngine;
+        let archive = match UnifiedSlotEngine::lookup_committed_archive_slot_readonly(store, product, slot)? {
+            Some(entry) => entry,
+            None => UnifiedSlotEngine::record_slot_commit(store, product, slot, Some(slot), None, None, false)?,
+        };
+        input["expected_archive_id"] = json!(archive.archive_id);
+        input["expected_archive_revision"] = json!(archive.revision);
+        input["expected_environment_revision"] = json!(read_slot_passport(store, product, slot)
+            .map_or(0, |p| p.environment_revision));
+        bind_slot_passport(store, product, slot, &input)
+    }
+
+    #[test]
+    fn r51_quiet_switch_requires_live_supervisor_evidence_for_a_bound_archive() {
+        use agent_watch_core::vpn::{ObservationConsistency, ObservedField, VpnEpoch, VpnObservation};
+        let root = std::env::temp_dir().join(format!("watch-switch-evidence-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = StateStore::new(Paths::new(&root).unwrap());
+        store.initialize().unwrap();
+        bind_expected(&store, "claude", "A", json!({"bound_ip":"106.154.12.34", "bound_country":"JP"})).unwrap();
+        store.atomic_json(&store.paths.base().join("last-environment-detection.json"), &json!({
+            "egress_reference":{"ip":"106.154.12.34","country":"JP"}, "observed_at":crate::native::now(),
+        })).unwrap();
+        assert_eq!(verify_quiet_switch_slot_passport_gate(&store, "claude", "A").unwrap_err().code,
+            "slot_environment_evidence_unknown");
+
+        let now = crate::native::now();
+        let observation = VpnObservation {
+            source: "fixture".into(), source_instance: None, source_revision: None,
+            upstream_endpoint: None, upstream_protocol: ObservedField::default(), running_mode: ObservedField::default(),
+            tun_enabled: ObservedField::default(), system_proxy_enabled: ObservedField::default(),
+            selected_group: ObservedField::default(), selected_node: ObservedField::Known("fixture-node".into()),
+            proxy_chain: ObservedField::default(), rules_digest: ObservedField::default(),
+            sample_started_at: now - 0.1, observed_at: now, valid_until: now + 30.0,
+            consistency: ObservationConsistency::BoundaryVerified, source_error: None,
+            sample_seq: 1, epoch: VpnEpoch::new("fixture-boot", 7),
+        };
+        let path = store.paths.watch().join(crate::channel_policy_status::FRAME_PATH);
+        let mut frame = json!({"producer_identity":crate::channel_policy_status::current_producer_identity(),
+            "captured_at":now,"vpn_supervision":{"observation":observation},"live_egress":{
+                "ip":"106.154.12.34","country":"JP","city":null,"asn":null,"is_hosting":false,
+                "observed_at":now,"vpn_mode":"external","selected_node":"fixture-node","proxy_chain":[],
+                "context_id":"fixture-context","vpn_epoch_id":"fixture-boot:7"
+            }});
+        store.atomic_json(&path, &frame).unwrap();
+        verify_quiet_switch_slot_passport_gate(&store, "claude", "A").unwrap();
+        frame["live_egress"]["vpn_epoch_id"] = json!("fixture-boot:6");
+        store.atomic_json(&path, &frame).unwrap();
+        assert_eq!(verify_quiet_switch_slot_passport_gate(&store, "claude", "A").unwrap_err().code,
+            "slot_environment_evidence_unknown");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn bind_slot_passport_persists_blocks_sibling_collision_and_evaluates_live_observation() {
@@ -1130,11 +1863,11 @@ mod tests {
             )
             .unwrap();
 
-        let res_a = bind_slot_passport(
+        let res_a = bind_expected(
             &store,
             "claude",
             "A",
-            &json!({ "ip_policy": "same_isp_city" }),
+            json!({ "ip_policy": "same_isp_city" }),
         )
         .unwrap();
         assert_eq!(res_a["status"], "ok");
@@ -1142,9 +1875,13 @@ mod tests {
         assert_eq!(res_a["slot_passport"]["bound_asn"], "AS2516");
 
         // Binding Slot B on the same node/IP as Slot A is allowed (device/container isolation handles multi-account).
-        let res_b = bind_slot_passport(&store, "claude", "B", &json!({})).unwrap();
+        let res_b = bind_expected(&store, "claude", "B", json!({})).unwrap();
         assert_eq!(res_b["status"], "ok");
-        unbind_slot_passport(&store, "claude", "B").unwrap();
+        {
+            let passport = read_slot_passport(&store, "claude", "B").unwrap();
+            unbind_slot_passport(&store, "claude", "B", passport.archive_id.as_deref().unwrap(),
+                passport.environment_revision).unwrap()
+        };
 
         // Check Slot A passes on same-ISP Tokyo redial (`106.154.99.8`)
         store
@@ -1181,7 +1918,11 @@ mod tests {
         assert_eq!(chk_hosting["verdict"]["blockers"][0]["code"], "slot_hosting_forbidden");
 
         // Unbind cleans up cleanly
-        let unb = unbind_slot_passport(&store, "claude", "A").unwrap();
+        let unb = {
+            let passport = read_slot_passport(&store, "claude", "A").unwrap();
+            unbind_slot_passport(&store, "claude", "A", passport.archive_id.as_deref().unwrap(),
+                passport.environment_revision).unwrap()
+        };
         assert_eq!(unb["status"], "ok");
         assert!(read_slot_passport(&store, "claude", "A").is_none());
 
@@ -1224,11 +1965,11 @@ mod tests {
 
         // Frontend sends ipapi.is ward `Hatsudai` + `bound_region: "Tokyo"`;
         // Rust MUST store authoritative `bound_city = "Tokyo"` and `bound_region = "Tokyo"`.
-        let res = bind_slot_passport(
+        let res = bind_expected(
             &store,
             "claude",
             "A",
-            &json!({
+            json!({
                 "ip_policy": "same_isp_city",
                 "bound_city": "Hatsudai",
                 "bound_region": "Tokyo"
@@ -1275,11 +2016,11 @@ mod tests {
                 }),
             )
             .unwrap();
-        let ward_bound = bind_slot_passport(
+        let ward_bound = bind_expected(
             &store,
             "claude",
             "A",
-            &json!({
+            json!({
                 "ip_policy": "same_isp_city",
                 "bound_city": "Hatsudai",
                 "bound_region": "Tokyo"
@@ -1380,11 +2121,11 @@ mod tests {
             .unwrap();
 
         // Bind Slot B's passport while Slot B is completely empty, while Slot A has a real active account.
-        bind_slot_passport(
+        bind_expected(
             &store,
             "chatgpt",
             "B",
-            &json!({ "ip_policy": "same_isp_city" }),
+            json!({ "ip_policy": "same_isp_city" }),
         )
         .unwrap();
         crate::encrypted_vault::write_blob_json(
@@ -1393,6 +2134,10 @@ mod tests {
             &json!({ "schema": 1, "active_slot": "A", "updated_at": 1000.0 }),
         )
         .unwrap();
+        let mut index = crate::account_engine::UnifiedSlotEngine::load_index_v2(&store, "chatgpt").unwrap();
+        index.stored_slots.remove("B");
+        crate::account_engine::UnifiedSlotEngine::save_index_v2(&store, &index).unwrap();
+        crate::account_engine::UnifiedSlotEngine::record_slot_commit(&store, "chatgpt", "A", Some("account-a"), None, None, false).unwrap();
         assert!(slot_has_bound_account(&store, "chatgpt", "A"));
         assert!(!slot_has_bound_account(&store, "chatgpt", "B"));
 

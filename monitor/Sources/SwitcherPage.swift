@@ -1876,227 +1876,26 @@ struct SwitcherPage: View {
         }
     }
 
-    // MARK: - Page 4: Crisp 2-Panel Instant-Save Engineer Policy Workbench
+    // MARK: - Page 4: Three-View Microkernel Policy Matrix Workbench (Table / Column / Row Batch)
 
     private var protectionPolicyPanel: some View {
-        let policy = AIPolicyCatalog.service(for: policyProduct)
-        let gates = PrelaunchGateDescriptor.descriptors(for: policyProduct)
-        let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-        return Surface(p) {
-            VStack(alignment: .leading, spacing: 14) {
-                // Header: 02 · 双 AI 门禁与断流策略 + Segmented Brand Switcher + Live Channel Badge
-                HStack(alignment: .center, spacing: 10) {
-                    Text(tr("02 · 门禁与断流策略"))
-                        .font(WatchTypography.small.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(p.elevated, in: RoundedRectangle(cornerRadius: 5))
-                    HStack(spacing: 4) {
-                        ForEach(MonitoredProduct.allCases) { product in
-                            let selected = policyProduct == product
-                            Button {
-                                guard policyProduct != product else { return }
-                                if let anim = WatchMotion.pill(reduceMotion: reduceMotion) {
-                                    withAnimation(anim) { policyProduct = product }
-                                } else {
-                                    policyProduct = product
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    BrandLogo(brand: product.brand, size: 14)
-                                    Text(product.title)
-                                        .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
-                                }
-                                .foregroundStyle(selected ? p.text : p.secondary)
-                                .padding(.horizontal, 11).padding(.vertical, 5)
-                                .background {
-                                    if selected {
-                                        if !reduceMotion {
-                                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                                .fill(p.surface)
-                                                .shadow(color: Color.black.opacity(p.dark ? 0.28 : 0.08), radius: 2, x: 0, y: 1)
-                                                .matchedGeometryEffect(id: "policyProductThumb", in: policyTabNamespace)
-                                        } else {
-                                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                                .fill(p.surface)
-                                                .shadow(color: Color.black.opacity(p.dark ? 0.28 : 0.08), radius: 2, x: 0, y: 1)
-                                        }
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(WatchPressButtonStyle())
-                        }
-                    }
-                    .padding(3)
-                    .background(p.controlFill, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+        VStack(alignment: .leading, spacing: 12) {
+            PolicyMatrixWorkbenchView(
+                selectedProduct: $policyProduct,
+                store: store,
+                monitor: monitor,
+                p: p,
+                onOpenNetwork: { prod in openNetwork(prod) }
+            )
 
-                    Spacer(minLength: 8)
-
-                    if let badge = channelState(policyProduct)?.headerGatewayBadge {
-                        Badge(
-                            text: badge.text,
-                            color: readinessColor(badge.tone)
-                        )
-                    } else {
-                        Badge(text: "通道回执待读取", color: p.secondary)
-                    }
-                    PageLink(title: "查看连接路径", p: p) { openNetwork(policyProduct) }
-                }
-
-                Divider()
-
-                // Sub-panel 1: 启动前门禁要求（拨动即时自动保存）
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label(tr("\(policyProduct.title) 启动前门禁要求"), systemImage: "checkmark.shield")
-                            .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                        Spacer()
-                        Text(tr("拨动即自动同步至守护策略 · 开启项未通过时拦截启动"))
-                            .font(WatchTypography.small).foregroundStyle(p.secondary)
-                    }
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(gates) { gate in
-                            prelaunchGateCard(gate)
-                        }
-                    }
-                    ForEach(store.policyWarnings, id: \.self) {
-                        Text(tr($0)).font(WatchTypography.small).foregroundStyle(p.amber)
-                    }
-                }
-                .disabled(!store.loaded)
-
-                Divider()
-
-                // Sub-panel 2: 运行中 0ms 断流与进程处置策略表（切换即时自动保存）
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label(tr(policy.title), systemImage: "bolt.shield")
-                            .font(WatchTypography.bodyStrong).foregroundStyle(p.text)
-                        Spacer()
-                        Text(tr(channelState(policyProduct)?.policy_sync_label_zh ?? "已自动同步至守护策略"))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.mint)
-                    }
-                    Text(tr(policy.subtitle))
-                        .font(WatchTypography.small).foregroundStyle(p.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    VStack(spacing: 0) {
-                        HStack(spacing: 12) {
-                            Text(tr("阶段"))
-                                .frame(width: 104, alignment: .leading)
-                            Text(tr("监控判据与触发条件"))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(tr("触发后处置档位"))
-                                .frame(width: 160, alignment: .trailing)
-                        }
-                        .font(WatchTypography.small.weight(.semibold))
-                        .foregroundStyle(p.secondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(p.elevated.opacity(0.6))
-
-                        ForEach(Array(policy.criteria.enumerated()), id: \.element.id) { index, criterion in
-                            Divider()
-                            policyCell(criterion, in: policy)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
-                    .background(p.elevated.opacity(0.28), in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(p.border.opacity(0.5), lineWidth: 0.5))
-                }
-                .disabled(!store.loaded)
-
-                if let evidence = store.sessionEvidence(for: policyProduct) {
-                    Divider()
+            if let evidence = store.sessionEvidence(for: policyProduct) {
+                Surface(p) {
                     DisclosureGroup("\(policyProduct.title) 当前会话基线证据") {
                         sessionGuardCard(evidence, product: policyProduct).padding(.top, 8)
                     }
                     .disclosureGroupStyle(FullWidthDisclosureStyle(p: p))
                 }
             }
-        }
-    }
-
-    private func prelaunchGateCard(_ gate: PrelaunchGateDescriptor) -> some View {
-        let isManagedVpn = monitor?.managedVpn.mode == .managed
-        let skippedInManaged = isManagedVpn && (gate.id == "claude_rules" || gate.id == "gpt_rules" || gate.id == "agy_rules")
-        let isEnabled = store.isOn(gate.setting, fallback: gate.fallback) && !skippedInManaged
-        return HStack(alignment: .center, spacing: 10) {
-            Image(systemName: gate.symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isEnabled ? p.blue : p.secondary)
-                .frame(width: 26, height: 26)
-                .background(p.elevated, in: RoundedRectangle(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(tr(gate.title)).font(WatchTypography.captionStrong).foregroundStyle(p.text)
-                    if skippedInManaged {
-                        Text(tr("内置 VPN 不适用"))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.secondary)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(p.elevated, in: RoundedRectangle(cornerRadius: 4))
-                    } else if let badge = gate.badge {
-                        Text(tr(badge))
-                            .font(WatchTypography.small)
-                            .foregroundStyle(p.blue)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(p.blue.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-                    }
-                }
-                Text(tr(skippedInManaged ? "独立内置 VPN 模式下流量直通内置隧道，自动跳过外部 TAG 规则表核验" : gate.detail))
-                    .font(WatchTypography.small)
-                    .foregroundStyle(p.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            Toggle(tr(gate.title), isOn: autoSavingFlag(gate.setting, fallback: gate.fallback))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
-                .disabled(skippedInManaged || store.busy)
-        }
-        .opacity(skippedInManaged ? 0.65 : 1.0)
-        .padding(10)
-        .background(
-            isEnabled ? p.blue.opacity(0.055) : p.elevated.opacity(0.65),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .overlay {
-            if isEnabled {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(p.blue.opacity(0.24), lineWidth: 0.5)
-            }
-        }
-    }
-
-    private func policyCell(_ criterion: PolicyCriterion, in policy: AIServicePolicy) -> some View {
-        let binding = autoSavingChoice(policy.setting(criterion))
-        let selected = binding.wrappedValue
-        let actionTint: Color = selected == "force" ? p.red : selected == "close" ? p.amber : p.blue
-        return HStack(spacing: 12) {
-            Text(tr("运行中 0ms 断流"))
-                .font(WatchTypography.monoSmall)
-                .foregroundStyle(actionTint)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(actionTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
-                .frame(width: 104, alignment: .leading)
-            HStack(spacing: 7) {
-                Circle().fill(actionTint).frame(width: 6, height: 6)
-                Text(tr(criterion.title)).font(WatchTypography.body)
-            }
-            Spacer(minLength: 8)
-            Picker(tr(criterion.title), selection: binding) {
-                ForEach(policy.actions) { Text(tr($0.title)).tag($0.id) }
-            }
-            .labelsHidden()
-            .frame(width: 160)
-            .disabled(policy.actions.count < 2 || store.busy)
-            .help(tr("切换后自动保存并同步至守护进程"))
         }
     }
 

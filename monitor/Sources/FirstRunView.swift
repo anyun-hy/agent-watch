@@ -448,16 +448,21 @@ struct FirstRunView: View {
         guard !applyingGateBypass else { return }
         applyingGateBypass = true
         defer { applyingGateBypass = false }
-        if relaxSystem {
-            switcher.settings[Setting.requireLocationOff.key] = false
-            switcher.settings[Setting.gptRequireLocationOff.key] = false
+        if !switcher.matrixLoaded && !switcher.isFixture {
+            await switcher.reloadPolicyMatrixFromEngine()
         }
-        if relaxBrowser {
-            switcher.settings[Setting.requireBrowserLocationOff.key] = false
-            switcher.settings[Setting.gptRequireBrowserLocationOff.key] = false
+        var patches: [MatrixCellPatchPayload] = []
+        for agent in switcher.policyMatrix.agents {
+            if relaxSystem,
+               switcher.matrixCell(agentId: agent.agent_id, policyId: "require_system_location_off")?.applicability.isEditable == true {
+                patches.append(.init(agent_id: agent.agent_id, policy_id: "require_system_location_off", value: .bool(false)))
+            }
+            if relaxBrowser,
+               switcher.matrixCell(agentId: agent.agent_id, policyId: "require_browser_location_off")?.applicability.isEditable == true {
+                patches.append(.init(agent_id: agent.agent_id, policy_id: "require_browser_location_off", value: .bool(false)))
+            }
         }
-        switcher.recomputeUnsavedSettings()
-        await switcher.save()
+        await switcher.applyMatrixCellPatches(patches)
         if !switcher.failure && !initialization.running {
             _ = await switcher.detectCurrentEnvironment()
             await initialization.retry()
@@ -468,9 +473,16 @@ struct FirstRunView: View {
         guard !applyingGateBypass else { return }
         applyingGateBypass = true
         defer { applyingGateBypass = false }
-        switcher.settings[Setting.requireResidentialASN.key] = false
-        switcher.recomputeUnsavedSettings()
-        await switcher.save()
+        if !switcher.matrixLoaded && !switcher.isFixture {
+            await switcher.reloadPolicyMatrixFromEngine()
+        }
+        let patches = switcher.policyMatrix.agents.compactMap { agent -> MatrixCellPatchPayload? in
+            guard switcher.matrixCell(agentId: agent.agent_id, policyId: "require_residential_asn")?.applicability.isEditable == true else {
+                return nil
+            }
+            return MatrixCellPatchPayload(agent_id: agent.agent_id, policy_id: "require_residential_asn", value: .bool(false))
+        }
+        await switcher.applyMatrixCellPatches(patches)
         if !switcher.failure && !initialization.running {
             _ = await switcher.detectCurrentEnvironment()
             await initialization.retry()

@@ -1029,6 +1029,11 @@ struct SwitcherStoreTests {
               "configured": false,
               "passed": true,
               "slot_passport": null,
+              "write_expectation": {
+                "expected_archive_id": "arc-claude-a",
+                "expected_archive_revision": 1,
+                "expected_environment_revision": 0
+              },
               "verdict": {
                 "configured": false,
                 "passed": true,
@@ -1095,7 +1100,8 @@ struct SwitcherStoreTests {
                 slot: "A",
                 ipPolicy: "same_isp_city",
                 ipIntelReport: wardReport,
-                liveObservation: checkedObs?.observation
+                liveObservation: checkedObs?.observation,
+                expectation: checkedObs?.write_expectation
             )
             if case .failure(let err) = bindRes {
                 expect(false, "bindSlotPassport should succeed in fixture command test: \(err)")
@@ -1103,8 +1109,11 @@ struct SwitcherStoreTests {
             expect(recordedBindPayload?["bound_city"] == nil &&
                    recordedBindPayload?["bound_region"] as? String == "Tokyo" &&
                    recordedBindPayload?["bound_asn"] as? String == "AS2516" &&
-                   recordedBindPayload?["ip_policy"] as? String == "same_isp_city",
-                   "bindSlotPassport omits ipIntelReport.city (Hatsudai) when online.geo.city exists, while passing bound_region=Tokyo")
+                   recordedBindPayload?["ip_policy"] as? String == "same_isp_city" &&
+                   recordedBindPayload?["expected_archive_id"] as? String == "arc-claude-a" &&
+                   recordedBindPayload?["expected_archive_revision"] as? UInt64 == 1 &&
+                   recordedBindPayload?["expected_environment_revision"] as? UInt64 == 0,
+                   "bindSlotPassport omits ipIntelReport.city (Hatsudai) when online.geo.city exists, while passing bound_region=Tokyo and write_expectation")
 
             // When online.geo.city and liveObservation.egress_city are both absent, fallback city & region are sent
             envObj["display_facts"] = [
@@ -1124,11 +1133,45 @@ struct SwitcherStoreTests {
                 slot: "A",
                 ipPolicy: "same_isp_city",
                 ipIntelReport: wardReport,
-                liveObservation: nil
+                liveObservation: nil,
+                expectation: checkedObs?.write_expectation
             )
             expect(recordedBindPayload?["bound_city"] as? String == "Hatsudai" &&
                    recordedBindPayload?["bound_region"] as? String == "Tokyo",
                    "bindSlotPassport forwards ipIntelReport city + region only when authoritative Rust geo city is absent")
+
+            // R61: Explicit dialog cancellation revokes prepared destructive confirmation so subsequent calls fail closed
+            var invokedUnbindEnvAfterCancel = false
+            passportStore.accountCommandFixture = { args, _ in
+                if args.starts(with: ["account", "prepare-confirm"]) {
+                    return Data(#"""
+                    {
+                      "status": "ok",
+                      "operation_id": "confirm-claude-cleanup-1",
+                      "agent_id": "claude",
+                      "expected_slot_id": "A",
+                      "expected_archive_id": "arc-claude-a",
+                      "expected_archive_revision": 1,
+                      "expected_index_revision": 1,
+                      "expected_environment_revision": 0,
+                      "action": "cleanup_environment",
+                      "cleanup_scope": "slot_environment_only"
+                    }
+                    """#.utf8)
+                }
+                if args.starts(with: ["account", "unbind-env"]) {
+                    invokedUnbindEnvAfterCancel = true
+                    return Data(#"{"status":"ok"}"#.utf8)
+                }
+                return SwitcherStore.fixtureStatus()
+            }
+            passportStore.beginDestructiveConfirmation(.claude, slot: "A", actions: [.cleanupEnvironment])
+            passportStore.cancelDestructiveConfirmation(.claude, slot: "A", actions: [.cleanupEnvironment])
+            let cancelledUnbindRes = await passportStore.unbindSlotPassport(.claude, slot: "A")
+            if case .success = cancelledUnbindRes {
+                expect(false, "cancelled destructive confirmation must not allow unbindSlotPassport to execute")
+            }
+            expect(!invokedUnbindEnvAfterCancel, "cancelDestructiveConfirmation prevents unbind-env execution without re-confirming")
 
             // Controlled launch fast-path: 30-minute unchanged network context reuse & invalidation checks
             let fastStore = SwitcherStore(isFixture: true)
@@ -1183,6 +1226,63 @@ struct SwitcherStoreTests {
             fastStore.loadReviewScenario(.ipChanged)
             expect(!fastStore.canFastPathControlledLaunch(product: .claude),
                    "locked or IP-changed scenario blocks fast-path controlled launch")
+
+            // Staged update readiness must survive `running_ai_blocks_update` without reverting to re-download
+            let stageTempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("watch-stage-test-\(UUID().uuidString)")
+            let stageDirURL = stageTempRoot.appendingPathComponent("update-stage-fixture01")
+            let stagedAppURL = stageDirURL.appendingPathComponent("payload/app/Agent Watch.app")
+            try FileManager.default.createDirectory(at: stagedAppURL, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: stageDirURL.appendingPathComponent("release-manifest.json"))
+            defer { try? FileManager.default.removeItem(at: stageTempRoot) }
+
+            let updateMonitor = MonitorStore(
+                leakChecks: LeakCheckStore(isFixture: true),
+                aiChecks: AIProbeStore(isFixture: true),
+                switcher: SwitcherStore(isFixture: true)
+            )
+            updateMonitor.setUpdateProgressForFixture(UpdateProgressModel(
+                phase: "ready_to_restart",
+                percent: 100,
+                downloaded_bytes: 52_000_000,
+                total_bytes: 52_000_000,
+                stage_dir: stageDirURL.path,
+                updated_at: Date().timeIntervalSince1970,
+                message: "更新包已下载并通过全部校验",
+                error_code: nil
+            ))
+            expect(updateMonitor.isUpdateReadyToRestart && !updateMonitor.isUpdateBlockedByRunningClients,
+                   "verified staged update directory sets isUpdateReadyToRestart=true")
+
+            // Simulate Antigravity still running when user clicks "立即重启软件" (`phase: "failed"`, `stage_dir` retained)
+            updateMonitor.setUpdateProgressForFixture(UpdateProgressModel(
+                phase: "failed",
+                percent: 100,
+                downloaded_bytes: 52_000_000,
+                total_bytes: 52_000_000,
+                stage_dir: stageDirURL.path,
+                updated_at: Date().timeIntervalSince1970,
+                message: "检测到受控 AI 客户端仍在运行（Antigravity (PID 4242)）；请先退出相关客户端后再点击立即重启软件",
+                error_code: "running_ai_blocks_update"
+            ))
+            expect(updateMonitor.isUpdateReadyToRestart && updateMonitor.isUpdateBlockedByRunningClients &&
+                   updateMonitor.stagedUpdateDirectory == stageDirURL.path,
+                   "running_ai_blocks_update keeps isUpdateReadyToRestart=true so closing agy and clicking restart never re-downloads")
+
+            // Simulate invalid/deleted staged bundle (`clear_invalid_staged_dir` removes `Agent Watch.app`) -> falls back to re-download
+            try FileManager.default.removeItem(at: stagedAppURL)
+            updateMonitor.setUpdateProgressForFixture(UpdateProgressModel(
+                phase: "failed",
+                percent: 92,
+                downloaded_bytes: nil,
+                total_bytes: nil,
+                stage_dir: stageDirURL.path,
+                updated_at: Date().timeIntervalSince1970,
+                message: "已校验的更新应用目录缺失",
+                error_code: "release_incomplete"
+            ))
+            expect(!updateMonitor.isUpdateReadyToRestart && updateMonitor.stagedUpdateDirectory == nil,
+                   "missing or cleared staged app bundle resets isUpdateReadyToRestart=false to expose manual re-download")
         }
 
         print("SwitcherStore: \(checks) isolated assertions passed")

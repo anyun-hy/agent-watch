@@ -559,6 +559,15 @@ impl PfBrokerController {
                         .last_verified_at
                         .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(45))
                 {
+                    if guard.last_external_pf_active
+                        || guard.last_verified_at.is_some_and(|t| {
+                            now.saturating_duration_since(t) >= Duration::from_secs(3)
+                        })
+                    {
+                        let (ext_active, ext_lan) = inspect_external_pf_coexistence();
+                        guard.last_external_pf_active = ext_active;
+                        guard.last_external_pf_allows_lan = ext_lan;
+                    }
                     if renew_lease {
                         guard.owner = Some(peer.clone());
                         guard.last_renewed = Some(now);

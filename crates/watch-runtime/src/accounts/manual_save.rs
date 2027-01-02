@@ -477,8 +477,26 @@ pub fn inspect_claude_profile(store: &StateStore, profile_dir: &Path) -> ClaudeL
     let mut plan_type: Option<String> = None;
     let mut matched_free_eligible_oauth_account = false;
 
-    let mut cli_candidates = Vec::with_capacity(14);
-    for slot_id in agent_watch_core::account::ACCOUNT_SLOTS {
+    let mut cli_candidates = Vec::with_capacity(18);
+    let mut dynamic_cli_slots: Vec<String> = agent_watch_core::account::ACCOUNT_SLOTS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let webcache_claude = store.paths.home.join(".cache/io.darwin.webcache/claude");
+    if let Ok(entries) = fs::read_dir(&webcache_claude) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if !name.starts_with("slot-") && !name.starts_with('.') {
+                    if let Some(canon) = agent_watch_core::account::canonical_account_slot(name) {
+                        if !dynamic_cli_slots.iter().any(|s| s == canon) {
+                            dynamic_cli_slots.push(canon.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for slot_id in &dynamic_cli_slots {
         if let Some(dir) = claude_slot_config_dir(&store.paths.home, slot_id) {
             cli_candidates.push(dir.join(".claude.json"));
         }
@@ -1446,17 +1464,15 @@ fn migrate_claude_credentials_file_monotonic(store: &StateStore, src: &Path, dst
     }
 }
 
-/// Symmetric per-slot `CLAUDE_CONFIG_DIR` for all 4 slots (`A`, `B`, `C`, `D` ->
-/// `~/.cache/io.darwin.webcache/claude/<a|b|c|d>`), isolating macOS Keychain credentials
-/// (`Claude Code-credentials-<sha256_8>`) per slot and avoiding any switcher name in env vars.
+/// Symmetric per-slot `CLAUDE_CONFIG_DIR` for any dynamic slot `A..ZZZZ`
+/// (`~/.cache/io.darwin.webcache/claude/<slot_lower>`), isolating macOS Keychain credentials
+/// (`Claude Code-credentials-<sha256_8>`) per slot without any 4-slot ceiling (§7.1).
 pub fn claude_slot_config_dir(home: &Path, slot: &str) -> Option<PathBuf> {
-    match slot {
-        "A" => Some(home.join(".cache/io.darwin.webcache/claude/a")),
-        "B" => Some(home.join(".cache/io.darwin.webcache/claude/b")),
-        "C" => Some(home.join(".cache/io.darwin.webcache/claude/c")),
-        "D" => Some(home.join(".cache/io.darwin.webcache/claude/d")),
-        _ => None,
-    }
+    let canon = agent_watch_core::account::canonical_account_slot(slot)?;
+    Some(
+        home.join(".cache/io.darwin.webcache/claude")
+            .join(canon.to_ascii_lowercase()),
+    )
 }
 
 pub fn claude_slot_a_config_dir(home: &Path) -> PathBuf {
@@ -1975,24 +1991,63 @@ where
         }
     }
 
-    let slot = active_claude_slot_for_home(&store.paths.home).unwrap_or_else(|| "A".into());
-    let expected_dir = claude_slot_config_dir(&store.paths.home, &slot)
-        .ok_or_else(|| err("invalid_account", "仅接受账号槽位 A、B、C 或 D"))?;
+    let active_desktop_slot =
+        active_claude_slot_for_home(&store.paths.home).unwrap_or_else(|| "A".into());
+    let require_same_account = (crate::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .map(|cfg| cfg.require_desktop_cli_same_account_for_agent("claude"))
+    .unwrap_or(true);
+
+    let mut effective_slot = active_desktop_slot.clone();
+    let expected_active_dir = claude_slot_config_dir(&store.paths.home, &active_desktop_slot)
+        .ok_or_else(|| err("invalid_account", "当前激活的 Claude 账号槽位标识无效"))?;
 
     if let Some(raw_override) = env_lookup("CLAUDE_CONFIG_DIR").filter(|v| !v.trim().is_empty()) {
         let override_path = PathBuf::from(raw_override.trim());
-        let canon_override = fs::canonicalize(&override_path).unwrap_or(override_path);
-        let canon_expected = fs::canonicalize(&expected_dir).unwrap_or_else(|_| expected_dir.clone());
+        let canon_override = fs::canonicalize(&override_path).unwrap_or_else(|_| override_path.clone());
+        let canon_expected =
+            fs::canonicalize(&expected_active_dir).unwrap_or_else(|_| expected_active_dir.clone());
         if canon_override != canon_expected {
-            return Err(err(
-                "cli_config_dir_conflict",
-                "检测到外部 CLAUDE_CONFIG_DIR 与当前激活槽位不一致，为防止账号串槽已拒绝启动",
-            ));
+            let webcache_base = store.paths.home.join(".cache/io.darwin.webcache/claude");
+            let canon_base = fs::canonicalize(&webcache_base).unwrap_or(webcache_base);
+            let override_slot = canon_override
+                .strip_prefix(&canon_base)
+                .ok()
+                .and_then(|rel| {
+                    let mut comps = rel.components();
+                    let first = comps.next()?.as_os_str().to_str()?;
+                    if comps.next().is_some() {
+                        return None;
+                    }
+                    agent_watch_core::account::canonical_account_slot(first)
+                });
+            match override_slot {
+                Some(explicit_cli_slot) if !require_same_account => {
+                    // `(claude, require_same_account) == false`: allow concurrent isolated CLI slot (`B`, `C`, `AA`...)!
+                    effective_slot = explicit_cli_slot.to_owned();
+                }
+                Some(_) => {
+                    return Err(err(
+                        "same_account_policy_violation",
+                        "当前权限矩阵已开启 Claude“桌面与 CLI 同号”，禁止 CLI 使用与桌面不同的独立槽位；如需多槽并发请先在权限矩阵关闭该项",
+                    ));
+                }
+                None => {
+                    return Err(err(
+                        "cli_config_dir_conflict",
+                        "检测到外部非受控 CLAUDE_CONFIG_DIR 路径，为防止账号串槽已拒绝启动",
+                    ));
+                }
+            }
         }
     }
 
-    let target_slot_dir = ensure_claude_slot_cli_bucket_prepared(store, &slot)?;
-    verify_claude_slot_desktop_cli_consistency(store, Some(&slot))?;
+    let target_slot_dir = ensure_claude_slot_cli_bucket_prepared(store, &effective_slot)?;
+    if require_same_account {
+        verify_claude_slot_desktop_cli_consistency(store, Some(&effective_slot))?;
+    }
     Ok(Some(target_slot_dir))
 }
 

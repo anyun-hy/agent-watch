@@ -29,6 +29,34 @@ impl std::fmt::Debug for Request {
 fn invalid() -> CoreError {
     CoreError::new("invalid_arguments", "命令或参数无效")
 }
+
+/// Explicit v4 legacy CLI compatibility mapping ONLY for `account` subcommands that historically
+/// omitted `--product` before multi-agent expansion (`cli_parse-6a6d05cc52f995a2.json`).
+/// Any explicit `--product` bypasses this and resolves strictly through `CatalogRegistry` (§5.2).
+fn legacy_omitted_account_product_compat(action: Option<&str>) -> Option<&'static str> {
+    match action {
+        Some(
+            "status"
+            | "identity"
+            | "current"
+            | "save"
+            | "unbind"
+            | "clear-live"
+            | "switch"
+            | "check"
+            | "bind-env"
+            | "unbind-env"
+            | "check-slot"
+            | "recover"
+            | "import"
+            | "reconcile"
+            | "sync-legacy"
+            | "reset-cli"
+            | "prune-cli",
+        ) => Some("claude"),
+        _ => None,
+    }
+}
 impl Request {
     pub fn parse(arguments: &[String]) -> Result<Self> {
         let delimiter = arguments.iter().position(|v| v == "--");
@@ -60,6 +88,24 @@ impl Request {
             "process-exit" => (&["prepare", "apply"], &["apply", "force"], &["family", "protect-pid"]),
             "launch" => (&[], &["apply"], &["target", "target-bundle"]),
             "browser-launch" => (&[], &["apply"], &["product", "slot", "url"]),
+            "conversation" => (
+                &[
+                    "list",
+                    "auth-show",
+                    "auth-preview",
+                    "auth-save",
+                    "auth-revoke",
+                    "history",
+                    "preview-sync",
+                    "preview-one-shot",
+                    "preview-import",
+                    "sync",
+                    "export",
+                    "import",
+                ],
+                &["apply"],
+                &["product", "slot", "from", "to", "file"],
+            ),
             "setup" => (
                 &["inspect", "detect", "preview", "apply", "recover"],
                 &["online", "apply"],
@@ -73,6 +119,9 @@ impl Request {
                     "show",
                     "set",
                     "enabled",
+                    "matrix",
+                    "preview-cells",
+                    "apply-cells",
                     "vpn-expectation-preview",
                     "vpn-expectation-save",
                     "ipapi-key-status",
@@ -80,7 +129,7 @@ impl Request {
                     "ipapi-key-clear",
                 ],
                 &["apply"],
-                &["confirm-force"],
+                &["confirm-force", "agent", "policy"],
             ),
             "vpn" => (
                 &[
@@ -107,8 +156,10 @@ impl Request {
                     "status",
                     "current",
                     "identity",
+                    "prepare-confirm",
                     "save",
                     "unbind",
+                    "clear-live",
                     "reconcile",
                     "sync-legacy",
                     "reset-cli",
@@ -133,8 +184,9 @@ impl Request {
                     "copy-only",
                     "no-browser",
                     "online",
+                    "purge-live",
                 ],
-                &["product", "client", "mode"],
+                &["product", "client", "mode", "action", "scope"],
             ),
             "repair" | "fix" => (&[], &["apply"], &["plan-id", "allow-country"]),
             "set-region" => (
@@ -256,43 +308,82 @@ impl Request {
             positionals.remove(0);
         }
         if command == "account" {
+            use crate::agent_registry::{lookup_agent_manifest, NativeCapability};
             let action = request.action.as_deref();
-            let product = request.value("product").unwrap_or("claude");
-            if product == "antigravity" {
-                if !matches!(
-                    action,
-                    Some(
-                        "status"
-                            | "save"
-                            | "unbind"
-                            | "switch"
-                            | "check"
-                            | "bind-env"
-                            | "unbind-env"
-                            | "check-slot"
-                            | "import"
-                            | "oauth-login"
-                    )
-                ) {
+            let raw_product = match request.value("product") {
+                Some(explicit) => explicit,
+                None => legacy_omitted_account_product_compat(action).ok_or_else(invalid)?,
+            };
+            let manifest = lookup_agent_manifest(raw_product).ok_or_else(invalid)?;
+            if !manifest.supports_accounts() {
+                return Err(invalid());
+            }
+
+            let supports_oauth = manifest.has_capability(NativeCapability::AccountOAuthInteractive);
+            let supports_hot_reload = manifest.has_capability(NativeCapability::AccountHotReload);
+            let supports_ext_coexist =
+                manifest.has_capability(NativeCapability::ExternalToolCoexistence);
+            let supports_cli_reset = manifest.has_capability(NativeCapability::CliOnlyAuthReset);
+            let has_cli = manifest
+                .clients
+                .iter()
+                .any(|c| c.role == crate::agent_registry::ClientRole::Cli);
+
+            match action {
+                Some(
+                    "status"
+                    | "prepare-confirm"
+                    | "save"
+                    | "unbind"
+                    | "clear-live"
+                    | "switch"
+                    | "check"
+                    | "bind-env"
+                    | "unbind-env"
+                    | "check-slot"
+                    | "recover",
+                ) => {}
+                Some("oauth-login") if supports_oauth => {}
+                Some("import") if supports_oauth || supports_ext_coexist => {}
+                Some("current" | "sync-legacy") if supports_ext_coexist => {}
+                Some("reset-cli") if supports_cli_reset => {}
+                Some("identity" | "reconcile" | "prune-cli")
+                    if !supports_oauth && has_cli => {}
+                _ => return Err(invalid()),
+            }
+
+            if let Some(mode) = request.value("mode") {
+                if action != Some("oauth-login")
+                    || !supports_oauth
+                    || !matches!(mode, "unified" | "legacy")
+                {
                     return Err(invalid());
                 }
-                if let Some(mode) = request.value("mode") {
-                    if action != Some("oauth-login") || !matches!(mode, "unified" | "legacy") {
-                        return Err(invalid());
-                    }
-                }
-                if request.flag("no-browser") && action != Some("oauth-login") {
+            }
+            if request.flag("no-browser") && (action != Some("oauth-login") || !supports_oauth) {
+                return Err(invalid());
+            }
+            if request.flag("online") && (action != Some("status") || !supports_oauth) {
+                return Err(invalid());
+            }
+            if (request.flag("hot-reload")
+                || request.flag("isolated-cli")
+                || request.flag("copy-only"))
+                && (!supports_hot_reload || action != Some("switch"))
+            {
+                return Err(invalid());
+            }
+            if let Some(client) = request.value("client") {
+                if action != Some("switch") || manifest.resolve_client(client).is_err() {
                     return Err(invalid());
                 }
-                if request.flag("online") && action != Some("status") {
-                    return Err(invalid());
-                }
-                if let Some(client) = request.value("client") {
-                    if !matches!(client, "antigravity" | "antigravity_ide" | "cli") {
-                        return Err(invalid());
-                    }
-                }
-                if let Some(target) = positionals.first() {
+            }
+            if request.flag("purge-live") && action != Some("unbind") {
+                return Err(invalid());
+            }
+
+            if let Some(target) = positionals.first() {
+                if supports_oauth {
                     let ok = !target.is_empty()
                         && target.len() <= 128
                         && target.bytes().all(|b| {
@@ -302,15 +393,22 @@ impl Request {
                         return Err(invalid());
                     }
                     if action == Some("oauth-login")
-                        && (!(1..=2).contains(&target.len())
-                            || !target.bytes().all(|b| b.is_ascii_alphabetic()))
+                        && crate::account::canonical_account_slot(target).is_none()
                     {
                         return Err(invalid());
                     }
                     request.target = Some(target.clone());
-                    positionals.remove(0);
+                } else {
+                    let Some(canon) = crate::account::canonical_account_slot(target) else {
+                        return Err(invalid());
+                    };
+                    request.target = Some(canon.to_owned());
                 }
-                if (matches!(
+                positionals.remove(0);
+            }
+
+            let target_required = if supports_oauth {
+                matches!(
                     action,
                     Some(
                         "unbind"
@@ -320,42 +418,44 @@ impl Request {
                             | "check-slot"
                             | "oauth-login"
                     )
-                ) && request.target.is_none())
-                    || (matches!(action, Some("status" | "check" | "import"))
-                        && request.target.is_some())
-                {
-                    return Err(invalid());
-                }
+                )
             } else {
-                if request.value("client").is_some()
-                    || request.value("mode").is_some()
-                    || request.flag("hot-reload")
-                    || request.flag("isolated-cli")
-                    || request.flag("copy-only")
-                    || request.flag("no-browser")
-                    || request.flag("online")
-                {
-                    return Err(invalid());
-                }
-                match (product, action) {
-                    ("claude", Some("status" | "current" | "identity" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "recover" | "import" | "prune-cli")) |
-                    ("chatgpt", Some("status" | "identity" | "save" | "unbind" | "reconcile" | "switch" | "check" | "bind-env" | "unbind-env" | "check-slot" | "prune-cli")) => {}
-                    _ => return Err(invalid()),
-                }
-                if let Some(target) = positionals.first() {
-                    if !["A", "B", "C", "D"].contains(&target.as_str()) {
-                        return Err(invalid());
-                    }
-                    request.target = Some(target.clone());
-                    positionals.remove(0);
-                }
-                if (matches!(action, Some("save" | "unbind" | "reconcile" | "reset-cli" | "bind-env" | "unbind-env" | "check-slot")) && request.target.is_none())
-                    || (matches!(action, Some("identity" | "current" | "check" | "prune-cli" | "sync-legacy")) && request.target.is_some())
-                    || (request.value("product") == Some("chatgpt")
-                        && matches!(action, Some("status" | "switch"))
-                        && (action == Some("switch")) != request.target.is_some()) {
-                    return Err(invalid());
-                }
+                matches!(
+                    action,
+                    Some(
+                        "save"
+                            | "unbind"
+                            | "reconcile"
+                            | "reset-cli"
+                            | "bind-env"
+                            | "unbind-env"
+                            | "check-slot"
+                    )
+                ) || (request.value("product").is_some()
+                    && !supports_ext_coexist
+                    && action == Some("switch"))
+            };
+            let target_forbidden = matches!(
+                action,
+                Some(
+                    "status"
+                        | "identity"
+                        | "current"
+                        | "check"
+                        | "prune-cli"
+                        | "sync-legacy"
+                        | "clear-live"
+                        | "import"
+                        | "recover"
+                )
+            );
+            if target_required && action != Some("prepare-confirm") && request.target.is_none()
+                || (target_forbidden && request.target.is_some())
+            {
+                return Err(invalid());
+            }
+            if action == Some("prepare-confirm") && request.flag("apply") {
+                return Err(invalid());
             }
         }
         if command == "coffee" {
@@ -386,11 +486,25 @@ impl Request {
         if command == "snapshot" && request.flag("full") && request.flag("without-channel-events") {
             return Err(invalid());
         }
-        if command == "config"
-            && request.value("confirm-force").is_some()
-            && (request.action.as_deref() != Some("set") || !request.flag("apply"))
-        {
-            return Err(invalid());
+        if command == "config" {
+            if request.value("confirm-force").is_some()
+                && (request.action.as_deref() != Some("set") || !request.flag("apply"))
+            {
+                return Err(invalid());
+            }
+            if (request.value("agent").is_some() || request.value("policy").is_some())
+                && request.action.as_deref() != Some("matrix")
+            {
+                return Err(invalid());
+            }
+            if request.flag("apply")
+                && matches!(
+                    request.action.as_deref(),
+                    Some("show" | "enabled" | "matrix" | "preview-cells" | "vpn-expectation-preview" | "ipapi-key-status")
+                )
+            {
+                return Err(invalid());
+            }
         }
         if command == "ai-probe" && !matches!(request.value("service"), Some("claude" | "gpt" | "all")) {
             return Err(invalid());
@@ -401,17 +515,82 @@ impl Request {
         if command == "app-install" && request.value("source").is_none() {
             return Err(invalid());
         }
-        if command == "browser-launch" {
-            let valid_slot = match request.value("product") {
-                Some("claude" | "chatgpt") => {
-                    matches!(request.value("slot"), Some("A" | "B" | "C" | "D"))
+        if command == "conversation" {
+            let action = request.action.as_deref();
+            if request.value("product").is_none() {
+                return Err(invalid());
+            }
+            match action {
+                Some("list") => {
+                    if request.flag("apply")
+                        || request.value("slot").is_none()
+                        || request.value("from").is_some()
+                        || request.value("to").is_some()
+                        || request.value("file").is_some()
+                    {
+                        return Err(invalid());
+                    }
                 }
-                Some("antigravity") => request.value("slot").is_some_and(|s| {
-                    let t = s.trim();
-                    (1..=2).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphabetic())
-                }),
-                _ => false,
-            };
+                Some("auth-show") => {
+                    if request.flag("apply")
+                        || request.value("slot").is_some()
+                        || request.value("file").is_some()
+                        || (request.value("from").is_some() != request.value("to").is_some())
+                    {
+                        return Err(invalid());
+                    }
+                }
+                Some("history") => {
+                    if request.flag("apply")
+                        || request.value("slot").is_some()
+                        || request.value("from").is_some()
+                        || request.value("to").is_some()
+                        || request.value("file").is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
+                Some("auth-preview" | "preview-sync" | "preview-one-shot") => {
+                    if request.flag("apply")
+                        || request.value("from").is_none()
+                        || request.value("to").is_none()
+                        || request.value("slot").is_some()
+                        || request.value("file").is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
+                Some("auth-save" | "auth-revoke" | "sync") => {
+                    if request.value("from").is_none()
+                        || request.value("to").is_none()
+                        || request.value("slot").is_some()
+                        || request.value("file").is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
+                Some("export" | "import" | "preview-import") => {
+                    if request.value("slot").is_none()
+                        || request.value("file").is_none()
+                        || request.value("from").is_some()
+                        || request.value("to").is_some()
+                        || (request.action.as_deref() == Some("preview-import") && request.flag("apply"))
+                    {
+                        return Err(invalid());
+                    }
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        if command == "browser-launch" {
+            let valid_slot = request
+                .value("product")
+                .and_then(crate::agent_registry::lookup_agent_manifest)
+                .is_some()
+                && request
+                    .value("slot")
+                    .and_then(crate::account::canonical_account_slot)
+                    .is_some();
             if !valid_slot {
                 return Err(invalid());
             }
@@ -482,6 +661,29 @@ impl Request {
     pub fn value(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
     }
+
+    /// Resolves the canonical `AgentId` for an `account` command at the CLI protocol boundary.
+    /// Explicit `--product` values are validated strictly via `CatalogRegistry`; omitted `--product`
+    /// is accepted ONLY for documented v4 legacy CLI forms (§3.2, §5.2).
+    pub fn resolved_account_agent_id(&self) -> Result<&'static str> {
+        let raw = match self.value("product") {
+            Some(explicit) => explicit,
+            None => legacy_omitted_account_product_compat(self.action.as_deref()).ok_or_else(
+                || CoreError::new("missing_target", "请求缺少明确的目标 Agent 产品标识 (--product)"),
+            )?,
+        };
+        crate::agent_registry::require_agent_manifest(Some(raw)).map(|m| m.id)
+    }
+
+    /// Resolves the optional `--client` argument to its canonical `ClientId` once at the protocol boundary (§5.1).
+    pub fn resolved_client_id(&self, agent_id: &str) -> Result<Option<&'static str>> {
+        let Some(raw_client) = self.value("client").map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let manifest = crate::agent_registry::require_agent_manifest(Some(agent_id))?;
+        let client = manifest.resolve_client(raw_client)?;
+        Ok(Some(client.client_id))
+    }
     pub fn launch_target(&self) -> crate::processes::LaunchTarget {
         self.value("target")
             .and_then(crate::processes::LaunchTarget::parse)
@@ -498,7 +700,14 @@ impl Request {
         }
     }
     pub fn input_limit(&self) -> usize {
-        if matches!(
+        if self.command == "config"
+            && matches!(
+                self.action.as_deref(),
+                Some("set" | "preview-cells" | "apply-cells")
+            )
+        {
+            2 * 1024 * 1024
+        } else if matches!(
             self.command.as_str(),
             "dns-leak-record" | "webrtc-risk-record"
         ) {
@@ -529,7 +738,7 @@ impl Request {
         }
         let boolean_defaults: &[&str] = match self.command.as_str() {
             "protection" | "dns-leak-record" | "webrtc-risk-record" | "config" | "launch"
-            | "browser-launch" | "restore-settings" | "services" => &["apply"],
+            | "browser-launch" | "conversation" | "restore-settings" | "services" => &["apply"],
             "environment" => &["online", "record"],
             "setup" => &["online", "apply"],
             "check" | "checkdetail" => &["online", "require-ready", "no-report"],
@@ -562,6 +771,8 @@ impl Request {
             "repair" | "fix" | "set-region" => &["plan-id", "allow-country"],
             "logs" | "diagnostic-export" => &["export"],
             "update" => &["install-staged"],
+            "config" => &["agent", "policy"],
+            "conversation" => &["product", "slot", "from", "to", "file"],
             _ => &[],
         };
         for key in optional {
@@ -609,7 +820,8 @@ mod cli_target_contracts {
             assert!(parse(&["account", "unbind", "--product", product, "--apply"]).is_err());
             assert!(parse(&["account", "unbind", "C", "--product", product, "--apply"]).is_ok());
             assert!(parse(&["account", "unbind", "D", "--product", product, "--apply"]).is_ok());
-            assert!(parse(&["account", "unbind", "E", "--product", product, "--apply"]).is_err());
+            assert!(parse(&["account", "unbind", "E", "--product", product, "--apply"]).is_ok());
+            assert!(parse(&["account", "unbind", "AAA", "--product", product, "--apply"]).is_ok());
             let reconcile = parse(&[
                 "account",
                 "reconcile",
@@ -632,12 +844,19 @@ mod cli_target_contracts {
         sync_leg.require_apply().unwrap();
         assert!(parse(&["account", "sync-legacy", "B", "--product", "claude", "--apply"]).is_err());
         assert!(parse(&["account", "sync-legacy", "--product", "chatgpt", "--apply"]).is_err());
-        for args in [&["account","recover","--product","chatgpt"][..],
+        assert!(parse(&["account", "switch", "E", "--product", "chatgpt"]).is_ok());
+        assert!(parse(&["account", "switch", "aa", "--product", "chatgpt"]).is_ok());
+        assert!(parse(&["account", "switch", "AAA", "--product", "chatgpt"]).is_ok());
+        assert!(parse(&["account", "unbind", "A", "--product", "claude", "--purge-live", "--apply"]).is_ok());
+        assert!(parse(&["account", "recover", "--product", "chatgpt", "--apply"]).is_ok());
+        assert!(parse(&["account", "recover", "--product", "antigravity", "--apply"]).is_ok());
+        for args in [&["account","recover","A","--product","chatgpt"][..],
                      &["account","identity","B","--product","chatgpt"],
                      &["account","identity","A","--product","claude"],
                      &["account","current","--product","chatgpt"],
                      &["account","switch","--product","chatgpt"],
-                     &["account","switch","E","--product","chatgpt"],
+                     &["account","switch","AAAAA","--product","chatgpt"],
+                     &["account","switch","1","--product","claude"],
                      &["account","switch","B","--product","other"]] {
             assert!(parse(args).is_err());
         }
@@ -743,9 +962,13 @@ mod cli_target_contracts {
         assert!(parse(&["browser-launch", "--product", "claude", "--slot", "C", "--apply"]).is_ok());
         assert!(parse(&["browser-launch", "--product", "chatgpt", "--slot", "D", "--apply"]).is_ok());
 
+        assert!(parse(&["browser-launch", "--product", "claude", "--slot", "E", "--apply"]).is_ok());
+        assert!(parse(&["browser-launch", "--product", "chatgpt", "--slot", "G", "--apply"]).is_ok());
+
         for bad in [
             &["browser-launch", "--product", "other", "--slot", "A", "--apply"][..],
-            &["browser-launch", "--product", "claude", "--slot", "E", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "AAA", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "1", "--apply"],
             &["browser-launch", "--product", "claude", "--apply"],
             &["browser-launch", "--slot", "A", "--apply"],
             &["browser-launch", "--product", "claude", "--slot", "A", "--url", "http://claude.ai", "--apply"],

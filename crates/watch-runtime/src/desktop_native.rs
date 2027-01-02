@@ -1430,9 +1430,12 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> DesktopSystem
     fn egress(&mut self) -> Value {
         let enforcer = crate::channel_enforcer::registered_production_enforcer(&self.storage.paths.watch());
         let now = native::now();
-        let family_id = PolicyCatalog::family_for(self.desktop.target().provider())
-            .map(|f| f.id)
-            .unwrap_or("claude");
+        let Some((manifest, _)) =
+            agent_watch_core::agent_registry::try_manifest_for_target(self.desktop.target())
+        else {
+            return unknown_guard_egress("unknown", "unknown_agent");
+        };
+        let family_id = manifest.policy_family_id();
 
         if let Some(ref enforcer) = enforcer {
             let round = crate::sampler::Sampler::new(&self.desktop.runner, self.storage.paths.clone())

@@ -73,6 +73,9 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var restartingForUpdate = false {
         didSet { syncUpdateReadyState() }
     }
+    @Published private(set) var quittingClientsForUpdate = false {
+        didSet { syncUpdateReadyState() }
+    }
     @Published private(set) var updateProgress: UpdateProgressModel? = nil {
         didSet { syncUpdateReadyState() }
     }
@@ -83,11 +86,24 @@ final class MonitorStore: ObservableObject {
         updateProgress?.validStagedDir ?? switcher.updateStatus?.validStagedDir
     }
 
+    var isUpdateBlockedByRunningClients: Bool {
+        if updateProgress?.error_code == "running_ai_blocks_update"
+            || updateProgress?.error_code == "process_inventory_incomplete" {
+            return true
+        }
+        if updateProgress?.phase == "failed",
+           let msg = updateProgress?.message ?? updateCheckNote,
+           msg.contains("受控 AI 客户端") {
+            return true
+        }
+        return false
+    }
+
     private func syncUpdateReadyState() {
         let ready = stagedUpdateDirectory != nil
             && !installingUpdate
             && !restartingForUpdate
-            && updateProgress?.phase != "failed"
+            && !quittingClientsForUpdate
         if isUpdateReadyToRestart != ready {
             isUpdateReadyToRestart = ready
         }
@@ -482,7 +498,23 @@ final class MonitorStore: ObservableObject {
     /// a private staging directory (`0% -> 100%`), keeping the running app untouched
     /// until the user explicitly clicks "立即重启软件".
     func stageAvailableUpdate() async {
-        guard !switcher.isFixture, !installingUpdate, !restartingForUpdate else { return }
+        guard !switcher.isFixture, !installingUpdate, !restartingForUpdate, !quittingClientsForUpdate else { return }
+        if let existingStage = stagedUpdateDirectory {
+            let sz = switcher.updateStatus?.archive_size
+            updateCheckFailed = false
+            updateProgress = UpdateProgressModel(
+                phase: "ready_to_restart",
+                percent: 100,
+                downloaded_bytes: sz,
+                total_bytes: sz,
+                stage_dir: existingStage,
+                updated_at: Date().timeIntervalSince1970,
+                message: "更新包已下载并通过全部签名与哈希校验，请点击「立即重启软件」完成升级。",
+                error_code: nil
+            )
+            showUpdateSheet = true
+            return
+        }
         installingUpdate = true
         updateCheckFailed = false
         showUpdateSheet = true
@@ -562,7 +594,7 @@ final class MonitorStore: ObservableObject {
     /// staging reaches 100%. Hands off to the verified staged installer in a detached
     /// session to quit this window, atomically swap the app bundle, and relaunch.
     func restartToApplyStagedUpdate() async {
-        guard !switcher.isFixture, !restartingForUpdate, !installingUpdate else { return }
+        guard !switcher.isFixture, !restartingForUpdate, !installingUpdate, !quittingClientsForUpdate else { return }
         guard let stageDir = stagedUpdateDirectory else {
             await stageAvailableUpdate()
             return
@@ -613,17 +645,27 @@ final class MonitorStore: ObservableObject {
         if switcher.failure {
             updateProgressTask?.cancel()
             updateProgressTask = nil
+            let latestPersisted = await Task.detached(priority: .utility) {
+                Self.readPersistedUpdateProgress(minUpdatedAt: minUpdatedAt)
+            }.value
             restartingForUpdate = false
             updateCheckFailed = true
-            let errMsg = switcher.message.isEmpty ? "启动替换与重启流程失败，请重试。" : switcher.message
+            let errMsg = switcher.message.isEmpty
+                ? (latestPersisted?.message ?? "启动替换与重启流程失败，请重试。")
+                : switcher.message
             updateCheckNote = errMsg
-            let preservedCode = updateProgress?.error_code.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            let rawCode = latestPersisted?.error_code ?? updateProgress?.error_code
+            let preservedCode = rawCode.flatMap {
+                let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            let validRemainingStage = resolveValidStagedUpdateDirectory(latestPersisted?.stage_dir ?? stageDir)
             updateProgress = UpdateProgressModel(
                 phase: "failed",
-                percent: 100,
-                downloaded_bytes: updateProgress?.downloaded_bytes,
-                total_bytes: updateProgress?.total_bytes,
-                stage_dir: stageDir,
+                percent: validRemainingStage != nil ? 100 : (latestPersisted?.percent ?? 92),
+                downloaded_bytes: updateProgress?.downloaded_bytes ?? switcher.updateStatus?.archive_size,
+                total_bytes: updateProgress?.total_bytes ?? switcher.updateStatus?.archive_size,
+                stage_dir: validRemainingStage,
                 updated_at: Date().timeIntervalSince1970,
                 message: errMsg,
                 error_code: preservedCode ?? "update_restart_failed"
@@ -641,6 +683,58 @@ final class MonitorStore: ObservableObject {
         updateProgressTask = nil
         restartingForUpdate = false
     }
+
+    /// Gracefully exits any running supervised AI clients via Rust `process-exit` (never escalating
+    /// to SIGKILL) and immediately chains `restartToApplyStagedUpdate()` using the already-staged
+    /// package with zero re-download.
+    func quitRunningClientsAndRestartForUpdate() async {
+        guard !switcher.isFixture,
+              !quittingClientsForUpdate,
+              !restartingForUpdate,
+              !installingUpdate,
+              let stageDir = stagedUpdateDirectory else {
+            return
+        }
+        quittingClientsForUpdate = true
+        updateCheckFailed = false
+        showUpdateSheet = true
+        updateProgress = UpdateProgressModel(
+            phase: "installing",
+            percent: 100,
+            downloaded_bytes: updateProgress?.downloaded_bytes ?? switcher.updateStatus?.archive_size,
+            total_bytes: updateProgress?.total_bytes ?? switcher.updateStatus?.archive_size,
+            stage_dir: stageDir,
+            updated_at: Date().timeIntervalSince1970,
+            message: "正在优雅退出运行中的受控 AI 客户端，确认退出后立即重启完成升级…",
+            error_code: nil
+        )
+        for product in [MonitoredProduct.claude, .openAI, .antigravity] {
+            let outcome = await CockpitGracefulProcessTerminator.quitAll(
+                product: product,
+                store: switcher,
+                monitor: self
+            )
+            if !outcome.isConfirmed {
+                quittingClientsForUpdate = false
+                updateCheckFailed = true
+                let msg = outcome.failureMessage ?? "\(product.title) 尚未完全退出（可能存在未保存确认弹窗），请确认保存退出后再点击立即重启。"
+                updateCheckNote = msg
+                updateProgress = UpdateProgressModel(
+                    phase: "failed",
+                    percent: 100,
+                    downloaded_bytes: updateProgress?.downloaded_bytes ?? switcher.updateStatus?.archive_size,
+                    total_bytes: updateProgress?.total_bytes ?? switcher.updateStatus?.archive_size,
+                    stage_dir: resolveValidStagedUpdateDirectory(stageDir),
+                    updated_at: Date().timeIntervalSince1970,
+                    message: msg,
+                    error_code: "running_ai_blocks_update"
+                )
+                return
+            }
+        }
+        quittingClientsForUpdate = false
+        await restartToApplyStagedUpdate()
+    }
     private func readNotificationAccess(_ reader: () async -> WatchNotificationAccess) async {
         notificationRequestGeneration += 1
         let generation = notificationRequestGeneration
@@ -652,6 +746,11 @@ final class MonitorStore: ObservableObject {
     func refreshNotificationAccessForFixture(_ reader: () async -> WatchNotificationAccess) async {
         guard switcher.isFixture else { return }
         await readNotificationAccess(reader)
+    }
+
+    func setUpdateProgressForFixture(_ progress: UpdateProgressModel?) {
+        guard switcher.isFixture else { return }
+        updateProgress = progress
     }
     #endif
     func advanceClock(at date: Date, force: Bool = false) {
@@ -916,7 +1015,8 @@ final class MonitorStore: ObservableObject {
         }
         snapshot = value
         channelSubscription = latestChannelStore
-        switcher.reconcileCurrentEnvironmentGuardRow(pfArmed: value.pfKernelStatus?.armed == true)
+        // Swift never fabricates or re-timestamps Rust environment check rows (§2.1, §5.2, §12.3).
+        _ = value.pfKernelStatus?.armed
         advanceClock(at: snapshotClock, force: forceClockEvaluation)
     }
     func acceptSnapshot(_ value: MonitorSnapshot, receivedAt: Date) {

@@ -11,6 +11,13 @@ use uuid::Uuid;
 pub mod desktop_groups;
 const CHANNEL_PROCESSES_KEY: &str = "channel_processes_v1";
 pub(crate) const PREARMED_LAUNCH_AT_KEY: &str = "prearmed_launch_at";
+pub(crate) const PREARMED_CONTROLLED_EGRESS_KEY: &str = "prearmed_controlled_egress";
+pub(crate) const SESSION_BOUND_SLOT_KEY: &str = "bound_slot_id";
+pub(crate) const SESSION_BOUND_ARCHIVE_KEY: &str = "bound_archive_id";
+pub(crate) const SESSION_BOUND_ENV_REV_KEY: &str = "bound_environment_revision";
+pub(crate) const SESSION_BOUND_CLIENT_KEY: &str = "bound_client_id";
+pub(crate) const SESSION_BOUND_DATA_DOMAIN_KEY: &str = "bound_data_domain";
+pub(crate) const SESSION_CLIENT_INSTANCES_KEY: &str = "client_instances_v1";
 pub(crate) const PREARMED_LAUNCH_TTL: f64 = 15.0;
 
 pub struct SessionStore {
@@ -167,10 +174,124 @@ impl SessionStore {
         session
             .extra
             .insert(PREARMED_LAUNCH_AT_KEY.into(), json!(now));
+        self.stamp_bound_identity_and_warm_egress(&mut session, audit, context, current, now);
         let sid = session.session_id.clone();
         self.save(&session)?;
         Ok(Some(sid))
     }
+
+    fn stamp_bound_identity_and_warm_egress(
+        &self,
+        session: &mut Session,
+        audit: &Value,
+        context: &str,
+        current: &Value,
+        now: f64,
+    ) {
+        for key in [
+            SESSION_BOUND_SLOT_KEY,
+            SESSION_BOUND_ARCHIVE_KEY,
+            SESSION_BOUND_ENV_REV_KEY,
+            SESSION_BOUND_CLIENT_KEY,
+            SESSION_BOUND_DATA_DOMAIN_KEY,
+            "baseline_city",
+            "baseline_asn",
+        ] {
+            if let Some(val) = audit.get(key).filter(|v| !v.is_null()) {
+                session.extra.insert(key.into(), val.clone());
+            }
+        }
+        // Derive canonical `(client_id, shared_data_domain)` from `launch_target` when omitted by caller
+        if !session.extra.contains_key(SESSION_BOUND_CLIENT_KEY) {
+            if let Some(lt) = audit
+                .get("launch_target")
+                .and_then(Value::as_str)
+                .and_then(LaunchTarget::parse)
+            {
+                if let Some((_, client_spec)) =
+                    agent_watch_core::agent_registry::try_manifest_for_target(lt)
+                {
+                    session.extra.insert(
+                        SESSION_BOUND_CLIENT_KEY.into(),
+                        json!(client_spec.client_id),
+                    );
+                    if let Some(dom) = client_spec.shared_data_domain {
+                        session
+                            .extra
+                            .insert(SESSION_BOUND_DATA_DOMAIN_KEY.into(), json!(dom));
+                    }
+                }
+            }
+        }
+        if let Some(warm_egress) = self.build_prearmed_controlled_egress(context, current, now) {
+            session
+                .extra
+                .insert(PREARMED_CONTROLLED_EGRESS_KEY.into(), warm_egress);
+        }
+    }
+
+    fn build_prearmed_controlled_egress(
+        &self,
+        context_id: &str,
+        current: &Value,
+        now: f64,
+    ) -> Option<Value> {
+        let cfg = (crate::config_store::ConfigStore {
+            storage: self.storage.clone(),
+        })
+        .load()
+        .ok()?;
+        let policy_version =
+            crate::channel_supervisor::ChannelSupervisor::compute_policy_version(&cfg).ok()?;
+        let vpn_obs_val = self
+            .storage
+            .read_json(
+                &self.storage.paths.base().join("vpn-observation.json"),
+                Value::Null,
+            )
+            .ok()
+            .filter(Value::is_object);
+        let vpn_obs = vpn_obs_val
+            .as_ref()
+            .and_then(|v| serde_json::from_value::<agent_watch_core::vpn::VpnObservation>(v.clone()).ok());
+        let upstream = cfg
+            .vpn_expectation
+            .as_ref()
+            .filter(|e| e.configured && !e.proxy_url.trim().is_empty())
+            .map(|e| e.proxy_url.clone())
+            .or_else(|| (!cfg.proxy_url.trim().is_empty()).then(|| cfg.proxy_url.clone()))
+            .or_else(|| {
+                vpn_obs
+                    .as_ref()
+                    .and_then(|o| o.upstream_endpoint.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                crate::pf_enforcer::resolve_kernel_tunnel_and_lan_interfaces()
+                    .ok()
+                    .and_then(|(u, _)| u.map(|utun| format!("tun://{utun}")))
+            })?;
+        let ip = current.get("ip").and_then(Value::as_str)?.trim();
+        let country = current.get("country").and_then(Value::as_str)?.trim();
+        if ip.is_empty() || country.is_empty() {
+            return None;
+        }
+        let mut obj = current.as_object().cloned().unwrap_or_default();
+        obj.insert("ip".into(), json!(ip));
+        obj.insert("country".into(), json!(country));
+        obj.insert("family".into(), json!(self.family));
+        obj.insert("upstream_endpoint".into(), json!(upstream));
+        obj.insert("policy_version".into(), json!(policy_version));
+        obj.insert("context_id".into(), json!(context_id));
+        obj.insert("via_controlled_path".into(), json!(true));
+        obj.insert("observed_at".into(), json!(now));
+        obj.insert("backend".into(), json!(cfg.effective_network_backend()));
+        if let Some(obs) = vpn_obs {
+            obj.insert("vpn_epoch".into(), json!(obs.epoch));
+        }
+        Some(Value::Object(obj))
+    }
+
     pub(crate) fn cancel_prearmed_launch(&self, session_id: &str, now: f64) {
         let Ok(_lock) = self.storage.lock(&self.lock_name(), None) else {
             return;
@@ -181,6 +302,7 @@ impl SessionStore {
         if cur.session_id == session_id && !cur.extra.contains_key(CHANNEL_PROCESSES_KEY) {
             cur.state = Phase::Ended;
             cur.extra.remove(PREARMED_LAUNCH_AT_KEY);
+            cur.extra.remove(PREARMED_CONTROLLED_EGRESS_KEY);
             cur.extra.insert("ended_at".into(), json!(now));
             let _ = self.save(&cur);
         }
@@ -326,6 +448,7 @@ impl SessionStore {
         let _lock = self.storage.lock(&self.lock_name(), None)?;
         let mut session = session::begin(audit, current, &risk, &Uuid::new_v4().to_string(), now)?;
         Self::anchor_probe_baseline(&mut session, receipts, now);
+        self.stamp_bound_identity_and_warm_egress(&mut session, audit, context, current, now);
         if let Some(processes) = channel_processes {
             session.state = Phase::Active;
             session.bound_at = Some(now);

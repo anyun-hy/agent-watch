@@ -360,7 +360,9 @@ impl StateStore {
         ) || name.starts_with("session-guard")
         {
             (12usize, 5u64)
-        } else if matches!(name, "operation" | "launch") && !held_by_current_process {
+        } else if (matches!(name, "operation" | "launch") || name.starts_with("account-tx-"))
+            && !held_by_current_process
+        {
             // Bounded cross-process backoff (up to 1.0s) absorbs short concurrent CLI/UI
             // config or state mutations without spurious `busy` failures, while same-process
             // re-acquisition fails immediately in 1 attempt.

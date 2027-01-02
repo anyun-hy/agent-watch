@@ -7,6 +7,7 @@ extern crate self as agent_watch_runtime;
 #[allow(dead_code)]
 mod managed_cli_supervisor_fixture;
 
+pub mod account_engine;
 pub mod account_native;
 pub mod accounts;
 pub mod agent_install;
@@ -30,6 +31,7 @@ pub mod commands;
 pub mod config_store;
 pub mod controlled;
 pub mod controlled_browser;
+pub mod conversation_sync;
 pub mod current_review;
 pub mod daemon;
 pub mod desktop_native;
@@ -62,6 +64,7 @@ pub mod network_client;
 pub mod onboarding;
 pub mod online_probes;
 pub mod pf_enforcer;
+pub mod phase_executor;
 pub mod platform_mutator;
 pub mod process_disposition;
 pub mod process_exit;

@@ -1604,6 +1604,9 @@ struct FamilyRuntimeTrack {
     revoked_at: Option<f64>,
     evidence_invalidated_at: Option<f64>,
     audit_in_flight: Option<AsyncAuditRequest>,
+    /// Historical `PolicyVersion` stamps accepted for the current `audit_in_flight`
+    /// when unrelated columns or UI preferences changed mid-audit (§2.3, §4.6, T06, T43).
+    accepted_in_flight_audit_policies: Vec<PolicyVersion>,
     audit_retry_count: u32,
     audit_cleanup_pending_count: u32,
     audit_retry_not_before: Option<f64>,
@@ -1641,6 +1644,7 @@ impl FamilyRuntimeTrack {
             revoked_at: None,
             evidence_invalidated_at: None,
             audit_in_flight: None,
+            accepted_in_flight_audit_policies: Vec::new(),
             audit_retry_count: 0,
             audit_cleanup_pending_count: 0,
             audit_retry_not_before: None,
@@ -2443,6 +2447,77 @@ impl ChannelSupervisor {
         value["process_receipts"] = json!(self.tracks.iter()
             .filter_map(|(family, t)| t.latest_process_receipt.as_ref().map(|r| (family, r)))
             .collect::<BTreeMap<_, _>>());
+        // Report the execution contract after the supervisor has already issued its commands.
+        // This consumes the same verified PF and process receipts as the supervisor, without a probe.
+        for (family, track) in &self.tracks {
+            if let Some(permit) = track.current_permit.as_ref().filter(|permit| {
+                permit.state == ChannelPermitState::Permitted && permit.session_id.is_some()
+            }) {
+                let mut receipts = Vec::new();
+                if !track.inventory_failed && !track.processes.is_empty()
+                    && track.session_id == permit.session_id
+                    && track.processes.iter().any(|process| permit.members.iter().any(|member| {
+                        member.pid == process.pid && member.start_seconds == process.start_seconds
+                            && member.start_microseconds == process.start_microseconds
+                    }))
+                {
+                    receipts.push("supervised_instance_observed".into());
+                }
+                if self.expected_executor_boot_id.is_some() && matches!(evaluate_channel_supervision_with_boot_id(
+                    permit, track.latest_receipt.as_ref(), &self.saved_policy_version,
+                    self.expected_executor_boot_id.as_deref(), now,
+                ), ChannelSupervisionVerdict::ForwardingVerified) {
+                    receipts.push("pf_enforcement_receipt".into());
+                }
+                let plan = agent_watch_core::scheduler::build_phase_execution_plan(
+                    agent_watch_core::microkernel_catalog::CatalogRegistry::production(), &self.config, family,
+                    None, agent_watch_core::microkernel_catalog::LifecyclePhase::Runtime,
+                    &format!("{}:{}", track.permit_generation, track.command_seq),
+                    agent_watch_core::scheduler::PhasePurpose::RuntimeSupervision.as_str(),
+                );
+                if let (Ok(plan), Some(state)) = (plan, value["families"].get_mut(family)) {
+                    let verified = plan.tasks.iter().any(|task| task.owner_service == "target_discovery" && !task.required_receipts.is_empty())
+                        && agent_watch_core::scheduler::verify_phase_service_receipts(&plan, "target_discovery", &receipts).is_ok();
+                    state["runtime_execution"] = json!({"receipts":receipts,
+                        "status": if verified { "verified" } else { "pending_verification" }});
+                }
+            }
+            let Some(permit) = track.current_permit.as_ref().filter(|permit| permit.state == ChannelPermitState::Revoked) else { continue; };
+            let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+            let plan = agent_watch_core::scheduler::build_phase_execution_plan(
+                catalog, &self.config, family, None, agent_watch_core::microkernel_catalog::LifecyclePhase::Anomaly,
+                &format!("{}:{}", track.permit_generation, track.command_seq),
+                agent_watch_core::scheduler::PhasePurpose::AnomalyResponse.as_str(),
+            );
+            let Ok(plan) = plan else { continue; };
+            if !plan.tasks.iter().any(|task| task.owner_service == "channel_supervisor" && !task.required_receipts.is_empty()) {
+                continue;
+            }
+            let mut receipts = Vec::new();
+            if matches!(evaluate_channel_supervision_with_boot_id(permit, track.latest_receipt.as_ref(),
+                &self.saved_policy_version, self.expected_executor_boot_id.as_deref(), now),
+                ChannelSupervisionVerdict::IsolatedKeepProcess) && self.expected_executor_boot_id.is_some()
+            {
+                receipts.push("pf_cutoff_receipt".into());
+            }
+            if track.latest_process_receipt.as_ref().is_some_and(|receipt| {
+                matches!(receipt.process_execution_state.as_str(), "confirmed" | "already_exited")
+                    && (0.0..=crate::process_disposition::RECEIPT_TTL).contains(&(now - receipt.observed_at))
+                    && receipt.authority.as_ref().is_some_and(|intent| {
+                        Some(intent.session_id.as_str()) == track.session_id.as_deref()
+                            && Some(intent.executor_boot_id.as_str()) == self.expected_executor_boot_id.as_deref()
+                            && intent.policy_version == self.saved_policy_version
+                            && intent.permit_generation == track.permit_generation && intent.command_seq == track.command_seq
+                    })
+            }) {
+                receipts.push("process_disposition_receipt".into());
+            }
+            let verified = agent_watch_core::scheduler::verify_phase_service_receipts(&plan, "channel_supervisor", &receipts);
+            if let Some(state) = value["families"].get_mut(family) {
+                state["anomaly_execution"] = json!({"receipts": receipts,
+                    "status": if verified.is_ok() { "verified" } else { "pending_verification" }});
+            }
+        }
         value["egress"] = json!(self.latest_egress.iter().filter_map(|(family, raw)|
             Egress::fresh(raw, now, session::GUARD_EGRESS_TTL).map(|egress| (family, egress)))
             .collect::<BTreeMap<_, _>>());
@@ -3287,13 +3362,32 @@ impl ChannelSupervisor {
                 let version_changed =
                     new_version != self.saved_policy_version || vpn_mode_changed;
                 let disabling_guard = !config.enabled || !config.guard_enabled;
-                if version_changed || disabling_guard {
-                    for track in self.tracks.values_mut() {
+                let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
+                let mut affected_families = std::collections::BTreeSet::new();
+                for family in &family_ids {
+                    let old_agent_digest =
+                        crate::config_store::effective_agent_policy_digest(&self.config, family)
+                            .ok();
+                    let new_agent_digest =
+                        crate::config_store::effective_agent_policy_digest(&config, family).ok();
+                    let is_affected = disabling_guard
+                        || vpn_mode_changed
+                        || managed_node_changed
+                        || (version_changed
+                            && (old_agent_digest.is_none()
+                                || old_agent_digest != new_agent_digest));
+                    if is_affected {
+                        affected_families.insert(family.clone());
+                    }
+                }
+                for (family, track) in self.tracks.iter_mut() {
+                    if disabling_guard || affected_families.contains(family) {
                         track.end_process_authority();
                     }
                 }
+                let old_saved_version = self.saved_policy_version.clone();
                 self.config = config;
-                self.saved_policy_version = new_version;
+                self.saved_policy_version = new_version.clone();
                 if vpn_mode_changed {
                     self.maybe_emit_vpn_transition_event(now);
                 }
@@ -3304,31 +3398,79 @@ impl ChannelSupervisor {
                         logger.record(diagnostic, now);
                     }
                 }
-                let family_ids: Vec<String> = self.tracks.keys().cloned().collect();
                 for family in family_ids {
                     if disabling_guard {
                         if let Some(track) = self.tracks.get_mut(&family) {
                             if version_changed {
                                 track.permit_generation = track.permit_generation.saturating_add(1);
                             }
+                            track.accepted_in_flight_audit_policies.clear();
                             track.clear_protection_state();
                         }
                         self.cancel_process_intent(&family, now);
                         continue;
                     }
-                    if version_changed {
-                        if let Some(track) = self.tracks.get_mut(&family) {
-                            track.permit_generation = track.permit_generation.saturating_add(1);
-                            track.policy_sync_state = PolicySyncState::PendingApply;
-                            // Invalidate any in-flight slow audit started under the old policy
-                            track.cancel_audit();
-                            track.audit_retry_count = 0;
-                            track.audit_retry_not_before = None;
-                            track.audit_last_failure_code = None;
-                            track.revoked_only_by_inventory = false;
+                    if affected_families.contains(&family) {
+                        if version_changed {
+                            if let Some(track) = self.tracks.get_mut(&family) {
+                                track.permit_generation = track.permit_generation.saturating_add(1);
+                                track.policy_sync_state = PolicySyncState::PendingApply;
+                                // Invalidate any in-flight slow audit started under the old policy for THIS family
+                                track.accepted_in_flight_audit_policies.clear();
+                                track.cancel_audit();
+                                track.audit_retry_count = 0;
+                                track.audit_retry_not_before = None;
+                                track.audit_last_failure_code = None;
+                                track.revoked_only_by_inventory = false;
+                            }
                         }
+                        self.evaluate_family(&family, now)?;
+                    } else if version_changed {
+                        // Scoped re-evaluation (§2.3, §4.6, T06, T43):
+                        // Confirm "checked, no impact" for unaffected columns — preserve
+                        // `permit_generation`, active permits, PF flows, and in-flight audits.
+                        if let Some(enforcer) = &self.enforcer {
+                            let _ = enforcer
+                                .confirm_unaffected_policy_version(&family, &new_version);
+                        }
+                        if let Some(eg) = self.latest_egress.get_mut(&family) {
+                            if eg.is_object() && eg.get("policy_version").is_some() {
+                                eg["policy_version"] = json!(new_version);
+                            }
+                        }
+                        if let Some(track) = self.tracks.get_mut(&family) {
+                            if let Some(ref mut inf) = track.audit_in_flight {
+                                if !track
+                                    .accepted_in_flight_audit_policies
+                                    .contains(&old_saved_version)
+                                {
+                                    track
+                                        .accepted_in_flight_audit_policies
+                                        .push(old_saved_version.clone());
+                                }
+                                if !track
+                                    .accepted_in_flight_audit_policies
+                                    .contains(&inf.policy_version)
+                                {
+                                    track
+                                        .accepted_in_flight_audit_policies
+                                        .push(inf.policy_version.clone());
+                                }
+                                inf.policy_version = new_version.clone();
+                            }
+                            if let Some(ref mut permit) = track.current_permit {
+                                permit.policy_version = new_version.clone();
+                            }
+                            if let Some(ref mut receipt) = track.latest_receipt {
+                                receipt.policy_version = new_version.clone();
+                            }
+                            if track.applied_policy_version.is_some() {
+                                track.applied_policy_version = Some(new_version.clone());
+                            }
+                        }
+                    } else {
+                        self.evaluate_family(&family, now)?;
                     }
-                    self.evaluate_family(&family, now)?;
                 }
             }
             SupervisionEvent::LeaseExpired { woke_from_sleep, .. } => {
@@ -3830,16 +3972,53 @@ impl ChannelSupervisor {
         };
         let local_guard_ok = self.latest_local_guard["proxy"] == "ok"
             && (!tun_required_by_guard || self.latest_local_guard["tun"] == "ok");
+        let expected_vpn_epoch = self
+            .latest_vpn_observation
+            .as_ref()
+            .map(|o| &o.epoch);
+        // Seed `self.latest_egress` from a freshly prearmed/bound controlled-launch session ONLY when
+        // no `EnvironmentUpdated` egress has been recorded for this idle family yet, checking the
+        // embedded `ControlledPathEvidence.observed_at` directly (so process binding clearing
+        // `PREARMED_LAUNCH_AT_KEY` never drops the warm controlled-path evidence during the first 15s!).
+        if !self.latest_egress.contains_key(family) {
+            if let Some(s) = session.as_ref().filter(|s| s.state == Phase::Active) {
+                if let Some(warm) = s
+                    .extra
+                    .get(crate::session_store::PREARMED_CONTROLLED_EGRESS_KEY)
+                    .cloned()
+                {
+                    if let Ok(ev) = serde_json::from_value::<
+                        agent_watch_core::channel::ControlledPathEvidence,
+                    >(warm.clone())
+                    {
+                        let warm_fresh = ev.observed_at.is_finite()
+                            && now >= ev.observed_at - 1.0
+                            && now - ev.observed_at <= crate::session_store::PREARMED_LAUNCH_TTL;
+                        if warm_fresh
+                            && ev
+                                .matches_path_with_vpn(
+                                    family,
+                                    &self.upstream_endpoint,
+                                    &self.saved_policy_version,
+                                    Some(s.context_id.as_str()),
+                                    expected_vpn_epoch,
+                                    now,
+                                    session::GUARD_EGRESS_TTL,
+                                )
+                                .is_ok()
+                        {
+                            self.latest_egress.insert(family.to_owned(), warm);
+                        }
+                    }
+                }
+            }
+        }
         let latest_egress = self.latest_egress.get(family).cloned().unwrap_or(Value::Null);
         let fresh_exit = Egress::fresh(&latest_egress, now, session::GUARD_EGRESS_TTL);
         let evidence_valid = fresh_exit
             .as_ref()
             .is_some_and(|exit| exit.observed_at + session::GUARD_EGRESS_TTL > now);
         let path_evidence = serde_json::from_value::<agent_watch_core::channel::ControlledPathEvidence>(latest_egress.clone());
-        let expected_vpn_epoch = self
-            .latest_vpn_observation
-            .as_ref()
-            .map(|o| &o.epoch);
         let path_matches_err = match path_evidence {
             Ok(ref ev) => ev.matches_path_with_vpn(
                 family,
@@ -3939,15 +4118,25 @@ impl ChannelSupervisor {
                     .and_then(Value::as_str),
             );
             let mem = self.session_baseline_geo.get(&s.session_id);
-            let prod = match family {
-                "claude" => "claude",
-                "antigravity" => "antigravity",
-                _ => "chatgpt",
-            };
-            let slot_passport = agent_watch_core::account::ACCOUNT_SLOTS
-                .into_iter()
-                .find_map(|slot| crate::slot_passport_store::read_slot_passport(&self.storage, prod, slot))
-                .filter(|p| p.bound_ip.as_deref().is_none_or(|bip| bip == s.baseline.ip));
+            let slot_passport = agent_watch_core::agent_registry::lookup_agent_manifest(family)
+                .map(|m| m.id)
+                .and_then(|prod| {
+                    let bound_slot = s
+                        .extra
+                        .get(crate::session_store::SESSION_BOUND_SLOT_KEY)
+                        .and_then(Value::as_str);
+                    let bound_arc = s
+                        .extra
+                        .get(crate::session_store::SESSION_BOUND_ARCHIVE_KEY)
+                        .and_then(Value::as_str);
+                    // Strictly look up passport by the session's bound `(slot, archive_id)` — NEVER by egress IP or fallback agent!
+                    crate::slot_passport_store::read_slot_passport_for_session(
+                        &self.storage,
+                        prod,
+                        bound_slot,
+                        bound_arc,
+                    )
+                });
             let expected_city = extra_city
                 .or_else(|| mem.and_then(|(c, _)| c.clone()))
                 .or_else(|| slot_passport.as_ref().and_then(|p| p.bound_city.clone()));
@@ -3986,6 +4175,21 @@ impl ChannelSupervisor {
                 {
                     risks.push((code.to_owned(), exp_deadline));
                 }
+                if let Some(env_code) =
+                    crate::slot_passport_store::verify_supervised_session_environment_drift(
+                        &self.storage,
+                        family,
+                        s,
+                        exit_ip,
+                        exit_country,
+                        obs_city.as_deref(),
+                        latest_egress.get("region").and_then(Value::as_str),
+                        obs_asn.as_deref(),
+                        obs_hosting,
+                    )
+                {
+                    risks.push((env_code, exp_deadline));
+                }
                 let extra = serde_json::to_value(&s.extra).unwrap_or(Value::Null);
                 let drift = receipts_store.probe_drift_risk_for_network(
                     &extra,
@@ -4006,6 +4210,46 @@ impl ChannelSupervisor {
                     agent_watch_core::policy::evaluate_egress_residence(&baseline, &live_obs)
                 {
                     risks.push((code.to_owned(), exp_deadline));
+                }
+                let adopt_eval = crate::slot_passport_store::evaluate_slot_environment_five_state(
+                    &self.storage,
+                    family,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(&json!({
+                        "ip": exit_ip,
+                        "country": exit_country,
+                        "city": obs_city,
+                        "region": latest_egress.get("region"),
+                        "asn": obs_asn,
+                        "is_hosting": obs_hosting,
+                    })),
+                );
+                match adopt_eval.state {
+                    agent_watch_core::slot_passport::EnvironmentVerificationState::Passed
+                    | agent_watch_core::slot_passport::EnvironmentVerificationState::NotApplicable => {}
+                    agent_watch_core::slot_passport::EnvironmentVerificationState::Failed => {
+                        let code = adopt_eval
+                            .verdict
+                            .blockers
+                            .first()
+                            .map(|b| b.code.clone())
+                            .unwrap_or_else(|| "slot_environment_mismatch".into());
+                        risks.push((code, exp_deadline));
+                    }
+                    agent_watch_core::slot_passport::EnvironmentVerificationState::Unknown => {
+                        risks.push(("slot_environment_evidence_unknown".into(), exp_deadline));
+                    }
+                    agent_watch_core::slot_passport::EnvironmentVerificationState::Error => {
+                        risks.push((
+                            adopt_eval
+                                .error_code
+                                .unwrap_or_else(|| "slot_passport_vault_unreadable".into()),
+                            exp_deadline,
+                        ));
+                    }
                 }
             }
             risks
@@ -4506,13 +4750,19 @@ impl ChannelSupervisor {
             let timeout_limit = in_flight.timeout_seconds;
             let audit_target = in_flight.target;
             let audit_vpn_epoch = in_flight.vpn_epoch.clone();
+            let accepted_unaffected = track
+                .accepted_in_flight_audit_policies
+                .contains(&audit_policy);
+            track.accepted_in_flight_audit_policies.clear();
             track.cancel_audit();
             let invalidated_since_request = track
                 .evidence_invalidated_at
                 .is_some_and(|invalidated_at| invalidated_at > requested_at);
             let vpn_epoch_changed = current_vpn_epoch.is_some()
                 && audit_vpn_epoch != current_vpn_epoch;
-            let is_stale = audit_policy != self.saved_policy_version
+            let policy_matches =
+                audit_policy == self.saved_policy_version || accepted_unaffected;
+            let is_stale = !policy_matches
                 || audit_session_id != current_session_id
                 || invalidated_since_request
                 || vpn_epoch_changed;

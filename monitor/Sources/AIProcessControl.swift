@@ -279,6 +279,50 @@ final class AIProcessControl: ObservableObject {
             return try AIProcessExitReceipt.decode(data, plan: plan).message
         } catch { return "退出结果未确认：\(error.localizedDescription)" }
     }
+
+    /// Requests a Rust-selected graceful exit plan (`process-exit prepare`, no `--force`).
+    /// Target selection and pre-action kernel identity revalidation stay strictly in Rust.
+    func prepareGraceful(_ product: MonitoredProduct, sampled: [WatchedProcess], backendPID: Int?) async throws -> AIProcessClosePlan {
+        guard !busy else { throw CancellationError() }
+        busy = true; defer { busy = false }
+        if isFixture {
+            return .init(product: product, targets: sampled.filter { $0.product == product }.map {
+                .init(pid: Int32($0.pid), parent: 1, uid: getuid(), startSeconds: 1, startMicroseconds: 0, executable: "/mock/" + $0.name)
+            }, requestID: UUID().uuidString, payload: Data(), force: false)
+        }
+        var args = ["process-exit", "prepare", "--family", AIProcessClosePlan.family(product)]
+        if let pid = backendPID, pid > 1 { args += ["--protect-pid", String(pid)] }
+        let run = command, arguments = args
+        let data = try await Task.detached(priority: .userInitiated) { try run(arguments, nil, 20) }.value
+        let plan = try AIProcessClosePlan.decode(data, product: product)
+        guard !plan.force else { throw AIProcessInventoryFailure.malformed }
+        return plan
+    }
+
+    /// Executes a Rust-selected graceful exit plan (`process-exit apply --apply`, never escalating to SIGKILL)
+    /// and returns the authoritative `AIProcessExitReceipt`.
+    func executeGraceful(_ plan: AIProcessClosePlan) async throws -> AIProcessExitReceipt {
+        guard !plan.force else { throw AIProcessInventoryFailure.malformed }
+        guard !busy else {
+            throw AIProcessInventoryFailure.commandFailed("已有关闭操作正在进行，请稍候。")
+        }
+        busy = true; defer { busy = false }
+        if isFixture {
+            return .init(
+                schema: 1,
+                request_id: plan.requestID,
+                family: AIProcessClosePlan.family(plan.product),
+                code: "ok",
+                message: "隔离模拟优雅退出已完成。",
+                complete: true
+            )
+        }
+        let run = command
+        let data = try await Task.detached(priority: .userInitiated) {
+            try run(["process-exit", "apply", "--apply"], plan.payload, 35)
+        }.value
+        return try AIProcessExitReceipt.decode(data, plan: plan)
+    }
 }
 #endif
 #endif

@@ -1438,8 +1438,17 @@ where
     }
     parsed_token.email = verified_email;
 
-    // Phase 6: Persist encrypted vault (and live-sync only if this slot is currently active)
-    let saved = store_oauth_result(storage, &norm_slot, parsed_token)?;
+    // Phase 6: Persist encrypted vault via authoritative `UnifiedSlotEngine::save_slot` (§7.1)
+    let storage_for_oauth = storage.clone();
+    let norm_slot_for_oauth = norm_slot.clone();
+    let saved = crate::account_engine::UnifiedSlotEngine::save_slot(
+        storage,
+        &host.runner,
+        "antigravity",
+        Some(&norm_slot),
+        None,
+        |_| store_oauth_result(&storage_for_oauth, &norm_slot_for_oauth, parsed_token),
+    )?;
     emit_event(
         out,
         json!({

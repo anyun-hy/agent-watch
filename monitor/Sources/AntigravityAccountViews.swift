@@ -25,6 +25,8 @@ struct AntigravityAccountPanel: View {
     @State private var bindingSlotID: String?
     @State private var unbindingPassportSlotID: String?
     @State private var confirmUnbindSlot: AntigravitySlotCardItem?
+    @State private var confirmUnbindPassportSlotID: String?
+    @State private var confirmClearUnassignedLive = false
     @State private var unbindingSlotID: String?
     @State private var noteEditSlot: AntigravitySlotCardItem?
     @State private var oauthLoginSlot: AntigravitySlotCardItem?
@@ -291,13 +293,19 @@ struct AntigravityAccountPanel: View {
                                     switchingSlotID = targetSlot
                                     await ensureAccountSettingsReady(store)
                                     if isAnyFamilyUnmanaged {
-                                        _ = await CockpitGracefulProcessTerminator.quitAll(
+                                        let outcome = await CockpitGracefulProcessTerminator.quitAll(
                                             product: .antigravity,
                                             store: store,
                                             monitor: monitor,
                                             presence: presence,
                                             antigravityClientFilter: nil
                                         )
+                                        guard outcome.isConfirmed else {
+                                            let msg = outcome.failureMessage ?? "未受管 Antigravity 实例尚未确认退出，已中止静默切号。"
+                                            store.setAccountNotice(.antigravity, msg, isError: true)
+                                            switchingSlotID = nil
+                                            return
+                                        }
                                     }
                                     let res = await store.switchOrLaunchAntigravity(
                                         accountID: targetSlot,
@@ -374,12 +382,7 @@ struct AntigravityAccountPanel: View {
                                 bindingSlotID = targetSlot
                             },
                             onUnbindPassport: { targetSlot in
-                                Task {
-                                    unbindingPassportSlotID = targetSlot
-                                    await ensureAccountSettingsReady(store)
-                                    _ = await store.unbindSlotPassport(.antigravity, slot: targetSlot)
-                                    unbindingPassportSlotID = nil
-                                }
+                                confirmUnbindPassportSlotID = targetSlot
                             },
                             onRequestUnbindSlot: { slotItem in
                                 confirmUnbindSlot = slotItem
@@ -579,29 +582,120 @@ struct AntigravityAccountPanel: View {
             )
             .watchDisplayEnvironment()
         }
+        .onChange(of: confirmUnbindSlot?.slot) { _, slot in
+            guard let slot else { return }
+            store.beginDestructiveConfirmation(.antigravity, slot: slot, actions: [.unbindArchive, .unbindAndPurgeLive])
+        }
+        .onChange(of: confirmUnbindPassportSlotID) { _, slot in
+            guard let slot else { return }
+            store.beginDestructiveConfirmation(.antigravity, slot: slot, actions: [.cleanupEnvironment])
+        }
+        .onChange(of: confirmClearUnassignedLive) { _, active in
+            guard active else { return }
+            store.beginDestructiveConfirmation(.antigravity, slot: nil, actions: [.clearUnassignedLive])
+        }
         .alert(
-            tr("解绑 Antigravity 槽位 \(confirmUnbindSlot?.slot ?? "")？"),
+            tr("删除 / 解绑 Antigravity 槽位 \(confirmUnbindSlot?.slot ?? "")？"),
             isPresented: Binding(
                 get: { confirmUnbindSlot != nil },
                 set: { if !$0 { confirmUnbindSlot = nil } }
             )
         ) {
-            Button(tr("取消"), role: .cancel) { confirmUnbindSlot = nil }
+            let cancelledSlot = confirmUnbindSlot?.slot
+            Button(tr("取消"), role: .cancel) {
+                if let cancelledSlot {
+                    store.cancelDestructiveConfirmation(.antigravity, slot: cancelledSlot, actions: [.unbindArchive, .unbindAndPurgeLive])
+                }
+                confirmUnbindSlot = nil
+            }
             if let target = confirmUnbindSlot {
-                Button(tr("确认解绑槽位 \(target.slot)"), role: .destructive) {
-                    confirmUnbindSlot = nil
-                    Task {
-                        unbindingSlotID = target.slot
-                        await ensureAccountSettingsReady(store)
-                        _ = await store.unbindAccountSlot(.antigravity, slot: target.slot)
-                        unbindingSlotID = nil
+                if target.current {
+                    Button(tr("彻底移除并退出本机登录"), role: .destructive) {
+                        confirmUnbindSlot = nil
+                        Task {
+                            unbindingSlotID = target.slot
+                            await ensureAccountSettingsReady(store)
+                            _ = await store.unbindAccountSlot(.antigravity, slot: target.slot, purgeLiveLogin: true)
+                            unbindingSlotID = nil
+                        }
+                    }
+                    Button(tr("仅解绑槽位存档（保留本机登录）")) {
+                        confirmUnbindSlot = nil
+                        Task {
+                            unbindingSlotID = target.slot
+                            await ensureAccountSettingsReady(store)
+                            _ = await store.unbindAccountSlot(.antigravity, slot: target.slot, purgeLiveLogin: false)
+                            unbindingSlotID = nil
+                        }
+                    }
+                } else {
+                    Button(tr("确认删除并清空槽位 \(target.slot)"), role: .destructive) {
+                        confirmUnbindSlot = nil
+                        Task {
+                            unbindingSlotID = target.slot
+                            await ensureAccountSettingsReady(store)
+                            _ = await store.unbindAccountSlot(.antigravity, slot: target.slot, purgeLiveLogin: false)
+                            unbindingSlotID = nil
+                        }
                     }
                 }
             }
         } message: {
             let target = confirmUnbindSlot
             let label = (target?.email.isEmpty == false) ? "（\(target!.email)）" : ""
-            Text(tr("将清除槽位 \(target?.slot ?? "")\(label) 在 Agent Watch 保险箱内的加密凭据存档、独立 CLI 容器令牌及专属环境护照绑定，使槽位恢复为空槽；不会退出或关闭正在运行的客户端。"))
+            let isCur = target?.current == true
+            Text(tr(isCur
+                ? "槽位 \(target?.slot ?? "")\(label) 是当前生效槽位：\n•「彻底移除并退出本机登录」：删除保险箱存档并同步退出本机当前登录凭证；\n•「仅解绑槽位存档」：从列表移除该槽位卡片，但保留本机客户端当前登录态。"
+                : "将清除槽位 \(target?.slot ?? "")\(label) 在 Agent Watch 保险箱内的加密凭据存档、独立 CLI 容器令牌及专属环境护照绑定，槽位卡片将立即从列表移除。"))
+        }
+        .alert(
+            tr("解除 Antigravity 槽位 \(confirmUnbindPassportSlotID ?? "") 专属环境绑定？"),
+            isPresented: Binding(
+                get: { confirmUnbindPassportSlotID != nil },
+                set: { if !$0 { confirmUnbindPassportSlotID = nil } }
+            )
+        ) {
+            let cancelledSlot = confirmUnbindPassportSlotID
+            Button(tr("取消"), role: .cancel) {
+                if let cancelledSlot {
+                    store.cancelDestructiveConfirmation(.antigravity, slot: cancelledSlot, actions: [.cleanupEnvironment])
+                }
+                confirmUnbindPassportSlotID = nil
+            }
+            if let targetSlot = confirmUnbindPassportSlotID {
+                Button(tr("解除此槽位绑定"), role: .destructive) {
+                    confirmUnbindPassportSlotID = nil
+                    Task {
+                        unbindingPassportSlotID = targetSlot
+                        await ensureAccountSettingsReady(store)
+                        _ = await store.unbindSlotPassport(.antigravity, slot: targetSlot)
+                        unbindingPassportSlotID = nil
+                    }
+                }
+            }
+        } message: {
+            Text(tr("解除专属环境绑定后，该槽位账号恢复跟随全局环境基准，已保存的账号凭据保持不变。"))
+        }
+        .alert(
+            tr("清空未归槽登录态？"),
+            isPresented: Binding(
+                get: { confirmClearUnassignedLive },
+                set: { if !$0 { confirmClearUnassignedLive = false } }
+            )
+        ) {
+            Button(tr("取消"), role: .cancel) {
+                store.cancelDestructiveConfirmation(.antigravity, slot: nil, actions: [.clearUnassignedLive])
+                confirmClearUnassignedLive = false
+            }
+            Button(tr("清空未归槽登录态"), role: .destructive) {
+                confirmClearUnassignedLive = false
+                Task {
+                    await ensureAccountSettingsReady(store)
+                    _ = await store.clearUnassignedLiveLogin(.antigravity)
+                }
+            }
+        } message: {
+            Text(tr("将退出当前本机尚未归入任何槽位的 Antigravity 登录凭证；所有已归档槽位存档保持不变。"))
         }
     }
 
@@ -686,24 +780,28 @@ struct AntigravityAccountPanel: View {
             }
 
             if let feedback = feedbackText, !feedback.isEmpty {
+                let isErr = localNotice == nil && store.accountFeedbackIsError[.antigravity] == true
+                let bannerTint = isErr ? p.red : p.blue
                 HStack(spacing: 6) {
-                    Image(systemName: "info.circle.fill")
+                    Image(systemName: isErr ? "exclamationmark.triangle.fill" : "info.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(p.blue)
+                        .foregroundStyle(bannerTint)
                     Text(tr(feedback))
-                        .font(WatchTypography.small)
-                        .foregroundStyle(p.text)
-                        .lineLimit(2)
+                        .font(WatchTypography.small.weight(isErr ? .medium : .regular))
+                        .foregroundStyle(isErr ? p.red : p.text)
+                        .lineLimit(3)
                         .textSelection(.enabled)
                     Spacer()
-                    Button {
-                        showHealthSheet = true
-                    } label: {
-                        Text(tr("槽位自检报告"))
-                            .font(WatchTypography.small.weight(.semibold))
-                            .foregroundStyle(p.blue)
+                    if !isErr {
+                        Button {
+                            showHealthSheet = true
+                        } label: {
+                            Text(tr("多槽隔离体检"))
+                                .font(WatchTypography.small.weight(.semibold))
+                                .foregroundStyle(p.blue)
+                        }
+                        .buttonStyle(.borderless)
                     }
-                    .buttonStyle(.borderless)
                     Button {
                         localNotice = nil
                         store.antigravityFeedback = ""
@@ -716,8 +814,14 @@ struct AntigravityAccountPanel: View {
                     .buttonStyle(WatchPressButtonStyle())
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(p.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.vertical, 6)
+                .background(bannerTint.opacity(isErr ? 0.11 : 0.08), in: RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    if isErr {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(p.red.opacity(0.32), lineWidth: 0.6)
+                    }
+                }
             }
         }
     }
@@ -772,6 +876,17 @@ struct AntigravityAccountPanel: View {
                     .disabled(savingCurrent || store.busy)
 
                     Spacer(minLength: 4)
+
+                    if !hasAnyRunningProcess {
+                        Button(role: .destructive) {
+                            confirmClearUnassignedLive = true
+                        } label: {
+                            Text(tr("清空未归槽登录态"))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(refreshing || savingCurrent || store.busy)
+                    }
 
                     Button(tr("重新核对")) {
                         Task {
@@ -861,8 +976,9 @@ struct AntigravityAccountPanel: View {
     private func quitUnmanagedAndTriggerLaunch(_ req: CockpitLaunchRequest, clientFilter: String?) async {
         guard !quittingProcesses else { return }
         quittingProcesses = true
+        fastLaunchError = nil
         await ensureAccountSettingsReady(store)
-        _ = await CockpitGracefulProcessTerminator.quitAll(
+        let outcome = await CockpitGracefulProcessTerminator.quitAll(
             product: .antigravity,
             store: store,
             monitor: monitor,
@@ -870,6 +986,12 @@ struct AntigravityAccountPanel: View {
             antigravityClientFilter: clientFilter
         )
         quittingProcesses = false
+        guard outcome.isConfirmed else {
+            let msg = outcome.failureMessage ?? "现有客户端实例尚未退出，已取消后续受控启动请求。"
+            fastLaunchError = msg
+            store.setAccountNotice(.antigravity, msg, isError: true)
+            return
+        }
         triggerLaunchRequest(req)
     }
 

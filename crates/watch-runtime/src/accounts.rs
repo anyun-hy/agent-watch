@@ -152,10 +152,18 @@ pub trait AccountOs {
     fn quit_claude(&mut self) -> Result<()>;
     fn claude_running(&mut self) -> Result<bool>;
     fn launch_claude(&mut self) -> Result<()>;
+    fn launch_claude_with_receipt(&mut self) -> Result<Value> {
+        self.launch_claude()?;
+        Ok(json!({"status": "ok", "launched": true}))
+    }
     fn preflight(&mut self) -> Result<()>;
     /// Controlled launch bound to the switch target before `accounts.json` is committed.
     fn launch_claude_for_slot(&mut self, _slot: &str) -> Result<()> {
         self.launch_claude()
+    }
+    fn launch_claude_for_slot_with_receipt(&mut self, slot: &str) -> Result<Value> {
+        self.launch_claude_for_slot(slot)?;
+        Ok(json!({"status": "ok", "launched": true}))
     }
     /// Pre-quit launch preflight that also checks the target slot's environment passport.
     fn preflight_for_slot(&mut self, slot: &str) -> Result<()> {
@@ -212,6 +220,9 @@ pub struct SwitchResult {
     pub current: String,
     pub copied: Vec<CopyMetrics>,
     pub login_verified: bool,
+    pub launched: bool,
+    pub fresh_slot: Option<String>,
+    pub launch_receipt: Option<Value>,
 }
 impl Status {
     pub fn value(&self) -> Value {
@@ -242,7 +253,17 @@ impl Status {
 }
 impl SwitchResult {
     pub fn value(&self) -> Value {
-        json!({"status":"ok","account":self.current,"login_verified":false,"elapsed_seconds":0.0,"engine":"rust-transaction","upstream_commit":null,"source_sha256":null,"archive_method":"rust-transaction","message":"本地资料切换完成；不证明远端登录或钥匙串隔离","copies":self.copied.iter().map(|x|json!({"cloned_files":x.cloned_files,"copied_files":x.copied_files,"strategy":x.strategy})).collect::<Vec<_>>()})
+        let mut out = json!({"status":"ok","account":self.current,"launched":self.launched,"fresh_slot":self.fresh_slot,"login_verified":self.login_verified,"elapsed_seconds":0.0,"engine":"rust-transaction","upstream_commit":null,"source_sha256":null,"archive_method":"rust-transaction","message":"本地资料切换完成；不证明远端登录或钥匙串隔离","copies":self.copied.iter().map(|x|json!({"cloned_files":x.cloned_files,"copied_files":x.copied_files,"strategy":x.strategy})).collect::<Vec<_>>()});
+        if let (Some(obj), Some(receipt)) = (out.as_object_mut(), self.launch_receipt.as_ref()) {
+            if let Some(pid) = receipt.get("pid") {
+                obj.insert("pid".into(), pid.clone());
+            }
+            if let Some(exec) = receipt.get("launch_execution") {
+                obj.insert("launch_execution".into(), exec.clone());
+            }
+            obj.insert("launch_receipt".into(), receipt.clone());
+        }
+        out
     }
 }
 
@@ -488,8 +509,32 @@ impl<O: AccountOs> AccountStore<O> {
         if is_valid_account_slot(id) {
             Ok(())
         } else {
-            Err(err("invalid_account", "仅接受账号槽位 A、B、C 或 D"))
+            Err(err("invalid_account", "仅接受有效大写字母槽位（A、B、C…）"))
         }
+    }
+
+    pub(crate) fn stored_slot_ids(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for sl in ACCOUNT_SLOTS {
+            if self.has_stored_slot(sl) {
+                out.push(sl);
+            }
+        }
+        if let Ok(entries) = fs::read_dir(self.storage.paths.accounts()) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    if let Some(canon) = agent_watch_core::account::canonical_account_slot(name) {
+                        if !out.contains(&canon) && self.has_stored_slot(canon) {
+                            out.push(canon);
+                        }
+                    }
+                }
+            }
+        }
+        agent_watch_core::account::sorted_unique_slot_labels(out)
     }
     fn state(&self) -> Result<Option<String>> {
         let v = self
@@ -855,8 +900,8 @@ impl<O: AccountOs> AccountStore<O> {
         if reading.login_state != "logged_in" {
             return None;
         }
-        for sl in ACCOUNT_SLOTS {
-            if exclude_slot == Some(sl) || !self.has_stored_slot(sl) {
+        for sl in self.stored_slot_ids() {
+            if exclude_slot == Some(sl) {
                 continue;
             }
             let (stored_uuid, stored_email) = self.stored_slot_identity(sl);
@@ -876,40 +921,23 @@ impl<O: AccountOs> AccountStore<O> {
     /// that are not yet archived in any Agent Watch slot and can be losslessly merged into empty slots.
     fn discover_importable_legacy_slots(
         &self,
-        current: Option<&str>,
+        _current: Option<&str>,
         detached_active: bool,
         active_reading: Option<&ClaudeLocalProfileReading>,
     ) -> Vec<Value> {
-        let mut known_identities: Vec<(Option<String>, Option<String>)> = Vec::with_capacity(5);
-        for sl in ACCOUNT_SLOTS {
-            if self.has_stored_slot(sl) {
-                known_identities.push(self.stored_slot_identity(sl));
-            }
+        let stored_ids = self.stored_slot_ids();
+        let mut known_identities: Vec<(Option<String>, Option<String>)> =
+            Vec::with_capacity(stored_ids.len() + 1);
+        for &sl in &stored_ids {
+            known_identities.push(self.stored_slot_identity(sl));
         }
-        let reserve_slot_a_for_unarchived_active = current.is_none()
-            && !detached_active
-            && !self.has_stored_slot("A")
-            && active_reading.is_some_and(|r| r.login_state == "logged_in");
         if let Some(act) = active_reading.filter(|r| r.login_state == "logged_in" && !detached_active) {
             known_identities.push((act.account_uuid.clone(), act.email.clone()));
         }
 
-        let mut available_empty: Vec<&'static str> = ACCOUNT_SLOTS
-            .into_iter()
-            .filter(|&sl| {
-                !self.has_stored_slot(sl)
-                    && !(sl == "A" && reserve_slot_a_for_unarchived_active)
-            })
-            .collect();
-        if available_empty.is_empty() {
-            return Vec::new();
-        }
-
+        let mut planned_occupied: Vec<&'static str> = stored_ids;
         let mut out = Vec::new();
         for leg_slot in ACCOUNT_SLOTS {
-            if available_empty.is_empty() {
-                break;
-            }
             let leg_dir = self.legacy_switcher_dir().join("accounts").join(leg_slot);
             if self.storage.guarded(&leg_dir).is_err()
                 || !fs::symlink_metadata(&leg_dir)
@@ -932,10 +960,15 @@ impl<O: AccountOs> AccountStore<O> {
             if already_present {
                 continue;
             }
-            let target_slot = if let Some(pos) = available_empty.iter().position(|&s| s == leg_slot) {
-                available_empty.remove(pos)
+            let target_slot = if !planned_occupied.contains(&leg_slot) {
+                planned_occupied.push(leg_slot);
+                leg_slot
             } else {
-                available_empty.remove(0)
+                let next = agent_watch_core::account::next_free_slot_label(
+                    planned_occupied.iter().copied(),
+                );
+                planned_occupied.push(next);
+                next
             };
             known_identities.push((r.account_uuid.clone(), r.email.clone()));
             out.push(json!({
@@ -1060,14 +1093,21 @@ impl<O: AccountOs> AccountStore<O> {
             });
         let detached_active = legacy_conflict.is_some() || in_place_changed;
 
-        let active_unassigned = if detached_active {
+        let unarchived_live = current.is_none()
+            && legacy_conflict.is_none()
+            && active_reading
+                .as_ref()
+                .is_some_and(|r| r.login_state == "logged_in");
+
+        let active_unassigned = if detached_active || unarchived_live {
             let matching_existing_slot = active_reading
                 .as_ref()
                 .and_then(|r| self.find_matching_stored_slot(r, None));
-            let empty_slot = ["B", "C", "D", "A"]
-                .into_iter()
-                .find(|s| !self.has_stored_slot(s))
-                .map(str::to_owned);
+            let stored_ids = self.stored_slot_ids();
+            let empty_slot = Some(
+                agent_watch_core::account::next_free_slot_label(stored_ids.iter().copied())
+                    .to_owned(),
+            );
             let recommended_slot = matching_existing_slot
                 .map(str::to_owned)
                 .or_else(|| {
@@ -1077,13 +1117,7 @@ impl<O: AccountOs> AccountStore<O> {
                 })
                 .or_else(|| empty_slot.clone())
                 .or_else(|| legacy_current_slot.clone())
-                .unwrap_or_else(|| {
-                    ACCOUNT_SLOTS
-                        .into_iter()
-                        .find(|&s| Some(s) != current.as_deref())
-                        .unwrap_or("B")
-                        .to_owned()
-                });
+                .unwrap_or_else(|| "A".to_owned());
             let mut candidate_legacy_slots: Vec<&str> = Vec::with_capacity(4);
             if let Some(cur) = current.as_deref().filter(|&s| s != recommended_slot) {
                 candidate_legacy_slots.push(cur);
@@ -1104,6 +1138,8 @@ impl<O: AccountOs> AccountStore<O> {
             let r = active_reading.as_ref();
             let reason = if legacy_conflict.is_some() {
                 "legacy_switcher_conflict"
+            } else if unarchived_live {
+                "unarchived_local_login"
             } else {
                 "in_place_account_change"
             };
@@ -1138,18 +1174,10 @@ impl<O: AccountOs> AccountStore<O> {
         );
 
         let visible_slots = {
-            let mut occupied: Vec<&str> = Vec::new();
-            for id in ACCOUNT_SLOTS {
-                let stored = self.has_stored_slot(id);
-                let is_current = current.as_deref() == Some(id) && !detached_active;
-                let unarchived_a = id == "A"
-                    && current.is_none()
-                    && !detached_active
-                    && active_reading
-                        .as_ref()
-                        .is_some_and(|r| r.login_state == "logged_in");
-                if stored || is_current || unarchived_a {
-                    occupied.push(id);
+            let mut occupied: Vec<&str> = self.stored_slot_ids();
+            if let Some(cur_str) = current.as_deref().filter(|_| !detached_active) {
+                if !occupied.contains(&cur_str) {
+                    occupied.push(cur_str);
                 }
             }
             agent_watch_core::account::dynamic_display_slots(occupied)
@@ -1176,31 +1204,10 @@ impl<O: AccountOs> AccountStore<O> {
                         )
                     } else if stored {
                         self.stored_slot_presentation(id, saved)
-                    } else if *id == "A"
-                        && current.is_none()
-                        && !detached_active
-                        && active_reading
-                            .as_ref()
-                            .is_some_and(|r| r.login_state == "logged_in")
-                    {
-                        let r = active_reading.as_ref().unwrap();
-                        (
-                            "active_unarchived".into(),
-                            "logged_in".into(),
-                            saved.or_else(|| r.public_label()),
-                            r.plan_type.clone(),
-                            r.device_id_short.clone(),
-                        )
                     } else {
                         ("absent".into(), "uninitialized".into(), saved, None, None)
-                    }
-                    ;
-                    let (desktop_uuid, desktop_email) = if is_current
-                        || (*id == "A"
-                            && current.is_none()
-                            && !detached_active
-                            && login_state == "logged_in")
-                    {
+                    };
+                    let (desktop_uuid, desktop_email) = if is_current {
                         (
                             active_reading.as_ref().and_then(|r| r.account_uuid.clone()),
                             active_reading.as_ref().and_then(|r| r.email.clone()),
@@ -1339,6 +1346,121 @@ impl<O: AccountOs> AccountStore<O> {
     /// `SlotEnvironmentPassport` without ever modifying or signing out the user's
     /// currently active local Claude Desktop / CLI profile on disk.
     pub fn unbind_slot(&mut self, target: &str) -> Result<Value> {
+        self.unbind_slot_with_options(target, false)
+    }
+
+    pub fn clear_unassigned_live_login(&mut self) -> Result<Value> {
+        let _guard = self.storage.lock("operation", None)?;
+        self.storage.initialize()?;
+        if self.os.claude_running()? {
+            return Err(err(
+                "claude_running",
+                "请先退出正在运行的 Claude 桌面端，再清空本机未归槽登录态",
+            ));
+        }
+        let active_cli = self.os.active_cli_pids()?;
+        if !active_cli.is_empty() {
+            let pids_str = active_cli
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(err(
+                "cli_still_running",
+                &format!(
+                    "检测到仍有运行中的 Claude Code CLI 进程 (PID {pids_str})，请先退出后再清空登录态"
+                ),
+            ));
+        }
+        // §4.1, R13, R36: Verify live login is genuinely unassigned by checking EVERY archived slot's
+        // real profile identity (not just `self.state()` slot marker!), and fail closed if active profile is unreadable.
+        let active_dir = self.storage.paths.active();
+        if active_dir.is_dir() {
+            let live_reading = inspect_claude_profile(&self.storage, &active_dir);
+            if live_reading.login_state == "logged_in" {
+                if let Some(matched_slot) = self.find_matching_stored_slot(&live_reading, None) {
+                    return Err(err(
+                        "live_login_is_archived_slot",
+                        &format!(
+                            "本机当前 Claude 登录实测归属已保存槽位 {matched_slot}，不属于未归槽登录；已保护归档登录不被清除"
+                        ),
+                    ));
+                }
+                let cur = self.state()?;
+                if let Some(ref cur_slot) = cur {
+                    if self.has_stored_slot(cur_slot)
+                        && !self.active_differs_from_stored_slot(cur_slot, &live_reading)
+                    {
+                        return Err(err(
+                            "live_login_is_archived_slot",
+                            &format!(
+                                "本机当前 Claude 登录已归属已保存槽位 {cur_slot}，不属于未归槽登录；已保护归档登录不被清除"
+                            ),
+                        ));
+                    }
+                }
+            } else if live_reading.login_state != "logged_out"
+                && live_reading.login_state != "uninitialized"
+                && fs::read_dir(&active_dir)
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false)
+            {
+                return Err(err(
+                    "live_identity_unverified",
+                    "无法核实当前本机 Claude 实际登录身份，已暂停清除登录凭证",
+                ));
+            }
+        }
+        self.scrub_active_claude_login_unlocked(None)?;
+        let (_, legacy_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
+        self.save_state(None, None, legacy_anchor.as_ref())?;
+        Ok(json!({
+            "status": "ok",
+            "product": "claude",
+            "cleared_live_login": true,
+            "message": "已安全退出并清空本机未归槽的 Claude 登录凭证（所有已归档槽位与本地 projects 代码历史完整保留）。",
+        }))
+    }
+
+    fn scrub_active_claude_login_unlocked(&self, target_slot: Option<&str>) -> Result<()> {
+        let active_dir = self.storage.paths.active();
+        if self.storage.guarded(&active_dir).is_ok() && active_dir.exists() {
+            crate::encrypted_vault::scrub_and_remove_tree(&active_dir);
+            let _ = self.storage.private_dir(&active_dir);
+        }
+        purge_claude_external_http_storages(&self.storage);
+        if let Some(slot) = target_slot {
+            self.purge_slot_cli_credentials_for_overwrite(slot);
+        }
+        let global_cli_creds = self.storage.paths.home.join(".claude/.credentials.json");
+        if self.storage.guarded(&global_cli_creds).is_ok()
+            && fs::symlink_metadata(&global_cli_creds)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+        {
+            crate::encrypted_vault::scrub_and_remove_file(&global_cli_creds);
+        }
+        let global_claude_json = self.storage.paths.home.join(".claude.json");
+        if global_claude_json.is_file() && self.storage.guarded(&global_claude_json).is_ok() {
+            if let Ok(Some(bytes)) = self.storage.read_bytes(&global_claude_json, 2 * 1024 * 1024) {
+                if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.retain(|k, _| !manual_save::is_purged_claude_cli_cache_key(k));
+                        for &k in manual_save::CLAUDE_CLI_SCOPED_IDENTITY_KEYS {
+                            obj.remove(k);
+                        }
+                        let _ = self.storage.atomic_json(&global_claude_json, &doc);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn unbind_slot_with_options(
+        &mut self,
+        target: &str,
+        purge_live_login: bool,
+    ) -> Result<Value> {
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         crate::current_review::record_pre_reset_egress_snapshot(&self.storage, "claude", target, "unbind");
@@ -1349,43 +1471,92 @@ impl<O: AccountOs> AccountStore<O> {
         self.sweep_orphan_account_staging_dirs();
         let current = self.state()?;
         let is_current = current.as_deref() == Some(target);
-        if is_current && self.os.claude_running()? {
+        if (is_current || purge_live_login) && self.os.claude_running()? {
             return Err(err(
                 "claude_running",
-                "请先退出正在运行的 Claude，再解绑当前生效槽位",
+                "请先退出正在运行的 Claude，再解绑或移除当前生效槽位",
             ));
+        }
+        if is_current && purge_live_login {
+            let active_cli = self.os.active_cli_pids()?;
+            if !active_cli.is_empty() {
+                let pids_str = active_cli
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(err(
+                    "cli_still_running",
+                    &format!(
+                        "检测到仍有运行中的 Claude Code CLI 进程 (PID {pids_str})，请先退出后再彻底移除当前账号"
+                    ),
+                ));
+            }
         }
         let slot_dir = self.slot(target);
         self.storage.guarded(&slot_dir)?;
         let had_stored = self.has_stored_slot(target) || slot_dir.exists();
+
+        // §4.2, R13, R36: Positively verify actual live login identity BEFORE deleting `slot_dir`
+        // or scrubbing `active_dir` — `is_current` slot marker alone can NEVER justify wiping live login!
+        let active_dir = self.storage.paths.active();
+        let mut live_matches_target = false;
+        let mut preserved_distinct_live = false;
+        if purge_live_login && active_dir.is_dir() {
+            let live_reading = inspect_claude_profile(&self.storage, &active_dir);
+            if live_reading.login_state == "logged_in" {
+                if self.active_differs_from_stored_slot(target, &live_reading) {
+                    preserved_distinct_live = true;
+                } else if self.find_matching_stored_slot(&live_reading, None) == Some(target) {
+                    live_matches_target = true;
+                } else {
+                    return Err(err(
+                        "live_identity_unverified",
+                        "无法证实当前本机 Claude 登录属于待删除槽位，已暂停清除活动登录态",
+                    ));
+                }
+            } else if !matches!(live_reading.login_state, "logged_out" | "uninitialized")
+                && fs::read_dir(&active_dir)
+                    .map(|mut d| d.next().is_some())
+                    .unwrap_or(false)
+            {
+                return Err(err(
+                    "live_identity_unverified",
+                    "无法读取当前本机 Claude 实际登录身份，已拒绝清除活动登录凭证",
+                ));
+            }
+        }
+
         if slot_dir.exists() {
             crate::encrypted_vault::scrub_and_remove_tree(&slot_dir);
         }
-        purge_product_slot_runtime_cache(&self.storage, "claude", target);
-        if !is_current {
-            if let Some(slot_cli) = claude_slot_config_dir(&self.storage.paths.home, target) {
-                crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(&self.storage, &slot_cli);
-                self.delete_slot_cli_keychain_if_live_host(&slot_cli);
-                if self.storage.guarded(&slot_cli).is_ok()
-                    && fs::symlink_metadata(&slot_cli)
-                        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
-                {
-                    crate::encrypted_vault::scrub_and_remove_tree(&slot_cli);
-                }
-            }
+        if !is_current || purge_live_login {
+            purge_product_slot_runtime_cache_preserving_history(&self.storage, "claude", target);
+            self.purge_slot_cli_credentials_for_overwrite(target);
         }
-        if is_current {
+        let mut actually_purged_live = false;
+        if purge_live_login && live_matches_target {
+            self.scrub_active_claude_login_unlocked(Some(target))?;
+            actually_purged_live = true;
+        }
+        if is_current || actually_purged_live {
             let (_, legacy_anchor) = self.observe_legacy_switcher().unwrap_or((false, None));
             self.save_state(None, None, legacy_anchor.as_ref())?;
         }
         crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
-        let passport_removed =
-            crate::slot_passport_store::remove_slot_passport_unlocked(&self.storage, "claude", target)?;
-        let message = if is_current {
+        let message = if actually_purged_live {
+            format!(
+                "已彻底移除 Claude 槽位 {target} 存档并退出本机当前匹配的登录态（本地 projects 代码历史完整保留）。"
+            )
+        } else if preserved_distinct_live {
+            format!(
+                "已移除 Claude 槽位 {target} 存档；检测到本机当前登录属于另一账号，已安全保留当前登录态不被误删。"
+            )
+        } else if is_current {
             format!(
                 "已解除 Claude 槽位 {target} 的归档与专属环境绑定（本机当前已登录状态与会话记录完整保留）。"
             )
-        } else if had_stored || passport_removed {
+        } else if had_stored {
             format!("已清空并解除 Claude 槽位 {target} 的存档与专属环境绑定，槽位已恢复为空槽。")
         } else {
             format!("Claude 槽位 {target} 当前已为空槽。")
@@ -1395,8 +1566,9 @@ impl<O: AccountOs> AccountStore<O> {
             "product": "claude",
             "account": target,
             "unbound": true,
-            "preserved_active_login": is_current,
-            "passport_removed": passport_removed,
+            "preserved_active_login": (is_current && !purge_live_login) || preserved_distinct_live,
+            "preserved_distinct_live_login": preserved_distinct_live,
+            "purged_live_login": actually_purged_live,
             "message": message,
         }))
     }
@@ -1681,9 +1853,11 @@ impl<O: AccountOs> AccountStore<O> {
                     } else if leg_slot != target && !self.has_stored_slot(leg_slot) {
                         Some(leg_slot)
                     } else {
-                        ACCOUNT_SLOTS
-                            .into_iter()
-                            .find(|&s| s != target && !self.has_stored_slot(s))
+                        let mut occ = self.stored_slot_ids();
+                        if !occ.contains(&target) {
+                            occ.push(target);
+                        }
+                        Some(agent_watch_core::account::next_free_slot_label(occ))
                     };
                 let Some(other) = dst_slot_opt else {
                     continue;
@@ -1754,6 +1928,9 @@ impl<O: AccountOs> AccountStore<O> {
             .is_some_and(|r| r.login_state == "logged_in");
 
         if replacing_distinct_account || !signed_in {
+            if replacing_distinct_account {
+                retire_claude_slot_projects_for_distinct_account(&self.storage, target, "replaced")?;
+            }
             self.purge_slot_cli_credentials_for_overwrite(target);
             crate::controlled_browser::purge_slot_browser_profile(&self.storage, "claude", target);
             purge_product_slot_runtime_cache(&self.storage, "claude", target);
@@ -1919,8 +2096,13 @@ impl<O: AccountOs> AccountStore<O> {
                 let preferred = latest_anchor
                     .as_ref()
                     .and_then(|a| a.current.as_deref())
-                    .filter(|s| is_valid_account_slot(s) && !self.has_stored_slot(s))
-                    .or_else(|| ACCOUNT_SLOTS.into_iter().find(|s| !self.has_stored_slot(s)));
+                    .and_then(agent_watch_core::account::canonical_account_slot)
+                    .filter(|s| !self.has_stored_slot(s))
+                    .or_else(|| {
+                        Some(agent_watch_core::account::next_free_slot_label(
+                            self.stored_slot_ids(),
+                        ))
+                    });
                 if let Some(act_slot) = preferred {
                     let work = self
                         .storage
@@ -2059,7 +2241,9 @@ impl<O: AccountOs> AccountStore<O> {
             let target_slot = if !self.has_stored_slot(leg_slot) {
                 Some(leg_slot)
             } else {
-                ACCOUNT_SLOTS.into_iter().find(|s| !self.has_stored_slot(s))
+                Some(agent_watch_core::account::next_free_slot_label(
+                    self.stored_slot_ids(),
+                ))
             };
             let Some(dst_id) = target_slot else {
                 break;
@@ -2152,6 +2336,18 @@ impl<O: AccountOs> AccountStore<O> {
         acknowledge_unverified: bool,
         launch_after: bool,
     ) -> Result<SwitchResult> {
+        self.switch_with_stage_driver(target, config, acknowledge_unverified, launch_after, None)
+    }
+
+    pub fn switch_with_stage_driver(
+        &mut self,
+        target: &str,
+        config: &Config,
+        acknowledge_unverified: bool,
+        launch_after: bool,
+        mut driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
+    ) -> Result<SwitchResult> {
+        use crate::account_engine::AccountTxStage;
         Self::valid(target)?;
         let _guard = self.storage.lock("operation", None)?;
         self.storage.initialize()?;
@@ -2169,16 +2365,20 @@ impl<O: AccountOs> AccountStore<O> {
                 current: target.into(),
                 copied: vec![],
                 login_verified: false,
+                launched: false,
+                fresh_slot: None,
+                launch_receipt: None,
             });
         }
         let version = self
             .os
             .claude_version()?
             .ok_or_else(|| err("claude_missing", "未找到可确认版本的 Claude"))?;
-        if !config
-            .verified_claude_versions
-            .iter()
-            .any(|x| x == &version)
+        if config.require_verified_version_for_agent("claude")
+            && !config
+                .verified_claude_versions
+                .iter()
+                .any(|x| x == &version)
             && !acknowledge_unverified
         {
             return Err(err(
@@ -2206,6 +2406,8 @@ impl<O: AccountOs> AccountStore<O> {
             ));
         }
         let mut copies = vec![];
+        let mut launched = false;
+        let mut launch_receipt: Option<Value> = None;
         // A missing target is deliberately a fresh profile.  This is how the
         // upstream switcher enters B for the first time; it is not an error
         // after the live A directory has been safely archived.
@@ -2213,11 +2415,14 @@ impl<O: AccountOs> AccountStore<O> {
         if target_was_stored {
             self.validate(target)?;
         }
+        let mut archive_outgoing_profile = self.storage.paths.active().exists();
         if let Some(cur_id) = current.as_deref() {
             if self.has_stored_slot(cur_id) && self.storage.paths.active().is_dir() {
                 let live_reading =
                     inspect_claude_profile(&self.storage, &self.storage.paths.active());
-                if self.active_differs_from_stored_slot(cur_id, &live_reading) {
+                if live_reading.login_state == "logged_in"
+                    && self.find_matching_stored_slot(&live_reading, None) != Some(cur_id)
+                {
                     return Err(err(
                         "active_account_mismatch",
                         &format!(
@@ -2225,10 +2430,14 @@ impl<O: AccountOs> AccountStore<O> {
                         ),
                     ));
                 }
+                archive_outgoing_profile = live_reading.login_state == "logged_in";
             }
         }
         // Stage 2: Only after Stage-1 environment, passport, CLI conflict, and slot
         // integrity checks all pass, safely quit running Claude and swap credentials.
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.record_intent("quit_claude")?;
+        }
         self.os.quit_claude()?;
         if self.os.claude_running()? {
             return Err(err("claude_restarted", "Claude 尚在运行，未准备资料"));
@@ -2246,6 +2455,10 @@ impl<O: AccountOs> AccountStore<O> {
                     "检测到仍有运行中的 Claude Code CLI 进程 (PID {pids_str})，请先退出后再切换槽位"
                 ),
             ));
+        }
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.complete_stage(AccountTxStage::Quiesced, "claude_desktop_and_cli_stopped")?;
+            driver.record_intent("prepare_claude_profile")?;
         }
         let token = Uuid::new_v4().simple().to_string();
         let work = self
@@ -2297,7 +2510,7 @@ impl<O: AccountOs> AccountStore<O> {
             }
             // Copy only after the confirmed quit.  For first use this becomes
             // A's snapshot even if the requested destination is B.
-            if self.storage.paths.active().exists() {
+            if archive_outgoing_profile {
                 copies
                     .push(self.copy_tree(&self.storage.paths.active(), &work.join("old-profile"))?);
             }
@@ -2306,6 +2519,10 @@ impl<O: AccountOs> AccountStore<O> {
             crate::ai_versions::prune_claude_code_dir(&next);
             if work.join("old-profile").exists() {
                 crate::ai_versions::prune_claude_code_dir(&work.join("old-profile"));
+            }
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Staged, "claude_profile_copied")?;
+                driver.record_intent("publish_claude_profile")?;
             }
             j["phase"] = json!("publishing");
             self.storage
@@ -2385,17 +2602,21 @@ impl<O: AccountOs> AccountStore<O> {
             // `verify_claude_slot_desktop_cli_consistency`, `CLAUDE_CONFIG_DIR`, and Seatbelt
             // rules all see `target`'s prepared bucket instead of the outgoing slot.
             self.restore_claude_cli_account_snapshot(target, target_was_stored);
-            // Stage 3: Finally launch the controlled target process now that environment
-            // has been verified and slot credentials + CLI bucket are atomically in place.
-            if launch_after {
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Applied, "claude_profile_and_cli_restored")?;
+                driver.record_intent("finalize_claude_native_switch")?;
+            }
+            // Standalone callers keep their native rollback contract.
+            if launch_after && driver.is_none() {
                 if self.os.claude_running()? {
                     return Err(err("claude_restarted", "启动前 Claude 重新出现"));
                 }
                 j["phase"] = json!("launching");
-                self.storage
-                    .atomic_json(&self.storage.paths.journal(), &j)?;
-                self.os.launch_claude_for_slot(target)?;
+                self.storage.atomic_json(&self.storage.paths.journal(), &j)?;
+                let receipt = self.os.launch_claude_for_slot_with_receipt(target)?;
                 self.os.checkpoint("launched")?;
+                launched = true;
+                launch_receipt = Some(receipt);
             }
             // Archive old DATA only after controlled launch (or quiet swap).  The explicit
             // previous-slot directory makes this reversible after a crash.
@@ -2441,10 +2662,25 @@ impl<O: AccountOs> AccountStore<O> {
             return Err(e);
         }
         self.restore_claude_cli_account_snapshot(target, target_was_stored);
+        if let Some(driver) = driver {
+            if launch_after {
+                if self.os.claude_running()? {
+                    return Err(err("claude_restarted", "启动前 Claude 重新出现"));
+                }
+                driver.record_launch_intent("launch_claude_desktop")?;
+                let receipt = self.os.launch_claude_for_slot_with_receipt(target)?;
+                self.os.checkpoint("launched")?;
+                launched = true;
+                launch_receipt = Some(receipt);
+            }
+        }
         Ok(SwitchResult {
             current: target.into(),
             copied: copies,
             login_verified: false,
+            launched,
+            fresh_slot: (!target_was_stored).then(|| target.to_owned()),
+            launch_receipt,
         })
     }
     pub fn recover(&mut self) -> Result<()> {
@@ -2957,13 +3193,104 @@ fn is_inside_local_agent_sessions(root: &Path, entry: &Path) -> bool {
 }
 
 pub(crate) fn purge_product_slot_runtime_cache(store: &StateStore, product: &str, slot: &str) {
+    purge_product_slot_runtime_cache_preserving_history(store, product, slot);
+}
+
+pub(crate) fn purge_product_slot_runtime_cache_preserving_history(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+) {
     let dir = store.paths.base().join("runtime-cache").join(product).join(slot);
     crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &dir);
-    if store.guarded(&dir).is_ok()
-        && fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    if store.guarded(&dir).is_err()
+        || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
     {
-        let _ = fs::remove_dir_all(&dir);
+        return;
     }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        // Never delete conversation history (`projects`, `.claude/projects`, `conversations`) during unbind/cache cleanup (§7.3).
+        if matches!(name_str.as_ref(), "projects" | "conversations") {
+            continue;
+        }
+        let path = entry.path();
+        if name_str == ".claude" && path.is_dir() {
+            if let Ok(sub_entries) = fs::read_dir(&path) {
+                for sub in sub_entries.flatten() {
+                    if sub.file_name().to_string_lossy() == "projects" {
+                        continue;
+                    }
+                    let sp = sub.path();
+                    if sp.is_dir() {
+                        let _ = fs::remove_dir_all(&sp);
+                    } else {
+                        let _ = fs::remove_file(&sp);
+                    }
+                }
+            }
+            continue;
+        }
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Archives any existing Claude CLI `projects/` directory for `slot` under `retired-<tag>`
+/// before a distinct new account takes over the reused slot letter (§3.1, §7.3, §8.1).
+/// Fails closed if an existing `projects/` directory cannot be safely retired.
+pub(crate) fn retire_claude_slot_projects_for_distinct_account(
+    store: &StateStore,
+    slot: &str,
+    archive_tag: &str,
+) -> Result<()> {
+    let Some(slot_cli) = claude_slot_config_dir(&store.paths.home, slot) else {
+        return Ok(());
+    };
+    crate::pf_enforcer::unfreeze_webcache_dir_if_frozen(store, &slot_cli);
+    let proj = slot_cli.join("projects");
+    let Ok(meta) = fs::symlink_metadata(&proj) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Err(err(
+            "workspace_retirement_failed",
+            &format!("槽位 {slot} 历史会话目录存在非法符号链接，已拒绝复用该资料域"),
+        ));
+    }
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let safe_tag: String = archive_tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(48)
+        .collect();
+    let suffix = if safe_tag.is_empty() {
+        format!("{}", (crate::native::now() * 1000.0) as i64)
+    } else {
+        format!("{safe_tag}-{}", (crate::native::now() * 1000.0) as i64)
+    };
+    let retired_dir = store
+        .paths
+        .home
+        .join(".cache/io.darwin.webcache/claude-retired-history")
+        .join(format!("{slot}-{suffix}"))
+        .join("projects");
+    if !move_entry_replacing_nosymlink(&proj, &retired_dir) {
+        return Err(err(
+            "workspace_retirement_failed",
+            &format!("无法将槽位 {slot} 的旧账号历史会话迁移至保留目录，已拒绝覆盖复用"),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn move_entry_replacing_nosymlink(src: &Path, dst: &Path) -> bool {
@@ -3259,4 +3586,77 @@ fn hex_digest(bytes: &[u8]) -> String {
         text.push(HEX[(byte & 15) as usize] as char);
     }
     text
+}
+
+/// Real live-credential identity observer for `UnifiedSlotEngine` (R36, R38, R39).
+/// Reads actual `active` Claude profile credentials on disk rather than trusting `state.json` slot markers alone.
+pub(crate) fn observe_live_claude_identity_for_engine(
+    store: &StateStore,
+) -> crate::account_engine::LiveAccountObservation {
+    struct NoopClaudeOs;
+    impl AccountOs for NoopClaudeOs {
+        fn claude_version(&mut self) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn quit_claude(&mut self) -> Result<()> {
+            Err(err("read_only", "只读身份核验"))
+        }
+        fn claude_running(&mut self) -> Result<bool> {
+            Ok(false)
+        }
+        fn launch_claude(&mut self) -> Result<()> {
+            Err(err("read_only", "只读身份核验"))
+        }
+        fn preflight(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let active_dir = store.paths.active();
+    if !active_dir.is_dir() {
+        return crate::account_engine::LiveAccountObservation::SignedOut;
+    }
+    let reading = inspect_claude_profile(store, &active_dir);
+    if reading.login_state == "logged_in" {
+        let acc_store = AccountStore::new(store.clone(), NoopClaudeOs);
+        let matched_slot = acc_store
+            .find_matching_stored_slot(&reading, None)
+            .map(str::to_owned);
+        let matched_archive_id = matched_slot.as_deref().and_then(|sl| {
+            crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(
+                store, "claude", sl,
+            )
+            .ok()
+            .flatten()
+            .filter(|entry| is_same_account_identity(
+                entry.account_uid.as_deref(), entry.email.as_deref(),
+                reading.account_uuid.as_deref(), reading.email.as_deref(),
+            ))
+            .map(|e| e.archive_id)
+        });
+        let Some(identity) = reading.account_uuid.or(reading.email) else {
+            return crate::account_engine::LiveAccountObservation::Unreadable {
+                reason: "claude_live_account_identity_missing".into(),
+            };
+        };
+        let identity = crate::storage::sha256(identity.as_bytes());
+        return crate::account_engine::LiveAccountObservation::SignedIn {
+            identity,
+            matched_slot,
+            matched_archive_id,
+        };
+    }
+    if matches!(reading.login_state, "logged_out" | "uninitialized") {
+        return crate::account_engine::LiveAccountObservation::SignedOut;
+    }
+    let has_files = fs::read_dir(&active_dir)
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(false);
+    if has_files {
+        crate::account_engine::LiveAccountObservation::Unreadable {
+            reason: format!("claude_active_profile_{}", reading.login_state),
+        }
+    } else {
+        crate::account_engine::LiveAccountObservation::SignedOut
+    }
 }

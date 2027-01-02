@@ -982,15 +982,59 @@ impl<O: UpdateOs, T: Transport> Updater<O, T> {
     }
 
     pub fn fetch_and_verify_staging(&mut self, url: &str, key: &str) -> Result<VerifiedUpdateStage> {
-        let (envelope, release, _) = self.fetch_verified_manifest_envelope(url, key)?;
+        self.fetch_and_verify_staging_with_existing(url, key, None)
+    }
+
+    pub fn fetch_and_verify_staging_with_existing(
+        &mut self,
+        url: &str,
+        key: &str,
+        existing_stage: Option<&Path>,
+    ) -> Result<VerifiedUpdateStage> {
         let current = self.os.installed_version(&self.paths.app)?;
         let current_build = self.os.installed_build(&self.paths.app)?;
+        let (envelope, release) = match self.fetch_verified_manifest_envelope(url, key) {
+            Ok((env_bytes, rel, _)) => (Some(env_bytes), rel),
+            Err(manifest_err) => {
+                if let Some(prev_dir) = existing_stage {
+                    if let Ok(reused_rel) = self.verify_staged_release(prev_dir, url, key) {
+                        let app_path = prev_dir.join("payload/app/Agent Watch.app");
+                        return Ok(VerifiedUpdateStage::Available {
+                            stage_dir: prev_dir.to_path_buf(),
+                            app_path,
+                            release: reused_rel,
+                            current_version: current,
+                            current_build,
+                        });
+                    }
+                }
+                return Err(manifest_err);
+            }
+        };
         if !is_newer_release(&current, current_build, &release.version, release.build)? {
             return Ok(VerifiedUpdateStage::Current {
                 current_version: current,
                 current_build,
             });
         }
+        if let Some(prev_dir) = existing_stage {
+            if let Ok(staged_rel) = self.verify_staged_release(prev_dir, url, key) {
+                if staged_rel.version == release.version
+                    && staged_rel.build == release.build
+                    && staged_rel.archive_sha256 == release.archive_sha256
+                {
+                    let app_path = prev_dir.join("payload/app/Agent Watch.app");
+                    return Ok(VerifiedUpdateStage::Available {
+                        stage_dir: prev_dir.to_path_buf(),
+                        app_path,
+                        release: staged_rel,
+                        current_version: current,
+                        current_build,
+                    });
+                }
+            }
+        }
+        let envelope = envelope.expect("remote manifest envelope was fetched");
         let archive_url = &release.archive_url;
         if !safe_https(archive_url) {
             return Err(err(

@@ -85,6 +85,7 @@ def production_models() -> str:
         (SWITCHER, "CurrentEnvironmentReceipt"),
         (SWITCHER, "BackgroundServiceRow"),
         (SWITCHER, "PolicyIssue"),
+        (SWITCHER, "AdminHelperStatusReceipt"),
         (SWITCHER, "BackgroundServiceReceipt"),
         (SWITCHER, "SlotPassportModel"),
         (SWITCHER, "SwitcherAccountSlot"),
@@ -125,6 +126,7 @@ def production_models() -> str:
         (MODELS, "VpnMatchModel"),
         (MODELS, "VpnSupervisionSnapshotModel"),
         (MODELS, "TargetDiscoveryStatusModel"),
+        (MODELS, "PfKernelLiveStatusModel"),
         (MODELS, "MonitorSnapshot"),
     )
     return "\n\n".join(declaration(path, name) for path, name in requested)

@@ -2617,7 +2617,7 @@ impl ProtectionNoticeGate {
             .map(|v| v.iter().collect()).unwrap_or_else(|| vec![receipt]);
         let mut pending = Vec::new();
         for row in rows {
-            let family = row["family"].as_str().unwrap_or("claude");
+            let Some(family) = row["family"].as_str() else { continue; };
             if PolicyCatalog::family(family).is_none() { continue; }
             if row["status"] == "disabled" || row["channel_supervision"]["verdict"] == "forwarding_verified" {
                 self.incidents.remove(family);

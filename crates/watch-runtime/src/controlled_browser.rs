@@ -54,59 +54,59 @@ struct ProductBrowserSpec {
 }
 
 fn resolve_product_spec(product: &str) -> Result<ProductBrowserSpec> {
-    match product.trim() {
-        "claude" => Ok(ProductBrowserSpec {
-            product: "claude",
-            family: "claude",
-            webcache_ns: "claude",
-            rep_target: LaunchTarget::ClaudeDesktop,
-            default_url: "https://claude.ai",
-        }),
-        "chatgpt" => Ok(ProductBrowserSpec {
-            product: "chatgpt",
-            family: "openai",
-            webcache_ns: "openai",
-            rep_target: LaunchTarget::ChatgptDesktop,
-            default_url: "https://chatgpt.com",
-        }),
-        "antigravity" => Ok(ProductBrowserSpec {
-            product: "antigravity",
-            family: "antigravity",
-            webcache_ns: "antigravity",
-            rep_target: LaunchTarget::AntigravityDesktop,
-            default_url: "https://accounts.google.com",
-        }),
-        _ => Err(CoreError::new(
+    let Some(m) = agent_watch_core::agent_registry::lookup_agent_manifest(product) else {
+        return Err(CoreError::new(
             "invalid_product",
-            "受控浏览器产品参数须为 claude、chatgpt 或 antigravity",
-        )),
-    }
+            "受控浏览器产品参数未在 AgentManifest 注册表中登记",
+        ));
+    };
+    let Some(web_client) = m.web_client() else {
+        return Err(CoreError::new(
+            "browser_client_unsupported",
+            &format!("产品 {} 未声明受控 Web 客户端能力", m.id),
+        ));
+    };
+    let Some(default_url) = web_client.web_origin else {
+        return Err(CoreError::new(
+            "browser_origin_missing",
+            &format!("产品 {} 的受控 Web 客户端缺少默认 https 源地址", m.id),
+        ));
+    };
+    let Some(webcache_ns) = m.webcache_ns() else {
+        return Err(CoreError::new(
+            "browser_namespace_missing",
+            &format!("产品 {} 不具备隔离浏览器归档命名空间", m.id),
+        ));
+    };
+    let rep_target = m
+        .clients
+        .iter()
+        .find_map(|c| c.launch_target)
+        .ok_or_else(|| {
+            CoreError::new(
+                "missing_launch_target",
+                &format!("产品 {} 未声明可核验的受控客户端目标", m.id),
+            )
+        })?;
+    Ok(ProductBrowserSpec {
+        product: m.id,
+        family: m.policy_family_id(),
+        webcache_ns,
+        rep_target,
+        default_url,
+    })
 }
 
 pub fn normalize_browser_slot(slot: &str) -> Result<&'static str> {
-    match slot.trim() {
-        "A" | "a" => Ok("A"),
-        "B" | "b" => Ok("B"),
-        "C" | "c" => Ok("C"),
-        "D" | "d" => Ok("D"),
-        _ => Err(CoreError::new(
+    agent_watch_core::account::canonical_account_slot(slot).ok_or_else(|| {
+        CoreError::new(
             "invalid_slot",
-            "受控浏览器槽位参数须为 A、B、C 或 D",
-        )),
-    }
+            "受控浏览器槽位参数须为有效字母槽位（A–ZZ）",
+        )
+    })
 }
 
-pub fn normalize_browser_slot_for_ns(webcache_ns: &str, slot: &str) -> Result<String> {
-    if webcache_ns == "antigravity" {
-        let trimmed = slot.trim();
-        if (1..=2).contains(&trimmed.len()) && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
-            return Ok(trimmed.to_ascii_uppercase());
-        }
-        return Err(CoreError::new(
-            "invalid_slot",
-            "Antigravity 受控浏览器槽位参数须为有效字母槽位（A–Z）",
-        ));
-    }
+pub fn normalize_browser_slot_for_ns(_webcache_ns: &str, slot: &str) -> Result<String> {
     normalize_browser_slot(slot).map(str::to_owned)
 }
 

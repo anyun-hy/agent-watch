@@ -369,12 +369,18 @@ private func isVerifiedStagedUpdateDirectory(_ path: String) -> Bool {
     if (path as NSString).lastPathComponent.hasPrefix("update-stage-") {
         let manifest = (path as NSString).appendingPathComponent("release-manifest.json")
         var manifestIsDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: manifest, isDirectory: &manifestIsDir) && !manifestIsDir.boolValue
+        guard FileManager.default.fileExists(atPath: manifest, isDirectory: &manifestIsDir),
+              !manifestIsDir.boolValue else {
+            return false
+        }
+        let appBundle = (path as NSString).appendingPathComponent("payload/app/Agent Watch.app")
+        var appIsDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: appBundle, isDirectory: &appIsDir) && appIsDir.boolValue
     }
     return true
 }
 
-private func resolveValidStagedUpdateDirectory(_ raw: String?) -> String? {
+func resolveValidStagedUpdateDirectory(_ raw: String?) -> String? {
     guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
           !trimmed.isEmpty else {
         return nil
@@ -591,6 +597,7 @@ struct SwitcherRepairPlan: Decodable {
     var restorable_receipt_id: String? = nil
 }
 struct SlotPassportModel: Codable, Equatable {
+    var environment_revision: UInt64? = nil
     let schema: Int?
     let product: String
     let slot: String
@@ -711,6 +718,12 @@ struct SlotPassportVerdictModel: Codable, Equatable {
     let summary: String
 }
 
+struct SlotEnvironmentWriteExpectation: Codable, Equatable {
+    let expected_archive_id: String
+    let expected_archive_revision: UInt64
+    let expected_environment_revision: UInt64
+}
+
 struct SlotPassportCheckResponse: Codable, Equatable {
     let status: String
     let product: String
@@ -720,6 +733,7 @@ struct SlotPassportCheckResponse: Codable, Equatable {
     let slot_passport: SlotPassportModel?
     let verdict: SlotPassportVerdictModel
     var observation: LiveSlotObservationModel? = nil
+    var write_expectation: SlotEnvironmentWriteExpectation? = nil
 }
 
 struct AntigravityAccountItem: Codable, Identifiable, Equatable {
@@ -740,6 +754,8 @@ struct AntigravityAccountItem: Codable, Identifiable, Equatable {
     let created_at: Int64
     var last_switched_at: Int64? = nil
     var slot_passport: SlotPassportModel? = nil
+    var archive_id: String? = nil
+    var archive_revision: UInt64? = nil
 
     var slotLetter: String {
         if let s = slot?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
@@ -826,6 +842,8 @@ struct AntigravityAccountState: Codable, Equatable {
     var active_unassigned: AntigravityUnassignedInfo? = nil
     let clients: [AntigravityClientInfo]
     let cockpit_import: AntigravityCockpitImportInfo
+    var index_revision: UInt64? = nil
+    var live_identity: String? = nil
 
     var activeAccount: AntigravityAccountItem? {
         if let cid = current_account_id, let found = accounts.first(where: { $0.id == cid }) {
@@ -972,6 +990,8 @@ struct SwitcherAccountSlot: Decodable, Identifiable, Equatable {
     var slot_passport: SlotPassportModel? = nil
     var cli_sync_state: String? = nil
     var cli_account_label: String? = nil
+    var archive_id: String? = nil
+    var archive_revision: UInt64? = nil
 }
 
 struct ProductHealthCheckItem: Decodable, Identifiable, Equatable {
@@ -1072,6 +1092,8 @@ struct SwitcherAccountState: Decodable, Equatable {
     var legacy_conflict: LegacyConflict? = nil
     var active_unassigned: ActiveUnassignedAccount? = nil
     var importable_legacy_slots: [ImportableLegacySlot]? = nil
+    var index_revision: UInt64? = nil
+    var live_identity: String? = nil
 
     var effectiveCurrentSlot: String? {
         if active_unassigned != nil || legacy_conflict != nil {
@@ -1534,10 +1556,12 @@ final class SwitcherStore: ObservableObject {
     private var chatGPTAccountRevision = 0
     @Published private(set) var manualAccounts: [MonitoredProduct: DesktopAccountCapture] = [:]
     @Published private(set) var accountFeedback: [MonitoredProduct: String] = [:]
+    @Published private(set) var accountFeedbackIsError: [MonitoredProduct: Bool] = [:]
     @Published private(set) var readingAccount: MonitoredProduct?
     private var manualReadGeneration = 0
     var accountReadFixture: ((MonitoredProduct) async throws -> DesktopAccountCapture)?
     var accountCommandFixture: (([String], Data?) async throws -> Data)?
+    private var destructiveConfirmationTasks: [String: Task<DestructiveConfirmationSnapshot, Error>] = [:]
     @Published private(set) var loginClock = Date()
     @Published private(set) var plan: SwitcherRepairPlan?
     @Published private(set) var planCommand = "repair"
@@ -1659,8 +1683,10 @@ final class SwitcherStore: ObservableObject {
     init(isFixture: Bool = false) {
         #if UI_REVIEW
         self.isFixture = true
+        self.policyMatrix = .uiReviewFixture(settings: [:])
         #else
         self.isFixture = isFixture
+        self.policyMatrix = isFixture ? .uiReviewFixture(settings: [:]) : .unverifiedPending()
         #endif
     }
     func loadReviewScenario(_ scenario: SwitcherReviewScenario) {
@@ -1774,6 +1800,12 @@ final class SwitcherStore: ObservableObject {
         if readingAccount == product { manualReadGeneration += 1 }
         manualAccounts[product] = nil
         accountFeedback[product] = nil
+        accountFeedbackIsError[product] = false
+    }
+
+    func setAccountNotice(_ product: MonitoredProduct, _ text: String?, isError: Bool = false) {
+        accountFeedback[product] = text
+        accountFeedbackIsError[product] = isError && (text?.isEmpty == false)
     }
 
     @discardableResult
@@ -1797,8 +1829,47 @@ final class SwitcherStore: ObservableObject {
 
     static let validAccountSlots = ["A", "B", "C", "D"]
 
+    static func isValidLetterSlot(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...2).contains(trimmed.count) else { return false }
+        return trimmed.utf8.allSatisfy { $0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "Z") }
+    }
+
+    static func slotLetterToIndex(_ raw: String) -> Int? {
+        let u = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let bytes = Array(u.utf8)
+        if bytes.count == 1, bytes[0] >= UInt8(ascii: "A"), bytes[0] <= UInt8(ascii: "Z") {
+            return Int(bytes[0] - UInt8(ascii: "A"))
+        }
+        if bytes.count == 2,
+           bytes[0] >= UInt8(ascii: "A"), bytes[0] <= UInt8(ascii: "Z"),
+           bytes[1] >= UInt8(ascii: "A"), bytes[1] <= UInt8(ascii: "Z") {
+            return 26 + Int(bytes[0] - UInt8(ascii: "A")) * 26 + Int(bytes[1] - UInt8(ascii: "A"))
+        }
+        return nil
+    }
+
+    static func indexToSlotLetter(_ idx: Int) -> String {
+        if idx < 26 {
+            return String(UnicodeScalar(65 + max(0, idx))!)
+        }
+        let shifted = idx - 26
+        let hi = (shifted / 26) % 26
+        let lo = shifted % 26
+        return "\(UnicodeScalar(65 + hi)!)\(UnicodeScalar(65 + lo)!)"
+    }
+
+    static func nextFreeSlotID(occupied: [String]) -> String {
+        let usedIndices = Set(occupied.compactMap { slotLetterToIndex($0) })
+        var idx = 0
+        while usedIndices.contains(idx) && idx < 701 {
+            idx += 1
+        }
+        return indexToSlotLetter(idx)
+    }
+
     func saveManualAccount(_ product: MonitoredProduct, to slot: String, expectedToken: String) async {
-        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot),
+        guard !busy, !hasUnsavedSettings, Self.isValidLetterSlot(slot),
               let original = manualAccounts[product], original.canSave,
               original.source_token == expectedToken, let label = original.label else { return }
         busy = true
@@ -1969,6 +2040,10 @@ final class SwitcherStore: ObservableObject {
     ]
 
     private static let externalOwnedConfigKeys: Set<String> = [
+        "schema",
+        "revision",
+        "policy_cells",
+        "force_approved_cells",
         "vpn_source_mode",
         "managed_vpn",
         "auto_adopt_claude_desktop",
@@ -2013,6 +2088,332 @@ final class SwitcherStore: ObservableObject {
         default:
             return false
         }
+    }
+
+    func matrixAgentId(for product: MonitoredProduct) -> String {
+        product.accountProductArg
+    }
+
+    func matrixCell(agentId: String, policyId: String) -> MatrixProjectedCell? {
+        policyMatrix.cells[agentId]?[policyId]
+    }
+
+    func matrixBoolValue(agentId: String, policyId: String) -> Bool {
+        if let cell = matrixCell(agentId: agentId, policyId: policyId) {
+            return cell.effective_value?.boolValue ?? cell.stored_value?.boolValue ?? false
+        }
+        return false
+    }
+
+    func matrixStringValue(agentId: String, policyId: String, fallback: String = "close") -> String {
+        if let cell = matrixCell(agentId: agentId, policyId: policyId) {
+            return cell.effective_value?.stringValue ?? cell.stored_value?.stringValue ?? fallback
+        }
+        return fallback
+    }
+
+    var matrixLoaded: Bool {
+        !policyMatrix.agents.isEmpty
+    }
+
+    func reloadPolicyMatrixFromEngine() async {
+        guard !isFixture else {
+            policyMatrix = .uiReviewFixture(settings: settings)
+            return
+        }
+        guard let data = try? await Task.detached(priority: .userInitiated, operation: {
+            try SwitcherCommandRunner.run(["config", "matrix"])
+        }).value,
+        let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let matrixObj = raw["matrix"],
+        !(matrixObj is NSNull),
+        let encoded = try? JSONSerialization.data(withJSONObject: matrixObj),
+        let decoded = try? JSONDecoder().decode(PolicyMatrixProjectionCodable.self, from: encoded) else {
+            return
+        }
+        policyMatrix = decoded
+    }
+
+    private func decodeAndAcceptPolicyMatrix(_ rawObject: Any?, fallbackSettings: [String: Any]) {
+        if let rawObject, !(rawObject is NSNull),
+           let encoded = try? JSONSerialization.data(withJSONObject: rawObject),
+           let decoded = try? JSONDecoder().decode(PolicyMatrixProjectionCodable.self, from: encoded) {
+            policyMatrix = decoded
+        } else if isFixture {
+            policyMatrix = .uiReviewFixture(settings: fallbackSettings)
+        } else {
+            if policyMatrix.agents.isEmpty {
+                policyMatrix = .unverifiedPending()
+            }
+            Task { await self.reloadPolicyMatrixFromEngine() }
+        }
+    }
+
+    func setMatrixBoolCell(agentId: String, policyId: String, enabled: Bool) async {
+        await applyMatrixCellPatches([
+            MatrixCellPatchPayload(agent_id: agentId, policy_id: policyId, value: .bool(enabled))
+        ])
+    }
+
+    func setMatrixEnumCell(agentId: String, policyId: String, actionValue: String) async {
+        await applyMatrixCellPatches([
+            MatrixCellPatchPayload(agent_id: agentId, policy_id: policyId, value: .text(actionValue))
+        ])
+    }
+
+    func applyMatrixCellPatches(_ patches: [MatrixCellPatchPayload]) async {
+        guard !patches.isEmpty, !busy, !releasingPfLock else { return }
+        let scope = MatrixEditScopePayload.cells(patches)
+        if isFixture {
+            applyFixtureMatrixScope(scope)
+            return
+        }
+        do {
+            let previewReq = MatrixEditPreviewRequestPayload(
+                expected_catalog_revision: policyMatrix.catalog_revision,
+                expected_revision: policyMatrix.saved_revision,
+                scope: scope
+            )
+            let reqData = try JSONEncoder().encode(previewReq)
+            let previewRespData = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["config", "preview-cells"], input: reqData)
+            }.value
+            let previewRaw = try JSONSerialization.jsonObject(with: previewRespData) as? [String: Any] ?? [:]
+            if previewRaw["status"] as? String == "error" {
+                failure = true
+                message = previewRaw["message"] as? String ?? "矩阵预览校验未通过"
+                return
+            }
+            guard let prevObj = previewRaw["preview"],
+                  let prevBytes = try? JSONSerialization.data(withJSONObject: prevObj),
+                  let preview = try? JSONDecoder().decode(MatrixEditPreviewPayload.self, from: prevBytes) else {
+                failure = true
+                message = "无法解析矩阵预览响应"
+                return
+            }
+            if preview.changes.isEmpty {
+                return
+            }
+            if !preview.required_force_confirmations.isEmpty {
+                activeMatrixPreview = MatrixPendingProposal(
+                    title: "确认启用强制结束 (Force / SIGKILL)",
+                    subtitle: "所选异常处置包含强退动作，请核对受影响客户端并勾选确认后提交。",
+                    scope: scope,
+                    preview: preview
+                )
+                return
+            }
+            await commitMatrixScopeDirectly(scope: scope, preview: preview, confirmedForceCells: [])
+        } catch {
+            failure = true
+            message = error.localizedDescription
+        }
+    }
+
+    func previewColumnPresetProposal(agentId: String, presetId: String) async {
+        guard !busy, !releasingPfLock else { return }
+        let scope = MatrixEditScopePayload.columnPreset(agentId: agentId, presetId: presetId)
+        let agentName = policyMatrix.agents.first(where: { $0.agent_id == agentId })?.display_name ?? agentId
+        let presetName = policyMatrix.presets.first(where: { $0.preset_id == presetId })?.title ?? presetId
+        await requestMatrixProposalSheet(
+            scope: scope,
+            title: "套用预设提案 · \(agentName) ← \(presetName)",
+            subtitle: "预设仅生成一次性逐格修改清单，不会影响其他产品列或覆盖跨账号会话同步开关。"
+        )
+    }
+
+    func previewRowBatchProposal(policyId: String, agentIds: [String], value: MatrixValue) async {
+        guard !busy, !releasingPfLock else { return }
+        let scope = MatrixEditScopePayload.rowBatch(policyId: policyId, agentIds: agentIds, value: value)
+        let rowTitle = policyMatrix.policies.first(where: { $0.policy_id == policyId })?.title ?? policyId
+        await requestMatrixProposalSheet(
+            scope: scope,
+            title: "整行批量修改预览 · \(rowTitle)",
+            subtitle: "仅锁定并修改下方列出的适用产品，不支持或不适用目标已在排除清单中逐项列出。"
+        )
+    }
+
+    private func requestMatrixProposalSheet(scope: MatrixEditScopePayload, title: String, subtitle: String) async {
+        if isFixture {
+            let preview = buildFixturePreview(scope: scope)
+            activeMatrixPreview = MatrixPendingProposal(title: title, subtitle: subtitle, scope: scope, preview: preview)
+            return
+        }
+        do {
+            let previewReq = MatrixEditPreviewRequestPayload(
+                expected_catalog_revision: policyMatrix.catalog_revision,
+                expected_revision: policyMatrix.saved_revision,
+                scope: scope
+            )
+            let reqData = try JSONEncoder().encode(previewReq)
+            let respData = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["config", "preview-cells"], input: reqData)
+            }.value
+            let raw = try JSONSerialization.jsonObject(with: respData) as? [String: Any] ?? [:]
+            if raw["status"] as? String == "error" {
+                failure = true
+                message = raw["message"] as? String ?? "无法生成修改清单预览"
+                return
+            }
+            guard let prevObj = raw["preview"],
+                  let prevBytes = try? JSONSerialization.data(withJSONObject: prevObj),
+                  let preview = try? JSONDecoder().decode(MatrixEditPreviewPayload.self, from: prevBytes) else {
+                failure = true
+                message = "修改清单预览格式无效"
+                return
+            }
+            activeMatrixPreview = MatrixPendingProposal(title: title, subtitle: subtitle, scope: scope, preview: preview)
+        } catch {
+            failure = true
+            message = error.localizedDescription
+        }
+    }
+
+    func commitMatrixProposal(_ proposal: MatrixPendingProposal, confirmedForceCells: Set<String>) async {
+        guard !busy, !releasingPfLock else { return }
+        if isFixture {
+            applyFixtureMatrixScope(proposal.scope)
+            activeMatrixPreview = nil
+            activeRowBatchPolicyId = nil
+            return
+        }
+        await commitMatrixScopeDirectly(
+            scope: proposal.scope,
+            preview: proposal.preview,
+            confirmedForceCells: Array(confirmedForceCells).sorted()
+        )
+        if !failure {
+            activeMatrixPreview = nil
+            activeRowBatchPolicyId = nil
+        }
+    }
+
+    private func commitMatrixScopeDirectly(
+        scope: MatrixEditScopePayload,
+        preview: MatrixEditPreviewPayload,
+        confirmedForceCells: [String]
+    ) async {
+        do {
+            let commitReq = MatrixEditCommitRequestPayload(
+                expected_catalog_revision: preview.catalog_revision,
+                expected_revision: preview.base_revision,
+                expected_proposal_digest: preview.proposal_digest,
+                scope: scope,
+                confirmed_force_cells: confirmedForceCells
+            )
+            let payload = try JSONEncoder().encode(commitReq)
+            let respData = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(["config", "apply-cells", "--apply"], input: payload)
+            }.value
+            let raw = try JSONSerialization.jsonObject(with: respData) as? [String: Any] ?? [:]
+            if raw["status"] as? String == "error" {
+                failure = true
+                message = raw["message"] as? String ?? "矩阵策略保存失败"
+                if (raw["code"] as? String) == "revision_conflict" || (raw["code"] as? String) == "catalog_revision_mismatch" {
+                    await reloadSavedConfig()
+                }
+                return
+            }
+            failure = false
+            if let msg = raw["message"] as? String, !msg.isEmpty {
+                message = msg
+            }
+            if let cfg = raw["config"] as? [String: Any] {
+                acceptConfigurationSave(raw, vpnOnly: false)
+                decodeAndAcceptPolicyMatrix(raw["policy_matrix"], fallbackSettings: cfg)
+            }
+        } catch {
+            failure = true
+            message = error.localizedDescription
+        }
+    }
+
+    private func buildFixturePreview(scope: MatrixEditScopePayload) -> MatrixEditPreviewPayload {
+        var diffs: [MatrixCellDiffPayload] = []
+        switch scope {
+        case .cells(let patches):
+            for pt in patches {
+                let oldVal = matrixCell(agentId: pt.agent_id, policyId: pt.policy_id)?.stored_value
+                let effOld = matrixCell(agentId: pt.agent_id, policyId: pt.policy_id)?.effective_value
+                if oldVal != pt.value {
+                    diffs.append(MatrixCellDiffPayload(
+                        agent_id: pt.agent_id,
+                        policy_id: pt.policy_id,
+                        old_value: oldVal,
+                        effective_old_value: effOld,
+                        new_value: pt.value,
+                        affected_clients: ["desktop"],
+                        requires_confirmation: pt.value.stringValue == "force",
+                        closes_existing_protection: effOld?.boolValue == true && pt.value.boolValue == false
+                    ))
+                }
+            }
+        case .rowBatch(let pid, let aids, let val):
+            for aid in aids {
+                if let cell = matrixCell(agentId: aid, policyId: pid), cell.applicability.isEditable {
+                    if cell.stored_value != val {
+                        diffs.append(MatrixCellDiffPayload(
+                            agent_id: aid,
+                            policy_id: pid,
+                            old_value: cell.stored_value,
+                            effective_old_value: cell.effective_value,
+                            new_value: val,
+                            affected_clients: cell.applicability.affected_clients ?? [],
+                            requires_confirmation: val.stringValue == "force",
+                            closes_existing_protection: cell.effective_value?.boolValue == true && val.boolValue == false
+                        ))
+                    }
+                }
+            }
+        case .columnPreset(let aid, let presetId):
+            if let preset = GeneratedPolicyCatalog.presets.first(where: { $0.presetId == presetId }) {
+                for s in preset.suggestions {
+                    let nv = MatrixValue.bool(s.suggestedValue)
+                    let cell = matrixCell(agentId: aid, policyId: s.policyId)
+                    if cell?.applicability.isEditable == true && cell?.stored_value != nv {
+                        diffs.append(MatrixCellDiffPayload(
+                            agent_id: aid,
+                            policy_id: s.policyId,
+                            old_value: cell?.stored_value,
+                            effective_old_value: cell?.effective_value,
+                            new_value: nv,
+                            affected_clients: cell?.applicability.affected_clients ?? [],
+                            requires_confirmation: false,
+                            closes_existing_protection: cell?.effective_value?.boolValue == true && !s.suggestedValue
+                        ))
+                    }
+                }
+            }
+        }
+        let reqForce = diffs.filter(\.requires_confirmation).map(\.id)
+        let closing = diffs.filter(\.closes_existing_protection).map(\.id)
+        return MatrixEditPreviewPayload(
+            catalog_revision: policyMatrix.catalog_revision,
+            base_revision: policyMatrix.saved_revision,
+            proposal_digest: "prop-fixture",
+            changes: diffs,
+            unchanged: [],
+            excluded: [],
+            uncovered_policies: ["conversation_sync"],
+            closing_protections: closing,
+            required_force_confirmations: reqForce
+        )
+    }
+
+    private func applyFixtureMatrixScope(_ scope: MatrixEditScopePayload) {
+        let preview = buildFixturePreview(scope: scope)
+        var allCells = (settings["policy_cells"] as? [String: [String: Any]]) ?? [:]
+        for diff in preview.changes {
+            var col = allCells[diff.agent_id] ?? [:]
+            col[diff.policy_id] = diff.new_value.toFoundationObject()
+            allCells[diff.agent_id] = col
+        }
+        let nextRev = ((settings["revision"] as? NSNumber)?.uint64Value ?? 0) + 1
+        settings["schema"] = 4
+        settings["revision"] = nextRev
+        settings["policy_cells"] = allCells
+        savedSettings = settings
+        policyMatrix = .uiReviewFixture(settings: settings)
     }
 
     /// Read-only accessors. Every read goes through a declared handle so no
@@ -2221,6 +2622,7 @@ final class SwitcherStore: ObservableObject {
             }
             savedSettings = incoming
             settings = mergedDraft
+            decodeAndAcceptPolicyMatrix(raw["policy_matrix"], fallbackSettings: incoming)
             if let syncState = raw["policy_sync_state"] as? String {
                 policySyncState = PolicySyncState(rawValue: syncState) ?? .pendingApply
             }
@@ -2271,6 +2673,9 @@ final class SwitcherStore: ObservableObject {
 
     @Published var vpnExpectationDraft = VpnExpectationModel()
     @Published private(set) var policySyncState: PolicySyncState?
+    @Published private(set) var policyMatrix: PolicyMatrixProjectionCodable = .unverifiedPending()
+    @Published var activeMatrixPreview: MatrixPendingProposal? = nil
+    @Published var activeRowBatchPolicyId: String? = nil
     var policySyncPendingApply: Bool { policySyncState == .pendingApply }
 
     var savedVpnExpectationModel: VpnExpectationModel {
@@ -2526,6 +2931,7 @@ final class SwitcherStore: ObservableObject {
         }
         savedSettings = result
         settings = nextDraft
+        decodeAndAcceptPolicyMatrix(raw["policy_matrix"], fallbackSettings: result)
         syncVpnExpectationDraftFromSaved()
         recomputeUnsavedSettings()
         audit = nil
@@ -2573,6 +2979,10 @@ final class SwitcherStore: ObservableObject {
         let startReleaseEpoch = pfReleaseEpoch
         do {
             var mergedSettings = try mergedVpnConfiguration()
+            // Never overwrite or resend authoritative 2D matrix cells via ordinary `config set` (§4.1, §4.4).
+            mergedSettings.removeValue(forKey: "policy_cells")
+            mergedSettings.removeValue(forKey: "force_approved_cells")
+            mergedSettings.removeValue(forKey: "revision")
             if releasingPfLock || pfReleaseEpoch != startReleaseEpoch {
                 mergedSettings[Setting.guardEnabled.key] = false
             }
@@ -3237,150 +3647,10 @@ final class SwitcherStore: ObservableObject {
         )
     }
 
-    private static func applyingGuardRowUpdate(
-        to eval: EnvironmentPolicyEvaluation,
-        state: String,
-        currentValue: String,
-        detail: String,
-        sampledAt: Double
-    ) -> EnvironmentPolicyEvaluation {
-        guard let idx = eval.rows.firstIndex(where: { $0.id == "guard" }) else { return eval }
-        var nextRows = eval.rows
-        let existing = nextRows[idx]
-        var updated = EnvironmentCheckRow(
-            id: existing.id,
-            name: existing.name,
-            state: state,
-            detail: detail,
-            scope: existing.scope,
-            required: existing.required
-        )
-        updated.current = currentValue
-        updated.reference = existing.reference
-        updated.source = existing.source
-        updated.sampled_at = sampledAt
-        updated.sample_reused = false
-        nextRows[idx] = updated
-
-        var nextBlocked = eval.blocked.filter { $0 != "guard" }
-        if existing.required && state != "ok" {
-            nextBlocked.append("guard")
-        }
-        var nextFacts = eval.facts
-        if state == "ok", let facts = eval.facts {
-            let remainingRisks = (facts.risks ?? []).filter { !$0.id.contains("guard") }
-            let hasRequiredRisk = remainingRisks.contains { $0.required != false }
-            nextFacts = ProtectionFacts(
-                state: hasRequiredRisk ? facts.state : "ok",
-                risks: remainingRisks,
-                evidence: facts.evidence
-            )
-        }
-        let nextReady = nextBlocked.isEmpty && (nextFacts?.state != "fail")
-        return EnvironmentPolicyEvaluation(
-            purpose: eval.purpose,
-            grants_launch_permission: eval.grants_launch_permission,
-            observed_at: eval.observed_at,
-            expires_at: eval.expires_at,
-            observation_id: eval.observation_id,
-            context_id: eval.context_id,
-            policy: eval.policy,
-            rows: nextRows,
-            blocked: nextBlocked,
-            ready: nextReady,
-            message: eval.message,
-            egress_reference: eval.egress_reference,
-            facts: nextFacts,
-            session_guard: eval.session_guard,
-            launch_target: eval.launch_target
-        )
-    }
-
     func reconcileCurrentEnvironmentGuardRow(pfArmed: Bool = false) {
-        guard !isFixture, var env = currentEnvironment else { return }
-        guard let idx = env.rows.firstIndex(where: { $0.id == "guard" }) else { return }
-        let guardEnabled = !isSavedGuardPaused
-        let guardService = background?.services.first(where: { $0.id == "guard" })
-        let guardHealthy = pfArmed
-            || background?.protection_ready == true
-            || guardService?.healthy == true
-        let targetState: String
-        let targetCurrent: String
-        let targetDetail: String
-        if !guardEnabled {
-            targetState = "fail"
-            targetCurrent = "保护未启用"
-            targetDetail = "自动守护与 PF 内核锁当前已暂停；开启后恢复实时断流保护。"
-        } else if guardHealthy {
-            targetState = "ok"
-            targetCurrent = "保护心跳已确认"
-            targetDetail = "后台守护心跳与 XNU PF 内核双锚点保护已就绪。"
-        } else {
-            return
-        }
-        let existing = env.rows[idx]
-        let evalNeedsSync = currentPolicyEvaluation.map { eval in
-            (targetState == "ok" && eval.blocked.contains("guard"))
-                || (targetState != "ok" && existing.required && !eval.blocked.contains("guard"))
-        } ?? false
-        guard existing.state != targetState || evalNeedsSync else { return }
-
-        let now = Date().timeIntervalSince1970
-        var updatedRow = EnvironmentCheckRow(
-            id: existing.id,
-            name: existing.name,
-            state: targetState,
-            detail: targetDetail,
-            scope: existing.scope,
-            required: existing.required
-        )
-        updatedRow.current = targetCurrent
-        updatedRow.reference = existing.reference
-        updatedRow.source = existing.source
-        updatedRow.sampled_at = now
-        updatedRow.sample_reused = false
-        env.rows[idx] = updatedRow
-
-        if let pEval = env.policy_evaluation {
-            env.policy_evaluation = Self.applyingGuardRowUpdate(
-                to: pEval,
-                state: targetState,
-                currentValue: targetCurrent,
-                detail: targetDetail,
-                sampledAt: now
-            )
-        }
-        if let gptEval = env.chatgpt_policy_evaluation {
-            env.chatgpt_policy_evaluation = Self.applyingGuardRowUpdate(
-                to: gptEval,
-                state: targetState,
-                currentValue: targetCurrent,
-                detail: targetDetail,
-                sampledAt: now
-            )
-        }
-        if let agyEval = env.antigravity_policy_evaluation {
-            env.antigravity_policy_evaluation = Self.applyingGuardRowUpdate(
-                to: agyEval,
-                state: targetState,
-                currentValue: targetCurrent,
-                detail: targetDetail,
-                sampledAt: now
-            )
-        }
-        currentEnvironment = env
-        if let curEval = currentPolicyEvaluation {
-            currentPolicyEvaluation = Self.applyingGuardRowUpdate(
-                to: curEval,
-                state: targetState,
-                currentValue: targetCurrent,
-                detail: targetDetail,
-                sampledAt: now
-            )
-        } else if let preview = env.policy_evaluation,
-                  Self.acceptsDisplayPolicy(preview, for: env, hasUnsavedSettings: hasUnsavedSettings) {
-            currentPolicyEvaluation = preview
-        }
+        // Retired Swift-side guard row recomputation and timestamp restamping (§2.1, §5.2, §12.3).
+        // Environment check rows and readiness verdicts come exclusively from Rust `watch-core::audit`.
+        _ = pfArmed
     }
 
     private func scheduleEvidencePolicyRefreshIfNeeded() {
@@ -3744,7 +4014,7 @@ final class SwitcherStore: ObservableObject {
     /// Quiet background save to Slot A–D (`< 0.1s`) without launching or restarting Desktop.
     @discardableResult
     func saveActiveAccountQuietly(_ product: MonitoredProduct, to slot: String) async -> Bool {
-        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else { return false }
+        guard !busy, !hasUnsavedSettings, Self.isValidLetterSlot(slot) else { return false }
         guard let reading = await loadManualAccount(product), reading.canSave,
               let token = reading.source_token else {
             if accountFeedback[product] == nil {
@@ -3769,10 +4039,39 @@ final class SwitcherStore: ObservableObject {
             : "未检测到可保存的本机 ChatGPT 登录状态，请先登录再保存。"
     }
 
+    static func accountActionMessage(_ receipt: [String: Any], fallback: String) -> String {
+        var accountMessage = receipt["message"] as? String ?? fallback
+        if let launch = receipt["launch_result"] as? [String: Any] {
+            switch launch["status"] as? String {
+            case "failed":
+                let detail = launch["message"] as? String ?? "请查看启动详情。"
+                accountMessage += "\n客户端启动失败（账号提交已完成）。\(detail)"
+            case "process_started_binding_unconfirmed":
+                accountMessage += "\n客户端进程已启动，会话实例绑定尚未确认。"
+            case "bound_protection_pending":
+                accountMessage += "\n客户端实例已绑定，网络保护执行回执待核验。"
+            case "pending_verification":
+                accountMessage += "\n客户端启动结果待核验。"
+            case "verified":
+                accountMessage += "\n客户端启动、实例绑定与网络保护均已核验。"
+            default:
+                break
+            }
+        }
+        guard let sync = receipt["post_switch_conversation_sync"] as? [String: Any] else {
+            return accountMessage
+        }
+        if sync["status"] as? String == "ok" {
+            return "\(accountMessage)\n会话同步已完成。"
+        }
+        let detail = sync["message"] as? String ?? sync["status"] as? String ?? "待核验"
+        return "\(accountMessage)\n会话同步未全部完成（\(detail)）。"
+    }
+
     /// Quiet background credential swap (`--no-launch`) when Desktop is closed.
     @discardableResult
     func switchAccountQuietly(_ product: MonitoredProduct, to slot: String) async -> Bool {
-        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else { return false }
+        guard !busy, !hasUnsavedSettings, Self.isValidLetterSlot(slot) else { return false }
         accountFeedback[product] = nil
         if product == .openAI {
             await switchChatGPTAccount(to: slot, launchAfter: false)
@@ -3783,7 +4082,7 @@ final class SwitcherStore: ObservableObject {
         } else {
             await perform(["account", "switch", slot, "--no-launch", "--apply", "--ack-unverified-version"])
             if !failure {
-                accountFeedback[.claude] = "已静默切换至 Claude 槽位 \(slot)（Desktop 与 Claude CLI 已同步）。"
+                accountFeedback[.claude] = message
             }
             return !failure
         }
@@ -3800,7 +4099,7 @@ final class SwitcherStore: ObservableObject {
                 checks: [
                     .init(id: "credential_health", title: "会话凭证与自动回写", status: "ok", summary: "正常 · 已就绪", detail: "白名单凭据包 · 切走自动回写已开启"),
                     .init(id: "desktop_cli_sync", title: "Desktop 与 CLI 同步", status: "ok", summary: "双端一致", detail: "桌面端与命令行共享当前槽位身份"),
-                    .init(id: "device_id_isolation", title: "A–D 四槽设备指纹硬隔离", status: "ok", summary: "独立隔离", detail: "各槽位拥有独立设备标识"),
+                    .init(id: "device_id_isolation", title: "动态多槽设备指纹硬隔离", status: "ok", summary: "独立隔离", detail: "各槽位拥有独立设备标识"),
                     .init(id: "sandbox_gateway", title: "XNU PF 内核双锚点与 Root 金库", status: "ok", summary: "已就绪", detail: "000.cutoff + 005.nic · 原生无沙箱全通"),
                     .init(id: "dock_auto_adopt", title: "Dock 原版图标与任意终端原生保护", status: "ok", summary: "全模式已开启", detail: "直点官方图标或任意终端启动均自动受控"),
                     .init(id: "cutoff_policy", title: "异常断流与分流规则覆盖", status: "ok", summary: "立即强杀 (SIGKILL)", detail: "毫秒级断流 + 核心域名全覆盖")
@@ -3824,7 +4123,8 @@ final class SwitcherStore: ObservableObject {
         slot: String,
         ipPolicy: String,
         ipIntelReport: IpIntelReport? = nil,
-        liveObservation: LiveSlotObservationModel? = nil
+        liveObservation: LiveSlotObservationModel? = nil,
+        expectation: SlotEnvironmentWriteExpectation?
     ) async -> Result<String, Error> {
         let prodArg = product.accountProductArg
         if isFixture && accountCommandFixture == nil {
@@ -3833,7 +4133,15 @@ final class SwitcherStore: ObservableObject {
             return .success(msg)
         }
         do {
-            var payload: [String: Any] = ["ip_policy": ipPolicy]
+            guard let expectation else {
+                throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "请重新核对账号归档后打开环境编辑。"])
+            }
+            var payload: [String: Any] = [
+                "ip_policy": ipPolicy,
+                "expected_archive_id": expectation.expected_archive_id,
+                "expected_archive_revision": expectation.expected_archive_revision,
+                "expected_environment_revision": expectation.expected_environment_revision
+            ]
             let liveIP = liveObservation?.egress_ip ?? currentEnvironment?.egress_reference?.ip
             let obsCity = liveObservation?.egress_city?.trimmingCharacters(in: .whitespacesAndNewlines)
             let geoCity = currentEnvironment?.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3884,6 +4192,81 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
+    /// Call when a destructive confirmation UI opens: binds the later request to the state the user is looking at.
+    func beginDestructiveConfirmation(
+        _ product: MonitoredProduct,
+        slot: String?,
+        actions: [DestructiveAccountAction]
+    ) {
+        if isFixture && accountCommandFixture == nil { return }
+        let visible: (index: UInt64?, live: String?, id: String?, revision: UInt64?, environment: UInt64)
+        if product == .antigravity {
+            let row = antigravityAccounts?.accounts.first { $0.slotLetter == slot || $0.id == slot }
+            visible = (antigravityAccounts?.index_revision, antigravityAccounts?.live_identity,
+                       row?.archive_id, row?.archive_revision, row?.slot_passport?.environment_revision ?? 0)
+        } else {
+            let state = product == .claude ? accounts : chatGPTAccounts
+            let row = state?.accounts.first { $0.id == slot }
+            visible = (state?.index_revision, state?.live_identity, row?.archive_id, row?.archive_revision, row?.slot_passport?.environment_revision ?? 0)
+        }
+        for action in actions {
+            let key = AccountDestructiveRequestBuilder.key(product.accountProductArg, slot: slot, action: action)
+            destructiveConfirmationTasks[key]?.cancel()
+            destructiveConfirmationTasks[key] = Task { [weak self] in
+                guard let self else { throw CancellationError() }
+                let prepared = try await self.prepareDestructiveConfirmation(product, slot: slot, action: action)
+                let checksLive = action == .clearUnassignedLive || action == .unbindAndPurgeLive || action == .overwriteArchive
+                guard self.isFixture || (visible.index != nil && prepared.expectedIndexRevision == visible.index
+                    && prepared.expectedArchiveId == visible.id && prepared.expectedArchiveRevision == visible.revision
+                    && (action != .cleanupEnvironment || prepared.expectedEnvironmentRevision == visible.environment)
+                    && (!checksLive || (visible.live != nil && prepared.expectedLiveIdentity == visible.live))) else {
+                    throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "显示的账号或登录状态已变更，请刷新账号页并重新确认。"])
+                }
+                return prepared
+            }
+        }
+    }
+
+    /// Cancels and discards any pending destructive confirmation snapshots when the user dismisses/cancels a dialog (R61).
+    func cancelDestructiveConfirmation(
+        _ product: MonitoredProduct,
+        slot: String?,
+        actions: [DestructiveAccountAction]
+    ) {
+        for action in actions {
+            let key = AccountDestructiveRequestBuilder.key(product.accountProductArg, slot: slot, action: action)
+            destructiveConfirmationTasks.removeValue(forKey: key)?.cancel()
+        }
+    }
+
+    private func prepareDestructiveConfirmation(
+        _ product: MonitoredProduct,
+        slot: String?,
+        action: DestructiveAccountAction
+    ) async throws -> DestructiveConfirmationSnapshot {
+        let args = AccountDestructiveRequestBuilder.prepareArgs(product.accountProductArg, slot: slot, action: action)
+        let data = try await accountCommand(args)
+        return try AccountDestructiveRequestBuilder.decode(DesktopAccountCapture.checkedReceipt(data))
+    }
+
+    /// Uses the snapshot associated with the displayed action.
+    private func destructiveConfirmationPayload(
+        _ product: MonitoredProduct,
+        slot: String?,
+        action: DestructiveAccountAction
+    ) async throws -> Data {
+        let key = AccountDestructiveRequestBuilder.key(product.accountProductArg, slot: slot, action: action)
+        let captured = destructiveConfirmationTasks.removeValue(forKey: key)
+        let slotPrefix = "\(product.accountProductArg)|\(slot ?? "")|"
+        for sibling in Array(destructiveConfirmationTasks.keys) where sibling.hasPrefix(slotPrefix) {
+            destructiveConfirmationTasks.removeValue(forKey: sibling)?.cancel()
+        }
+        guard let captured else {
+            throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "确认快照已缺失，请重新打开确认。"])
+        }
+        return try await AccountDestructiveRequestBuilder.encode(captured.value)
+    }
+
     func unbindSlotPassport(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
         let prodArg = product.accountProductArg
         if isFixture && accountCommandFixture == nil {
@@ -3892,7 +4275,11 @@ final class SwitcherStore: ObservableObject {
             return .success(msg)
         }
         do {
-            let data = try await accountCommand(["account", "unbind-env", slot, "--product", prodArg, "--apply"])
+            let confirmation = try await destructiveConfirmationPayload(product, slot: slot, action: .cleanupEnvironment)
+            let data = try await accountCommand(
+                ["account", "unbind-env", slot, "--product", prodArg, "--apply"],
+                input: confirmation
+            )
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             let msg = (raw["message"] as? String) ?? "已解除槽位 \(slot) 专属环境绑定。"
@@ -3924,8 +4311,9 @@ final class SwitcherStore: ObservableObject {
         syncLegacyBackup: Bool
     ) async -> Result<String, Error> {
         let prodArg = product.accountProductArg
-        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else {
+        guard !busy, !hasUnsavedSettings, Self.isValidLetterSlot(slot) else {
             let errMsg = hasUnsavedSettings ? "请先保存或撤销未保存的设置草稿。" : "后台正在执行操作，请稍后再试。"
+            setAccountNotice(product, errMsg, isError: true)
             return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
         }
         if isFixture && accountCommandFixture == nil {
@@ -3938,9 +4326,13 @@ final class SwitcherStore: ObservableObject {
         forgetManualAccount(product)
         do {
             var args = ["account", "reconcile", slot, "--product", prodArg, "--apply"]
-            if allowOverwrite { args.append("--allow-overwrite") }
+            var confirmation: Data?
+            if allowOverwrite {
+                args.append("--allow-overwrite")
+                confirmation = try await destructiveConfirmationPayload(product, slot: slot, action: .overwriteArchive)
+            }
             if product == .claude && syncLegacyBackup { args.append("--sync-legacy") }
-            let data = try await accountCommand(args)
+            let data = try await accountCommand(args, input: confirmation)
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             let msg = (raw["message"] as? String) ?? "已将当前活动账号安全归入槽位 \(slot)。"
@@ -3998,48 +4390,66 @@ final class SwitcherStore: ObservableObject {
     /// Resets ONLY the CLI OAuth login state (`.claude.json` `oauthAccount` + slot-scoped Keychain entry)
     /// for a single Claude slot (`A..D`) while keeping its Desktop login and `projects/` history intact.
     func resetClaudeSlotCLI(slot: String) async -> Result<String, Error> {
-        guard !busy, !hasUnsavedSettings, Self.validAccountSlots.contains(slot) else {
+        guard !busy, !hasUnsavedSettings, Self.isValidLetterSlot(slot) else {
             let errMsg = hasUnsavedSettings ? "请先保存或撤销未保存的设置草稿。" : "后台正在执行操作，请稍后再试。"
+            setAccountNotice(.claude, errMsg, isError: true)
             return .failure(NSError(domain: "Switcher", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
         }
         if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已重置槽位 \(slot) 的 Claude CLI 登录态（桌面登录完整保留）。"
-            accountFeedback[.claude] = msg
+            setAccountNotice(.claude, msg, isError: false)
             return .success(msg)
         }
         busy = true
         defer { busy = false }
         do {
-            let data = try await accountCommand(["account", "reset-cli", slot, "--product", "claude", "--apply"])
+            let confirmation = try await destructiveConfirmationPayload(.claude, slot: slot, action: .resetCLI)
+            let data = try await accountCommand(
+                ["account", "reset-cli", slot, "--product", "claude", "--apply"],
+                input: confirmation
+            )
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             let msg = (raw["message"] as? String) ?? "已重置槽位 \(slot) 的 Claude CLI 登录态。"
-            accountFeedback[.claude] = msg
+            setAccountNotice(.claude, msg, isError: false)
             let st = try await accountCommand(["status"])
             try consumeStatus(st)
             return .success(msg)
         } catch {
-            accountFeedback[.claude] = error.localizedDescription
+            setAccountNotice(.claude, error.localizedDescription, isError: true)
             return .failure(error)
         }
     }
 
-    /// Unbinds an archived account capsule (and its linked `SlotEnvironmentPassport`) from `slot` (`A` or `B`)
-    /// without signing out or deleting the user's currently active local login session.
-    func unbindAccountSlot(_ product: MonitoredProduct, slot: String) async -> Result<String, Error> {
+    func unbindAccountSlot(
+        _ product: MonitoredProduct,
+        slot: String,
+        purgeLiveLogin: Bool = false
+    ) async -> Result<String, Error> {
         let prodArg = product.accountProductArg
         if isFixture && accountCommandFixture == nil {
-            let msg = "隔离预览：已解绑槽位 \(slot) 存档与专属环境绑定（当前本机登录保持不变）。"
-            accountFeedback[product] = msg
+            let msg = purgeLiveLogin
+                ? "隔离预览：已彻底移除槽位 \(slot) 存档并清空本机当前登录态。"
+                : "隔离预览：已解绑槽位 \(slot) 存档与专属环境绑定（当前本机登录保持不变）。"
+            setAccountNotice(product, msg, isError: false)
             return .success(msg)
         }
         do {
-            let data = try await accountCommand(["account", "unbind", slot, "--product", prodArg, "--apply"])
+            var args = ["account", "unbind", slot, "--product", prodArg, "--apply"]
+            if purgeLiveLogin {
+                args.append("--purge-live")
+            }
+            let confirmation = try await destructiveConfirmationPayload(
+                product,
+                slot: slot,
+                action: purgeLiveLogin ? .unbindAndPurgeLive : .unbindArchive
+            )
+            let data = try await accountCommand(args, input: confirmation)
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             let msg = (raw["message"] as? String) ?? "已解除槽位 \(slot) 的账号归档与专属环境绑定。"
             forgetManualAccount(product)
-            accountFeedback[product] = msg
+            setAccountNotice(product, msg, isError: false)
             if product == .claude {
                 let st = try await accountCommand(["status"])
                 try consumeStatus(st)
@@ -4054,7 +4464,44 @@ final class SwitcherStore: ObservableObject {
             }
             return .success(msg)
         } catch {
-            accountFeedback[product] = error.localizedDescription
+            setAccountNotice(product, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func clearUnassignedLiveLogin(_ product: MonitoredProduct) async -> Result<String, Error> {
+        let prodArg = product.accountProductArg
+        if isFixture && accountCommandFixture == nil {
+            let msg = "隔离预览：已退出并清空本机未归槽的登录态。"
+            setAccountNotice(product, msg, isError: false)
+            return .success(msg)
+        }
+        do {
+            let confirmation = try await destructiveConfirmationPayload(product, slot: nil, action: .clearUnassignedLive)
+            let data = try await accountCommand(
+                ["account", "clear-live", "--product", prodArg, "--apply"],
+                input: confirmation
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已安全退出并清空本机未归槽登录态。"
+            forgetManualAccount(product)
+            setAccountNotice(product, msg, isError: false)
+            if product == .claude {
+                let st = try await accountCommand(["status"])
+                try consumeStatus(st)
+            } else if product == .antigravity {
+                antigravityFeedback = msg
+                if !isFixture { await readAntigravityAccounts() }
+            } else if isFixture {
+                let st = try await accountCommand(["account", "status", "--product", "chatgpt"])
+                consumeChatGPTAccounts(try JSONSerialization.jsonObject(with: st))
+            } else {
+                await readChatGPTAccounts()
+            }
+            return .success(msg)
+        } catch {
+            setAccountNotice(product, error.localizedDescription, isError: true)
             return .failure(error)
         }
     }
@@ -4149,16 +4596,11 @@ final class SwitcherStore: ObservableObject {
             accountFeedback[product] = msg
             return
         }
-        let isValidLetterSlot = product == .antigravity
-            ? (!slot.isEmpty && slot.allSatisfy { $0 >= "A" && $0 <= "Z" })
-            : Self.validAccountSlots.contains(slot)
-        guard isValidLetterSlot else {
-            let msg = product == .antigravity
-                ? "槽位标识无效，仅支持大写字母槽位（A、B、C…）。"
-                : "槽位标识无效，仅支持槽位 A、B、C 或 D。"
+        guard Self.isValidLetterSlot(slot) else {
+            let msg = "槽位标识无效，仅支持大写字母槽位（A、B、C…）。"
             failure = true
             message = msg
-            accountFeedback[product] = msg
+            setAccountNotice(product, msg, isError: true)
             return
         }
 
@@ -4623,7 +5065,7 @@ final class SwitcherStore: ObservableObject {
         rawJSON: String,
         email: String? = nil
     ) async -> Result<String, Error> {
-        let targetSlot = Self.validAccountSlots.contains(preferredSlot) ? preferredSlot : "A"
+        let targetSlot = Self.isValidLetterSlot(preferredSlot) ? preferredSlot : "A"
         if isFixture && accountCommandFixture == nil {
             let msg = "隔离预览：已从 JSON 模拟导入 ChatGPT 账号至空闲槽位 \(targetSlot)。"
             accountFeedback[.openAI] = msg
@@ -4703,21 +5145,6 @@ final class SwitcherStore: ObservableObject {
         }
     }
 
-    func unbindAntigravityAccount(accountID: String) async -> Result<String, Error> {
-        do {
-            let data = try await accountCommand(["account", "unbind", accountID, "--product", "antigravity", "--apply"])
-            let checked = try DesktopAccountCapture.checkedReceipt(data)
-            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
-            consumeAntigravityAccounts(raw)
-            let msg = (raw["message"] as? String) ?? "已移除该 Antigravity 账号。"
-            antigravityFeedback = msg
-            return .success(msg)
-        } catch {
-            antigravityFeedback = error.localizedDescription
-            return .failure(error)
-        }
-    }
-
     func switchOrLaunchAntigravity(
         accountID: String,
         client: String,
@@ -4736,7 +5163,18 @@ final class SwitcherStore: ObservableObject {
         switchingAntigravityAccountID = accountID
         defer { switchingAntigravityAccountID = nil }
         do {
-            var args = ["account", "switch", accountID, "--product", "antigravity", "--client", client, "--apply"]
+            let canonicalClient: String = {
+                let trimmed = client.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let ag = GeneratedPolicyCatalog.agents.first(where: { $0.id == "antigravity" }),
+                   let matched = ag.clients.first(where: {
+                       $0.clientId.caseInsensitiveCompare(trimmed) == .orderedSame
+                       || $0.aliases.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame })
+                   }) {
+                    return matched.clientId
+                }
+                return trimmed
+            }()
+            var args = ["account", "switch", accountID, "--product", "antigravity", "--client", canonicalClient, "--apply"]
             if !launch && !copyOnly {
                 args.append("--no-launch")
             }
@@ -4767,7 +5205,7 @@ final class SwitcherStore: ObservableObject {
             let checked = try DesktopAccountCapture.checkedReceipt(data)
             let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
             consumeAntigravityAccounts(raw)
-            let msg = (raw["message"] as? String) ?? "已完成 Antigravity 切号操作。"
+            let msg = Self.accountActionMessage(raw, fallback: "已完成 Antigravity 切号操作。")
             let copied = raw["copied_command"] as? String
             antigravityFeedback = msg
             accountFeedback[.antigravity] = msg
@@ -4788,59 +5226,6 @@ final class SwitcherStore: ObservableObject {
             return try JSONDecoder().decode(ProductHealthReport.self, from: data)
         } catch {
             return nil
-        }
-    }
-
-    func bindAntigravityPassport(
-        accountID: String,
-        ipPolicy: String,
-        ipIntelReport: IpIntelReport? = nil,
-        liveObservation: LiveSlotObservationModel? = nil
-    ) async -> Result<String, Error> {
-        do {
-            var payload: [String: Any] = ["ip_policy": ipPolicy]
-            let liveIP = liveObservation?.egress_ip ?? currentEnvironment?.egress_reference?.ip
-            if let r = ipIntelReport, r.isComplete, (liveIP == nil || r.ip == liveIP) {
-                let hasAuthoritativeCity = (r.geo_consistency?.sources.contains(where: { !$0.city.isEmpty }) ?? false)
-                    || (r.city?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                if hasAuthoritativeCity, let city = r.city?.trimmingCharacters(in: .whitespacesAndNewlines), !city.isEmpty {
-                    payload["bound_city"] = city
-                }
-                if let region = r.region?.trimmingCharacters(in: .whitespacesAndNewlines), !region.isEmpty {
-                    payload["bound_region"] = region
-                }
-                if let asn = r.asn { payload["bound_asn"] = "AS\(asn)" }
-                if let isp = r.company_name ?? r.asOrganization, !isp.isEmpty { payload["bound_isp"] = isp }
-            }
-            let body = try JSONSerialization.data(withJSONObject: payload)
-            let data = try await accountCommand(
-                ["account", "bind-env", accountID, "--product", "antigravity", "--apply"],
-                input: body
-            )
-            let checked = try DesktopAccountCapture.checkedReceipt(data)
-            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
-            let msg = (raw["message"] as? String) ?? "已保存 Antigravity 账号专属环境护照。"
-            antigravityFeedback = msg
-            await readAntigravityAccounts()
-            return .success(msg)
-        } catch {
-            return .failure(error)
-        }
-    }
-
-    func unbindAntigravityPassport(accountID: String) async -> Result<String, Error> {
-        do {
-            let data = try await accountCommand(
-                ["account", "unbind-env", accountID, "--product", "antigravity", "--apply"]
-            )
-            let checked = try DesktopAccountCapture.checkedReceipt(data)
-            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
-            let msg = (raw["message"] as? String) ?? "已解除该 Antigravity 账号专属环境护照。"
-            antigravityFeedback = msg
-            await readAntigravityAccounts()
-            return .success(msg)
-        } catch {
-            return .failure(error)
         }
     }
 
@@ -4885,7 +5270,7 @@ final class SwitcherStore: ObservableObject {
            let data = try? JSONSerialization.data(withJSONObject: object),
            var state = try? JSONDecoder().decode(SwitcherAccountState.self, from: data),
            !state.accounts.isEmpty,
-           state.accounts.map(\.id).allSatisfy({ Self.validAccountSlots.contains($0) }),
+           state.accounts.map(\.id).allSatisfy({ Self.isValidLetterSlot($0) }),
            Set(state.accounts.map(\.id)).count == state.accounts.count,
            state.accounts.filter(\.current).map(\.id) == (state.current.map { [$0] } ?? []),
            state.selected.map({ sel in state.accounts.contains(where: { $0.id == sel }) }) ?? true {
@@ -5196,7 +5581,10 @@ final class SwitcherStore: ObservableObject {
     static func resolveOperationMessage(raw: [String: Any], args: [String], status: String, failure: Bool) -> String {
         if let rawMessage = raw["message"] as? String {
             let trimmed = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+            if !trimmed.isEmpty { return Self.accountActionMessage(raw, fallback: trimmed) }
+        }
+        if args.starts(with: ["account", "switch"]), status == "ok" {
+            return Self.accountActionMessage(raw, fallback: "账号切换已完成。")
         }
         if failure { return "操作部分完成，请查看变更记录。" }
         if status == "available" { return "发现新版本；完整应用更新应在退出界面后执行。" }
@@ -5225,6 +5613,7 @@ final class SwitcherStore: ObservableObject {
         let incoming = raw["config"] as? [String: Any] ?? [:]
         legacyOpenAIForceReview = raw["legacy_openai_force_review"] as? [String] ?? []
         savedSettings = incoming
+        decodeAndAcceptPolicyMatrix(raw["policy_matrix"], fallbackSettings: incoming)
         if let syncState = raw["policy_sync_state"] as? String {
             policySyncState = PolicySyncState(rawValue: syncState) ?? .pendingApply
         }

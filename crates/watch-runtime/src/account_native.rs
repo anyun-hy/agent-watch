@@ -58,18 +58,22 @@ impl<R: ReadRunner, T: Transport, S: AuditSystem + ServiceSystem> AccountOs
         Ok(!self.desktop.desktops()?.is_empty())
     }
     fn launch_claude(&mut self) -> Result<()> {
+        self.launch_claude_with_receipt().map(|_| ())
+    }
+    fn launch_claude_with_receipt(&mut self) -> Result<serde_json::Value> {
         let storage = self.storage.clone();
         let mut r = self.runtime();
         let controller = Controller::new(storage);
-        controller.launch_with_held_operation_lock(&mut r).map(|_| ())
+        controller.launch_with_held_operation_lock(&mut r)
     }
     fn launch_claude_for_slot(&mut self, slot: &str) -> Result<()> {
+        self.launch_claude_for_slot_with_receipt(slot).map(|_| ())
+    }
+    fn launch_claude_for_slot_with_receipt(&mut self, slot: &str) -> Result<serde_json::Value> {
         let storage = self.storage.clone();
         let mut r = self.runtime();
         let controller = Controller::new(storage);
-        controller
-            .launch_for_claude_slot_with_held_operation_lock(&mut r, Some(slot))
-            .map(|_| ())
+        controller.launch_for_claude_slot_with_held_operation_lock(&mut r, Some(slot))
     }
     fn preflight(&mut self) -> Result<()> {
         let c = crate::config_store::ConfigStore {

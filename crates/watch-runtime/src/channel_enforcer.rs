@@ -159,6 +159,17 @@ pub trait ChannelEnforcer: Send + Sync {
     fn local_proxy_port(&self) -> Option<u16> {
         None
     }
+
+    /// Confirms that a document-level `PolicyVersion` bump had zero effect on `family`'s
+    /// effective policy, refreshing the family's envelope metadata in-place without
+    /// bumping `permit_generation`/`command_seq` or interrupting active PF flows (§2.3, §4.6).
+    fn confirm_unaffected_policy_version(
+        &self,
+        _family: &str,
+        _policy_version: &PolicyVersion,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -969,39 +980,7 @@ impl LocalTunnelEnforcer {
     }
 
     fn is_confirmed_pf_breach_reason(reason: &str) -> bool {
-        let r = reason.trim();
-        if r.is_empty() {
-            return false;
-        }
-        if agent_watch_core::policy::PolicyCatalog::criterion_for(r).is_some() {
-            return true;
-        }
-        if matches!(
-            r,
-            "egress_ip_changed"
-                | "egress_country_cn"
-                | "egress_country_changed"
-                | "egress_country_mismatch"
-                | "egress_cn_blocked"
-                | "egress_city_changed"
-                | "egress_asn_changed"
-                | "egress_hosting_risk"
-                | "china_egress"
-                | "dns_leak_detected"
-                | "webrtc_leak_detected"
-                | "stun_leak_detected"
-        ) {
-            return true;
-        }
-        if r.starts_with("vpn_")
-            && !matches!(
-                r,
-                "vpn_observation_stale" | "vpn_observation_unavailable" | "vpn_refresh_pending"
-            )
-        {
-            return true;
-        }
-        r.starts_with("slot_passport_")
+        agent_watch_core::policy::is_confirmed_pf_breach_reason(reason)
     }
 
     fn sever_family_tunnel_connections(
@@ -4716,6 +4695,25 @@ impl ChannelEnforcer for LocalTunnelEnforcer {
         }
         let now = guard.execution_now(|| now);
         Ok(Some(Self::build_receipt_locked(&guard, family, now)?))
+    }
+
+    fn confirm_unaffected_policy_version(
+        &self,
+        family: &str,
+        policy_version: &PolicyVersion,
+    ) -> Result<()> {
+        if !policy_version.valid() {
+            return Ok(());
+        }
+        let mut guard = self.lock()?;
+        guard.current_policy = Some(policy_version.clone());
+        if let Some(fam_state) = guard.families.get_mut(family) {
+            if let Some(ref mut cmd) = fam_state.command {
+                cmd.policy_version = policy_version.clone();
+                cmd.permit.policy_version = policy_version.clone();
+            }
+        }
+        Ok(())
     }
 
     fn enforce_active_deadlines(

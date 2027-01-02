@@ -314,6 +314,62 @@ pub fn evaluate_egress_residence(
     codes
 }
 
+/// Pure rule classifying whether a revocation reason code represents a confirmed security/PF breach
+/// vs an unknown/transient observation (`vpn_observation_unknown`, `vpn_observation_stale`, etc.) (§6.2, T35).
+/// Executors (`ChannelEnforcer`) must delegate here instead of maintaining private string heuristics.
+pub fn is_confirmed_pf_breach_reason(reason: &str) -> bool {
+    let r = reason.trim();
+    if r.is_empty() {
+        return false;
+    }
+    if PolicyCatalog::criterion_for(r).is_some() {
+        // Unestablished/unknown session sampling codes under `session` criterion are NOT confirmed PF breaches.
+        if matches!(
+            r,
+            "session_pending"
+                | "session_missing"
+                | "session_identity_unconfirmed"
+                | "guard_sampling_failed"
+                | "revalidation_timeout"
+                | "proxy_or_tun_unconfirmed"
+                | "egress_unconfirmed"
+        ) {
+            return false;
+        }
+        return true;
+    }
+    if matches!(
+        r,
+        "egress_ip_changed"
+            | "egress_country_cn"
+            | "egress_country_changed"
+            | "egress_country_mismatch"
+            | "egress_cn_blocked"
+            | "egress_city_changed"
+            | "egress_asn_changed"
+            | "egress_hosting_risk"
+            | "china_egress"
+            | "dns_leak_detected"
+            | "webrtc_leak_detected"
+            | "stun_leak_detected"
+    ) {
+        return true;
+    }
+    if r.starts_with("vpn_")
+        && !matches!(
+            r,
+            "vpn_observation_stale"
+                | "vpn_observation_unavailable"
+                | "vpn_refresh_pending"
+                | "vpn_observation_unknown"
+                | "vpn_mode_switching"
+        )
+    {
+        return true;
+    }
+    r.starts_with("slot_passport_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

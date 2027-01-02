@@ -269,6 +269,8 @@ pub struct BundleState {
     pub schema: u32,
     pub active_slot: Option<String>,
     pub updated_at: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_slots: Vec<String>,
 }
 
 fn clean_email(raw: Option<&str>) -> Option<String> {
@@ -594,6 +596,16 @@ pub fn has_pending_chatgpt_switch_journal(store: &StateStore) -> bool {
     crate::encrypted_vault::blob_exists(store, BUNDLE_SWITCH_JOURNAL_KEY)
 }
 
+pub fn pending_chatgpt_switch_target_slot(store: &StateStore) -> Option<String> {
+    if !has_pending_chatgpt_switch_journal(store) {
+        return None;
+    }
+    crate::encrypted_vault::read_blob_json::<BundleSwitchJournal>(store, BUNDLE_SWITCH_JOURNAL_KEY)
+        .ok()
+        .flatten()
+        .map(|j| j.target_slot.trim().to_ascii_uppercase())
+}
+
 pub fn recover_pending_chatgpt_switch(store: &StateStore) -> Result<()> {
     if !has_pending_chatgpt_switch_journal(store) {
         return Ok(());
@@ -606,19 +618,27 @@ fn recover_pending_chatgpt_switch_locked(store: &StateStore) -> Result<()> {
     if !has_pending_chatgpt_switch_journal(store) {
         return Ok(());
     }
-    let Some(journal) = crate::encrypted_vault::read_blob_json::<BundleSwitchJournal>(
+    let _custody_guard = crate::pf_enforcer::SlotCustodySwitchGuard::acquire(store, "chatgpt");
+    let journal = match crate::encrypted_vault::read_blob_json::<BundleSwitchJournal>(
         store,
         BUNDLE_SWITCH_JOURNAL_KEY,
-    )
-    .ok()
-    .flatten() else {
-        crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
-        return Ok(());
+    ) {
+        Ok(Some(j)) => j,
+        Ok(None) => return Ok(()),
+        Err(err) => {
+            // Never silently delete an unreadable/corrupted switch journal and claim success (§7.2, T20)!
+            return Err(CoreError::new(
+                "switch_journal_unreadable",
+                &format!("ChatGPT 切号恢复日志无法读取或金库未解锁，已保留日志并停止冲突写入: {err}"),
+            ));
+        }
     };
-    let Ok(target) = Slot::parse(Some(journal.target_slot.as_str())) else {
-        crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
-        return Ok(());
-    };
+    let target = Slot::parse(Some(journal.target_slot.as_str())).map_err(|_| {
+        CoreError::new(
+            "switch_journal_invalid_target",
+            "ChatGPT 切号恢复日志目标槽位无效，已保留日志供核查",
+        )
+    })?;
     if journal.target_had_bundle && has_saved_bundle(store, target) {
         install_bundle_to_active(store, target)?;
     } else if !has_saved_bundle(store, target) {
@@ -801,12 +821,76 @@ pub fn read_bundle_state(store: &StateStore) -> BundleState {
 }
 
 fn write_bundle_state(store: &StateStore, active_slot: Option<Slot>) -> Result<()> {
+    let prev = read_bundle_state(store);
+    let mut known: Vec<String> = prev
+        .known_slots
+        .into_iter()
+        .filter_map(|s| Slot::parse(Some(&s)).ok())
+        .filter(|&sl| has_saved_bundle(store, sl))
+        .map(|sl| sl.label().to_owned())
+        .collect();
+    for sl in Slot::ALL {
+        if has_saved_bundle(store, sl) && !known.iter().any(|k| k == sl.label()) {
+            known.push(sl.label().to_owned());
+        }
+    }
+    if let Some(act) = active_slot {
+        if has_saved_bundle(store, act) && !known.iter().any(|k| k == act.label()) {
+            known.push(act.label().to_owned());
+        }
+    }
+    let known_sorted: Vec<String> = agent_watch_core::account::sorted_unique_slot_labels(
+        known.iter().map(String::as_str),
+    )
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     let state = BundleState {
         schema: 1,
         active_slot: active_slot.map(|s| s.label().to_string()),
         updated_at: crate::native::now(),
+        known_slots: known_sorted,
     };
     crate::encrypted_vault::write_blob_json(store, BUNDLE_STATE_KEY, &state)
+}
+
+pub fn discover_stored_chatgpt_slots(store: &StateStore) -> Vec<Slot> {
+    let st = read_bundle_state(store);
+    let mut out: Vec<Slot> = Vec::new();
+    for sl in Slot::ALL {
+        if has_saved_bundle(store, sl) || read_bundle_metadata(store, sl).is_some() {
+            out.push(sl);
+        }
+    }
+    for raw in &st.known_slots {
+        if let Ok(sl) = Slot::parse(Some(raw)) {
+            if !out.contains(&sl) && (has_saved_bundle(store, sl) || read_bundle_metadata(store, sl).is_some()) {
+                out.push(sl);
+            }
+        }
+    }
+    if let Some(ref act) = st.active_slot {
+        if let Ok(sl) = Slot::parse(Some(act)) {
+            if !out.contains(&sl) && (has_saved_bundle(store, sl) || read_bundle_metadata(store, sl).is_some()) {
+                out.push(sl);
+            }
+        }
+    }
+    let ws_root = store.paths.base().join("codex-slots");
+    if let Ok(entries) = fs::read_dir(&ws_root) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if let Ok(sl) = Slot::parse(Some(name)) {
+                    if !out.contains(&sl) && (has_saved_bundle(store, sl) || read_bundle_metadata(store, sl).is_some()) {
+                        out.push(sl);
+                    }
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 pub fn read_bundle_metadata(store: &StateStore, slot: Slot) -> Option<BundleMetadata> {
@@ -834,6 +918,11 @@ pub fn has_saved_bundle(store: &StateStore, slot: Slot) -> bool {
     }
     let dir = legacy_bundles_root(store).join(slot.label());
     store.guarded(&dir).is_ok() && dir.is_dir()
+}
+
+pub(crate) fn has_any_saved_bundle_evidence(store: &StateStore, slot: Slot) -> bool {
+    crate::encrypted_vault::blob_exists(store, &bundle_capsule_key(slot))
+        || crate::encrypted_vault::blob_exists(store, &bundle_meta_key(slot))
 }
 
 fn active_codex_dir(store: &StateStore) -> PathBuf {
@@ -1049,6 +1138,18 @@ fn publish_staged_bundle(
     crate::encrypted_vault::write_blob_directory(store, &bundle_capsule_key(slot), stage_dir)?;
     crate::encrypted_vault::write_blob_json(store, &bundle_meta_key(slot), meta)?;
     crate::encrypted_vault::scrub_and_remove_tree(stage_dir);
+    let mut st = read_bundle_state(store);
+    if !st.known_slots.iter().any(|s| s.eq_ignore_ascii_case(slot.label())) {
+        st.known_slots.push(slot.label().to_owned());
+        st.known_slots = agent_watch_core::account::sorted_unique_slot_labels(
+            st.known_slots.iter().map(String::as_str),
+        )
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        st.updated_at = crate::native::now();
+        let _ = crate::encrypted_vault::write_blob_json(store, BUNDLE_STATE_KEY, &st);
+    }
     Ok(())
 }
 
@@ -1107,7 +1208,10 @@ fn save_chatgpt_bundle_inner(
         }
     }
 
-    for sib in destination.others() {
+    for sib in discover_stored_chatgpt_slots(store)
+        .into_iter()
+        .filter(|&s| s != destination)
+    {
         if has_saved_bundle(store, sib) {
             if let Some(sib_meta) = read_bundle_metadata(store, sib) {
                 if is_same_openai_meta_vs_live(&sib_meta, &reading) {
@@ -1147,6 +1251,9 @@ fn save_chatgpt_bundle_inner(
         ));
     }
 
+    if replacing_distinct_account {
+        retire_codex_slot_workspace_for_distinct_account(store, destination, "replaced")?;
+    }
     let stage = temp_stage_dir(store, &format!("stage-{}", destination.label()))?;
     let res = (|| {
         let meta = stage_active_chatgpt_to_dir(store, destination, &stage, None)?;
@@ -1314,20 +1421,29 @@ fn normalize_imported_chatgpt_auth_item(
             .filter(|s| !s.is_empty())
             .map(|s| Value::String(s.to_owned()))
             .unwrap_or(Value::Null);
-        let last_refresh = item
+        let last_refresh_opt = item
             .get("last_refresh")
             .or_else(|| item.get("lastRefresh"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| Value::String(s.to_owned()))
-            .unwrap_or(Value::Null);
-        json!({
-            "auth_mode": item.get("auth_mode").and_then(Value::as_str).unwrap_or("chatgpt"),
-            "OPENAI_API_KEY": api_key,
-            "tokens": Value::Object(tokens_map),
-            "last_refresh": last_refresh,
-        })
+            .map(str::to_owned);
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "auth_mode".into(),
+            Value::String(
+                item.get("auth_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("chatgpt")
+                    .to_owned(),
+            ),
+        );
+        obj.insert("OPENAI_API_KEY".into(), api_key);
+        obj.insert("tokens".into(), Value::Object(tokens_map));
+        if let Some(lr) = last_refresh_opt {
+            obj.insert("last_refresh".into(), Value::String(lr));
+        }
+        Value::Object(obj)
     };
 
     Ok((canonical, rt_hash, hint_email, hint_plan))
@@ -1392,17 +1508,25 @@ pub fn import_chatgpt_auth_json(
         used_device_shorts.insert(d.clone());
     }
 
+    let mut candidate_slots = discover_stored_chatgpt_slots(store);
     for sl in Slot::ALL {
+        if !candidate_slots.contains(&sl) {
+            candidate_slots.push(sl);
+        }
+    }
+    if !candidate_slots.contains(&preferred_slot) {
+        candidate_slots.push(preferred_slot);
+    }
+    candidate_slots.sort_unstable();
+
+    for sl in candidate_slots {
         let has_b = has_saved_bundle(store, sl);
         let meta_opt = read_bundle_metadata(store, sl);
         let has_legacy = super::chatgpt::slot_has_legacy_binding(store, sl);
-        let is_unarchived_live = active_slot_opt.is_none()
-            && sl == Slot::A
-            && active_reading.login_state == "logged_in";
         let is_active_live =
             active_slot_opt == Some(sl) && active_reading.login_state == "logged_in";
 
-        if has_b || meta_opt.is_some() || has_legacy || is_unarchived_live || is_active_live {
+        if has_b || meta_opt.is_some() || has_legacy || is_active_live {
             occupied_slots.push(sl);
         }
         if let Some(ref m) = meta_opt {
@@ -1410,7 +1534,7 @@ pub fn import_chatgpt_auth_json(
                 used_device_shorts.insert(d.clone());
             }
         }
-        let slot_rt_hash = if is_active_live || is_unarchived_live {
+        let slot_rt_hash = if is_active_live {
             active_rt_hash.clone()
         } else if has_b {
             crate::encrypted_vault::inspect_blob_archive(
@@ -1426,7 +1550,7 @@ pub fn import_chatgpt_auth_json(
         };
         if let Some(m) = meta_opt {
             existing_identities.push((sl, m, slot_rt_hash));
-        } else if is_active_live || is_unarchived_live {
+        } else if is_active_live {
             let synth = BundleMetadata {
                 schema: 1,
                 slot: sl.label().to_string(),
@@ -1443,14 +1567,35 @@ pub fn import_chatgpt_auth_json(
             existing_identities.push((sl, synth, slot_rt_hash));
         }
     }
+    if active_slot_opt.is_none() && active_reading.login_state == "logged_in" {
+        let synth = BundleMetadata {
+            schema: 1,
+            slot: "live".to_string(),
+            email: active_reading.email.clone(),
+            display_name: active_reading.display_name.clone(),
+            plan_type: active_reading.plan_type.clone(),
+            account_id: active_reading.account_id.clone(),
+            user_id: active_reading.user_id.clone(),
+            organization_id: active_reading.organization_id.clone(),
+            token_exp: active_reading.token_exp,
+            device_id_short: active_reading.device_id_short.clone(),
+            ..Default::default()
+        };
+        existing_identities.push((Slot::A, synth, active_rt_hash.clone()));
+    }
 
     let mut free_slots: Vec<Slot> = Vec::new();
     if !occupied_slots.contains(&preferred_slot) {
         free_slots.push(preferred_slot);
     }
-    for sl in Slot::ALL {
-        if !occupied_slots.contains(&sl) && !free_slots.contains(&sl) {
-            free_slots.push(sl);
+    for idx in 0..agent_watch_core::account::MAX_DYNAMIC_ACCOUNT_SLOTS {
+        if free_slots.len() >= items.len() {
+            break;
+        }
+        if let Some(sl) = Slot::from_index(idx) {
+            if !occupied_slots.contains(&sl) && !free_slots.contains(&sl) {
+                free_slots.push(sl);
+            }
         }
     }
     if free_slots.len() < items.len() {
@@ -1557,6 +1702,9 @@ pub fn import_chatgpt_auth_json(
                 file_count: 2,
             };
             store.atomic_json(&stage.join("metadata.json"), &json!(meta))?;
+            // §3.2: Retire any leftover workspace for reused slot BEFORE publishing staged bundle;
+            // fail closed if migration fails so old history is never overwritten or inherited!
+            retire_codex_slot_workspace_for_distinct_account(store, target_slot, "pre-import")?;
             publish_staged_bundle(store, target_slot, &stage, &meta)?;
             Ok(meta)
         })();
@@ -1630,6 +1778,210 @@ pub fn import_chatgpt_auth_json(
 /// `SlotEnvironmentPassport` while preserving the currently active local
 /// `~/.codex` / `Application Support/Codex` login and conversation history untouched.
 pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
+    unbind_chatgpt_slot_with_options(store, target, false)
+}
+
+/// Archives an existing `codex-ws/<slot>` conversation workspace into `codex-ws-retired/<slot>-<tag>`
+/// before a distinct new account occupies the reused slot letter, preserving old conversation
+/// history while preventing cross-account leakage (§3.2, §7.3, §8.1).
+/// Fails closed if an existing workspace directory cannot be safely retired.
+pub(crate) fn retire_codex_slot_workspace_for_distinct_account(
+    store: &StateStore,
+    slot: Slot,
+    tag: &str,
+) -> Result<()> {
+    let _custody_guard = crate::pf_enforcer::SlotCustodySwitchGuard::acquire(store, "chatgpt");
+    let slot_ws = codex_slot_workspace_dir(store, slot);
+    crate::pf_enforcer::ensure_dirs_unfrozen_and_user_readable(
+        store,
+        std::slice::from_ref(&slot_ws),
+    )?;
+    let Ok(meta) = fs::symlink_metadata(&slot_ws) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() {
+        return Err(CoreError::new(
+            "workspace_retirement_failed",
+            &format!(
+                "槽位 {} 的 Codex 工作区存在非法符号链接，已拒绝复用该资料域",
+                slot.label()
+            ),
+        ));
+    }
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let ts = (crate::native::now() * 1000.0) as i64;
+    let safe_tag: String = tag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(36)
+        .collect();
+    let retired_dst = crate::encrypted_vault::container_root(store)
+        .join("codex-ws-retired")
+        .join(format!("{}-{safe_tag}-{ts}", slot.label().to_ascii_lowercase()));
+    if !crate::accounts::move_entry_replacing_nosymlink(&slot_ws, &retired_dst) {
+        return Err(CoreError::new(
+            "workspace_retirement_failed",
+            &format!(
+                "无法将槽位 {} 的旧 Codex 会话历史迁移至保留目录，已拒绝覆盖复用",
+                slot.label()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn clear_unassigned_chatgpt_live_login(store: &StateStore) -> Result<Value> {
+    let _op = store.lock("operation", None)?;
+    check_external_codex_mutation_locks(store)?;
+    // §4.1, R13, R36: Verify actual live `~/.codex/auth.json` identity against EVERY saved bundle
+    // rather than trusting `state.active_slot` marker alone!
+    let codex_dir = active_codex_dir(store);
+    let auth_json_path = codex_dir.join("auth.json");
+    let live = inspect_codex_auth(store, &codex_dir);
+    if auth_json_path.exists() && live.login_state != "logged_in" {
+        return Err(CoreError::new(
+            "live_identity_unverified",
+            "检测到本机 ~/.codex/auth.json 存在但无法解析实际登录身份，已暂停清理以保护现有登录态",
+        ));
+    }
+    if live.login_state == "logged_in" {
+        for slot in discover_stored_chatgpt_slots(store) {
+            if let Some(meta) = read_bundle_metadata(store, slot) {
+                if is_same_openai_meta_vs_live(&meta, &live) {
+                    return Err(CoreError::new(
+                        "live_login_is_archived_slot",
+                        &format!(
+                            "本机当前 ChatGPT / Codex 登录实测归属已保存槽位 {}，不属于未归槽登录；已保护归档登录不被清除",
+                            slot.label()
+                        ),
+                    ));
+                }
+            }
+        }
+    } else {
+        let state = read_bundle_state(store);
+        if let Some(ref active_lbl) = state.active_slot {
+            if let Ok(active_slot) = Slot::parse(Some(active_lbl)) {
+                if has_saved_bundle(store, active_slot)
+                    || read_bundle_metadata(store, active_slot).is_some()
+                {
+                    return Err(CoreError::new(
+                        "live_login_is_archived_slot",
+                        &format!(
+                            "本机当前 ChatGPT / Codex 登录已归属已保存槽位 {}，不属于未归槽登录；已保护归档登录不被清除",
+                            active_slot.label()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    scrub_active_chatgpt_login_credentials_unlocked(store)?;
+    write_bundle_state(store, None)?;
+    Ok(json!({
+        "status": "ok",
+        "product": "chatgpt",
+        "cleared_live_login": true,
+        "message": "已安全退出并清空本机未归槽的 ChatGPT / Codex 登录凭证（本地会话历史完整保留）。"
+    }))
+}
+
+fn scrub_active_chatgpt_login_credentials_unlocked(store: &StateStore) -> Result<()> {
+    let auth_path = active_codex_dir(store).join("auth.json");
+    if store.guarded(&auth_path).is_ok() && auth_path.exists() {
+        crate::encrypted_vault::scrub_and_remove_file(&auth_path);
+    }
+    for app_dir in [
+        active_codex_app_support_dir(store),
+        store.paths.home.join("Library/Application Support/ChatGPT"),
+    ] {
+        if !app_dir.is_dir() || store.guarded(&app_dir).is_err() {
+            continue;
+        }
+        for rel in [
+            "Cookies",
+            "Cookies-journal",
+            "DIPS",
+            "DIPS-journal",
+            "DIPS-wal",
+            "Network Persistent State",
+            "Default/Cookies",
+            "Default/Cookies-journal",
+            "Default/DIPS",
+            "Default/DIPS-journal",
+            "Default/DIPS-wal",
+            "Default/Network Persistent State",
+            "Local Storage",
+            "Default/Local Storage",
+            "Session Storage",
+            "Default/Session Storage",
+            "IndexedDB",
+            "Default/IndexedDB",
+            "codex-browser-app/Cookies",
+            "codex-browser-app/Cookies-journal",
+            "codex-browser-app/Local Storage",
+            "codex-browser-app/Session Storage",
+            "codex-browser-app/IndexedDB",
+        ] {
+            let p = app_dir.join(rel);
+            if store.guarded(&p).is_ok() && p.exists() {
+                if p.is_dir() {
+                    crate::encrypted_vault::scrub_and_remove_tree(&p);
+                } else {
+                    crate::encrypted_vault::scrub_and_remove_file(&p);
+                }
+            }
+        }
+        // Scrub Chromium `Partitions/*` (`persist:codex-browser-app`, `persist:codex-portal-*`, etc.)
+        // used by ChatGPT.app >= 26.1218.102019 (`com.openai.codex`).
+        for parts_rel in ["Partitions", "Default/Partitions"] {
+            let parts_root = app_dir.join(parts_rel);
+            if !parts_root.is_dir() || store.guarded(&parts_root).is_err() {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&parts_root) {
+                for entry in entries.flatten() {
+                    let part_dir = entry.path();
+                    if !fs::symlink_metadata(&part_dir)
+                        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+                    {
+                        continue;
+                    }
+                    for leaf in [
+                        "Cookies",
+                        "Cookies-journal",
+                        "DIPS",
+                        "DIPS-journal",
+                        "DIPS-wal",
+                        "Network Persistent State",
+                        "Local Storage",
+                        "Session Storage",
+                        "IndexedDB",
+                        "Service Worker",
+                    ] {
+                        let target = part_dir.join(leaf);
+                        if store.guarded(&target).is_ok() && target.exists() {
+                            if target.is_dir() {
+                                crate::encrypted_vault::scrub_and_remove_tree(&target);
+                            } else {
+                                crate::encrypted_vault::scrub_and_remove_file(&target);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn unbind_chatgpt_slot_with_options(
+    store: &StateStore,
+    target: Slot,
+    purge_live_login: bool,
+) -> Result<Value> {
     let _op = store.lock("operation", None)?;
     check_external_codex_mutation_locks(store)?;
     migrate_legacy_chatgpt_bundles_locked(store);
@@ -1642,45 +1994,88 @@ pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
 
     let bundle_state = read_bundle_state(store);
     let is_active = bundle_state.active_slot.as_deref() == Some(target.label());
-    let had_bundle = has_saved_bundle(store, target) || read_bundle_metadata(store, target).is_some();
+    let target_meta = read_bundle_metadata(store, target);
+    let had_bundle = has_saved_bundle(store, target) || target_meta.is_some();
+
+    // §4.2, R13, R36: Positively verify actual live `~/.codex/auth.json` identity BEFORE deleting
+    // bundle metadata or scrubbing active credentials — never trust `is_active` slot marker alone!
+    let codex_dir = active_codex_dir(store);
+    let auth_file_exists = codex_dir.join("auth.json").exists();
+    let live = inspect_codex_auth(store, &codex_dir);
+    let mut live_matches_target = false;
+    let mut preserved_distinct_live = false;
+    if purge_live_login {
+        if auth_file_exists && live.login_state != "logged_in" {
+            return Err(CoreError::new(
+                "live_identity_unverified",
+                "检测到 ~/.codex/auth.json 无法读取实际登录身份，已拒绝清除活动登录凭证",
+            ));
+        }
+        if live.login_state == "logged_in" {
+            match target_meta.as_ref() {
+                Some(meta) if is_same_openai_meta_vs_live(meta, &live) => {
+                    live_matches_target = true;
+                }
+                Some(meta) if is_distinct_openai_meta_vs_live(meta, &live) => {
+                    preserved_distinct_live = true;
+                }
+                _ => {
+                    return Err(CoreError::new(
+                        "live_identity_unverified",
+                        "无法证实当前本机 ChatGPT / Codex 登录属于待移除槽位，已拒绝清除活动登录凭证",
+                    ));
+                }
+            }
+        }
+    }
 
     crate::encrypted_vault::delete_blob(store, &bundle_capsule_key(target));
     crate::encrypted_vault::delete_blob(store, &bundle_meta_key(target));
 
-    let slot_ws = codex_slot_workspace_dir(store, target);
-    if store.guarded(&slot_ws).is_ok() && slot_ws.exists() {
-        crate::encrypted_vault::scrub_and_remove_tree(&slot_ws);
+    if !is_active || purge_live_login {
+        crate::accounts::purge_product_slot_runtime_cache(store, "chatgpt", target.label());
     }
-    crate::accounts::purge_product_slot_runtime_cache(store, "chatgpt", target.label());
 
-    if is_active {
+    let mut actually_purged_live = false;
+    if purge_live_login && live_matches_target {
+        scrub_active_chatgpt_login_credentials_unlocked(store)?;
+        actually_purged_live = true;
+    }
+    if is_active || actually_purged_live {
         write_bundle_state(store, None)?;
+    } else {
+        let next_active = bundle_state
+            .active_slot
+            .as_deref()
+            .and_then(|s| Slot::parse(Some(s)).ok());
+        let _ = write_bundle_state(store, next_active);
     }
 
-    let sibling_has_bundle = target.others().into_iter().any(|s| has_saved_bundle(store, s));
+    let remaining_stored = discover_stored_chatgpt_slots(store);
+    let sibling_has_bundle = remaining_stored.iter().any(|&s| s != target);
     let had_legacy = super::chatgpt::clear_legacy_slot_unlocked(
         store,
         target,
-        is_active,
+        (is_active && !purge_live_login) || preserved_distinct_live,
         sibling_has_bundle,
     )?;
 
-    if !is_active {
-        crate::accounts::purge_product_slot_runtime_cache(store, "chatgpt", target.label());
-    }
     crate::controlled_browser::purge_slot_browser_profile(store, "chatgpt", target.label());
-    let passport_removed = crate::slot_passport_store::remove_slot_passport_unlocked(
-        store,
-        "chatgpt",
-        target.label(),
-    )?;
 
     let sl = target.label();
-    let message = if is_active {
+    let message = if actually_purged_live {
+        format!(
+            "已彻底移除 ChatGPT / Codex 槽位 {sl} 存档并退出本机当前匹配的登录态（本地会话历史完整保留）。"
+        )
+    } else if preserved_distinct_live {
+        format!(
+            "已移除 ChatGPT / Codex 槽位 {sl} 存档；检测到本机当前登录属于另一账号，已安全保留当前登录态不被误删。"
+        )
+    } else if is_active {
         format!(
             "已解除 ChatGPT / Codex 槽位 {sl} 的归档与专属环境绑定（本机当前已登录状态与会话历史完整保留）。"
         )
-    } else if had_bundle || had_legacy || passport_removed {
+    } else if had_bundle || had_legacy {
         format!("已清空并解除 ChatGPT / Codex 槽位 {sl} 的存档与专属环境绑定，槽位已恢复为空槽。")
     } else {
         format!("ChatGPT / Codex 槽位 {sl} 当前已为空槽。")
@@ -1691,8 +2086,9 @@ pub fn unbind_chatgpt_slot(store: &StateStore, target: Slot) -> Result<Value> {
         "product": "chatgpt",
         "account": target,
         "unbound": true,
-        "preserved_active_login": is_active,
-        "passport_removed": passport_removed,
+        "preserved_active_login": (is_active && !purge_live_login) || preserved_distinct_live,
+        "preserved_distinct_live_login": preserved_distinct_live,
+        "purged_live_login": actually_purged_live,
         "message": message,
     }))
 }
@@ -1798,7 +2194,26 @@ fn copy_tree_apfs_unbounded(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn ensure_codex_slot_workspace_unfrozen_with_stale_sweep(
+    store: &StateStore,
+    slot: Slot,
+) -> Result<()> {
+    let ws_root = crate::encrypted_vault::container_root(store).join("codex-ws");
+    let final_dst = codex_slot_workspace_dir(store, slot);
+    let mut dirs_to_unfreeze = vec![final_dst];
+    if let Ok(entries) = fs::read_dir(&ws_root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(".prev-") {
+                dirs_to_unfreeze.push(entry.path());
+            }
+        }
+    }
+    crate::pf_enforcer::ensure_dirs_unfrozen_and_user_readable(store, &dirs_to_unfreeze)
+}
+
 fn snapshot_codex_workspace_to_slot(store: &StateStore, slot: Slot) -> Result<()> {
+    ensure_codex_slot_workspace_unfrozen_with_stale_sweep(store, slot)?;
     let codex_src = active_codex_dir(store);
     let ws_root = crate::encrypted_vault::container_root(store).join("codex-ws");
     store.private_dir(&ws_root)?;
@@ -1859,25 +2274,43 @@ fn snapshot_codex_workspace_to_slot(store: &StateStore, slot: Slot) -> Result<()
 }
 
 fn restore_codex_workspace_from_slot(store: &StateStore, slot: Slot) -> Result<()> {
+    ensure_codex_slot_workspace_unfrozen_with_stale_sweep(store, slot)?;
     let slot_ws = codex_slot_workspace_dir(store, slot);
-    if !slot_ws.is_dir() {
+    if !slot_ws.exists() {
         return Ok(());
     }
+    if !slot_ws.is_dir() {
+        return Err(CoreError::new(
+            "chatgpt_slot_workspace_invalid",
+            &format!("槽位 {} 的 Codex 会话隔离目录状态异常", slot.label()),
+        ));
+    }
+    let entries = fs::read_dir(&slot_ws).map_err(|err| {
+        CoreError::new(
+            "slot_directory_frozen_unreadable",
+            &format!(
+                "无法读取槽位 {} 的 Codex 会话目录 {} ({err})，已拒绝以空会话覆盖",
+                slot.label(),
+                slot_ws.display()
+            ),
+        )
+    })?;
     let codex_dst = active_codex_dir(store);
     store.private_dir(&codex_dst)?;
-    if let Ok(entries) = fs::read_dir(&slot_ws) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let src = entry.path();
-            let dst = codex_dst.join(&name);
-            copy_tree_apfs_unbounded(&src, &dst)?;
-        }
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            CoreError::new(
+                "chatgpt_bundle_io",
+                &format!("读取槽位 {} 会话条目失败: {err}", slot.label()),
+            )
+        })?;
+        let name = entry.file_name();
+        let src = entry.path();
+        let dst = codex_dst.join(&name);
+        copy_tree_apfs_unbounded(&src, &dst)?;
     }
 
-    // Deduplicate `electron-local-remote-control-installation-id` inside `.codex-global-state.json`
-    // across all sibling slots (A..D) so remote-control telemetry never links distinct accounts.
     let active_gs = codex_dst.join(".codex-global-state.json");
-    // Read-only supervision mode: do not rewrite `electron-local-remote-control-installation-id` in `.codex-global-state.json`.
     let _ = &active_gs;
     Ok(())
 }
@@ -2324,14 +2757,40 @@ fn purge_codex_active_cross_account_state(store: &StateStore) {
 }
 
 fn install_bundle_to_active(store: &StateStore, slot: Slot) -> Result<()> {
+    install_bundle_to_active_with_stage_driver(store, slot, None)
+}
+
+fn install_bundle_to_active_with_stage_driver(
+    store: &StateStore,
+    slot: Slot,
+    driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
+) -> Result<()> {
+    use crate::account_engine::AccountTxStage;
     let extracted = temp_stage_dir(store, &format!("unpack-{}", slot.label()))?;
     crate::encrypted_vault::extract_blob_directory(store, &bundle_capsule_key(slot), &extracted)?;
-    let res = install_extracted_bundle_to_active(store, slot, &extracted);
+    let res = (|| {
+        if let Some(driver) = driver {
+            driver.complete_stage(AccountTxStage::Staged, "codex_target_capsule_extracted")?;
+            driver.record_intent("publish_codex_capsule")?;
+        }
+        install_extracted_bundle_to_active(store, slot, &extracted)
+    })();
     crate::encrypted_vault::scrub_and_remove_tree(&extracted);
     res
 }
 
 fn install_extracted_bundle_to_active(store: &StateStore, slot: Slot, src: &Path) -> Result<()> {
+    // Verify target slot workspace & runtime cache are unfrozen and readable BEFORE purging `~/.codex`!
+    ensure_codex_slot_workspace_unfrozen_with_stale_sweep(store, slot)?;
+    let rt_cache_dir = store
+        .paths
+        .base()
+        .join("runtime-cache/chatgpt")
+        .join(slot.label());
+    crate::pf_enforcer::ensure_dirs_unfrozen_and_user_readable(
+        store,
+        std::slice::from_ref(&rt_cache_dir),
+    )?;
     let codex_dst = active_codex_dir(store);
     store.private_dir(&codex_dst)?;
 
@@ -2427,11 +2886,56 @@ fn reset_active_for_fresh_login(store: &StateStore) -> Result<Option<String>> {
 /// outgoing slot's refreshed credentials before installing the target slot or preparing a
 /// signed-out active directory for signing in a new account.
 pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<Value> {
+    switch_chatgpt_bundle_files_with_stage_driver(store, target, None)
+}
+
+pub fn switch_chatgpt_bundle_files_with_stage_driver(
+    store: &StateStore,
+    target: Slot,
+    driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
+) -> Result<Value> {
+    let _custody_guard = crate::pf_enforcer::SlotCustodySwitchGuard::acquire(store, "chatgpt");
+    let res = switch_chatgpt_bundle_files_with_custody(store, target, driver);
+    let status_str = if res.is_ok() { "ok" } else { "error" };
+    let err_code = res.as_ref().err().map(|e| e.code.as_str());
+    let _ = crate::events::EventStore::new(store.clone()).append(
+        "account-switch",
+        crate::events::EventFields {
+            operation: Some("chatgpt".into()),
+            family: Some("openai".into()),
+            account: Some(target.label().to_owned()),
+            action: Some("switch".into()),
+            status: Some(status_str.into()),
+            code: err_code.map(str::to_owned),
+            ..Default::default()
+        },
+        crate::native::now(),
+    );
+    res
+}
+
+fn switch_chatgpt_bundle_files_with_custody(
+    store: &StateStore,
+    target: Slot,
+    mut driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
+) -> Result<Value> {
+    use crate::account_engine::AccountTxStage;
+    if let Some(driver) = driver.as_deref_mut() {
+        driver.record_intent("prepare_codex_bundle_switch")?;
+    }
     check_external_codex_mutation_locks(store)?;
     migrate_legacy_chatgpt_bundles_locked(store);
     recover_pending_chatgpt_switch_locked(store)?;
     ensure_codex_keyring_not_unarchived(store)?;
+    ensure_codex_slot_workspace_unfrozen_with_stale_sweep(store, target)?;
     let state = read_bundle_state(store);
+    if let Some(prev) = state
+        .active_slot
+        .as_deref()
+        .and_then(|s| Slot::parse(Some(s)).ok())
+    {
+        ensure_codex_slot_workspace_unfrozen_with_stale_sweep(store, prev)?;
+    }
     let active_reading = inspect_codex_auth(store, &active_codex_dir(store));
     let target_has_bundle = has_saved_bundle(store, target);
 
@@ -2454,16 +2958,8 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
     if outgoing_slot == Some(target) && target_has_bundle {
         let stored_meta = read_bundle_metadata(store, target);
         if active_reading.login_state == "logged_in" {
-            if let Some(ref prev_meta) = stored_meta {
-                if is_distinct_openai_meta_vs_live(prev_meta, &active_reading) {
-                    return Err(CoreError::new(
-                        "active_account_mismatch",
-                        &format!(
-                            "检测到本机当前登录了新的 ChatGPT / Codex 账号，与槽位 {} 已存档账号不一致；请先通过卡片横幅将新账号存入空槽或确认替换原槽位",
-                            target.label()
-                        ),
-                    ));
-                }
+            if !stored_meta.as_ref().is_some_and(|meta| is_same_openai_meta_vs_live(meta, &active_reading)) {
+                return Err(CoreError::new("active_account_mismatch", "当前 ChatGPT / Codex 登录无法与所选槽位归档核对，已保留存档"));
             }
             let live_is_not_staler = match (
                 active_reading.token_exp,
@@ -2481,6 +2977,10 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                         &stage,
                         Some(crate::native::now()),
                     )?;
+                    if let Some(driver) = driver.as_deref_mut() {
+                        driver.complete_stage(AccountTxStage::Staged, "codex_same_slot_credentials_staged")?;
+                        driver.record_intent("publish_codex_same_slot_writeback")?;
+                    }
                     snapshot_codex_workspace_to_slot(store, target)?;
                     publish_staged_bundle(store, target, &stage, &wb_meta)
                 })();
@@ -2490,6 +2990,9 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                 wb_res?;
             }
             write_bundle_state(store, Some(target))?;
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Applied, "codex_same_slot_login_retained")?;
+            }
             let label = active_reading
                 .email
                 .clone()
@@ -2524,10 +3027,9 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
     if let Some(prev_slot) = outgoing_slot {
         if prev_slot != target && active_reading.login_state == "logged_in" {
             let prev_meta = read_bundle_metadata(store, prev_slot);
-            if let Some(ref pm) = prev_meta {
-                if has_saved_bundle(store, prev_slot)
-                    && is_distinct_openai_meta_vs_live(pm, &active_reading)
-                {
+            if has_saved_bundle(store, prev_slot)
+                && !prev_meta.as_ref().is_some_and(|meta| is_same_openai_meta_vs_live(meta, &active_reading))
+            {
                     return Err(CoreError::new(
                         "active_account_mismatch",
                         &format!(
@@ -2535,7 +3037,6 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
                             prev_slot.label()
                         ),
                     ));
-                }
             }
             let stage = temp_stage_dir(store, &format!("wb-{}", prev_slot.label()))?;
             let wb_res = (|| {
@@ -2595,10 +3096,9 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
     }
 
     let (fresh_login, label, plan_type, device_short) = if target_has_bundle {
-        if state.active_slot.is_some() && outgoing_slot != Some(target) {
-            write_bundle_state(store, None)?;
-        }
-        if let Err(err) = install_bundle_to_active(store, target) {
+        // Keep `BUNDLE_SWITCH_JOURNAL_KEY` authoritative during install rather than clearing
+        // `active_slot = None` first (which previously allowed daemon custody to freeze `codex-ws`).
+        if let Err(err) = install_bundle_to_active_with_stage_driver(store, target, driver.as_deref_mut()) {
             if let Some(prev_slot) = outgoing_slot {
                 if prev_slot != target {
                     restore_chatgpt_runtime_caches_by_rename(store, prev_slot);
@@ -2618,6 +3118,10 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
         let stage = temp_stage_dir(store, "init-A")?;
         let init_res = (|| {
             let meta = stage_active_chatgpt_to_dir(store, Slot::A, &stage, None)?;
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Staged, "codex_initial_capsule_copied")?;
+                driver.record_intent("publish_initial_codex_archive")?;
+            }
             snapshot_codex_workspace_to_slot(store, Slot::A)?;
             publish_staged_bundle(store, Slot::A, &stage, &meta)?;
             Ok(meta)
@@ -2631,11 +3135,17 @@ pub fn switch_chatgpt_bundle_files(store: &StateStore, target: Slot) -> Result<V
         if state.active_slot.is_some() {
             write_bundle_state(store, None)?;
         }
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.record_intent("prepare_empty_codex_workspace")?;
+        }
         let dev = reset_active_for_fresh_login(store)?;
         (true, None, None, dev)
     };
 
     write_bundle_state(store, Some(target))?;
+    if let Some(driver) = driver.as_deref_mut() {
+        driver.complete_stage(AccountTxStage::Applied, "codex_bundle_and_workspace_installed")?;
+    }
     crate::encrypted_vault::delete_blob(store, BUNDLE_SWITCH_JOURNAL_KEY);
 
     let msg = if fresh_login {
@@ -2803,9 +3313,17 @@ pub fn audit_claude_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
     let st = acct_store.status().ok();
     let active_dir = store.paths.active();
 
-    let mut facts_list: Vec<ClaudeSlotFacts> = Vec::with_capacity(4);
+    let mut claude_audit_slots: Vec<&'static str> =
+        agent_watch_core::account::ACCOUNT_SLOTS.to_vec();
+    for sl in acct_store.stored_slot_ids() {
+        if !claude_audit_slots.contains(&sl) {
+            claude_audit_slots.push(sl);
+        }
+    }
+    claude_audit_slots = agent_watch_core::account::sorted_unique_slot_labels(claude_audit_slots);
+    let mut facts_list: Vec<ClaudeSlotFacts> = Vec::with_capacity(claude_audit_slots.len());
 
-    for sl in agent_watch_core::account::ACCOUNT_SLOTS {
+    for sl in claude_audit_slots {
         let slot_row = st
             .as_ref()
             .and_then(|s| s.accounts.iter().find(|a| a.id == sl));
@@ -3360,8 +3878,16 @@ pub fn audit_chatgpt_slots(store: &StateStore) -> (bool, String, Vec<Value>) {
     let active_app = active_codex_app_support_dir(store);
     let active_r = inspect_codex_auth(store, &active_codex);
 
-    let mut facts_list: Vec<ChatgptSlotFacts> = Vec::with_capacity(4);
-    for sl in Slot::ALL {
+    let mut audit_slots: Vec<Slot> = Slot::ALL.to_vec();
+    for sl in discover_stored_chatgpt_slots(store) {
+        if !audit_slots.contains(&sl) {
+            audit_slots.push(sl);
+        }
+    }
+    audit_slots.sort_unstable();
+
+    let mut facts_list: Vec<ChatgptSlotFacts> = Vec::with_capacity(audit_slots.len());
+    for sl in audit_slots {
         let has_bundle = has_saved_bundle(store, sl);
         let is_current = bundle_state.active_slot.as_deref() == Some(sl.label());
         let unarchived_a = sl == Slot::A
@@ -3739,7 +4265,14 @@ pub fn check_product_health<R: ReadRunner>(
         let codex_dir = active_codex_dir(store);
         let active = inspect_codex_auth(store, &codex_dir);
         let bundle_state = read_bundle_state(store);
-        let slot_ids: Vec<(&'static str, Option<String>)> = Slot::ALL
+        let mut check_slots = discover_stored_chatgpt_slots(store);
+        for sl in Slot::ALL {
+            if !check_slots.contains(&sl) {
+                check_slots.push(sl);
+            }
+        }
+        check_slots.sort_unstable();
+        let slot_ids: Vec<(&'static str, Option<String>)> = check_slots
             .into_iter()
             .map(|s| {
                 (
@@ -3767,7 +4300,7 @@ pub fn check_product_health<R: ReadRunner>(
         };
         checks.push(json!({
             "id": "credential_health",
-            "title": "Token 轮换与四槽资料完整性",
+            "title": "Token 轮换与多槽资料完整性",
             "status": cred_status,
             "summary": if !slot_audit_passed { "槽位资料异常" } else if active.token_expired { "令牌已失效 · 需重登" } else if cred_ok { "正常 · 胶囊无损" } else if active.login_state == "logged_in" { "缺少刷新令牌" } else { "未登录" },
             "detail": format!(
@@ -3813,7 +4346,7 @@ pub fn check_product_health<R: ReadRunner>(
         });
         checks.push(json!({
             "id": "device_id_isolation",
-            "title": "A–D 四槽账号防重与原生标识观测",
+            "title": "动态多槽账号防重与原生标识观测",
             "status": if !any_fp_fail { "ok" } else { "fail" },
             "summary": if !any_fp_fail { "账号唯一 · 原生保留" } else { "发现跨槽重号" },
             "detail": format!(
@@ -3830,17 +4363,24 @@ pub fn check_product_health<R: ReadRunner>(
         let st = acct_store.status().ok();
         let cur_slot = st.as_ref().and_then(|s| s.current.clone());
         let dev_cur = read_device_id_short(store, &active_dir.join("ant-did"));
-        let slot_devs: Vec<(&'static str, Option<String>)> =
-            agent_watch_core::account::ACCOUNT_SLOTS
-                .into_iter()
-                .map(|sl| {
-                    let dev = st
-                        .as_ref()
-                        .and_then(|s| s.accounts.iter().find(|a| a.id == sl))
-                        .and_then(|a| a.device_id_short.clone());
-                    (sl, dev)
-                })
-                .collect();
+        let mut claude_slots: Vec<&'static str> =
+            agent_watch_core::account::ACCOUNT_SLOTS.to_vec();
+        for sl in acct_store.stored_slot_ids() {
+            if !claude_slots.contains(&sl) {
+                claude_slots.push(sl);
+            }
+        }
+        claude_slots = agent_watch_core::account::sorted_unique_slot_labels(claude_slots);
+        let slot_devs: Vec<(&'static str, Option<String>)> = claude_slots
+            .into_iter()
+            .map(|sl| {
+                let dev = st
+                    .as_ref()
+                    .and_then(|s| s.accounts.iter().find(|a| a.id == sl))
+                    .and_then(|a| a.device_id_short.clone());
+                (sl, dev)
+            })
+            .collect();
 
         // 1. Credential, Capsule Integrity & OAuth Cache Health
         let cred_ok = active.login_state == "logged_in";
@@ -3853,7 +4393,7 @@ pub fn check_product_health<R: ReadRunner>(
         };
         checks.push(json!({
             "id": "credential_health",
-            "title": "四槽胶囊完整性与会话凭证",
+            "title": "多槽胶囊完整性与会话凭证",
             "status": cred_status,
             "summary": if !slot_audit_passed { "槽位自检异常" } else if cred_ok { "正常 · 胶囊无损" } else { "未登录" },
             "detail": slot_audit_summary.clone()
@@ -3947,13 +4487,11 @@ pub fn check_product_health<R: ReadRunner>(
 
     // 4. Seatbelt Kernel Gateway, Vault File-Deny & Child Binary Allowlist
     let prod_key = if is_openai { "chatgpt" } else { "claude" };
-    let bound_parts: Vec<String> = agent_watch_core::account::ACCOUNT_SLOTS
-        .into_iter()
-        .filter_map(|sl| {
-            crate::slot_passport_store::read_slot_passport(store, prod_key, sl)
-                .map(|p| format!("{sl}({})", p.bound_country))
-        })
-        .collect();
+        let bound_parts: Vec<String> =
+            crate::slot_passport_store::list_bound_slot_passports(store, prod_key)
+                .into_iter()
+                .map(|(sl, p)| format!("{sl}({})", p.bound_country))
+                .collect();
     let bound_slots_desc = if bound_parts.is_empty() {
         "可在卡槽绑定专属 IP 与同城同运营商防瞬移".into()
     } else {
@@ -4013,6 +4551,59 @@ pub fn check_product_health<R: ReadRunner>(
         "slot_audit_summary": slot_audit_summary,
         "slot_audits": slot_audits,
     }))
+}
+
+/// Real live-credential identity observer for `UnifiedSlotEngine` (R36, R38, R39).
+/// Inspects actual `~/.codex/auth.json` credentials on disk against all archived slot bundles.
+pub(crate) fn observe_live_chatgpt_identity_for_engine(
+    store: &StateStore,
+) -> crate::account_engine::LiveAccountObservation {
+    let codex_dir = active_codex_dir(store);
+    let auth_path = codex_dir.join("auth.json");
+    let file_is_present = match fs::symlink_metadata(&auth_path) {
+        Ok(meta) if meta.file_type().is_file() => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        _ => return crate::account_engine::LiveAccountObservation::Unreadable {
+            reason: "codex_auth_json_unreadable".into(),
+        },
+    };
+    let live = inspect_codex_auth(store, &codex_dir);
+    if file_is_present && live.login_state != "logged_in" {
+        return crate::account_engine::LiveAccountObservation::Unreadable {
+            reason: "codex_auth_json_not_a_verified_account_login".into(),
+        };
+    }
+    if live.login_state == "logged_in" {
+        let mut matches = discover_stored_chatgpt_slots(store).into_iter()
+            .filter_map(|slot| read_bundle_metadata(store, slot).map(|meta| (slot, meta)))
+            .filter(|(_, meta)| is_same_openai_meta_vs_live(meta, &live));
+        let unique_match = matches.next().filter(|_| matches.next().is_none());
+        let matched_slot = unique_match.as_ref().map(|(slot, _)| slot.label().to_owned());
+        let matched_archive_id = unique_match.and_then(|(slot, meta)| {
+            crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(
+                store, "chatgpt", slot.label(),
+            ).ok().flatten().filter(|entry| {
+                agent_watch_core::account::is_same_account_identity(
+                    entry.account_uid.as_deref(), entry.email.as_deref(),
+                    meta.user_id.as_deref(), meta.email.as_deref(),
+                )
+            }).map(|entry| entry.archive_id)
+        });
+        let Some(identity) = live.user_id.as_ref().or(live.email.as_ref()).or(live.account_id.as_ref()) else {
+            return crate::account_engine::LiveAccountObservation::Unreadable {
+                reason: "codex_live_account_identity_missing".into(),
+            };
+        };
+        let identity = sha256(serde_json::to_string(&(
+            identity, &live.account_id, &live.organization_id
+        )).unwrap_or_default().as_bytes());
+        return crate::account_engine::LiveAccountObservation::SignedIn {
+            identity,
+            matched_slot,
+            matched_archive_id,
+        };
+    }
+    crate::account_engine::LiveAccountObservation::SignedOut
 }
 
 #[cfg(test)]

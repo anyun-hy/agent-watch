@@ -339,12 +339,43 @@ impl ConfigStore {
     }
 
     pub fn set_auto_adopt_desktop(&self, family: &str, enabled: bool) -> Result<Config> {
+        let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+        let agent = catalog
+            .agent(family)
+            .or_else(|| agent_watch_core::agent_registry::lookup_agent_manifest(family))
+            .ok_or_else(|| {
+                agent_watch_core::error::CoreError::new("invalid_target", "不支持的应用家族")
+            })?;
         let _lock = self.storage.lock("operation", None)?;
         let mut current = self.load()?;
+        if current.is_matrix_authoritative() {
+            let (updated, receipt) = agent_watch_core::config::commit_policy_edit(
+                &current,
+                catalog,
+                &agent_watch_core::config::PolicyEditCommitRequest {
+                    expected_catalog_revision: catalog.catalog_revision().to_owned(),
+                    expected_revision: current.effective_revision(),
+                    expected_proposal_digest: None,
+                    scope: agent_watch_core::config::PolicyEditScope::Cells {
+                        patches: vec![agent_watch_core::config::PolicyCellPatch {
+                            agent_id: agent.id.to_owned(),
+                            policy_id: "adopt_external".into(),
+                            value: agent_watch_core::microkernel_catalog::PolicyValue::Bool(enabled),
+                        }],
+                    },
+                    confirmed_force_cells: Vec::new(),
+                },
+            )?;
+            if !receipt.noop {
+                self.storage
+                    .atomic_json(&self.storage.paths.config(), &updated.value()?)?;
+            }
+            return Ok(updated);
+        }
         let flag = enabled.then_some(true);
-        match family {
+        match agent.id {
             "claude" => current.auto_adopt_claude_desktop = flag,
-            "openai" => current.auto_adopt_openai_desktop = flag,
+            "chatgpt" => current.auto_adopt_openai_desktop = flag,
             "antigravity" => current.auto_adopt_antigravity_desktop = flag,
             _ => {
                 return Err(agent_watch_core::error::CoreError::new(
@@ -357,6 +388,58 @@ impl ConfigStore {
         self.storage
             .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
         Ok(validated)
+    }
+
+    pub fn query_policy_matrix(
+        &self,
+        filter_agent: Option<&str>,
+        filter_policy: Option<&str>,
+    ) -> Result<agent_watch_core::config::PolicyMatrixProjection> {
+        let cfg = self.load()?;
+        cfg.query_policy_matrix(
+            agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+            filter_agent,
+            filter_policy,
+        )
+    }
+
+    pub fn preview_policy_changes(
+        &self,
+        request: &agent_watch_core::config::PolicyEditRequest,
+    ) -> Result<agent_watch_core::config::PolicyEditPreview> {
+        let cfg = self.load()?;
+        agent_watch_core::config::preview_policy_edit(
+            &cfg,
+            agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+            request,
+        )
+    }
+
+    pub fn apply_policy_changes(
+        &self,
+        commit: &agent_watch_core::config::PolicyEditCommitRequest,
+    ) -> Result<(Config, agent_watch_core::config::PolicyEditCommitReceipt)> {
+        let _lock = self.storage.lock("operation", None)?;
+        let current = self.load()?;
+        let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+        let (updated, receipt) =
+            agent_watch_core::config::commit_policy_edit(&current, catalog, commit)?;
+        if !receipt.noop {
+            let validated = Config::from_value(updated.value()?)?;
+            let disabled: Vec<_> = catalog.agents().iter().filter(|agent| {
+                current.conversation_sync_enabled_for_agent(agent.id)
+                    && !validated.conversation_sync_enabled_for_agent(agent.id)
+            }).collect();
+            let _sync_locks = disabled.iter().map(|agent| {
+                self.storage.lock(&crate::conversation_sync::sync_auth_lock_name(agent.id), None)
+            }).collect::<Result<Vec<_>>>()?;
+            self.storage.atomic_json(&self.storage.paths.config(), &validated.value()?)?;
+            for agent in disabled {
+                crate::conversation_sync::suspend_auto_sync_on_policy_disable_locked(&self.storage, agent.id)?;
+            }
+            return Ok((validated, receipt));
+        }
+        Ok((updated, receipt))
     }
 
     pub fn select_managed_vpn_node(
@@ -476,6 +559,51 @@ impl ConfigStore {
                 "force_confirmation_invalid", "Force 授权记录不能由配置请求直接修改",
             ));
         }
+        // Matrix single-writer authority (§2.2, §4.4, T04):
+        // `force_approved_cells` can NEVER be directly mutated via `config set`!
+        // And once `previous` is already matrix-authoritative (`schema >= 4`), ordinary `config set`
+        // (for global system/VPN/UI settings) MUST preserve the authoritative `policy_cells` and
+        // `force_approved_cells` on disk unless unchanged, rejecting any direct cell overwrite attempt
+        // that bypasses `config apply-cells` (`matrix_cells_require_apply_cells`).
+        if incoming
+            .get("force_approved_cells")
+            .is_some_and(|v| !v.is_null() && v != &serde_json::json!(previous.force_approved_cells))
+        {
+            return Err(CoreError::new(
+                "force_confirmation_invalid",
+                "矩阵逐格 Force 授权记录禁止通过普通 config set 直接篡改，请使用 config apply-cells",
+            ));
+        }
+        if previous.is_matrix_authoritative() {
+            if let Some(in_cells) = incoming.get("policy_cells").filter(|v| !v.is_null()) {
+                if in_cells != &serde_json::json!(previous.policy_cells) {
+                    return Err(CoreError::new(
+                        "matrix_cells_require_apply_cells",
+                        "当前配置已启用二维权限矩阵权威存储，修改权限单元格请统一通过 config apply-cells 提交（防止旧表单覆盖较新矩阵配置）",
+                    ));
+                }
+            }
+            incoming.insert("schema".into(), serde_json::json!(4));
+            incoming.insert(
+                "policy_cells".into(),
+                serde_json::json!(previous.policy_cells),
+            );
+            incoming.insert(
+                "force_approved_cells".into(),
+                serde_json::json!(previous.force_approved_cells),
+            );
+            incoming.insert(
+                "conversation_sync_policy_epochs".into(),
+                serde_json::json!(previous.conversation_sync_policy_epochs),
+            );
+        } else if let Some(in_cells_obj) = incoming.get("policy_cells").and_then(Value::as_object) {
+            if !in_cells_obj.is_empty() {
+                return Err(CoreError::new(
+                    "matrix_cells_require_apply_cells",
+                    "请通过 config apply-cells 提交并校验二维权限矩阵变更",
+                ));
+            }
+        }
         let openai = agent_watch_core::policy::PolicyCatalog::family("openai")
             .ok_or_else(|| CoreError::new("invalid_config", "OpenAI 策略目录不可用"))?;
         let allowed = agent_watch_core::policy::PolicyCatalog::keyed_criteria()
@@ -540,6 +668,16 @@ impl ConfigStore {
         }
         if validated.network_backend.is_some_and(NetworkBackendKind::is_supported) {
             validated.schema = validated.schema.max(3);
+        }
+        if previous.is_matrix_authoritative() || validated.is_matrix_authoritative() {
+            validated.expand_legacy_to_policy_cells(
+                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+            );
+            let next_rev = previous
+                .effective_revision()
+                .max(validated.effective_revision())
+                .saturating_add(1);
+            validated.revision = Some(next_rev);
         }
         if !previous.guard_enabled
             && validated.guard_enabled
@@ -611,6 +749,15 @@ pub fn canonical_policy_json(value: &Value) -> Result<String> {
 }
 pub fn policy_digest(value: &Value) -> Result<String> {
     Ok(sha256(canonical_policy_json(value)?.as_bytes()))
+}
+
+/// Scoped SHA-256 policy digest for a single agent/family (§4.6, T06, T43).
+/// Ignores UI-only preferences (`return_to_overview_after_launch`, `auto_check_on_open`,
+/// `auto_update`, `timezone_watchdog`), `revision`, and other agents' `policy_cells`.
+pub fn effective_agent_policy_digest(config: &Config, family_or_agent: &str) -> Result<String> {
+    let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+    let val = config.effective_agent_policy_value(catalog, family_or_agent)?;
+    policy_digest(&val)
 }
 
 /// Bind a guard heartbeat to the policy used by the running guard. The

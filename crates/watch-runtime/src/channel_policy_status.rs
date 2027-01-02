@@ -117,6 +117,22 @@ impl<'a> StatusFrame<'a> {
     pub fn guard_summary(&self) -> Value {
         summarize(self, producer_is_current)
     }
+
+    pub(crate) fn has_launch_enforcement(
+        &self, family: &str, session: &str, process: &agent_watch_core::processes::Identity,
+    ) -> bool {
+        let Some(policy) = self.policy() else { return false; };
+        let Some(boot) = self.executor_boot.filter(|_| self.readiness_frame_current(producer_is_current(self.value))) else {
+            return false;
+        };
+        let Some(row) = self.families().iter().find(|row| row.name == family) else { return false; };
+        let Some(permit) = row.permit.as_ref() else { return false; };
+        permit.session_id.as_deref() == Some(session)
+            && permit.members.iter().any(|member| member.pid == process.pid
+                && member.start_seconds == process.start_seconds
+                && member.start_microseconds == process.start_microseconds)
+            && matches!(row.verdict(permit, &policy.version, boot, self.now), ChannelSupervisionVerdict::ForwardingVerified)
+    }
 }
 
 /// Shared read-only projection for status, readiness and guard history.

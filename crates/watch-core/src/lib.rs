@@ -5,12 +5,14 @@
 //! A matching proxy chain does not establish connection identity or prove absence of leaks.
 
 pub mod account;
+pub mod agent_registry;
 pub mod audit;
 pub mod bgp_topology;
 pub mod channel;
 pub mod cli;
 pub mod config;
 pub mod controlled_launch;
+pub mod conversation_sync;
 pub mod error;
 pub mod evidence;
 pub mod guard_event;
@@ -18,6 +20,7 @@ pub mod i18n;
 pub mod i18n_catalog;
 pub mod ip_intel;
 pub mod json_value;
+pub mod microkernel_catalog;
 pub mod network;
 pub mod observation;
 pub mod pf_policy;
@@ -29,6 +32,7 @@ pub mod receipts;
 pub mod region;
 pub mod release_source;
 pub mod risk;
+pub mod scheduler;
 pub mod session;
 pub mod slot_passport;
 pub mod stun;

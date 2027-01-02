@@ -33,8 +33,9 @@ pub type Host = Macos<Arc<SystemRunner>, UreqTransport, NativePlatformMutator>;
 pub fn require_apply(request: &Request) -> Result<()> {
     let writes = matches!(
         (request.command.as_str(), request.action.as_deref()),
-        ("config", Some("set" | "ipapi-key-save" | "ipapi-key-clear"))
-            | ("account", Some("switch" | "save" | "unbind" | "reconcile" | "sync-legacy" | "reset-cli" | "bind-env" | "unbind-env" | "recover" | "oauth-login"))
+        ("config", Some("set" | "apply-cells" | "ipapi-key-save" | "ipapi-key-clear"))
+            | ("conversation", Some("auth-save" | "auth-revoke" | "sync" | "export" | "import"))
+            | ("account", Some("switch" | "save" | "unbind" | "clear-live" | "reconcile" | "sync-legacy" | "reset-cli" | "bind-env" | "unbind-env" | "recover" | "oauth-login"))
             | ("setup", Some("apply" | "recover"))
             | ("protection", Some("apply"))
     ) || matches!(
@@ -422,10 +423,12 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
             if audit["policy"] != policy_digest(&config.value()?)? {
                 audit = Value::Null
             }
-            let accounts = AccountStore::new(host.storage.clone(), super::ReadOnlyAccounts)
-                .status()?
-                .value();
-            let chatgpt_accounts = agent_watch_runtime::accounts::chatgpt::status(&host.storage, &host.runner)
+            let accounts = agent_watch_runtime::account_engine::UnifiedSlotEngine::status(
+                &host.storage, host.runner.as_ref(), "claude", false,
+            )?;
+            let chatgpt_accounts = agent_watch_runtime::account_engine::UnifiedSlotEngine::status(
+                &host.storage, host.runner.as_ref(), "chatgpt", false,
+            )
                 .unwrap_or_else(|err| json!({"error":err.message}));
             let env = host.environment().ok();
             let ai_versions =
@@ -468,8 +471,41 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
             let evidence = frame.guard_summary();
             let policy_sync_state = frame.policy_sync_state();
             let service_status = background_from_frame(&host, &config, &frame, &evidence, now)?;
+            let policy_matrix = config.query_policy_matrix(
+                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+                None,
+                None,
+            )?;
+            let mut dynamic_agents = serde_json::Map::new();
+            for ag in agent_watch_core::microkernel_catalog::CatalogRegistry::production().agents() {
+                let idx_v2 = if ag.supports_accounts() {
+                    agent_watch_runtime::account_engine::UnifiedSlotEngine::load_index_v2(
+                        &host.storage,
+                        ag.id,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                dynamic_agents.insert(
+                    ag.id.to_owned(),
+                    json!({
+                        "agent_id": ag.id,
+                        "display_name": ag.display_name,
+                        "supports_accounts": ag.supports_accounts(),
+                        "selected_slot": idx_v2.as_ref().and_then(|i| i.selected_slot.clone()),
+                        "index_revision": idx_v2.as_ref().map(|i| i.revision),
+                        "clients": ag.clients.iter().map(|c| json!({
+                            "client_id": c.client_id,
+                            "role": c.role.as_str(),
+                            "role_label": c.role_label,
+                            "launch_target": c.launch_target.map(|t| t.as_str()),
+                        })).collect::<Vec<_>>(),
+                    }),
+                );
+            }
             Ok(Some(
-                json!({"status":"ok","config":config.value()?,"legacy_openai_force_review":legacy_openai_force_review,"accounts":accounts,"chatgpt_accounts":chatgpt_accounts,"audit":audit,"service_status":service_status,"netcoffee_lookup":audit["netcoffee_lookup"],"source_notices":audit.get("source_notices").unwrap_or(&json!([])),
+                json!({"status":"ok","schema":2,"config":config.value()?,"policy_matrix":policy_matrix,"agents":Value::Object(dynamic_agents),"legacy_openai_force_review":legacy_openai_force_review,"accounts":accounts,"chatgpt_accounts":chatgpt_accounts,"audit":audit,"service_status":service_status,"netcoffee_lookup":audit["netcoffee_lookup"],"source_notices":audit.get("source_notices").unwrap_or(&json!([])),
                 "policy_sync_state": policy_sync_state,
                 "repair":host.storage.read_json(&host.storage.paths.base().join("last-repair.json"),Value::Null)?,"guard":evidence,
                 "update_recovery_required":host.storage.paths.base().join("update-transaction.json").exists(),"update_status":agent_watch_runtime::update::read_update_status(&host.storage),"setup_recovery_required":host.storage.paths.base().join("setup-transaction.json").exists()||host.storage.paths.base().join("service-transaction.json").exists()||host.storage.paths.watch().join("agent-install-transaction.json").exists(),"proxy_groups":[],
@@ -522,10 +558,25 @@ pub fn dispatch_read(request: &Request, paths: Paths) -> Result<Option<Value>> {
                     request.flag("refresh-stun"),
                 )?
             } else if scope == AuditScope::Full {
-                (
-                    store.collect_launch_preview(&mut host, &zones, request.launch_target(), options)?,
-                    None,
-                )
+                let target = request.launch_target();
+                let mut preview = store.collect_launch_preview(&mut host, &zones, target, options)?;
+                // Same feature handlers as launch admission, over the display-only preview.
+                let config = agent_watch_runtime::config_store::ConfigStore {
+                    storage: host.storage.clone(),
+                }
+                .load()?;
+                preview["microkernel_preflight"] =
+                    match agent_watch_runtime::phase_executor::execute_preflight_via_microkernel_scheduler(
+                        &host.storage,
+                        &config,
+                        target,
+                        &preview,
+                        agent_watch_runtime::native::now(),
+                    ) {
+                        Ok(report) => serde_json::to_value(&report).unwrap_or_default(),
+                        Err(err) => serde_json::json!({"status": "blocked", "code": err.code, "message": err.message}),
+                    };
+                (preview, None)
             } else {
                 (
                     store.collect_scope(&mut host, &zones, scope, options)?,
@@ -698,59 +749,14 @@ fn check_antigravity_egress_gate(
     storage_for_gate: &StateStore,
     target_slot: Option<&str>,
 ) -> Result<()> {
-    const LIVE_FRAME_MAX_AGE_SECS: f64 = 45.0;
-    const DETECTION_MAX_AGE_SECS: f64 = 1800.0;
-    let cfg = ConfigStore {
-        storage: storage_for_gate.clone(),
+    let cfg = ConfigStore { storage: storage_for_gate.clone() }.load()?;
+    if !cfg.enabled { return Ok(()); }
+    let sample = agent_watch_runtime::slot_passport_store::recent_switch_egress(storage_for_gate)
+        .ok_or_else(|| CoreError::new("egress_evidence_missing", "缺少当前后台出口观测，暂不能切换账号"))?;
+    let cc = sample.country.trim().to_ascii_uppercase();
+    if cc.len() != 2 {
+        return Err(CoreError::new("egress_evidence_missing", "后台未能确认当前出口国家或地区"));
     }
-    .load()
-    .unwrap_or_default();
-    if !cfg.enabled {
-        return Ok(());
-    }
-    let now = agent_watch_runtime::native::now();
-    let frame = agent_watch_runtime::channel_policy_status::read_frame(storage_for_gate);
-    let frame_fresh = frame
-        .pointer("/live_egress/observed_at")
-        .or_else(|| frame.get("captured_at"))
-        .and_then(Value::as_f64)
-        .is_some_and(|at| at.is_finite() && at > 0.0 && (-2.0..=LIVE_FRAME_MAX_AGE_SECS).contains(&(now - at)));
-    let last_detect = storage_for_gate
-        .read_json(
-            &storage_for_gate
-                .paths
-                .base()
-                .join("last-environment-detection.json"),
-            Value::Null,
-        )
-        .unwrap_or(Value::Null);
-    let detect_fresh = last_detect
-        .get("observed_at")
-        .and_then(Value::as_f64)
-        .is_some_and(|at| at.is_finite() && at > 0.0 && (-2.0..=DETECTION_MAX_AGE_SECS).contains(&(now - at)));
-
-    let live_country = frame_fresh
-        .then(|| frame.pointer("/live_egress/country").and_then(Value::as_str))
-        .flatten()
-        .or_else(|| {
-            detect_fresh
-                .then(|| {
-                    last_detect
-                        .pointer("/egress_reference/country")
-                        .or_else(|| last_detect.pointer("/display_facts/online/geo/country"))
-                        .and_then(Value::as_str)
-                })
-                .flatten()
-        })
-        .map(|s| s.trim().to_ascii_uppercase())
-        .filter(|s| s.len() == 2);
-
-    let Some(cc) = live_country else {
-        return Err(CoreError::new(
-            "egress_evidence_missing",
-            "尚未取得新鲜的受控出口证据（或后台采样已过期）；请先在总控台完成一次环境检测后再执行切号。",
-        ));
-    };
     if cc == "CN" {
         return Err(CoreError::new(
             "egress_cn_blocked",
@@ -775,25 +781,12 @@ fn check_antigravity_egress_gate(
             ),
         ));
     }
-    if detect_fresh {
-        if let Some(rows) = last_detect.get("rows").and_then(Value::as_array) {
-            if rows.iter().any(|r| {
-                r.get("id").and_then(Value::as_str) == Some("dns")
-                    && r.get("state").and_then(Value::as_str) == Some("fail")
-            }) {
-                return Err(CoreError::new(
-                    "dns_leak_blocked",
-                    "检测到 DNS 泄漏项未通过，已拦截切号与启动；请先在总控台修复 DNS 防漏。",
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
 pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<OperationOutcome>> {
     use agent_watch_runtime::{
-        account_native::AccountRuntimeHost, audit_store::AuditSystem, controlled::Controller,
+        audit_store::AuditSystem, controlled::Controller,
         desktop_native::DesktopRuntime, receipt_store::ReceiptStore,
     };
     use std::time::Instant;
@@ -1314,7 +1307,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     }
     if account_action
         && request.action.as_deref() == Some("oauth-login")
-        && request.value("product") == Some("antigravity")
+        && request.resolved_account_agent_id().ok() == Some("antigravity")
     {
         use agent_watch_runtime::accounts::antigravity_oauth::{
             run_interactive_oauth_login, OAuthLoginMode,
@@ -1368,104 +1361,306 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     };
     let process_helper = process_component()?;
     let mut desktop = native_desktop_for_request(request, &storage, host.runner.clone(), process_helper, authority)?;
-    if account_action && request.value("product") == Some("antigravity") {
-        use agent_watch_runtime::accounts::antigravity::{
-            self, AntigravityClientKind, AntigravitySwitchOptions,
-        };
-        if request.action.as_deref() == Some("import") {
-            let res = antigravity::import_from_cockpit(&storage, request.flag("apply"))?;
-            return Ok(Some(OperationOutcome::Receipt(res)));
-        }
-        if request.action.as_deref() == Some("switch") {
+    if account_action {
+        let product = request.resolved_account_agent_id()?;
+        let action = request.action.as_deref();
+        let runner_for_engine = host.runner.clone();
+
+        if action == Some("switch") {
             let extra = super::optional_bounded_input(65536);
-            let client = AntigravityClientKind::parse(request.value("client"))?;
+            let op_id_opt = extra
+                .as_ref()
+                .and_then(|v| v.get("operation_id"))
+                .and_then(Value::as_str);
             let copy_only = request.flag("copy-only");
-            let launch = !request.flag("no-launch") && !copy_only;
-            let hot_reload = request.flag("hot-reload")
+            let isolated_cli = request.flag("isolated-cli");
+            let launch_after = !request.flag("no-launch") && !copy_only;
+            let requested_hot_reload = request.flag("hot-reload")
                 || extra
                     .as_ref()
                     .and_then(|v| v.get("hot_reload"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-            let opts = AntigravitySwitchOptions {
-                account_id: request
-                    .target
-                    .clone()
-                    .ok_or_else(|| CoreError::new("invalid_account", "请选择目标 Antigravity 账号"))?,
-                client,
-                launch,
-                hot_reload,
-                isolated_cli: request.flag("isolated-cli"),
-                copy_only,
-                working_dir: extra
-                    .as_ref()
-                    .and_then(|v| v.get("working_dir"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                terminal: extra
-                    .as_ref()
-                    .and_then(|v| v.get("terminal"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                custom_command: extra
-                    .as_ref()
-                    .and_then(|v| v.get("custom_command"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                client_path_override: extra
-                    .as_ref()
-                    .and_then(|v| v.get("client_path"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            };
-            let storage_for_gate = storage.clone();
-            let slot_for_gate = opts.account_id.clone();
-            let res = antigravity::switch_account(&storage, &opts, move || {
-                check_antigravity_egress_gate(&storage_for_gate, Some(slot_for_gate.as_str()))
-            },
-            |client_kind, resolved_exe_path| {
-                let target = match client_kind {
-                    AntigravityClientKind::Ide => {
-                        agent_watch_core::processes::LaunchTarget::AntigravityIde
-                    }
-                    _ => agent_watch_core::processes::LaunchTarget::AntigravityDesktop,
-                };
-                let default_bundle = match client_kind {
-                    AntigravityClientKind::Ide => "/Applications/Antigravity IDE.app",
-                    _ => "/Applications/Antigravity.app",
-                };
-                if let Some(bundle_root) =
-                    antigravity::bundle_root_from_client_path(std::path::Path::new(resolved_exe_path))
-                        .filter(|b| b.to_str() != Some(default_bundle))
-                {
-                    desktop.select_target_source(target, &bundle_root)?;
-                } else {
-                    desktop.select_target(target)?;
-                }
-                let mut desktop_runtime = DesktopRuntime {
-                    desktop: &mut desktop,
-                    network: host.network.clone(),
-                    system: &mut host,
-                    storage: storage.clone(),
-                    started: Instant::now(),
-                    cli: None,
-                };
-                Controller::new(storage.clone()).launch_with_held_operation_lock(&mut desktop_runtime)
-            })?;
+            let target_arg = request
+                .target
+                .as_deref()
+                .ok_or_else(|| CoreError::new("invalid_account", "请选择目标账号槽位"))?;
+            let canonical_client_opt = request.resolved_client_id(product)?;
+
+            // R38: Isolated CLI container launch (`--isolated-cli`) and CLI command copy (`--copy-only`)
+            // MUST NOT be recorded as shared account switches or overwrite `selected_slot`!
+            if isolated_cli || copy_only {
+                let res = agent_watch_runtime::account_engine::UnifiedSlotEngine::execute_isolated_cli_or_command_generation(
+                    &storage,
+                    product,
+                    target_arg,
+                    |manifest, resolved_slot| {
+                        let sw_adapter = engine_switch_adapter_for(manifest.id)?;
+                        sw_adapter.execute_isolated_or_copy_command(
+                            &storage,
+                            resolved_slot,
+                            canonical_client_opt,
+                            isolated_cli,
+                            copy_only,
+                            extra.as_ref(),
+                        )
+                    },
+                )?;
+                return Ok(Some(OperationOutcome::Receipt(res)));
+            }
+
+            let sw_adapter = engine_switch_adapter_for(product)?;
+            let request_binding = json!({
+                "ack_unverified_version": request.flag("ack-unverified-version"),
+                "native_options": extra,
+            });
+            let mut runtime_pair = Some((desktop, host));
+            let res = agent_watch_runtime::account_engine::UnifiedSlotEngine::execute_switch_with_driver_in(
+                &storage,
+                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+                &agent_watch_runtime::account_engine::AccountAdapterRegistry::production(),
+                &agent_watch_runtime::phase_executor::PhaseHandlerRegistry::production(),
+                &agent_watch_runtime::conversation_sync::ConversationAdapterRegistry::production(),
+                runner_for_engine.as_ref(),
+                product,
+                target_arg,
+                canonical_client_opt,
+                launch_after,
+                requested_hot_reload,
+                op_id_opt,
+                Some(&request_binding),
+                |_manifest, canonical_client_id, effective_hot_reload, driver| {
+                    let (desk, h) = runtime_pair
+                        .take()
+                        .ok_or_else(|| CoreError::new("switch_host_consumed", "切换宿主不可重复消费"))?;
+                    sw_adapter.execute_shared_switch(
+                        request,
+                        &storage,
+                        desk,
+                        h,
+                        target_arg,
+                        canonical_client_id,
+                        launch_after,
+                        effective_hot_reload,
+                        extra.as_ref(),
+                        driver,
+                    )
+                },
+            )?;
             return Ok(Some(OperationOutcome::Receipt(res)));
         }
-    }
-    if account_action && request.value("product") == Some("chatgpt") {
-        let slot = agent_watch_runtime::accounts::chatgpt::Slot::parse(request.target.as_deref())?;
-        if request.action.as_deref() == Some("reconcile") {
-            let result = agent_watch_runtime::accounts::chatgpt_bundle::reconcile_chatgpt_bundle(
+
+        if action == Some("recover") {
+            let res = agent_watch_runtime::account_engine::UnifiedSlotEngine::recover_transactions(
                 &storage,
-                slot,
-                request.flag("allow-overwrite"),
+                runner_for_engine.as_ref(),
+                product,
             )?;
-            return Ok(Some(OperationOutcome::Receipt(result)));
+            return Ok(Some(OperationOutcome::Receipt(res)));
         }
-        let launch_after = !request.flag("no-launch");
+
+        let res = match action {
+            Some("import") => {
+                agent_watch_runtime::account_engine::UnifiedSlotEngine::import_accounts_via_adapter(
+                    &storage,
+                    runner_for_engine.as_ref(),
+                    product,
+                    request.flag("apply"),
+                )?
+            }
+            Some("reconcile") => {
+                let target = request.target.as_deref().ok_or_else(|| {
+                    CoreError::new("invalid_account", "需要有效大写字母账号槽位（A、B、C…）")
+                })?;
+                let allow_ov = request.flag("allow-overwrite");
+                let sync_leg = request.flag("sync-legacy");
+                let confirm_opt: Option<
+                    agent_watch_runtime::account_engine::DestructiveAccountConfirmation,
+                > = if allow_ov {
+                    let raw_conf = super::bounded_input(8192).map_err(|_| {
+                        CoreError::new(
+                            "missing_destructive_confirmation",
+                            "覆盖已有账号槽位必须提交确认绑定的 DestructiveAccountConfirmation JSON",
+                        )
+                    })?;
+                    Some(serde_json::from_value(raw_conf).map_err(|_| {
+                        CoreError::new(
+                            "invalid_destructive_confirmation",
+                            "账号覆盖确认数据结构格式无效",
+                        )
+                    })?)
+                } else {
+                    None
+                };
+                agent_watch_runtime::account_engine::UnifiedSlotEngine::reconcile_slot_via_adapter(
+                    &storage,
+                    runner_for_engine.as_ref(),
+                    product,
+                    target,
+                    allow_ov,
+                    sync_leg,
+                    confirm_opt.as_ref(),
+                )?
+            }
+            Some("sync-legacy") => {
+                agent_watch_runtime::account_engine::UnifiedSlotEngine::sync_legacy_slots_via_adapter(
+                    &storage,
+                    runner_for_engine.as_ref(),
+                    product,
+                )?
+            }
+            Some("reset-cli") => {
+                let target = request.target.as_deref().ok_or_else(|| {
+                    CoreError::new("invalid_account", "需要有效大写字母账号槽位（A、B、C…）")
+                })?;
+                let raw_conf = super::bounded_input(8192).map_err(|_| {
+                    CoreError::new(
+                        "missing_destructive_confirmation",
+                        "重置 CLI 登录资料必须提交确认绑定的 DestructiveAccountConfirmation JSON",
+                    )
+                })?;
+                let confirm: agent_watch_runtime::account_engine::DestructiveAccountConfirmation =
+                    serde_json::from_value(raw_conf).map_err(|_| {
+                        CoreError::new(
+                            "invalid_destructive_confirmation",
+                            "CLI 重置确认数据结构格式无效",
+                        )
+                    })?;
+                agent_watch_runtime::account_engine::UnifiedSlotEngine::reset_cli_login_with_confirmation(
+                    &storage,
+                    runner_for_engine.as_ref(),
+                    product,
+                    target,
+                    &confirm,
+                )?
+            }
+            other => {
+                return Err(CoreError::new(
+                    "unsupported_action",
+                    &format!("产品 {product} 不支持账号动作 {:?}", other),
+                ))
+            }
+        };
+        return Ok(Some(OperationOutcome::Receipt(res)));
+    }
+    let mut desktop_runtime = DesktopRuntime {
+        desktop: &mut desktop,
+        network: host.network.clone(),
+        system: &mut host,
+        storage: storage.clone(),
+        started: Instant::now(),
+        cli: None,
+    };
+    if request.command == "launch" {
+        Ok(Some(dispatch_launch(request, &storage, &mut desktop_runtime)?))
+    } else {
+        Ok(Some(OperationOutcome::Receipt(
+            Controller::new(storage).guard_tick(&mut desktop_runtime)?,
+        )))
+    }
+}
+
+type EngineDesktop = NativeDesktop<Arc<SystemRunner>>;
+
+trait EngineSwitchAdapter: Send + Sync {
+    fn agent_id(&self) -> &'static str;
+
+    fn execute_isolated_or_copy_command(
+        &self,
+        _storage: &StateStore,
+        _resolved_slot: &str,
+        _canonical_client_id: Option<&str>,
+        _isolated_cli: bool,
+        _copy_only: bool,
+        _extra: Option<&Value>,
+    ) -> Result<Value> {
+        Err(CoreError::new(
+            "unsupported_action",
+            &format!("产品 {} 不支持独立容器 CLI 或仅复制启动命令操作", self.agent_id()),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_shared_switch(
+        &self,
+        request: &Request,
+        storage: &StateStore,
+        desktop: EngineDesktop,
+        host: Host,
+        target_arg: &str,
+        canonical_client_id: Option<&str>,
+        launch_after: bool,
+        effective_hot_reload: bool,
+        extra: Option<&Value>,
+        driver: &mut agent_watch_runtime::account_engine::AccountTxStageDriver<'_>,
+    ) -> Result<Value>;
+}
+
+struct ClaudeEngineSwitchAdapter;
+impl EngineSwitchAdapter for ClaudeEngineSwitchAdapter {
+    fn agent_id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn execute_shared_switch(
+        &self,
+        request: &Request,
+        storage: &StateStore,
+        mut desktop: EngineDesktop,
+        host: Host,
+        target_arg: &str,
+        _canonical_client_id: Option<&str>,
+        launch_after: bool,
+        _effective_hot_reload: bool,
+        _extra: Option<&Value>,
+        driver: &mut agent_watch_runtime::account_engine::AccountTxStageDriver<'_>,
+    ) -> Result<Value> {
+        use agent_watch_runtime::{account_native::AccountRuntimeHost, controlled::Controller};
+        desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
+        let config = ConfigStore { storage: storage.clone() }.load()?;
+        let native = AccountRuntimeHost {
+            storage: storage.clone(),
+            controller: Controller::new(storage.clone()),
+            desktop,
+            network: host.network.clone(),
+            system: host,
+        };
+        AccountStore::new(storage.clone(), native)
+            .switch_with_stage_driver(
+                target_arg,
+                &config,
+                request.flag("ack-unverified-version"),
+                launch_after,
+                Some(driver),
+            )
+            .map(|result| result.value())
+    }
+}
+
+struct ChatGptEngineSwitchAdapter;
+impl EngineSwitchAdapter for ChatGptEngineSwitchAdapter {
+    fn agent_id(&self) -> &'static str {
+        "chatgpt"
+    }
+
+    fn execute_shared_switch(
+        &self,
+        _request: &Request,
+        storage: &StateStore,
+        mut desktop: EngineDesktop,
+        mut host: Host,
+        target_arg: &str,
+        _canonical_client_id: Option<&str>,
+        launch_after: bool,
+        _effective_hot_reload: bool,
+        _extra: Option<&Value>,
+        driver: &mut agent_watch_runtime::account_engine::AccountTxStageDriver<'_>,
+    ) -> Result<Value> {
+        use agent_watch_runtime::{
+            account_engine::AccountTxStage, controlled::Controller, desktop_native::DesktopRuntime,
+        };
+        use std::time::Instant;
+        let slot = agent_watch_runtime::accounts::chatgpt::Slot::parse(Some(target_arg))?;
         match desktop.select_chatgpt_account_client() {
             Ok(()) => {
                 let mut runtime = DesktopRuntime {
@@ -1476,19 +1671,17 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     started: Instant::now(),
                     cli: None,
                 };
-                let result = Controller::new(storage)
-                    .switch_chatgpt_account_with_options(&mut runtime, slot, launch_after)?;
-                return Ok(Some(OperationOutcome::Receipt(result)));
+                Controller::new(storage.clone()).switch_chatgpt_account_with_stage_driver(
+                    &mut runtime,
+                    slot,
+                    launch_after,
+                    Some(driver),
+                )
             }
             Err(e) if !launch_after && e.code == "unsupported_chatgpt_profile" => {
                 let _operation = storage.lock("operation", None)?;
                 let _launch = storage.lock("launch", None)?;
                 desktop.check_no_legacy_chatgpt_running()?;
-                agent_watch_runtime::slot_passport_store::verify_quiet_switch_slot_passport_gate(
-                    &storage,
-                    "chatgpt",
-                    slot.label(),
-                )?;
                 let cli_pids = agent_watch_runtime::process_exit::active_family_cli_pids(
                     &desktop.runner,
                     &storage.paths,
@@ -1508,104 +1701,184 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                         ),
                     ));
                 }
-                let mut receipt =
-                    agent_watch_runtime::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(
-                        &storage, slot,
-                    )?;
+                driver.complete_stage(AccountTxStage::Quiesced, "chatgpt_processes_quiesced")?;
+                let mut receipt = agent_watch_runtime::accounts::chatgpt_bundle::switch_chatgpt_bundle_files_with_stage_driver(
+                    storage, slot, Some(driver),
+                )?;
                 receipt["launched"] = json!(false);
-                return Ok(Some(OperationOutcome::Receipt(receipt)));
+                Ok(receipt)
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
         }
     }
-    if account_action {
-        if request.action.as_deref() == Some("switch") {
-            desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop)?;
-        } else if matches!(
-            request.action.as_deref(),
-            Some("recover" | "reconcile" | "sync-legacy" | "reset-cli")
-        ) {
-            let _ = desktop.select_target(agent_watch_core::processes::LaunchTarget::ClaudeDesktop);
-        }
-        let config = ConfigStore {
-            storage: storage.clone(),
-        }
-        .load()?;
-        let legacy = storage.paths.home.join(".claude-switcher");
-        let native = AccountRuntimeHost {
-            storage: storage.clone(),
-            controller: Controller::new(storage.clone()),
-            desktop,
-            network: host.network.clone(),
-            system: host,
+}
+
+struct AntigravityEngineSwitchAdapter;
+impl EngineSwitchAdapter for AntigravityEngineSwitchAdapter {
+    fn agent_id(&self) -> &'static str {
+        "antigravity"
+    }
+
+    fn execute_isolated_or_copy_command(
+        &self,
+        storage: &StateStore,
+        resolved_slot: &str,
+        canonical_client_id: Option<&str>,
+        isolated_cli: bool,
+        copy_only: bool,
+        extra: Option<&Value>,
+    ) -> Result<Value> {
+        use agent_watch_runtime::accounts::antigravity::{
+            self, AntigravityClientKind, AntigravitySwitchOptions,
         };
-        let mut accounts = AccountStore::new(storage, native);
-        return Ok(Some(OperationOutcome::Receipt(
-            match request.action.as_deref() {
-                Some("switch") => {
-                    let launch_after = !request.flag("no-launch");
-                    let mut val = accounts
-                        .switch_with_options(
-                            request
-                                .target
-                                .as_deref()
-                                .ok_or_else(|| CoreError::new("invalid_account", "需要账号槽位 A、B、C 或 D"))?,
-                            &config,
-                            request.flag("ack-unverified-version"),
-                            launch_after,
-                        )?
-                        .value();
-                    val["launched"] = json!(launch_after);
-                    val
-                }
-                Some("reconcile") => {
-                    let target = request
-                        .target
-                        .as_deref()
-                        .ok_or_else(|| CoreError::new("invalid_account", "需要账号槽位 A、B、C 或 D"))?;
-                    accounts.reconcile_active_account(
-                        target,
-                        request.flag("allow-overwrite"),
-                        request.flag("sync-legacy"),
-                    )?
-                }
-                Some("sync-legacy") => accounts.sync_legacy_slots()?,
-                Some("reset-cli") => {
-                    let target = request
-                        .target
-                        .as_deref()
-                        .ok_or_else(|| CoreError::new("invalid_account", "需要账号槽位 A、B、C 或 D"))?;
-                    accounts.reset_slot_cli_login(target)?
-                }
-                Some("recover") => {
-                    accounts.recover()?;
-                    agent_watch_runtime::accounts::chatgpt_bundle::recover_pending_chatgpt_switch(
-                        &accounts.storage,
-                    )?;
-                    json!({"status":"ok","accounts":accounts.status()?.value()})
-                }
-                Some("import") => accounts
-                    .import_legacy(&legacy, request.flag("apply"))?
-                    .value(),
-                _ => unreachable!(),
+        let client = AntigravityClientKind::from_canonical_client_id(canonical_client_id)?;
+        let opts = AntigravitySwitchOptions {
+            account_id: resolved_slot.to_owned(),
+            client,
+            launch: !copy_only,
+            hot_reload: false,
+            isolated_cli,
+            copy_only,
+            working_dir: extra
+                .and_then(|v| v.get("working_dir"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            terminal: extra
+                .and_then(|v| v.get("terminal"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            custom_command: extra
+                .and_then(|v| v.get("custom_command"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            client_path_override: extra
+                .and_then(|v| v.get("client_path"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+        let storage_for_gate = storage.clone();
+        let slot_for_gate = opts.account_id.clone();
+        antigravity::switch_account(
+            storage,
+            &opts,
+            move || check_antigravity_egress_gate(&storage_for_gate, Some(slot_for_gate.as_str())),
+            |_k, _p| {
+                Err(CoreError::new(
+                    "isolated_cli_desktop_launch_forbidden",
+                    "独立 CLI 或复制命令模式不得拉起共享桌面端",
+                ))
             },
-        )));
+        )
     }
-    let mut desktop_runtime = DesktopRuntime {
-        desktop: &mut desktop,
-        network: host.network.clone(),
-        system: &mut host,
-        storage: storage.clone(),
-        started: Instant::now(),
-        cli: None,
-    };
-    if request.command == "launch" {
-        Ok(Some(dispatch_launch(request, &storage, &mut desktop_runtime)?))
-    } else {
-        Ok(Some(OperationOutcome::Receipt(
-            Controller::new(storage).guard_tick(&mut desktop_runtime)?,
-        )))
+
+    fn execute_shared_switch(
+        &self,
+        _request: &Request,
+        storage: &StateStore,
+        mut desktop: EngineDesktop,
+        mut host: Host,
+        target_arg: &str,
+        canonical_client_id: Option<&str>,
+        launch_after: bool,
+        effective_hot_reload: bool,
+        extra: Option<&Value>,
+        driver: &mut agent_watch_runtime::account_engine::AccountTxStageDriver<'_>,
+    ) -> Result<Value> {
+        use agent_watch_runtime::{
+            accounts::antigravity::{self, AntigravityClientKind, AntigravitySwitchOptions},
+            controlled::Controller,
+            desktop_native::DesktopRuntime,
+        };
+        use std::time::Instant;
+        let client = AntigravityClientKind::from_canonical_client_id(canonical_client_id)?;
+        let opts = AntigravitySwitchOptions {
+            account_id: target_arg.to_owned(),
+            client,
+            launch: launch_after,
+            hot_reload: effective_hot_reload,
+            isolated_cli: false,
+            copy_only: false,
+            working_dir: extra
+                .and_then(|v| v.get("working_dir"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            terminal: extra
+                .and_then(|v| v.get("terminal"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            custom_command: extra
+                .and_then(|v| v.get("custom_command"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            client_path_override: extra
+                .and_then(|v| v.get("client_path"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+        let storage_for_gate = storage.clone();
+        let slot_for_gate = opts.account_id.clone();
+        antigravity::switch_account_with_stage_driver(
+            storage,
+            &opts,
+            move || check_antigravity_egress_gate(&storage_for_gate, Some(slot_for_gate.as_str())),
+            |client_kind, resolved_exe_path| {
+                let target = match client_kind {
+                    AntigravityClientKind::Ide => {
+                        agent_watch_core::processes::LaunchTarget::AntigravityIde
+                    }
+                    _ => agent_watch_core::processes::LaunchTarget::AntigravityDesktop,
+                };
+                let default_bundle = match client_kind {
+                    AntigravityClientKind::Ide => "/Applications/Antigravity IDE.app",
+                    _ => "/Applications/Antigravity.app",
+                };
+                if let Some(bundle_root) =
+                    antigravity::bundle_root_from_client_path(std::path::Path::new(
+                        resolved_exe_path,
+                    ))
+                    .filter(|b| b.to_str() != Some(default_bundle))
+                {
+                    desktop.select_target_source(target, &bundle_root)?;
+                } else {
+                    desktop.select_target(target)?;
+                }
+                let mut desktop_runtime = DesktopRuntime {
+                    desktop: &mut desktop,
+                    network: host.network.clone(),
+                    system: &mut host,
+                    storage: storage.clone(),
+                    started: Instant::now(),
+                    cli: None,
+                };
+                Controller::new(storage.clone())
+                    .launch_with_held_operation_lock(&mut desktop_runtime)
+            },
+            Some(driver),
+        )
     }
+}
+
+static CLAUDE_SWITCH_ADAPTER: ClaudeEngineSwitchAdapter = ClaudeEngineSwitchAdapter;
+static CHATGPT_SWITCH_ADAPTER: ChatGptEngineSwitchAdapter = ChatGptEngineSwitchAdapter;
+static ANTIGRAVITY_SWITCH_ADAPTER: AntigravityEngineSwitchAdapter = AntigravityEngineSwitchAdapter;
+
+static ENGINE_SWITCH_ADAPTERS: &[&'static dyn EngineSwitchAdapter] = &[
+    &CLAUDE_SWITCH_ADAPTER,
+    &CHATGPT_SWITCH_ADAPTER,
+    &ANTIGRAVITY_SWITCH_ADAPTER,
+];
+
+fn engine_switch_adapter_for(agent_id: &str) -> Result<&'static dyn EngineSwitchAdapter> {
+    ENGINE_SWITCH_ADAPTERS
+        .iter()
+        .copied()
+        .find(|a| a.agent_id() == agent_id)
+        .ok_or_else(|| {
+            CoreError::new(
+                "switch_adapter_not_registered",
+                &format!("产品 '{agent_id}' 尚未注册引擎切换适配器，拒绝回退至默认产品分支"),
+            )
+        })
 }
 
 #[cfg(test)]

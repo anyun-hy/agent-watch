@@ -176,7 +176,7 @@ pub fn proxy(raw: &Value) -> Option<Value> {
 pub fn process_rows(round: &ProcessRound, active: &[u32]) -> Vec<Value> {
     round.targets.iter().map(|p|{
     let kind=serde_json::to_value(p.kind).unwrap_or(json!("unknown"));let mut row=json!({"id":format!("{}|{}",p.identity.pid,p.identity.start_stamp),"pid":p.identity.pid,"started":p.identity.start_stamp,"kind":kind,"authorized":active.contains(&p.identity.pid),
-        "uid":p.identity.uid,"startSeconds":p.identity.start_seconds,"startMicroseconds":p.identity.start_microseconds});
+        "uid":p.identity.uid,"startSeconds":p.identity.start_seconds,"startMicroseconds":p.identity.start_microseconds,"executable":p.identity.executable});
     if let Some(found)=round.match_evidence.get(&p.identity.pid).filter(|found| found.identity.same_process(&p.identity)) {
         row["matchReason"]=json!(found.reason); row["matchRootReason"]=json!(found.root_reason); row["matchParent"]=json!(found.parent); row["matchRoot"]=json!(found.root);
     }
@@ -900,6 +900,17 @@ pub(crate) fn assemble_with_active(
     map.insert("proxyError".into(), Value::Null);
     map.insert("channelSupervision".into(), channel_supervision);
     map.insert("vpnSupervision".into(), vpn_supervision);
+    let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+    map.insert("catalogRevision".into(), json!(catalog.catalog_revision()));
+    map.insert(
+        "agents".into(),
+        build_dynamic_agents_snapshot(
+            store,
+            catalog,
+            map.get("processes").and_then(Value::as_array),
+            &map["channelSupervision"],
+        ),
+    );
     map.insert("backendVersion".into(), json!(VERSION));
     map.insert("monitoredApps".into(), json!(MONITORED));
     map.insert(
@@ -944,8 +955,122 @@ pub fn with_registration(mut snapshot: Value, registration: &Value) -> Value {
 }
 pub fn empty(store: &StateStore, at: f64, detail: &str) -> Value {
     let (events, event_error) = match events(store) { Ok(events) => (events, None), Err(_) => (Vec::new(), Some("事件日志不可读取")) };
-    json!({"capturedAt":at,"health":{"state":"unavailable","mode":"UNKNOWN","pid":Value::Null,"heartbeatAge":Value::Null,"started":"","detail":detail,"alerts":"未知"},
+    let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+    json!({"capturedAt":at,"catalogRevision":catalog.catalog_revision(),"agents":build_dynamic_agents_snapshot(store,catalog,None,&Value::Null),"health":{"state":"unavailable","mode":"UNKNOWN","pid":Value::Null,"heartbeatAge":Value::Null,"started":"","detail":detail,"alerts":"未知"},
     "installed":store.paths.watch().join("runtime/watch-engine").is_file(),"autoStart":false,"keepAlive":false,"hasBaseline":has_session_reference(store,at),"stderrBytes":0,"processes":[],"events":events,"eventError":event_error,"proxy":Value::Null,"proxyError":detail,"backendVersion":Value::Null,"monitoredApps":[],"logPath":store.paths.base().join("events.jsonl")})
+}
+
+pub fn build_dynamic_agents_snapshot(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    processes: Option<&Vec<Value>>,
+    channel_supervision: &Value,
+) -> Value {
+    use agent_watch_core::{
+        agent_registry::{AgentClientManifest, ClientRole},
+        processes::{Kind as ProcessKind, ProcessRole},
+    };
+
+    let client_matches_process_row = |client: &AgentClientManifest, row: &Value| -> bool {
+        if client.role == ClientRole::Web {
+            return false;
+        }
+        if let Some(cid) = row.get("clientId").or_else(|| row.get("client_id")).and_then(Value::as_str) {
+            return cid == client.client_id;
+        }
+        if let Ok(proc_kind) = serde_json::from_value::<ProcessKind>(row["kind"].clone()) {
+            if let Some(client_provider) = client.provider {
+                let role_matches = match client.role {
+                    ClientRole::Cli => proc_kind.role() == ProcessRole::Cli,
+                    ClientRole::Desktop | ClientRole::Ide => proc_kind.role() != ProcessRole::Cli,
+                    ClientRole::Web => false,
+                };
+                return proc_kind.provider() == client_provider && role_matches;
+            }
+        }
+        let exe = row
+            .get("executable")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !exe.is_empty() {
+            if let Some(cli_name) = client.cli_name.filter(|s| !s.is_empty()) {
+                if client.role == ClientRole::Cli {
+                    let fname = std::path::Path::new(exe)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("");
+                    if fname == cli_name {
+                        return true;
+                    }
+                }
+            }
+            if let Some(bundle_id) = client.bundle_id.filter(|s| !s.is_empty()) {
+                if row
+                    .get("bundleId")
+                    .or_else(|| row.get("bundle_id"))
+                    .and_then(Value::as_str)
+                    == Some(bundle_id)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    let mut agents_map = serde_json::Map::new();
+    for agent in catalog.agents() {
+        let mut clients_map = serde_json::Map::new();
+        for client in agent.clients {
+            let mut pids = Vec::new();
+            if let Some(proc_rows) = processes {
+                for row in proc_rows {
+                    if client_matches_process_row(client, row) {
+                        if let Some(pid) = row.get("pid").and_then(Value::as_u64) {
+                            if !pids.contains(&pid) {
+                                pids.push(pid);
+                            }
+                        }
+                    }
+                }
+            }
+            clients_map.insert(
+                client.client_id.to_owned(),
+                json!({
+                    "client_id": client.client_id,
+                    "role": client.role.as_str(),
+                    "role_label": client.role_label,
+                    "launch_target": client.launch_target.map(|t| t.as_str()),
+                    "running_pids": pids,
+                    "running": !pids.is_empty(),
+                }),
+            );
+        }
+        let idx_opt = if agent.supports_accounts() {
+            crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, agent.id).ok()
+        } else {
+            None
+        };
+        let fam_sup = channel_supervision
+            .get("families")
+            .and_then(|f| f.get(agent.policy_family_id()))
+            .cloned()
+            .unwrap_or(Value::Null);
+        agents_map.insert(
+            agent.id.to_owned(),
+            json!({
+                "agent_id": agent.id,
+                "display_name": agent.display_name,
+                "supports_accounts": agent.supports_accounts(),
+                "selected_slot": idx_opt.as_ref().and_then(|i| i.selected_slot.clone()),
+                "index_revision": idx_opt.as_ref().map(|i| i.revision),
+                "supervision": fam_sup,
+                "clients": Value::Object(clients_map),
+            }),
+        );
+    }
+    Value::Object(agents_map)
 }
 fn has_session_reference(store: &StateStore, at: f64) -> bool {
     crate::session_store::SessionStore::new(store.clone())
@@ -1237,7 +1362,7 @@ fn read_verified_snapshot<R: ReadRunner>(store: &StateStore, runner: &R) -> Resu
         return Ok((empty(store, at, "后台尚未提供Rust采样快照"), false));
     };
     let mut raw = strict_json(&bytes)?;
-    let schema_ok = raw["schema"] == 1;
+    let schema_ok = matches!(raw["schema"].as_u64(), Some(1 | 2));
     let producer: Identity = serde_json::from_value(raw["producer"].take())
         .map_err(|_| CoreError::new("invalid_snapshot_producer", "快照生产者身份无效"))?;
     let snapshot = &raw["snapshot"];

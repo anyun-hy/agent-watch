@@ -6,6 +6,7 @@ use agent_watch_core::{
     channel::BoundProcessToken,
     policy::PolicyCatalog,
     processes::{Kind, Lease, ProcessRole},
+    scheduler::ScheduledFeatureTask,
     session::Phase,
 };
 use agent_watch_system::{inspect_process_identity, list_descendant_pids};
@@ -95,7 +96,7 @@ impl Controller {
         }
         let _launch = self.storage.lock("launch", None)?;
         system.set_claude_slot_override(claude_slot);
-        let result = self.launch_observation_inner(system, None, claude_slot);
+        let result = self.launch_observation_inner(system, None, claude_slot, None);
         system.set_claude_slot_override(None);
         result
     }
@@ -108,6 +109,17 @@ impl Controller {
         slot: Slot,
         launch_after: bool,
     ) -> Result<Value> {
+        self.switch_chatgpt_account_with_stage_driver(system, slot, launch_after, None)
+    }
+
+    pub fn switch_chatgpt_account_with_stage_driver<S: DesktopSystem>(
+        &self,
+        system: &mut S,
+        slot: Slot,
+        launch_after: bool,
+        mut driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
+    ) -> Result<Value> {
+        use crate::account_engine::AccountTxStage;
         if !matches!(
             system.launch_target(),
             LaunchTarget::ChatgptDesktop | LaunchTarget::CodexDesktop
@@ -145,6 +157,9 @@ impl Controller {
             match roots.as_slice() {
                 [] => {}
                 [running] if matches!(running.kind, Kind::OpenaiMain | Kind::CodexMain) => {
+                    if let Some(driver) = driver.as_deref_mut() {
+                        driver.record_intent("quit_codex_desktop")?;
+                    }
                     system.quit_chatgpt_for_switch(running)?;
                     if !system.observation_roots()?.is_empty() || system.selected_desktop_tree_running()? {
                         return Err(CoreError::new(
@@ -174,12 +189,16 @@ impl Controller {
                     ),
                 ));
             }
-            let mut receipt =
-                crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(&self.storage, slot)?;
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.complete_stage(AccountTxStage::Quiesced, "codex_desktop_and_cli_stopped")?;
+            }
+            let mut receipt = crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files_with_stage_driver(
+                &self.storage, slot, driver,
+            )?;
             receipt["launched"] = json!(false);
             return Ok(receipt);
         }
-        self.launch_observation(system, Some(slot))
+        self.launch_observation_inner(system, Some(slot), None, driver)
     }
     fn require_launch_backend<S: DesktopSystem>(system: &mut S) -> Result<()> {
         if !system.backend_healthy()? {
@@ -196,20 +215,18 @@ impl Controller {
         audit: &Value,
         egress: &Value,
         now: f64,
-    ) -> Option<String> {
-        let family = PolicyCatalog::family_for(target.provider()).map(|f| f.id)?;
+    ) -> Result<Option<String>> {
+        let family = PolicyCatalog::family_for(target.provider()).map(|f| f.id)
+            .ok_or_else(|| CoreError::new("unknown_client", "启动目标未绑定后台通道"))?;
         let receipts = ReceiptStore {
             storage: self.storage.clone(),
         };
         let sessions = SessionStore::for_family(self.storage.clone(), family);
-        let prearmed = sessions
-            .prearm_launch_verified(&receipts, audit, egress, now)
-            .ok()
-            .flatten();
+        let prearmed = sessions.prearm_launch_verified(&receipts, audit, egress, now)?;
         if prearmed.is_some() {
             crate::native::notify_channel_update();
         }
-        prearmed
+        Ok(prearmed)
     }
     fn cancel_prearmed_launched_channel_session(
         &self,
@@ -322,6 +339,37 @@ impl Controller {
         crate::native::notify_channel_update();
     }
 
+    fn launch_execution_receipt(
+        &self, target: LaunchTarget, audit: &Value, process: &agent_watch_core::processes::Identity, now: f64,
+    ) -> Value {
+        let required: Vec<ScheduledFeatureTask> = serde_json::from_value(audit["launch_execution_contract"].clone()).unwrap_or_default();
+        let mut receipts = Vec::new();
+        if let Some(family) = PolicyCatalog::family_for(target.provider()).map(|spec| spec.id) {
+            let sessions = SessionStore::for_family(self.storage.clone(), family);
+            let session = sessions.load(now).ok().flatten().filter(|session| {
+                session.context_id == audit["context_id"].as_str().unwrap_or("")
+                    && SessionStore::channel_processes(session).ok().flatten().is_some_and(|tokens| {
+                        tokens.iter().any(|token| token.pid == process.pid && token.uid == process.uid
+                            && token.start_seconds == process.start_seconds
+                            && token.start_microseconds == process.start_microseconds)
+                    })
+            });
+            if let Some(session) = session {
+                receipts.push("daemon_admission_reservation".into());
+                if let Ok(config) = (ConfigStore { storage: self.storage.clone() }).load() {
+                    let frame = crate::channel_policy_status::read_frame(&self.storage);
+                    if crate::channel_policy_status::StatusFrame::new(&frame, &config, now)
+                        .has_launch_enforcement(family, &session.session_id, process)
+                    {
+                        receipts.push("pf_enforcement_receipt".into());
+                    }
+                }
+            }
+        }
+        let complete = !required.is_empty() && required.iter().all(|task| task.verify_service_receipts(&receipts).is_ok());
+        json!({"status": if complete { "verified" } else { "pending_verification" }, "receipts": receipts})
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn re_evaluate_launch_audit_for_target(
         &self,
@@ -334,6 +382,11 @@ impl Controller {
         passport: Option<&agent_watch_core::slot_passport::SlotEnvironmentPassport>,
         now: f64,
     ) -> Result<Option<Value>> {
+        if source_audit["grants_launch_permission"] != true
+            || source_audit["purpose"] != "launch_admission"
+        {
+            return Ok(None);
+        }
         let Some(local_raw) = live_local_override
             .or_else(|| source_audit.pointer("/display_facts/local"))
             .filter(|v| v.is_object())
@@ -504,6 +557,10 @@ impl Controller {
             target,
             |v| format!("{v:.0}"),
         )?;
+        output["purpose"] = source_audit["purpose"].clone();
+        output["grants_launch_permission"] = source_audit["grants_launch_permission"].clone();
+        output["observed_at"] = source_audit["observed_at"].clone();
+        output["expires_at"] = source_audit["expires_at"].clone();
         output["context_id"] = json!(context);
         output["observation_id"] = json!(uuid::Uuid::new_v4().to_string());
         if let Some(net_id) = source_audit.get("network_identity") {
@@ -741,7 +798,7 @@ impl Controller {
             }
         }
 
-        let (audit, current, now) = if let Some(reused) = reused_fast_path {
+        let ( audit, current, now) = if let Some(reused) = reused_fast_path {
             reused
         } else {
             let mut full = system.full_audit()?;
@@ -765,6 +822,7 @@ impl Controller {
             }
             (full, live_egress, eval_now)
         };
+        let mut audit = audit;
         let risk = ReceiptStore {
             storage: self.storage.clone(),
         }
@@ -774,24 +832,63 @@ impl Controller {
             now,
         );
         session::verify_launch(&audit, &current, &risk, now, target)?;
-        crate::slot_passport_store::verify_launch_slot_passport_gate(
-            &self.storage,
-            target,
-            explicit_slot,
-            &audit,
-            &current,
-        )?;
-        if check_active_slot_consistency
-            && matches!(
-                target,
-                agent_watch_core::processes::LaunchTarget::ClaudeDesktop
-                    | agent_watch_core::processes::LaunchTarget::ClaudeCli
-            )
-        {
-            crate::accounts::verify_claude_slot_desktop_cli_consistency(
+        let (resolved_slot, resolved_archive_id, verified_passport) =
+            crate::slot_passport_store::resolve_launch_slot_and_archive_strict(
                 &self.storage,
+                target,
                 explicit_slot,
             )?;
+        if let Some((ref base_cfg, _, _)) = loaded_cfg {
+            // Microkernel phase executor (§6.2–§6.4): executes all scheduled `LifecyclePhase::Launch`
+            // feature handlers in topological order (`process_discovery`, `account_switching`,
+            // `account_environment`, `host_environment_hygiene`, `routing_verification`, etc.),
+            // retiring duplicate ad-hoc passport & Claude CLI pair checks!
+            let switching_in_place = explicit_slot.is_some() && !target.cli();
+            let (phase_plan, phase_report) =
+                crate::account_engine::UnifiedSlotEngine::execute_launch_via_microkernel_scheduler(
+                    &self.storage,
+                    base_cfg,
+                    target,
+                    resolved_slot.as_deref().or(explicit_slot),
+                    resolved_archive_id.as_deref(),
+                    switching_in_place,
+                    check_active_slot_consistency,
+                    &audit,
+                    &current,
+                    now,
+                )?;
+            audit["scheduled_phase_tasks"] = json!(phase_plan.tasks.len());
+            audit["executed_phase_tasks"] = json!(phase_report.executed_task_count());
+            audit["deduplicated_fact_hits"] = json!(phase_report.deduplicated_fact_hits);
+            audit["catalog_revision"] = json!(phase_plan.catalog_revision);
+            audit["launch_execution_contract"] = json!(phase_plan.tasks.iter()
+                .filter(|task| !task.required_receipts.is_empty()).collect::<Vec<_>>());
+        } else {
+            return Err(CoreError::new("launch_policy_unavailable", "无法读取启动策略，已暂停启动裁决"));
+        }
+        if let Some(ref sl) = resolved_slot {
+            audit[crate::session_store::SESSION_BOUND_SLOT_KEY] = json!(sl);
+        }
+        if let Some(ref arc) = resolved_archive_id {
+            audit[crate::session_store::SESSION_BOUND_ARCHIVE_KEY] = json!(arc);
+        }
+        if let Some((_, client_spec)) =
+            agent_watch_core::agent_registry::try_manifest_for_target(target)
+        {
+            audit[crate::session_store::SESSION_BOUND_CLIENT_KEY] = json!(client_spec.client_id);
+            if let Some(dom) = client_spec.shared_data_domain {
+                audit[crate::session_store::SESSION_BOUND_DATA_DOMAIN_KEY] = json!(dom);
+            }
+        }
+        if let Some(ref pp) = verified_passport {
+            audit[crate::session_store::SESSION_BOUND_ENV_REV_KEY] =
+                json!(pp.environment_revision);
+            if let Some(ref city) = pp.bound_city {
+                audit["baseline_city"] = json!(city);
+            }
+            if let Some(ref asn) = pp.bound_asn {
+                audit["baseline_asn"] = json!(asn);
+            }
         }
         if !system.backend_healthy()? || !system.observation_owner()?.same_process(owner) {
             return Err(CoreError::new(
@@ -802,14 +899,16 @@ impl Controller {
         Ok((audit, current))
     }
     fn launch_observation<S: DesktopSystem>(&self, system: &mut S, requested: Option<Slot>) -> Result<Value> {
-        self.launch_observation_inner(system, requested, None)
+        self.launch_observation_inner(system, requested, None, None)
     }
     fn launch_observation_inner<S: DesktopSystem>(
         &self,
         system: &mut S,
         requested: Option<Slot>,
         claude_slot: Option<&str>,
+        mut driver: Option<&mut crate::account_engine::AccountTxStageDriver<'_>>,
     ) -> Result<Value> {
+        use crate::account_engine::AccountTxStage;
         // Collection is an independent launch requirement. A missing
         // heartbeat can rule out launch before scanning the full inventory.
         // Keep both target scans and the post-audit backend/owner recheck.
@@ -835,9 +934,8 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|st| st.active_slot.is_some())
                 || self.storage.paths.home.join(".codex/auth.json").is_file()
-                || Slot::ALL
-                    .into_iter()
-                    .any(|s| crate::accounts::chatgpt_bundle::has_saved_bundle(&self.storage, s)));
+                || !crate::accounts::chatgpt_bundle::discover_stored_chatgpt_slots(&self.storage)
+                    .is_empty());
         let active_bundle_slot = bundle_state
             .as_ref()
             .and_then(|st| st.active_slot.as_deref())
@@ -915,6 +1013,9 @@ impl Controller {
             if !matches!(before_quit.as_slice(), [same] if same.kind == running.kind && same.identity.same_process(&running.identity)) {
                 return Err(CoreError::new("target_identity_changed", "ChatGPT 实例已变化，请重新选择账号"));
             }
+            if let Some(driver) = driver.as_deref_mut() {
+                driver.record_intent("quit_codex_desktop")?;
+            }
             system.quit_chatgpt_for_switch(running)?;
             (audit, current_egress) =
                 self.observation_audit(system, &owner, explicit_slot_label)?;
@@ -941,12 +1042,18 @@ impl Controller {
                 ));
             }
         }
+        let mut fresh_login = false;
         if use_bundle_mode {
             if let Some(wanted) = requested {
-                let _ = crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files(
+                if let Some(driver) = driver.as_deref_mut() {
+                    driver.complete_stage(AccountTxStage::Quiesced, "codex_desktop_and_cli_stopped")?;
+                }
+                let applied = crate::accounts::chatgpt_bundle::switch_chatgpt_bundle_files_with_stage_driver(
                     &self.storage,
                     wanted,
+                    driver.as_deref_mut(),
                 )?;
+                fresh_login = applied["fresh_login"] == true;
             }
         }
         let profile = if use_bundle_mode {
@@ -956,9 +1063,12 @@ impl Controller {
             slot.map(|slot| Profile::prepare(&self.storage, slot))
                 .transpose()?
         };
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.record_launch_intent("launch_codex_desktop")?;
+        }
         crate::setup_progress::emit(crate::setup_progress::Phase::VerifyLaunchConditions);
         let prearmed_sid =
-            self.prearm_launched_channel_session(target, &audit, &current_egress, system.now());
+            self.prearm_launched_channel_session(target, &audit, &current_egress, system.now())?;
         let stage3_res: Result<Value> = (|| {
             let profile_pid = if let Some(profile) = &profile {
                 Some(system.open_chatgpt_profile(profile)?)
@@ -1017,17 +1127,19 @@ impl Controller {
                         ProcessRole::DesktopMain,
                         bind_now,
                     );
+                    let launch_execution = self.launch_execution_receipt(target, &audit, &root.identity, bind_now);
+                    if let Some(fields) = audit.as_object_mut() { fields.remove("launch_execution_contract"); }
                     let logging_error = self.record_launch(target, root.identity.pid, bind_now);
                     if let Some(slot) = slot {
                         chatgpt::record(&self.storage, slot, &root.identity)?;
                         if requested.is_some() {
                             return Ok(json!({"status":"ok","product":"chatgpt","account":slot,"current":slot,"selected":slot,"pid":root.identity.pid,
-                                "login_verified":false,"authorization_scope":"observation","logging_error":logging_error,
+                                "launched":true,"fresh_login":fresh_login,"login_verified":false,"authorization_scope":"observation","logging_error":logging_error,"launch_execution":launch_execution,
                                 "message":format!("已用槽位 {} 的资料打开 ChatGPT，联网状态以监管执行回执为准。", slot.label())}));
                         }
                     }
                     return Ok(
-                        json!({"status":"ok","target":target,"provider":root.kind.provider(),"authorization_scope":"observation","pid":root.identity.pid,"audit":audit,"logging_error":logging_error,
+                        json!({"status":"ok","target":target,"provider":root.kind.provider(),"authorization_scope":"observation","pid":root.identity.pid,"audit":audit,"logging_error":logging_error,"launch_execution":launch_execution,
                         "message":"已启动并登记目标进程，联网状态以监管执行回执为准"}),
                     );
                 }
@@ -1095,8 +1207,13 @@ impl Controller {
                 diagnostic,
             });
         }
-        let prearmed_cli_sid =
-            self.prearm_launched_channel_session(target, &cli_audit, &cli_egress, system.now());
+        let prearmed_cli_sid = match self.prearm_launched_channel_session(target, &cli_audit, &cli_egress, system.now()) {
+            Ok(session) => session,
+            Err(error) => {
+                let _ = lease.clear();
+                return Err(error);
+            }
+        };
         let mut child = match system.spawn_cli(args) {
             Ok(c) => c,
             Err(e) => {

@@ -66,7 +66,7 @@ pub fn classified_roots(round: &ProcessRound) -> impl Iterator<Item = &Target> {
 /// Returns currently running verified CLI / `app-server` root PIDs for `family` (`"claude"` or `"openai"`).
 /// Used by account switching to refuse mutating credentials on disk while a terminal CLI or
 /// background `codex app-server` is still actively sending requests.
-pub fn active_family_cli_pids<R: ReadRunner>(
+pub fn active_family_cli_pids<R: ReadRunner + ?Sized>(
     runner: &R,
     paths: &Paths,
     family: &str,
@@ -93,7 +93,13 @@ pub fn active_family_cli_pids<R: ReadRunner>(
     let family_of = |target: &Target| PolicyCatalog::family_for(target.kind.provider()).map(|f| f.id);
     let mut out = Vec::new();
     for target in classified_roots(&round) {
-        if family_of(target) != Some(family) || target.kind.role() != ProcessRole::Cli {
+        let role_matches = target.kind.role() == ProcessRole::Cli
+            || (include_managed_app_server
+                && matches!(
+                    target.kind.role(),
+                    ProcessRole::DesktopHelper | ProcessRole::Child
+                ));
+        if family_of(target) != Some(family) || !role_matches {
             continue;
         }
         if protected.contains(&target.identity.pid) {

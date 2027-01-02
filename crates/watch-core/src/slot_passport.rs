@@ -37,11 +37,30 @@ impl SlotIpPolicy {
     }
 }
 
+fn default_environment_mode() -> String {
+    "dedicated".into()
+}
+
+fn default_environment_revision() -> u64 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SlotEnvironmentPassport {
     pub schema: u32,
     pub product: String,
     pub slot: String,
+    /// Stable non-reusable `ArchiveId` (`arc-<uuid>`) owning this dedicated environment (§8.1, §8.3, T31).
+    /// When a slot letter is unbound and reused for a new account, the new `ArchiveId` never inherits
+    /// the retired archive's environment binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_id: Option<String>,
+    /// `"dedicated"` when bound to a specific environment, or `"follow_global"` when explicitly following global.
+    #[serde(default = "default_environment_mode")]
+    pub environment_mode: String,
+    /// Monotonic revision of this archive's environment binding (§4.6, §8.1).
+    #[serde(default = "default_environment_revision")]
+    pub environment_revision: u64,
     pub enabled: bool,
     #[serde(default)]
     pub ip_policy: SlotIpPolicy,
@@ -79,6 +98,35 @@ pub struct LiveSlotObservation {
     pub active_managed_node_id: Option<String>,
 }
 
+/// Canonical 5-state account environment verification verdict (Chapter 5, R40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentVerificationState {
+    /// Verified compliant with the bound dedicated environment.
+    #[default]
+    Passed,
+    /// Verified non-compliant (country, IP, city, ASN, hosting, node, or timezone mismatch).
+    Failed,
+    /// Dedicated environment is configured, but required live observation facts (IP/country/city/ASN) are missing.
+    Unknown,
+    /// Proven not applicable (no dedicated passport configured / follows global environment, or agent has no accounts).
+    NotApplicable,
+    /// Passport vault, archive index, or configuration could not be read or verified; fail closed and preserve original state.
+    Error,
+}
+
+impl EnvironmentVerificationState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+            Self::NotApplicable => "not_applicable",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotPassportBlocker {
     pub code: String,
@@ -92,6 +140,8 @@ pub struct SlotPassportBlocker {
 pub struct SlotPassportVerdict {
     pub configured: bool,
     pub passed: bool,
+    #[serde(default)]
+    pub state: EnvironmentVerificationState,
     pub ip_policy: String,
     pub subnet_note: Option<String>,
     pub blockers: Vec<SlotPassportBlocker>,
@@ -444,6 +494,7 @@ pub fn evaluate_slot_passport_with_siblings(
         return SlotPassportVerdict {
             configured: false,
             passed: true,
+            state: EnvironmentVerificationState::NotApplicable,
             ip_policy: passport.ip_policy.as_str().into(),
             subnet_note: None,
             blockers: Vec::new(),
@@ -532,22 +583,30 @@ pub fn evaluate_slot_passport_with_siblings(
                 }
             }
             SlotIpPolicy::SameIspCity => {
-                // Always verify ASN continuity (never skip when IP is unchanged)
+                // Always verify ASN continuity (distinguish missing ASN `Unknown` vs mismatched ASN `Failed`, R40)
                 if let Some(exp_asn) = normalize_asn(passport.bound_asn.as_deref()) {
-                    let cur_asn = normalize_asn(obs.egress_asn.as_deref());
-                    if cur_asn.as_deref() != Some(exp_asn.as_str()) {
-                        blockers.push(SlotPassportBlocker {
+                    match normalize_asn(obs.egress_asn.as_deref()) {
+                        None => blockers.push(SlotPassportBlocker {
+                            code: "slot_asn_unconfirmed".into(),
+                            field: "asn".into(),
+                            expected: exp_asn,
+                            observed: "未采样".into(),
+                            detail: format!(
+                                "尚未取得当前出口运营商 ASN（槽位 {} 要求验证固定宽带运营商），请先完成实时预检。",
+                                passport.slot
+                            ),
+                        }),
+                        Some(cur_asn) if cur_asn != exp_asn => blockers.push(SlotPassportBlocker {
                             code: "slot_asn_changed".into(),
                             field: "asn".into(),
                             expected: exp_asn.clone(),
-                            observed: cur_asn.clone().unwrap_or_else(|| "未识别 ASN".into()),
+                            observed: cur_asn.clone(),
                             detail: format!(
                                 "宽带运营商变化阻断：槽位 {} 绑定运营商为 {}，当前为 {}（真实家庭重拨不会跨运营商）。",
-                                passport.slot,
-                                exp_asn,
-                                cur_asn.unwrap_or_else(|| "未识别".into())
+                                passport.slot, exp_asn, cur_asn
                             ),
-                        });
+                        }),
+                        _ => {}
                     }
                 }
                 // Always verify canonical City continuity (never skip city verification!)
@@ -673,6 +732,21 @@ pub fn evaluate_slot_passport_with_siblings(
     }
 
     let passed = blockers.is_empty();
+    let state = if passed {
+        EnvironmentVerificationState::Passed
+    } else if blockers.iter().all(|b| {
+        matches!(
+            b.code.as_str(),
+            "slot_country_unconfirmed"
+                | "slot_ip_unconfirmed"
+                | "slot_city_unconfirmed"
+                | "slot_asn_unconfirmed"
+        )
+    }) {
+        EnvironmentVerificationState::Unknown
+    } else {
+        EnvironmentVerificationState::Failed
+    };
     let summary = if passed {
         format!(
             "槽位 {} 专属环境核验通过（{} · {}）",
@@ -687,6 +761,7 @@ pub fn evaluate_slot_passport_with_siblings(
     SlotPassportVerdict {
         configured: true,
         passed,
+        state,
         ip_policy: passport.ip_policy.as_str().into(),
         subnet_note,
         blockers,
@@ -700,9 +775,12 @@ mod tests {
 
     fn sample_jp_passport(slot: &str, policy: SlotIpPolicy) -> SlotEnvironmentPassport {
         SlotEnvironmentPassport {
-            schema: 1,
+            schema: 2,
             product: "claude".into(),
             slot: slot.into(),
+            archive_id: Some(format!("arc-test-{slot}")),
+            environment_mode: "dedicated".into(),
+            environment_revision: 1,
             enabled: true,
             ip_policy: policy,
             bound_ip: Some("106.154.12.34".into()),

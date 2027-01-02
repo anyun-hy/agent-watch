@@ -582,7 +582,22 @@ fn read_package_json_version(path: &Path) -> Option<String> {
 
 fn managed_embedded_cli_roots(store: &StateStore) -> Vec<PathBuf> {
     let mut roots = vec![store.paths.active().join("claude-code")];
-    for slot in ["A", "B", "C", "D"] {
+    let mut slots: std::collections::BTreeSet<String> = ["A", "B", "C", "D"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(store.paths.accounts()) {
+        for entry in entries.flatten() {
+            if let Some(s) = entry
+                .file_name()
+                .to_str()
+                .and_then(agent_watch_core::account::canonical_account_slot)
+            {
+                slots.insert(s.to_owned());
+            }
+        }
+    }
+    for slot in slots {
         roots.push(store.paths.accounts().join(format!("{slot}/profile/claude-code")));
         roots.push(store.paths.accounts().join(format!("{slot}/claude-code")));
     }

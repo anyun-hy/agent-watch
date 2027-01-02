@@ -87,6 +87,47 @@ fn optional_bounded_input(limit: usize) -> Option<Value> {
     }
     agent_watch_runtime::storage::strict_json(&data).ok()
 }
+fn parse_sync_identity_expectation(
+    input: &Value,
+) -> Result<agent_watch_core::conversation_sync::SyncIdentityExpectation> {
+    let text = |field: &str| {
+        input[field].as_str().filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| CoreError::new("missing_sync_identity", &format!("请求缺少 {field}")))
+    };
+    let revision = |field: &str| {
+        input[field].as_u64().filter(|value| *value > 0)
+            .ok_or_else(|| CoreError::new("missing_sync_identity", &format!("请求缺少有效 {field}")))
+    };
+    Ok(agent_watch_core::conversation_sync::SyncIdentityExpectation {
+        source_archive_id: text("source_archive_id")?,
+        source_archive_revision: revision("source_archive_revision")?,
+        source_data_domain: text("source_data_domain")?,
+        target_archive_id: text("target_archive_id")?,
+        target_archive_revision: revision("target_archive_revision")?,
+        target_data_domain: text("target_data_domain")?,
+        expected_relation_revision: input["expected_revision"].as_u64().ok_or_else(|| {
+            CoreError::new("missing_expected_revision", "请求必须携带关系修订，首次创建修订为 0")
+        })?,
+        expected_policy_epoch: input["expected_policy_epoch"].as_u64().ok_or_else(|| {
+            CoreError::new("missing_policy_epoch", "请求必须携带所见的同步权限代次")
+        })?,
+    })
+}
+
+fn parse_conversation_ids(input: &Value, key: &str, optional: bool) -> Result<Vec<String>> {
+    let Some(value) = input.get(key) else {
+        return if optional { Ok(Vec::new()) } else {
+            Err(CoreError::new("missing_conversation_selection", &format!("请求必须携带 {key}")))
+        };
+    };
+    let invalid = || CoreError::new("invalid_conversation_selection", &format!("请求字段 {key} 必须是有效会话标识数组"));
+    value.as_array().ok_or_else(invalid)?.iter()
+        .map(|id| id.as_str().filter(|id| !id.trim().is_empty() && id.len() <= 256)
+            .map(str::to_owned).ok_or_else(invalid))
+        .collect()
+}
+
 fn export_new(path: &Path, data: &[u8]) -> Result<()> {
     static EXPORT_TEMPORARY_ID: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(1);
@@ -192,7 +233,7 @@ fn maybe_reexec_pinned_runtime(
 
 fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Result<Option<Value>> {
     use agent_watch_runtime::{
-        accounts::AccountStore, config_store::ConfigStore, events::EventStore, storage::StateStore,
+        config_store::ConfigStore, events::EventStore, storage::StateStore,
     };
     let storage = StateStore::new(paths);
     let config = ConfigStore {
@@ -203,6 +244,62 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
         ("config", Some("enabled")) => Ok(Some(
             json!({"status":"ok","enabled":config.load()?.enabled}),
         )),
+        ("config", Some("matrix")) => {
+            let projection = config.query_policy_matrix(
+                request.value("agent"),
+                request.value("policy"),
+            )?;
+            Ok(Some(json!({
+                "status": "ok",
+                "matrix": projection,
+                "grants_launch_permission": false
+            })))
+        }
+        ("config", Some("preview-cells")) => {
+            let raw = bounded_input(request.input_limit())?;
+            let edit_req: agent_watch_core::config::PolicyEditRequest =
+                serde_json::from_value(raw).map_err(|err| {
+                    CoreError::new("invalid_policy_proposal", &format!("矩阵编辑预览请求格式无效: {err}"))
+                })?;
+            let preview = config.preview_policy_changes(&edit_req)?;
+            Ok(Some(json!({
+                "status": "ok",
+                "preview": preview,
+                "effective": false,
+                "grants_launch_permission": false
+            })))
+        }
+        ("config", Some("apply-cells")) => {
+            request.require_apply()?;
+            let raw = bounded_input(request.input_limit())?;
+            let commit_req: agent_watch_core::config::PolicyEditCommitRequest =
+                serde_json::from_value(raw).map_err(|err| {
+                    CoreError::new("invalid_policy_commit", &format!("矩阵编辑提交请求格式无效: {err}"))
+                })?;
+            let (saved, receipt) = config.apply_policy_changes(&commit_req)?;
+            if !receipt.noop {
+                agent_watch_runtime::native::notify_channel_update();
+            }
+            let projection = saved.query_policy_matrix(
+                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+                None,
+                None,
+            )?;
+            Ok(Some(json!({
+                "status": "ok",
+                "config": saved.value()?,
+                "policy_matrix": projection,
+                "receipt": receipt,
+                "policy_sync_state": if receipt.noop { "applied" } else { "pending_apply" },
+                "effective": false,
+                "grants_launch_permission": false,
+                "message": if receipt.noop {
+                    "交叉点无变化，未产生重复配置写入"
+                } else {
+                    "矩阵策略已原子保存（仅重评实际依赖的产品列）"
+                }
+            })))
+        }
         ("config", Some("set")) => {
             request.require_apply()?;
             let saved = config.save_with_force_confirmation(
@@ -210,9 +307,15 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 request.value("confirm-force"),
             )?;
             agent_watch_runtime::native::notify_channel_update();
+            let projection = saved.query_policy_matrix(
+                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+                None,
+                None,
+            )?;
             Ok(Some(json!({
                 "status": "ok",
                 "config": saved.value()?,
+                "policy_matrix": projection,
                 "policy_sync_state": "pending_apply",
                 "effective": false,
                 "message": "配置已保存（待执行器确认生效）"
@@ -255,9 +358,15 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                     .map_err(|_| CoreError::new("invalid_config", "VPN 监督预期格式无效"))?;
             let saved = config.save_vpn_expectation(expectation, true)?;
             agent_watch_runtime::native::notify_channel_update();
+            let projection = saved.query_policy_matrix(
+                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+                None,
+                None,
+            )?;
             Ok(Some(json!({
                 "status": "ok",
                 "config": saved.value()?,
+                "policy_matrix": projection,
                 "vpn_expectation": saved.vpn_expectation,
                 "policy_sync_state": "pending_apply",
                 "effective": false,
@@ -278,107 +387,142 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             request.require_apply()?;
             agent_watch_runtime::network_client::clear_ipapi_key(&storage).map(Some)
         }
-        ("account", Some("identity")) if request.value("product") == Some("chatgpt") =>
-            agent_watch_runtime::accounts::chatgpt::identity::read(&storage, runtime::runner()?.as_ref()).map(Some),
-        ("account", Some("identity")) if request.value("product").unwrap_or("claude") == "claude" =>
-            AccountStore::new(storage, ReadOnlyAccounts).read_identity().map(Some),
-        ("account", Some("save")) if request.value("product") == Some("antigravity") => {
-            request.require_apply()?;
-            let input = optional_bounded_input(65536);
-            agent_watch_runtime::accounts::antigravity::save_or_update(
-                &storage,
-                request.target.as_deref(),
-                input.as_ref(),
-            )
-            .map(Some)
-        }
-        ("account", Some("save")) if request.value("product") == Some("chatgpt") => {
-            use agent_watch_runtime::accounts::chatgpt;
-            request.require_apply()?;
-            let input = bounded_input(131_072)?;
-            let slot = chatgpt::Slot::parse(request.target.as_deref())?;
-            if let Some(raw_json) = input
-                .get("raw_auth_json")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let fallback_email = input
-                    .get("email")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                agent_watch_runtime::accounts::chatgpt_bundle::import_chatgpt_auth_json(
+        ("account", Some("prepare-confirm")) => {
+            let product = request.resolved_account_agent_id()?;
+            let runner = runtime::runner()?;
+            let action_str = request.value("action").unwrap_or("unbind_archive");
+            let scope_str = request.value("scope").unwrap_or(match action_str {
+                "unbind_and_purge_live" => "archive_and_verified_live",
+                "clear_unassigned_live" => "unassigned_live_only",
+                "reset_cli" => "cli_auth_only",
+                "overwrite_archive" => "archive_overwrite",
+                "cleanup_environment" => "slot_environment_only",
+                _ => "archive_only",
+            });
+            let conf =
+                agent_watch_runtime::account_engine::UnifiedSlotEngine::prepare_destructive_confirmation(
                     &storage,
-                    slot,
-                    raw_json,
-                    fallback_email,
-                )
-                .map(Some)
-            } else {
-                let token = input["source_token"].as_str().unwrap_or("");
-                chatgpt::save(&storage, runtime::runner()?.as_ref(), slot, token).map(Some)
+                    runner.as_ref(),
+                    product,
+                    request.target.as_deref(),
+                    action_str,
+                    scope_str,
+                )?;
+            let mut out = serde_json::to_value(&conf).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("status".into(), json!("ok"));
+                obj.insert("grants_launch_permission".into(), json!(false));
             }
+            Ok(Some(out))
         }
-        ("account", Some("current")) if request.value("product").unwrap_or("claude") == "claude" =>
-            AccountStore::new(storage, ReadOnlyAccounts).current_source().map(Some),
-        ("account", Some("save")) if request.value("product").unwrap_or("claude") == "claude" => {
-            request.require_apply()?;
-            let input = serde_json::from_value(bounded_input(4096)?)
-                .map_err(|_| CoreError::new("invalid_account_source", "请重新读取当前 Claude 账号"))?;
-            AccountStore::new(storage, ReadOnlyAccounts)
-                .save_current(request.target.as_deref().unwrap_or(""), &input).map(Some)
-        }
-        ("account", Some("unbind")) if request.value("product") == Some("antigravity") => {
-            request.require_apply()?;
-            agent_watch_runtime::accounts::antigravity::unbind_account(
+        ("account", Some("identity")) => {
+            let product = request.resolved_account_agent_id()?;
+            let runner = runtime::runner()?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::read_identity(
                 &storage,
-                request.target.as_deref().unwrap_or(""),
+                runner.as_ref(),
+                product,
             )
             .map(Some)
         }
-        ("account", Some("unbind")) if request.value("product") == Some("chatgpt") => {
-            use agent_watch_runtime::accounts::chatgpt;
+        ("account", Some("save")) => {
             request.require_apply()?;
-            let slot = chatgpt::Slot::parse(request.target.as_deref())?;
-            chatgpt::unbind(&storage, slot).map(Some)
+            let product = request.resolved_account_agent_id()?;
+            let runner = runtime::runner()?;
+            let input_opt = optional_bounded_input(131_072);
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::save_slot_via_adapter(
+                &storage,
+                runner.as_ref(),
+                product,
+                request.target.as_deref(),
+                input_opt.as_ref(),
+            )
+            .map(Some)
+        }
+        ("account", Some("current")) => {
+            let product = request.resolved_account_agent_id()?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::read_current_source(
+                &storage, product,
+            )
+            .map(Some)
         }
         ("account", Some("unbind")) => {
             request.require_apply()?;
+            let product = request.resolved_account_agent_id()?;
             let slot = request.target.as_deref().unwrap_or("");
-            AccountStore::new(storage, ReadOnlyAccounts)
-                .unbind_slot(slot)
-                .map(Some)
-        }
-        ("account", Some("status")) if request.value("product") == Some("antigravity") => {
-            agent_watch_runtime::accounts::antigravity::status_with_options(
+            let runner = runtime::runner()?;
+            let raw_conf = bounded_input(8192).map_err(|_| {
+                CoreError::new(
+                    "missing_destructive_confirmation",
+                    "解绑或删除账号归档必须提交确认绑定的 DestructiveAccountConfirmation JSON（请先调用 prepare-confirm）",
+                )
+            })?;
+            let confirm: agent_watch_runtime::account_engine::DestructiveAccountConfirmation =
+                serde_json::from_value(raw_conf).map_err(|_| {
+                    CoreError::new(
+                        "invalid_destructive_confirmation",
+                        "解绑确认数据结构格式无效",
+                    )
+                })?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::unbind_slot_with_confirmation(
                 &storage,
+                runner.as_ref(),
+                product,
+                slot,
+                request.flag("purge-live"),
+                &confirm,
+            )
+            .map(Some)
+        }
+        ("account", Some("clear-live")) => {
+            request.require_apply()?;
+            let product = request.resolved_account_agent_id()?;
+            let runner = runtime::runner()?;
+            let raw_conf = bounded_input(8192).map_err(|_| {
+                CoreError::new(
+                    "missing_destructive_confirmation",
+                    "清除未归槽活动登录必须提交确认绑定的 DestructiveAccountConfirmation JSON",
+                )
+            })?;
+            let confirm: agent_watch_runtime::account_engine::DestructiveAccountConfirmation =
+                serde_json::from_value(raw_conf).map_err(|_| {
+                    CoreError::new(
+                        "invalid_destructive_confirmation",
+                        "未归槽登录清理确认数据结构格式无效",
+                    )
+                })?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::clear_unassigned_live_login_with_confirmation(
+                &storage,
+                runner.as_ref(),
+                product,
+                &confirm,
+            )
+            .map(Some)
+        }
+        ("account", Some("status")) => {
+            let product = request.resolved_account_agent_id()?;
+            let runner = runtime::runner()?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::status(
+                &storage,
+                runner.as_ref(),
+                product,
                 request.flag("online"),
             )
             .map(Some)
         }
-        ("account", Some("status")) if request.value("product") == Some("chatgpt") =>
-            agent_watch_runtime::accounts::chatgpt::status_with_login(&storage, runtime::runner()?.as_ref()).map(Some),
-        ("account", Some("status")) => Ok(Some(
-            AccountStore::new(storage, ReadOnlyAccounts)
-                .status()?
-                .value(),
-        )),
-        ("account", Some("check")) if request.value("product") == Some("antigravity") => {
-            agent_watch_runtime::accounts::antigravity::check_health(&storage).map(Some)
-        }
         ("account", Some("check")) => {
-            let product = request.value("product").unwrap_or("claude");
-            agent_watch_runtime::accounts::chatgpt_bundle::check_product_health(
+            let product = request.resolved_account_agent_id()?;
+            let runner = runtime::runner()?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::check_health(
                 &storage,
-                runtime::runner()?.as_ref(),
+                runner.as_ref(),
                 product,
             )
             .map(Some)
         }
         ("account", Some("bind-env")) => {
             request.require_apply()?;
-            let product = request.value("product").unwrap_or("claude");
+            let product = request.resolved_account_agent_id()?;
             let slot = request.target.as_deref().unwrap_or("");
             let input = bounded_input(8192)?;
             agent_watch_runtime::slot_passport_store::bind_slot_passport(
@@ -388,13 +532,33 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
         }
         ("account", Some("unbind-env")) => {
             request.require_apply()?;
-            let product = request.value("product").unwrap_or("claude");
+            let product = request.resolved_account_agent_id()?;
             let slot = request.target.as_deref().unwrap_or("");
-            agent_watch_runtime::slot_passport_store::unbind_slot_passport(&storage, product, slot)
-                .map(Some)
+            let runner = runtime::runner()?;
+            let raw_conf = bounded_input(8192).map_err(|_| {
+                CoreError::new(
+                    "missing_destructive_confirmation",
+                    "解绑独立账号环境必须提交确认绑定的 DestructiveAccountConfirmation JSON",
+                )
+            })?;
+            let confirm: agent_watch_runtime::account_engine::DestructiveAccountConfirmation =
+                serde_json::from_value(raw_conf).map_err(|_| {
+                    CoreError::new(
+                        "invalid_destructive_confirmation",
+                        "独立环境解绑确认数据结构格式无效",
+                    )
+                })?;
+            agent_watch_runtime::account_engine::UnifiedSlotEngine::unbind_slot_environment_with_confirmation(
+                &storage,
+                runner.as_ref(),
+                product,
+                slot,
+                &confirm,
+            )
+            .map(Some)
         }
         ("account", Some("check-slot")) => {
-            let product = request.value("product").unwrap_or("claude");
+            let product = request.resolved_account_agent_id()?;
             let slot = request.target.as_deref().unwrap_or("");
             let extra = optional_bounded_input(8192);
             agent_watch_runtime::slot_passport_store::check_slot_passport(
@@ -405,8 +569,329 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
             )
             .map(Some)
         }
+        ("conversation", Some("list")) => {
+            let product = request.value("product").unwrap_or("");
+            let slot = request.value("slot").unwrap_or("");
+            agent_watch_runtime::conversation_sync::list_slot_conversations(&storage, product, slot)
+                .map(Some)
+        }
+        ("conversation", Some("auth-show")) => {
+            let product = request.value("product").unwrap_or("");
+            agent_watch_runtime::conversation_sync::query_sync_authorization(
+                &storage,
+                product,
+                request.value("from"),
+                request.value("to"),
+            )
+            .map(Some)
+        }
+        ("conversation", Some("history")) => {
+            let product = request.value("product").unwrap_or("");
+            agent_watch_runtime::conversation_sync::query_sync_history(&storage, product).map(Some)
+        }
+        ("conversation", Some("auth-preview")) => {
+            let product = request.value("product").unwrap_or("");
+            let from = request.value("from").unwrap_or("");
+            let to = request.value("to").unwrap_or("");
+            let input = bounded_input(131_072)?;
+            let enabled = input.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let allow_manual = input
+                .get("allow_manual_sync")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let auto_after_switch = input
+                .get("auto_sync_after_switch")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let parse_ids = |key: &str| -> Vec<String> {
+                input
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            // R31: Strictly separate manual and auto scopes — NEVER copy `manual_ids` into `auto_ids` when empty!
+            let manual_ids = parse_ids("manual_conversation_ids");
+            let auto_ids = parse_ids("auto_conversation_ids");
+            agent_watch_runtime::conversation_sync::preview_sync_authorization_change(
+                &storage,
+                product,
+                from,
+                to,
+                enabled,
+                allow_manual,
+                auto_after_switch,
+                &manual_ids,
+                &auto_ids,
+            )
+            .map(Some)
+        }
+        ("conversation", Some("auth-save")) => {
+            request.require_apply()?;
+            let product = request.value("product").unwrap_or("");
+            let from = request.value("from").unwrap_or("");
+            let to = request.value("to").unwrap_or("");
+            let input = bounded_input(131_072)?;
+            let boolean = |key: &str| input[key].as_bool().ok_or_else(|| {
+                CoreError::new("invalid_sync_authorization", &format!("请求必须明确选择 {key}"))
+            });
+            let enabled = boolean("enabled")?;
+            let allow_manual = boolean("allow_manual_sync")?;
+            let auto_after_switch = boolean("auto_sync_after_switch")?;
+            let expected_revision = input
+                .get("expected_revision")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "missing_expected_revision",
+                        "保存会话同步授权必须显式提供 expected_revision（新建授权请传 0）",
+                    )
+                })?;
+            let manual_ids = parse_conversation_ids(&input, "manual_conversation_ids", false)?;
+            let auto_ids = parse_conversation_ids(&input, "auto_conversation_ids", false)?;
+            let identity_exp = parse_sync_identity_expectation(&input)?;
+            agent_watch_runtime::conversation_sync::save_sync_authorization_with_identity(
+                &storage,
+                product,
+                from,
+                to,
+                enabled,
+                allow_manual,
+                auto_after_switch,
+                &manual_ids,
+                &auto_ids,
+                expected_revision,
+                Some(&identity_exp),
+            )
+            .map(Some)
+        }
+        ("conversation", Some("auth-revoke")) => {
+            request.require_apply()?;
+            let product = request.value("product").unwrap_or("");
+            let from = request.value("from").unwrap_or("");
+            let to = request.value("to").unwrap_or("");
+            let input = bounded_input(65_536)?;
+            let identity_exp = parse_sync_identity_expectation(&input)?;
+            let expected_revision = Some(identity_exp.expected_relation_revision);
+            let ids = parse_conversation_ids(&input, "conversation_ids", true)?;
+            agent_watch_runtime::conversation_sync::revoke_sync_authorization_with_identity(
+                &storage,
+                product,
+                from,
+                to,
+                &ids,
+                expected_revision,
+                Some(&identity_exp),
+            )
+            .map(Some)
+        }
+        ("conversation", Some("preview-sync")) => {
+            let product = request.value("product").unwrap_or("");
+            let from = request.value("from").unwrap_or("");
+            let to = request.value("to").unwrap_or("");
+            let input = bounded_input(131_072)?;
+            let ids = parse_conversation_ids(&input, "conversation_ids", false)?;
+            let allow_degraded = input
+                .get("allow_degraded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            agent_watch_runtime::conversation_sync::preview_cross_account_sync(
+                &storage,
+                product,
+                from,
+                to,
+                &ids,
+                allow_degraded,
+            )
+            .map(Some)
+        }
+        ("conversation", Some("preview-one-shot")) => {
+            let product = request.value("product").unwrap_or("");
+            let from = request.value("from").unwrap_or("");
+            let to = request.value("to").unwrap_or("");
+            let input = bounded_input(131_072)?;
+            let op_id = input
+                .get("operation_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ids = parse_conversation_ids(&input, "conversation_ids", false)?;
+            let allow_degraded = input
+                .get("allow_degraded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let identity_exp = parse_sync_identity_expectation(&input)?;
+            agent_watch_runtime::conversation_sync::preview_one_shot_sync_grant(
+                &storage,
+                product,
+                op_id,
+                from,
+                to,
+                &ids,
+                allow_degraded,
+                Some(&identity_exp),
+            )
+            .map(Some)
+        }
+        ("conversation", Some("sync")) => {
+            request.require_apply()?;
+            let product = request.value("product").unwrap_or("");
+            let from = request.value("from").unwrap_or("");
+            let to = request.value("to").unwrap_or("");
+            let input = bounded_input(131_072)?;
+            let op_id = input
+                .get("operation_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ids = parse_conversation_ids(&input, "conversation_ids", false)?;
+            let allow_degraded = input
+                .get("allow_degraded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // R32: Reject retired bare boolean `one_shot_confirmed` without a previewed `one_shot_grant_id`!
+            let grant_id = input
+                .get("one_shot_grant_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if input.get("one_shot_confirmed").and_then(Value::as_bool) == Some(true)
+                && grant_id.is_none()
+            {
+                return Err(CoreError::new(
+                    "one_shot_boolean_bypass_retired",
+                    "禁止仅凭 one_shot_confirmed=true 布尔值跳过授权校验，请先调用 preview-one-shot 生成绑定范围的一次性确认令牌",
+                ));
+            }
+            let identity_exp = parse_sync_identity_expectation(&input)?;
+            if let Some(gid) = grant_id {
+                agent_watch_runtime::conversation_sync::execute_one_shot_sync_with_grant(
+                    &storage,
+                    product,
+                    op_id,
+                    from,
+                    to,
+                    &ids,
+                    allow_degraded,
+                    gid,
+                    Some(&identity_exp),
+                )
+                .map(Some)
+            } else {
+                agent_watch_runtime::conversation_sync::execute_cross_account_sync_with_identity(
+                    &storage,
+                    product,
+                    op_id,
+                    from,
+                    to,
+                    &ids,
+                    allow_degraded,
+                    Some(&identity_exp),
+                )
+                .map(Some)
+            }
+        }
+        ("conversation", Some("export")) => {
+            request.require_apply()?;
+            let product = request.value("product").unwrap_or("");
+            let slot = request.value("slot").unwrap_or("");
+            let file_path = std::path::PathBuf::from(request.value("file").unwrap_or(""));
+            let input = bounded_input(131_072)?;
+            let ids = parse_conversation_ids(&input, "conversation_ids", false)?;
+            let src_arc = input["source_archive_id"]
+                .as_str()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "missing_export_source_expectation",
+                        "导出请求缺少所见的来源归档身份 source_archive_id",
+                    )
+                })?;
+            let src_rev = input["source_archive_revision"]
+                .as_u64()
+                .filter(|&v| v > 0)
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "missing_export_source_expectation",
+                        "导出请求缺少所见的来源归档修订 source_archive_revision",
+                    )
+                })?;
+            let src_dom = input["source_data_domain"]
+                .as_str()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| {
+                    CoreError::new(
+                        "missing_export_source_expectation",
+                        "导出请求缺少所见的来源资料域 source_data_domain",
+                    )
+                })?;
+            let expected_record_digests: std::collections::BTreeMap<String, String> = input
+                .get("expected_record_digests")
+                .and_then(Value::as_object)
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let allow_overwrite = input["allow_overwrite"].as_bool().unwrap_or(false);
+            let exp = agent_watch_core::conversation_sync::ConversationExportSourceExpectation {
+                source_archive_id: src_arc.to_owned(),
+                source_archive_revision: src_rev,
+                source_data_domain: src_dom.to_owned(),
+                expected_record_digests,
+                allow_overwrite,
+            };
+            agent_watch_runtime::conversation_sync::export_conversations_to_file_with_expectation(
+                &storage,
+                product,
+                slot,
+                &ids,
+                &file_path,
+                Some(&exp),
+            )
+            .map(Some)
+        }
+        ("conversation", Some(action @ ("preview-import" | "import"))) => {
+            if action == "import" { request.require_apply()?; }
+            let product = request.value("product").unwrap_or("");
+            let slot = request.value("slot").unwrap_or("");
+            let file_path = std::path::PathBuf::from(request.value("file").unwrap_or(""));
+            let input = bounded_input(65_536)?;
+            let op_id = input["operation_id"].as_str().filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| CoreError::new("invalid_operation_id", "导入请求缺少 operation_id"))?;
+            let allow_degraded = input["allow_degraded"].as_bool().unwrap_or(false);
+            let exp_arc = input["target_archive_id"].as_str().filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| CoreError::new("missing_sync_identity", "导入请求缺少目标归档"))?;
+            let exp_rev = input["target_archive_revision"].as_u64().filter(|value| *value > 0)
+                .ok_or_else(|| CoreError::new("missing_sync_identity", "导入请求缺少目标归档修订"))?;
+            let domain = input["target_data_domain"].as_str().filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| CoreError::new("missing_sync_identity", "导入请求缺少目标资料域"))?;
+            let epoch = input["expected_policy_epoch"].as_u64()
+                .ok_or_else(|| CoreError::new("missing_policy_epoch", "导入请求缺少权限代次"))?;
+            let preview_id = if action == "import" {
+                Some(input["preview_id"].as_str().filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| CoreError::new("missing_import_preview", "导入前必须确认文件预览"))?)
+            } else { None };
+            agent_watch_runtime::conversation_sync::import_conversations_with_target_identity(
+                &storage,
+                product,
+                slot,
+                &file_path,
+                op_id,
+                allow_degraded,
+                agent_watch_runtime::conversation_sync::ConversationImportTarget {
+                    archive_id: exp_arc, archive_revision: exp_rev, data_domain: domain, policy_epoch: epoch,
+                },
+                preview_id,
+            )
+            .map(Some)
+        }
         ("account", Some("prune-cli")) => {
-            let product = request.value("product").unwrap_or("claude");
+            let product = request.resolved_account_agent_id()?;
             let apply = request.flag("apply");
             agent_watch_runtime::ai_versions::prune_product_cli_checked(
                 &storage,
@@ -421,27 +906,15 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                             "当前进程扫描结果不完整，已拒绝清理旧版 CLI；请稍后重试",
                         ));
                     }
-                    Ok(round.targets.iter().any(|t| {
-                        if product == "chatgpt" {
-                            matches!(
-                                t.kind,
-                                agent_watch_core::processes::Kind::OpenaiMain
-                                    | agent_watch_core::processes::Kind::OpenaiHelper
-                                    | agent_watch_core::processes::Kind::ChatgptMain
-                                    | agent_watch_core::processes::Kind::ChatgptHelper
-                                    | agent_watch_core::processes::Kind::CodexMain
-                                    | agent_watch_core::processes::Kind::CodexHelper
-                                    | agent_watch_core::processes::Kind::CodexCli
-                            )
-                        } else {
-                            matches!(
-                                t.kind,
-                                agent_watch_core::processes::Kind::ClaudeMain
-                                    | agent_watch_core::processes::Kind::ClaudeHelper
-                                    | agent_watch_core::processes::Kind::ClaudeCode
-                            )
-                        }
-                    }))
+                    let provider_belongs_to_product = |provider| {
+                        agent_watch_core::agent_registry::AGENT_MANIFESTS
+                            .iter()
+                            .any(|m| m.id == product && m.providers.contains(&provider))
+                    };
+                    Ok(round
+                        .targets
+                        .iter()
+                        .any(|t| provider_belongs_to_product(t.kind.provider())))
                 },
             )
             .map(Some)

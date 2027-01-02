@@ -924,6 +924,8 @@ impl AuditStore {
         // environment page is a presentation of this exact sample; it must not
         // issue a second online probe merely to fill in labels or timestamps.
         // These facts are evidence only and are never read by launch policy.
+        output["purpose"] = json!(if options.launch { "launch_admission" } else { "launch_requirements_preview" });
+        output["grants_launch_permission"] = json!(options.launch);
         output["display_facts"] = json!({
             "local": before,
             "online": online,

@@ -83,9 +83,11 @@ fn vault_has_existing_encrypted_blobs(store: &StateStore) -> bool {
         return true;
     }
     let accounts_root = store.paths.base().join("accounts");
-    ["A", "B", "C", "D"].iter().any(|slot| {
-        let dir = accounts_root.join(slot);
-        dir.join("c0.dat").is_file() || dir.join("m0.dat").is_file()
+    fs::read_dir(&accounts_root).ok().is_some_and(|entries| {
+        entries.flatten().any(|e| {
+            let dir = e.path();
+            dir.join("c0.dat").is_file() || dir.join("m0.dat").is_file()
+        })
     })
 }
 

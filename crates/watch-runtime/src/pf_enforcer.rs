@@ -1110,8 +1110,13 @@ pub fn inspect_or_heal_pf_anchors_with_targets(
     )
 }
 
-/// Ensures PF dual-anchor protection AND external Global+TUN prerequisites are strictly
-/// satisfied and the target slot directory is unfrozen before launching a native target.
+/// Requests and verifies PF dual-anchor protection from the resident daemon AND ensures
+/// external Global+TUN prerequisites and target slot directory unfreeze are satisfied
+/// before launching a native target (§6.1, T18).
+///
+/// Crucially, the launcher NEVER writes `PfCutoffMode::Permitted + Vec::new()` directly to PF,
+/// so an active `Blocked` cutoff or `ai_cutoff_ipv4` belonging to another session/family is
+/// 100% preserved by the resident daemon (`ChannelEnforcer`).
 pub fn ensure_pf_ready_for_native_launch(
     store: &StateStore,
     config: &Config,
@@ -1125,7 +1130,8 @@ pub fn ensure_pf_ready_for_native_launch(
             "守护与 PF 内核保护当前已暂停；请先重新开启保护后再执行受控启动",
         ));
     }
-    if is_real_process_user_home(&store.paths.home) {
+    let is_real_home = is_real_process_user_home(&store.paths.home);
+    if is_real_home {
         match store.lock("daemon", None) {
             Ok(free_lock) => {
                 drop(free_lock);
@@ -1138,21 +1144,97 @@ pub fn ensure_pf_ready_for_native_launch(
             Err(err) => return Err(err),
         }
     }
-    let family = agent_watch_core::policy::PolicyCatalog::family_for(target.provider())
-        .map(|f| f.id)
-        .unwrap_or("claude");
+    let (manifest, _) = agent_watch_core::agent_registry::require_manifest_for_target(target)?;
+    let family = manifest.policy_family_id();
     let mut active_families = BTreeSet::new();
     active_families.insert(family.to_string());
     sync_slot_directory_custody(store, &active_families, Some((family, explicit_slot)))?;
-    inspect_or_heal_pf_anchors_with_targets(
-        store,
-        config,
-        PfCutoffMode::Permitted,
-        Vec::new(),
-        false,
-        true,
-        now,
-    )
+
+    // Wake resident daemon and inspect live PF anchors read-only (`renew_lease: false`),
+    // never overwriting other families' cutoff rules from the launcher process!
+    crate::native::notify_channel_update();
+    for attempt in 0..10 {
+        let inspect_resp =
+            send_gateway_pf_request(&GatewayPfRequest::InspectAndRenew { renew_lease: false }).ok();
+        let kernel_utuns = inspect_resp
+            .as_ref()
+            .map(|r| r.kernel_utuns.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(agent_watch_system::enumerate_kernel_utun_interfaces);
+
+        let (topo, lan_if, _requested_mode, tunnel_ready, prereq_err) =
+            resolve_effective_pf_target_state(
+                store,
+                config,
+                PfCutoffMode::Permitted,
+                true,
+                &kernel_utuns,
+                now,
+            )?;
+
+        if let Some(ref err_msg) = prereq_err {
+            return Err(pf_err("pf_tunnel_prerequisite_unmet", err_msg));
+        }
+
+        if !is_real_home {
+            return Ok(PfSyncReceipt {
+                armed: true,
+                tunnel_ready,
+                cutoff_mode: PfCutoffMode::Permitted,
+                vpn_utun: topo.designated_utun,
+                vpn_utun_peer_v4: topo.designated_peer_v4,
+                lan_interface: lan_if,
+                route_to_active: true,
+                external_pf_active: false,
+                external_pf_allows_lan: false,
+                system_utun_count: topo.system_utun_count,
+                foreign_vpn_utuns: topo.foreign_vpn_utuns,
+                cutoff_digest: String::new(),
+                nic_digest: String::new(),
+                prerequisite_error: None,
+            });
+        }
+
+        if let Some(resp) = inspect_resp {
+            let nic_has_rules = !resp.live_nic_sr.trim().is_empty();
+            if resp.ok && resp.armed && nic_has_rules {
+                let live_mode = if resp.live_cutoff_sr.contains("return") {
+                    PfCutoffMode::HardCutoff
+                } else if resp.live_cutoff_sr.contains("block") {
+                    PfCutoffMode::TransientFreeze
+                } else {
+                    PfCutoffMode::Permitted
+                };
+                let route_to_active =
+                    topo.designated_utun.is_some() && topo.designated_peer_v4.is_some();
+                return Ok(PfSyncReceipt {
+                    armed: true,
+                    tunnel_ready,
+                    cutoff_mode: live_mode,
+                    vpn_utun: topo.designated_utun,
+                    vpn_utun_peer_v4: topo.designated_peer_v4,
+                    lan_interface: lan_if,
+                    route_to_active,
+                    external_pf_active: resp.external_pf_active,
+                    external_pf_allows_lan: resp.external_pf_allows_lan,
+                    system_utun_count: topo.system_utun_count,
+                    foreign_vpn_utuns: topo.foreign_vpn_utuns,
+                    cutoff_digest: String::new(),
+                    nic_digest: String::new(),
+                    prerequisite_error: None,
+                });
+            }
+        }
+        if attempt < 9 {
+            crate::native::notify_channel_update();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+    }
+
+    Err(pf_err(
+        "pf_daemon_admission_unconfirmed",
+        "常驻守护尚未确认 PF 双锚点挂载回执，已拒绝在无守护授权下自行覆盖内核 PF 规则",
+    ))
 }
 
 /// Fast O(1) stat guard: if `dir` is currently frozen as `root:wheel` (`uid == 0`),
@@ -1186,11 +1268,144 @@ struct CachedSlotCustody {
 
 static LAST_SYNCED_SLOT_CUSTODY: std::sync::Mutex<Option<CachedSlotCustody>> =
     std::sync::Mutex::new(None);
+static SLOT_CUSTODY_COORDINATOR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn invalidate_slot_custody_cache() {
     *LAST_SYNCED_SLOT_CUSTODY
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+const SLOT_CUSTODY_HOLD_FILE: &str = "slot-custody-switch-active.json";
+
+/// Cross-process serial custody hold acquired while rotating/reading/removing slot workspace
+/// directories (`~/.cache/io.darwin.prefetch/codex-ws/*`, `runtime-cache/*`, etc.) (§6.1, §8.4, T34).
+/// Prevents the background daemon's `sync_slot_directory_custody` from freezing target or
+/// outgoing slot directories to `uid=0` mid-transaction.
+pub struct SlotCustodySwitchGuard {
+    hold_path: std::path::PathBuf,
+    token: String,
+}
+
+impl SlotCustodySwitchGuard {
+    pub fn acquire(store: &StateStore, agent_id: &str) -> Self {
+        invalidate_slot_custody_cache();
+        let hold_path = store.paths.base().join(SLOT_CUSTODY_HOLD_FILE);
+        let token = uuid::Uuid::new_v4().to_string();
+        let now = crate::native::now();
+        let _ = store.atomic_json(
+            &hold_path,
+            &serde_json::json!({
+                "token": token,
+                "agent_id": agent_id,
+                "pid": std::process::id(),
+                "acquired_at": now,
+                "expires_at": now + 60.0,
+            }),
+        );
+        Self { hold_path, token }
+    }
+}
+
+impl Drop for SlotCustodySwitchGuard {
+    fn drop(&mut self) {
+        invalidate_slot_custody_cache();
+        if let Ok(bytes) = fs::read(&self.hold_path) {
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                if val.get("token").and_then(Value::as_str) == Some(self.token.as_str()) {
+                    let _ = fs::remove_file(&self.hold_path);
+                }
+            }
+        }
+    }
+}
+
+fn active_custody_switch_hold_agent(store: &StateStore) -> Option<String> {
+    let hold_path = store.paths.base().join(SLOT_CUSTODY_HOLD_FILE);
+    let val = store.read_json(&hold_path, Value::Null).ok()?;
+    let exp = val.get("expires_at").and_then(Value::as_f64)?;
+    if crate::native::now() <= exp {
+        val.get("agent_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+/// Ensures every existing directory in `dirs` is unfrozen (`uid != 0`) and readable by the
+/// current user (`fs::read_dir`), performing real filesystem readback after Broker IPC (§6.1, §8.4, T34).
+pub fn ensure_dirs_unfrozen_and_user_readable(
+    store: &StateStore,
+    dirs: &[std::path::PathBuf],
+) -> Result<()> {
+    let _serial = SLOT_CUSTODY_COORDINATOR_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let is_real_home = is_real_process_user_home(&store.paths.home);
+    let mut frozen = Vec::new();
+    for dir in dirs {
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if meta.uid() == 0 {
+                if let Some(s) = dir.to_str() {
+                    frozen.push(s.to_owned());
+                }
+            }
+        }
+    }
+    frozen.sort_unstable();
+    frozen.dedup();
+
+    if !frozen.is_empty() && is_real_home {
+        invalidate_slot_custody_cache();
+        let resp = send_gateway_vault_request(&GatewayVaultRequest::SyncSlotDirectoryFreeze {
+            freeze_dirs: Vec::new(),
+            unfreeze_dirs: frozen,
+        })
+        .map_err(|err| {
+            pf_err(
+                "slot_directory_frozen_unreadable",
+                &format!("无法连接特权网关解冻槽位目录：{err}"),
+            )
+        })?;
+        if !resp.ok {
+            return Err(pf_err(
+                "slot_directory_frozen_unreadable",
+                resp.error
+                    .as_deref()
+                    .unwrap_or("特权网关拒绝解冻槽位目录"),
+            ));
+        }
+    }
+
+    // Real filesystem readback verification: never assume Broker IPC succeeded without checking disk!
+    for dir in dirs {
+        let Ok(meta) = fs::symlink_metadata(dir) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        if is_real_home && meta.uid() == 0 {
+            return Err(pf_err(
+                "slot_directory_frozen_unreadable",
+                &format!(
+                    "槽位隔离目录 {} 仍处于 Root 冻结状态 (uid=0)，已阻止切号以防会话丢失",
+                    dir.display()
+                ),
+            ));
+        }
+        if let Err(err) = fs::read_dir(dir) {
+            return Err(pf_err(
+                "slot_directory_frozen_unreadable",
+                &format!(
+                    "槽位隔离目录 {} 无法读取 ({err})，已阻止切号以防清空活动会话",
+                    dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Freezes inactive slot directories under `root:wheel 0700` while any AI process is running,
@@ -1204,6 +1419,10 @@ pub fn sync_slot_directory_custody(
     if !is_real_process_user_home(&store.paths.home) {
         return Ok(());
     }
+    let _serial = SLOT_CUSTODY_COORDINATOR_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let held_agent = active_custody_switch_hold_agent(store);
     let guard_active = (crate::config_store::ConfigStore {
         storage: store.clone(),
     })
@@ -1234,26 +1453,35 @@ pub fn sync_slot_directory_custody(
         .and_then(|(fam, slot)| (fam == "claude").then_some(slot).flatten())
         .map(|s| s.trim().to_ascii_uppercase());
 
-    for (slot, rel) in [
-        ("A", ".cache/io.darwin.webcache/claude/a"),
-        ("B", ".cache/io.darwin.webcache/claude/b"),
-        ("C", ".cache/io.darwin.webcache/claude/c"),
-        ("D", ".cache/io.darwin.webcache/claude/d"),
-        ("A", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/A"),
-        ("B", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/B"),
-        ("C", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/C"),
-        ("D", "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/D"),
+    for rel_parent in [
+        ".cache/io.darwin.webcache/claude",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude",
     ] {
-        let dir = home.join(rel);
-        if fs::symlink_metadata(&dir).is_ok() {
-            if let Some(s) = dir.to_str() {
-                if slot == active_claude_slot
-                    || journal_claude_slot.as_deref() == Some(slot)
-                    || launching_claude_slot.as_deref() == Some(slot)
-                {
-                    unfreeze_dirs.push(s.to_owned());
-                } else {
-                    freeze_dirs.push(s.to_owned());
+        let parent = home.join(rel_parent);
+        if let Ok(entries) = fs::read_dir(&parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_s) = name.to_str() else {
+                    continue;
+                };
+                if name_s.starts_with("slot-") || name_s.starts_with('.') {
+                    continue;
+                }
+                let Some(slot) = agent_watch_core::account::canonical_account_slot(name_s) else {
+                    continue;
+                };
+                let dir = entry.path();
+                if let Some(s) = dir.to_str() {
+                    if held_agent.as_deref() == Some("claude")
+                        || held_agent.as_deref() == Some("all")
+                        || slot == active_claude_slot
+                        || journal_claude_slot.as_deref() == Some(slot)
+                        || launching_claude_slot.as_deref() == Some(slot)
+                    {
+                        unfreeze_dirs.push(s.to_owned());
+                    } else {
+                        freeze_dirs.push(s.to_owned());
+                    }
                 }
             }
         }
@@ -1271,7 +1499,9 @@ pub fn sync_slot_directory_custody(
         for entry in entries.flatten() {
             let path = entry.path();
             if let Some(s) = path.to_str() {
-                let is_active = active_agy_dir.as_deref() == Some(path.as_path())
+                let is_active = held_agent.as_deref() == Some("antigravity")
+                    || held_agent.as_deref() == Some("all")
+                    || active_agy_dir.as_deref() == Some(path.as_path())
                     || launching_agy_dir.as_deref() == Some(path.as_path())
                     || live_agy_dirs.contains(path.as_path());
                 if is_active {
@@ -1292,26 +1522,23 @@ pub fn sync_slot_directory_custody(
                 .map(|s| s.slot.label().to_string())
         })
         .unwrap_or_else(|| "A".into());
+    let journal_openai_slot =
+        crate::accounts::chatgpt_bundle::pending_chatgpt_switch_target_slot(store);
     let launching_openai_slot = launching
         .and_then(|(fam, slot)| (fam == "openai").then_some(slot).flatten())
         .map(|s| s.trim().to_ascii_uppercase());
+    let openai_switch_held = matches!(held_agent.as_deref(), Some("chatgpt" | "openai" | "all"));
     for (slot, rel) in [
         ("B", ".cache/io.darwin.webcache/openai-legacy/p1"),
         ("C", ".cache/io.darwin.webcache/openai-legacy/p2"),
         ("D", ".cache/io.darwin.webcache/openai-legacy/p3"),
-        ("A", ".cache/io.darwin.prefetch/codex-ws/a"),
-        ("B", ".cache/io.darwin.prefetch/codex-ws/b"),
-        ("C", ".cache/io.darwin.prefetch/codex-ws/c"),
-        ("D", ".cache/io.darwin.prefetch/codex-ws/d"),
-        ("A", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/A"),
-        ("B", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/B"),
-        ("C", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/C"),
-        ("D", "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/D"),
     ] {
         let dir = home.join(rel);
         if fs::symlink_metadata(&dir).is_ok() {
             if let Some(s) = dir.to_str() {
-                if slot == active_openai_slot
+                if openai_switch_held
+                    || slot == active_openai_slot
+                    || journal_openai_slot.as_deref() == Some(slot)
                     || launching_openai_slot.as_deref() == Some(slot)
                 {
                     unfreeze_dirs.push(s.to_owned());
@@ -1321,11 +1548,84 @@ pub fn sync_slot_directory_custody(
             }
         }
     }
+    for rel_parent in [
+        ".cache/io.darwin.prefetch/codex-ws",
+        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt",
+    ] {
+        let parent = home.join(rel_parent);
+        if let Ok(entries) = fs::read_dir(&parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_s) = name.to_str() else {
+                    continue;
+                };
+                if name_s.starts_with('.') {
+                    continue;
+                }
+                let Some(slot) = agent_watch_core::account::canonical_account_slot(name_s) else {
+                    continue;
+                };
+                let dir = entry.path();
+                if let Some(s) = dir.to_str() {
+                    if openai_switch_held
+                        || slot == active_openai_slot
+                        || journal_openai_slot.as_deref() == Some(slot)
+                        || launching_openai_slot.as_deref() == Some(slot)
+                    {
+                        unfreeze_dirs.push(s.to_owned());
+                    } else {
+                        freeze_dirs.push(s.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    // Dynamic slot custody for any future registered agents (`runtime-cache/<ns>/<SLOT>`)
+    for manifest in agent_watch_core::agent_registry::AGENT_MANIFESTS {
+        if matches!(manifest.id, "claude" | "chatgpt" | "antigravity") {
+            continue;
+        }
+        let Some(runtime_ns) = manifest.runtime_cache_ns() else {
+            continue;
+        };
+        let launching_slot = launching
+            .and_then(|(fam, slot)| {
+                (fam == manifest.policy_family_id())
+                    .then_some(slot)
+                    .flatten()
+            })
+            .map(|s| s.trim().to_ascii_uppercase());
+        let parent = home
+            .join("Library/Application Support/AgentWatch/switcher/runtime-cache")
+            .join(runtime_ns);
+        if let Ok(entries) = fs::read_dir(&parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_s) = name.to_str() else {
+                    continue;
+                };
+                let Some(slot) = agent_watch_core::account::canonical_account_slot(name_s) else {
+                    continue;
+                };
+                if let Some(s) = entry.path().to_str() {
+                    if launching_slot.as_deref() == Some(slot) {
+                        unfreeze_dirs.push(s.to_owned());
+                    } else {
+                        freeze_dirs.push(s.to_owned());
+                    }
+                }
+            }
+        }
+    }
 
     let (_, live_browser_profiles) =
         crate::controlled_browser::active_pf_slot_browser_tokens_and_profiles(store);
-    for ns in ["claude", "openai", "antigravity"] {
-        let ns_dir = home.join(".cache/io.darwin.webcache").join(ns);
+    for manifest in agent_watch_core::agent_registry::AGENT_MANIFESTS {
+        let Some(webcache_ns) = manifest.webcache_ns() else {
+            continue;
+        };
+        let ns_dir = home.join(".cache/io.darwin.webcache").join(webcache_ns);
         if let Ok(entries) = fs::read_dir(&ns_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -1397,6 +1697,16 @@ pub fn sync_slot_directory_custody(
                 .unwrap_or("特权网关同步账号槽位隔离权限失败"),
         ));
     }
+    // Verify real uid readback on unfrozen directories before caching custody state (§6.1, §8.4).
+    if unfreeze_dirs
+        .iter()
+        .any(|d| fs::symlink_metadata(d).is_ok_and(|m| m.uid() == 0))
+    {
+        return Err(pf_err(
+            "pf_slot_unfreeze_readback_mismatch",
+            "特权网关返回成功但目标活动槽位目录实读仍为 uid=0",
+        ));
+    }
     *LAST_SYNCED_SLOT_CUSTODY
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some(CachedSlotCustody {
@@ -1416,25 +1726,9 @@ pub fn unfreeze_all_slots_temporarily_for_switch(store: &StateStore) {
     let home = &store.paths.home;
     let mut unfreeze_dirs = Vec::new();
     for rel in [
-        ".cache/io.darwin.webcache/claude/a",
-        ".cache/io.darwin.webcache/claude/b",
-        ".cache/io.darwin.webcache/claude/c",
-        ".cache/io.darwin.webcache/claude/d",
         ".cache/io.darwin.webcache/openai-legacy/p1",
         ".cache/io.darwin.webcache/openai-legacy/p2",
         ".cache/io.darwin.webcache/openai-legacy/p3",
-        ".cache/io.darwin.prefetch/codex-ws/a",
-        ".cache/io.darwin.prefetch/codex-ws/b",
-        ".cache/io.darwin.prefetch/codex-ws/c",
-        ".cache/io.darwin.prefetch/codex-ws/d",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/A",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/B",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/C",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/claude/D",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/A",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/B",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/C",
-        "Library/Application Support/AgentWatch/switcher/runtime-cache/chatgpt/D",
     ] {
         let p = home.join(rel);
         if fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0) {
@@ -1443,25 +1737,26 @@ pub fn unfreeze_all_slots_temporarily_for_switch(store: &StateStore) {
             }
         }
     }
-    let agy_profiles_root = home.join(".cache/io.darwin.webcache/antigravity/cli_profiles");
-    if let Ok(entries) = fs::read_dir(&agy_profiles_root) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0) {
-                if let Some(s) = p.to_str().map(str::to_owned) {
-                    unfreeze_dirs.push(s);
-                }
-            }
+    let mut dynamic_parents = vec![
+        home.join(".cache/io.darwin.prefetch/codex-ws"),
+        home.join(".cache/io.darwin.webcache/antigravity/cli_profiles"),
+    ];
+    for manifest in agent_watch_core::agent_registry::AGENT_MANIFESTS {
+        if let Some(webcache_ns) = manifest.webcache_ns() {
+            dynamic_parents.push(home.join(".cache/io.darwin.webcache").join(webcache_ns));
+        }
+        if let Some(runtime_ns) = manifest.runtime_cache_ns() {
+            dynamic_parents.push(
+                home.join("Library/Application Support/AgentWatch/switcher/runtime-cache")
+                    .join(runtime_ns),
+            );
         }
     }
-    for ns in ["claude", "openai", "antigravity"] {
-        let ns_dir = home.join(".cache/io.darwin.webcache").join(ns);
-        if let Ok(entries) = fs::read_dir(&ns_dir) {
+    for parent in dynamic_parents {
+        if let Ok(entries) = fs::read_dir(&parent) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if entry.file_name().to_str().is_some_and(|n| n.starts_with("slot-"))
-                    && fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0)
-                {
+                if fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == 0) {
                     if let Some(s) = p.to_str().map(str::to_owned) {
                         unfreeze_dirs.push(s);
                     }
@@ -1469,6 +1764,8 @@ pub fn unfreeze_all_slots_temporarily_for_switch(store: &StateStore) {
             }
         }
     }
+    unfreeze_dirs.sort_unstable();
+    unfreeze_dirs.dedup();
     if !unfreeze_dirs.is_empty() {
         let _ = send_gateway_vault_request(&GatewayVaultRequest::SyncSlotDirectoryFreeze {
             freeze_dirs: Vec::new(),
@@ -1493,11 +1790,15 @@ pub fn release_pf_anchors_with_retry() -> bool {
 
 pub fn release_pf_and_restore_user_vault_detailed(store: &StateStore) -> (bool, bool) {
     invalidate_slot_custody_cache();
-    persist_pf_kernel_status(store, &PfSyncReceipt::default(), crate::native::now());
     if !is_real_process_user_home(&store.paths.home) {
+        persist_pf_kernel_status(store, &PfSyncReceipt::default(), crate::native::now());
         return (true, true);
     }
     let pf_ok = release_pf_anchors_with_retry();
+    if pf_ok {
+        // Only record `armed: false` (`pf_disarmed`) after Broker confirms PF anchors are actually released (§6.1)!
+        persist_pf_kernel_status(store, &PfSyncReceipt::default(), crate::native::now());
+    }
     let m0_path = store
         .paths
         .home

@@ -3,42 +3,249 @@
 //! Pure account ownership and coexistence evaluation.
 //! No I/O, no filesystem mutation, no process signaling.
 
+use crate::error::{CoreError, Result};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 
-pub const ACCOUNT_SLOTS: [&str; 4] = ["A", "B", "C", "D"];
+/// Legacy 4-slot list retained strictly for external `~/.claude-switcher` (`A..D`) compatibility.
+pub const LEGACY_SWITCHER_SLOTS: [&str; 4] = ["A", "B", "C", "D"];
+pub const ACCOUNT_SLOTS: [&str; 4] = LEGACY_SWITCHER_SLOTS;
+
+/// Bijective base-26 slot label ceiling (`A..ZZZZ`, length 1..=4: 26 + 676 + 17_576 + 456_976 = 475_254).
+/// Length-first, then ASCII lexicographical (`A..Z`, `AA..ZZ`, `AAA..ZZZ`, `AAAA..ZZZZ`) (§7.1, T19).
+pub const MAX_SLOT_LABEL_LEN: usize = 4;
+pub const FAST_POOL_SLOTS: usize = 26 + 26 * 26; // 702 ("A".."ZZ")
+pub const MAX_DYNAMIC_ACCOUNT_SLOTS: usize = 26 + 26 * 26 + 26 * 26 * 26 + 26 * 26 * 26 * 26; // 475_254
+
+/// Length-first, then ASCII lexicographical comparison for normalized slot labels (§7.1).
+pub fn compare_slot_labels(a: &str, b: &str) -> Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// Converts `"A".."Z"` -> `0..25`, `"AA".."ZZ"` -> `26..701`, `"AAA".."ZZZ"` -> `702..18277`, `"AAAA".."ZZZZ"` -> `18278..475253`.
+pub fn slot_letter_to_index(label: &str) -> Option<usize> {
+    let bytes = label.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SLOT_LABEL_LEN {
+        return None;
+    }
+    if !bytes.iter().all(u8::is_ascii_uppercase) {
+        return None;
+    }
+    let mut length_offset = 0usize;
+    let mut power = 26usize;
+    for _ in 1..bytes.len() {
+        length_offset = length_offset.checked_add(power)?;
+        power = power.checked_mul(26)?;
+    }
+    let mut lex_value = 0usize;
+    for &b in bytes {
+        lex_value = lex_value
+            .checked_mul(26)?
+            .checked_add((b - b'A') as usize)?;
+    }
+    let idx = length_offset.checked_add(lex_value)?;
+    (idx < MAX_DYNAMIC_ACCOUNT_SLOTS).then_some(idx)
+}
+
+/// Converts `0..25` -> `"A".."Z"`, `26..701` -> `"AA".."ZZ"`, `702..18277` -> `"AAA".."ZZZ"`, etc.
+pub fn index_to_slot_letter(idx: usize) -> String {
+    let mut rem = idx;
+    let mut len = 1usize;
+    let mut count_for_len = 26usize;
+    while len < MAX_SLOT_LABEL_LEN && rem >= count_for_len {
+        rem -= count_for_len;
+        len += 1;
+        count_for_len *= 26;
+    }
+    let mut chars = vec![b'A'; len];
+    for pos in (0..len).rev() {
+        chars[pos] = b'A' + ((rem % 26) as u8);
+        rem /= 26;
+    }
+    String::from_utf8(chars).unwrap_or_else(|_| "A".into())
+}
+
+fn fast_slot_label_pool() -> &'static [&'static str] {
+    static POOL: OnceLock<Box<[&'static str]>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let mut vec = Vec::with_capacity(FAST_POOL_SLOTS);
+        for idx in 0..FAST_POOL_SLOTS {
+            let s = index_to_slot_letter(idx);
+            vec.push(Box::leak(s.into_boxed_str()) as &'static str);
+        }
+        vec.into_boxed_slice()
+    })
+}
+
+pub fn interned_slot_label(idx: usize) -> Option<&'static str> {
+    if idx >= MAX_DYNAMIC_ACCOUNT_SLOTS {
+        return None;
+    }
+    if let Some(&fast) = fast_slot_label_pool().get(idx) {
+        return Some(fast);
+    }
+    static EXTENDED_POOL: OnceLock<Mutex<BTreeMap<usize, &'static str>>> = OnceLock::new();
+    let map = EXTENDED_POOL.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&existing) = guard.get(&idx) {
+        return Some(existing);
+    }
+    let leaked: &'static str = Box::leak(index_to_slot_letter(idx).into_boxed_str());
+    guard.insert(idx, leaked);
+    Some(leaked)
+}
+
+/// Trims leading/trailing whitespace, normalizes ASCII case to uppercase, validates bounds,
+/// and returns the canonical slot identifier (§7.1, T19).
+pub fn canonical_account_slot(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_SLOT_LABEL_LEN
+        || !trimmed.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    slot_letter_to_index(&upper).and_then(interned_slot_label)
+}
 
 pub fn is_valid_account_slot(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed == id
+        && slot_letter_to_index(trimmed).is_some()
+}
+
+pub fn is_legacy_four_slot(id: &str) -> bool {
     matches!(id, "A" | "B" | "C" | "D")
 }
 
-/// Computes the minimal visible slot list following the "grow as used + 1 empty slot" rule:
+/// Sparse `O(N log N)` lowest-free-slot finder over occupied + reserved records only (never
+/// enumerates all possible combinations; returns `None` on exhaustion without wraparound) (§7.1, T19).
+pub fn next_free_slot_optional_with_limit<'a>(
+    occupied_or_reserved: impl IntoIterator<Item = &'a str>,
+    capacity_limit: usize,
+) -> Option<&'static str> {
+    let cap = capacity_limit.min(MAX_DYNAMIC_ACCOUNT_SLOTS);
+    if cap == 0 {
+        return None;
+    }
+    let mut indices: Vec<usize> = occupied_or_reserved
+        .into_iter()
+        .filter_map(|raw| canonical_account_slot(raw).and_then(slot_letter_to_index))
+        .filter(|&idx| idx < cap)
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+
+    let mut expected = 0usize;
+    for used in indices {
+        if used > expected {
+            break;
+        }
+        if used == expected {
+            expected = expected.checked_add(1)?;
+        }
+    }
+    if expected >= cap {
+        None
+    } else {
+        interned_slot_label(expected)
+    }
+}
+
+pub fn allocate_next_free_slot_with_limit<'a>(
+    occupied_or_reserved: impl IntoIterator<Item = &'a str>,
+    capacity_limit: usize,
+) -> Result<&'static str> {
+    next_free_slot_optional_with_limit(occupied_or_reserved, capacity_limit).ok_or_else(|| {
+        CoreError::new(
+            "slot_capacity_reached",
+            "账号槽位容量已达上限（next_free_slot=null），无法继续分配新槽位",
+        )
+    })
+}
+
+pub fn next_free_slot_optional<'a>(
+    occupied_or_reserved: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    next_free_slot_optional_with_limit(occupied_or_reserved, MAX_DYNAMIC_ACCOUNT_SLOTS)
+}
+
+/// Compatibility helper returning `"A"` fallback only when callers expect a non-optional label;
+/// new transaction and status paths use `next_free_slot_optional` / `allocate_next_free_slot_with_limit`.
+pub fn next_free_slot_label<'a>(occupied: impl IntoIterator<Item = &'a str>) -> &'static str {
+    next_free_slot_optional(occupied).unwrap_or("A")
+}
+
+/// Returns canonically ordered (`A..Z`, `AA..ZZ`, `AAA..`), deduplicated valid letter slots.
+pub fn sorted_unique_slot_labels<'a>(slots: impl IntoIterator<Item = &'a str>) -> Vec<&'static str> {
+    let mut indices: Vec<usize> = slots
+        .into_iter()
+        .filter_map(|s| canonical_account_slot(s).and_then(slot_letter_to_index))
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+    indices
+        .into_iter()
+        .filter_map(interned_slot_label)
+        .collect()
+}
+
+/// Computes the minimal visible slot list following the "grow as used + 1 next free slot" rule
+/// without enumerating all `475_254` possible slots:
 /// - 0 occupied slots -> `["A"]`
-/// - contiguous occupied slots (e.g. `A`, `B`) -> `["A", "B", "C"]`
-/// - sparse occupied slots (e.g. `A`, `C`) -> `["A", "B", "C"]` (already contains an empty slot)
-/// Bounded to `ACCOUNT_SLOTS` while legacy storage remains A–D.
+/// - occupied slots `S` -> sorted `S` union `[next_free]` (if `next_free` exists and is not already `< max(S)`).
+///   For small contiguous/sparse prefixes (`max_idx < 702`), preserves contiguous `A..=max` + 1 empty slot
+///   for legacy card-grid compatibility while scaling sparsely for `AAA..`.
 pub fn dynamic_display_slots<'a>(
     occupied: impl IntoIterator<Item = &'a str>,
 ) -> Vec<&'static str> {
-    let mut max_idx: Option<usize> = None;
-    let mut filled = [false; 4];
-    for id in occupied {
-        if let Some(idx) = ACCOUNT_SLOTS.iter().position(|&s| s == id) {
-            filled[idx] = true;
-            max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+    let mut indices: Vec<usize> = occupied
+        .into_iter()
+        .filter_map(|id| canonical_account_slot(id).and_then(slot_letter_to_index))
+        .collect();
+    indices.sort_unstable();
+    indices.dedup();
+
+    let Some(&max_idx) = indices.last() else {
+        return vec!["A"];
+    };
+
+    if max_idx < FAST_POOL_SLOTS {
+        let pool = fast_slot_label_pool();
+        let needed = max_idx + 1;
+        let all_filled = indices.len() == needed;
+        if all_filled {
+            let mut out = pool[..needed].to_vec();
+            if let Some(next_lbl) = interned_slot_label(needed) {
+                out.push(next_lbl);
+            }
+            out
+        } else {
+            pool[..needed].to_vec()
         }
-    }
-    match max_idx {
-        None => vec![ACCOUNT_SLOTS[0]],
-        Some(max) => {
-            let needed = max + 1;
-            let all_filled = (0..needed).all(|i| filled[i]);
-            let count = if all_filled && needed < ACCOUNT_SLOTS.len() {
-                needed + 1
-            } else {
-                needed
-            };
-            ACCOUNT_SLOTS[..count].to_vec()
+    } else {
+        // Sparse O(N) projection for 3..4 letter slots without enumerating 0..max_idx
+        let mut expected = 0usize;
+        for &u in &indices {
+            if u > expected {
+                break;
+            }
+            if u == expected {
+                expected += 1;
+            }
         }
+        if expected < MAX_DYNAMIC_ACCOUNT_SLOTS && !indices.contains(&expected) {
+            indices.push(expected);
+            indices.sort_unstable();
+        }
+        indices
+            .into_iter()
+            .filter_map(interned_slot_label)
+            .collect()
     }
 }
 
@@ -379,7 +586,11 @@ mod tests {
         assert_eq!(dynamic_display_slots(["A", "C"]), vec!["A", "B", "C"]);
         assert_eq!(
             dynamic_display_slots(["A", "B", "C", "D"]),
-            vec!["A", "B", "C", "D"]
+            vec!["A", "B", "C", "D", "E"]
         );
+        assert_eq!(next_free_slot_label(["A", "B", "C", "D"]), "E");
+        assert_eq!(canonical_account_slot("e"), Some("E"));
+        assert!(is_valid_account_slot("G"));
+        assert!(is_valid_account_slot("AA"));
     }
 }

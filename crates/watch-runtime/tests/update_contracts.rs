@@ -961,3 +961,158 @@ fn changed_gateway_broker_or_vpn_core_triggers_administrator_required_even_when_
     assert_eq!(outcome["status"], "administrator_required");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn staged_release_reuse_skips_archive_redownload_after_blocked_restart_and_redownloads_if_corrupted() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct CountingTransport {
+        manifest_url: String,
+        manifest_bytes: Vec<u8>,
+        archive_url: String,
+        archive_bytes: Vec<u8>,
+        archive_fetches: Rc<Cell<usize>>,
+    }
+    impl Transport for CountingTransport {
+        fn get(&mut self, url: &str, _: u64) -> agent_watch_core::error::Result<Vec<u8>> {
+            if url == self.manifest_url {
+                Ok(self.manifest_bytes.clone())
+            } else if url == self.archive_url {
+                self.archive_fetches.set(self.archive_fetches.get() + 1);
+                Ok(self.archive_bytes.clone())
+            } else {
+                panic!("unexpected url {url}")
+            }
+        }
+    }
+
+    let root = temp();
+    let archive = root.join("release.zip");
+    let mut contents = BTreeMap::<String, Vec<u8>>::new();
+    contents.insert(
+        "app/Agent Watch.app/Contents/Info.plist".into(),
+        b"native-app-v5".to_vec(),
+    );
+    for name in [
+        "watch-engine",
+        "watch-native-observer",
+        "watch-process-control",
+        "watch-admin.sh",
+        "watch-native-collector.zsh",
+        "BuildInfo.plist",
+    ] {
+        for prefix in ["runtime/", "app/Agent Watch.app/Contents/Resources/"] {
+            contents.insert(format!("{prefix}{name}"), format!("v5-{name}").into_bytes());
+        }
+    }
+    let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    for (name, bytes) in &contents {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let files_map: BTreeMap<String, String> = contents
+        .iter()
+        .map(|(name, bytes)| (name.clone(), agent_watch_runtime::storage::sha256(bytes)))
+        .collect();
+    let archive_url = "https://updates.example/v5.2.8-release.zip";
+    let manifest_url = "https://updates.example/release-manifest.json";
+    let key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+    let public = key
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .unwrap();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "runtime_schema": 2,
+        "admin_abi": 1,
+        "version": "5.2.8",
+        "build": 608,
+        "architecture": "arm64",
+        "archive_url": archive_url,
+        "archive_sha256": archive_hash(&archive).unwrap(),
+        "files": files_map,
+    });
+    let payload = serde_json::to_vec(&manifest).unwrap();
+    let signature = SigningKey::<rsa::sha2::Sha256>::new(key)
+        .sign(&payload)
+        .to_vec();
+    let envelope = serde_json::to_vec(&serde_json::json!({
+        "manifest": STANDARD.encode(payload),
+        "signature": STANDARD.encode(signature),
+    }))
+    .unwrap();
+    let archive_bytes = fs::read(&archive).unwrap();
+    let archive_fetches = Rc::new(Cell::new(0));
+
+    let mut updater = Updater {
+        paths: UpdatePaths {
+            base: root.join("base"),
+            app: root.join("installed.app"),
+            watch: root.join("watch"),
+            backend: root.join("backend"),
+        },
+        os: Os { fail: false },
+        transport: CountingTransport {
+            manifest_url: manifest_url.into(),
+            manifest_bytes: envelope,
+            archive_url: archive_url.into(),
+            archive_bytes,
+            archive_fetches: archive_fetches.clone(),
+        },
+    };
+
+    // 1. Initial download & stage fetches the archive once
+    let first = updater
+        .fetch_and_verify_staging_with_existing(manifest_url, &public, None)
+        .unwrap();
+    assert_eq!(archive_fetches.get(), 1);
+    let stage_dir = match first {
+        VerifiedUpdateStage::Available { stage_dir, .. } => stage_dir,
+        other => panic!("expected Available stage, got {other:?}"),
+    };
+
+    // 2. Subsequent `--stage-only` with the preserved `stage_dir` (e.g. after running AI blocked
+    //    install) verifies hashes locally and reuses `stage_dir` with ZERO extra archive downloads!
+    let reused = updater
+        .fetch_and_verify_staging_with_existing(manifest_url, &public, Some(&stage_dir))
+        .unwrap();
+    assert_eq!(
+        archive_fetches.get(),
+        1,
+        "verified staged directory must be reused without re-downloading the release archive"
+    );
+    match reused {
+        VerifiedUpdateStage::Available {
+            stage_dir: reused_dir,
+            release,
+            ..
+        } => {
+            assert_eq!(reused_dir, stage_dir);
+            assert_eq!(release.version, "5.2.8");
+            assert_eq!(release.build, Some(608));
+        }
+        other => panic!("expected reused Available stage, got {other:?}"),
+    }
+
+    // 3. If a file inside `stage_dir/payload` is corrupted or deleted, verification rejects reuse
+    //    and cleanly re-downloads a fresh verified stage directory.
+    fs::write(stage_dir.join("payload/runtime/watch-engine"), b"corrupted").unwrap();
+    let refreshed = updater
+        .fetch_and_verify_staging_with_existing(manifest_url, &public, Some(&stage_dir))
+        .unwrap();
+    assert_eq!(archive_fetches.get(), 2);
+    match refreshed {
+        VerifiedUpdateStage::Available {
+            stage_dir: fresh_dir,
+            ..
+        } => assert_ne!(fresh_dir, stage_dir),
+        other => panic!("expected freshly downloaded Available stage, got {other:?}"),
+    }
+
+    let _ = fs::remove_dir_all(root);
+}
