@@ -349,7 +349,7 @@ fn failed_install_keeps_journal_while_unregistered_runtime_is_still_running() {
         agent_install::install(&store, &source, uid, &mut fake)
             .unwrap_err()
             .code,
-        "agent_process_still_running"
+        "agent_stop_timeout"
     );
     assert!(runtime.join("watch-engine").exists());
     assert!(store
