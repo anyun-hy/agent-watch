@@ -158,6 +158,7 @@ fn confirmed_unbind(
 fn temp_store(prefix: &str) -> (std::path::PathBuf, StateStore) {
     let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let paths = Paths::new(&root).unwrap();
     let store = StateStore::new(paths);
     store.initialize().unwrap();
@@ -1069,7 +1070,24 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
         .unwrap();
 
     // R24: Antigravity Desktop (`antigravity` / `desktop`), IDE (`antigravity_ide` / `ide`), and CLI (`cli`)
-    // ALL parse through `Request::parse` -> `resolved_client_id` -> `UnifiedSlotEngine::execute_switch` -> `AntigravityClientKind`!
+    // ALL parse through `Request::parse` -> `resolved_client_id` -> `UnifiedSlotEngine::execute_switch_with_driver_in` -> `AntigravityClientKind`!
+    let fake_agy_bin = root.join("fake-agy-r24-bin");
+    fs::write(&fake_agy_bin, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    UnifiedSlotEngine::save_slot_via_adapter(
+        &store,
+        &NoopRunner,
+        "antigravity",
+        Some("A"),
+        Some(&json!({
+            "email": "agy-r24@test.invalid",
+            "refresh_token": "1//0g_agy_r24_refresh_token_slot_a"
+        })),
+    )
+    .unwrap();
+    let agy_adapters = agent_watch_runtime::account_engine::AccountAdapterRegistry::production();
+    let agy_handlers = PhaseHandlerRegistry::production();
+    let agy_convs = conversation_sync::ConversationAdapterRegistry::production();
     for (cli_flag, expected_canonical, expected_kind) in [
         ("antigravity", "desktop", AntigravityClientKind::Desktop),
         ("desktop", "desktop", AntigravityClientKind::Desktop),
@@ -1092,8 +1110,12 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
         assert_eq!(agent_id, "antigravity");
         let canon_cid = req.resolved_client_id(agent_id).unwrap();
         assert_eq!(canon_cid, Some(expected_canonical));
-        let sw = UnifiedSlotEngine::execute_switch(
+        let sw = UnifiedSlotEngine::execute_switch_with_driver_in(
             &store,
+            catalog,
+            &agy_adapters,
+            &agy_handlers,
+            &agy_convs,
             &NoopRunner,
             agent_id,
             "A",
@@ -1101,10 +1123,29 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
             false,
             false,
             None,
-            |_m, passed_cid, _hot| {
+            None,
+            |_m, passed_cid, hot_reload, driver| {
                 let kind = AntigravityClientKind::from_canonical_client_id(passed_cid)?;
                 assert_eq!(kind, expected_kind);
-                Ok(json!({"status": "ok", "client": kind.canonical_id()}))
+                let opts = agent_watch_runtime::accounts::antigravity::AntigravitySwitchOptions {
+                    account_id: "A".into(),
+                    client: kind,
+                    launch: false,
+                    hot_reload,
+                    isolated_cli: false,
+                    copy_only: false,
+                    working_dir: None,
+                    terminal: None,
+                    custom_command: None,
+                    client_path_override: Some(fake_agy_bin.to_string_lossy().into_owned()),
+                };
+                agent_watch_runtime::accounts::antigravity::switch_account_with_stage_driver(
+                    &store,
+                    &opts,
+                    || Ok(()),
+                    |_, _| unreachable!("quiet R24 switch does not launch"),
+                    Some(driver),
+                )
             },
         )
         .unwrap();

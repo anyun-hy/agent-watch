@@ -158,6 +158,7 @@ fn confirmed_clear_live(
 fn temp_store(prefix: &str) -> (std::path::PathBuf, StateStore) {
     let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let paths = Paths::new(&root).unwrap();
     let store = StateStore::new(paths);
     store.initialize().unwrap();

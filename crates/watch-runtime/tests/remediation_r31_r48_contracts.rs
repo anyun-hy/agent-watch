@@ -114,6 +114,7 @@ impl ReadRunner for NoopRunner {
 fn temp_store(prefix: &str) -> (std::path::PathBuf, StateStore) {
     let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
     let store = StateStore::new(Paths::new(&root).unwrap());
     store.initialize().unwrap();
     (root, store)

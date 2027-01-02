@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test -p agent-watch-runtime --lib
-          cargo test -p agent-watch-runtime \
+          cargo test -p agent-watch-runtime --no-fail-fast \
             --test update_contracts \
             --test update_permissions_regressions \
             --test backend_retirement_contracts \
