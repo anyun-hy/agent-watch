@@ -837,7 +837,11 @@ fn r13_to_r19_account_cleanup_safety_stale_confirmation_and_transaction_reliabil
 
     let unassigned_jwt = fake_jwt("uid-gpt-unassigned", "unassigned@gpt.test", "plus");
     fs::write(live_codex.join("auth.json"), json!({
-        "access_token": unassigned_jwt, "id_token": unassigned_jwt, "refresh_token": "rt_unassigned_12345",
+        "tokens": {
+            "access_token": unassigned_jwt,
+            "id_token": unassigned_jwt,
+            "refresh_token": "rt_unassigned_12345"
+        }
     }).to_string()).unwrap();
     assert_eq!(chatgpt_bundle::inspect_codex_auth(&store, &live_codex).login_state, "logged_in");
     let clear_conf = UnifiedSlotEngine::prepare_destructive_confirmation(
@@ -1074,15 +1078,17 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
     let fake_agy_bin = root.join("fake-agy-r24-bin");
     fs::write(&fake_agy_bin, b"#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&fake_agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let r24_raw_token = serde_json::to_string(&json!({
+        "email": "agy-r24@test.invalid",
+        "refresh_token": "1//0g_agy_r24_refresh_token_slot_a"
+    }))
+    .unwrap();
     UnifiedSlotEngine::save_slot_via_adapter(
         &store,
         &NoopRunner,
         "antigravity",
         Some("A"),
-        Some(&json!({
-            "email": "agy-r24@test.invalid",
-            "refresh_token": "1//0g_agy_r24_refresh_token_slot_a"
-        })),
+        Some(&json!({"raw_token_json": r24_raw_token})),
     )
     .unwrap();
     let agy_adapters = agent_watch_runtime::account_engine::AccountAdapterRegistry::production();

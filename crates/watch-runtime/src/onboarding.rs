@@ -458,6 +458,17 @@ pub fn require_transport(local: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn apply_requested_onboarding_mode(mut c: Config, mode: &str) -> Config {
+    if mode == "managed-vpn" {
+        c.proxy_mode = "managed-vpn".into();
+        c.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
+    } else if !mode.is_empty() && mode != "auto" {
+        c.proxy_mode = mode.to_string();
+        c.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::External);
+    }
+    c
+}
+
 pub fn detect<S: OnboardingSystem>(
     store: &StateStore,
     system: &S,
@@ -485,17 +496,7 @@ pub fn detect<S: OnboardingSystem>(
             "生成候选需要本次明确允许联网检测",
         ));
     }
-    let apply_requested_mode = |mut c: Config| -> Config {
-        if mode == "managed-vpn" {
-            c.proxy_mode = "managed-vpn".into();
-            c.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::Managed);
-        } else if mode != "auto" {
-            c.proxy_mode = mode.to_string();
-            c.vpn_source_mode = Some(agent_watch_core::vpn_profile::VpnSourceMode::External);
-        }
-        c
-    };
-    let cfg = apply_requested_mode(setup_config(store, system)?);
+    let cfg = apply_requested_onboarding_mode(setup_config(store, system)?, mode);
     let (net, local) = system.network_and_local(&cfg)?;
     if text(&net, "service").is_empty() {
         return Err(err("network_unknown", "活动网络服务未确认"));
@@ -509,7 +510,7 @@ pub fn detect<S: OnboardingSystem>(
             "检测到 CN 出口，自动初始化不接受此地区",
         ));
     }
-    let after_cfg = apply_requested_mode(setup_config(store, system)?);
+    let after_cfg = apply_requested_onboarding_mode(setup_config(store, system)?, mode);
     let (after_net, after) = system.network_and_local(&after_cfg)?;
     require_transport(&after)?;
     if policy_digest(&cfg.value()?)? != policy_digest(&after_cfg.value()?)?
@@ -664,7 +665,7 @@ pub fn checked_candidate<S: OnboardingSystem>(
     if policy_digest(&body)? != id {
         return Err(err("invalid_candidate", "候选校验失败，请重新检测"));
     }
-    let cfg = setup_config(store, system)?;
+    let cfg = apply_requested_onboarding_mode(setup_config(store, system)?, text(&c, "mode"));
     let (net, local) = system.network_and_local(&cfg)?;
     require_transport(&local)?;
     if text(&c, "policy") != policy_digest(&cfg.value()?)?

@@ -367,6 +367,11 @@ impl StateStore {
             // config or state mutations without spurious `busy` failures, while same-process
             // re-acquisition fails immediately in 1 attempt.
             (40usize, 25u64)
+        } else if name.starts_with("conv-sync-") && !held_by_current_process {
+            // Bounded cross-process serialization (up to 3.0s) on per-domain conversation
+            // sync/import locks so overlapping commits onto the same target data domain
+            // serialize cleanly across processes without blocking disjoint domains.
+            (120usize, 25u64)
         } else {
             (1usize, 5u64)
         };

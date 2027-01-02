@@ -2702,7 +2702,15 @@ pub fn save_or_update(
             .filter(|s| !s.is_empty())
         {
             let preferred_slot = target_id
-                .map(|s| s.trim().to_ascii_uppercase())
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && !matches!(
+                            s.to_ascii_lowercase().as_str(),
+                            "new" | "auto" | "import" | "sync-legacy"
+                        )
+                })
+                .map(|s| s.to_ascii_uppercase())
                 .filter(|s| slot_letter_to_index(s).is_some());
             let imported_slots = import_pasted_token_payload(
                 &mut doc,
@@ -2755,7 +2763,15 @@ pub fn save_or_update(
         });
 
     let requested_slot = target_id
-        .map(|s| s.trim().to_ascii_uppercase())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && !matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "new" | "auto" | "import" | "sync-legacy"
+                )
+        })
+        .map(|s| s.to_ascii_uppercase())
         .filter(|s| slot_letter_to_index(s).is_some());
 
     let existing_idx = target_id

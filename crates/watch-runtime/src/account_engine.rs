@@ -3587,6 +3587,9 @@ impl UnifiedSlotEngine {
                 let saved = Self::hydrate_index_from_adapter_status_in(
                     store, catalog, manifest.id, &json!({"accounts": rows}),
                 )?;
+                let mut driver = AccountTxStageDriver::new(store, &mut journal);
+                driver.complete_stage(AccountTxStage::Applied, "batch_imported_archives_verified")?;
+                driver.complete_stage(AccountTxStage::Committed, "batch_imported_index_committed")?;
                 return Ok(saved.stored_slots.get(&resolved_slot).map(|entry| entry.archive_id.clone()));
             }
             let allocates_fresh_slot = (slot_hint == "new" || imported_slots.contains(resolved_slot.as_str()))

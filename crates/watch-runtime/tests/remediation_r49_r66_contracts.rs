@@ -362,7 +362,7 @@ fn openai_fixture(slot: &str) -> Value {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let claims = json!({"sub":format!("r58-{slot}"),"email":format!("{slot}@test.invalid"),"exp":4_102_444_800_u64});
     let token = format!("e30.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string()));
-    json!({"raw_auth_json": json!({"access_token":token,"id_token":token,"refresh_token":"fixture-refresh-value"}).to_string()})
+    json!({"raw_auth_json": json!({"access_token":token,"id_token":token,"refresh_token":format!("fixture-refresh-value-{slot}")}).to_string()})
 }
 
 /// Child test entry waits on an OS pipe after the public save service has persisted intent.
@@ -842,7 +842,7 @@ impl AgentAccountAdapter for FixtureAccount {
         Self::profile(store, slot).is_file()
     }
     fn status(&self, store: &StateStore, runner: &dyn ReadRunner, _: bool) -> Result<Value> {
-        let rows = ["A", "B", "C"].into_iter().filter_map(|slot| {
+        let rows = ["A", "B", "C", "D", "E", "F", "G", "H"].into_iter().filter_map(|slot| {
             let account = fs::read_to_string(Self::profile(store, slot)).ok()?;
             Some(json!({"slot":slot,"stored":true,"account_uid":account,"email": format!("{account}@test.invalid")}))
         }).collect::<Vec<_>>();
@@ -3320,7 +3320,7 @@ fn r49_r50_r52_r53_assembly_checks_multi_phase_execution_and_dynamic_snapshot_cl
             purpose.as_str(),
         )
         .unwrap();
-        let sample = ScopedFactEnvelope {
+        let proc_sample = ScopedFactEnvelope {
             fact_kind: FactKind::ProcessInventory,
             agent_id: FIXTURE_AGENT.id.into(),
             archive_id: None,
@@ -3334,7 +3334,25 @@ fn r49_r50_r52_r53_assembly_checks_multi_phase_execution_and_dynamic_snapshot_cl
             grants_authority: purpose.requires_authority(),
             result: ScopedFactResult::Observed { payload: json!({"ok": true}) },
         };
-        let samples = [sample];
+        let egress_sample = ScopedFactEnvelope {
+            fact_kind: FactKind::ControlledEgress,
+            agent_id: FIXTURE_AGENT.id.into(),
+            archive_id: None,
+            client_instance_id: inst.map(str::to_owned),
+            resource_scope: "network_egress".into(),
+            purpose: purpose.as_str().into(),
+            observed_at_ms: Some(now_ms - 500),
+            valid_until_ms: Some(now_ms + 4_500),
+            generation: gen.unwrap_or(1),
+            source: "controlled_egress_probe".into(),
+            grants_authority: purpose.requires_authority(),
+            result: ScopedFactResult::Observed {
+                payload: json!({
+                    "rows": [{"id": "egress", "state": "ok", "required": true, "detail": "ok"}]
+                }),
+            },
+        };
+        let samples = [proc_sample, egress_sample];
         let ctx = PhaseExecutionContext {
             store: &store,
             catalog: &multi_cat,
@@ -3628,15 +3646,29 @@ fn t31_and_t39_four_entrypoints_single_cell_edit_and_two_axis_independent_merge_
                     .unwrap();
             }
             3 => {
-                let cli_args: Vec<String> = ["config", "set", "--apply"]
+                let cli_args: Vec<String> = ["config", "apply-cells", "--apply"]
                     .into_iter()
                     .map(str::to_owned)
                     .collect();
                 let req = agent_watch_core::cli::Request::parse(&cli_args).unwrap();
                 assert_eq!(req.command, "config");
-                let mut raw = base.value().unwrap();
-                raw["gpt_require_dns"] = json!(true);
-                cfg_store.save_with_force_confirmation(raw, None).unwrap();
+                assert_eq!(req.action.as_deref(), Some("apply-cells"));
+                let cli_stdin_json = json!({
+                    "expected_catalog_revision": catalog.catalog_revision(),
+                    "expected_revision": base_rev,
+                    "scope": {
+                        "kind": "cells",
+                        "patches": [{
+                            "agent_id": "chatgpt",
+                            "policy_id": "require_dns",
+                            "value": true
+                        }]
+                    },
+                    "confirmed_force_cells": []
+                });
+                let commit_req: PolicyEditCommitRequest =
+                    serde_json::from_value(cli_stdin_json).unwrap();
+                cfg_store.apply_policy_changes(&commit_req).unwrap();
             }
             _ => unreachable!(),
         }
