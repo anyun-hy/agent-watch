@@ -35,6 +35,7 @@ impl FixedCommandExecutor for Fake {
         } else if name == "/bin/ps" {
             self.linger
                 .as_ref()
+                .filter(|_| self.bootstrap > 0)
                 .map(|(uid, path)| {
                     if c.args[1] == "pid=" {
                         "123\n".to_owned()
