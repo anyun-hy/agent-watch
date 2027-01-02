@@ -495,12 +495,27 @@ mod tests {
         let mut config = Config::default_for_new_install();
         config.enabled = true;
         config.guard_enabled = true;
-        config
-            .policy_actions
-            .insert("claude_close_ip".into(), "force".into());
-        config_store.save(config.value().unwrap()).unwrap();
+        let saved_initial = config_store.save(config.value().unwrap()).unwrap();
+        let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+        let (forced_cfg, _) = config_store
+            .apply_policy_changes(&agent_watch_core::config::PolicyEditCommitRequest {
+                expected_catalog_revision: catalog.catalog_revision().to_owned(),
+                expected_revision: saved_initial.effective_revision(),
+                expected_proposal_digest: None,
+                scope: agent_watch_core::config::PolicyEditScope::Cells {
+                    patches: vec![agent_watch_core::config::PolicyCellPatch {
+                        agent_id: "claude".into(),
+                        policy_id: "risk_action.ip".into(),
+                        value: agent_watch_core::microkernel_catalog::PolicyValue::Text(
+                            "force".into(),
+                        ),
+                    }],
+                },
+                confirmed_force_cells: vec!["claude:risk_action.ip".into()],
+            })
+            .unwrap();
         let policy: PolicyVersion =
-            ChannelSupervisor::compute_policy_version(&config_store.load().unwrap()).unwrap();
+            ChannelSupervisor::compute_policy_version(&forced_cfg).unwrap();
         let source = root.0.join("owned.c");
         let executable = root.0.join("owned");
         fs::write(
@@ -587,10 +602,25 @@ mod tests {
             &AtomicBool::new(false),
             |index| {
                 if index == 1 {
-                    config
-                        .policy_actions
-                        .insert("claude_close_ip".into(), "warn".into());
-                    config_store.save(config.value().unwrap()).unwrap();
+                    let cur_rev = config_store.load().unwrap().effective_revision();
+                    config_store
+                        .apply_policy_changes(&agent_watch_core::config::PolicyEditCommitRequest {
+                            expected_catalog_revision: catalog.catalog_revision().to_owned(),
+                            expected_revision: cur_rev,
+                            expected_proposal_digest: None,
+                            scope: agent_watch_core::config::PolicyEditScope::Cells {
+                                patches: vec![agent_watch_core::config::PolicyCellPatch {
+                                    agent_id: "claude".into(),
+                                    policy_id: "risk_action.ip".into(),
+                                    value:
+                                        agent_watch_core::microkernel_catalog::PolicyValue::Text(
+                                            "warn".into(),
+                                        ),
+                                }],
+                            },
+                            confirmed_force_cells: vec![],
+                        })
+                        .unwrap();
                 }
             },
             |t, p, _| {

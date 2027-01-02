@@ -528,7 +528,7 @@ impl ConfigStore {
         let raw_before = self.storage.read_json(
             &self.storage.paths.config(), serde_json::json!({}),
         )?;
-        let previous = match Config::from_value(raw_before.clone()) {
+        let mut previous = match Config::from_value(raw_before.clone()) {
             Ok(config) => config,
             Err(error) if confirmation.is_none() => {
                 // Keep the original ability to repair invalid stored config
@@ -554,6 +554,21 @@ impl ConfigStore {
                     }
                 }
             }
+        }
+        let new_install_defaults = Config::default_for_new_install();
+        let matches_schema4_new_install = incoming.get("schema").and_then(Value::as_u64)
+            == Some(4)
+            && incoming.get("network_backend").and_then(Value::as_str) == Some("pf_kernel")
+            && incoming
+                .get("force_approved_cells")
+                .unwrap_or(&serde_json::json!({}))
+                == &serde_json::json!(new_install_defaults.force_approved_cells)
+            && incoming
+                .get("policy_cells")
+                .unwrap_or(&serde_json::json!({}))
+                == &serde_json::json!(new_install_defaults.policy_cells);
+        if !config_existed && matches_schema4_new_install {
+            previous = new_install_defaults;
         }
         if incoming.get("gpt_force_approved_v1")
             .is_some_and(|v| v != &serde_json::json!(previous.gpt_force_approved_v1))
