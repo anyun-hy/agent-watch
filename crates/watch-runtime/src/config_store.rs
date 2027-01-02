@@ -347,47 +347,31 @@ impl ConfigStore {
                 agent_watch_core::error::CoreError::new("invalid_target", "不支持的应用家族")
             })?;
         let _lock = self.storage.lock("operation", None)?;
-        let mut current = self.load()?;
-        if current.is_matrix_authoritative() {
-            let (updated, receipt) = agent_watch_core::config::commit_policy_edit(
-                &current,
-                catalog,
-                &agent_watch_core::config::PolicyEditCommitRequest {
-                    expected_catalog_revision: catalog.catalog_revision().to_owned(),
-                    expected_revision: current.effective_revision(),
-                    expected_proposal_digest: None,
-                    scope: agent_watch_core::config::PolicyEditScope::Cells {
-                        patches: vec![agent_watch_core::config::PolicyCellPatch {
-                            agent_id: agent.id.to_owned(),
-                            policy_id: "adopt_external".into(),
-                            value: agent_watch_core::microkernel_catalog::PolicyValue::Bool(enabled),
-                        }],
-                    },
-                    confirmed_force_cells: Vec::new(),
+        let current = self.load()?;
+        let (updated, receipt) = agent_watch_core::config::commit_policy_edit(
+            &current,
+            catalog,
+            &agent_watch_core::config::PolicyEditCommitRequest {
+                expected_catalog_revision: catalog.catalog_revision().to_owned(),
+                expected_revision: current.effective_revision(),
+                expected_proposal_digest: None,
+                scope: agent_watch_core::config::PolicyEditScope::Cells {
+                    patches: vec![agent_watch_core::config::PolicyCellPatch {
+                        agent_id: agent.id.to_owned(),
+                        policy_id: "adopt_external".into(),
+                        value: agent_watch_core::microkernel_catalog::PolicyValue::Bool(enabled),
+                    }],
                 },
-            )?;
-            if !receipt.noop {
-                self.storage
-                    .atomic_json(&self.storage.paths.config(), &updated.value()?)?;
-            }
-            return Ok(updated);
+                confirmed_force_cells: Vec::new(),
+            },
+        )?;
+        if !receipt.noop {
+            let validated = Config::from_value(updated.value()?)?;
+            self.storage
+                .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
+            return Ok(validated);
         }
-        let flag = enabled.then_some(true);
-        match agent.id {
-            "claude" => current.auto_adopt_claude_desktop = flag,
-            "chatgpt" => current.auto_adopt_openai_desktop = flag,
-            "antigravity" => current.auto_adopt_antigravity_desktop = flag,
-            _ => {
-                return Err(agent_watch_core::error::CoreError::new(
-                    "invalid_target",
-                    "不支持的应用家族",
-                ))
-            }
-        }
-        let validated = Config::from_value(current.value()?)?;
-        self.storage
-            .atomic_json(&self.storage.paths.config(), &validated.value()?)?;
-        Ok(validated)
+        Ok(updated)
     }
 
     pub fn query_policy_matrix(
@@ -544,12 +528,18 @@ impl ConfigStore {
             }
         }
         let new_install_defaults = Config::default_for_new_install();
-        if !config_existed
-            && incoming.get("schema").and_then(Value::as_u64).is_some_and(|s| s >= 3)
+        let matches_schema4_new_install = incoming.get("schema").and_then(Value::as_u64)
+            == Some(4)
             && incoming.get("network_backend").and_then(Value::as_str) == Some("pf_kernel")
-            && incoming.get("gpt_force_approved_v1")
-                == Some(&serde_json::json!(new_install_defaults.gpt_force_approved_v1))
-        {
+            && incoming
+                .get("force_approved_cells")
+                .unwrap_or(&serde_json::json!({}))
+                == &serde_json::json!(new_install_defaults.force_approved_cells)
+            && incoming
+                .get("policy_cells")
+                .unwrap_or(&serde_json::json!({}))
+                == &serde_json::json!(new_install_defaults.policy_cells);
+        if !config_existed && matches_schema4_new_install {
             previous = new_install_defaults;
         }
         if incoming.get("gpt_force_approved_v1")
@@ -645,10 +635,19 @@ impl ConfigStore {
         // An old, unconfirmed Force value is never inherited. A legitimate
         // existing approval persists only while that exact key stays Force.
         approved.retain(|key| incoming.get(key).and_then(Value::as_str) == Some("force"));
-        incoming.insert(
-            "gpt_force_approved_v1".into(),
-            serde_json::json!(approved.into_iter().collect::<Vec<_>>()),
-        );
+        if previous.is_matrix_authoritative()
+            || incoming
+                .get("schema")
+                .and_then(Value::as_u64)
+                .is_some_and(|s| s >= 4)
+        {
+            incoming.remove("gpt_force_approved_v1");
+        } else {
+            incoming.insert(
+                "gpt_force_approved_v1".into(),
+                serde_json::json!(approved.into_iter().collect::<Vec<_>>()),
+            );
+        }
         let mut validated = Config::from_value(value)?;
         if !validated.network_backend.is_some_and(NetworkBackendKind::is_supported) {
             if config_existed

@@ -297,7 +297,10 @@ struct FirstRunView: View {
                     }
                     if hasAccountRecoveryRequired {
                         Button(tr(recoveringTransaction ? "正在恢复…" : "恢复未完成账号切换")) {
-                            Task { await performFirstRunRecovery(["account", "recover", "--apply"]) }
+                            let targetProd = switcher.chatGPTAccounts?.recovery_required == true && switcher.accounts?.recovery_required != true
+                                ? "chatgpt"
+                                : "claude"
+                            Task { await performFirstRunRecovery(["account", "recover", "--product", targetProd, "--apply"]) }
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(p.amberFill)

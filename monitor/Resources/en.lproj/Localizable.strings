@@ -3262,6 +3262,7 @@
 "同步归槽时将自动读取原版切换器刚备份的槽位 %@ 最新快照、清理外围 HTTP 缓存并隔离 CLI 遥测标识。" = "Syncing also refreshes Slot %@ from legacy switcher's latest backup, clears external HTTP caches, and isolates CLI telemetry IDs.";
 "同步归槽时将自动读取原版切换器刚备份的槽位 %lld 最新快照、清理外围 HTTP 缓存并隔离 CLI 遥测标识。" = "Syncing also refreshes Slot %lld from legacy switcher's latest backup, clears external HTTP caches, and isolates CLI telemetry IDs.";
 "同步归槽时将自动读取原版切换器刚备份的槽位 %llu 最新快照、清理外围 HTTP 缓存并隔离 CLI 遥测标识。" = "Syncing also refreshes Slot %llu from legacy switcher's latest backup, clears external HTTP caches, and isolates CLI telemetry IDs.";
+"同步执行中…" = "Syncing…";
 "同步新号至槽位 %@（并刷新 %@ 备份）" = "Sync New Account to Slot %@ (& Refresh %@)";
 "同步新号至槽位 %@（并刷新 %lld 备份）" = "Sync New Account to Slot %@ (& Refresh %lld)";
 "同步新号至槽位 %lld（并刷新 %@ 备份）" = "Sync New Account to Slot %lld (& Refresh %@)";
@@ -5269,6 +5270,7 @@
 "当前登录账号已存在于槽位 %lld（%lld），为防止同一账号重复占用多个卡槽已拦截；请直接对齐至槽位 %@" = "Current signed-in account already exists in Slot %lld (%lld); blocked to prevent duplicate Slots for the same account—align directly to Slot %@";
 "当前登录账号已存在于槽位 %lld（%lld），为防止同一账号重复占用多个卡槽已拦截；请直接对齐至槽位 %lld" = "Current signed-in account already exists in Slot %lld (%lld); blocked to prevent duplicate Slots for the same account—align directly to Slot %lld";
 "当前监控快照已读取，日志中尚无事件记录。" = "Current monitoring snapshot loaded; no event records in log yet.";
+"当前目录暂无已注册的产品列" = "No registered product columns in catalog";
 "当前筛选条件下暂无事件记录，可切换类型或关闭「仅看节点关联」。" = "No event records match the current filter. Switch event types or disable \"Node-Related Only\".";
 "当前筛选条件下暂无匹配的活跃 TCP/UDP 连接流。" = "No active TCP/UDP connection flows match the current filter.";
 "当前网段信誉满足生产与 CLI 高频调用" = "Current subnet reputation is suitable for production and high-frequency CLI usage";
@@ -5733,7 +5735,11 @@
 "搜索节点或出口 IP…" = "Search nodes or egress IP…";
 "撤销" = "Undo";
 "撤销修改" = "Revert Changes";
+"撤销所选 (%@)" = "Revoke selected (%@)";
+"撤销所选 (%lld)" = "Revoke selected (%lld)";
+"撤销所选 (%llu)" = "Revoke selected (%llu)";
 "撤销授权" = "Revoke Authorization";
+"撤销整个方向" = "Revoke entire direction";
 "撤销未保存修改" = "Discard Unsaved Changes";
 "操作完成" = "Operation Completed";
 "操作已完成。" = "Operation completed.";
@@ -5981,6 +5987,7 @@
 "无法配置沙箱注册监听套接字" = "Failed to configure sandbox registration listening socket";
 "无活跃远端会话" = "No Active Remote Sessions";
 "无独立参考值" = "No independent reference value";
+"无独立连接拓扑页" = "No dedicated connection topology page";
 "无目标" = "No Target";
 "日常使用" = "Everyday Use";
 "日志不完整：丢弃 %@，写入失败 %@，状态保存失败 %@" = "Log incomplete: dropped %@, write failed %@, state save failed %@";
@@ -6200,6 +6207,9 @@
 "替换槽位 %lld 存档…" = "Replace Slot %lld Archive…";
 "替换槽位 %llu 存档…" = "Replace Slot %llu Archive…";
 "最后观测 " = "Last seen ";
+"最多 %@ 字符" = "Up to %@ chars";
+"最多 %lld 字符" = "Up to %lld chars";
+"最多 %llu 字符" = "Up to %llu chars";
 "最大坐标偏移 %.1f km" = "Max coordinate offset %.1f km";
 "最新官网" = "Latest Official";
 "最新验签版本" = "Latest Verified Version";

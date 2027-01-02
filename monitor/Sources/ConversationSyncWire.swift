@@ -79,7 +79,38 @@ struct ConversationAuthShowResponseModel: Codable, Equatable {
     let last_execution: ConversationHistoryItemModel?
 }
 
-/// Pure wire-payload builder for cross-account conversation sync requests (R31, R32, R33, R47).
+struct ExportOverwriteTargetIdentityModel: Codable, Equatable {
+    let dev: UInt64
+    let ino: UInt64
+    let size: UInt64
+    let mtime_sec: Int64
+    let mtime_nsec: Int64
+
+    static func probeRegularFile(atPath path: String) -> ExportOverwriteTargetIdentityModel? {
+        var st = Darwin.stat()
+        guard Darwin.lstat(path, &st) == 0 else { return nil }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return ExportOverwriteTargetIdentityModel(
+            dev: UInt64(bitPattern: Int64(st.st_dev)),
+            ino: st.st_ino,
+            size: UInt64(max(0, st.st_size)),
+            mtime_sec: Int64(st.st_mtimespec.tv_sec),
+            mtime_nsec: Int64(st.st_mtimespec.tv_nsec)
+        )
+    }
+
+    func toJSONDictionary() -> [String: Any] {
+        [
+            "dev": dev,
+            "ino": ino,
+            "size": size,
+            "mtime_sec": mtime_sec,
+            "mtime_nsec": mtime_nsec
+        ]
+    }
+}
+
+/// Pure wire-payload builder for cross-account conversation sync requests (R31, R32, R33, R47, R78, R81).
 /// Exposed as deterministic functions so protocol tests can verify exact Swift -> Rust wire JSON
 /// without any set merging or missing identity/revision fields!
 enum ConversationSyncRequestBuilder {
@@ -157,7 +188,7 @@ enum ConversationSyncRequestBuilder {
     static func buildExportPayload(
         exportSelectedIds: Set<String>,
         listMeta: ConversationListResponseModel?,
-        allowOverwrite: Bool = false
+        confirmedOverwriteTarget: ExportOverwriteTargetIdentityModel? = nil
     ) -> [String: Any] {
         let sortedIds = Array(exportSelectedIds).sorted()
         var digests: [String: String] = [:]
@@ -171,8 +202,11 @@ enum ConversationSyncRequestBuilder {
         var payload: [String: Any] = [
             "conversation_ids": sortedIds,
             "expected_record_digests": digests,
-            "allow_overwrite": allowOverwrite
+            "allow_overwrite": confirmedOverwriteTarget != nil
         ]
+        if let confirmedOverwriteTarget {
+            payload["overwrite_target_identity"] = confirmedOverwriteTarget.toJSONDictionary()
+        }
         if let arc = listMeta?.archive_id, !arc.isEmpty {
             payload["source_archive_id"] = arc
         }

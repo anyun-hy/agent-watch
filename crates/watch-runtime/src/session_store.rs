@@ -180,6 +180,177 @@ impl SessionStore {
         Ok(Some(sid))
     }
 
+    fn canonical_agent_id_for_family(&self) -> &'static str {
+        if self.family == "openai" {
+            "chatgpt"
+        } else {
+            self.family
+        }
+    }
+
+    /// Maintains authoritative `client_instances_v1` inside `Session.extra` across launch prearm,
+    /// desktop/CLI binding, external process adoption, reconciliation, and release (R72).
+    fn upsert_bound_client_instance_record(
+        &self,
+        session: &mut Session,
+        pids: &[u32],
+    ) {
+        let agent_id = self.canonical_agent_id_for_family();
+        let Some(manifest) =
+            agent_watch_core::microkernel_catalog::CatalogRegistry::production().agent(agent_id)
+        else {
+            return;
+        };
+        let client_id = session
+            .extra
+            .get(SESSION_BOUND_CLIENT_KEY)
+            .and_then(Value::as_str)
+            .and_then(|cid| manifest.clients.iter().find(|c| c.client_id == cid))
+            .or_else(|| {
+                let gui: Vec<_> = manifest
+                    .clients
+                    .iter()
+                    .filter(|c| {
+                        matches!(
+                            c.role,
+                            agent_watch_core::agent_registry::ClientRole::Desktop
+                                | agent_watch_core::agent_registry::ClientRole::Ide
+                        )
+                    })
+                    .collect();
+                (gui.len() == 1).then(|| gui[0])
+            });
+        let Some(client_spec) = client_id else {
+            return;
+        };
+        let slot_id = session
+            .extra
+            .get(SESSION_BOUND_SLOT_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let archive_id = session
+            .extra
+            .get(SESSION_BOUND_ARCHIVE_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let env_rev = session
+            .extra
+            .get(SESSION_BOUND_ENV_REV_KEY)
+            .and_then(Value::as_u64);
+        let data_domain = session
+            .extra
+            .get(SESSION_BOUND_DATA_DOMAIN_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| client_spec.shared_data_domain.map(str::to_owned));
+
+        let mut instances: Vec<agent_watch_core::scheduler::ConcurrentClientSession> = session
+            .extra
+            .get(SESSION_CLIENT_INSTANCES_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+
+        let inst_id = format!("{}:{}", session.session_id, client_spec.client_id);
+        let next = agent_watch_core::scheduler::ConcurrentClientSession {
+            session_id: inst_id.clone(),
+            agent_id: manifest.id.to_owned(),
+            client_id: client_spec.client_id.to_owned(),
+            role: client_spec.role,
+            slot_id,
+            archive_id,
+            environment_revision: env_rev,
+            data_domain,
+            tunnel_id: session.context_id.clone(),
+            pids: pids.to_vec(),
+        };
+        if let Some(existing) = instances.iter_mut().find(|i| i.session_id == inst_id) {
+            *existing = next;
+        } else {
+            instances.push(next);
+        }
+        if let Ok(encoded) = serde_json::to_value(&instances) {
+            session
+                .extra
+                .insert(SESSION_CLIENT_INSTANCES_KEY.into(), encoded);
+        }
+    }
+
+    /// Production registration/update of an additional concurrent client instance (e.g. isolated CLI B/C
+    /// or controlled Web container D) into the family's authoritative `SessionStore` (R72).
+    pub fn upsert_concurrent_client_instance(
+        &self,
+        instance: agent_watch_core::scheduler::ConcurrentClientSession,
+        now: f64,
+    ) -> Result<()> {
+        let _lock = self.storage.lock(&self.lock_name(), None)?;
+        let Some(mut cur) = self.load(now)? else {
+            return Err(CoreError::new(
+                "session_not_active",
+                "当前无活动受控会话可挂载客户端实例记录",
+            ));
+        };
+        let mut instances: Vec<agent_watch_core::scheduler::ConcurrentClientSession> = cur
+            .extra
+            .get(SESSION_CLIENT_INSTANCES_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        if let Some(existing) = instances
+            .iter_mut()
+            .find(|i| i.session_id == instance.session_id)
+        {
+            *existing = instance;
+        } else {
+            instances.push(instance);
+        }
+        cur.extra.insert(
+            SESSION_CLIENT_INSTANCES_KEY.into(),
+            serde_json::to_value(&instances)
+                .map_err(|_| CoreError::new("invalid_session", "客户端实例列表序列化失败"))?,
+        );
+        self.save(&cur)
+    }
+
+    /// Releases a specific `instance_id` only if `expected_archive_id` (when supplied) still matches,
+    /// so a late release from a retired holder never tears down a newly bound occupant (R72).
+    pub fn release_concurrent_client_instance(
+        &self,
+        instance_id: &str,
+        expected_archive_id: Option<&str>,
+        now: f64,
+    ) -> Result<bool> {
+        let _lock = self.storage.lock(&self.lock_name(), None)?;
+        let Some(mut cur) = self.load(now)? else {
+            return Ok(false);
+        };
+        let mut instances: Vec<agent_watch_core::scheduler::ConcurrentClientSession> = cur
+            .extra
+            .get(SESSION_CLIENT_INSTANCES_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let before = instances.len();
+        instances.retain(|inst| {
+            if inst.session_id != instance_id {
+                return true;
+            }
+            if let Some(exp_arc) = expected_archive_id {
+                if inst.archive_id.as_deref() != Some(exp_arc) {
+                    return true;
+                }
+            }
+            false
+        });
+        let removed = instances.len() != before;
+        if removed {
+            cur.extra.insert(
+                SESSION_CLIENT_INSTANCES_KEY.into(),
+                serde_json::to_value(&instances)
+                    .map_err(|_| CoreError::new("invalid_session", "客户端实例列表序列化失败"))?,
+            );
+            self.save(&cur)?;
+        }
+        Ok(removed)
+    }
+
     fn stamp_bound_identity_and_warm_egress(
         &self,
         session: &mut Session,
@@ -228,6 +399,7 @@ impl SessionStore {
                 .extra
                 .insert(PREARMED_CONTROLLED_EGRESS_KEY.into(), warm_egress);
         }
+        self.upsert_bound_client_instance_record(session, &[]);
     }
 
     fn build_prearmed_controlled_egress(
@@ -398,8 +570,39 @@ impl SessionStore {
             value.extra.insert("ended_at".into(), json!(now));
             value.extra.remove(session::GROUP_RECHECK_KEY);
             value.extra.remove(session::GROUP_CONTINUITY_KEY);
+            value.extra.remove(SESSION_CLIENT_INSTANCES_KEY);
         } else {
             value.extra.insert(CHANNEL_PROCESSES_KEY.into(), json!(processes));
+            let live_pids: Vec<u32> = processes.iter().map(|p| p.pid).collect();
+            if let Some(mut explicit) = value
+                .extra
+                .get(SESSION_CLIENT_INSTANCES_KEY)
+                .and_then(|v| {
+                    serde_json::from_value::<Vec<agent_watch_core::scheduler::ConcurrentClientSession>>(
+                        v.clone(),
+                    )
+                    .ok()
+                })
+            {
+                let primary_prefix = format!("{}:", value.session_id);
+                for inst in &mut explicit {
+                    if inst.session_id.starts_with(&primary_prefix) && inst.pids.is_empty() {
+                        inst.pids = live_pids.clone();
+                    } else if !inst.pids.is_empty() {
+                        inst.pids.retain(|pid| live_pids.contains(pid));
+                    }
+                }
+                explicit.retain(|inst| {
+                    inst.session_id.starts_with(&primary_prefix) || !inst.pids.is_empty()
+                });
+                if let Ok(encoded) = serde_json::to_value(&explicit) {
+                    value
+                        .extra
+                        .insert(SESSION_CLIENT_INSTANCES_KEY.into(), encoded);
+                }
+            } else {
+                self.upsert_bound_client_instance_record(&mut value, &live_pids);
+            }
             // These fields describe the old desktop lifecycle. Channel
             // continuity and UI membership now use the observed process set.
             value.desktop = None;
@@ -454,6 +657,8 @@ impl SessionStore {
             session.bound_at = Some(now);
             session.extra.insert(CHANNEL_PROCESSES_KEY.into(), json!(processes));
             session.extra.insert("adopted_from".into(), json!("running_processes"));
+            let live_pids: Vec<u32> = processes.iter().map(|p| p.pid).collect();
+            self.upsert_bound_client_instance_record(&mut session, &live_pids);
         }
         self.save(&session)?;
         self.load(now)?
@@ -527,7 +732,9 @@ impl SessionStore {
         let mut value = self.pending(id, now)?;
         value.state = Phase::Active;
         value.bound_at = Some(now);
+        let d_pid = desktop.pid;
         value.desktop = Some(desktop);
+        self.upsert_bound_client_instance_record(&mut value, &[d_pid]);
         self.save(&value)?;
         Ok(value)
     }

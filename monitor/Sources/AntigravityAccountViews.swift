@@ -274,8 +274,15 @@ struct AntigravityAccountPanel: View {
                                 let targetRunningUnmanaged = (client == .desktop && isDesktopUnmanaged)
                                     || (client == .ide && isIdeUnmanaged)
                                     || (client == .cli && isCliUnmanaged)
-                                if targetRunningUnmanaged || isAnyFamilyUnmanaged {
-                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: nil) }
+                                let cid: String = {
+                                    switch client {
+                                    case .desktop: return "desktop"
+                                    case .ide: return "ide"
+                                    case .cli: return "cli"
+                                    }
+                                }()
+                                if targetRunningUnmanaged {
+                                    Task { await quitUnmanagedAndTriggerLaunch(req, clientFilter: cid) }
                                 } else {
                                     triggerLaunchRequest(req)
                                 }
@@ -297,8 +304,8 @@ struct AntigravityAccountPanel: View {
                                             product: .antigravity,
                                             store: store,
                                             monitor: monitor,
-                                            presence: presence,
-                                            antigravityClientFilter: nil
+                                            scope: "unmanaged_only",
+                                            clientID: nil
                                         )
                                         guard outcome.isConfirmed else {
                                             let msg = outcome.failureMessage ?? "未受管 Antigravity 实例尚未确认退出，已中止静默切号。"
@@ -982,8 +989,8 @@ struct AntigravityAccountPanel: View {
             product: .antigravity,
             store: store,
             monitor: monitor,
-            presence: presence,
-            antigravityClientFilter: clientFilter
+            scope: "unmanaged_only",
+            clientID: clientFilter
         )
         quittingProcesses = false
         guard outcome.isConfirmed else {

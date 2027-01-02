@@ -49,7 +49,10 @@ struct ConversationSyncWorkspaceSheet: View {
     @State private var sourceSlot: String = ""
     @State private var targetSlot: String = ""
     @State private var loading: Bool = false
+    @State private var syncInFlight: Bool = false
+    @State private var revokeInFlight: Bool = false
     @State private var requestGeneration: UInt64 = 0
+    @State private var activeSyncGeneration: UInt64 = 0
 
     // Rust-authoritative responses (zero Swift capability/conflict guessing!)
     @State private var listMeta: ConversationListResponseModel? = nil
@@ -599,6 +602,8 @@ struct ConversationSyncWorkspaceSheet: View {
         let validPair = registeredSlots.count >= 2 && !sourceSlot.isEmpty && !targetSlot.isEmpty && sourceSlot != targetSlot
         let savedAuthorized = selectionAuthorizedForManualSync
         let canPreviewOneShot = !savedAuthorized && authMeta?.can_preview_one_shot == true
+        let busyNonRevoke = loading || syncInFlight || revokeInFlight
+        let selectedRevokeScope = Array(manualSelectedIds.union(autoSelectedIds)).sorted()
         return HStack(spacing: 8) {
             Button {
                 exportSelectedToFile()
@@ -607,7 +612,7 @@ struct ConversationSyncWorkspaceSheet: View {
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.bordered)
-            .disabled(loading || sourceSlot.isEmpty || exportSelectedIds.isEmpty)
+            .disabled(busyNonRevoke || sourceSlot.isEmpty || exportSelectedIds.isEmpty)
 
             if importTarget != nil && targetAllowsNativeImport {
                 Button {
@@ -617,7 +622,7 @@ struct ConversationSyncWorkspaceSheet: View {
                         .font(WatchTypography.captionStrong)
                 }
                 .buttonStyle(.bordered)
-                .disabled(loading || !syncPolicyEnabled)
+                .disabled(busyNonRevoke || !syncPolicyEnabled)
             }
 
             Spacer()
@@ -629,7 +634,7 @@ struct ConversationSyncWorkspaceSheet: View {
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.bordered)
-            .disabled(loading || !validPair || (!savedAuthorized && !canPreviewOneShot)
+            .disabled(busyNonRevoke || !validPair || (!savedAuthorized && !canPreviewOneShot)
                       || manualExecutionIds.isEmpty || !targetAllowsNativeImport)
 
             Button {
@@ -639,26 +644,39 @@ struct ConversationSyncWorkspaceSheet: View {
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.bordered)
-            .disabled(loading || !validPair || (!syncPolicyEnabled && authMeta?.relation == nil))
+            .disabled(busyNonRevoke || !validPair || (!syncPolicyEnabled && authMeta?.relation == nil))
+
+            // R78: Revoke controls remain enabled while `syncInFlight == true` so the user can stop
+            // uncommitted items mid-batch, and partial vs full-direction revoke are explicitly separated!
+            if !selectedRevokeScope.isEmpty {
+                Button {
+                    Task { await revokeSelectedConversations(selectedRevokeScope) }
+                } label: {
+                    Text(tr("撤销所选 (\(selectedRevokeScope.count))"))
+                        .font(WatchTypography.captionStrong)
+                }
+                .buttonStyle(.bordered)
+                .disabled(loading || revokeInFlight || !validPair || (authMeta?.relation == nil && pendingOneShotGrantId == nil))
+            }
 
             Button {
                 Task { await revokeAuthorization() }
             } label: {
-                Text(tr("撤销授权"))
+                Text(tr("撤销整个方向"))
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.bordered)
-            .disabled(loading || !validPair || (authMeta?.relation == nil && pendingOneShotGrantId == nil))
+            .disabled(loading || revokeInFlight || !validPair || (authMeta?.relation == nil && pendingOneShotGrantId == nil))
 
             Button {
                 Task { await executeAuthorizedSyncNow() }
             } label: {
-                Text(tr(pendingOneShotGrantId != nil && !savedAuthorized ? "确认单次同步" : "立即同步"))
+                Text(tr(syncInFlight ? "同步执行中…" : (pendingOneShotGrantId != nil && !savedAuthorized ? "确认单次同步" : "立即同步")))
                     .font(WatchTypography.captionStrong)
             }
             .buttonStyle(.borderedProminent)
             .disabled(
-                loading
+                busyNonRevoke
                     || !syncPolicyEnabled
                     || !validPair
                     || (!savedAuthorized && pendingOneShotGrantId == nil)
@@ -915,13 +933,50 @@ struct ConversationSyncWorkspaceSheet: View {
         }
     }
 
+    private func revokeSelectedConversations(_ selectedIds: [String]) async {
+        guard !selectedIds.isEmpty else { return }
+        let gen = nextGeneration()
+        revokeInFlight = true
+        defer {
+            revokeInFlight = false
+        }
+        let payloadDict = ConversationSyncRequestBuilder.buildAuthRevokePayload(
+            specificConversationIds: selectedIds,
+            authMeta: authMeta
+        )
+        let payload = try? JSONSerialization.data(withJSONObject: payloadDict)
+        let prodArg = agentId
+        let fromArg = sourceSlot
+        let toArg = targetSlot
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                try SwitcherCommandRunner.run(
+                    ["conversation", "auth-revoke", "--product", prodArg, "--from", fromArg, "--to", toArg, "--apply"],
+                    input: payload
+                )
+            }.value
+            guard requestGeneration >= gen else { return }
+            guard !data.isEmpty,
+                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  raw["status"] as? String == "ok" else {
+                isErrorBanner = true
+                statusBanner = extractErrorMessage(from: data, fallback: "局部撤销所选会话授权失败")
+                return
+            }
+            await reloadPairState()
+            isErrorBanner = false
+            statusBanner = "已局部撤销 \(fromArg) → \(toArg) 所选的 \(selectedIds.count) 段会话授权（其余已授权会话与目标既有历史保留）。"
+        } catch {
+            isErrorBanner = true
+            statusBanner = error.localizedDescription
+        }
+    }
+
     private func revokeAuthorization() async {
         let gen = nextGeneration()
-        loading = true
+        revokeInFlight = true
         defer {
-            if requestGeneration == gen {
-                loading = false
-            }
+            revokeInFlight = false
         }
         pendingOneShotGrantId = nil
         pendingOneShotOperationId = nil
@@ -937,7 +992,7 @@ struct ConversationSyncWorkspaceSheet: View {
                     input: payload
                 )
             }.value
-            guard requestGeneration == gen else { return }
+            guard requestGeneration >= gen else { return }
             guard !data.isEmpty,
                   let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   raw["status"] as? String == "ok" else {
@@ -947,22 +1002,22 @@ struct ConversationSyncWorkspaceSheet: View {
             }
             await reloadPairState()
             isErrorBanner = false
-            statusBanner = "已撤销 \(fromArg) → \(toArg) 同步授权（目标账号既有历史对话完整保留）。"
+            statusBanner = "已撤销 \(fromArg) → \(toArg) 整个方向同步授权（未提交写入已停止，目标账号既有历史对话完整保留）。"
         } catch {
-            guard requestGeneration == gen else { return }
             isErrorBanner = true
             statusBanner = error.localizedDescription
         }
     }
 
     /// Executes sync strictly within saved manual authorization (or previewed single-use `OneShotSyncGrant`)
-    /// — NEVER alters saved manual or auto authorization (R31, R32, R33, R35)!
+    /// — NEVER alters saved manual or auto authorization, and does NOT block concurrent revoke buttons (R31, R32, R33, R35, R78)!
     private func executeAuthorizedSyncNow() async {
-        let gen = nextGeneration()
-        loading = true
+        let syncGen = nextGeneration()
+        activeSyncGeneration = syncGen
+        syncInFlight = true
         defer {
-            if requestGeneration == gen {
-                loading = false
+            if activeSyncGeneration == syncGen {
+                syncInFlight = false
             }
         }
         let useOneShot = selectionAuthorizedForManualSync ? nil : pendingOneShotGrantId
@@ -986,7 +1041,12 @@ struct ConversationSyncWorkspaceSheet: View {
                     input: payload
                 )
             }.value
-            guard requestGeneration == gen else { return }
+            // R78: If a newer revoke or slot switch happened while sync was running, reload authoritative
+            // Rust state without letting the older sync response resurrect revoked UI toggles!
+            if requestGeneration != syncGen {
+                await reloadPairState()
+                return
+            }
             guard !data.isEmpty,
                   let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let statusStr = raw["status"] as? String,
@@ -1014,15 +1074,16 @@ struct ConversationSyncWorkspaceSheet: View {
                 statusBanner = "已执行 \(fromArg) → \(toArg) 同步：已完成 \(completed) 段（新建 \(created)、增量追加 \(appended)\(forkNote)、去重跳过 \(unchanged)），持久授权未发生任何变动。"
             }
         } catch {
-            guard requestGeneration == gen else { return }
+            guard requestGeneration == syncGen else { return }
             isErrorBanner = true
             statusBanner = error.localizedDescription
         }
     }
 
-    /// Exports temporary `exportSelectedIds` to a user-chosen file — NEVER alters any sync authorization (R31-6)!
-    /// Captures the user-observed `listMeta` snapshot BEFORE opening `NSSavePanel` so any mid-dialog
-    /// slot swap or conversation content change is rejected with zero writes (P0-3, W9, T51, T54).
+    /// Exports temporary `exportSelectedIds` to a user-chosen file — NEVER alters any sync authorization (R31-6, R81)!
+    /// Captures user-observed `listMeta` BEFORE opening `NSSavePanel` and records overwrite target file
+    /// identity ONLY inside `NSSavePanelDelegate.panel(_:userEnteredFilename:confirmed:)` when `confirmed == true`
+    /// (never deducing overwrite permission from post-panel file existence!).
     private func exportSelectedToFile() {
         let capturedListMeta = listMeta
         let capturedIds = exportSelectedIds
@@ -1037,13 +1098,22 @@ struct ConversationSyncWorkspaceSheet: View {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "\(agentId)-slot-\(sourceSlot)-conversations.json"
         panel.canCreateDirectories = true
+        let overwriteTracker = SavePanelOverwriteConfirmationTracker()
+        panel.delegate = overwriteTracker
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        if overwriteTracker.rejectedSymlink {
+            isErrorBanner = true
+            statusBanner = "拒绝向符号链接路径写入会话导出文件。"
+            return
+        }
         let filePath = url.path
-        let fileExistedConfirmedBySavePanel = FileManager.default.fileExists(atPath: filePath)
+        let confirmedTarget = overwriteTracker.confirmedPath == filePath
+            ? overwriteTracker.confirmedOverwriteTarget
+            : nil
         let payloadDict = ConversationSyncRequestBuilder.buildExportPayload(
             exportSelectedIds: capturedIds,
             listMeta: capturedListMeta,
-            allowOverwrite: fileExistedConfirmedBySavePanel
+            confirmedOverwriteTarget: confirmedTarget
         )
         guard let payload = try? JSONSerialization.data(withJSONObject: payloadDict) else { return }
         let prodArg = agentId
@@ -1176,5 +1246,42 @@ struct ConversationSyncWorkspaceSheet: View {
             return msg
         }
         return fallback
+    }
+}
+
+private final class SavePanelOverwriteConfirmationTracker: NSObject, NSOpenSavePanelDelegate {
+    private(set) var confirmedPath: String? = nil
+    private(set) var confirmedOverwriteTarget: ExportOverwriteTargetIdentityModel? = nil
+    private(set) var rejectedSymlink: Bool = false
+
+    func panel(_ sender: Any, userEnteredFilename filename: String, confirmed okFlag: Bool) -> String? {
+        rejectedSymlink = false
+        confirmedPath = nil
+        confirmedOverwriteTarget = nil
+        guard okFlag, let savePanel = sender as? NSSavePanel, let dirURL = savePanel.directoryURL else {
+            return filename
+        }
+        let candidateURL: URL
+        if (filename as NSString).pathExtension.isEmpty {
+            candidateURL = dirURL.appendingPathComponent(filename).appendingPathExtension("json")
+        } else {
+            candidateURL = dirURL.appendingPathComponent(filename)
+        }
+        let path = candidateURL.path
+        var st = Darwin.stat()
+        guard Darwin.lstat(path, &st) == 0 else {
+            // File did not exist at the exact moment the user confirmed the save dialog;
+            // NEVER grant overwrite permission if another process creates it later!
+            return filename
+        }
+        if (st.st_mode & S_IFMT) == S_IFLNK {
+            rejectedSymlink = true
+            return nil
+        }
+        if let probed = ExportOverwriteTargetIdentityModel.probeRegularFile(atPath: path) {
+            confirmedPath = path
+            confirmedOverwriteTarget = probed
+        }
+        return filename
     }
 }

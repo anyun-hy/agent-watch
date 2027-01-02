@@ -167,7 +167,7 @@ fn onboarding_uses_the_installed_backend_manifest_without_silent_legacy_migratio
     let host = home.host("surge", None);
     host.storage.atomic_json(&host.storage.paths.watch().join("runtime/components.json"), &json!({"network_backend":"pf_kernel"})).unwrap();
     assert_eq!(host.packaged_backend(), Some(NetworkBackendKind::PfKernel));
-    assert_eq!(onboarding::setup_config(&host.storage, &host).unwrap().schema, 3);
+    assert_eq!(onboarding::setup_config(&host.storage, &host).unwrap().schema, 4);
     assert!(!host.storage.paths.config().exists());
     host.storage.atomic_json(&host.storage.paths.config(), &Config::default().value().unwrap()).unwrap();
     assert_eq!(onboarding::setup_config(&host.storage, &host).unwrap().schema, 1);

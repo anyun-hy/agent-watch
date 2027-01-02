@@ -131,13 +131,10 @@ fn parse_conversation_ids(input: &Value, key: &str, optional: bool) -> Result<Ve
 fn export_new(path: &Path, data: &[u8]) -> Result<()> {
     static EXPORT_TEMPORARY_ID: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(1);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|_| CoreError::new("export_failed", "导出目录不可读取"))?
-            .join(path)
-    };
+    if !path.is_absolute() {
+        return Err(CoreError::new("unsafe_export_path", "导出路径必须为绝对路径"));
+    }
+    let path = path.to_path_buf();
     let parent = path
         .parent()
         .filter(|p| p.is_dir())
@@ -276,6 +273,17 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 serde_json::from_value(raw).map_err(|err| {
                     CoreError::new("invalid_policy_commit", &format!("矩阵编辑提交请求格式无效: {err}"))
                 })?;
+            if commit_req
+                .expected_proposal_digest
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                return Err(CoreError::new(
+                    "missing_proposal_digest",
+                    "外部矩阵提交请求必须携带预览阶段签发的 expected_proposal_digest",
+                ));
+            }
             let (saved, receipt) = config.apply_policy_changes(&commit_req)?;
             if !receipt.noop {
                 agent_watch_runtime::native::notify_channel_update();
@@ -838,12 +846,24 @@ fn local_command(request: &agent_watch_core::cli::Request, paths: Paths) -> Resu
                 })
                 .unwrap_or_default();
             let allow_overwrite = input["allow_overwrite"].as_bool().unwrap_or(false);
+            let overwrite_target_identity = match input.get("overwrite_target_identity") {
+                Some(v) if !v.is_null() => Some(
+                    serde_json::from_value(v.clone()).map_err(|_| {
+                        CoreError::new(
+                            "invalid_export_overwrite_target_identity",
+                            "导出覆盖目标文件身份字段格式无效",
+                        )
+                    })?,
+                ),
+                _ => None,
+            };
             let exp = agent_watch_core::conversation_sync::ConversationExportSourceExpectation {
                 source_archive_id: src_arc.to_owned(),
                 source_archive_revision: src_rev,
                 source_data_domain: src_dom.to_owned(),
                 expected_record_digests,
                 allow_overwrite,
+                overwrite_target_identity,
             };
             agent_watch_runtime::conversation_sync::export_conversations_to_file_with_expectation(
                 &storage,

@@ -207,7 +207,8 @@ class ArchitectureBoundaries(unittest.TestCase):
         self.assertNotIn("scrub_and_remove_tree(&slot_ws)", unbind_body)
 
         cli_prod = (ROOT / "crates/watch-core/src/cli.rs").read_text(encoding="utf-8").split("#[cfg(test)]")[0]
-        self.assertIn("lookup_agent_manifest(", cli_prod)
+        self.assertIn("require_agent_manifest(", cli_prod)
+        self.assertNotIn("legacy_omitted_account_product_compat", cli_prod)
         self.assertNotIn('if product == "antigravity"', cli_prod)
 
     def test_final_remediation_redlines_sync_isolation_tx_integrity_and_swift_zero_guessing(self):

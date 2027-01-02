@@ -213,12 +213,79 @@ def camel_to_kebab(name: str) -> str:
     return camel_to_snake(name).replace("_", "-")
 
 
+def parse_capability_requirement(body: str) -> dict:
+    if re.search(r"\brequirement\s*:\s*CapabilityRequirement::ANY_CLIENT\b", body):
+        return {
+            "accounts": False,
+            "all_caps": ["process_identity"],
+            "any_caps": [],
+            "gui_cli_pair": False,
+            "roles": ["cli", "desktop", "ide", "web"],
+        }
+    req_m = re.search(r"\brequirement\s*:\s*CapabilityRequirement\s*\{(.*?)\}", body, re.S)
+    if not req_m:
+        raise ValueError("missing CapabilityRequirement")
+    rb = req_m.group(1)
+    roles = sorted(enum_variants_snake(rb, "any_of_roles", "ClientRole"))
+    all_caps = sorted(enum_variants_snake(rb, "all_of_capabilities", "NativeCapability"))
+    any_caps = sorted(enum_variants_snake(rb, "any_of_capabilities", "NativeCapability"))
+    req_acc = bool(re.search(r"\brequires_account_support\s*:\s*true\b", rb))
+    req_pair = bool(re.search(r"\brequires_gui_and_cli_pair\s*:\s*true\b", rb))
+    return {
+        "accounts": req_acc,
+        "all_caps": all_caps,
+        "any_caps": any_caps,
+        "gui_cli_pair": req_pair,
+        "roles": roles,
+    }
+
+
+def parse_policy_fallback(rb: str):
+    bm = re.search(r"\bunset_effective_fallback\s*:\s*PolicyValue::Bool\((true|false)\)", rb)
+    if bm:
+        return bm.group(1) == "true"
+    im = re.search(r"\bunset_effective_fallback\s*:\s*PolicyValue::Int\((-?\d+)\)", rb)
+    if im:
+        return int(im.group(1))
+    if re.search(r"\bunset_effective_fallback\s*:\s*PolicyValue::Text\(String::new\(\)\)", rb):
+        return ""
+    sm = re.search(
+        r'\bunset_effective_fallback\s*:\s*PolicyValue::Text\("([^"\\]*(?:\\.[^"\\]*)*)"(?:\.into\(\)|\.to_owned\(\)|\.to_string\(\))\)',
+        rb,
+    )
+    if sm:
+        return sm.group(1)
+    raise ValueError("missing or unsupported unset_effective_fallback")
+
+
 def parse_catalog_rs(src: str) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    # Phase helper constants in microkernel_catalog.rs
+    phase_consts: dict[str, list[str]] = {}
+    for pcm in re.finditer(
+        r"const\s+([A-Z0-9_]+)\s*:\s*&\[LifecyclePhase\]\s*=\s*&\[(.*?)\];",
+        src,
+        re.S,
+    ):
+        phase_consts[pcm.group(1)] = [
+            camel_to_snake(v)
+            for v in re.findall(r"LifecyclePhase::([A-Za-z0-9]+)", strip_comments(pcm.group(2)))
+        ]
+
+    str_array_consts: dict[str, list[str]] = {}
+    for scm in re.finditer(
+        r"const\s+([A-Z0-9_]+)\s*:\s*&\[&str\]\s*=\s*&\[(.*?)\];",
+        src,
+        re.S,
+    ):
+        str_array_consts[scm.group(1)] = re.findall(
+            r'"([^"\\]*(?:\\.[^"\\]*)*)"', strip_comments(scm.group(2))
+        )
+
     # 1. PolicyRowDeclarations
     rows_scope = src.split("pub const POLICY_ROW_DECLARATIONS: &[PolicyRowDeclaration] = &[", 1)
     if len(rows_scope) != 2:
         raise ValueError("POLICY_ROW_DECLARATIONS missing")
-    rows_body = rows_scope[1].split("\n];\n\npub const FEATURE_DECLARATIONS", 1)[0]
+    rows_body = rows_scope[1].split("\n];\n", 1)[0]
     rows = []
     for rm in re.finditer(r"PolicyRowDeclaration\s*\{(.*?)\n    \},", rows_body, re.S):
         rb = rm.group(1)
@@ -226,10 +293,37 @@ def parse_catalog_rs(src: str) -> tuple[list[dict], list[dict], list[dict], list
         if not grp_m:
             raise ValueError("missing PolicyRowGroup")
         domain_kind = "boolean"
+        domain_json: dict = {"kind": "boolean"}
         enum_choices: list[str] = []
-        if "PolicyValueDomain::Enum(" in rb:
+        int_min: int | None = None
+        int_max: int | None = None
+        max_text_len: int | None = None
+        enum_m = re.search(r"PolicyValueDomain::Enum\(([^)]+)\)", rb)
+        int_m = re.search(
+            r"PolicyValueDomain::IntRange\s*\{\s*min\s*:\s*(-?\d+)\s*,\s*max\s*:\s*(-?\d+)\s*\}",
+            rb,
+        )
+        txt_m = re.search(
+            r"PolicyValueDomain::BoundedText\s*\{\s*max_len\s*:\s*(\d+)\s*\}",
+            rb,
+        )
+        if enum_m:
             domain_kind = "enum"
-            enum_choices = ["force", "close", "warn"]
+            arg = enum_m.group(1).strip()
+            if arg in str_array_consts:
+                enum_choices = list(str_array_consts[arg])
+            else:
+                enum_choices = re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', arg)
+            domain_json = {"kind": "enum", "choices": enum_choices}
+        elif int_m:
+            domain_kind = "integer"
+            int_min = int(int_m.group(1))
+            int_max = int(int_m.group(2))
+            domain_json = {"kind": "int_range", "min": int_min, "max": int_max}
+        elif txt_m:
+            domain_kind = "text"
+            max_text_len = int(txt_m.group(1))
+            domain_json = {"kind": "bounded_text", "max_len": max_text_len}
         rows.append(
             dict(
                 policy_id=quoted_str(rb, "policy_id"),
@@ -241,12 +335,104 @@ def parse_catalog_rs(src: str) -> tuple[list[dict], list[dict], list[dict], list
                 detail=quoted_str(rb, "detail"),
                 symbol=quoted_str(rb, "symbol"),
                 domain_kind=domain_kind,
+                domain_json=domain_json,
                 enum_choices=enum_choices,
+                int_min=int_min,
+                int_max=int_max,
+                max_text_len=max_text_len,
+                fallback=parse_policy_fallback(rb),
+                requirement=parse_capability_requirement(rb),
                 depends_on_policies=string_array(rb, "depends_on_policies"),
                 conflicts_with_policies=string_array(rb, "conflicts_with_policies"),
                 confirm_required_values=string_array(rb, "confirm_required_values"),
             )
         )
+
+    def resolve_phase_expr(expr: str) -> list[str]:
+        cleaned = strip_comments(expr).strip()
+        if cleaned in phase_consts:
+            return list(phase_consts[cleaned])
+        return [
+            camel_to_snake(v) for v in re.findall(r"LifecyclePhase::([A-Za-z0-9]+)", cleaned)
+        ]
+
+    def parse_feature_facts(fb: str) -> list[dict]:
+        m = re.search(r"\bfacts\s*:\s*&\[(.*?)\]\s*,\s*\bservice_receipts\b", fb, re.S)
+        if not m:
+            return []
+        raw = strip_comments(m.group(1)).strip()
+        if not raw:
+            return []
+        facts = []
+        # Match either `FeatureFactRequirement { optional_without_policy_in: Some(LifecyclePhase::X), ..fact(...) }` or `fact(...)`
+        pos = 0
+        while pos < len(raw):
+            sub = raw[pos:].lstrip(" ,\n\t")
+            if not sub:
+                break
+            pos = len(raw) - len(sub)
+            opt_phase = None
+            if sub.startswith("FeatureFactRequirement"):
+                brace_end = sub.find("}")
+                block = sub[: brace_end + 1]
+                opm = re.search(
+                    r"optional_without_policy_in\s*:\s*Some\(LifecyclePhase::([A-Za-z0-9]+)\)",
+                    block,
+                )
+                if opm:
+                    opt_phase = camel_to_snake(opm.group(1))
+                fm_call = re.search(
+                    r"fact\(\s*FactKind::([A-Za-z0-9]+)\s*,\s*(&\[[^\]]*\]|[A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*(None|Some\(\"[^\"]+\"\))\s*\)",
+                    block,
+                    re.S,
+                )
+                if not fm_call:
+                    raise ValueError(f"unsupported FeatureFactRequirement syntax: {block}")
+                pos += brace_end + 1
+            else:
+                fm_call = re.match(
+                    r"fact\(\s*FactKind::([A-Za-z0-9]+)\s*,\s*(&\[[^\]]*\]|[A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*(None|Some\(\"[^\"]+\"\))\s*\)",
+                    sub,
+                    re.S,
+                )
+                if not fm_call:
+                    raise ValueError(f"unsupported fact() call syntax: {sub[:80]}")
+                pos += fm_call.end()
+            pol_raw = fm_call.group(4).strip()
+            pol_val = None
+            if pol_raw.startswith("Some("):
+                pol_val = re.search(r'"([^"]+)"', pol_raw).group(1)
+            facts.append(
+                {
+                    "kind": camel_to_snake(fm_call.group(1)),
+                    "max_age_secs": int(fm_call.group(3)),
+                    "optional_without_policy_in": opt_phase,
+                    "phases": resolve_phase_expr(fm_call.group(2)),
+                    "policy": pol_val,
+                }
+            )
+        return facts
+
+    def parse_service_receipts(fb: str) -> list[dict]:
+        m = re.search(r"\bservice_receipts\s*:\s*&\[(.*?)\]\s*,\s*\bdepends_on_features\b", fb, re.S)
+        if not m:
+            return []
+        raw = strip_comments(m.group(1)).strip()
+        if not raw:
+            return []
+        out = []
+        for rm in re.finditer(r"FeatureReceiptRequirement\s*\{(.*?)\}", raw, re.S):
+            blk = rm.group(1)
+            pm = re.search(r"\bphase\s*:\s*LifecyclePhase::([A-Za-z0-9]+)", blk)
+            if not pm:
+                raise ValueError("missing phase in FeatureReceiptRequirement")
+            out.append(
+                {
+                    "phase": camel_to_snake(pm.group(1)),
+                    "receipts": string_array(blk, "receipts"),
+                }
+            )
+        return out
 
     # 2. FeatureDeclarations
     feat_scope = src.split("pub const FEATURE_DECLARATIONS: &[FeatureDeclaration] = &[", 1)
@@ -265,6 +451,9 @@ def parse_catalog_rs(src: str) -> tuple[list[dict], list[dict], list[dict], list
                 owner_service=quoted_str(fb, "owner_service"),
                 support_mode=camel_to_snake(sm_m.group(1)) if sm_m else "standard",
                 phases=enum_variants_snake(fb, "phases", "LifecyclePhase"),
+                facts=parse_feature_facts(fb),
+                service_receipts=parse_service_receipts(fb),
+                requirement=parse_capability_requirement(fb),
                 depends_on_features=string_array(fb, "depends_on_features"),
                 policy_ids=string_array(fb, "policy_ids"),
             )
@@ -321,7 +510,9 @@ def parse_catalog_rs(src: str) -> tuple[list[dict], list[dict], list[dict], list
     return rows, features, presets, hints
 
 
-def compute_catalog_revision(agents: list[dict], features: list[dict], rows: list[dict]) -> str:
+def compute_catalog_revision(
+    agents: list[dict], features: list[dict], rows: list[dict], presets: list[dict]
+) -> str:
     agent_entries = []
     for ag in agents:
         clients = []
@@ -349,8 +540,12 @@ def compute_catalog_revision(agents: list[dict], features: list[dict], rows: lis
         feature_entries.append(
             {
                 "deps": sorted(ft["depends_on_features"]),
+                "facts": ft["facts"],
                 "id": ft["feature_id"],
                 "phases": ft["phases"],
+                "requirement": ft["requirement"],
+                "service_receipts": ft["service_receipts"],
+                "support_mode": ft["support_mode"],
                 "version": ft["version"],
             }
         )
@@ -360,19 +555,35 @@ def compute_catalog_revision(agents: list[dict], features: list[dict], rows: lis
     for pr in rows:
         policy_entries.append(
             {
+                "confirm_required": pr["confirm_required_values"],
                 "conflicts": sorted(pr["conflicts_with_policies"]),
                 "deps": sorted(pr["depends_on_policies"]),
-                "domain": pr["domain_kind"],
+                "domain": pr["domain_json"],
+                "fallback": pr["fallback"],
                 "feature": pr["feature_id"],
                 "id": pr["policy_id"],
+                "requirement": pr["requirement"],
             }
         )
     policy_entries.sort(key=lambda x: x["id"])
+
+    preset_entries = []
+    for ps in presets:
+        sugs = sorted(ps["suggestions"], key=lambda x: x[0])
+        preset_entries.append(
+            {
+                "id": ps["preset_id"],
+                "risk_action": ps["suggested_risk_action"],
+                "suggestions": [{"policy": pid, "val": val} for pid, val in sugs],
+            }
+        )
+    preset_entries.sort(key=lambda x: x["id"])
 
     payload = {
         "agents": agent_entries,
         "features": feature_entries,
         "policies": policy_entries,
+        "presets": preset_entries,
         "schema": 1,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -389,7 +600,7 @@ def render(
     presets: list[dict],
     hints: list[dict],
 ) -> str:
-    cat_rev = compute_catalog_revision(agents, features, rows)
+    cat_rev = compute_catalog_revision(agents, features, rows, presets)
     lines = [
         "// Generated from crates/watch-core/src/{policy,agent_registry,microkernel_catalog}.rs.",
         "// Do not edit. Run: python3 tools/generate-ai-policy-swift.py --write",

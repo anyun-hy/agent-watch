@@ -1387,7 +1387,11 @@ mod hard_cutoff_recovery_contracts {
         cfg.country = "JP".into();
         cfg.timezone = "Asia/Tokyo".into();
         cfg.locale = "ja_JP".into();
-        cfg.require_dns = true;
+        cfg.set_policy_cell(
+            "claude",
+            "require_dns",
+            agent_watch_core::config::PolicyValue::Bool(true),
+        );
         storage
             .atomic_json(&storage.paths.config(), &cfg.value().unwrap())
             .unwrap();
@@ -1539,7 +1543,16 @@ mod hard_cutoff_recovery_contracts {
             cfg.country = "JP".into();
             cfg.timezone = "Asia/Tokyo".into();
             cfg.locale = "ja_JP".into();
-            cfg.require_dns = false;
+            cfg.set_policy_cell(
+                "antigravity",
+                "require_dns",
+                agent_watch_core::config::PolicyValue::Bool(false),
+            );
+            cfg.set_policy_cell(
+                "claude",
+                "require_dns",
+                agent_watch_core::config::PolicyValue::Bool(false),
+            );
             storage
                 .atomic_json(&storage.paths.config(), &cfg.value().unwrap())
                 .unwrap();
@@ -1600,7 +1613,11 @@ mod hard_cutoff_recovery_contracts {
         cfg.country = "JP".into();
         cfg.timezone = "Asia/Tokyo".into();
         cfg.locale = "ja_JP".into();
-        cfg.require_dns = false;
+        cfg.set_policy_cell(
+            "claude",
+            "require_dns",
+            agent_watch_core::config::PolicyValue::Bool(false),
+        );
         storage
             .atomic_json(&storage.paths.config(), &cfg.value().unwrap())
             .unwrap();

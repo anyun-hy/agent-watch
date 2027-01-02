@@ -1,5 +1,7 @@
 use agent_watch_core::{
-    conversation_sync::{ConversationExportSourceExpectation, SyncIdentityExpectation},
+    conversation_sync::{
+        ConversationExportSourceExpectation, ExportOverwriteTargetIdentity, SyncIdentityExpectation,
+    },
     error::{CoreError, Result},
 };
 use agent_watch_runtime::{conversation_sync, storage::StateStore};
@@ -77,6 +79,7 @@ pub fn save_sync_authorization(
     )
 }
 
+#[allow(dead_code)]
 pub fn execute_cross_account_sync(
     store: &StateStore,
     agent: &str,
@@ -100,10 +103,36 @@ pub fn execute_cross_account_sync(
 }
 
 #[allow(dead_code)]
+pub fn probe_overwrite_target_identity(path: &Path) -> Option<ExportOverwriteTargetIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    Some(ExportOverwriteTargetIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        size: meta.len(),
+        mtime_sec: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+    })
+}
+
+#[allow(dead_code)]
 pub fn export_expectation_from_list(
     list: &Value,
     ids: &[String],
     allow_overwrite: bool,
+) -> Result<ConversationExportSourceExpectation> {
+    export_expectation_from_list_with_target(list, ids, allow_overwrite, None)
+}
+
+#[allow(dead_code)]
+pub fn export_expectation_from_list_with_target(
+    list: &Value,
+    ids: &[String],
+    allow_overwrite: bool,
+    overwrite_target: Option<&Path>,
 ) -> Result<ConversationExportSourceExpectation> {
     let missing = || CoreError::new("missing_export_source_expectation", "List missing source archive");
     let source_archive_id = list["archive_id"].as_str().map(str::to_owned).ok_or_else(missing)?;
@@ -120,12 +149,18 @@ pub fn export_expectation_from_list(
             expected_record_digests.insert(id.clone(), digest.to_owned());
         }
     }
+    let overwrite_target_identity = if allow_overwrite {
+        overwrite_target.and_then(probe_overwrite_target_identity)
+    } else {
+        None
+    };
     Ok(ConversationExportSourceExpectation {
         source_archive_id,
         source_archive_revision,
         source_data_domain,
         expected_record_digests,
         allow_overwrite,
+        overwrite_target_identity,
     })
 }
 

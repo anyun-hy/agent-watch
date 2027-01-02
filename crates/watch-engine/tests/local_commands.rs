@@ -149,7 +149,11 @@ fn actual_engine_local_commands_preserve_readonly_and_apply_contracts() {
     assert_eq!(code, 0);
     assert_eq!(config["enabled"], true);
     assert!(!home.0.join("Library").exists());
-    let (code, status) = call(&home, &["account", "status"], None);
+    let (code, missing_err) = call(&home, &["account", "status"], None);
+    assert_eq!(code, 4);
+    assert_eq!(missing_err["code"], "missing_target");
+    assert!(!home.0.join("Library").exists());
+    let (code, status) = call(&home, &["account", "status", "--product", "claude"], None);
     assert_eq!(code, 0);
     assert_eq!(status["current"], Value::Null);
     assert_eq!(status["login_verified"], false);
@@ -177,12 +181,29 @@ fn actual_engine_rejects_unknown_controls_and_atomically_replaces_regular_export
     assert_eq!(error["code"], "invalid_arguments");
     let target = home.0.join("existing.json");
     fs::write(&target, b"old-placeholder").unwrap();
+    let _ = call(
+        &home,
+        &["event-diagnostic", "--apply"],
+        Some(json!({
+            "kind": "dns",
+            "source": "ipleak",
+            "outcome": "incomplete",
+            "reason": "timeout",
+            "stage": "dns",
+            "elapsed_seconds": 1.5
+        })),
+    );
     let (code, ok) = call(&home, &["logs", "--export", target.to_str().unwrap()], None);
     assert_eq!(code, 0, "{ok}");
     assert_eq!(ok["status"], "ok");
-    let replaced: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
-    assert!(replaced["events"].is_array());
+    let replaced_raw = fs::read_to_string(&target).unwrap();
+    let replaced: Value = serde_json::from_str(&replaced_raw).unwrap();
+    assert_eq!(replaced["schema"], 1);
     assert_eq!(replaced["sensitive_fields"], "excluded");
+    assert!(replaced["events"].is_array());
+    for forbidden in ["access_token", "refresh_token", "sessionKey", "bound_audit_token"] {
+        assert!(!replaced_raw.contains(forbidden), "unexpected {forbidden} in logs export");
+    }
 
     let symlink_target = home.0.join("symlink.json");
     std::os::unix::fs::symlink(&target, &symlink_target).unwrap();
@@ -193,6 +214,10 @@ fn actual_engine_rejects_unknown_controls_and_atomically_replaces_regular_export
     );
     assert_eq!(code, 4);
     assert_eq!(err["code"], "unsafe_export_path");
+
+    let (rel_code, rel_err) = call(&home, &["logs", "--export", "relative-export.json"], None);
+    assert_eq!(rel_code, 4);
+    assert_eq!(rel_err["code"], "unsafe_export_path");
 }
 
 #[test]
@@ -200,8 +225,8 @@ fn native_mutation_commands_require_apply_before_sampling_or_writing() {
     let home = Home::new();
     for args in [
         vec!["launch"],
-        vec!["account", "switch", "A"],
-        vec!["account", "recover"],
+        vec!["account", "switch", "A", "--product", "claude"],
+        vec!["account", "recover", "--product", "claude"],
         vec!["dns-leak-record"],
         vec!["webrtc-risk-record"],
     ] {
@@ -213,11 +238,23 @@ fn native_mutation_commands_require_apply_before_sampling_or_writing() {
         );
         assert!(!home.0.join("Library").exists());
     }
-    let (code, preview) = call(&home, &["account", "import"], None);
+    for missing_prod in [
+        vec!["account", "status"],
+        vec!["account", "switch", "A", "--apply"],
+        vec!["account", "recover", "--apply"],
+        vec!["account", "import"],
+        vec!["account", "prune-cli"],
+    ] {
+        let (code, error) = call(&home, &missing_prod, None);
+        assert_ne!(code, 0, "{missing_prod:?}");
+        assert_eq!(error["code"], "missing_target", "{missing_prod:?}: {error}");
+        assert!(!home.0.join("Library").exists());
+    }
+    let (code, preview) = call(&home, &["account", "import", "--product", "claude"], None);
     assert_eq!(code, 0, "{preview}");
     assert_eq!(preview["login_verified"], false);
     assert!(!home.0.join("Library").exists());
-    let (code, prune_preview) = call(&home, &["account", "prune-cli"], None);
+    let (code, prune_preview) = call(&home, &["account", "prune-cli", "--product", "claude"], None);
     assert_eq!(code, 0, "{prune_preview}");
     assert_eq!(prune_preview["applied"], false);
     assert_eq!(prune_preview["freed_bytes"], 0);
@@ -335,6 +372,24 @@ fn native_check_commands_ignore_old_baselines_and_return_non_authorizing_audits(
     .unwrap();
     let old = base.join("state/baseline.conf");
     fs::write(&old, b"invalid old baseline\nformat=1\n").unwrap();
+    let expected_16_ids = [
+        "proxy",
+        "tun",
+        "egress",
+        "ip_history",
+        "timezone",
+        "locale",
+        "location",
+        "browser_location",
+        "ipv6",
+        "dns",
+        "stun",
+        "guard",
+        "routing",
+        "language",
+        "asn",
+        "reachability",
+    ];
     for command in ["preflight", "audit"] {
         let (code, value) = call(&home, &[command, "--no-report"], None);
         assert_eq!(
@@ -344,11 +399,57 @@ fn native_check_commands_ignore_old_baselines_and_return_non_authorizing_audits(
         );
         assert_eq!(value["grants_launch_permission"], false);
         assert_eq!(value["purpose"], "launch_requirements_preview");
-        assert_eq!(value["rows"].as_array().unwrap().len(), 16);
+        let rows = value["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 16);
+        let actual_ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(actual_ids, expected_16_ids, "{command} row IDs");
+        for row in rows {
+            assert!(
+                matches!(row["state"].as_str(), Some("ok" | "fail" | "warn" | "unknown")),
+                "unexpected row state: {row}"
+            );
+            assert!(row["name"].as_str().is_some_and(|s| !s.is_empty()));
+        }
         assert!(value["observation_id"].is_string());
         assert!(value["context_transition"].is_object());
         assert_eq!(fs::read(&old).unwrap(), b"invalid old baseline\nformat=1\n");
     }
+    let (gpt_code, gpt_detail) = call(
+        &home,
+        &["checkdetail", "--target", "chatgpt-desktop", "--no-report"],
+        None,
+    );
+    assert_eq!(gpt_code, 0, "{gpt_detail}");
+    let gpt_ids: Vec<&str> = gpt_detail["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    let expected_gpt_base = [
+        "proxy",
+        "tun",
+        "egress",
+        "ip_history",
+        "timezone",
+        "locale",
+        "location",
+        "browser_location",
+        "ipv6",
+        "dns",
+        "stun",
+        "guard",
+        "routing",
+        "asn",
+    ];
+    assert_eq!(&gpt_ids[..expected_gpt_base.len()], &expected_gpt_base);
+    assert!(gpt_ids[expected_gpt_base.len()..]
+        .iter()
+        .all(|id| matches!(*id, "desktop_compatibility" | "chatgpt_reachability")));
+    assert!(!gpt_ids.contains(&"language") && !gpt_ids.contains(&"reachability"));
+    assert_eq!(gpt_detail["launch_target"], "chatgpt-desktop");
+    assert_eq!(gpt_detail["authorization_scope"], "observation");
+    assert_eq!(gpt_detail["grants_launch_permission"], false);
     let (code, environment) = call(&home, &["environment"], None);
     assert_eq!(code, 0, "{environment}");
     let preview = &environment["chatgpt_policy_evaluation"];

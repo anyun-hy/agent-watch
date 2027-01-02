@@ -259,45 +259,45 @@ impl PhaseHandlerRegistry {
         }
     }
 
-    /// Production registry containing handlers for all built-in vertical features.
+    /// Production registry containing handlers for all built-in vertical features (R67).
     pub fn production() -> Self {
         let mut reg = Self::empty();
-        reg.register(Box::new(ProcessDiscoveryHandler));
-        reg.register(Box::new(VaultAndRecoveryHandler));
-        reg.register(Box::new(AccountSwitchingHandler));
-        reg.register(Box::new(AccountEnvironmentHandler));
-        reg.register(Box::new(ControlledBrowserHandler));
-        reg.register(Box::new(AuditRowFeatureHandler {
-            feature_id: "host_environment_hygiene",
-            optional_in_runtime: false,
-        }));
-        reg.register(Box::new(AuditRowFeatureHandler {
-            feature_id: "routing_verification",
-            optional_in_runtime: false,
-        }));
-        reg.register(Box::new(AuditRowFeatureHandler {
-            feature_id: "egress_residence",
-            optional_in_runtime: false,
-        }));
-        reg.register(Box::new(AuditRowFeatureHandler {
-            feature_id: "dns_verification",
-            optional_in_runtime: true,
-        }));
-        reg.register(Box::new(AuditRowFeatureHandler {
-            feature_id: "webrtc_verification",
-            optional_in_runtime: true,
-        }));
-        reg.register(Box::new(AnomalyResponseHandler));
-        reg.register(Box::new(ConversationSyncPhaseHandler));
+        for handler in [
+            Box::new(ProcessDiscoveryHandler) as Box<dyn FeaturePhaseHandler>,
+            Box::new(VaultAndRecoveryHandler),
+            Box::new(AccountSwitchingHandler),
+            Box::new(AccountEnvironmentHandler),
+            Box::new(ControlledBrowserHandler),
+            Box::new(AuditRowFeatureHandler {
+                feature_id: "host_environment_hygiene",
+                optional_in_runtime: false,
+            }),
+            Box::new(AuditRowFeatureHandler {
+                feature_id: "routing_verification",
+                optional_in_runtime: false,
+            }),
+            Box::new(AuditRowFeatureHandler {
+                feature_id: "egress_residence",
+                optional_in_runtime: false,
+            }),
+            Box::new(AuditRowFeatureHandler {
+                feature_id: "dns_verification",
+                optional_in_runtime: true,
+            }),
+            Box::new(AuditRowFeatureHandler {
+                feature_id: "webrtc_verification",
+                optional_in_runtime: true,
+            }),
+            Box::new(AnomalyResponseHandler),
+            Box::new(ConversationSyncPhaseHandler),
+        ] {
+            reg.register_checked(handler)
+                .expect("built-in feature phase handler must be unique");
+        }
         reg
     }
 
-    pub fn register(&mut self, handler: Box<dyn FeaturePhaseHandler>) {
-        self.handlers
-            .insert(handler.feature_id().to_owned(), handler);
-    }
-
-    /// Strict registration rejecting duplicate `FeaturePhaseHandler` bindings (R50).
+    /// Strict registration rejecting duplicate `FeaturePhaseHandler` bindings (R50, R67).
     pub fn register_checked(&mut self, handler: Box<dyn FeaturePhaseHandler>) -> Result<()> {
         let fid = handler.feature_id();
         if self.handlers.contains_key(fid) {
@@ -582,8 +582,14 @@ impl FeaturePhaseHandler for ProcessDiscoveryHandler {
             r.detail = json!({"code": "client_capability_gap", "message": message});
             return Ok(r);
         }
-        // Process binding itself is verified by target discovery when the client starts.
-        let mut r = FeatureTaskReceipt::for_task(task, if task.phase == LifecyclePhase::Launch { PhaseTaskStatus::Adjudicated } else { PhaseTaskStatus::Verified });
+        // Process binding and PF enforcement receipts are verified by target discovery and
+        // ChannelSupervisor/ChannelEnforcer; here we report capability adjudication honestly.
+        let status = if matches!(task.phase, LifecyclePhase::Launch | LifecyclePhase::Runtime) {
+            PhaseTaskStatus::Adjudicated
+        } else {
+            PhaseTaskStatus::Verified
+        };
+        let mut r = FeatureTaskReceipt::for_task(task, status);
         r.constraints_verified = vec!["client_capability_matrix".into()];
         r.detail = json!({
             "client_id": cid,
@@ -610,19 +616,42 @@ impl FeaturePhaseHandler for VaultAndRecoveryHandler {
     ) -> Result<FeatureTaskReceipt> {
         // Decrypting the index proves AEAD integrity; a failure propagates as a hard error.
         let idx = UnifiedSlotEngine::load_index_v2_in(ctx.store, ctx.catalog, &task.agent_id)?;
-        // During a switch the transaction engine owns the open journal; elsewhere an unresolved
-        // journal means the last operation did not finish.
-        let status = if idx.recovery_required && task.phase != LifecyclePhase::Switch {
+        let journal_key = crate::account_engine::tx_journal_v2_logical_key(&task.agent_id);
+        let has_journal = crate::encrypted_vault::read_blob_json::<
+            crate::account_engine::AccountTxJournalV2,
+        >(ctx.store, &journal_key)?
+        .is_some();
+        // R75: `account_recovery_readback` is emitted ONLY when persisted `index-v2` AND `tx-journal-v2`
+        // readback both confirm no unresolved recovery state remains (distinguishing `no_pending_journal`
+        // vs `recovery_required`).
+        let unresolved = idx.recovery_required || has_journal;
+        let status = if unresolved && task.phase != LifecyclePhase::Switch {
             PhaseTaskStatus::RecoveryRequired
         } else {
             PhaseTaskStatus::Verified
         };
         let mut r = FeatureTaskReceipt::for_task(task, status);
         r.constraints_verified = vec!["vault_aead_integrity".into()];
-        if task.phase == LifecyclePhase::Recover && !idx.recovery_required {
+        if task.phase == LifecyclePhase::Recover && !unresolved {
             r.service_receipts.push("account_recovery_readback".into());
         }
-        r.detail = json!({"index_revision": idx.revision, "recovery_required": idx.recovery_required});
+        r.detail = if unresolved {
+            json!({
+                "code": "account_recovery_incomplete",
+                "message": "账号事务日志尚未完成恢复并落盘读回确认",
+                "index_revision": idx.revision,
+                "recovery_required": idx.recovery_required,
+                "has_pending_journal": has_journal,
+                "recovery_state": "recovery_required",
+            })
+        } else {
+            json!({
+                "index_revision": idx.revision,
+                "recovery_required": idx.recovery_required,
+                "has_pending_journal": has_journal,
+                "recovery_state": "verified_clean_readback",
+            })
+        };
         Ok(r)
     }
 }
@@ -648,7 +677,12 @@ impl FeaturePhaseHandler for AccountSwitchingHandler {
 
         if admission_phase && !ctx.switching_in_place {
             if let Some(client) = client_opt {
-                let existing = UnifiedSlotEngine::collect_active_concurrent_sessions(ctx.store, agent.id);
+                let existing = UnifiedSlotEngine::collect_active_concurrent_sessions_in(
+                    ctx.store,
+                    ctx.catalog,
+                    ctx.account_adapters,
+                    agent.id,
+                );
                 validate_concurrent_session_admission(
                     ctx.catalog,
                     ctx.config,
@@ -986,8 +1020,47 @@ pub fn execute_preflight_via_microkernel_scheduler(
     Ok(report)
 }
 
+/// Validated, immutable production runtime assembly ensuring CLI, daemon, and tests share
+/// one exact verified binding set across both axes (R67).
+pub struct VerifiedRuntimeAssembly {
+    pub catalog: &'static CatalogRegistry,
+    pub account_adapters: AccountAdapterRegistry,
+    pub conversation_adapters: crate::conversation_sync::ConversationAdapterRegistry,
+    pub phase_handlers: PhaseHandlerRegistry,
+}
+
+impl VerifiedRuntimeAssembly {
+    pub fn build_production() -> Result<Self> {
+        let catalog = CatalogRegistry::production();
+        let account_adapters = AccountAdapterRegistry::production();
+        let conversation_adapters =
+            crate::conversation_sync::ConversationAdapterRegistry::production();
+        let phase_handlers = PhaseHandlerRegistry::production();
+        verify_two_axis_runtime_assembly(
+            catalog,
+            &account_adapters,
+            &conversation_adapters,
+            &phase_handlers,
+        )?;
+        Ok(Self {
+            catalog,
+            account_adapters,
+            conversation_adapters,
+            phase_handlers,
+        })
+    }
+
+    pub fn production() -> &'static Self {
+        static PRODUCTION_ASSEMBLY: std::sync::OnceLock<VerifiedRuntimeAssembly> =
+            std::sync::OnceLock::new();
+        PRODUCTION_ASSEMBLY.get_or_init(|| {
+            Self::build_production().expect("production two-axis runtime assembly must be valid")
+        })
+    }
+}
+
 /// Assembly-time two-axis completeness check across `CatalogRegistry`, `AccountAdapterRegistry`,
-/// `ConversationAdapterRegistry`, and `PhaseHandlerRegistry` (R49, R50, W1).
+/// `ConversationAdapterRegistry`, and `PhaseHandlerRegistry` (R49, R50, R67, W1).
 /// Rejects missing vertical feature handlers, missing horizontal account adapters, and missing
 /// conversation workspace adapters for declared agent capabilities.
 pub fn verify_two_axis_runtime_assembly(
@@ -996,15 +1069,44 @@ pub fn verify_two_axis_runtime_assembly(
     conversation_adapters: &crate::conversation_sync::ConversationAdapterRegistry,
     phase_handlers: &PhaseHandlerRegistry,
 ) -> Result<()> {
+    verify_two_axis_runtime_assembly_with_switches(
+        catalog,
+        account_adapters,
+        conversation_adapters,
+        phase_handlers,
+        None,
+    )
+}
+
+pub fn verify_two_axis_runtime_assembly_with_switches(
+    catalog: &CatalogRegistry,
+    account_adapters: &AccountAdapterRegistry,
+    conversation_adapters: &crate::conversation_sync::ConversationAdapterRegistry,
+    phase_handlers: &PhaseHandlerRegistry,
+    registered_switch_agents: Option<&BTreeSet<String>>,
+) -> Result<()> {
     phase_handlers.verify_catalog_handlers_registered(catalog)?;
     for agent in catalog.agents() {
         if agent.supports_accounts()
             && agent.has_capability(agent_watch_core::agent_registry::NativeCapability::AccountArchiveReadWrite)
         {
             let _ = account_adapters.require(catalog, agent.id)?;
+            if let Some(switches) = registered_switch_agents {
+                if !switches.contains(agent.id) {
+                    return Err(CoreError::new(
+                        "switch_adapter_not_registered",
+                        &format!(
+                            "产品 '{}' 声明了多账号归档能力但尚未注册原生切换适配器",
+                            agent.id
+                        ),
+                    ));
+                }
+            }
         }
         if agent.supports_accounts()
-            && agent.has_capability(agent_watch_core::agent_registry::NativeCapability::ConversationListExport)
+            && (agent.has_capability(agent_watch_core::agent_registry::NativeCapability::ConversationListExport)
+                || agent.has_capability(agent_watch_core::agent_registry::NativeCapability::ConversationImportView)
+                || agent.has_capability(agent_watch_core::agent_registry::NativeCapability::ConversationImportContinue))
         {
             let _ = conversation_adapters.require(agent.id)?;
         }

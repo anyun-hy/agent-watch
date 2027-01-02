@@ -1441,9 +1441,11 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
     // R25 verification: Register `TestCustomAuditFeatureHandler` once and run `LifecyclePhase::Preflight` across all 4 agents!
     let r25_counter = Arc::new(AtomicUsize::new(0));
     let mut registry = PhaseHandlerRegistry::production();
-    registry.register(Box::new(TestCustomAuditFeatureHandler {
-        invocations: r25_counter.clone(),
-    }));
+    registry
+        .register_checked(Box::new(TestCustomAuditFeatureHandler {
+            invocations: r25_counter.clone(),
+        }))
+        .unwrap();
     registry
         .verify_catalog_handlers_registered(&ext_catalog)
         .unwrap();

@@ -185,68 +185,87 @@ struct PolicyMatrixWorkbenchView: View {
                 color: p.secondary
             )
 
-            PageLink(title: "查看连接路径", p: p) {
-                onOpenNetwork(selectedProduct)
+            if mode == .singleColumn {
+                if let activeProd = store.policyMatrix.agents.first(where: { $0.agent_id == activeAgentId })?.monitoredProduct {
+                    PageLink(title: "查看连接路径", p: p) {
+                        onOpenNetwork(activeProd)
+                    }
+                } else if !store.policyMatrix.agents.isEmpty {
+                    Text(tr("无独立连接拓扑页"))
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.tertiary)
+                }
+            } else {
+                PageLink(title: "查看连接路径", p: p) {
+                    onOpenNetwork(selectedProduct)
+                }
             }
         }
     }
 
+    @ViewBuilder
     private var singleColumnHeaderBar: some View {
-        let agentsList: [MatrixProjectedAgentMeta] = store.policyMatrix.agents.isEmpty
-            ? MonitoredProduct.allCases.map { prod in
-                MatrixProjectedAgentMeta(
-                    agent_id: store.matrixAgentId(for: prod),
-                    display_name: prod.title,
-                    icon_key: prod.accountProductArg,
-                    supports_accounts: true,
-                    clients: [],
-                    feature_applicability: [:]
-                )
-            }
-            : store.policyMatrix.agents
-        return HStack(spacing: 6) {
-            ForEach(agentsList) { agent in
-                let selected = activeAgentId == agent.agent_id
+        let agentsList = store.policyMatrix.agents
+        if agentsList.isEmpty {
+            HStack {
+                Text(tr("当前目录暂无已注册的产品列"))
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                Spacer()
                 Button {
-                    selectedColumnAgentId = agent.agent_id
-                    if let prod = agent.monitoredProduct {
-                        selectedProduct = prod
-                    }
+                    mode = .matrixTable
                 } label: {
-                    HStack(spacing: 6) {
-                        if let prod = agent.monitoredProduct {
-                            BrandLogo(brand: prod.brand, size: 13)
-                        } else {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(selected ? p.text : p.secondary)
-                        }
-                        Text(agent.display_name)
-                            .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
-                    }
-                    .foregroundStyle(selected ? p.text : p.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        selected ? p.elevated : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .strokeBorder(selected ? p.blue.opacity(0.45) : p.border.opacity(0.4), lineWidth: 0.75)
-                    )
+                    Label(tr("返回全表对比"), systemImage: "tablecells")
+                        .font(WatchTypography.smallStrong)
                 }
-                .buttonStyle(WatchPressButtonStyle())
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            Spacer(minLength: 8)
-            Button {
-                mode = .matrixTable
-            } label: {
-                Label(tr("返回全表对比"), systemImage: "tablecells")
-                    .font(WatchTypography.smallStrong)
+        } else {
+            HStack(spacing: 6) {
+                ForEach(agentsList) { agent in
+                    let selected = activeAgentId == agent.agent_id
+                    Button {
+                        selectedColumnAgentId = agent.agent_id
+                        if let prod = agent.monitoredProduct {
+                            selectedProduct = prod
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if let prod = agent.monitoredProduct {
+                                BrandLogo(brand: prod.brand, size: 13)
+                            } else {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(selected ? p.text : p.secondary)
+                            }
+                            Text(agent.display_name)
+                                .font(selected ? WatchTypography.captionStrong : WatchTypography.caption)
+                        }
+                        .foregroundStyle(selected ? p.text : p.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            selected ? p.elevated : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .strokeBorder(selected ? p.blue.opacity(0.45) : p.border.opacity(0.4), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(WatchPressButtonStyle())
+                }
+                Spacer(minLength: 8)
+                Button {
+                    mode = .matrixTable
+                } label: {
+                    Label(tr("返回全表对比"), systemImage: "tablecells")
+                        .font(WatchTypography.smallStrong)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
     }
 }
@@ -359,10 +378,28 @@ struct PolicyMatrixFrozenTableView: View {
             ("risk_action", "运行期异常响应档位", "bolt.shield"),
             ("collaboration", "跨账号会话同步与协作", "arrow.left.arrow.right.square")
         ]
-        return defs.compactMap { (gk, title, sym) in
+        var knownKeys = Set<String>()
+        var result: [(key: String, title: String, symbol: String, rows: [MatrixProjectedPolicyRowMeta])] = []
+        for (gk, title, sym) in defs {
+            knownKeys.insert(gk)
             let matching = store.policyMatrix.policies.filter { $0.group == gk }
-            return matching.isEmpty ? nil : (gk, title, sym, matching)
+            if !matching.isEmpty {
+                result.append((gk, title, sym, matching))
+            }
         }
+        var dynamicOrder: [String] = []
+        for row in store.policyMatrix.policies where !knownKeys.contains(row.group) {
+            if !dynamicOrder.contains(row.group) {
+                dynamicOrder.append(row.group)
+            }
+        }
+        for gk in dynamicOrder {
+            let matching = store.policyMatrix.policies.filter { $0.group == gk }
+            if !matching.isEmpty {
+                result.append((gk, gk, "square.grid.2x2", matching))
+            }
+        }
+        return result
     }
 
     var body: some View {
@@ -588,6 +625,57 @@ struct PolicyMatrixFrozenTableView: View {
             .frame(width: 118)
             .tint(tint)
             .disabled(allowed.count < 2 || store.busy)
+        } else if row.domain_kind == "integer" {
+            let minVal = row.int_min ?? 0
+            let maxVal = row.int_max ?? Int64.max
+            let curInt = store.matrixIntValue(
+                agentId: agent.agent_id,
+                policyId: row.policy_id,
+                fallback: row.unset_fallback?.intValue ?? minVal
+            )
+            Stepper(
+                value: Binding<Int64>(
+                    get: { curInt },
+                    set: { next in
+                        let clamped = min(max(next, minVal), maxVal)
+                        Task {
+                            await store.setMatrixIntCell(
+                                agentId: agent.agent_id,
+                                policyId: row.policy_id,
+                                intValue: clamped
+                            )
+                        }
+                    }
+                ),
+                in: minVal...maxVal
+            ) {
+                Text("\(curInt)")
+                    .font(WatchTypography.monoSmall)
+                    .foregroundStyle(p.text)
+            }
+            .controlSize(.small)
+            .frame(width: 124)
+            .disabled(store.busy)
+        } else if row.domain_kind == "text" {
+            let curTxt = store.matrixStringValue(
+                agentId: agent.agent_id,
+                policyId: row.policy_id,
+                fallback: row.unset_fallback?.stringValue ?? ""
+            )
+            MatrixBoundedTextCellEditor(
+                currentValue: curTxt,
+                maxLen: row.max_text_len ?? 256,
+                disabled: store.busy
+            ) { next in
+                Task {
+                    await store.setMatrixTextCell(
+                        agentId: agent.agent_id,
+                        policyId: row.policy_id,
+                        textValue: next
+                    )
+                }
+            }
+            .frame(width: 146)
         } else {
             let isChecked = store.matrixBoolValue(agentId: agent.agent_id, policyId: row.policy_id)
             HStack(spacing: 5) {
@@ -725,6 +813,19 @@ struct AgentPrivilegeCheckboxPanel: View {
                 )
             }
 
+            let knownGroups: Set<String> = ["privilege", "network_gate", "collaboration", "risk_action"]
+            let dynamicGroups = Array(Set(store.policyMatrix.policies.map(\.group).filter { !knownGroups.contains($0) })).sorted()
+            ForEach(dynamicGroups, id: \.self) { dynGroup in
+                let dynRows = rows(inGroup: dynGroup)
+                if !dynRows.isEmpty {
+                    booleanGroupSection(
+                        title: "\(agentTitle) · \(dynGroup)",
+                        symbol: "square.grid.2x2",
+                        items: dynRows
+                    )
+                }
+            }
+
             if includeRiskActions {
                 let riskRows = rows(inGroup: "risk_action")
                 if !riskRows.isEmpty {
@@ -804,14 +905,20 @@ struct AgentPrivilegeCheckboxPanel: View {
     private func booleanPolicyCard(_ row: MatrixProjectedPolicyRowMeta) -> some View {
         let cell = store.matrixCell(agentId: agentId, policyId: row.policy_id)
         let app = cell?.applicability
-        let editable = app?.isEditable ?? true
+        let editable = app?.isEditable ?? false
         let isManagedVpn = monitor?.managedVpn.mode == .managed
         let notExecutedInManagedMode = isManagedVpn && row.policy_id == "require_routing"
         // Never mask user's saved selection when Managed VPN mode is active (§10.2)!
         let isChecked = store.matrixBoolValue(agentId: agentId, policyId: row.policy_id)
 
         return HStack(alignment: .top, spacing: 9) {
-            if editable {
+            if !editable {
+                Text("—")
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(p.tertiary)
+                    .frame(width: 16)
+                    .padding(.top, 1)
+            } else if row.domain_kind == "boolean" {
                 Toggle(
                     tr(row.title),
                     isOn: Binding<Bool>(
@@ -831,19 +938,13 @@ struct AgentPrivilegeCheckboxPanel: View {
                 .labelsHidden()
                 .disabled(store.busy)
                 .padding(.top, 2)
-            } else {
-                Text("—")
-                    .font(WatchTypography.captionStrong)
-                    .foregroundStyle(p.tertiary)
-                    .frame(width: 16)
-                    .padding(.top, 1)
             }
 
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 5) {
                     Image(systemName: row.symbol)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(editable && isChecked ? p.blue : p.secondary)
+                        .foregroundStyle(editable && (row.domain_kind != "boolean" || isChecked) ? p.blue : p.secondary)
                     Text(tr(row.title))
                         .font(WatchTypography.captionStrong)
                         .foregroundStyle(editable ? p.text : p.secondary)
@@ -868,6 +969,79 @@ struct AgentPrivilegeCheckboxPanel: View {
                             .foregroundStyle(p.tertiary)
                     }
                     Spacer(minLength: 0)
+                    if editable && row.domain_kind == "integer" {
+                        let minVal = row.int_min ?? 0
+                        let maxVal = row.int_max ?? Int64.max
+                        let curInt = store.matrixIntValue(
+                            agentId: agentId,
+                            policyId: row.policy_id,
+                            fallback: row.unset_fallback?.intValue ?? minVal
+                        )
+                        Stepper(
+                            value: Binding<Int64>(
+                                get: { curInt },
+                                set: { next in
+                                    let clamped = min(max(next, minVal), maxVal)
+                                    Task {
+                                        await store.setMatrixIntCell(
+                                            agentId: agentId,
+                                            policyId: row.policy_id,
+                                            intValue: clamped
+                                        )
+                                    }
+                                }
+                            ),
+                            in: minVal...maxVal
+                        ) {
+                            Text("\(curInt)")
+                                .font(WatchTypography.monoSmall)
+                        }
+                        .controlSize(.small)
+                        .disabled(store.busy)
+                    } else if editable && row.domain_kind == "text" {
+                        let curTxt = store.matrixStringValue(
+                            agentId: agentId,
+                            policyId: row.policy_id,
+                            fallback: row.unset_fallback?.stringValue ?? ""
+                        )
+                        MatrixBoundedTextCellEditor(
+                            currentValue: curTxt,
+                            maxLen: row.max_text_len ?? 256,
+                            disabled: store.busy
+                        ) { next in
+                            Task {
+                                await store.setMatrixTextCell(
+                                    agentId: agentId,
+                                    policyId: row.policy_id,
+                                    textValue: next
+                                )
+                            }
+                        }
+                        .frame(width: 140)
+                    } else if editable && row.domain_kind == "enum" {
+                        let allowed = app?.allowed_values ?? row.enum_choices
+                        let selected = store.matrixStringValue(agentId: agentId, policyId: row.policy_id)
+                        Picker("", selection: Binding<String>(
+                            get: { selected },
+                            set: { next in
+                                Task {
+                                    await store.setMatrixEnumCell(
+                                        agentId: agentId,
+                                        policyId: row.policy_id,
+                                        actionValue: next
+                                    )
+                                }
+                            }
+                        )) {
+                            ForEach(allowed, id: \.self) { act in
+                                Text(tr(MatrixValue.text(act).displayLabel)).tag(act)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 118)
+                        .disabled(allowed.count < 2 || store.busy)
+                    }
                     if !compact {
                         Button {
                             store.activeRowBatchPolicyId = row.policy_id
@@ -891,7 +1065,7 @@ struct AgentPrivilegeCheckboxPanel: View {
         .background(p.elevated.opacity(editable ? 0.48 : 0.25), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(editable && isChecked ? p.blue.opacity(0.35) : p.border.opacity(0.45), lineWidth: 0.6)
+                .strokeBorder(editable && (row.domain_kind != "boolean" || isChecked) ? p.blue.opacity(0.35) : p.border.opacity(0.45), lineWidth: 0.6)
         )
     }
 
@@ -976,6 +1150,8 @@ struct PolicyRowBatchEditSheet: View {
     @State private var selectedAgents: Set<String> = []
     @State private var targetBool: Bool = true
     @State private var targetEnum: String = "close"
+    @State private var targetInt: Int64 = 0
+    @State private var targetText: String = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1008,6 +1184,19 @@ struct PolicyRowBatchEditSheet: View {
                     }
                     .labelsHidden()
                     .frame(width: 160)
+                } else if row.domain_kind == "integer" {
+                    let minVal = row.int_min ?? 0
+                    let maxVal = row.int_max ?? Int64.max
+                    Stepper(value: $targetInt, in: minVal...maxVal) {
+                        Text("\(targetInt) (\(minVal) ~ \(maxVal))")
+                            .font(WatchTypography.monoSmall)
+                    }
+                    .frame(width: 220)
+                } else if row.domain_kind == "text" {
+                    let limit = row.max_text_len ?? 256
+                    TextField(tr("最多 \(limit) 字符"), text: $targetText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
                 } else {
                     Picker("", selection: $targetBool) {
                         Text(tr("✓ 开启")).tag(true)
@@ -1070,7 +1259,14 @@ struct PolicyRowBatchEditSheet: View {
                 Spacer()
 
                 Button {
-                    let val: MatrixValue = row.domain_kind == "enum" ? .text(targetEnum) : .bool(targetBool)
+                    let val: MatrixValue = {
+                        switch row.domain_kind {
+                        case "enum": return .text(targetEnum)
+                        case "integer": return .int(targetInt)
+                        case "text": return .text(String(targetText.prefix(row.max_text_len ?? 256)))
+                        default: return .bool(targetBool)
+                        }
+                    }()
                     let ordered = store.policyMatrix.agents.map(\.agent_id).filter { selectedAgents.contains($0) }
                     Task {
                         await store.previewRowBatchProposal(
@@ -1094,7 +1290,49 @@ struct PolicyRowBatchEditSheet: View {
             if let firstChoice = row.enum_choices.first(where: { $0 == "close" }) ?? row.enum_choices.first {
                 targetEnum = firstChoice
             }
+            targetInt = row.unset_fallback?.intValue ?? row.int_min ?? 0
+            targetText = row.unset_fallback?.stringValue ?? ""
         }
+    }
+}
+
+private struct MatrixBoundedTextCellEditor: View {
+    let currentValue: String
+    let maxLen: Int
+    let disabled: Bool
+    let onCommit: (String) -> Void
+
+    @State private var draft: String = ""
+
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField("", text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .disabled(disabled)
+                .onSubmit {
+                    commitIfChanged()
+                }
+            if draft != currentValue {
+                Button(tr("保存")) {
+                    commitIfChanged()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+                .disabled(disabled || draft.count > maxLen)
+            }
+        }
+        .onAppear {
+            draft = currentValue
+        }
+        .onChange(of: currentValue) { _, next in
+            draft = next
+        }
+    }
+
+    private func commitIfChanged() {
+        guard draft != currentValue, draft.count <= maxLen else { return }
+        onCommit(draft)
     }
 }
 

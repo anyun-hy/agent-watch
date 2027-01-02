@@ -971,53 +971,123 @@ pub fn build_dynamic_agents_snapshot(
         processes::{Kind as ProcessKind, ProcessRole},
     };
 
-    let client_matches_process_row = |client: &AgentClientManifest, row: &Value| -> bool {
-        if client.role == ClientRole::Web {
-            return false;
-        }
-        if let Some(cid) = row.get("clientId").or_else(|| row.get("client_id")).and_then(Value::as_str) {
-            return cid == client.client_id;
-        }
-        if let Ok(proc_kind) = serde_json::from_value::<ProcessKind>(row["kind"].clone()) {
-            if let Some(client_provider) = client.provider {
-                let role_matches = match client.role {
-                    ClientRole::Cli => proc_kind.role() == ProcessRole::Cli,
-                    ClientRole::Desktop | ClientRole::Ide => proc_kind.role() != ProcessRole::Cli,
-                    ClientRole::Web => false,
-                };
-                return proc_kind.provider() == client_provider && role_matches;
+    let client_matches_process_row =
+        |agent: &agent_watch_core::agent_registry::AgentManifest,
+         client: &AgentClientManifest,
+         row: &Value|
+         -> bool {
+            if client.role == ClientRole::Web {
+                return false;
             }
-        }
-        let exe = row
-            .get("executable")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if !exe.is_empty() {
-            if let Some(cli_name) = client.cli_name.filter(|s| !s.is_empty()) {
-                if client.role == ClientRole::Cli {
-                    let fname = std::path::Path::new(exe)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("");
-                    if fname == cli_name {
-                        return true;
-                    }
+            if let Some(row_aid) = row
+                .get("agentId")
+                .or_else(|| row.get("agent_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let belongs = agent.id.eq_ignore_ascii_case(row_aid)
+                    || agent
+                        .aliases
+                        .iter()
+                        .any(|al| al.eq_ignore_ascii_case(row_aid));
+                if !belongs {
+                    return false;
                 }
             }
-            if let Some(bundle_id) = client.bundle_id.filter(|s| !s.is_empty()) {
+            if let Some(cid) = row
+                .get("clientId")
+                .or_else(|| row.get("client_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if cid != client.client_id {
+                    return false;
+                }
                 if row
-                    .get("bundleId")
-                    .or_else(|| row.get("bundle_id"))
+                    .get("agentId")
+                    .or_else(|| row.get("agent_id"))
                     .and_then(Value::as_str)
-                    == Some(bundle_id)
+                    .is_some_and(|s| !s.trim().is_empty())
                 {
                     return true;
                 }
+                // Without explicit `agentId`, a generic `clientId` (`"cli"`, `"desktop"`) must also
+                // match the agent's verified `ProcessKind`, `bundleId`, or `cli_name` so cross-product
+                // `"cli"` / `"desktop"` rows never bleed into another agent column (R70)!
             }
-        }
-        false
-    };
+            if let Ok(proc_kind) = serde_json::from_value::<ProcessKind>(row["kind"].clone()) {
+                if let Some(client_provider) = client.provider {
+                    let role_matches = match client.role {
+                        ClientRole::Cli => proc_kind.role() == ProcessRole::Cli,
+                        ClientRole::Desktop | ClientRole::Ide => {
+                            proc_kind.role() != ProcessRole::Cli
+                        }
+                        ClientRole::Web => false,
+                    };
+                    if proc_kind.provider() != client_provider || !role_matches {
+                        return false;
+                    }
+                    if let Some(lt) = client.launch_target {
+                        let expected_bundle = match lt {
+                            agent_watch_core::processes::LaunchTarget::ChatgptDesktop => {
+                                matches!(proc_kind, ProcessKind::ChatgptMain | ProcessKind::ChatgptHelper)
+                            }
+                            agent_watch_core::processes::LaunchTarget::CodexDesktop => {
+                                matches!(proc_kind, ProcessKind::CodexMain | ProcessKind::CodexHelper)
+                            }
+                            agent_watch_core::processes::LaunchTarget::AntigravityDesktop => {
+                                matches!(
+                                    proc_kind,
+                                    ProcessKind::AntigravityMain | ProcessKind::AntigravityHelper
+                                )
+                            }
+                            agent_watch_core::processes::LaunchTarget::AntigravityIde => {
+                                matches!(
+                                    proc_kind,
+                                    ProcessKind::AntigravityIdeMain
+                                        | ProcessKind::AntigravityIdeHelper
+                                )
+                            }
+                            _ => true,
+                        };
+                        return expected_bundle;
+                    }
+                    return true;
+                }
+            }
+            if let Some(bundle_id) = client.bundle_id.filter(|s| !s.is_empty()) {
+                if let Some(row_bid) = row
+                    .get("bundleId")
+                    .or_else(|| row.get("bundle_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return row_bid == bundle_id;
+                }
+            }
+            let exe = row
+                .get("executable")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !exe.is_empty() {
+                if let Some(cli_name) = client.cli_name.filter(|s| !s.is_empty()) {
+                    if client.role == ClientRole::Cli {
+                        let fname = std::path::Path::new(exe)
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("");
+                        if fname == cli_name {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        };
 
     let mut agents_map = serde_json::Map::new();
     for agent in catalog.agents() {
@@ -1026,7 +1096,7 @@ pub fn build_dynamic_agents_snapshot(
             let mut pids = Vec::new();
             if let Some(proc_rows) = processes {
                 for row in proc_rows {
-                    if client_matches_process_row(client, row) {
+                    if client_matches_process_row(agent, client, row) {
                         if let Some(pid) = row.get("pid").and_then(Value::as_u64) {
                             if !pids.contains(&pid) {
                                 pids.push(pid);

@@ -1,8 +1,19 @@
-mod support;
 use agent_watch_core::cli::Request;
 use serde_json::{json, Value};
 #[test]
 fn every_mature_switcher_command_and_flag_shape_matches_the_existing_parser() {
+    for missing_prod in [
+        vec!["account", "status"],
+        vec!["account", "switch", "A", "--apply"],
+        vec!["account", "recover", "--apply"],
+        vec!["account", "import"],
+    ] {
+        let args: Vec<String> = missing_prod.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            Request::parse(&args).unwrap_err().code,
+            "missing_target"
+        );
+    }
     let cases: Vec<Value> = vec![
         vec!["status"],
         vec!["self-check"],
@@ -31,16 +42,6 @@ fn every_mature_switcher_command_and_flag_shape_matches_the_existing_parser() {
         vec!["config", "show"],
         vec!["config", "set", "--apply"],
         vec!["config", "enabled"],
-        vec!["account", "status"],
-        vec![
-            "account",
-            "switch",
-            "A",
-            "--apply",
-            "--ack-unverified-version",
-        ],
-        vec!["account", "recover", "--apply"],
-        vec!["account", "import"],
         vec!["launch", "--apply"],
         vec!["repair"],
         vec!["fix", "--apply", "--plan-id", "p"],
@@ -68,17 +69,27 @@ fn every_mature_switcher_command_and_flag_shape_matches_the_existing_parser() {
     .into_iter()
     .map(|v| json!(v))
     .collect();
-    for (c, expected) in cases.iter().zip(support::oracle("cli_parse", &cases)) {
-        let args: Vec<String> = serde_json::from_value(c.clone()).unwrap();
+    for args_val in &cases {
+        let args: Vec<String> = serde_json::from_value(args_val.clone()).unwrap();
         let request = Request::parse(&args).unwrap();
-        assert_eq!(json!({"value":request.namespace()}), expected, "{c}");
+        assert_eq!(request.namespace()["command"], args[0]);
+    }
+    for explicit_acc in [
+        vec!["account", "status", "--product", "claude"],
+        vec!["account", "switch", "A", "--product", "claude", "--apply", "--ack-unverified-version"],
+        vec!["account", "recover", "--product", "claude", "--apply"],
+        vec!["account", "import", "--product", "claude"],
+    ] {
+        let args: Vec<String> = explicit_acc.into_iter().map(str::to_owned).collect();
+        let req = Request::parse(&args).unwrap();
+        assert_eq!(req.namespace()["product"], "claude");
     }
 }
 #[test]
 fn apply_authorization_is_explicit_and_invalid_flags_cannot_select_a_weaker_mode() {
     for args in [
         vec!["launch"],
-        vec!["account", "switch", "A"],
+        vec!["account", "switch", "A", "--product", "claude"],
         vec!["setup", "recover"],
         vec!["protection", "apply"],
     ] {

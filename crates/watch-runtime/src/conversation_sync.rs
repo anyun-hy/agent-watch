@@ -34,10 +34,12 @@ use agent_watch_core::{
         redact_archive_hint, validate_portable_bundle, ConversationContinuationGrade,
         ConversationExportSourceExpectation, ConversationImportPreview, ConversationSummaryItem,
         ConversationSyncHistoryRecord, ConversationSyncMappingEntry,
-        ConversationSyncRelation, OneShotGrantState, OneShotSyncGrant, PlannedConversationSyncStep,
-        PortableConversationBundleV1, PortableConversationMessage, PortableConversationRecord,
-        ProductConversationSyncDocV1, SyncIdentityExpectation, TargetConversationWorkspaceState,
-        CONVERSATION_BUNDLE_FORMAT_V1, MAX_CONVERSATIONS_PER_BATCH, MAX_MESSAGES_PER_CONVERSATION,
+        ConversationSyncRelation, ExportOverwriteTargetIdentity, OneShotGrantState,
+        OneShotSyncGrant, PlannedConversationSyncStep, PortableConversationBundleV1,
+        PortableConversationMessage, PortableConversationRecord, ProductConversationSyncDocV1,
+        SyncIdentityExpectation, SyncOperationLedgerEntry, SyncOperationLedgerStatus,
+        TargetConversationWorkspaceState, CONVERSATION_BUNDLE_FORMAT_V1,
+        MAX_CONVERSATIONS_PER_BATCH, MAX_MESSAGES_PER_CONVERSATION,
     },
     error::{CoreError, Result},
     microkernel_catalog::CatalogRegistry,
@@ -60,13 +62,63 @@ fn mapping_lookup_key(source_arc: &str, source_conv_id: &str, target_arc: &str) 
     format!("{source_arc}::{source_conv_id}::{target_arc}")
 }
 
-pub(crate) fn sync_auth_lock_name(agent_id: &str) -> String {
-    format!("conv-sync-auth-{agent_id}")
+fn resolve_canonical_or_ancestor_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            if name != std::ffi::OsStr::new(".") {
+                tail.push(name.to_os_string());
+            }
+        }
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            let mut rebuilt = canon_parent;
+            for part in tail.into_iter().rev() {
+                rebuilt.push(part);
+            }
+            return rebuilt;
+        }
+        cursor = parent;
+    }
+    path.to_path_buf()
 }
 
-fn sync_target_domain_lock_name(agent_id: &str, effective_data_domain: &str) -> String {
-    let digest = &crate::storage::sha256(effective_data_domain.trim().as_bytes())[..32];
-    format!("conv-sync-target-{agent_id}-{digest}")
+/// Normalizes an adapter data-domain identifier (including symlinked filesystem paths such as
+/// `/tmp/...` vs `/private/tmp/...` or trailing `/.`) into a canonical physical resource key (R79).
+pub fn canonicalize_physical_data_domain(effective_data_domain: &str) -> String {
+    let trimmed = effective_data_domain.trim();
+    if let Some((prefix, maybe_path)) = trimmed.split_once(':') {
+        if maybe_path.starts_with('/') {
+            return format!(
+                "{}:{}",
+                prefix.trim().to_ascii_lowercase(),
+                resolve_canonical_or_ancestor_path(Path::new(maybe_path)).to_string_lossy()
+            );
+        }
+    }
+    if trimmed.starts_with('/') {
+        return resolve_canonical_or_ancestor_path(Path::new(trimmed))
+            .to_string_lossy()
+            .into_owned();
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+pub(crate) fn sync_auth_lock_name(agent_id: &str) -> String {
+    let norm = agent_id.trim().to_ascii_lowercase();
+    let digest = &crate::storage::sha256(norm.as_bytes())[..32];
+    format!("cs-auth-{digest}")
+}
+
+pub fn sync_target_domain_lock_name(agent_id: &str, effective_data_domain: &str) -> String {
+    let norm_agent = agent_id.trim().to_ascii_lowercase();
+    let canon_domain = canonicalize_physical_data_domain(effective_data_domain);
+    let key = format!("{norm_agent}\0{canon_domain}");
+    let digest = &crate::storage::sha256(key.as_bytes())[..32];
+    format!("cs-tgt-{digest}")
 }
 
 fn now_ms() -> i64 {
@@ -157,18 +209,16 @@ impl ConversationAdapterRegistry {
 
     pub fn production() -> Self {
         let mut reg = Self::empty();
-        reg.register(Box::new(ClaudeConversationAdapter));
-        reg.register(Box::new(ChatGptConversationAdapter));
-        reg.register(Box::new(AntigravityConversationAdapter));
+        reg.register_checked(Box::new(ClaudeConversationAdapter))
+            .expect("built-in claude conversation adapter must be unique");
+        reg.register_checked(Box::new(ChatGptConversationAdapter))
+            .expect("built-in chatgpt conversation adapter must be unique");
+        reg.register_checked(Box::new(AntigravityConversationAdapter))
+            .expect("built-in antigravity conversation adapter must be unique");
         reg
     }
 
-    pub fn register(&mut self, adapter: Box<dyn AgentConversationAdapter>) {
-        self.adapters
-            .insert(adapter.agent_id().to_owned(), adapter);
-    }
-
-    /// Strict registration rejecting duplicate horizontal `AgentConversationAdapter` bindings (R49, R50).
+    /// Strict registration rejecting duplicate horizontal `AgentConversationAdapter` bindings (R49, R50, R67).
     pub fn register_checked(&mut self, adapter: Box<dyn AgentConversationAdapter>) -> Result<()> {
         let aid = adapter.agent_id();
         if self.adapters.contains_key(aid) {
@@ -212,6 +262,7 @@ pub fn load_sync_doc(store: &StateStore, agent_id: &str) -> Result<ProductConver
             relations: Vec::new(),
             mappings: Default::default(),
             completed_operations: Default::default(),
+            operations_ledger: Default::default(),
             one_shot_grants: Default::default(),
             import_previews: Default::default(),
             history: Vec::new(),
@@ -1008,11 +1059,20 @@ pub fn revoke_sync_authorization_in(
         )?;
     }
 
-    // Always invalidate outstanding unconsumed one-shot grants for `A -> B` on revoke (R32)!
+    // R78: On full-direction revoke (`specific_conversation_ids.is_empty()`), invalidate ALL
+    // outstanding one-shot grants for `A -> B`. On partial scope revoke, invalidate ONLY one-shot
+    // grants touching any revoked conversation ID so unrelated grants remain intact!
+    let partial_drop_set: BTreeSet<&str> =
+        specific_conversation_ids.iter().map(String::as_str).collect();
     let mut grant_revoked = false;
     for grant in doc.one_shot_grants.values_mut() {
         if grant.source_archive_id == src_entry.archive_id
             && grant.target_archive_id == dst_entry.archive_id
+            && (partial_drop_set.is_empty()
+                || grant
+                    .conversation_digests
+                    .keys()
+                    .any(|cid| partial_drop_set.contains(cid.as_str())))
         {
             grant_revoked |= grant.revoke();
         }
@@ -1177,6 +1237,58 @@ pub fn list_slot_conversations_in(
     }))
 }
 
+fn probe_initial_target_workspace_for_new_record(
+    store: &StateStore,
+    adapter: &dyn AgentConversationAdapter,
+    dst_slot: &str,
+    dst_arc: &str,
+    rec: &PortableConversationRecord,
+) -> Result<TargetConversationWorkspaceState> {
+    let preview_create = agent_watch_core::conversation_sync::plan_idempotent_conversation_sync(
+        rec, dst_arc, None,
+    );
+    let candidate_local_id = match &preview_create {
+        PlannedConversationSyncStep::CreateNewInTarget {
+            target_local_conversation_id,
+            ..
+        } => target_local_conversation_id.as_str(),
+        _ => "sync-probe",
+    };
+    match adapter.inspect_target_workspace(store, dst_slot, dst_arc, candidate_local_id)? {
+        TargetWorkspaceProbe::Missing {
+            effective_data_domain,
+            active_mounted_for_target,
+            active_identity_verified,
+            supports_safe_append,
+        } => {
+            if active_mounted_for_target && !active_identity_verified {
+                return Err(CoreError::new(
+                    "target_workspace_occupied_or_diverged",
+                    "目标账号当前挂载的活动工作区登录身份未通过核验或被外部账号占用，已拒绝写入与预览",
+                ));
+            }
+            Ok(TargetConversationWorkspaceState {
+                effective_data_domain,
+                archive_digest: None,
+                active_workspace_mounted_for_target: active_mounted_for_target,
+                active_identity_verified_for_target: active_identity_verified,
+                active_digest: None,
+                supports_safe_append,
+                occupancy_conflict: false,
+            })
+        }
+        TargetWorkspaceProbe::Present(ws) => {
+            if ws.occupancy_conflict || ws.archive_digest.is_some() || ws.active_digest.is_some() {
+                return Err(CoreError::new(
+                    "target_workspace_occupied_or_diverged",
+                    "目标工作区已存在未建立映射的同名会话副本或活动身份冲突，已暂停同步核验以防覆盖",
+                ));
+            }
+            Ok(ws)
+        }
+    }
+}
+
 fn plan_steps_for_records(
     store: &StateStore,
     adapter: &dyn AgentConversationAdapter,
@@ -1216,15 +1328,9 @@ fn plan_steps_for_records(
                     ));
                 }
             },
-            None => TargetConversationWorkspaceState {
-                effective_data_domain: adapter.slot_data_domain(dst_slot),
-                archive_digest: None,
-                active_workspace_mounted_for_target: false,
-                active_identity_verified_for_target: true,
-                active_digest: None,
-                supports_safe_append: true,
-                occupancy_conflict: false,
-            },
+            None => probe_initial_target_workspace_for_new_record(
+                store, adapter, dst_slot, dst_arc, rec,
+            )?,
         };
         steps.push(plan_idempotent_conversation_sync_with_workspace(
             rec, dst_arc, existing, &ws,
@@ -1575,6 +1681,39 @@ pub fn execute_cross_account_sync_with_item_observer<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn execute_cross_account_sync_in_with_observer<'a>(
+    store: &StateStore,
+    catalog: &CatalogRegistry,
+    adapters: &ConversationAdapterRegistry,
+    product: &str,
+    operation_id: &str,
+    source_slot: &str,
+    target_slot: &str,
+    selected_conversation_ids: &[String],
+    allow_degraded_mode: bool,
+    grant: Option<&str>,
+    identity_expectation: &SyncIdentityExpectation,
+    before_item_unlocked: impl FnMut(usize, &StateStore) -> Result<()> + 'a,
+) -> Result<Value> {
+    execute_authorized_sync_internal(
+        store,
+        catalog,
+        adapters,
+        product,
+        operation_id,
+        source_slot,
+        target_slot,
+        selected_conversation_ids,
+        allow_degraded_mode,
+        false,
+        grant,
+        Some(identity_expectation),
+        None,
+        Some(Box::new(before_item_unlocked)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn execute_authorized_sync_in(
     store: &StateStore,
     catalog: &CatalogRegistry,
@@ -1679,7 +1818,8 @@ fn execute_authorized_sync_internal<'a>(
     let expected_src_domain = adapter.slot_data_domain(src_slot);
     let expected_dst_domain = adapter.slot_data_domain(dst_slot);
 
-    // Phase 2: Short `"conv-sync-auth-<agent>"` lock to check idempotency and verify initial 4-layer permission / one-shot grant!
+    // Phase 2: Short `"cs-auth-<sha256>"` lock to check idempotency/in-flight ledger and verify initial 4-layer permission / one-shot grant!
+    let mut prior_ledger_entry: Option<SyncOperationLedgerEntry> = None;
     let initial_rel_revision: Option<u64> = {
         let _auth_lock = store.lock(
             &sync_auth_lock_name(manifest.id),
@@ -1697,6 +1837,58 @@ fn execute_authorized_sync_internal<'a>(
             return Err(CoreError::new("sync_policy_epoch_changed", "会话同步权限在提交前已变更"));
         }
         let mut doc = load_sync_doc(store, manifest.id)?;
+
+        // R79: Check `operations_ledger` BEFORE relational checks for parameter-conflict detection
+        // and in-progress / completed idempotent replay!
+        if let Some(ledger) = doc.operations_ledger.get(op_id).cloned() {
+            if ledger.fingerprint != fingerprint {
+                return Err(CoreError::new(
+                    "operation_id_conflict",
+                    "相同的对话同步 operation_id 不能换用不同账号、触发参数或对话集合重放",
+                ));
+            }
+            match ledger.status {
+                SyncOperationLedgerStatus::InProgress => {
+                    return Ok(json!({
+                        "status": "in_progress",
+                        "idempotent_replay": true,
+                        "operation_id": op_id,
+                        "agent_id": manifest.id,
+                        "source_slot": src_slot,
+                        "target_slot": dst_slot,
+                        "completed_count": ledger.completed_conversation_ids.len(),
+                        "total_count": selected_records.len(),
+                        "created_count": ledger.created_count,
+                        "appended_count": ledger.appended_count,
+                        "forked_count": ledger.forked_count,
+                        "unchanged_count": ledger.unchanged_count,
+                        "continuation_grade": grade.as_str(),
+                        "grants_launch_permission": false,
+                    }));
+                }
+                SyncOperationLedgerStatus::Completed => {
+                    return Ok(json!({
+                        "status": "ok",
+                        "idempotent_replay": true,
+                        "operation_id": op_id,
+                        "agent_id": manifest.id,
+                        "source_slot": src_slot,
+                        "target_slot": dst_slot,
+                        "completed_count": ledger.completed_conversation_ids.len(),
+                        "created_count": ledger.created_count,
+                        "appended_count": ledger.appended_count,
+                        "forked_count": ledger.forked_count,
+                        "unchanged_count": ledger.unchanged_count,
+                        "continuation_grade": grade.as_str(),
+                        "grants_launch_permission": false,
+                    }));
+                }
+                SyncOperationLedgerStatus::PartiallyCompleted
+                | SyncOperationLedgerStatus::PendingVerification => {
+                    prior_ledger_entry = Some(ledger);
+                }
+            }
+        }
 
         let existing_rel = doc.relations.iter().find(|r| {
             r.source_archive_id == src_entry.archive_id
@@ -1822,10 +2014,31 @@ fn execute_authorized_sync_internal<'a>(
                     ));
                 }
             }
-            // Atomically reserve/consume the single-use grant before dropping `_auth_lock`!
+            // Atomically reserve/consume the single-use grant and persist `InProgress` ledger before dropping `_auth_lock`!
             if let Some(g_mut) = doc.one_shot_grants.get_mut(gid) {
                 g_mut.state = OneShotGrantState::Claimed;
             }
+            let base = prior_ledger_entry.clone();
+            doc.operations_ledger.insert(
+                op_id.to_owned(),
+                SyncOperationLedgerEntry {
+                    fingerprint: fingerprint.clone(),
+                    status: SyncOperationLedgerStatus::InProgress,
+                    completed_conversation_ids: base
+                        .as_ref()
+                        .map(|b| b.completed_conversation_ids.clone())
+                        .unwrap_or_default(),
+                    created_count: base.as_ref().map_or(0, |b| b.created_count),
+                    appended_count: base.as_ref().map_or(0, |b| b.appended_count),
+                    forked_count: base.as_ref().map_or(0, |b| b.forked_count),
+                    unchanged_count: base.as_ref().map_or(0, |b| b.unchanged_count),
+                    cancelled_count: 0,
+                    failed_count: 0,
+                    pending_verification_count: 0,
+                    cancellation_code: None,
+                    updated_at_ms: now_ms(),
+                },
+            );
             save_sync_doc(store, &doc)?;
             Some(cur_rel_rev)
         } else {
@@ -1889,18 +2102,45 @@ fn execute_authorized_sync_internal<'a>(
                     }
                 }
             }
-            Some(rel.revision)
+            let rel_rev = rel.revision;
+            let base = prior_ledger_entry.clone();
+            doc.operations_ledger.insert(
+                op_id.to_owned(),
+                SyncOperationLedgerEntry {
+                    fingerprint: fingerprint.clone(),
+                    status: SyncOperationLedgerStatus::InProgress,
+                    completed_conversation_ids: base
+                        .as_ref()
+                        .map(|b| b.completed_conversation_ids.clone())
+                        .unwrap_or_default(),
+                    created_count: base.as_ref().map_or(0, |b| b.created_count),
+                    appended_count: base.as_ref().map_or(0, |b| b.appended_count),
+                    forked_count: base.as_ref().map_or(0, |b| b.forked_count),
+                    unchanged_count: base.as_ref().map_or(0, |b| b.unchanged_count),
+                    cancelled_count: 0,
+                    failed_count: 0,
+                    pending_verification_count: 0,
+                    cancellation_code: None,
+                    updated_at_ms: now_ms(),
+                },
+            );
+            save_sync_doc(store, &doc)?;
+            Some(rel_rev)
         }
     };
     // `_auth_lock` is now DROPPED! Concurrent `revoke_sync_authorization` can execute immediately!
 
-    // Phase 3: Per-conversation execution & commit loop (R35, R46)
+    // Phase 3: Per-conversation execution & commit loop (R35, R46, R79)
     let total_items = selected_records.len();
-    let mut created_count = 0usize;
-    let mut appended_count = 0usize;
-    let mut forked_count = 0usize;
-    let mut skipped_unchanged = 0usize;
-    let mut completed_count = 0usize;
+    let mut already_done_ids: BTreeSet<String> = prior_ledger_entry
+        .as_ref()
+        .map(|b| b.completed_conversation_ids.clone())
+        .unwrap_or_default();
+    let mut created_count = prior_ledger_entry.as_ref().map_or(0, |b| b.created_count);
+    let mut appended_count = prior_ledger_entry.as_ref().map_or(0, |b| b.appended_count);
+    let mut forked_count = prior_ledger_entry.as_ref().map_or(0, |b| b.forked_count);
+    let mut skipped_unchanged = prior_ledger_entry.as_ref().map_or(0, |b| b.unchanged_count);
+    let mut completed_count = already_done_ids.len();
     let mut cancelled_count = 0usize;
     let mut failed_count = 0usize;
     let mut pending_verification_count = 0usize;
@@ -1909,6 +2149,9 @@ fn execute_authorized_sync_internal<'a>(
     let mut applied_steps = Vec::new();
 
     for (idx, rec) in selected_records.iter().enumerate() {
+        if already_done_ids.contains(&rec.source_conversation_id) {
+            continue;
+        }
         if let Some(ref mut cb) = before_item_unlocked {
             cb(idx, store)?;
         }
@@ -2069,19 +2312,30 @@ fn execute_authorized_sync_internal<'a>(
                 Err(err) => {
                     pending_verification_count += 1;
                     if completed_count == 0 && total_items == 1 {
+                        fresh_doc.operations_ledger.remove(op_id);
+                        let _ = save_sync_doc(store, &fresh_doc);
                         return Err(err);
                     }
                     continue;
                 }
             },
-            None => TargetConversationWorkspaceState {
-                effective_data_domain: expected_dst_domain.clone(),
-                archive_digest: None,
-                active_workspace_mounted_for_target: false,
-                active_identity_verified_for_target: true,
-                active_digest: None,
-                supports_safe_append: true,
-                occupancy_conflict: false,
+            None => match probe_initial_target_workspace_for_new_record(
+                store,
+                adapter,
+                dst_slot,
+                &dst_entry.archive_id,
+                rec,
+            ) {
+                Ok(ws) => ws,
+                Err(err) => {
+                    pending_verification_count += 1;
+                    if completed_count == 0 && total_items == 1 {
+                        fresh_doc.operations_ledger.remove(op_id);
+                        let _ = save_sync_doc(store, &fresh_doc);
+                        return Err(err);
+                    }
+                    continue;
+                }
             },
         };
 
@@ -2098,6 +2352,14 @@ fn execute_authorized_sync_internal<'a>(
             | PlannedConversationSyncStep::PreserveTargetIndependentEdits { .. } => {
                 skipped_unchanged += 1;
                 completed_count += 1;
+                already_done_ids.insert(rec.source_conversation_id.clone());
+                if let Some(le) = fresh_doc.operations_ledger.get_mut(op_id) {
+                    le.completed_conversation_ids
+                        .insert(rec.source_conversation_id.clone());
+                    le.unchanged_count = skipped_unchanged;
+                    le.updated_at_ms = ts;
+                }
+                save_sync_doc(store, &fresh_doc)?;
                 applied_steps.push(step.receipt_summary());
             }
             PlannedConversationSyncStep::CreateNewInTarget {
@@ -2131,6 +2393,15 @@ fn execute_authorized_sync_internal<'a>(
                                 updated_at_ms: ts,
                             },
                         );
+                        created_count += 1;
+                        completed_count += 1;
+                        already_done_ids.insert(rec.source_conversation_id.clone());
+                        if let Some(le) = fresh_doc.operations_ledger.get_mut(op_id) {
+                            le.completed_conversation_ids
+                                .insert(rec.source_conversation_id.clone());
+                            le.created_count = created_count;
+                            le.updated_at_ms = ts;
+                        }
                         save_sync_doc(store, &fresh_doc)?;
                         let committed = fresh_doc.mappings.values().find(|mapping| {
                             mapping.target_archive_id == dst_entry.archive_id
@@ -2140,13 +2411,13 @@ fn execute_authorized_sync_internal<'a>(
                             target_local_conversation_id, committed).is_err() {
                             pending_verification_count += 1;
                         }
-                        created_count += 1;
-                        completed_count += 1;
                         applied_steps.push(step.receipt_summary());
                     }
                     Err(err) => {
                         failed_count += 1;
                         if completed_count == 0 && total_items == 1 {
+                            fresh_doc.operations_ledger.remove(op_id);
+                            let _ = save_sync_doc(store, &fresh_doc);
                             return Err(err);
                         }
                     }
@@ -2188,6 +2459,15 @@ fn execute_authorized_sync_internal<'a>(
                         entry.last_target_file_digest = Some(digests.archive_digest);
                         entry.last_active_target_file_digest = digests.active_digest;
                         entry.updated_at_ms = ts;
+                        appended_count += 1;
+                        completed_count += 1;
+                        already_done_ids.insert(rec.source_conversation_id.clone());
+                        if let Some(le) = fresh_doc.operations_ledger.get_mut(op_id) {
+                            le.completed_conversation_ids
+                                .insert(rec.source_conversation_id.clone());
+                            le.appended_count = appended_count;
+                            le.updated_at_ms = ts;
+                        }
                         save_sync_doc(store, &fresh_doc)?;
                         let committed = fresh_doc.mappings.values().find(|mapping| {
                             mapping.target_archive_id == dst_entry.archive_id
@@ -2197,13 +2477,13 @@ fn execute_authorized_sync_internal<'a>(
                             target_local_conversation_id, committed).is_err() {
                             pending_verification_count += 1;
                         }
-                        appended_count += 1;
-                        completed_count += 1;
                         applied_steps.push(step.receipt_summary());
                     }
                     Err(err) => {
                         failed_count += 1;
                         if completed_count == 0 && total_items == 1 {
+                            fresh_doc.operations_ledger.remove(op_id);
+                            let _ = save_sync_doc(store, &fresh_doc);
                             return Err(err);
                         }
                     }
@@ -2248,6 +2528,15 @@ fn execute_authorized_sync_internal<'a>(
                                 updated_at_ms: ts,
                             },
                         );
+                        forked_count += 1;
+                        completed_count += 1;
+                        already_done_ids.insert(rec.source_conversation_id.clone());
+                        if let Some(le) = fresh_doc.operations_ledger.get_mut(op_id) {
+                            le.completed_conversation_ids
+                                .insert(rec.source_conversation_id.clone());
+                            le.forked_count = forked_count;
+                            le.updated_at_ms = ts;
+                        }
                         save_sync_doc(store, &fresh_doc)?;
                         let committed = fresh_doc.mappings.values().find(|mapping| {
                             mapping.target_archive_id == dst_entry.archive_id
@@ -2257,13 +2546,13 @@ fn execute_authorized_sync_internal<'a>(
                             forked_target_conversation_id, committed).is_err() {
                             pending_verification_count += 1;
                         }
-                        forked_count += 1;
-                        completed_count += 1;
                         applied_steps.push(step.receipt_summary());
                     }
                     Err(err) => {
                         failed_count += 1;
                         if completed_count == 0 && total_items == 1 {
+                            fresh_doc.operations_ledger.remove(op_id);
+                            let _ = save_sync_doc(store, &fresh_doc);
                             return Err(err);
                         }
                     }
@@ -2272,10 +2561,20 @@ fn execute_authorized_sync_internal<'a>(
         }
     }
 
-    // If 0 items completed before revocation, return the revocation error directly (preserving R12 contract),
-    // while recording partial completion (`partially_cancelled`) when >= 1 items committed before mid-batch revocation (R35)!
+    // If 0 items completed before revocation, clear transient InProgress reservation and return the
+    // revocation error directly (preserving R12 contract), while recording partial completion
+    // (`partially_cancelled`) when >= 1 items committed before mid-batch revocation (R35, R79)!
     if let Some(code) = cancellation_code {
         if completed_count == 0 {
+            if let Ok(_auth_lock) = store.lock(
+                &sync_auth_lock_name(manifest.id),
+                Some("conv_sync_abort_zero"),
+            ) {
+                if let Ok(mut abort_doc) = load_sync_doc(store, manifest.id) {
+                    abort_doc.operations_ledger.remove(op_id);
+                    let _ = save_sync_doc(store, &abort_doc);
+                }
+            }
             return Err(CoreError::new(
                 code,
                 cancellation_msg
@@ -2343,6 +2642,28 @@ fn execute_authorized_sync_internal<'a>(
                 grant.state = OneShotGrantState::Completed;
             }
         }
+        let ledger_status = match overall_status {
+            "ok" => SyncOperationLedgerStatus::Completed,
+            "pending_verification" => SyncOperationLedgerStatus::PendingVerification,
+            _ => SyncOperationLedgerStatus::PartiallyCompleted,
+        };
+        final_doc.operations_ledger.insert(
+            op_id.to_owned(),
+            SyncOperationLedgerEntry {
+                fingerprint: fingerprint.clone(),
+                status: ledger_status,
+                completed_conversation_ids: already_done_ids,
+                created_count,
+                appended_count,
+                forked_count,
+                unchanged_count: skipped_unchanged,
+                cancelled_count,
+                failed_count,
+                pending_verification_count,
+                cancellation_code: cancellation_code.map(str::to_owned),
+                updated_at_ms: ts,
+            },
+        );
         if overall_status == "ok" {
             final_doc
                 .completed_operations
@@ -2569,11 +2890,36 @@ pub fn export_conversations_to_file_in(
             "请至少选择一段要导出的对话",
         ));
     }
-    if fs::symlink_metadata(destination_file).is_ok() && !exp.allow_overwrite {
-        return Err(CoreError::new(
-            "export_destination_exists_unconfirmed",
-            "目标导出文件已存在且未经覆盖确认，已拒绝覆盖既有文件",
-        ));
+    if exp.allow_overwrite {
+        let Some(ref expected_target) = exp.overwrite_target_identity else {
+            return Err(CoreError::new(
+                "missing_export_overwrite_target_identity",
+                "覆盖导出请求必须绑定用户确认时所见的目标文件身份 (dev/ino/size/mtime)，禁止仅凭布尔标志覆盖",
+            ));
+        };
+        let _ = verify_export_overwrite_target_unchanged(destination_file, expected_target)?;
+    } else {
+        match fs::symlink_metadata(destination_file) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CoreError::new(
+                    "symlink_export_target_forbidden",
+                    "拒绝向符号链接路径写入会话导出文件",
+                ));
+            }
+            Ok(_) => {
+                return Err(CoreError::new(
+                    "export_destination_exists_unconfirmed",
+                    "目标导出文件已存在且未经覆盖确认，已拒绝覆盖既有文件",
+                ));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(CoreError::new(
+                    "export_io_failed",
+                    &format!("无法核验导出目标路径状态: {err}"),
+                ));
+            }
+        }
     }
     let entry = UnifiedSlotEngine::lookup_committed_archive_slot_readonly_in(
         store,
@@ -2666,7 +3012,12 @@ pub fn export_conversations_to_file_in(
     let mut bytes = serde_json::to_vec_pretty(&bundle)
         .map_err(|_| CoreError::new("export_serialize_failed", "序列化会话导出文件失败"))?;
     bytes.push(b'\n');
-    write_user_export_file_atomic(destination_file, &bytes)?;
+    write_user_export_file_atomic(
+        destination_file,
+        &bytes,
+        exp.allow_overwrite,
+        exp.overwrite_target_identity.as_ref(),
+    )?;
 
     Ok(json!({
         "status": "ok",
@@ -2896,15 +3247,13 @@ pub fn import_conversations_with_target_identity(
                         ));
                     }
                 },
-                None => TargetConversationWorkspaceState {
-                    effective_data_domain: adapter.slot_data_domain(dst_slot),
-                    archive_digest: None,
-                    active_workspace_mounted_for_target: false,
-                    active_identity_verified_for_target: true,
-                    active_digest: None,
-                    supports_safe_append: true,
-                    occupancy_conflict: false,
-                },
+                None => probe_initial_target_workspace_for_new_record(
+                    store,
+                    adapter,
+                    dst_slot,
+                    &dst_entry.archive_id,
+                    rec,
+                )?,
             };
             let current_step = plan_idempotent_conversation_sync_with_workspace(
                 rec,
@@ -4456,7 +4805,67 @@ fn validate_user_selected_export_path(
     Ok(())
 }
 
-fn write_user_export_file_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
+fn verify_export_overwrite_target_unchanged(
+    dest: &Path,
+    expected: &ExportOverwriteTargetIdentity,
+) -> Result<fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let lmeta = fs::symlink_metadata(dest).map_err(|_| {
+        CoreError::new(
+            "export_overwrite_target_changed",
+            "确认覆盖的目标导出文件在提交前已被移除或无法访问，已停止写入",
+        )
+    })?;
+    if lmeta.file_type().is_symlink() {
+        return Err(CoreError::new(
+            "symlink_export_target_forbidden",
+            "拒绝向符号链接路径写入会话导出文件",
+        ));
+    }
+    if !lmeta.file_type().is_file() {
+        return Err(CoreError::new(
+            "export_overwrite_target_changed",
+            "导出覆盖目标不是普通文件，已停止写入",
+        ));
+    }
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dest)
+        .map_err(|_| {
+            CoreError::new(
+                "export_overwrite_target_changed",
+                "无法安全锁定并复核待覆盖目标文件身份，已停止写入",
+            )
+        })?;
+    let fmeta = held.metadata().map_err(|_| {
+        CoreError::new(
+            "export_overwrite_target_changed",
+            "无法读取待覆盖目标文件元数据，已停止写入",
+        )
+    })?;
+    let matches_meta = |m: &fs::Metadata| {
+        m.dev() == expected.dev
+            && m.ino() == expected.ino
+            && m.len() == expected.size
+            && m.mtime() == expected.mtime_sec
+            && m.mtime_nsec() == expected.mtime_nsec
+    };
+    if !matches_meta(&lmeta) || !matches_meta(&fmeta) {
+        return Err(CoreError::new(
+            "export_overwrite_target_changed",
+            "待覆盖的目标导出文件在确认后已被替换或修改，已保护原文件并停止导出",
+        ));
+    }
+    Ok(held)
+}
+
+fn write_user_export_file_atomic(
+    dest: &Path,
+    bytes: &[u8],
+    allow_overwrite: bool,
+    overwrite_target_identity: Option<&ExportOverwriteTargetIdentity>,
+) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let parent = dest
@@ -4479,6 +4888,52 @@ fn write_user_export_file_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
             CoreError::new("export_io_failed", &format!("写入会话导出文件失败: {e}"))
         })?;
     drop(f);
+
+    if !allow_overwrite {
+        // R81: `link(2)` atomically fails with `AlreadyExists` in the kernel if ANY file or symlink
+        // exists at `dest` at commit time, guaranteeing zero accidental overwrite across TOCTOU windows!
+        match fs::hard_link(&tmp, dest) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp);
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&tmp);
+                if fs::symlink_metadata(dest).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(CoreError::new(
+                        "symlink_export_target_forbidden",
+                        "拒绝向符号链接路径写入会话导出文件",
+                    ));
+                }
+                return Err(CoreError::new(
+                    "export_destination_exists_unconfirmed",
+                    "目标导出文件在提交前已被创建且未经覆盖确认，已保护既有文件并停止导出",
+                ));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(CoreError::new(
+                    "export_io_failed",
+                    &format!("原子创建会话导出文件失败: {err}"),
+                ));
+            }
+        }
+    }
+
+    let Some(expected_target) = overwrite_target_identity else {
+        let _ = fs::remove_file(&tmp);
+        return Err(CoreError::new(
+            "missing_export_overwrite_target_identity",
+            "覆盖导出请求缺少确认时的目标文件身份",
+        ));
+    };
+    let _verified_fd = match verify_export_overwrite_target_unchanged(dest, expected_target) {
+        Ok(fd) => fd,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
     fs::rename(&tmp, dest).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         CoreError::new("export_io_failed", &format!("提交会话导出文件失败: {e}"))

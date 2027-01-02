@@ -50,7 +50,7 @@ enum AccountDestructiveRequestBuilder {
         guard snapshot.operationId?.isEmpty == false else {
             throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "后台未返回有效的破坏性操作确认。"])
         }
-        return snapshot
+    return snapshot
     }
 
     static func encode(_ snapshot: DestructiveConfirmationSnapshot) throws -> Data {
@@ -63,4 +63,3 @@ enum AccountDestructiveRequestBuilder {
         "\(product)|\(slot ?? "")|\(action.rawValue)"
     }
 }
-

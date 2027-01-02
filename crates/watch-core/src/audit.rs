@@ -1145,9 +1145,9 @@ mod managed_vpn_audit_tests {
     fn managed_vpn_mode_requires_verified_root_tun_and_blocks_when_tunnel_down() {
         let mut cfg = Config::default_for_new_install();
         cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
-        cfg.require_ipv6_off = false;
-        cfg.require_english = false;
-        cfg.require_pinned_rules = true;
+        cfg.set_policy_cell("claude", "require_ipv6_off", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell("claude", "require_english", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell("claude", "require_routing", crate::config::PolicyValue::Bool(true));
 
         let zones: ZoneCatalog = serde_json::from_value(json!({
             "GB": ["Europe/London"]
@@ -1302,9 +1302,9 @@ mod managed_vpn_audit_tests {
         let mut cfg = Config::default_for_new_install();
         cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
         cfg.country = "JP".into();
-        cfg.require_ipv6_off = false;
-        cfg.require_english = false;
-        cfg.require_pinned_rules = false;
+        cfg.set_policy_cell("claude", "require_ipv6_off", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell("claude", "require_english", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell("claude", "require_routing", crate::config::PolicyValue::Bool(false));
 
         let zones: ZoneCatalog = serde_json::from_value(json!({
             "JP": ["Asia/Tokyo"],
@@ -1405,7 +1405,11 @@ mod managed_vpn_audit_tests {
         assert_eq!(asn_warn_row["required"], false);
 
         let mut strict_asn_cfg = cfg.clone();
-        strict_asn_cfg.require_residential_asn = true;
+        strict_asn_cfg.set_policy_cell(
+            "claude",
+            "require_residential_asn",
+            crate::config::PolicyValue::Bool(true),
+        );
         let eval_dc_strict = evaluate_target(
             AuditInput {
                 config: &strict_asn_cfg,
@@ -1512,7 +1516,11 @@ mod managed_vpn_audit_tests {
         assert!(routing_warn_row["detail"].as_str().unwrap().contains("load-balance"));
 
         let mut pinned_cfg = cfg.clone();
-        pinned_cfg.require_pinned_rules = true;
+        pinned_cfg.set_policy_cell(
+            "claude",
+            "require_routing",
+            crate::config::PolicyValue::Bool(true),
+        );
         let eval_lb_strict = evaluate_target(
             AuditInput {
                 config: &pinned_cfg,
@@ -1592,8 +1600,8 @@ mod managed_vpn_audit_tests {
     fn system_and_browser_geolocation_gates_block_by_default_and_downgrade_to_warn_when_disabled() {
         let mut cfg = Config::default_for_new_install();
         cfg.vpn_source_mode = Some(VpnSourceMode::Managed);
-        cfg.require_ipv6_off = false;
-        cfg.require_english = false;
+        cfg.set_policy_cell("claude", "require_ipv6_off", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell("claude", "require_english", crate::config::PolicyValue::Bool(false));
 
         let zones: ZoneCatalog = serde_json::from_value(json!({
             "US": ["America/Los_Angeles"]
@@ -1691,8 +1699,16 @@ mod managed_vpn_audit_tests {
             .unwrap();
         assert_eq!(b_row["settings_url"], json!("chrome://settings/content/location"));
 
-        cfg.require_location_off = Some(false);
-        cfg.require_browser_location_off = Some(false);
+        cfg.set_policy_cell(
+            "claude",
+            "require_system_location_off",
+            crate::config::PolicyValue::Bool(false),
+        );
+        cfg.set_policy_cell(
+            "claude",
+            "require_browser_location_off",
+            crate::config::PolicyValue::Bool(false),
+        );
         let eval_warn = evaluate_target(
             AuditInput {
                 config: &cfg,
@@ -1728,10 +1744,18 @@ mod managed_vpn_audit_tests {
         cfg.country = "US".into();
         cfg.timezone = "America/Los_Angeles".into();
         cfg.locale = "en_US".into();
-        cfg.require_ipv6_off = false;
-        cfg.require_english = false;
-        cfg.require_location_off = Some(false);
-        cfg.require_browser_location_off = Some(false);
+        cfg.set_policy_cell("claude", "require_ipv6_off", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell("claude", "require_english", crate::config::PolicyValue::Bool(false));
+        cfg.set_policy_cell(
+            "claude",
+            "require_system_location_off",
+            crate::config::PolicyValue::Bool(false),
+        );
+        cfg.set_policy_cell(
+            "claude",
+            "require_browser_location_off",
+            crate::config::PolicyValue::Bool(false),
+        );
 
         let zones: ZoneCatalog = serde_json::from_value(json!({
             "US": ["America/Los_Angeles", "America/Chicago", "America/New_York"]
@@ -1801,8 +1825,8 @@ mod managed_vpn_audit_tests {
         assert_eq!(stun_row["state"], "warn");
         assert_eq!(stun_row["required"], false);
 
-        // Turning on `require_stun = true` blocks via `stun` (still never hijacking `guard`)!
-        cfg.require_stun = true;
+        // Turning on `require_webrtc = true` blocks via `stun` (still never hijacking `guard`)!
+        cfg.set_policy_cell("claude", "require_webrtc", crate::config::PolicyValue::Bool(true));
         let eval_stun_required = evaluate_target(
             AuditInput {
                 config: &cfg,
@@ -1837,8 +1861,8 @@ mod managed_vpn_audit_tests {
         nl_cfg.country = "NL".into();
         nl_cfg.timezone = "Europe/Amsterdam".into();
         nl_cfg.locale = "en_NL".into();
-        nl_cfg.require_ipv6_off = false;
-        nl_cfg.require_english = false;
+        nl_cfg.set_policy_cell("claude", "require_ipv6_off", crate::config::PolicyValue::Bool(false));
+        nl_cfg.set_policy_cell("claude", "require_english", crate::config::PolicyValue::Bool(false));
         let nl_zones: ZoneCatalog = serde_json::from_value(json!({
             "NL": ["Europe/Amsterdam"]
         }))

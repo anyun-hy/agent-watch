@@ -844,6 +844,7 @@ struct AntigravityAccountState: Codable, Equatable {
     let cockpit_import: AntigravityCockpitImportInfo
     var index_revision: UInt64? = nil
     var live_identity: String? = nil
+    var recovery_required: Bool? = nil
 
     var activeAccount: AntigravityAccountItem? {
         if let cid = current_account_id, let found = accounts.first(where: { $0.id == cid }) {
@@ -2103,6 +2104,20 @@ final class SwitcherStore: ObservableObject {
         product.accountProductArg
     }
 
+    func recoverPendingAccountTransactions() async {
+        if accounts?.recovery_required == true {
+            await perform(["account", "recover", "--product", "claude", "--apply"])
+        }
+        if chatGPTAccounts?.recovery_required == true {
+            await perform(["account", "recover", "--product", "chatgpt", "--apply"])
+        }
+        if antigravityAccounts?.recovery_required == true {
+            await perform(["account", "recover", "--product", "antigravity", "--apply"])
+        }
+        await refreshChatGPTAccounts()
+        await refreshAntigravityAccounts()
+    }
+
     func matrixCell(agentId: String, policyId: String) -> MatrixProjectedCell? {
         policyMatrix.cells[agentId]?[policyId]
     }
@@ -2117,6 +2132,13 @@ final class SwitcherStore: ObservableObject {
     func matrixStringValue(agentId: String, policyId: String, fallback: String = "close") -> String {
         if let cell = matrixCell(agentId: agentId, policyId: policyId) {
             return cell.effective_value?.stringValue ?? cell.stored_value?.stringValue ?? fallback
+        }
+        return fallback
+    }
+
+    func matrixIntValue(agentId: String, policyId: String, fallback: Int64 = 0) -> Int64 {
+        if let cell = matrixCell(agentId: agentId, policyId: policyId) {
+            return cell.effective_value?.intValue ?? cell.stored_value?.intValue ?? fallback
         }
         return fallback
     }
@@ -2167,6 +2189,18 @@ final class SwitcherStore: ObservableObject {
     func setMatrixEnumCell(agentId: String, policyId: String, actionValue: String) async {
         await applyMatrixCellPatches([
             MatrixCellPatchPayload(agent_id: agentId, policy_id: policyId, value: .text(actionValue))
+        ])
+    }
+
+    func setMatrixIntCell(agentId: String, policyId: String, intValue: Int64) async {
+        await applyMatrixCellPatches([
+            MatrixCellPatchPayload(agent_id: agentId, policy_id: policyId, value: .int(intValue))
+        ])
+    }
+
+    func setMatrixTextCell(agentId: String, policyId: String, textValue: String) async {
+        await applyMatrixCellPatches([
+            MatrixCellPatchPayload(agent_id: agentId, policy_id: policyId, value: .text(textValue))
         ])
     }
 
@@ -4089,9 +4123,9 @@ final class SwitcherStore: ObservableObject {
             }
             return !failure
         } else {
-            await perform(["account", "switch", slot, "--no-launch", "--apply", "--ack-unverified-version"])
+            await perform(["account", "switch", slot, "--product", product.accountProductArg, "--no-launch", "--apply", "--ack-unverified-version"])
             if !failure {
-                accountFeedback[.claude] = message
+                accountFeedback[product] = message
             }
             return !failure
         }
@@ -5430,17 +5464,18 @@ final class SwitcherStore: ObservableObject {
                 }
                 else if args.first == "logs" { operationLog = "隔离记录：没有访问真实操作日志。" }
                 else if args.starts(with: ["account", "prune-cli"]) {
-                    let targetProduct: MonitoredProduct = args.contains("chatgpt") ? .openAI : .claude
+                    let targetProduct: MonitoredProduct = Self.explicitProductArg(in: args) == "chatgpt" ? .openAI : .claude
                     pruneCLIMessages[targetProduct] = "隔离预览：未删除真实 CLI 旧版本目录。"
                 }
                 else if args.starts(with: ["account", "switch"]), args.count > 2 {
-                    if args.contains("chatgpt"), let previous = chatGPTAccounts {
+                    let prodArg = Self.explicitProductArg(in: args)
+                    if prodArg == "chatgpt", let previous = chatGPTAccounts {
                         chatGPTAccounts = .init(current: args[2], recovery_required: false, accounts: previous.accounts.map {
                             .init(id: $0.id, stored: $0.stored || $0.id == args[2], current: $0.id == args[2],
                                   login_state: $0.id == args[2] && $0.login_state == "uninitialized" ? "signed_out" : $0.login_state,
                                   profile_state: $0.id == args[2] ? "present" : $0.profile_state)
                         }, detail: previous.detail, selected: args[2], login_checked: previous.login_checked)
-                    } else {
+                    } else if prodArg == "claude" {
                         accounts = .init(current: args[2], recovery_required: false, accounts: Self.validAccountSlots.map {
                             .init(id: $0, stored: true, current: $0 == args[2])
                         }, detail: "隔离模拟账号")
@@ -5475,9 +5510,15 @@ final class SwitcherStore: ObservableObject {
                 let raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
                 let status = raw["status"] as? String ?? ""
                 failure = ["error", "partial"].contains(status)
-                if args.starts(with: ["account", "switch"]), args.contains("chatgpt"), !failure {
-                    guard status == "ok", raw["product"] as? String == "chatgpt", raw["account"] as? String == args[2] else {
-                        throw NSError(domain: "Switcher", code: 9, userInfo: [NSLocalizedDescriptionKey: "未取得目标 ChatGPT 账号的切换回执。"])
+                if args.starts(with: ["account", "switch"]), let reqProd = Self.explicitProductArg(in: args), !failure {
+                    let respProd = (raw["agent_id"] as? String) ?? (raw["product"] as? String)
+                    let respSlot = (raw["account"] as? String) ?? (raw["slot"] as? String)
+                    if reqProd == "chatgpt" {
+                        guard status == "ok", respProd == "chatgpt", respSlot == args[2] else {
+                            throw NSError(domain: "Switcher", code: 9, userInfo: [NSLocalizedDescriptionKey: "未取得目标 ChatGPT 账号的切换回执。"])
+                        }
+                    } else if let respProd, respProd != reqProd {
+                        throw NSError(domain: "Switcher", code: 9, userInfo: [NSLocalizedDescriptionKey: "账号切换回执所属产品 (\(respProd)) 与请求目标 (\(reqProd)) 不一致。"])
                     }
                 }
                 var auditDecoded = false
@@ -5491,7 +5532,7 @@ final class SwitcherStore: ObservableObject {
                     plan = value; message = value.actions.isEmpty ? "没有需要应用的修复项。" : "请核对变更列表后再应用。"
                 } else {
                     message = Self.resolveOperationMessage(raw: raw, args: args, status: status, failure: failure)
-                    if args == ["account", "import"] {
+                    if args.starts(with: ["account", "import"]), !args.contains("--apply") {
                         let found = (raw["accounts"] as? [String] ?? []).joined(separator: "、")
                         let config = raw["settings"] as? [String: String] ?? [:]
                         message = "旧版存档：" + (found.isEmpty ? "无" : found) + "\n"
@@ -5499,9 +5540,10 @@ final class SwitcherStore: ObservableObject {
                             + "\n仅预览，尚未导入或停用旧后台。"
                     }
                     if args.starts(with: ["account", "prune-cli"]) {
-                        let targetProduct: MonitoredProduct = args.contains("antigravity")
+                        let prodArg = Self.explicitProductArg(in: args)
+                        let targetProduct: MonitoredProduct = prodArg == "antigravity"
                             ? .antigravity
-                            : (args.contains("chatgpt") ? .openAI : .claude)
+                            : (prodArg == "chatgpt" ? .openAI : .claude)
                         pruneCLIMessages[targetProduct] = message
                     }
                     if args.count >= 2, args[0] == "protection", args[1] == "preview", !failure {
@@ -5601,6 +5643,12 @@ final class SwitcherStore: ObservableObject {
             return "启动检查通过并已请求打开 \(launchDisplayName(args))。实际运行与联网状态以通道回执为准。"
         }
         return "操作已完成。"
+    }
+    private static func explicitProductArg(in args: [String]) -> String? {
+        guard let idx = args.firstIndex(of: "--product"), idx + 1 < args.count else {
+            return nil
+        }
+        return args[idx + 1]
     }
     private static func launchDisplayName(_ args: [String]) -> String {
         guard let index = args.firstIndex(of: "--target"), args.indices.contains(index + 1) else { return "Claude" }

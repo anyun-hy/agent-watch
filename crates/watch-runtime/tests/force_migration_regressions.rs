@@ -237,7 +237,7 @@ fn fresh_new_install_schema2_defaults_save_cleanly_while_forged_partial_markers_
         .store
         .save(Config::default_for_new_install().value().unwrap())
         .unwrap();
-    assert_eq!(saved.schema, 3);
+    assert_eq!(saved.schema, 4);
     assert_eq!(saved.close_action("egress_ip_changed", Provider::Codex), "force");
     assert_eq!(saved.close_action("egress_country_changed", Provider::Chatgpt), "force");
     assert_eq!(saved.close_action("egress_ip_changed", Provider::Claude), "force");

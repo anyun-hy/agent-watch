@@ -360,14 +360,18 @@ impl StateStore {
         ) || name.starts_with("session-guard")
         {
             (12usize, 5u64)
-        } else if (matches!(name, "operation" | "launch") || name.starts_with("account-tx-"))
+        } else if (matches!(name, "operation" | "launch")
+            || name.starts_with("account-tx-")
+            || name.starts_with("acct-tx-"))
             && !held_by_current_process
         {
             // Bounded cross-process backoff (up to 1.0s) absorbs short concurrent CLI/UI
             // config or state mutations without spurious `busy` failures, while same-process
             // re-acquisition fails immediately in 1 attempt.
             (40usize, 25u64)
-        } else if name.starts_with("conv-sync-") && !held_by_current_process {
+        } else if (name.starts_with("conv-sync-") || name.starts_with("cs-"))
+            && !held_by_current_process
+        {
             // Bounded cross-process serialization (up to 3.0s) on per-domain conversation
             // sync/import locks so overlapping commits onto the same target data domain
             // serialize cleanly across processes without blocking disjoint domains.

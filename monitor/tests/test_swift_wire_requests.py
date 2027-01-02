@@ -120,8 +120,8 @@ class SwiftToRustService(unittest.TestCase):
             self.assertEqual(result.returncode, 0, receipt)
         return receipt
 
-    def swift(self, action, payload):
-        return subprocess.run([os.environ["WATCH_SWIFT_WIRE_FIXTURE"], action],
+    def swift(self, action, payload, *extra_args):
+        return subprocess.run([os.environ["WATCH_SWIFT_WIRE_FIXTURE"], action, *extra_args],
                               input=json.dumps(payload).encode(), capture_output=True,
                               check=True, timeout=15).stdout
 
@@ -139,9 +139,23 @@ class SwiftToRustService(unittest.TestCase):
         self.save_slot("A")
         self.save_slot("B")
         matrix = self.engine(["config", "matrix"])["matrix"]
+        scope = {"kind": "cells", "patches": [{"agent_id": "chatgpt", "policy_id": "conversation_sync", "value": True}]}
+        preview = self.engine(["config", "preview-cells"], {
+            "expected_catalog_revision": matrix["catalog_revision"],
+            "expected_revision": matrix["saved_revision"],
+            "scope": scope,
+        })["preview"]
         self.engine(["config", "apply-cells", "--apply"], {
-            "expected_catalog_revision": matrix["catalog_revision"], "expected_revision": matrix["saved_revision"],
-            "scope": {"kind": "cells", "patches": [{"agent_id": "chatgpt", "policy_id": "conversation_sync", "value": True}]},
+            "expected_catalog_revision": matrix["catalog_revision"],
+            "expected_revision": matrix["saved_revision"],
+            "scope": scope,
+            "confirmed_force_cells": [],
+        }, code="missing_proposal_digest")
+        self.engine(["config", "apply-cells", "--apply"], {
+            "expected_catalog_revision": matrix["catalog_revision"],
+            "expected_revision": matrix["saved_revision"],
+            "expected_proposal_digest": preview["proposal_digest"],
+            "scope": scope,
             "confirmed_force_cells": [],
         })
         pair = ["--product", "chatgpt", "--from", "A", "--to", "B"]
@@ -178,6 +192,14 @@ class SwiftToRustService(unittest.TestCase):
         )
         prep_env = ["account", "prepare-confirm", "A", "--product", "chatgpt",
                     "--action", "cleanup_environment", "--scope", "slot_environment_only"]
+        env_snap_before_index_bump = self.engine(prep_env)
+        self.save_slot("C")
+        self.engine(
+            ["account", "unbind-env", "A", "--product", "chatgpt", "--apply"],
+            self.swift("confirmation", env_snap_before_index_bump),
+            code="stale_destructive_confirmation",
+        )
+
         env_snap = self.engine(prep_env)
         self.assertEqual(env_snap["expected_environment_revision"], 1)
         self.engine(
@@ -219,8 +241,107 @@ class SwiftToRustService(unittest.TestCase):
         self.assertTrue(Path(export_path).is_file())
 
         self.engine(cmd, self.swift("export", listed), code="export_destination_exists_unconfirmed")
-        overwritten = self.engine(cmd, self.swift("export-overwrite", listed))
+        self.engine(cmd, self.swift("export-overwrite-unconfirmed", listed), code="missing_export_overwrite_target_identity")
+
+        stale_overwrite = self.swift("export-overwrite", listed, export_path)
+        before_tamper = Path(export_path).read_text(encoding="utf-8")
+        Path(export_path).write_text(before_tamper + "\n", encoding="utf-8")
+        self.engine(cmd, stale_overwrite, code="export_overwrite_target_changed")
+        self.assertEqual(Path(export_path).read_text(encoding="utf-8"), before_tamper + "\n")
+
+        overwritten = self.engine(cmd, self.swift("export-overwrite", listed, export_path))
         self.assertEqual(overwritten["conversation_count"], 1)
+
+    def test_r82_t31_swift_wire_matrix_entrypoints_and_partial_revoke(self):
+        # 1. R82 / T31: Swift PolicyMatrixWire single-cell & row-batch preview -> commit -> matrix readback
+        for mode in ("cells", "row_batch"):
+            sub_temp = tempfile.TemporaryDirectory(prefix=f"watch-r82-{mode}-")
+            self.addCleanup(sub_temp.cleanup)
+            old_home = self.home
+            self.home = str(Path(sub_temp.name).resolve())
+            try:
+                # Seed authoritative schema-4 baseline on disk with (chatgpt, require_dns) = False
+                for val in (True, False):
+                    m_seed = self.engine(["config", "matrix"])["matrix"]
+                    seed_scope = {"kind": "cells", "patches": [{"agent_id": "chatgpt", "policy_id": "require_dns", "value": val}]}
+                    seed_prev = self.engine(["config", "preview-cells"], {
+                        "expected_catalog_revision": m_seed["catalog_revision"],
+                        "expected_revision": m_seed["saved_revision"],
+                        "scope": seed_scope,
+                    })["preview"]
+                    self.engine(["config", "apply-cells", "--apply"], {
+                        "expected_catalog_revision": m_seed["catalog_revision"],
+                        "expected_revision": m_seed["saved_revision"],
+                        "expected_proposal_digest": seed_prev["proposal_digest"],
+                        "scope": seed_scope,
+                        "confirmed_force_cells": [],
+                    })
+
+                m0 = self.engine(["config", "matrix"])["matrix"]
+                self.assertFalse(m0["cells"]["chatgpt"]["require_dns"]["effective_value"])
+                claude_before = m0["cells"]["claude"]
+                agy_before = m0["cells"]["antigravity"]
+                gpt_dns_risk_before = m0["cells"]["chatgpt"]["risk_action.dns"]["effective_value"]
+
+                spec = {
+                    "catalog_revision": m0["catalog_revision"],
+                    "saved_revision": m0["saved_revision"],
+                    "mode": mode,
+                    "agent_id": "chatgpt",
+                    "agent_ids": ["chatgpt"],
+                    "policy_id": "require_dns",
+                    "bool_value": True,
+                }
+                prev_bytes = self.swift("matrix-preview", spec)
+                prev_resp = self.engine(["config", "preview-cells"], prev_bytes)
+                self.assertEqual([c["agent_id"] for c in prev_resp["preview"]["changes"]], ["chatgpt"])
+
+                commit_bytes = self.swift("matrix-commit", {**spec, "preview": prev_resp["preview"]})
+                applied = self.engine(["config", "apply-cells", "--apply"], commit_bytes)
+                self.assertEqual(applied["receipt"]["saved_revision"], m0["saved_revision"] + 1)
+
+                # Replay of stale preview against bumped revision fails cleanly with revision_conflict
+                self.engine(["config", "apply-cells", "--apply"], commit_bytes, code="revision_conflict")
+
+                m1 = self.engine(["config", "matrix"])["matrix"]
+                self.assertTrue(m1["cells"]["chatgpt"]["require_dns"]["effective_value"])
+                self.assertEqual(m1["cells"]["chatgpt"]["risk_action.dns"]["effective_value"], gpt_dns_risk_before)
+                self.assertEqual(m1["cells"]["claude"], claude_before)
+                self.assertEqual(m1["cells"]["antigravity"], agy_before)
+            finally:
+                self.home = old_home
+
+        # 2. R78: Partial conversation revoke preserves remaining authorized conversations
+        self.save_slot("A")
+        self.save_slot("B")
+        m_cur = self.engine(["config", "matrix"])["matrix"]
+        sc = {"kind": "cells", "patches": [{"agent_id": "chatgpt", "policy_id": "conversation_sync", "value": True}]}
+        pv = self.engine(["config", "preview-cells"], {
+            "expected_catalog_revision": m_cur["catalog_revision"],
+            "expected_revision": m_cur["saved_revision"],
+            "scope": sc,
+        })["preview"]
+        self.engine(["config", "apply-cells", "--apply"], {
+            "expected_catalog_revision": m_cur["catalog_revision"],
+            "expected_revision": m_cur["saved_revision"],
+            "expected_proposal_digest": pv["proposal_digest"],
+            "scope": sc,
+            "confirmed_force_cells": [],
+        })
+        pair = ["--product", "chatgpt", "--from", "A", "--to", "B"]
+        initial = self.engine(["conversation", "auth-show", *pair])
+        req = json.loads(self.swift("auth-save", initial))
+        req["manual_conversation_ids"] = ["conv-keep", "conv-drop"]
+        req["auto_conversation_ids"] = ["conv-keep", "conv-drop"]
+        self.engine(["conversation", "auth-save", *pair, "--apply"], req)
+
+        shown = self.engine(["conversation", "auth-show", *pair])
+        shown["_specific_ids"] = ["conv-drop"]
+        self.engine(["conversation", "auth-revoke", *pair, "--apply"], self.swift("auth-revoke", shown))
+        after_partial = self.engine(["conversation", "auth-show", *pair])
+        self.assertEqual(after_partial["authorization_status"], "saved")
+        self.assertEqual(after_partial["manual_authorized_conversation_ids"], ["conv-keep"])
+        self.assertEqual(after_partial["auto_authorized_conversation_ids"], ["conv-keep"])
 
 
 if __name__ == "__main__":

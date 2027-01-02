@@ -207,29 +207,41 @@ fn t05_t29_t39_t41_registration_order_equivalence_display_invariance_and_cycle_r
     let mut rows_fwd = POLICY_ROW_DECLARATIONS.to_vec();
     rows_fwd.push(custom_row.clone());
 
-    let cat_order_a =
-        CatalogRegistry::assemble(agents_fwd.clone(), feats_fwd.clone(), rows_fwd.clone(), vec![])
-            .unwrap();
-
-    // Order 2: Reversed agents, reversed features, reversed rows, and renamed display titles + presets cleared!
-    let mut agents_rev = agents_fwd;
-    agents_rev.reverse();
-    agents_rev[0].display_name = "Renamed CLI Title Only";
-    let mut feats_rev = feats_fwd;
-    feats_rev.reverse();
-    let mut rows_rev = rows_fwd;
-    rows_rev.reverse();
-
-    let cat_order_b = CatalogRegistry::assemble(
-        agents_rev,
-        feats_rev,
-        rows_rev,
-        PRESET_DECLARATIONS.to_vec(),
+    let presets_fwd = PRESET_DECLARATIONS.to_vec();
+    let cat_order_a = CatalogRegistry::assemble(
+        agents_fwd.clone(),
+        feats_fwd.clone(),
+        rows_fwd.clone(),
+        presets_fwd.clone(),
     )
     .unwrap();
 
-    // T29 + T39: Identical semantic `catalog_revision`, identical applicability, identical effective client policy & schedule!
+    // Order 2: Reversed agents, reversed features, reversed rows, reversed presets, and renamed display titles!
+    let mut agents_rev = agents_fwd.clone();
+    agents_rev.reverse();
+    agents_rev[0].display_name = "Renamed CLI Title Only";
+    let mut feats_rev = feats_fwd.clone();
+    feats_rev.reverse();
+    let mut rows_rev = rows_fwd.clone();
+    rows_rev.reverse();
+    let mut presets_rev = presets_fwd;
+    presets_rev.reverse();
+    presets_rev[0].title = "Renamed Preset Title Only";
+
+    let cat_order_b =
+        CatalogRegistry::assemble(agents_rev, feats_rev, rows_rev, presets_rev).unwrap();
+
+    // T29 + T39: Identical semantic `catalog_revision` across registration orders and display renames!
     assert_eq!(cat_order_a.catalog_revision(), cat_order_b.catalog_revision());
+
+    // R76 + T33: Modifying or clearing preset suggestions MUST rotate `catalog_revision` so stale
+    // previews fail closed, while already-saved configuration and phase execution remain unchanged!
+    let cat_no_presets =
+        CatalogRegistry::assemble(agents_fwd, feats_fwd, rows_fwd, vec![]).unwrap();
+    assert_ne!(
+        cat_order_a.catalog_revision(),
+        cat_no_presets.catalog_revision()
+    );
 
     let mut cfg = Config::default_for_new_install();
     cfg.expand_legacy_to_policy_cells(&cat_order_a);
@@ -261,7 +273,25 @@ fn t05_t29_t39_t41_registration_order_equivalence_display_invariance_and_cycle_r
             "launch_requirements_preview",
         )
         .unwrap();
+        let plan_no_presets = build_phase_execution_plan(
+            &cat_no_presets,
+            &cfg,
+            aid,
+            None,
+            LifecyclePhase::Preflight,
+            "op-eq",
+            "launch_requirements_preview",
+        )
+        .unwrap();
         assert_eq!(plan_a, plan_b, "3-order equivalence failed for {aid}");
+        assert_eq!(
+            plan_a.tasks, plan_no_presets.tasks,
+            "clearing presets must never alter saved config or runtime tasks for {aid}"
+        );
+        assert_eq!(
+            plan_a.deduplicated_facts, plan_no_presets.deduplicated_facts,
+            "clearing presets must never alter deduplicated facts for {aid}"
+        );
     }
 
     // T41: Empty catalog succeeds cleanly; duplicate IDs, phase inversions, and dependency cycles fail closed!

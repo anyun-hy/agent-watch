@@ -2474,28 +2474,43 @@ impl ChannelSupervisor {
                 ), ChannelSupervisionVerdict::ForwardingVerified) {
                     receipts.push("pf_enforcement_receipt".into());
                 }
+                let assembly = crate::phase_executor::VerifiedRuntimeAssembly::production();
+                let canonical_agent_id = if family == "openai" { "chatgpt" } else { family.as_str() };
                 let plan = agent_watch_core::scheduler::build_phase_execution_plan(
-                    agent_watch_core::microkernel_catalog::CatalogRegistry::production(), &self.config, family,
+                    assembly.catalog, &self.config, canonical_agent_id,
                     None, agent_watch_core::microkernel_catalog::LifecyclePhase::Runtime,
                     &format!("{}:{}", track.permit_generation, track.command_seq),
                     agent_watch_core::scheduler::PhasePurpose::RuntimeSupervision.as_str(),
                 );
                 if let (Ok(plan), Some(state)) = (plan, value["families"].get_mut(family)) {
-                    let verified = plan.tasks.iter().any(|task| task.owner_service == "target_discovery" && !task.required_receipts.is_empty())
-                        && agent_watch_core::scheduler::verify_phase_service_receipts(&plan, "target_discovery", &receipts).is_ok();
-                    state["runtime_execution"] = json!({"receipts":receipts,
-                        "status": if verified { "verified" } else { "pending_verification" }});
+                    let has_required = plan.tasks.iter().any(|task| !task.required_receipts.is_empty());
+                    let all_receipts_ok = has_required
+                        && agent_watch_core::scheduler::verify_all_plan_service_receipts(&plan, &receipts).is_ok();
+                    let missing: Vec<String> = plan
+                        .tasks
+                        .iter()
+                        .flat_map(|t| t.required_receipts.iter())
+                        .filter(|req| !receipts.contains(req))
+                        .cloned()
+                        .collect();
+                    state["runtime_execution"] = json!({
+                        "receipts": receipts,
+                        "missing_receipts": missing,
+                        "scheduled_features": plan.tasks.iter().map(|t| &t.feature_id).collect::<Vec<_>>(),
+                        "status": if all_receipts_ok { "verified" } else { "pending_verification" },
+                    });
                 }
             }
             let Some(permit) = track.current_permit.as_ref().filter(|permit| permit.state == ChannelPermitState::Revoked) else { continue; };
-            let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+            let assembly = crate::phase_executor::VerifiedRuntimeAssembly::production();
+            let canonical_agent_id = if family == "openai" { "chatgpt" } else { family.as_str() };
             let plan = agent_watch_core::scheduler::build_phase_execution_plan(
-                catalog, &self.config, family, None, agent_watch_core::microkernel_catalog::LifecyclePhase::Anomaly,
+                assembly.catalog, &self.config, canonical_agent_id, None, agent_watch_core::microkernel_catalog::LifecyclePhase::Anomaly,
                 &format!("{}:{}", track.permit_generation, track.command_seq),
                 agent_watch_core::scheduler::PhasePurpose::AnomalyResponse.as_str(),
             );
             let Ok(plan) = plan else { continue; };
-            if !plan.tasks.iter().any(|task| task.owner_service == "channel_supervisor" && !task.required_receipts.is_empty()) {
+            if !plan.tasks.iter().any(|task| !task.required_receipts.is_empty()) {
                 continue;
             }
             let mut receipts = Vec::new();
@@ -2517,10 +2532,21 @@ impl ChannelSupervisor {
             }) {
                 receipts.push("process_disposition_receipt".into());
             }
-            let verified = agent_watch_core::scheduler::verify_phase_service_receipts(&plan, "channel_supervisor", &receipts);
+            let verified = agent_watch_core::scheduler::verify_all_plan_service_receipts(&plan, &receipts);
+            let missing: Vec<String> = plan
+                .tasks
+                .iter()
+                .flat_map(|t| t.required_receipts.iter())
+                .filter(|req| !receipts.contains(req))
+                .cloned()
+                .collect();
             if let Some(state) = value["families"].get_mut(family) {
-                state["anomaly_execution"] = json!({"receipts": receipts,
-                    "status": if verified.is_ok() { "verified" } else { "pending_verification" }});
+                state["anomaly_execution"] = json!({
+                    "receipts": receipts,
+                    "missing_receipts": missing,
+                    "scheduled_features": plan.tasks.iter().map(|t| &t.feature_id).collect::<Vec<_>>(),
+                    "status": if verified.is_ok() { "verified" } else { "pending_verification" },
+                });
             }
         }
         value["egress"] = json!(self.latest_egress.iter().filter_map(|(family, raw)|

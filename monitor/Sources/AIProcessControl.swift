@@ -281,16 +281,48 @@ final class AIProcessControl: ObservableObject {
     }
 
     /// Requests a Rust-selected graceful exit plan (`process-exit prepare`, no `--force`).
-    /// Target selection and pre-action kernel identity revalidation stay strictly in Rust.
-    func prepareGraceful(_ product: MonitoredProduct, sampled: [WatchedProcess], backendPID: Int?) async throws -> AIProcessClosePlan {
+    /// Target selection and pre-action kernel identity revalidation stay strictly in Rust (R73).
+    func prepareGraceful(
+        _ product: MonitoredProduct,
+        sampled: [WatchedProcess],
+        backendPID: Int?,
+        scope: String? = nil,
+        clientID: String? = nil,
+        rootPID: Int? = nil
+    ) async throws -> AIProcessClosePlan {
         guard !busy else { throw CancellationError() }
         busy = true; defer { busy = false }
         if isFixture {
-            return .init(product: product, targets: sampled.filter { $0.product == product }.map {
+            let filtered = sampled.filter { proc in
+                guard proc.product == product else { return false }
+                if let rootPID, proc.pid != rootPID { return false }
+                if scope == "unmanaged_only" || scope == "unmanaged" {
+                    let unmanaged = proc.protection?.state == "unprotected"
+                        || proc.protection?.reason_code == "external_unmanaged_process"
+                    if !unmanaged { return false }
+                }
+                if let clientID {
+                    switch clientID {
+                    case "ide":
+                        if !proc.kind.hasPrefix("antigravity-ide") { return false }
+                    case "desktop":
+                        if proc.kind.hasPrefix("antigravity-ide") || proc.kind.hasSuffix("-cli") { return false }
+                    case "cli":
+                        if !proc.kind.hasSuffix("-cli") && proc.kind != "code" { return false }
+                    default:
+                        break
+                    }
+                }
+                return true
+            }
+            return .init(product: product, targets: filtered.map {
                 .init(pid: Int32($0.pid), parent: 1, uid: getuid(), startSeconds: 1, startMicroseconds: 0, executable: "/mock/" + $0.name)
             }, requestID: UUID().uuidString, payload: Data(), force: false)
         }
         var args = ["process-exit", "prepare", "--family", AIProcessClosePlan.family(product)]
+        if let scope, !scope.isEmpty { args += ["--scope", scope] }
+        if let clientID, !clientID.isEmpty { args += ["--client", clientID] }
+        if let rootPID, rootPID > 1 { args += ["--pid", String(rootPID)] }
         if let pid = backendPID, pid > 1 { args += ["--protect-pid", String(pid)] }
         let run = command, arguments = args
         let data = try await Task.detached(priority: .userInitiated) { try run(arguments, nil, 20) }.value

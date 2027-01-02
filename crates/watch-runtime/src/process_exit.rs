@@ -7,6 +7,78 @@ use agent_watch_system::{ProcessKernelIdentity, BoundSignalResult, bound_lifetim
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::{Duration, Instant}};
 
+/// Explicit intent and scope for process exit planning (R73).
+/// Separates exiting an unmanaged target instance, exiting one specific client edition,
+/// exiting a shared data-domain group, and an explicit user "quit entire family" request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitScope {
+    /// Explicit user request to exit every root and descendant in the product family.
+    #[default]
+    EntireFamily,
+    /// Only unmanaged (not currently bound in active supervised `SessionStore` or isolated CLI lease)
+    /// roots — optionally narrowed to one `client_id` (e.g. `"ide"`, `"desktop"`, `"cli"`).
+    UnmanagedOnly {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+    },
+    /// Only roots belonging to one canonical `client_id` (`"desktop"`, `"ide"`, `"cli"`, `"chatgpt_desktop"`, `"codex_desktop"`).
+    ClientOnly { client_id: String },
+    /// Only one specific root PID (plus its verified descendants).
+    SingleRootPid { root_pid: u32 },
+}
+
+impl ExitScope {
+    pub fn parse_cli(
+        raw_scope: Option<&str>,
+        raw_client: Option<&str>,
+        raw_pid: Option<&str>,
+    ) -> Result<Self> {
+        let client_opt = raw_client
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        match raw_scope.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("entire_family" | "all") => {
+                if let Some(pid_str) = raw_pid.map(str::trim).filter(|s| !s.is_empty()) {
+                    let root_pid = pid_str
+                        .parse::<u32>()
+                        .map_err(|_| CoreError::new("invalid_arguments", "目标 PID 无效"))?;
+                    Ok(Self::SingleRootPid { root_pid })
+                } else if let Some(client_id) = client_opt {
+                    Ok(Self::ClientOnly { client_id })
+                } else {
+                    Ok(Self::EntireFamily)
+                }
+            }
+            Some("unmanaged" | "unmanaged_only") => Ok(Self::UnmanagedOnly {
+                client_id: client_opt,
+            }),
+            Some("client" | "client_only") => {
+                let client_id = client_opt.ok_or_else(|| {
+                    CoreError::new("invalid_arguments", "client 退出范围必须提供 --client")
+                })?;
+                Ok(Self::ClientOnly { client_id })
+            }
+            Some("single_instance" | "pid") => {
+                let root_pid = raw_pid
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        CoreError::new("invalid_arguments", "单实例退出范围必须提供 --pid")
+                    })?
+                    .parse::<u32>()
+                    .map_err(|_| CoreError::new("invalid_arguments", "目标 PID 无效"))?;
+                Ok(Self::SingleRootPid { root_pid })
+            }
+            Some(other) => Err(CoreError::new(
+                "invalid_arguments",
+                &format!("未知的退出范围: '{other}'"),
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExitTarget {
@@ -22,6 +94,8 @@ pub struct ExitPlan {
     pub request_id: String,
     pub family: String,
     pub desktop_only: bool,
+    #[serde(default)]
+    pub scope: ExitScope,
     pub uid: u32,
     pub created_at: f64,
     pub protected: BTreeSet<u32>,
@@ -133,27 +207,182 @@ pub fn active_family_cli_pids<R: ReadRunner + ?Sized>(
 
 pub fn prepare<R: ReadRunner>(runner: &R, paths: &Paths, family: &str, desktop_only: bool,
     protect_pid: Option<u32>) -> Result<ExitPlan> {
-    let round = Sampler::new(runner, paths.clone()).processes()?;
-    let mut protected = BTreeSet::from([1, std::process::id()]);
-    if let Some(pid) = protect_pid { protected.insert(pid); }
-    let mut pid = std::process::id();
-    for _ in 0..64 {
-        let Some(identity) = inspect_process_identity(pid) else { break; };
-        if identity.ppid <= 1 || !protected.insert(identity.ppid) { break; }
-        pid = identity.ppid;
-    }
-    prepare_round(&round, family, desktop_only, protected, inspect_process_identity)
+    prepare_scoped(runner, paths, family, desktop_only, ExitScope::EntireFamily, protect_pid)
 }
 
+pub fn prepare_scoped<R: ReadRunner>(
+    runner: &R,
+    paths: &Paths,
+    family: &str,
+    desktop_only: bool,
+    scope: ExitScope,
+    protect_pid: Option<u32>,
+) -> Result<ExitPlan> {
+    prepare_scoped_with_inspector(
+        runner,
+        paths,
+        family,
+        desktop_only,
+        scope,
+        protect_pid,
+        inspect_process_identity,
+    )
+}
+
+pub fn prepare_scoped_with_inspector<R: ReadRunner>(
+    runner: &R,
+    paths: &Paths,
+    family: &str,
+    desktop_only: bool,
+    scope: ExitScope,
+    protect_pid: Option<u32>,
+    inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>,
+) -> Result<ExitPlan> {
+    let round = Sampler::new(runner, paths.clone()).processes()?;
+    let mut protected = BTreeSet::from([1, std::process::id()]);
+    if let Some(pid) = protect_pid {
+        protected.insert(pid);
+    }
+    let mut pid = std::process::id();
+    for _ in 0..64 {
+        let Some(identity) = inspect_process_identity(pid) else {
+            break;
+        };
+        if identity.ppid <= 1 || !protected.insert(identity.ppid) {
+            break;
+        }
+        pid = identity.ppid;
+    }
+    let managed_pids = collect_managed_pids_for_family(paths, family);
+    prepare_round_scoped(
+        &round,
+        family,
+        desktop_only,
+        scope,
+        &managed_pids,
+        protected,
+        inspect,
+    )
+}
+
+fn collect_managed_pids_for_family(paths: &Paths, family: &str) -> BTreeSet<u32> {
+    let mut managed = BTreeSet::new();
+    let store = crate::storage::StateStore::new(paths.clone());
+    let now = native::now();
+    if let Ok(Some(sess)) =
+        crate::session_store::SessionStore::for_family(store.clone(), leak_static_family(family))
+            .load(now)
+    {
+        if matches!(
+            sess.state,
+            agent_watch_core::session::Phase::Active
+                | agent_watch_core::session::Phase::Rechecking
+        ) {
+            if let Ok(Some(procs)) = crate::session_store::SessionStore::channel_processes(&sess) {
+                for p in procs {
+                    managed.insert(p.pid);
+                }
+            }
+            if let Some(d) = sess.desktop.as_ref() {
+                managed.insert(d.pid);
+            }
+        }
+    }
+    let agent_id = if family == "openai" { "chatgpt" } else { family };
+    for sess in crate::account_engine::UnifiedSlotEngine::collect_active_concurrent_sessions(
+        &store, agent_id,
+    ) {
+        for pid in sess.pids {
+            managed.insert(pid);
+        }
+    }
+    managed
+}
+
+fn leak_static_family(family: &str) -> &'static str {
+    match family {
+        "claude" => "claude",
+        "openai" | "chatgpt" => "openai",
+        "antigravity" => "antigravity",
+        _ => "claude",
+    }
+}
+
+fn target_matches_client_id(target: &Target, client_id: &str) -> bool {
+    use agent_watch_core::processes::Kind;
+    let cid = client_id.trim();
+    match cid {
+        "desktop" | "antigravity" | "antigravity-desktop" => matches!(
+            target.kind,
+            Kind::ClaudeMain
+                | Kind::ClaudeHelper
+                | Kind::ChatgptMain
+                | Kind::ChatgptHelper
+                | Kind::OpenaiMain
+                | Kind::OpenaiHelper
+                | Kind::AntigravityMain
+                | Kind::AntigravityHelper
+        ),
+        "chatgpt_desktop" | "chatgpt-desktop" => {
+            matches!(target.kind, Kind::ChatgptMain | Kind::ChatgptHelper | Kind::OpenaiMain | Kind::OpenaiHelper)
+        }
+        "codex_desktop" | "codex-desktop" => {
+            matches!(target.kind, Kind::CodexMain | Kind::CodexHelper)
+        }
+        "ide" | "antigravity_ide" | "antigravity-ide" => {
+            matches!(target.kind, Kind::AntigravityIdeMain | Kind::AntigravityIdeHelper)
+        }
+        "cli" | "claude-cli" | "codex-cli" | "antigravity-cli" => {
+            target.kind.role() == ProcessRole::Cli
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
 fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protected: BTreeSet<u32>,
-    mut inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>) -> Result<ExitPlan> {
+    inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>) -> Result<ExitPlan> {
+    prepare_round_scoped(
+        round,
+        family,
+        desktop_only,
+        ExitScope::EntireFamily,
+        &BTreeSet::new(),
+        protected,
+        inspect,
+    )
+}
+
+fn prepare_round_scoped(
+    round: &ProcessRound,
+    family: &str,
+    desktop_only: bool,
+    scope: ExitScope,
+    managed_pids: &BTreeSet<u32>,
+    protected: BTreeSet<u32>,
+    mut inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>,
+) -> Result<ExitPlan> {
     if !matches!(family, "claude" | "openai" | "antigravity") || round.uid != agent_watch_system::effective_uid()
         || !round.complete || round.match_evidence.values().any(|e| e.reason == MatchReason::InstallationPending) {
         return Err(CoreError::new("process_inventory_incomplete", "进程归属不完整，未生成退出计划"));
     }
     let roots: Vec<_> = classified_roots(round).collect();
     let family_of = |target: &Target| PolicyCatalog::family_for(target.kind.provider()).map(|f| f.id);
+    let scope_matches = |t: &&Target| -> bool {
+        match &scope {
+            ExitScope::EntireFamily => true,
+            ExitScope::UnmanagedOnly { client_id } => {
+                !managed_pids.contains(&t.identity.pid)
+                    && client_id
+                        .as_deref()
+                        .is_none_or(|cid| target_matches_client_id(t, cid))
+            }
+            ExitScope::ClientOnly { client_id } => target_matches_client_id(t, client_id),
+            ExitScope::SingleRootPid { root_pid } => t.identity.pid == *root_pid,
+        }
+    };
     let mut selected: BTreeSet<_> = roots.iter().filter(|t| family_of(t) == Some(family)
+        && scope_matches(t)
         && (!desktop_only
             || t.identity.executable.contains(".app/Contents/")
             || t.identity.executable.contains("/Application Support/Claude/claude-code/")))
@@ -163,7 +392,8 @@ fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protect
         for p in round.identities.values() {
             if p.uid == round.uid && p.pid > 1 && !protected.contains(&p.pid)
                 && selected.contains(&p.parent)
-                && !roots.iter().any(|t| t.identity.pid == p.pid && family_of(t) != Some(family)) {
+                && !managed_pids.contains(&p.pid)
+                && !roots.iter().any(|t| t.identity.pid == p.pid && (family_of(t) != Some(family) || !scope_matches(&t))) {
                 selected.insert(p.pid);
             }
         }
@@ -195,13 +425,13 @@ fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protect
     }
     targets.sort_by_key(|target| (!target.desktop_main, target.process.pid));
     Ok(ExitPlan { schema: 1, force: false, request_id: uuid::Uuid::new_v4().to_string(), family: family.into(),
-        desktop_only, uid: round.uid, created_at: native::now(), protected, targets })
+        desktop_only, scope, uid: round.uid, created_at: native::now(), protected, targets })
 }
 
 pub fn execute<R: ReadRunner>(runner: &R, paths: &Paths, plan: &ExitPlan,
     request_appkit: impl FnMut(&ProcessKernelIdentity) -> Result<bool>) -> Result<ExitReceipt> {
     execute_with_inventory(plan, Duration::from_secs(15),
-        || prepare(runner, paths, &plan.family, plan.desktop_only, None), request_appkit)
+        || prepare_scoped(runner, paths, &plan.family, plan.desktop_only, plan.scope.clone(), None), request_appkit)
 }
 
 fn execute_with_inventory(plan: &ExitPlan, timeout: Duration,
@@ -462,7 +692,7 @@ mod tests {
     }
     fn make_plan(target: ExitTarget) -> ExitPlan {
         ExitPlan { schema: 1, force: false, request_id: uuid::Uuid::new_v4().to_string(), family: "claude".into(),
-            desktop_only: false, uid: target.process.uid, created_at: native::now(),
+            desktop_only: false, scope: ExitScope::EntireFamily, uid: target.process.uid, created_at: native::now(),
             protected: BTreeSet::new(), targets: vec![target] }
     }
     fn normal(target: &ExitTarget) -> Result<BoundSignalResult> {

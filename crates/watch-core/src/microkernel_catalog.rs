@@ -234,6 +234,17 @@ pub enum FeatureSupportMode {
     RiskResponseGrading,
 }
 
+impl FeatureSupportMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::MandatoryWhenApplicable => "mandatory_when_applicable",
+            Self::PerAccountVerified => "per_account_verified",
+            Self::RiskResponseGrading => "risk_response_grading",
+        }
+    }
+}
+
 /// A sample owned by a vertical feature during the listed lifecycle phases.
 #[derive(Debug, Clone, Serialize)]
 pub struct FeatureFactRequirement {
@@ -1481,7 +1492,8 @@ impl CatalogRegistry {
             }
         }
 
-        let catalog_revision = compute_canonical_catalog_revision(&agents, &features, &policies);
+        let catalog_revision =
+            compute_canonical_catalog_revision(&agents, &features, &policies, &presets);
 
         Ok(Self {
             agents,
@@ -1893,7 +1905,36 @@ fn compute_canonical_catalog_revision(
     agents: &[AgentManifest],
     features: &[FeatureDeclaration],
     policies: &[PolicyRowDeclaration],
+    presets: &[PresetDeclaration],
 ) -> String {
+    let req_json = |req: &CapabilityRequirement| -> Value {
+        let mut roles: Vec<&str> = req.any_of_roles.iter().map(|r| r.as_str()).collect();
+        roles.sort_unstable();
+        let mut all_caps: Vec<&str> = req.all_of_capabilities.iter().map(|c| c.as_str()).collect();
+        all_caps.sort_unstable();
+        let mut any_caps: Vec<&str> = req.any_of_capabilities.iter().map(|c| c.as_str()).collect();
+        any_caps.sort_unstable();
+        json!({
+            "roles": roles,
+            "accounts": req.requires_account_support,
+            "gui_cli_pair": req.requires_gui_and_cli_pair,
+            "all_caps": all_caps,
+            "any_caps": any_caps,
+        })
+    };
+    let domain_json = |dom: &PolicyValueDomain| -> Value {
+        match dom {
+            PolicyValueDomain::Boolean => json!({"kind": "boolean"}),
+            PolicyValueDomain::Enum(choices) => json!({"kind": "enum", "choices": choices}),
+            PolicyValueDomain::IntRange { min, max } => {
+                json!({"kind": "int_range", "min": min, "max": max})
+            }
+            PolicyValueDomain::BoundedText { max_len } => {
+                json!({"kind": "bounded_text", "max_len": max_len})
+            }
+        }
+    };
+
     let mut agent_entries: Vec<Value> = agents
         .iter()
         .map(|a| {
@@ -1930,9 +1971,11 @@ fn compute_canonical_catalog_revision(
             json!({
                 "id": f.feature_id,
                 "version": f.version,
+                "support_mode": f.support_mode.as_str(),
                 "phases": phases,
                 "facts": f.facts,
                 "service_receipts": f.service_receipts,
+                "requirement": req_json(&f.requirement),
                 "deps": deps,
             })
         })
@@ -1949,7 +1992,10 @@ fn compute_canonical_catalog_revision(
             json!({
                 "id": p.policy_id,
                 "feature": p.feature_id,
-                "domain": p.domain.kind_str(),
+                "domain": domain_json(&p.domain),
+                "fallback": p.unset_effective_fallback,
+                "requirement": req_json(&p.requirement),
+                "confirm_required": p.confirm_required_values,
                 "deps": deps,
                 "conflicts": confs,
             })
@@ -1957,11 +2003,30 @@ fn compute_canonical_catalog_revision(
         .collect();
     policy_entries.sort_by(|x, y| x["id"].as_str().cmp(&y["id"].as_str()));
 
+    let mut preset_entries: Vec<Value> = presets
+        .iter()
+        .map(|pr| {
+            let mut sugs: Vec<(&str, bool)> = pr.suggestions.to_vec();
+            sugs.sort_by(|x, y| x.0.cmp(y.0));
+            let sug_vals: Vec<Value> = sugs
+                .into_iter()
+                .map(|(pid, val)| json!({"policy": pid, "val": val}))
+                .collect();
+            json!({
+                "id": pr.preset_id,
+                "risk_action": pr.suggested_risk_action,
+                "suggestions": sug_vals,
+            })
+        })
+        .collect();
+    preset_entries.sort_by(|x, y| x["id"].as_str().cmp(&y["id"].as_str()));
+
     let payload = json!({
         "schema": 1,
         "agents": agent_entries,
         "features": feature_entries,
         "policies": policy_entries,
+        "presets": preset_entries,
     });
     let digest = Sha256::digest(payload.to_string().as_bytes());
     let mut hex = String::with_capacity(24);

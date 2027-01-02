@@ -314,13 +314,13 @@ fn seatbelt_setup_saves_backend_and_confirmed_vpn_in_one_transaction_without_vpn
     assert!(c["vpn_expectation"]["require_system_proxy"].is_null());
     let options = settings_only_options();
     let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
-    assert_eq!(p["desired_config"]["schema"], 3);
+    assert_eq!(p["desired_config"]["schema"], 4);
     assert_eq!(p["desired_config"]["network_backend"], "pf_kernel");
     assert!(p["confirmation_lines"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("不修改 VPN")));
     assert!(p["actions"].as_array().unwrap().iter().all(|v| matches!(v["id"].as_str(), Some("watchdog" | "updater"))));
     onboarding::apply(&store, &mut f, c["id"].as_str().unwrap(), &options, p["id"].as_str().unwrap(), None).unwrap();
     let saved = agent_watch_runtime::config_store::ConfigStore {storage:store.clone()}.load().unwrap();
-    assert_eq!(saved.schema, 3);
+    assert_eq!(saved.schema, 4);
     assert_eq!(saved.network_backend, Some(agent_watch_core::channel::NetworkBackendKind::PfKernel));
     assert_eq!(saved.vpn_expectation.unwrap().expected_node.as_deref(), Some("JP-1"));
     assert!(f.applied.iter().all(|v| matches!(v["id"].as_str(), Some("watchdog" | "updater"))));
@@ -1024,5 +1024,107 @@ fn controllerless_flclash_detect_preview_apply_succeeds_and_clears_stale_tag_gro
     let baseline = fs::read_to_string(store.paths.watch().join("state/baseline.conf")).unwrap();
     assert!(!baseline.contains("tag_group="));
     assert!(!baseline.contains("tag_node="));
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn requested_mode_switch_commits_cleanly_while_external_target_config_drift_rolls_back() {
+    let (home, store) = store();
+    let zones: ZoneCatalog = serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap();
+    let options = settings_only_options();
+
+    // 1. Seed pre-existing config with `proxy_mode = "flclash"`, then request explicit `"tag"` onboarding:
+    // candidate & final verification agree on the requested mode and commit only the 3 managed files.
+    let mut pre_cfg = Config::default_for_new_install();
+    pre_cfg.proxy_mode = "flclash".into();
+    pre_cfg.proxy_group.clear();
+    store
+        .atomic_json(&store.paths.config(), &pre_cfg.value().unwrap())
+        .unwrap();
+
+    let mut f = seatbelt_fake();
+    let c = onboarding::detect(&store, &f, "tag", true, &zones).unwrap();
+    assert_eq!(c["mode"], "tag");
+    let p = onboarding::preview(&store, &f, c["id"].as_str().unwrap(), &options, None).unwrap();
+    onboarding::apply(
+        &store,
+        &mut f,
+        c["id"].as_str().unwrap(),
+        &options,
+        p["id"].as_str().unwrap(),
+        None,
+    )
+    .unwrap();
+    let committed = (agent_watch_runtime::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .unwrap();
+    assert_eq!(committed.proxy_mode, "tag");
+    assert!(store.paths.config().is_file());
+    assert!(store.paths.base().join("confirmed-environment.json").is_file());
+    assert!(store.paths.watch().join("state/baseline.conf").is_file());
+    assert!(!store.paths.base().join("setup-transaction.json").exists());
+
+    // 2. Real external config drift between `preview` and `apply` (`country` mutated on disk):
+    // `apply` detects `policy_digest` mismatch before opening a transaction (`stale_candidate`) and preserves the external edit!
+    f.baseline_read.set(false);
+    let c2 = onboarding::detect(&store, &f, "tag", true, &zones).unwrap();
+    let p2 = onboarding::preview(&store, &f, c2["id"].as_str().unwrap(), &options, None).unwrap();
+    let mut drifted = committed.clone();
+    drifted.country = "US".into();
+    store
+        .atomic_json(&store.paths.config(), &drifted.value().unwrap())
+        .unwrap();
+
+    let err = onboarding::apply(
+        &store,
+        &mut f,
+        c2["id"].as_str().unwrap(),
+        &options,
+        p2["id"].as_str().unwrap(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "stale_candidate");
+    let preserved = (agent_watch_runtime::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .unwrap();
+    assert_eq!(preserved.country, "US");
+    assert!(!store.paths.base().join("setup-transaction.json").exists());
+
+    // 3. Mid-apply drift during `baseline_data()` under a requested-mode switch (`flclash` -> `tag`):
+    // `apply` rolls back its fresh transaction (`setup_rolled_back`) and restores `flclash`!
+    let mut pre_flclash = preserved.clone();
+    pre_flclash.proxy_mode = "flclash".into();
+    pre_flclash.proxy_group.clear();
+    pre_flclash.vpn_expectation = None;
+    store
+        .atomic_json(&store.paths.config(), &pre_flclash.value().unwrap())
+        .unwrap();
+    let mut f3 = seatbelt_fake();
+    f3.network_after_baseline = Some(json!({"service": "Ethernet", "interface": "en7"}));
+    let c3 = onboarding::detect(&store, &f3, "tag", true, &zones).unwrap();
+    let p3 = onboarding::preview(&store, &f3, c3["id"].as_str().unwrap(), &options, None).unwrap();
+    let err3 = onboarding::apply(
+        &store,
+        &mut f3,
+        c3["id"].as_str().unwrap(),
+        &options,
+        p3["id"].as_str().unwrap(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err3.code, "setup_rolled_back");
+    let rolled_back = (agent_watch_runtime::config_store::ConfigStore {
+        storage: store.clone(),
+    })
+    .load()
+    .unwrap();
+    assert_eq!(rolled_back.proxy_mode, "flclash");
+    assert_eq!(rolled_back.country, "US");
+    assert!(!store.paths.base().join("setup-transaction.json").exists());
     let _ = fs::remove_dir_all(home);
 }

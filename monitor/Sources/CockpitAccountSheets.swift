@@ -41,11 +41,9 @@ enum CockpitGracefulProcessTerminator {
         product: MonitoredProduct,
         store: SwitcherStore,
         monitor: MonitorStore?,
-        presence: WorkspaceDesktopPresence? = nil,
-        antigravityClientFilter: String? = nil
+        scope: String? = nil,
+        clientID: String? = nil
     ) async -> GracefulQuitOutcome {
-        _ = presence
-        _ = antigravityClientFilter
         if store.isFixture || monitor?.processControl.isFixture == true {
             return .confirmed
         }
@@ -57,7 +55,9 @@ enum CockpitGracefulProcessTerminator {
             let plan = try await control.prepareGraceful(
                 product,
                 sampled: sampled,
-                backendPID: backendPID
+                backendPID: backendPID,
+                scope: scope,
+                clientID: clientID
             )
             if plan.targets.isEmpty {
                 outcome = .confirmed
@@ -739,7 +739,7 @@ struct UnifiedProductAccountCard: View {
                         Button(tr("恢复账号资料")) {
                             Task {
                                 await ensureAccountSettingsReady(store)
-                                await store.perform(["account", "recover", "--apply"])
+                                await store.perform(["account", "recover", "--product", product.accountProductArg, "--apply"])
                                 await store.refreshChatGPTAccounts()
                                 await store.refreshAntigravityAccounts()
                             }
@@ -1156,7 +1156,7 @@ struct UnifiedProductAccountCard: View {
             product: product,
             store: store,
             monitor: monitor,
-            presence: presence
+            scope: "unmanaged_only"
         )
         quittingProcesses = false
         guard outcome.isConfirmed else {
@@ -1214,7 +1214,7 @@ struct UnifiedProductAccountCard: View {
             if prod == .openAI {
                 await store.switchChatGPTAccount(to: slot, launchAfter: true)
             } else {
-                await store.perform(["account", "switch", slot, "--apply", "--ack-unverified-version"])
+                await store.perform(["account", "switch", slot, "--product", prod.accountProductArg, "--apply", "--ack-unverified-version"])
             }
             await store.refreshBackground()
             if store.failure {
@@ -1562,8 +1562,7 @@ struct UnifiedProductAccountCard: View {
                                 let outcome = await CockpitGracefulProcessTerminator.quitAll(
                                     product: product,
                                     store: store,
-                                    monitor: monitor,
-                                    presence: presence
+                                    monitor: monitor
                                 )
                                 quittingProcesses = false
                                 if let msg = outcome.failureMessage {
@@ -1644,8 +1643,7 @@ struct UnifiedProductAccountCard: View {
                             let outcome = await CockpitGracefulProcessTerminator.quitAll(
                                 product: product,
                                 store: store,
-                                monitor: monitor,
-                                presence: presence
+                                monitor: monitor
                             )
                             quittingProcesses = false
                             if let msg = outcome.failureMessage {
@@ -3003,7 +3001,7 @@ struct MandatoryLaunchPreflightSheet: View {
             if prod == .openAI {
                 await store.switchChatGPTAccount(to: slot, launchAfter: true)
             } else {
-                await store.perform(["account", "switch", slot, "--apply", "--ack-unverified-version"], refresh: false)
+                await store.perform(["account", "switch", slot, "--product", prod.accountProductArg, "--apply", "--ack-unverified-version"], refresh: false)
             }
             if store.failure {
                 await store.refreshBackground()

@@ -29,34 +29,6 @@ impl std::fmt::Debug for Request {
 fn invalid() -> CoreError {
     CoreError::new("invalid_arguments", "命令或参数无效")
 }
-
-/// Explicit v4 legacy CLI compatibility mapping ONLY for `account` subcommands that historically
-/// omitted `--product` before multi-agent expansion (`cli_parse-6a6d05cc52f995a2.json`).
-/// Any explicit `--product` bypasses this and resolves strictly through `CatalogRegistry` (§5.2).
-fn legacy_omitted_account_product_compat(action: Option<&str>) -> Option<&'static str> {
-    match action {
-        Some(
-            "status"
-            | "identity"
-            | "current"
-            | "save"
-            | "unbind"
-            | "clear-live"
-            | "switch"
-            | "check"
-            | "bind-env"
-            | "unbind-env"
-            | "check-slot"
-            | "recover"
-            | "import"
-            | "reconcile"
-            | "sync-legacy"
-            | "reset-cli"
-            | "prune-cli",
-        ) => Some("claude"),
-        _ => None,
-    }
-}
 impl Request {
     pub fn parse(arguments: &[String]) -> Result<Self> {
         let delimiter = arguments.iter().position(|v| v == "--");
@@ -85,7 +57,11 @@ impl Request {
             ),
             "dns-leak-record" | "webrtc-risk-record" => (&[], &["apply"], &[]),
             "evidence" => (&["refresh", "inspect"], &["apply"], &[]),
-            "process-exit" => (&["prepare", "apply"], &["apply", "force"], &["family", "protect-pid"]),
+            "process-exit" => (
+                &["prepare", "apply"],
+                &["apply", "force"],
+                &["family", "protect-pid", "scope", "client", "pid"],
+            ),
             "launch" => (&[], &["apply"], &["target", "target-bundle"]),
             "browser-launch" => (&[], &["apply"], &["product", "slot", "url"]),
             "conversation" => (
@@ -308,15 +284,14 @@ impl Request {
             positionals.remove(0);
         }
         if command == "account" {
-            use crate::agent_registry::{lookup_agent_manifest, NativeCapability};
+            use crate::agent_registry::{require_agent_manifest, NativeCapability};
             let action = request.action.as_deref();
-            let raw_product = match request.value("product") {
-                Some(explicit) => explicit,
-                None => legacy_omitted_account_product_compat(action).ok_or_else(invalid)?,
-            };
-            let manifest = lookup_agent_manifest(raw_product).ok_or_else(invalid)?;
+            let manifest = require_agent_manifest(request.value("product"))?;
             if !manifest.supports_accounts() {
-                return Err(invalid());
+                return Err(CoreError::new(
+                    "account_feature_not_applicable",
+                    &format!("产品 {} 未声明多账号管理能力", manifest.id),
+                ));
             }
 
             let supports_oauth = manifest.has_capability(NativeCapability::AccountOAuthInteractive);
@@ -374,9 +349,10 @@ impl Request {
                 return Err(invalid());
             }
             if let Some(client) = request.value("client") {
-                if action != Some("switch") || manifest.resolve_client(client).is_err() {
+                if action != Some("switch") {
                     return Err(invalid());
                 }
+                manifest.resolve_client(client)?;
             }
             if request.flag("purge-live") && action != Some("unbind") {
                 return Err(invalid());
@@ -662,17 +638,10 @@ impl Request {
         self.values.get(key).map(String::as_str)
     }
 
-    /// Resolves the canonical `AgentId` for an `account` command at the CLI protocol boundary.
-    /// Explicit `--product` values are validated strictly via `CatalogRegistry`; omitted `--product`
-    /// is accepted ONLY for documented v4 legacy CLI forms (§3.2, §5.2).
+    /// Resolves the canonical `AgentId` for an `account` command strictly through `CatalogRegistry`
+    /// without defaulting to Claude or any first registered product (R68, §3.2, §5.2).
     pub fn resolved_account_agent_id(&self) -> Result<&'static str> {
-        let raw = match self.value("product") {
-            Some(explicit) => explicit,
-            None => legacy_omitted_account_product_compat(self.action.as_deref()).ok_or_else(
-                || CoreError::new("missing_target", "请求缺少明确的目标 Agent 产品标识 (--product)"),
-            )?,
-        };
-        crate::agent_registry::require_agent_manifest(Some(raw)).map(|m| m.id)
+        crate::agent_registry::require_agent_manifest(self.value("product")).map(|m| m.id)
     }
 
     /// Resolves the optional `--client` argument to its canonical `ClientId` once at the protocol boundary (§5.1).
@@ -797,10 +766,10 @@ mod cli_target_contracts {
         assert!(parse(&["account", "status", "--product", "chatgpt"]).is_ok());
         assert!(parse(&["account", "identity", "--product", "chatgpt"]).is_ok());
         assert!(parse(&["account", "identity", "--product", "claude"]).is_ok());
-        assert!(parse(&["account", "identity"]).is_ok());
+        assert_eq!(parse(&["account", "identity"]).unwrap_err().code, "missing_target");
         assert!(parse(&["account", "current", "--product", "claude"]).is_ok());
-        assert!(parse(&["account", "prune-cli"]).is_ok());
-        let prune_apply = parse(&["account", "prune-cli", "--apply"]).unwrap();
+        assert_eq!(parse(&["account", "prune-cli"]).unwrap_err().code, "missing_target");
+        let prune_apply = parse(&["account", "prune-cli", "--product", "claude", "--apply"]).unwrap();
         prune_apply.require_apply().unwrap();
         let prune_chatgpt = parse(&["account", "prune-cli", "--product", "chatgpt", "--apply"]).unwrap();
         assert_eq!(prune_chatgpt.namespace()["product"], "chatgpt");

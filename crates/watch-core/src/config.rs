@@ -1,8 +1,9 @@
 use crate::channel::NetworkBackendKind;
 use crate::error::{CoreError, Result};
+pub use crate::microkernel_catalog::PolicyValue;
 use crate::microkernel_catalog::{
     canonical_policy_id, CatalogRegistry, CellApplicability, FeatureApplicability,
-    PolicyRowDeclaration, PolicyValue,
+    PolicyRowDeclaration,
 };
 use crate::network::public_unicast;
 use crate::pf_policy::{PfDirectAllowEntry, PfLanPolicy, MACOS_STAFF_GID};
@@ -220,22 +221,96 @@ fn invalid(detail: &str) -> CoreError {
 
 impl Config {
     pub fn default_for_new_install() -> Self {
-        let mut cfg = Self {
-            schema: 3,
-            network_backend: Some(NetworkBackendKind::PfKernel),
-            ..Self::default()
-        };
-        let mut approved = Vec::with_capacity(4);
-        for criterion in ["cn", "dns", "ip", "webrtc"] {
-            let key = format!("gpt_close_{criterion}");
-            cfg.policy_actions.insert(key.clone(), "force".into());
-            approved.push(key);
-            cfg.policy_actions
-                .insert(format!("agy_close_{criterion}"), "force".into());
+        let catalog = CatalogRegistry::production();
+        let mut policy_cells: BTreeMap<String, BTreeMap<String, PolicyValue>> = BTreeMap::new();
+        let mut force_approved_cells: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+        for agent in catalog.agents() {
+            for row in catalog.policies() {
+                if !catalog.evaluate_cell_applicability(agent, row).is_editable() {
+                    continue;
+                }
+                let val = if let Some(crit) = row.risk_criterion_id {
+                    let action = if crit == "session" && agent.id != "claude" {
+                        "close"
+                    } else {
+                        "force"
+                    };
+                    if action == "force" {
+                        let list = force_approved_cells
+                            .entry(agent.id.to_owned())
+                            .or_default();
+                        if !list.iter().any(|p| p == row.policy_id) {
+                            list.push(row.policy_id.to_owned());
+                            list.sort();
+                        }
+                    }
+                    Some(PolicyValue::Text(action.into()))
+                } else {
+                    match row.policy_id {
+                        "strict_heartbeat"
+                        | "require_english"
+                        | "require_same_account"
+                        | "confirm_new_version" => Some(PolicyValue::Bool(agent.id == "claude")),
+                        "require_exit_on_switch" => {
+                            Some(PolicyValue::Bool(agent.id != "antigravity"))
+                        }
+                        "adopt_external"
+                        | "require_residential_asn"
+                        | "require_routing"
+                        | "require_dns"
+                        | "require_webrtc" => Some(PolicyValue::Bool(false)),
+                        "require_system_location_off"
+                        | "require_browser_location_off"
+                        | "require_ipv6_off" => Some(PolicyValue::Bool(true)),
+                        "conversation_sync" => None,
+                        _ => None,
+                    }
+                };
+                if let Some(v) = val {
+                    policy_cells
+                        .entry(agent.id.to_owned())
+                        .or_default()
+                        .insert(row.policy_id.to_owned(), v);
+                }
+            }
         }
-        approved.sort();
-        cfg.gpt_force_approved_v1 = approved;
-        cfg
+
+        Self {
+            schema: 4,
+            revision: Some(1),
+            network_backend: Some(NetworkBackendKind::PfKernel),
+            policy_cells,
+            force_approved_cells,
+            ..Self::default()
+        }
+    }
+
+    pub fn set_policy_cell(
+        &mut self,
+        agent_id: &str,
+        policy_id: &str,
+        value: PolicyValue,
+    ) {
+        let canonical = canonical_policy_id(policy_id);
+        self.policy_cells
+            .entry(agent_id.to_owned())
+            .or_default()
+            .insert(canonical.to_owned(), value);
+    }
+
+    pub fn any_agent_requires_ipv6_off(&self) -> bool {
+        if self.is_matrix_authoritative() {
+            let catalog = CatalogRegistry::production();
+            catalog
+                .agents()
+                .iter()
+                .any(|a| self.effective_bool_policy_in(catalog, a.id, "require_ipv6_off"))
+        } else {
+            self.require_ipv6_off
+                || self.gpt_require_ipv6_off == Some(true)
+                || self.agy_require_ipv6_off == Some(true)
+        }
     }
 
     pub fn effective_network_backend(&self) -> NetworkBackendKind {
@@ -955,11 +1030,22 @@ impl Config {
         let policies_out: Vec<ProjectedPolicyRowMeta> = selected_policies
             .into_iter()
             .map(|p| {
-                let choices = match &p.domain {
-                    crate::microkernel_catalog::PolicyValueDomain::Enum(opts) => {
-                        opts.iter().map(|s| (*s).to_owned()).collect()
+                let (choices, int_min, int_max, max_text_len) = match &p.domain {
+                    crate::microkernel_catalog::PolicyValueDomain::Enum(opts) => (
+                        opts.iter().map(|s| (*s).to_owned()).collect(),
+                        None,
+                        None,
+                        None,
+                    ),
+                    crate::microkernel_catalog::PolicyValueDomain::IntRange { min, max } => {
+                        (Vec::new(), Some(*min), Some(*max), None)
                     }
-                    _ => Vec::new(),
+                    crate::microkernel_catalog::PolicyValueDomain::BoundedText { max_len } => {
+                        (Vec::new(), None, None, Some(*max_len))
+                    }
+                    crate::microkernel_catalog::PolicyValueDomain::Boolean => {
+                        (Vec::new(), None, None, None)
+                    }
                 };
                 ProjectedPolicyRowMeta {
                     policy_id: p.policy_id.to_owned(),
@@ -970,6 +1056,10 @@ impl Config {
                     symbol: p.symbol.to_owned(),
                     domain_kind: p.domain.kind_str().to_owned(),
                     enum_choices: choices,
+                    int_min,
+                    int_max,
+                    max_text_len,
+                    unset_fallback: Some(p.unset_effective_fallback.clone()),
                     confirm_required_values: p
                         .confirm_required_values
                         .iter()
@@ -1564,6 +1654,14 @@ pub struct ProjectedPolicyRowMeta {
     pub symbol: String,
     pub domain_kind: String,
     pub enum_choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub int_min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub int_max: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_text_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unset_fallback: Option<PolicyValue>,
     pub confirm_required_values: Vec<String>,
 }
 
@@ -2603,7 +2701,9 @@ mod protection_tests {
     #[test]
     fn new_install_defaults_both_claude_and_openai_to_force_across_all_residence_drift_codes() {
         let new_install = Config::default_for_new_install();
-        assert_eq!(new_install.schema, 3);
+        assert_eq!(new_install.schema, 4);
+        assert!(new_install.is_matrix_authoritative());
+        assert!(new_install.gpt_force_approved_v1.is_empty());
         for code in [
             "egress_ip_changed",
             "egress_country_cn",

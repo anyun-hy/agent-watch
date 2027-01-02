@@ -526,7 +526,7 @@ pub fn detect<S: OnboardingSystem>(
     values["ip"] = measured["ip"].clone();
     values["timezone"] = measured["timezone"].clone();
     values["locale"] = measured["locale"].clone();
-    if cfg.require_english {
+    if cfg.effective_bool_policy("claude", "require_english") {
         values["language"] = json!("English");
     }
     let now = system.now();
@@ -752,7 +752,7 @@ fn preview_checked(id: &str, options: &Value, merge: Option<&str>, c: &Value, cf
     desired["timezone_watchdog"] = options["timezone_watchdog"].clone();
     desired["auto_update"] = options["auto_update"].clone();
     if !protection_only && !c["vpn_expectation"].is_null() {
-        desired["schema"] = json!(3);
+        desired["schema"] = json!(cfg.schema.max(3));
         desired["network_backend"] = json!(NetworkBackendKind::PfKernel);
         desired["vpn_expectation"] = c["vpn_expectation"].clone();
     }

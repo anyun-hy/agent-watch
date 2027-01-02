@@ -85,7 +85,7 @@ struct GeneratedOnboardingPresetHint: Equatable {
 }
 
 enum GeneratedPolicyCatalog {
-    static let catalogRevision: String = "cat-v1-4be102fc502054c245263356"
+    static let catalogRevision: String = "cat-v1-39859cb1eca28dc859c4a644"
 
     static let families: [GeneratedPolicyFamily] = [
         .init(

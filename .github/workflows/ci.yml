@@ -107,7 +107,8 @@ jobs:
             --test microkernel_runtime_contracts \
             --test remediation_r01_r30_contracts \
             --test remediation_r31_r48_contracts \
-            --test remediation_r49_r66_contracts
+            --test remediation_r49_r66_contracts \
+            --test remediation_r67_r84_contracts
           cargo test -p agent-watch-engine --test local_commands
           python3 -m unittest \
             tools/tests/test_architecture_boundaries.py \
@@ -125,7 +126,7 @@ jobs:
           export WATCH_ENGINE_FIXTURE_BINARY="$PWD/target/debug/agent-watch-engine"
           xcrun swiftc -swift-version 5 -parse-as-library \
             monitor/Sources/AccountDestructiveWire.swift monitor/Sources/ConversationSyncWire.swift \
-            monitor/tests/SwiftWireFixture.swift -o "$WATCH_SWIFT_WIRE_FIXTURE"
+            monitor/Sources/PolicyMatrixWire.swift monitor/tests/SwiftWireFixture.swift -o "$WATCH_SWIFT_WIRE_FIXTURE"
           python3 -m unittest \
             monitor/tests/test_swift_wire_requests.py \
             monitor/tests/test_rust_swift_receipt_contract.py

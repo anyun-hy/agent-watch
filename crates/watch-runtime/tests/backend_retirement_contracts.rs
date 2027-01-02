@@ -25,7 +25,7 @@ fn missing_or_retired_package_metadata_blocks_without_selecting_legacy_or_writin
         (Some(NetworkBackendKind::Seatbelt), "legacy_network_backend_removed"),
     ] {
         let resolved = fixture.config.resolve_runtime_config_state(packaged);
-        assert_eq!(resolved.config.schema, 3);
+        assert_eq!(resolved.config.schema, 4);
         assert_eq!(resolved.config.effective_network_backend(), NetworkBackendKind::PfKernel);
         assert_eq!(resolved.blocking_reason().as_deref(), Some(reason));
         assert_eq!(fixture.config.resolve_runtime_config(packaged).unwrap_err().code, reason);

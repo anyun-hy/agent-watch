@@ -443,6 +443,19 @@ pub fn verify_phase_service_receipts(
     Ok(())
 }
 
+/// Verifies every required service receipt across ALL scheduled tasks in `plan` (regardless of
+/// `owner_service`), returning `missing_required_service_receipt` if any feature's receipt is
+/// absent (R69).
+pub fn verify_all_plan_service_receipts(
+    plan: &PhaseExecutionPlan,
+    verified: &[String],
+) -> Result<()> {
+    for task in &plan.tasks {
+        task.verify_service_receipts(verified)?;
+    }
+    Ok(())
+}
+
 /// Complete phase execution plan produced by `build_phase_execution_plan`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseExecutionPlan {

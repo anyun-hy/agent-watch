@@ -839,8 +839,19 @@ pub struct ConversationSummaryItem {
     pub record_digest: String,
 }
 
+/// Exact regular-file identity (`lstat` dev, ino, size, mtime) bound when the user explicitly
+/// confirms overwriting an existing destination file during standalone conversation export (R81).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportOverwriteTargetIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_sec: i64,
+    pub mtime_nsec: i64,
+}
+
 /// User-observed source identity, per-conversation content digests, and overwrite confirmation
-/// required before standalone conversation file export commits any write (W9, T51, T54).
+/// required before standalone conversation file export commits any write (W9, T51, T54, R81).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationExportSourceExpectation {
     pub source_archive_id: String,
@@ -850,12 +861,41 @@ pub struct ConversationExportSourceExpectation {
     pub expected_record_digests: BTreeMap<String, String>,
     #[serde(default)]
     pub allow_overwrite: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite_target_identity: Option<ExportOverwriteTargetIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationImportPreview {
     pub fingerprint: String,
     pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncOperationLedgerStatus {
+    InProgress,
+    PartiallyCompleted,
+    PendingVerification,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncOperationLedgerEntry {
+    pub fingerprint: String,
+    pub status: SyncOperationLedgerStatus,
+    #[serde(default)]
+    pub completed_conversation_ids: BTreeSet<String>,
+    pub created_count: usize,
+    pub appended_count: usize,
+    pub forked_count: usize,
+    pub unchanged_count: usize,
+    pub cancelled_count: usize,
+    pub failed_count: usize,
+    pub pending_verification_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation_code: Option<String>,
+    pub updated_at_ms: i64,
 }
 
 /// Persistent mapping, authorization, and history document stored per product in the encrypted vault.
@@ -867,6 +907,8 @@ pub struct ProductConversationSyncDocV1 {
     pub mappings: BTreeMap<String, ConversationSyncMappingEntry>,
     #[serde(default)]
     pub completed_operations: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub operations_ledger: BTreeMap<String, SyncOperationLedgerEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub one_shot_grants: BTreeMap<String, OneShotSyncGrant>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

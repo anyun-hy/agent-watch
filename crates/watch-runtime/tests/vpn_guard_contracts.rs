@@ -1735,7 +1735,11 @@ fn external_desktop_is_unmanaged_by_default_and_adopted_when_opt_in_enabled() {
     assert!(!cfg.auto_adopt_desktop_for_family("claude"));
     assert!(!cfg.auto_adopt_desktop_for_family("openai"));
 
-    cfg.auto_adopt_claude_desktop = Some(true);
+    cfg.set_policy_cell(
+        "claude",
+        "adopt_external",
+        agent_watch_core::config::PolicyValue::Bool(true),
+    );
     store.atomic_json(&store.paths.config(), &cfg.value().unwrap()).unwrap();
 
     let enforcer = Arc::new(LocalTunnelEnforcer::new("enforcer-auto-adopt"));

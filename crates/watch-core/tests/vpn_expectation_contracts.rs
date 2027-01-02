@@ -211,7 +211,7 @@ fn config_supports_schema_3_pf_kernel_backend_and_auto_upgrades_schema_2_seatbel
     assert!(legacy.requires_backend_migration_setup());
 
     let new_install = Config::default_for_new_install();
-    assert_eq!(new_install.schema, 3);
+    assert_eq!(new_install.schema, 4);
     assert_eq!(
         new_install.effective_network_backend(),
         NetworkBackendKind::PfKernel

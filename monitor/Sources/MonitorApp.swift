@@ -152,9 +152,7 @@ struct MonitorView: View {
                     case .update:
                         await switcher.perform(["update", "--recover", "--apply"])
                     case .account:
-                        await switcher.perform(["account", "recover", "--apply"])
-                        await switcher.refreshChatGPTAccounts()
-                        await switcher.refreshAntigravityAccounts()
+                        await switcher.recoverPendingAccountTransactions()
                     case .setup:
                         await switcher.perform(["setup", "recover", "--apply"])
                     }

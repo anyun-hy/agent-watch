@@ -791,12 +791,24 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
     };
     use std::time::Instant;
     if request.command == "process-exit" {
-        use agent_watch_runtime::process_exit::{self, ExitPlan};
+        use agent_watch_runtime::process_exit::{self, ExitPlan, ExitScope};
         let runner = runner()?;
         if request.action.as_deref() == Some("prepare") {
             let protected = request.value("protect-pid").map(|value| value.parse::<u32>()
                 .map_err(|_| CoreError::new("invalid_arguments", "保护进程参数无效"))).transpose()?;
-            let mut plan = process_exit::prepare(&runner, &paths, request.value("family").unwrap_or(""), false, protected)?;
+            let scope = ExitScope::parse_cli(
+                request.value("scope"),
+                request.value("client"),
+                request.value("pid"),
+            )?;
+            let mut plan = process_exit::prepare_scoped(
+                &runner,
+                &paths,
+                request.value("family").unwrap_or(""),
+                false,
+                scope,
+                protected,
+            )?;
             plan.force = request.flag("force");
             return Ok(Some(OperationOutcome::Receipt(serde_json::to_value(plan)
                 .map_err(|_| CoreError::new("invalid_exit_plan", "退出计划编码失败"))?)));
@@ -1395,7 +1407,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                     product,
                     target_arg,
                     |manifest, resolved_slot| {
-                        let sw_adapter = engine_switch_adapter_for(manifest.id)?;
+                        let sw_adapter = verified_engine_switch_registry()?.require(manifest.id)?;
                         sw_adapter.execute_isolated_or_copy_command(
                             &storage,
                             resolved_slot,
@@ -1409,7 +1421,10 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
                 return Ok(Some(OperationOutcome::Receipt(res)));
             }
 
-            let sw_adapter = engine_switch_adapter_for(product)?;
+            let assembly =
+                agent_watch_runtime::phase_executor::VerifiedRuntimeAssembly::production();
+            let switch_registry = verified_engine_switch_registry()?;
+            let sw_adapter = switch_registry.require(product)?;
             let request_binding = json!({
                 "ack_unverified_version": request.flag("ack-unverified-version"),
                 "native_options": extra,
@@ -1417,10 +1432,10 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             let mut runtime_pair = Some((desktop, host));
             let res = agent_watch_runtime::account_engine::UnifiedSlotEngine::execute_switch_with_driver_in(
                 &storage,
-                agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
-                &agent_watch_runtime::account_engine::AccountAdapterRegistry::production(),
-                &agent_watch_runtime::phase_executor::PhaseHandlerRegistry::production(),
-                &agent_watch_runtime::conversation_sync::ConversationAdapterRegistry::production(),
+                assembly.catalog,
+                &assembly.account_adapters,
+                &assembly.phase_handlers,
+                &assembly.conversation_adapters,
                 runner_for_engine.as_ref(),
                 product,
                 target_arg,
@@ -1562,7 +1577,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
 
 type EngineDesktop = NativeDesktop<Arc<SystemRunner>>;
 
-trait EngineSwitchAdapter: Send + Sync {
+pub(crate) trait EngineSwitchAdapter: Send + Sync {
     fn agent_id(&self) -> &'static str;
 
     fn execute_isolated_or_copy_command(
@@ -1858,27 +1873,73 @@ impl EngineSwitchAdapter for AntigravityEngineSwitchAdapter {
     }
 }
 
-static CLAUDE_SWITCH_ADAPTER: ClaudeEngineSwitchAdapter = ClaudeEngineSwitchAdapter;
-static CHATGPT_SWITCH_ADAPTER: ChatGptEngineSwitchAdapter = ChatGptEngineSwitchAdapter;
-static ANTIGRAVITY_SWITCH_ADAPTER: AntigravityEngineSwitchAdapter = AntigravityEngineSwitchAdapter;
+pub(crate) struct EngineSwitchAdapterRegistry {
+    adapters: std::collections::BTreeMap<String, &'static dyn EngineSwitchAdapter>,
+}
 
-static ENGINE_SWITCH_ADAPTERS: &[&'static dyn EngineSwitchAdapter] = &[
-    &CLAUDE_SWITCH_ADAPTER,
-    &CHATGPT_SWITCH_ADAPTER,
-    &ANTIGRAVITY_SWITCH_ADAPTER,
-];
+impl EngineSwitchAdapterRegistry {
+    pub(crate) fn empty() -> Self {
+        Self {
+            adapters: std::collections::BTreeMap::new(),
+        }
+    }
 
-fn engine_switch_adapter_for(agent_id: &str) -> Result<&'static dyn EngineSwitchAdapter> {
-    ENGINE_SWITCH_ADAPTERS
-        .iter()
-        .copied()
-        .find(|a| a.agent_id() == agent_id)
-        .ok_or_else(|| {
+    pub(crate) fn register_checked(
+        &mut self,
+        adapter: &'static dyn EngineSwitchAdapter,
+    ) -> Result<()> {
+        let aid = adapter.agent_id();
+        if self.adapters.contains_key(aid) {
+            return Err(CoreError::new(
+                "duplicate_switch_adapter",
+                &format!("产品 '{aid}' 存在重复注册的引擎切换适配器"),
+            ));
+        }
+        self.adapters.insert(aid.to_owned(), adapter);
+        Ok(())
+    }
+
+    pub(crate) fn registered_agent_ids(&self) -> std::collections::BTreeSet<String> {
+        self.adapters.keys().cloned().collect()
+    }
+
+    pub(crate) fn require(&self, agent_id: &str) -> Result<&'static dyn EngineSwitchAdapter> {
+        self.adapters.get(agent_id).copied().ok_or_else(|| {
             CoreError::new(
                 "switch_adapter_not_registered",
                 &format!("产品 '{agent_id}' 尚未注册引擎切换适配器，拒绝回退至默认产品分支"),
             )
         })
+    }
+}
+
+static CLAUDE_SWITCH_ADAPTER: ClaudeEngineSwitchAdapter = ClaudeEngineSwitchAdapter;
+static CHATGPT_SWITCH_ADAPTER: ChatGptEngineSwitchAdapter = ChatGptEngineSwitchAdapter;
+static ANTIGRAVITY_SWITCH_ADAPTER: AntigravityEngineSwitchAdapter = AntigravityEngineSwitchAdapter;
+
+pub(crate) fn verified_engine_switch_registry() -> Result<&'static EngineSwitchAdapterRegistry> {
+    static VERIFIED_SWITCH_REGISTRY: std::sync::OnceLock<EngineSwitchAdapterRegistry> =
+        std::sync::OnceLock::new();
+    if let Some(reg) = VERIFIED_SWITCH_REGISTRY.get() {
+        return Ok(reg);
+    }
+    let mut reg = EngineSwitchAdapterRegistry::empty();
+    reg.register_checked(&CLAUDE_SWITCH_ADAPTER)?;
+    reg.register_checked(&CHATGPT_SWITCH_ADAPTER)?;
+    reg.register_checked(&ANTIGRAVITY_SWITCH_ADAPTER)?;
+    let assembly = agent_watch_runtime::phase_executor::VerifiedRuntimeAssembly::production();
+    let switch_ids = reg.registered_agent_ids();
+    agent_watch_runtime::phase_executor::verify_two_axis_runtime_assembly_with_switches(
+        assembly.catalog,
+        &assembly.account_adapters,
+        &assembly.conversation_adapters,
+        &assembly.phase_handlers,
+        Some(&switch_ids),
+    )?;
+    let _ = VERIFIED_SWITCH_REGISTRY.set(reg);
+    Ok(VERIFIED_SWITCH_REGISTRY
+        .get()
+        .expect("verified switch registry initialized"))
 }
 
 #[cfg(test)]

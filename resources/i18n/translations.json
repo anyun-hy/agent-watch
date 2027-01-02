@@ -36762,6 +36762,30 @@
       "en": "Only 1 archived account is saved: tick conversations in the Export column to export a local JSON bundle. Save a second archived account to configure one-way sync authorization.",
       "ja": "保存済みのアーカイブアカウントは 1 件のみです。エクスポート列で会話を選ぶとローカル JSON パッケージとして書き出せます。2 件目を保存すると一方向の同期許可を設定できます。",
       "ko": "저장된 보관 계정이 1개뿐입니다. 내보내기 열에서 대화를 선택하면 로컬 JSON 패키지로 내보낼 수 있으며, 두 번째 보관 계정을 저장하면 단방향 동기화 권한을 설정할 수 있습니다."
+    },
+    "撤销整个方向": {
+      "zh-Hant": "撤銷整個方向",
+      "en": "Revoke entire direction",
+      "ja": "方向全体を取り消す",
+      "ko": "전체 방향 권한 철회"
+    },
+    "同步执行中…": {
+      "zh-Hant": "同步執行中…",
+      "en": "Syncing…",
+      "ja": "同期を実行中…",
+      "ko": "동기화 실행 중…"
+    },
+    "无独立连接拓扑页": {
+      "zh-Hant": "無獨立連線拓撲頁",
+      "en": "No dedicated connection topology page",
+      "ja": "専用の接続トポロジーページなし",
+      "ko": "전용 연결 토폴로지 페이지 없음"
+    },
+    "当前目录暂无已注册的产品列": {
+      "zh-Hant": "目前目錄暫無已註冊的產品欄",
+      "en": "No registered product columns in catalog",
+      "ja": "カタログに登録済みの製品列はありません",
+      "ko": "카탈로그에 등록된 제품 열이 없습니다"
     }
   },
   "templates": [
@@ -44946,6 +44970,22 @@
       "en": "Reset isolated CLI sign-in for Claude slot {0}?",
       "ja": "Claude スロット {0} の独立 CLI ログイン状態をリセットしますか？",
       "ko": "Claude 슬롯 {0}의 독립 CLI 로그인 상태를 초기화하시겠습니까?",
+      "swift_interp": true
+    },
+    {
+      "zh": "撤销所选 ({0})",
+      "zh-Hant": "撤銷所選 ({0})",
+      "en": "Revoke selected ({0})",
+      "ja": "選択項目を取り消す ({0})",
+      "ko": "선택 항목 철회 ({0})",
+      "swift_interp": true
+    },
+    {
+      "zh": "最多 {0} 字符",
+      "zh-Hant": "最多 {0} 字元",
+      "en": "Up to {0} chars",
+      "ja": "最大 {0} 文字",
+      "ko": "최대 {0}자",
       "swift_interp": true
     }
   ]

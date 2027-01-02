@@ -399,11 +399,13 @@ pub fn archive_capsule_v2_logical_key(agent_id: &str, archive_id: &str, revision
 }
 
 pub fn account_tx_lock_name(agent_id: &str) -> String {
-    format!("account-tx-{agent_id}")
+    let norm = agent_id.trim().to_ascii_lowercase();
+    format!("acct-tx-{}", &crate::storage::sha256(norm.as_bytes())[..32])
 }
 
 fn account_worker_lock_name(agent_id: &str) -> String {
-    format!("account-worker-{agent_id}")
+    let norm = agent_id.trim().to_ascii_lowercase();
+    format!("acct-wk-{}", &crate::storage::sha256(norm.as_bytes())[..32])
 }
 
 pub fn mint_fresh_archive_id() -> String {
@@ -587,18 +589,16 @@ impl AccountAdapterRegistry {
 
     pub fn production() -> Self {
         let mut reg = Self::empty();
-        reg.register(Box::new(ClaudeAccountAdapter));
-        reg.register(Box::new(ChatGptAccountAdapter));
-        reg.register(Box::new(AntigravityAccountAdapter));
+        reg.register_checked(Box::new(ClaudeAccountAdapter))
+            .expect("built-in claude account adapter must be unique");
+        reg.register_checked(Box::new(ChatGptAccountAdapter))
+            .expect("built-in chatgpt account adapter must be unique");
+        reg.register_checked(Box::new(AntigravityAccountAdapter))
+            .expect("built-in antigravity account adapter must be unique");
         reg
     }
 
-    pub fn register(&mut self, adapter: Box<dyn AgentAccountAdapter>) {
-        self.adapters
-            .insert(adapter.descriptor().id.to_owned(), adapter);
-    }
-
-    /// Strict registration rejecting duplicate horizontal `AgentAccountAdapter` bindings (R49, R50).
+    /// Strict registration rejecting duplicate horizontal `AgentAccountAdapter` bindings (R49, R50, R67).
     pub fn register_checked(&mut self, adapter: Box<dyn AgentAccountAdapter>) -> Result<()> {
         let aid = adapter.descriptor().id;
         if self.adapters.contains_key(aid) {
@@ -1277,12 +1277,26 @@ impl UnifiedSlotEngine {
             .map(|entry| entry.archive_id)
     }
 
-    /// Enumerates live per-instance supervised sessions via adapter hooks (zero product-name branches, R44).
+    /// Enumerates live per-instance supervised sessions via adapter hooks (zero product-name branches, R44, R71).
     pub fn collect_active_concurrent_sessions(
         store: &StateStore,
         agent_id: &str,
     ) -> Vec<ConcurrentClientSession> {
-        let Some(manifest) = CatalogRegistry::production().agent(agent_id) else {
+        Self::collect_active_concurrent_sessions_in(
+            store,
+            CatalogRegistry::production(),
+            &AccountAdapterRegistry::production(),
+            agent_id,
+        )
+    }
+
+    pub fn collect_active_concurrent_sessions_in(
+        store: &StateStore,
+        catalog: &CatalogRegistry,
+        adapters: &AccountAdapterRegistry,
+        agent_id: &str,
+    ) -> Vec<ConcurrentClientSession> {
+        let Some(manifest) = catalog.agent(agent_id) else {
             return Vec::new();
         };
         let family = manifest.policy_family_id();
@@ -1291,15 +1305,25 @@ impl UnifiedSlotEngine {
         let mut covered_pids = std::collections::BTreeSet::<u32>::new();
 
         // 1. Live isolated CLI container leases queried through the registered `AgentAccountAdapter`
-        if let Ok(adapter) = Self::adapter_for(manifest.id) {
+        if let Ok(adapter) = adapters.require(catalog, manifest.id) {
             for (slot_id, pid) in adapter.collect_isolated_cli_sessions(store) {
-                let arc = Self::lookup_committed_archive_slot_readonly(store, manifest.id, &slot_id)
-                    .ok()
-                    .flatten()
-                    .map(|e| e.archive_id);
-                let env_rev =
-                    crate::slot_passport_store::read_slot_passport(store, manifest.id, &slot_id)
-                        .map(|p| p.environment_revision);
+                let arc = Self::lookup_committed_archive_slot_readonly_in(
+                    store,
+                    catalog,
+                    manifest.id,
+                    &slot_id,
+                )
+                .ok()
+                .flatten()
+                .map(|e| e.archive_id);
+                let env_rev = crate::slot_passport_store::read_slot_passport_in(
+                    store,
+                    catalog,
+                    adapters,
+                    manifest.id,
+                    &slot_id,
+                )
+                .map(|p| p.environment_revision);
                 covered_pids.insert(pid);
                 out.push(ConcurrentClientSession {
                     session_id: format!("iso-cli-{}-{slot_id}-{pid}", manifest.id),
@@ -1914,7 +1938,13 @@ impl UnifiedSlotEngine {
             agent_id: Some(manifest.id.to_owned()),
             expected_environment_revision: (action == "cleanup_environment").then(|| {
                 resolved_slot.as_deref().and_then(|slot| {
-                    crate::slot_passport_store::read_slot_passport(store, manifest.id, slot)
+                    crate::slot_passport_store::read_slot_passport_in(
+                        store,
+                        catalog,
+                        adapters,
+                        manifest.id,
+                        slot,
+                    )
                 }).map_or(0, |passport| passport.environment_revision)
             }),
             expected_slot_id: resolved_slot,
@@ -3240,7 +3270,7 @@ impl UnifiedSlotEngine {
             && !adapter.slot_cli_credentials_present(store, &journal.target_slot)
     }
 
-    /// Unified slot environment cleanup (`account unbind-env`) bound to mandatory `DestructiveAccountConfirmation` (R36).
+    /// Unified slot environment cleanup (`account unbind-env`) bound to mandatory `DestructiveAccountConfirmation` (R36, R71).
     pub fn unbind_slot_environment_with_confirmation(
         store: &StateStore,
         runner: &dyn ReadRunner,
@@ -3248,8 +3278,26 @@ impl UnifiedSlotEngine {
         slot: &str,
         confirmation: &DestructiveAccountConfirmation,
     ) -> Result<Value> {
-        let catalog = CatalogRegistry::production();
-        let adapters = AccountAdapterRegistry::production();
+        Self::unbind_slot_environment_with_confirmation_in(
+            store,
+            CatalogRegistry::production(),
+            &AccountAdapterRegistry::production(),
+            runner,
+            product,
+            slot,
+            confirmation,
+        )
+    }
+
+    pub fn unbind_slot_environment_with_confirmation_in(
+        store: &StateStore,
+        catalog: &CatalogRegistry,
+        adapters: &AccountAdapterRegistry,
+        runner: &dyn ReadRunner,
+        product: &str,
+        slot: &str,
+        confirmation: &DestructiveAccountConfirmation,
+    ) -> Result<Value> {
         let adapter = adapters.require(catalog, product)?;
         let manifest = adapter.descriptor();
         let _tx_lock = store.lock(&account_tx_lock_name(manifest.id), Some("unbind_env"))?;
@@ -3278,8 +3326,8 @@ impl UnifiedSlotEngine {
         if encrypted_vault::read_blob_json::<AccountTxJournalV2>(store, &tx_journal_v2_logical_key(manifest.id))?.is_some() {
             return Err(CoreError::new("account_transaction_in_progress", "账号事务尚未完成，环境写入已暂停"));
         }
-        let mut receipt = crate::slot_passport_store::unbind_slot_passport(
-            store, manifest.id, &resolved_slot, &archive.archive_id, expected_revision,
+        let mut receipt = crate::slot_passport_store::unbind_slot_passport_in(
+            store, catalog, adapters, manifest.id, &resolved_slot, &archive.archive_id, expected_revision,
         )?;
         if let Some(obj) = receipt.as_object_mut() {
             obj.insert("operation_id".into(), json!(op_id));
@@ -4146,8 +4194,8 @@ impl UnifiedSlotEngine {
     }
 
     /// Classifies the post-switch launch, instance-binding, and protection evidence without ever
-    /// fabricating `"verified"` from a bare `launched == true` boolean (R53–R55).
-    fn classify_switch_launch_outcome(launch_after: bool, receipt: &Value) -> Value {
+    /// fabricating `"verified"` from a bare `launched == true` boolean (R53–R55, R74).
+    pub fn classify_switch_launch_outcome(launch_after: bool, receipt: &Value) -> Value {
         if !launch_after {
             return json!({
                 "status": "not_requested",
@@ -4589,9 +4637,8 @@ impl UnifiedSlotEngine {
             }));
         }
         idx.recovery_required = false;
-        let recovery_service_receipts = vec!["account_recovery_readback".into()];
-        agent_watch_core::scheduler::verify_phase_service_receipts(&plan, "encrypted_vault", &recovery_service_receipts)?;
         idx.revision = idx.revision.saturating_add(1);
+        let expected_committed_rev = idx.revision;
         Self::save_index_v2(store, &idx)?;
         encrypted_vault::delete_blob(store, &journal_key);
         if cancelled && journal.post_switch_sync_pending {
@@ -4599,6 +4646,27 @@ impl UnifiedSlotEngine {
                 manifest.id, &journal.operation_id,
             ));
         }
+
+        // R75: Emit and verify `account_recovery_readback` ONLY AFTER persisted `index-v2` and
+        // `tx-journal-v2` readback confirm the committed state on disk!
+        let persisted_idx = Self::load_index_v2_in(store, catalog, manifest.id)?;
+        let journal_still_present =
+            encrypted_vault::read_blob_json::<AccountTxJournalV2>(store, &journal_key)?.is_some();
+        if persisted_idx.recovery_required
+            || persisted_idx.revision != expected_committed_rev
+            || journal_still_present
+        {
+            return Err(CoreError::new(
+                "recovery_readback_mismatch",
+                "恢复落盘后的索引或事务日志读回不一致，未签发恢复完成回执",
+            ));
+        }
+        let recovery_service_receipts = vec!["account_recovery_readback".into()];
+        agent_watch_core::scheduler::verify_phase_service_receipts(
+            &plan,
+            "encrypted_vault",
+            &recovery_service_receipts,
+        )?;
 
         let status = Self::status_in(
             store,

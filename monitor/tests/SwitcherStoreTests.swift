@@ -369,8 +369,8 @@ struct SwitcherStoreTests {
         coordinated.fixtureEnvironmentReadDelayNanoseconds = 150_000_000
         let readTask = Task { await coordinated.detectCurrentEnvironment() }
         try await Task.sleep(nanoseconds: 20_000_000)
-        let firstAction = Task { await coordinated.perform(["account", "switch", "B", "--apply", "--ack-unverified-version"]) }
-        let secondAction = Task { await coordinated.perform(["account", "switch", "B", "--apply", "--ack-unverified-version"]) }
+        let firstAction = Task { await coordinated.perform(["account", "switch", "B", "--product", "claude", "--apply", "--ack-unverified-version"]) }
+        let secondAction = Task { await coordinated.perform(["account", "switch", "B", "--product", "claude", "--apply", "--ack-unverified-version"]) }
         _ = await firstAction.value
         _ = await secondAction.value
         _ = await readTask.value
@@ -382,7 +382,7 @@ struct SwitcherStoreTests {
         timeout.environmentReadWaitTimeout = 0.02
         let timeoutRead = Task { await timeout.detectCurrentEnvironment() }
         try await Task.sleep(nanoseconds: 10_000_000)
-        await timeout.perform(["account", "switch", "B", "--apply", "--ack-unverified-version"])
+        await timeout.perform(["account", "switch", "B", "--product", "claude", "--apply", "--ack-unverified-version"])
         expect(timeout.accounts?.current == nil && timeout.message.contains("未执行此操作"),
                "read cancellation timeout does not execute an account mutation")
         _ = await timeoutRead.value
@@ -508,7 +508,7 @@ struct SwitcherStoreTests {
         expect(store.plan?.actions.count == 1, "repair preview is reviewable")
         await store.applyPreview()
         expect(store.plan == nil, "applied preview cleared")
-        await store.perform(["account", "switch", "B", "--apply", "--ack-unverified-version"])
+        await store.perform(["account", "switch", "B", "--product", "claude", "--apply", "--ack-unverified-version"])
         expect(store.accounts?.current == "B", "fixture switching updates only fixture state")
         expect(store.chatGPTAccounts?.current == "A", "Claude switching leaves the ChatGPT selection alone")
         await store.switchChatGPTAccount(to: "B")
@@ -687,9 +687,9 @@ struct SwitcherStoreTests {
                "the setup transaction keeps streaming")
         expect(!SwitcherStore.streamsPhasesForTest(["logs"]),
                "an instant command streams nothing")
-        expect(!SwitcherStore.streamsPhasesForTest(["account", "import"]),
+        expect(!SwitcherStore.streamsPhasesForTest(["account", "import", "--product", "claude"]),
                "a read-only account command streams nothing")
-        expect(SwitcherStore.streamsPhasesForTest(["account", "switch", "A", "--apply"]),
+        expect(SwitcherStore.streamsPhasesForTest(["account", "switch", "A", "--product", "claude", "--apply"]),
                "an applying account switch streams its stages")
         // Each announced stage maps to exactly one determinate step, so the
         // launch row can show 1/3, 2/3, 3/3 instead of an endless spinner.

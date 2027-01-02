@@ -103,7 +103,7 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
             json!(config.timezone),
         );
     }
-    if config.require_ipv6_off && text(local, "ipv6") == "fail" {
+    if config.any_agent_requires_ipv6_off() && text(local, "ipv6") == "fail" {
         let method = text(local, "ipv6_method");
         if method != "automatic" {
             if deferred_unsupported.is_none() {
@@ -144,7 +144,7 @@ pub fn make_plan(config: &Config, local: &Value, _merge_text: Option<&str>) -> R
     let app_preferred = app_language(app_languages)?;
     let system_preferred = agent_watch_core::audit::preferred_language(&local["language"]);
     let app_preferred = app_preferred.or(system_preferred.as_deref());
-    if config.require_english
+    if config.effective_bool_policy("claude", "require_english")
         && !app_preferred.is_some_and(|language| language.split(['-', '_']).next() == Some("en"))
     {
         add(

@@ -45,6 +45,27 @@ fn legacy_store_path(store: &StateStore) -> PathBuf {
     store.paths.base().join("slot-bindings.json")
 }
 
+fn normalize_product_in<'a>(
+    catalog: &'a agent_watch_core::microkernel_catalog::CatalogRegistry,
+    raw: &str,
+) -> Result<&'a str> {
+    catalog.require_agent(Some(raw)).map(|m| m.id)
+}
+
+fn normalize_slot_for_product_in<'a>(
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    prod: &str,
+    raw: &'a str,
+) -> Result<&'a str> {
+    let trimmed = raw.trim();
+    if adapters.require(catalog, prod)?.valid_slot_reference(trimmed) {
+        Ok(trimmed)
+    } else {
+        Err(CoreError::new("invalid_account", "账号槽位标识无效"))
+    }
+}
+
 fn normalize_product(raw: &str) -> Result<&'static str> {
     agent_watch_core::agent_registry::lookup_agent_manifest(raw)
         .map(|m| m.id)
@@ -140,9 +161,11 @@ fn load_doc(store: &StateStore) -> SlotBindingsDoc {
     }
 }
 
-/// Explicit 6-state account environment binding & resolution classification (§8.2, R20–R22).
+/// Explicit 6-state account environment binding & resolution classification (§8.2, R20–R22, R71).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SlotEnvironmentBindingState {
+    /// Product is not registered in the supplied `CatalogRegistry`.
+    UnknownProduct(String),
     /// Slot has no dedicated environment binding; follows global environment.
     FollowGlobal,
     /// Slot has a verified dedicated environment bound to the live `ArchiveId`.
@@ -166,6 +189,7 @@ pub enum SlotEnvironmentBindingState {
 impl SlotEnvironmentBindingState {
     pub const fn status_code(&self) -> &'static str {
         match self {
+            Self::UnknownProduct(_) => "unknown_agent",
             Self::FollowGlobal => "follow_global",
             Self::DedicatedConfigured(_) => "dedicated_configured",
             Self::DedicatedMismatch { .. } => "dedicated_mismatch",
@@ -174,6 +198,21 @@ impl SlotEnvironmentBindingState {
             Self::HistoricalBindingQuarantined { .. } => "historical_binding_quarantined",
         }
     }
+}
+
+/// Typed lookup outcome distinguishing `Bound`, `FollowGlobal`, `UnknownAgent`,
+/// `ArchiveMismatch`, `Retired`, and `StorageError` (R71).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PassportLookupOutcome {
+    Bound(Box<SlotEnvironmentPassport>),
+    FollowGlobal,
+    UnknownAgent(String),
+    ArchiveMismatch {
+        passport_archive_id: String,
+        live_archive_id: Option<String>,
+    },
+    Retired(String),
+    StorageError(CoreError),
 }
 
 fn load_doc_strict(store: &StateStore) -> Result<SlotBindingsDoc> {
@@ -202,15 +241,36 @@ fn evaluate_passport_archive_binding_strict<'a>(
     sl: &str,
     entry: &'a SlotEnvironmentPassport,
 ) -> Result<Option<&'a SlotEnvironmentPassport>> {
-    // First ensure `index-v2` itself is readable (fail closed if `index-v2` is corrupted!)
-    let _ = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod).map_err(|e| {
-        CoreError::new(
-            "archive_identity_unconfirmed",
-            &format!("无法读取产品 {prod} 的归档身份索引 ({})，已暂停环境准入", e.message),
-        )
-    })?;
-    let current_arc =
-        crate::account_engine::UnifiedSlotEngine::current_archive_id_for_slot(store, prod, sl);
+    evaluate_passport_archive_binding_strict_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(),
+        prod,
+        sl,
+        entry,
+    )
+}
+
+fn evaluate_passport_archive_binding_strict_in<'a>(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    prod: &str,
+    sl: &str,
+    entry: &'a SlotEnvironmentPassport,
+) -> Result<Option<&'a SlotEnvironmentPassport>> {
+    let idx = crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod)
+        .map_err(|e| {
+            CoreError::new(
+                "archive_identity_unconfirmed",
+                &format!("无法读取产品 {prod} 的归档身份索引 ({})，已暂停环境准入", e.message),
+            )
+        })?;
+    let current_arc = idx
+        .stored_slots
+        .get(sl)
+        .filter(|e| e.stored)
+        .map(|e| e.archive_id.clone());
     match (&entry.archive_id, &current_arc) {
         (Some(bound_arc), Some(live_arc)) => {
             if bound_arc == live_arc {
@@ -220,7 +280,7 @@ fn evaluate_passport_archive_binding_strict<'a>(
             }
         }
         (Some(_), None) => {
-            if slot_has_bound_account(store, prod, sl) {
+            if slot_has_bound_account_in(store, catalog, adapters, prod, sl) {
                 Err(CoreError::new(
                     "archive_identity_unconfirmed",
                     &format!(
@@ -235,18 +295,32 @@ fn evaluate_passport_archive_binding_strict<'a>(
     }
 }
 
-/// Inspects the exact 6-state `SlotEnvironmentBindingState` for `(product, slot)` (§8.2).
+/// Inspects the exact `SlotEnvironmentBindingState` for `(product, slot)` (§8.2, R71).
 pub fn inspect_slot_environment_binding_state(
     store: &StateStore,
     product: &str,
     slot: &str,
 ) -> SlotEnvironmentBindingState {
-    let Ok(prod) = normalize_product(product) else {
-        return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(
-            "未知的产品标识".into(),
-        );
+    inspect_slot_environment_binding_state_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(),
+        product,
+        slot,
+    )
+}
+
+pub fn inspect_slot_environment_binding_state_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    slot: &str,
+) -> SlotEnvironmentBindingState {
+    let Ok(prod) = normalize_product_in(catalog, product) else {
+        return SlotEnvironmentBindingState::UnknownProduct(product.trim().to_owned());
     };
-    let Ok(sl) = normalize_slot_for_product(prod, slot) else {
+    let Ok(sl) = normalize_slot_for_product_in(catalog, adapters, prod, slot) else {
         return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(
             "无效的账号槽位标识".into(),
         );
@@ -255,15 +329,17 @@ pub fn inspect_slot_environment_binding_state(
         Ok(d) => d,
         Err(e) => return SlotEnvironmentBindingState::EnvironmentReadFailed(e.message),
     };
-    if let Err(e) = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod) {
-        return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(e.message);
-    }
+    let idx = match crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod)
+    {
+        Ok(i) => i,
+        Err(e) => return SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(e.message),
+    };
     let Some(entry) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
         return SlotEnvironmentBindingState::FollowGlobal;
     };
-    match evaluate_passport_archive_binding_strict(store, prod, sl, entry) {
+    match evaluate_passport_archive_binding_strict_in(store, catalog, adapters, prod, sl, entry) {
         Ok(Some(matched)) => {
-            let siblings = effective_siblings_for_gate(store, &doc, prod, sl);
+            let siblings = effective_siblings_for_gate_in(store, catalog, adapters, &doc, prod, sl);
             let obs = collect_live_observation(store, None, None);
             let has_signal = obs.egress_ip.is_some()
                 || obs.active_node_name.is_some()
@@ -281,9 +357,11 @@ pub fn inspect_slot_environment_binding_state(
         }
         Ok(None) => SlotEnvironmentBindingState::HistoricalBindingQuarantined {
             passport_archive_id: entry.archive_id.clone().unwrap_or_default(),
-            live_archive_id: crate::account_engine::UnifiedSlotEngine::current_archive_id_for_slot(
-                store, prod, sl,
-            ),
+            live_archive_id: idx
+                .stored_slots
+                .get(sl)
+                .filter(|e| e.stored)
+                .map(|e| e.archive_id.clone()),
         },
         Err(e) => SlotEnvironmentBindingState::ArchiveIdentityUnconfirmed(e.message),
     }
@@ -318,19 +396,116 @@ fn save_doc(store: &StateStore, doc: &SlotBindingsDoc) -> Result<()> {
     Ok(())
 }
 
+pub fn lookup_slot_passport_outcome_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    bound_slot: Option<&str>,
+    bound_archive_id: Option<&str>,
+) -> PassportLookupOutcome {
+    let Some(manifest) = catalog.agent(product) else {
+        return PassportLookupOutcome::UnknownAgent(product.trim().to_owned());
+    };
+    let prod = manifest.id;
+    let doc = match load_doc_strict(store) {
+        Ok(d) => d,
+        Err(e) => return PassportLookupOutcome::StorageError(e),
+    };
+    let index = match crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod)
+    {
+        Ok(i) => i,
+        Err(e) => return PassportLookupOutcome::StorageError(e),
+    };
+    if let Some(arc_id) = bound_archive_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if doc.retired_binding_revisions.contains_key(arc_id) {
+            return PassportLookupOutcome::Retired(arc_id.to_owned());
+        }
+        let normalized_bound_slot = bound_slot
+            .map(|raw_sl| normalize_slot_for_product_in(catalog, adapters, prod, raw_sl))
+            .transpose();
+        let norm_sl_opt = match normalized_bound_slot {
+            Ok(s) => s,
+            Err(e) => return PassportLookupOutcome::StorageError(e),
+        };
+        let archived = index.stored_slots.values().any(|entry| {
+            entry.stored
+                && entry.archive_id == arc_id
+                && norm_sl_opt.is_none_or(|slot| slot == entry.slot_id)
+        });
+        if !archived {
+            if let Some(sl) = norm_sl_opt {
+                if let Some(live_entry) = index.stored_slots.get(sl).filter(|e| e.stored) {
+                    if live_entry.archive_id != arc_id {
+                        return PassportLookupOutcome::ArchiveMismatch {
+                            passport_archive_id: arc_id.to_owned(),
+                            live_archive_id: Some(live_entry.archive_id.clone()),
+                        };
+                    }
+                }
+            }
+            return PassportLookupOutcome::Retired(arc_id.to_owned());
+        }
+        if let Some(found) = doc
+            .bindings
+            .values()
+            .find(|p| p.enabled && p.product == prod && p.archive_id.as_deref() == Some(arc_id))
+        {
+            return PassportLookupOutcome::Bound(Box::new(found.clone()));
+        }
+        return PassportLookupOutcome::FollowGlobal;
+    }
+    if let Some(raw_sl) = bound_slot {
+        let sl = match normalize_slot_for_product_in(catalog, adapters, prod, raw_sl) {
+            Ok(s) => s,
+            Err(e) => return PassportLookupOutcome::StorageError(e),
+        };
+        let Some(entry) = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled) else {
+            return PassportLookupOutcome::FollowGlobal;
+        };
+        return match evaluate_passport_archive_binding_strict_in(
+            store, catalog, adapters, prod, sl, entry,
+        ) {
+            Ok(Some(matched)) => PassportLookupOutcome::Bound(Box::new(matched.clone())),
+            Ok(None) => PassportLookupOutcome::ArchiveMismatch {
+                passport_archive_id: entry.archive_id.clone().unwrap_or_default(),
+                live_archive_id: index
+                    .stored_slots
+                    .get(sl)
+                    .filter(|e| e.stored)
+                    .map(|e| e.archive_id.clone()),
+            },
+            Err(e) => PassportLookupOutcome::StorageError(e),
+        };
+    }
+    PassportLookupOutcome::FollowGlobal
+}
+
+pub fn read_slot_passport_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    slot: &str,
+) -> Option<SlotEnvironmentPassport> {
+    match lookup_slot_passport_outcome_in(store, catalog, adapters, product, Some(slot), None) {
+        PassportLookupOutcome::Bound(p) => Some(*p),
+        _ => None,
+    }
+}
+
 pub fn read_slot_passport(
     store: &StateStore,
     product: &str,
     slot: &str,
 ) -> Option<SlotEnvironmentPassport> {
-    let prod = normalize_product(product).ok()?;
-    let sl = normalize_slot_for_product(prod, slot).ok()?;
-    let doc = load_doc_strict(store).ok()?;
-    let entry = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled)?;
-    if !passport_matches_live_slot_archive(store, prod, sl, entry) {
-        return None;
-    }
-    Some(entry.clone())
+    read_slot_passport_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(),
+        product,
+        slot,
+    )
 }
 
 /// Resolves the dedicated passport for an active supervised session strictly by its bound
@@ -359,9 +534,9 @@ pub fn read_slot_passport_for_session_in<'a>(
 ) -> Option<SlotEnvironmentPassport> {
     let prod = catalog.require_agent(Some(product)).ok()?.id;
     let doc = load_doc_strict(store).ok()?;
+    let index =
+        crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod).ok()?;
     if let Some(arc_id) = bound_archive_id.map(str::trim).filter(|s| !s.is_empty()) {
-        let index =
-            crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod).ok()?;
         let archived = index.stored_slots.values().any(|entry| {
             entry.stored && entry.archive_id == arc_id && bound_slot.is_none_or(|slot| slot == entry.slot_id)
         });
@@ -370,24 +545,41 @@ pub fn read_slot_passport_for_session_in<'a>(
             .find(|p| p.enabled && p.product == prod && p.archive_id.as_deref() == Some(arc_id))
             .cloned();
     }
-    if let Some(sl) = bound_slot.and_then(|s| normalize_slot_for_product(prod, s).ok()) {
-        let entry = doc.bindings.get(&key_for(prod, sl)).filter(|p| p.enabled)?;
-        if passport_matches_live_slot_archive(store, prod, sl, entry) {
+    if let Some(raw_sl) = bound_slot.map(str::trim).filter(|s| !s.is_empty()) {
+        let entry = doc.bindings.get(&key_for(prod, raw_sl)).filter(|p| p.enabled)?;
+        let live_arc = index
+            .stored_slots
+            .get(raw_sl)
+            .filter(|e| e.stored)
+            .map(|e| e.archive_id.as_str());
+        if entry.archive_id.as_deref().is_some() && entry.archive_id.as_deref() == live_arc {
             return Some(entry.clone());
         }
     }
     None
 }
 
+pub fn read_slot_passport_value_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    slot: &str,
+) -> Option<Value> {
+    read_slot_passport_in(store, catalog, adapters, product, slot)
+        .and_then(|p| serde_json::to_value(p).ok())
+}
+
 pub fn read_slot_passport_value(store: &StateStore, product: &str, slot: &str) -> Option<Value> {
     read_slot_passport(store, product, slot).and_then(|p| serde_json::to_value(p).ok())
 }
 
-pub fn list_bound_slot_passports(
+pub fn list_bound_slot_passports_in(
     store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
     product: &str,
 ) -> Vec<(String, SlotEnvironmentPassport)> {
-    let Ok(prod) = normalize_product(product) else {
+    let Ok(prod) = normalize_product_in(catalog, product) else {
         return Vec::new();
     };
     let prefix = format!("{prod}:");
@@ -399,6 +591,17 @@ pub fn list_bound_slot_passports(
             p.enabled.then_some((sl, p))
         })
         .collect()
+}
+
+pub fn list_bound_slot_passports(
+    store: &StateStore,
+    product: &str,
+) -> Vec<(String, SlotEnvironmentPassport)> {
+    list_bound_slot_passports_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        product,
+    )
 }
 
 pub fn migrate_slot_passport_key_unlocked(
@@ -1066,36 +1269,55 @@ pub(crate) fn remove_slot_passport_for_retired_archive_unlocked(
     Ok(removed)
 }
 
+pub fn slot_has_bound_account_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    slot: &str,
+) -> bool {
+    let Ok(prod) = normalize_product_in(catalog, product) else {
+        return false;
+    };
+    let Ok(sl) = normalize_slot_for_product_in(catalog, adapters, prod, slot) else {
+        return false;
+    };
+    adapters
+        .require(catalog, prod)
+        .is_ok_and(|adapter| adapter.has_legacy_slot(store, sl))
+        || crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly_in(
+            store, catalog, prod, sl,
+        )
+        .is_ok_and(|entry| entry.is_some())
+}
+
 /// True when `slot` (`"A"`..`"D"` or Antigravity account ID) currently holds an archived
 /// credential capsule or is the active bound slot for `product`.
 pub fn slot_has_bound_account(store: &StateStore, product: &str, slot: &str) -> bool {
-    let Ok(prod) = normalize_product(product) else {
-        return false;
-    };
-    let Ok(sl) = normalize_slot_for_product(prod, slot) else {
-        return false;
-    };
-    crate::account_engine::UnifiedSlotEngine::adapter_for(prod)
-        .is_ok_and(|adapter| adapter.has_legacy_slot(store, sl))
-        || crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(store, prod, sl)
-            .is_ok_and(|entry| entry.is_some())
+    slot_has_bound_account_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(),
+        product,
+        slot,
+    )
 }
 
-/// Returns all enabled sibling passports where cross-slot collision is meaningful:
-/// an orphaned `slot_passport` on a completely empty sibling slot must never lock out
-/// a populated active/archived target slot.
-fn effective_siblings_for_gate(
+fn effective_siblings_for_gate_in(
     store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
     doc: &SlotBindingsDoc,
     prod: &str,
     target_slot: &str,
 ) -> Vec<SlotEnvironmentPassport> {
-    let target_has_account = slot_has_bound_account(store, prod, target_slot);
+    let target_has_account = slot_has_bound_account_in(store, catalog, adapters, prod, target_slot);
     sibling_slots_for_doc(doc, prod, target_slot)
         .into_iter()
         .filter_map(|sib_id| {
             let sib = doc.bindings.get(&key_for(prod, &sib_id)).filter(|p| p.enabled)?;
-            let sibling_has_account = slot_has_bound_account(store, prod, &sib_id);
+            let sibling_has_account =
+                slot_has_bound_account_in(store, catalog, adapters, prod, &sib_id);
             if target_has_account && !sibling_has_account {
                 None
             } else {
@@ -1105,11 +1327,17 @@ fn effective_siblings_for_gate(
         .collect()
 }
 
-pub(crate) fn unbind_slot_passport(
-    store: &StateStore, product: &str, slot: &str, expected_archive_id: &str, expected_revision: u64,
+pub(crate) fn unbind_slot_passport_in(
+    store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
+    product: &str,
+    slot: &str,
+    expected_archive_id: &str,
+    expected_revision: u64,
 ) -> Result<Value> {
-    let prod = normalize_product(product)?;
-    let sl = normalize_slot_for_product(prod, slot)?;
+    let prod = normalize_product_in(catalog, product)?;
+    let sl = normalize_slot_for_product_in(catalog, adapters, prod, slot)?;
     let _op = store.lock("operation", None)?;
     let mut doc = load_doc_strict(store)?;
     let key = key_for(prod, sl);
@@ -1137,16 +1365,35 @@ pub(crate) fn unbind_slot_passport(
     }))
 }
 
-pub fn check_slot_passport(
+#[cfg(test)]
+pub(crate) fn unbind_slot_passport(
+    store: &StateStore, product: &str, slot: &str, expected_archive_id: &str, expected_revision: u64,
+) -> Result<Value> {
+    unbind_slot_passport_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(),
+        product,
+        slot,
+        expected_archive_id,
+        expected_revision,
+    )
+}
+
+pub fn check_slot_passport_in(
     store: &StateStore,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    adapters: &crate::account_engine::AccountAdapterRegistry,
     product: &str,
     slot: &str,
     extra_obs: Option<&Value>,
 ) -> Result<Value> {
-    let prod = normalize_product(product)?;
-    let sl = normalize_slot_for_product(prod, slot)?;
-    let eval = evaluate_slot_environment_five_state(
+    let prod = normalize_product_in(catalog, product)?;
+    let sl = normalize_slot_for_product_in(catalog, adapters, prod, slot)?;
+    let eval = evaluate_slot_environment_five_state_in(
         store,
+        catalog,
+        adapters,
         prod,
         Some(sl),
         None,
@@ -1169,7 +1416,9 @@ pub fn check_slot_passport(
         EnvironmentVerificationState::NotApplicable => eval.binding_state.status_code(),
         EnvironmentVerificationState::Error => "environment_read_failed",
     };
-    let archive = crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly(store, prod, sl)?;
+    let archive = crate::account_engine::UnifiedSlotEngine::lookup_committed_archive_slot_readonly_in(
+        store, catalog, prod, sl,
+    )?;
     let doc = load_doc_strict(store)?;
     let expectation = archive.filter(|entry| eval.resolved_archive_id.as_deref() == Some(entry.archive_id.as_str()))
         .map(|entry| json!({
@@ -1193,6 +1442,22 @@ pub fn check_slot_passport(
         "verdict": eval.verdict,
         "observation": eval.observation,
     }))
+}
+
+pub fn check_slot_passport(
+    store: &StateStore,
+    product: &str,
+    slot: &str,
+    extra_obs: Option<&Value>,
+) -> Result<Value> {
+    check_slot_passport_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        &crate::account_engine::AccountAdapterRegistry::production(),
+        product,
+        slot,
+        extra_obs,
+    )
 }
 
 /// Unified 5-state account environment evaluation result shared across ordinary launch,
@@ -1595,8 +1860,212 @@ pub fn verify_launch_slot_passport_gate(
     }
 }
 
+/// Detailed per-instance environment drift report so isolated client instances (`Desktop A`,
+/// `CLI B`, `CLI C`, `Web D`) are invalidated independently without tearing down healthy siblings,
+/// while shared-tunnel failures impact every dependent instance (R72).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionEnvironmentDriftReport {
+    pub primary_risk_code: Option<String>,
+    pub impacted_instance_ids: Vec<String>,
+    pub unaffected_instance_ids: Vec<String>,
+    pub shared_family_session_impacted: bool,
+    pub instance_reasons: BTreeMap<String, String>,
+}
+
+/// Evaluates every active client instance in `session` independently against its own bound
+/// `ArchiveId` and `environment_revision` (R72).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_supervised_session_instance_environment_drift(
+    store: &StateStore,
+    family: &str,
+    session: &agent_watch_core::session::Session,
+    exit_ip: &str,
+    exit_country: &str,
+    obs_city: Option<&str>,
+    obs_region: Option<&str>,
+    obs_asn: Option<&str>,
+    obs_hosting: bool,
+) -> SessionEnvironmentDriftReport {
+    let Some(manifest) = agent_watch_core::agent_registry::lookup_agent_manifest(family) else {
+        return SessionEnvironmentDriftReport {
+            primary_risk_code: None,
+            impacted_instance_ids: Vec::new(),
+            unaffected_instance_ids: Vec::new(),
+            shared_family_session_impacted: false,
+            instance_reasons: BTreeMap::new(),
+        };
+    };
+    let prod = manifest.id;
+    let extra_obs = json!({
+        "ip": exit_ip,
+        "country": exit_country,
+        "city": obs_city,
+        "region": obs_region,
+        "asn": obs_asn,
+        "is_hosting": obs_hosting,
+    });
+
+    if load_doc_strict(store).is_err() {
+        return SessionEnvironmentDriftReport {
+            primary_risk_code: Some("slot_passport_vault_unreadable".into()),
+            impacted_instance_ids: vec![session.session_id.clone()],
+            unaffected_instance_ids: Vec::new(),
+            shared_family_session_impacted: true,
+            instance_reasons: BTreeMap::from([(
+                session.session_id.clone(),
+                "slot_passport_vault_unreadable".into(),
+            )]),
+        };
+    }
+
+    let check_one = |slot_opt: Option<&str>,
+                     arc_opt: Option<&str>,
+                     bound_rev_opt: Option<u64>|
+     -> Option<String> {
+        let eval = evaluate_slot_environment_five_state(
+            store,
+            prod,
+            slot_opt,
+            arc_opt,
+            Some(&Value::Null),
+            Some(&extra_obs),
+            None,
+        );
+        if eval.state == EnvironmentVerificationState::Error {
+            return Some(
+                eval.error_code
+                    .unwrap_or_else(|| "slot_passport_vault_unreadable".into()),
+            );
+        }
+        let current_rev = eval.passport.as_ref().map(|p| p.environment_revision);
+        if let Some(bound_rev) = bound_rev_opt {
+            if current_rev != Some(bound_rev) {
+                return Some("slot_environment_revision_changed".into());
+            }
+        } else if current_rev.is_some() && eval.state != EnvironmentVerificationState::Passed {
+            return Some("slot_environment_revision_changed".into());
+        }
+        match eval.state {
+            EnvironmentVerificationState::Passed | EnvironmentVerificationState::NotApplicable => {
+                None
+            }
+            EnvironmentVerificationState::Failed => Some(
+                eval.verdict
+                    .blockers
+                    .first()
+                    .map(|b| b.code.clone())
+                    .unwrap_or_else(|| "slot_environment_mismatch".into()),
+            ),
+            EnvironmentVerificationState::Unknown => {
+                Some("slot_environment_evidence_unknown".into())
+            }
+            EnvironmentVerificationState::Error => Some("slot_passport_vault_unreadable".into()),
+        }
+    };
+
+    let mut impacted_instance_ids = Vec::new();
+    let mut unaffected_instance_ids = Vec::new();
+    let mut instance_reasons = BTreeMap::new();
+    let mut shared_family_session_impacted = false;
+    let mut primary_risk_code: Option<String> = None;
+
+    let explicit_instances: Vec<agent_watch_core::scheduler::ConcurrentClientSession> = session
+        .extra
+        .get(crate::session_store::SESSION_CLIENT_INSTANCES_KEY)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    if !explicit_instances.is_empty() {
+        let primary_prefix = format!("{}:", session.session_id);
+        for inst in explicit_instances {
+            if inst.agent_id != prod {
+                continue;
+            }
+            let client_is_isolated = manifest
+                .clients
+                .iter()
+                .find(|c| c.client_id == inst.client_id)
+                .is_some_and(|c| {
+                    (c.role == agent_watch_core::agent_registry::ClientRole::Web
+                        && c.capabilities.contains(
+                            &agent_watch_core::agent_registry::NativeCapability::ControlledWebContainer,
+                        ))
+                        || (c.role == agent_watch_core::agent_registry::ClientRole::Cli
+                            && c.capabilities.contains(
+                                &agent_watch_core::agent_registry::NativeCapability::IsolatedConcurrentCli,
+                            ))
+                })
+                || inst
+                    .data_domain
+                    .as_deref()
+                    .is_some_and(|d| d.contains("_isolated_") || d.contains("webcache"));
+            let is_primary_shared =
+                inst.session_id.starts_with(&primary_prefix) || !client_is_isolated;
+
+            if inst.slot_id.is_none() && inst.archive_id.is_none() {
+                unaffected_instance_ids.push(inst.session_id);
+                continue;
+            }
+            if let Some(code) = check_one(
+                inst.slot_id.as_deref(),
+                inst.archive_id.as_deref(),
+                inst.environment_revision,
+            ) {
+                if primary_risk_code.is_none() {
+                    primary_risk_code = Some(code.clone());
+                }
+                if is_primary_shared {
+                    shared_family_session_impacted = true;
+                }
+                impacted_instance_ids.push(inst.session_id.clone());
+                instance_reasons.insert(inst.session_id, code);
+            } else {
+                unaffected_instance_ids.push(inst.session_id);
+            }
+        }
+        return SessionEnvironmentDriftReport {
+            primary_risk_code,
+            impacted_instance_ids,
+            unaffected_instance_ids,
+            shared_family_session_impacted,
+            instance_reasons,
+        };
+    }
+
+    let primary_slot = session
+        .extra
+        .get(crate::session_store::SESSION_BOUND_SLOT_KEY)
+        .and_then(Value::as_str);
+    let primary_arc = session
+        .extra
+        .get(crate::session_store::SESSION_BOUND_ARCHIVE_KEY)
+        .and_then(Value::as_str);
+    let primary_rev = session
+        .extra
+        .get(crate::session_store::SESSION_BOUND_ENV_REV_KEY)
+        .and_then(Value::as_u64);
+    if primary_slot.is_some() || primary_arc.is_some() {
+        if let Some(code) = check_one(primary_slot, primary_arc, primary_rev) {
+            return SessionEnvironmentDriftReport {
+                primary_risk_code: Some(code.clone()),
+                impacted_instance_ids: vec![session.session_id.clone()],
+                unaffected_instance_ids: Vec::new(),
+                shared_family_session_impacted: true,
+                instance_reasons: BTreeMap::from([(session.session_id.clone(), code)]),
+            };
+        }
+    }
+    SessionEnvironmentDriftReport {
+        primary_risk_code: None,
+        impacted_instance_ids: Vec::new(),
+        unaffected_instance_ids: vec![session.session_id.clone()],
+        shared_family_session_impacted: false,
+        instance_reasons: BTreeMap::new(),
+    }
+}
+
 /// Verifies active supervised sessions (including concurrent CLI & Desktop instances bound to distinct
-/// `ArchiveId`s) against their respective dedicated environment passports and `environment_revision`s (R40).
+/// `ArchiveId`s) against their respective dedicated environment passports and `environment_revision`s (R40, R72).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_supervised_session_environment_drift(
     store: &StateStore,
@@ -1609,110 +2078,22 @@ pub fn verify_supervised_session_environment_drift(
     obs_asn: Option<&str>,
     obs_hosting: bool,
 ) -> Option<String> {
-    let prod = agent_watch_core::agent_registry::lookup_agent_manifest(family)?.id;
-    let extra_obs = json!({
-        "ip": exit_ip,
-        "country": exit_country,
-        "city": obs_city,
-        "region": obs_region,
-        "asn": obs_asn,
-        "is_hosting": obs_hosting,
-    });
-
-    // Collect `(slot_opt, arc_opt, bound_env_rev_opt)` across the primary session and any concurrent client instances!
-    let mut targets: Vec<(Option<String>, Option<String>, Option<u64>)> = Vec::new();
-    let primary_slot = session
-        .extra
-        .get(crate::session_store::SESSION_BOUND_SLOT_KEY)
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let primary_arc = session
-        .extra
-        .get(crate::session_store::SESSION_BOUND_ARCHIVE_KEY)
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let primary_rev = session
-        .extra
-        .get(crate::session_store::SESSION_BOUND_ENV_REV_KEY)
-        .and_then(Value::as_u64);
-    if primary_slot.is_some() || primary_arc.is_some() {
-        targets.push((primary_slot, primary_arc, primary_rev));
+    let report = evaluate_supervised_session_instance_environment_drift(
+        store,
+        family,
+        session,
+        exit_ip,
+        exit_country,
+        obs_city,
+        obs_region,
+        obs_asn,
+        obs_hosting,
+    );
+    if report.shared_family_session_impacted {
+        report.primary_risk_code
+    } else {
+        None
     }
-    if let Some(instances) = session
-        .extra
-        .get(crate::session_store::SESSION_CLIENT_INSTANCES_KEY)
-        .and_then(|v| {
-            serde_json::from_value::<Vec<agent_watch_core::scheduler::ConcurrentClientSession>>(
-                v.clone(),
-            )
-            .ok()
-        })
-    {
-        for inst in instances {
-            if inst.agent_id == prod && (inst.slot_id.is_some() || inst.archive_id.is_some()) {
-                targets.push((inst.slot_id, inst.archive_id, inst.environment_revision));
-            }
-        }
-    }
-
-    // Even if session has no explicit archive tag yet, ensure vault readability is checked!
-    if targets.is_empty() {
-        if load_doc_strict(store).is_err() {
-            return Some("slot_passport_vault_unreadable".into());
-        }
-        return None;
-    }
-
-    for (slot_opt, arc_opt, bound_rev_opt) in targets {
-        let eval = evaluate_slot_environment_five_state(
-            store,
-            prod,
-            slot_opt.as_deref(),
-            arc_opt.as_deref(),
-            Some(&Value::Null),
-            Some(&extra_obs),
-            None,
-        );
-        if eval.state == EnvironmentVerificationState::Error {
-            return Some(
-                eval.error_code
-                    .unwrap_or_else(|| "slot_passport_vault_unreadable".into()),
-            );
-        }
-        // R40: When bound `environment_revision` changes (or a dedicated passport is newly bound / updated),
-        // prior runtime permits immediately invalidate for re-verification!
-        let current_rev = eval.passport.as_ref().map(|p| p.environment_revision);
-        if let Some(bound_rev) = bound_rev_opt {
-            if current_rev != Some(bound_rev) {
-                return Some("slot_environment_revision_changed".into());
-            }
-        } else if current_rev.is_some() {
-            // Session was admitted under FollowGlobal (`bound_rev == None`), and user just bound a dedicated passport:
-            // if the new dedicated passport is not `Passed`, immediately flag drift!
-            if eval.state != EnvironmentVerificationState::Passed {
-                return Some("slot_environment_revision_changed".into());
-            }
-        }
-        match eval.state {
-            EnvironmentVerificationState::Passed | EnvironmentVerificationState::NotApplicable => {}
-            EnvironmentVerificationState::Failed => {
-                let code = eval
-                    .verdict
-                    .blockers
-                    .first()
-                    .map(|b| b.code.clone())
-                    .unwrap_or_else(|| "slot_environment_mismatch".into());
-                return Some(code);
-            }
-            EnvironmentVerificationState::Unknown => {
-                return Some("slot_environment_evidence_unknown".into());
-            }
-            EnvironmentVerificationState::Error => {
-                return Some("slot_passport_vault_unreadable".into());
-            }
-        }
-    }
-    None
 }
 
 fn resolve_slot_reference(

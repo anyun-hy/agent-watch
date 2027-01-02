@@ -750,9 +750,11 @@ fn r50_r52_feature_extension_requires_same_scope_fresh_generation_and_service_re
                 now_secs: now,
             };
             let mut handlers = PhaseHandlerRegistry::production();
-            handlers.register(Box::new(FixtureInventoryCheck {
-                return_service_receipt,
-            }));
+            handlers
+                .register_checked(Box::new(FixtureInventoryCheck {
+                    return_service_receipt,
+                }))
+                .unwrap();
             execute_scheduled_phase_plan(&ctx, &handlers, &plan)
         };
         assert!(run(sample.clone(), true)
@@ -1019,10 +1021,12 @@ fn r49_r51_r55_r56_fourth_agent_uses_account_environment_sync_and_recovery_servi
     store.initialize().unwrap();
     let catalog = fixture_catalog(false, true, Some("chatgpt"));
     let mut accounts = AccountAdapterRegistry::production();
-    accounts.register(Box::new(FixtureAccount));
+    accounts.register_checked(Box::new(FixtureAccount)).unwrap();
     let handlers = PhaseHandlerRegistry::production();
     let mut conversations = ConversationAdapterRegistry::production();
-    conversations.register(Box::new(FixtureConversations));
+    conversations
+        .register_checked(Box::new(FixtureConversations))
+        .unwrap();
     let agent = FIXTURE_AGENT.id;
     let mut config = Config::default_for_new_install();
     config.expand_legacy_to_policy_cells(&catalog);
@@ -2120,9 +2124,11 @@ fn r57_unbind_every_persistence_fault_point_and_preserve_concurrent_user_revocat
     store.initialize().unwrap();
     let catalog = fixture_catalog(false, true, None);
     let mut accounts = AccountAdapterRegistry::production();
-    accounts.register(Box::new(FixtureAccount));
+    accounts.register_checked(Box::new(FixtureAccount)).unwrap();
     let mut conversations = ConversationAdapterRegistry::production();
-    conversations.register(Box::new(FixtureConversations));
+    conversations
+        .register_checked(Box::new(FixtureConversations))
+        .unwrap();
     let agent = FIXTURE_AGENT.id;
 
     let mut cfg = Config::default_for_new_install();
@@ -2362,7 +2368,29 @@ fn r57_unbind_every_persistence_fault_point_and_preserve_concurrent_user_revocat
                 .is_none()
         );
         assert!(
-            slot_passport_store::read_slot_passport_for_session(&store, agent, Some(slot), Some(&old_arc)).is_none()
+            slot_passport_store::read_slot_passport_for_session_in(&store, &catalog, agent, Some(slot), Some(&old_arc)).is_none()
+        );
+        assert_eq!(
+            slot_passport_store::lookup_slot_passport_outcome_in(
+                &store,
+                &catalog,
+                &accounts,
+                agent,
+                Some(slot),
+                Some(&old_arc),
+            ),
+            slot_passport_store::PassportLookupOutcome::Retired(old_arc.clone())
+        );
+        assert_eq!(
+            slot_passport_store::lookup_slot_passport_outcome_in(
+                &store,
+                CatalogRegistry::production(),
+                &accounts,
+                agent,
+                Some(slot),
+                Some(&old_arc),
+            ),
+            slot_passport_store::PassportLookupOutcome::UnknownAgent(agent.to_owned())
         );
         let doc = conversation_sync::load_sync_doc(&store, agent).unwrap();
         let retired_rel = doc
@@ -2410,7 +2438,18 @@ fn r57_unbind_every_persistence_fault_point_and_preserve_concurrent_user_revocat
     )
     .unwrap();
     let new_b_arc = new_b["archive_id"].as_str().unwrap();
-    assert!(slot_passport_store::read_slot_passport_for_session(&store, agent, Some("B"), Some(new_b_arc)).is_none());
+    assert!(slot_passport_store::read_slot_passport_for_session_in(&store, &catalog, agent, Some("B"), Some(new_b_arc)).is_none());
+    assert_eq!(
+        slot_passport_store::lookup_slot_passport_outcome_in(
+            &store,
+            &catalog,
+            &accounts,
+            agent,
+            Some("B"),
+            Some(new_b_arc),
+        ),
+        slot_passport_store::PassportLookupOutcome::FollowGlobal
+    );
     assert_eq!(
         conversation_sync::query_sync_authorization_in(&store, &catalog, &conversations, agent, Some("B"), Some("H")).unwrap()["authorization_status"],
         "unconfigured"
@@ -2443,12 +2482,12 @@ fn r58_r64_child_domain_worker() {
             &expect,
             |item, _st| {
                 if item == 1 {
-                    // Item 0 is already committed; pause before acquiring item 1's lock or hold domain lock explicitly
+                    // Item 0 is already committed; hold the canonical physical target domain lock explicitly
                     let _domain_hold = _st
                         .lock(
-                            &format!(
-                                "conv-sync-target-claude-{}",
-                                &agent_watch_runtime::storage::sha256(b"claude_cli_slot_bucket:b")[..32]
+                            &conversation_sync::sync_target_domain_lock_name(
+                                "claude",
+                                &expect.target_data_domain,
                             ),
                             Some("child_hold"),
                         )
@@ -3111,9 +3150,27 @@ fn p0_3_standalone_export_binds_source_archive_content_digest_and_overwrite_conf
     );
     assert_eq!(fs::read(&dst).unwrap(), b"sentinel-existing-file");
 
-    // With explicit `allow_overwrite: true`, atomic overwrite succeeds!
+    // Bare `allow_overwrite: true` without `overwrite_target_identity` MUST fail closed (R81)!
     let mut exp_overwrite = exp_initial.clone();
     exp_overwrite.allow_overwrite = true;
+    assert_eq!(
+        conversation_sync::export_conversations_to_file_with_expectation(
+            &store,
+            "claude",
+            "A",
+            &ids,
+            &dst,
+            Some(&exp_overwrite),
+        )
+        .unwrap_err()
+        .code,
+        "missing_export_overwrite_target_identity"
+    );
+    assert_eq!(fs::read(&dst).unwrap(), b"sentinel-existing-file");
+
+    // With explicit `allow_overwrite: true` AND `overwrite_target_identity`, atomic overwrite succeeds!
+    exp_overwrite.overwrite_target_identity =
+        conversation_requests::probe_overwrite_target_identity(&dst);
     conversation_sync::export_conversations_to_file_with_expectation(
         &store,
         "claude",
@@ -3709,17 +3766,29 @@ fn t31_and_t39_four_entrypoints_single_cell_edit_and_two_axis_independent_merge_
                 let req = agent_watch_core::cli::Request::parse(&cli_args).unwrap();
                 assert_eq!(req.command, "config");
                 assert_eq!(req.action.as_deref(), Some("apply-cells"));
+                let scope_json = json!({
+                    "kind": "cells",
+                    "patches": [{
+                        "agent_id": "chatgpt",
+                        "policy_id": "require_dns",
+                        "value": true
+                    }]
+                });
+                let preview = cfg_store
+                    .preview_policy_changes(
+                        &serde_json::from_value(json!({
+                            "expected_catalog_revision": catalog.catalog_revision(),
+                            "expected_revision": base_rev,
+                            "scope": scope_json,
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
                 let cli_stdin_json = json!({
                     "expected_catalog_revision": catalog.catalog_revision(),
                     "expected_revision": base_rev,
-                    "scope": {
-                        "kind": "cells",
-                        "patches": [{
-                            "agent_id": "chatgpt",
-                            "policy_id": "require_dns",
-                            "value": true
-                        }]
-                    },
+                    "expected_proposal_digest": preview.proposal_digest,
+                    "scope": scope_json,
                     "confirmed_force_cells": []
                 });
                 let commit_req: PolicyEditCommitRequest =
