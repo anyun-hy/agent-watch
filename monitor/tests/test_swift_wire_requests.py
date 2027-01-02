@@ -187,7 +187,7 @@ class SwiftToRustService(unittest.TestCase):
         self.engine(
             ["account", "unbind-env", "A", "--product", "chatgpt", "--apply"],
             self.swift("confirmation", env_snap),
-            code="stale_destructive_confirmation",
+            code="stale_environment_expectation",
         )
 
         prepare = ["account", "prepare-confirm", "A", "--product", "chatgpt",

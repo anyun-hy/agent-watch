@@ -266,19 +266,22 @@ struct SwitcherStoreTests {
                "graph starts the selected desktop using its own full launch entry")
         var presence = WorkspaceDesktopPresence()
         expect(presence.record(pid: 11, bundle: "com.openai.codex", launched: true) &&
-               !chatgptLaunch.hasRunningDesktop(in: presence), "Codex presence does not block ChatGPT launch")
+               chatgptLaunch.hasRunningDesktop(in: presence) && !claudeLaunch.hasRunningDesktop(in: presence),
+               "Codex.app (com.openai.codex) is recognized under the unified ChatGPT / Codex desktop presence without conflating Claude")
         expect(!presence.record(pid: 11, bundle: "com.openai.codex", launched: true), "duplicate launch does not publish a change")
+        _ = presence.record(pid: 11, bundle: "com.openai.codex", launched: false)
+        expect(!chatgptLaunch.hasRunningDesktop(in: presence), "terminating Codex.app clears OpenAI desktop presence when no other instance is open")
         _ = presence.record(pid: 12, bundle: "com.openai.chat", launched: true)
         _ = presence.record(pid: 13, bundle: "com.openai.chat", launched: true)
         _ = presence.record(pid: 12, bundle: "com.openai.chat", launched: false)
         expect(chatgptLaunch.hasRunningDesktop(in: presence) && !claudeLaunch.hasRunningDesktop(in: presence), "one remaining ChatGPT instance is still running")
         _ = presence.record(pid: 13, bundle: "com.openai.chat", launched: false)
-        expect(!chatgptLaunch.hasRunningDesktop(in: presence), "last termination clears ChatGPT independently of Codex")
+        expect(!chatgptLaunch.hasRunningDesktop(in: presence), "last termination clears ChatGPT presence")
         expect(presence.record(pid: 14, bundle: "com.openai.codex", bundleName: "ChatGPT.app", launched: true) &&
                chatgptLaunch.hasRunningDesktop(in: presence),
-               "unified ChatGPT.app (com.openai.codex) is recognized as running ChatGPT without conflating Codex.app")
+               "unified ChatGPT.app (com.openai.codex) is recognized as running ChatGPT / Codex desktop")
         _ = presence.record(pid: 14, bundle: "com.openai.codex", bundleName: "ChatGPT.app", launched: false)
-        expect(!chatgptLaunch.hasRunningDesktop(in: presence), "closing unified ChatGPT.app clears running state while Codex stays separate")
+        expect(!chatgptLaunch.hasRunningDesktop(in: presence), "closing unified ChatGPT.app clears running state")
         let cliOnly = [WatchedProcess(id: "cli", pid: 1, started: "fixture", kind: "codex-cli", authorized: nil)]
         let chatgptMain = [WatchedProcess(id: "desktop", pid: 2, started: "fixture", kind: "chatgpt-desktop-main", authorized: nil)]
         let unifiedMain = [WatchedProcess(id: "unified", pid: 3, started: "fixture", kind: "openai-desktop-main", authorized: nil)]
@@ -385,7 +388,7 @@ struct SwitcherStoreTests {
         _ = await timeoutRead.value
         let automatic = SwitcherStore(isFixture: true)
         await automatic.load(automaticCheck: true)
-        expect(automatic.currentEnvironment?.rows.count == 15, "opening the page starts detection without an online-policy setting")
+        expect(automatic.currentEnvironment?.rows.count == 17, "opening the page starts detection without an online-policy setting")
         expect(automatic.currentEnvironment?.context_transition?.state == "stable", "real-shaped context transition decodes while opaque summaries are ignored")
         expect(automatic.currentPolicyEvaluation?.grants_launch_permission == false &&
                automatic.currentPolicyEvaluation?.observed_at == automatic.currentEnvironment?.observed_at,
@@ -474,7 +477,7 @@ struct SwitcherStoreTests {
         store.text(Setting.locale).wrappedValue = "en_GB"
         expect(!store.updateSourceReady, "missing update manifest and key remain unavailable")
         _ = await store.detectCurrentEnvironment()
-        expect(store.currentEnvironment?.rows.count == 15, "current-state detection always exposes every check, including the ChatGPT service card")
+        expect(store.currentEnvironment?.rows.count == 17, "current-state detection always exposes every check, including the ChatGPT service card")
         expect(store.currentEnvironment?.grants_launch_permission == false, "live observation cannot grant launch permission")
         expect(store.hasUnsavedSettings, "direct live detection does not require saving a manual draft")
         expect(store.settings["locale"] as? String == "en_GB", "direct live detection cannot replace draft settings")
@@ -485,7 +488,7 @@ struct SwitcherStoreTests {
         await store.save()
         expect(!store.hasUnsavedSettings, "fixture save stays in memory")
         await store.perform(["checkdetail", "--online"])
-        expect(store.audit?.rows.count == 15, "every row reaches the UI")
+        expect(store.audit?.rows.count == 17, "every row reaches the UI")
         expect(store.audit?.ready == false, "unknown STUN is not ready")
         expect(store.audit?.rows.contains { $0.state == "unknown" } == true, "unknown remains visible")
         store.text(Setting.country).wrappedValue = "JP"
@@ -513,8 +516,8 @@ struct SwitcherStoreTests {
                "the ChatGPT B action addresses its own two slots")
         await store.switchChatGPTAccount(to: "A")
         expect(store.chatGPTAccounts?.current == "A" && store.accounts?.current == "B" &&
-               store.chatGPTAccounts?.accounts.last?.stored == true, "return to A retains B and the Claude slot")
-        await store.switchChatGPTAccount(to: "C")
+               store.chatGPTAccounts?.accounts.first { $0.id == "B" }?.stored == true, "return to A retains B and the Claude slot")
+        await store.switchChatGPTAccount(to: "Z")
         expect(store.chatGPTAccounts?.current == "A", "unknown ChatGPT slot cannot dispatch a switch")
         do {
             let readback = SwitcherStore(isFixture: true)
@@ -881,7 +884,7 @@ struct SwitcherStoreTests {
                    "ChatGPT controlled browser launch records product feedback")
 
             let countBeforeInvalidSlot = browserCalls.count
-            await browserStore.launchControlledBrowser(product: .claude, slot: "C")
+            await browserStore.launchControlledBrowser(product: .claude, slot: "1")
             expect(browserCalls.count == countBeforeInvalidSlot && browserStore.failure,
                    "invalid slot identifier is rejected before invoking CLI")
         }

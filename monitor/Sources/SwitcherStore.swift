@@ -1749,6 +1749,7 @@ final class SwitcherStore: ObservableObject {
             observed_at: environment.observed_at, expires_at: environment.expires_at, observation_id: environment.observation_id,
             context_id: environment.context_id, policy: "fixture", rows: rows, blocked: blocked, ready: previewReady,
             message: "隔离同轮启动要求预览。", egress_reference: jp, facts: facts)
+        environment.policy_evaluation = preview
         var chatgptPreview = preview
         chatgptPreview.launch_target = "chatgpt-desktop"
         environment.chatgpt_policy_evaluation = chatgptPreview
@@ -2064,6 +2065,14 @@ final class SwitcherStore: ObservableObject {
 
     private static func isBoolNSNumber(_ num: NSNumber) -> Bool {
         CFGetTypeID(num) == CFBooleanGetTypeID()
+    }
+
+    private static func isActualBoolValue(_ value: Any?) -> Bool {
+        guard let value else { return false }
+        if let num = value as? NSNumber {
+            return isBoolNSNumber(num)
+        }
+        return value is Bool
     }
 
     private static func areConfigValuesEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
@@ -2493,9 +2502,9 @@ final class SwitcherStore: ObservableObject {
             }
             let lhs = settings[key]
             let rhs = savedSettings[key]
-            if (lhs is Bool || rhs is Bool) && (lhs == nil || rhs == nil || (lhs is Bool && rhs is Bool)) {
-                if let lNum = lhs as? NSNumber, !Self.isBoolNSNumber(lNum) { return true }
-                if let rNum = rhs as? NSNumber, !Self.isBoolNSNumber(rNum) { return true }
+            let lhsIsBool = Self.isActualBoolValue(lhs)
+            let rhsIsBool = Self.isActualBoolValue(rhs)
+            if (lhsIsBool || rhsIsBool) && (lhs == nil || rhs == nil || (lhsIsBool && rhsIsBool)) {
                 if Self.effectiveBoolValue(in: settings, key: key) != Self.effectiveBoolValue(in: savedSettings, key: key) {
                     return true
                 }
@@ -5677,9 +5686,9 @@ final class SwitcherStore: ObservableObject {
     }
     static func fixtureAudit() -> EnvironmentAuditReceipt {
         let names = ["代理内核", "TUN 网卡", "出口国家", "IP 一致性", "时区", "地区与日期格式", "IPv6 策略",
-                     "DNS", "UDP/STUN 出口", "保护后台", "代理规则覆盖", "系统语言", "ASN 属性", "Claude 服务",
-                     "ChatGPT 服务"]
-        let ids = ["proxy", "tun", "egress", "ip_history", "timezone", "locale", "ipv6", "dns", "stun", "guard", "routing", "language", "asn", "reachability", "chatgpt_reachability"]
+                     "DNS", "UDP/STUN 出口", "保护后台", "代理规则覆盖", "系统语言", "系统地理定位", "浏览器定位服务",
+                     "ASN 属性", "Claude 服务", "ChatGPT 服务"]
+        let ids = ["proxy", "tun", "egress", "ip_history", "timezone", "locale", "ipv6", "dns", "stun", "guard", "routing", "language", "location", "browser_location", "asn", "reachability", "chatgpt_reachability"]
         return .init(observed_at: Date().timeIntervalSince1970, expires_at: Date().timeIntervalSince1970 + 30,
                      ready: false, rows: names.enumerated().map {
             .init(id: ids[$0.offset], name: $0.element, state: $0.offset == 8 ? "unknown" : "ok",
@@ -5700,15 +5709,15 @@ final class SwitcherStore: ObservableObject {
         let now = Date().timeIntervalSince1970
         let guardOn = settings[Setting.guardEnabled.key] as? Bool == true && settings[Setting.enabled.key] as? Bool == true
         let values = ["tag · http://127.0.0.1:7890", "utun4", "8.8.8.8 / JP", "8.8.8.8", "Asia/Tokyo", "ja_JP · 示例 2026/10/23",
-                      "已关闭", "8.8.8.8 / JP", "未知", guardOn ? "保护心跳有效" : "保护未启用", "未知", "en-JP", "fixture ISP", "Claude HTTP 403 / API HTTP 401",
-                      "ChatGPT HTTP 403 / API HTTP 401"]
+                      "已关闭", "8.8.8.8 / JP", "未知", guardOn ? "保护心跳有效" : "保护未启用", "未知", "en-JP", "已关闭", "已关闭",
+                      "fixture ISP", "Claude HTTP 403 / API HTTP 401", "ChatGPT HTTP 403 / API HTTP 401"]
         let references = ["运行进程与监听者身份", "实际 TUN 路由", "本轮两个来源一致", "48 小时检测历史", "Asia/Tokyo（本轮出口）",
-                          "ja_JP · 示例 2026/10/23", "实际 IPv6 状态", "本轮 HTTP 出口国家 JP", "8.8.8.8（本轮 HTTP 出口）", "当前心跳", "实际规则证据", "英文偏好", "仅供参考", "响应不代表账号可用",
-                          "响应不代表账号可用"]
+                          "ja_JP · 示例 2026/10/23", "实际 IPv6 状态", "本轮 HTTP 出口国家 JP", "8.8.8.8（本轮 HTTP 出口）", "当前心跳", "实际规则证据", "英文偏好", "关闭 CoreLocation 定位", "禁止网站获取位置",
+                          "仅供参考", "响应不代表账号可用", "响应不代表账号可用"]
         let sources = ["进程清单 / 后台新鲜样本", "ifconfig / route", "Cloudflare + IPinfo", "独立检测历史", "/etc/localtime / IPinfo",
-                       "Foundation 日期模板 / AppleLocale / 本轮 GeoIP", "networksetup Ethernet", "dig / Akamai", "原生 UDP/STUN", "保护心跳", "规则 / 连接证据", "系统 AppleLanguages", "IPinfo", "本轮 HTTPS",
-                       "本轮 HTTPS"]
-        let states = ["ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok", "unknown", guardOn ? "ok" : "fail", "unknown", "ok", "warn", "warn", "warn"]
+                       "Foundation 日期模板 / AppleLocale / 本轮 GeoIP", "networksetup Ethernet", "dig / Akamai", "原生 UDP/STUN", "保护心跳", "规则 / 连接证据", "系统 AppleLanguages", "CoreLocation", "浏览器配置",
+                       "IPinfo", "本轮 HTTPS", "本轮 HTTPS"]
+        let states = ["ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok", "unknown", guardOn ? "ok" : "fail", "unknown", "ok", "ok", "ok", "warn", "warn", "warn"]
         let mandatory: Set<String> = ["proxy", "tun", "egress", "timezone", "locale", "dns", "stun", "guard", "reachability"]
         let rows: [[String: Any]] = audit.rows.enumerated().map { index, row in
             ["id": row.id, "name": row.name, "state": initialization ? (row.id == "guard" && !guardOn ? "fail" : "ok") : states[index], "detail": "隔离检测样本；未读取目标配置",

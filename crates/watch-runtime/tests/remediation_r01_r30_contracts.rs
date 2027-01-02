@@ -901,7 +901,7 @@ fn r13_to_r19_account_cleanup_safety_stale_confirmation_and_transaction_reliabil
     // while `has_any_shared_antigravity_credentials` is `true`!
     let gemini_dir = root.join(".gemini");
     fs::create_dir_all(&gemini_dir).unwrap();
-    let shared_cred_file = gemini_dir.join("oauth_creds.json");
+    let shared_cred_file = gemini_dir.join("jetski-standalone-oauth-token");
     fs::write(&shared_cred_file, b"{corrupted-unreadable-live-identity").unwrap();
 
     let r15_err = confirmed_unbind(&store, "antigravity", "A", true).unwrap_err();
@@ -988,7 +988,7 @@ fn r13_to_r19_account_cleanup_safety_stale_confirmation_and_transaction_reliabil
 
     // R16: If native switch succeeds, but `index-v2` commit fails on disk -> MUST NOT return full success
     // and MUST retain `tx-journal-v2` recovery evidence!
-    let blobs_dir = encrypted_vault::container_root(&store).join("vault/blobs");
+    let index_blob_file = encrypted_vault::blob_path(&store, "agent:chatgpt:index-v2").unwrap();
     let r16_res = UnifiedSlotEngine::execute_switch_with_driver_in(
         &store, CatalogRegistry::production(),
         &agent_watch_runtime::account_engine::AccountAdapterRegistry::production(),
@@ -998,11 +998,21 @@ fn r13_to_r19_account_cleanup_safety_stale_confirmation_and_transaction_reliabil
         |_manifest, _client, _hot, driver| {
             driver.complete_stage(AccountTxStage::Quiesced, "fixture_no_client_running")?;
             let receipt = chatgpt_bundle::switch_chatgpt_bundle_files_with_stage_driver(&store, ChatGptSlot::A, Some(driver))?;
-            fs::set_permissions(&blobs_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(
+                std::process::Command::new("/usr/bin/chflags")
+                    .arg("uchg")
+                    .arg(&index_blob_file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
             Ok(receipt)
         },
     );
-    let _ = fs::set_permissions(&blobs_dir, fs::Permissions::from_mode(0o700));
+    let _ = std::process::Command::new("/usr/bin/chflags")
+        .arg("nouchg")
+        .arg(&index_blob_file)
+        .status();
     let r16_err = r16_res.expect_err("R16: index commit failure must not return full success");
     assert_eq!(r16_err.code, "account_index_commit_failed");
     assert!(
@@ -1296,11 +1306,12 @@ fn r20_to_r27_environment_isolation_client_normalization_and_microkernel_extensi
     .unwrap();
 
     // R23: Multiple clients of the same product (`desktop` on Archive A, `cli` on Archive B) hold independent per-instance protection identities!
+    let now_r23 = agent_watch_runtime::native::now();
     let multi_sess: session::Session = serde_json::from_value(json!({
         "schema": 1,
         "state": "active",
         "session_id": "sess-multi-r23",
-        "baseline": {"ip": "106.154.12.77", "country": "JP", "observed_at": 1_800_000_000.0, "source": "fixture"},
+        "baseline": {"ip": "106.154.12.77", "country": "JP", "observed_at": now_r23, "source": "fixture"},
         "context_id": "ctx-r23",
         "client_instances_v1": [
             ConcurrentClientSession {

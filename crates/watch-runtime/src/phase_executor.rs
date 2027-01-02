@@ -619,6 +619,9 @@ impl FeaturePhaseHandler for VaultAndRecoveryHandler {
         };
         let mut r = FeatureTaskReceipt::for_task(task, status);
         r.constraints_verified = vec!["vault_aead_integrity".into()];
+        if task.phase == LifecyclePhase::Recover && !idx.recovery_required {
+            r.service_receipts.push("account_recovery_readback".into());
+        }
         r.detail = json!({"index_revision": idx.revision, "recovery_required": idx.recovery_required});
         Ok(r)
     }

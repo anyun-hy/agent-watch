@@ -2364,6 +2364,7 @@ fn execute_authorized_sync_internal<'a>(
         "continuation_label": grade.label_zh(),
         "completed_count": completed_count,
         "cancelled_count": cancelled_count,
+        "cancellation_code": cancellation_code,
         "failed_count": failed_count,
         "pending_verification_count": pending_verification_count,
         "created_count": created_count,

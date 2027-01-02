@@ -341,10 +341,27 @@ pub fn read_slot_passport_for_session(
     bound_slot: Option<&str>,
     bound_archive_id: Option<&str>,
 ) -> Option<SlotEnvironmentPassport> {
-    let prod = normalize_product(product).ok()?;
+    read_slot_passport_for_session_in(
+        store,
+        agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+        product,
+        bound_slot,
+        bound_archive_id,
+    )
+}
+
+pub fn read_slot_passport_for_session_in<'a>(
+    store: &StateStore,
+    catalog: &'a agent_watch_core::microkernel_catalog::CatalogRegistry,
+    product: &str,
+    bound_slot: Option<&str>,
+    bound_archive_id: Option<&str>,
+) -> Option<SlotEnvironmentPassport> {
+    let prod = catalog.require_agent(Some(product)).ok()?.id;
     let doc = load_doc_strict(store).ok()?;
     if let Some(arc_id) = bound_archive_id.map(str::trim).filter(|s| !s.is_empty()) {
-        let index = crate::account_engine::UnifiedSlotEngine::load_index_v2(store, prod).ok()?;
+        let index =
+            crate::account_engine::UnifiedSlotEngine::load_index_v2_in(store, catalog, prod).ok()?;
         let archived = index.stored_slots.values().any(|entry| {
             entry.stored && entry.archive_id == arc_id && bound_slot.is_none_or(|slot| slot == entry.slot_id)
         });

@@ -181,7 +181,8 @@ fn actual_engine_rejects_unknown_controls_and_atomically_replaces_regular_export
     assert_eq!(code, 0, "{ok}");
     assert_eq!(ok["status"], "ok");
     let replaced: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
-    assert!(replaced.is_array());
+    assert!(replaced["events"].is_array());
+    assert_eq!(replaced["sensitive_fields"], "excluded");
 
     let symlink_target = home.0.join("symlink.json");
     std::os::unix::fs::symlink(&target, &symlink_target).unwrap();
@@ -343,7 +344,7 @@ fn native_check_commands_ignore_old_baselines_and_return_non_authorizing_audits(
         );
         assert_eq!(value["grants_launch_permission"], false);
         assert_eq!(value["purpose"], "launch_requirements_preview");
-        assert_eq!(value["rows"].as_array().unwrap().len(), 14);
+        assert_eq!(value["rows"].as_array().unwrap().len(), 16);
         assert!(value["observation_id"].is_string());
         assert!(value["context_transition"].is_object());
         assert_eq!(fs::read(&old).unwrap(), b"invalid old baseline\nformat=1\n");

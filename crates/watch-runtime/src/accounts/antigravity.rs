@@ -845,6 +845,9 @@ fn desktop_vscdb_path(home: &Path) -> PathBuf {
 }
 
 fn should_skip_keychain_storage(home: &Path) -> bool {
+    if !crate::pf_enforcer::is_real_process_user_home(home) {
+        return true;
+    }
     let env_forced = std::env::var("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
         .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
     let keyring_unavailable = desktop_profile_dir(home)
@@ -1283,6 +1286,24 @@ fn read_macos_bundle_version(exe_path: &Path) -> Option<String> {
         }
     }
     None
+}
+
+fn collect_running_client_pids_for_home(home: &Path) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    if !crate::pf_enforcer::is_real_process_user_home(home) {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    collect_running_client_pids()
+}
+
+fn stop_antigravity_hubs_for_home(
+    home: &Path,
+    filter: Option<AntigravityClientKind>,
+    wait_timeout: Duration,
+) -> usize {
+    if !crate::pf_enforcer::is_real_process_user_home(home) {
+        return 0;
+    }
+    stop_antigravity_hubs(filter, wait_timeout)
 }
 
 fn collect_running_client_pids() -> (Vec<u32>, Vec<u32>, Vec<u32>) {
@@ -1735,7 +1756,7 @@ pub(super) fn store_oauth_result(
     }
 
     let (live_synced, mut live_sync_warning) = if is_active_slot {
-        let (d_pids, i_pids, c_pids) = collect_running_client_pids();
+        let (d_pids, i_pids, c_pids) = collect_running_client_pids_for_home(home);
         let iso_pids = active_isolated_cli_pids(store);
         let shared_cli_running = c_pids.iter().any(|p| !iso_pids.contains(p));
         if !d_pids.is_empty() || !i_pids.is_empty() || shared_cli_running {
@@ -1744,7 +1765,7 @@ pub(super) fn store_oauth_result(
                 Some("新统一授权令牌已加密存入本槽位；检测到客户端正在运行，点击卡片重启或切号启动即可挂载生效。".into()),
             )
         } else {
-            let _ = stop_antigravity_hubs(None, Duration::from_millis(800));
+            let _ = stop_antigravity_hubs_for_home(home, None, Duration::from_millis(800));
             match publish_shared_credentials_atomic(
                 home,
                 &saved_account,
@@ -1784,7 +1805,7 @@ pub fn detect_all_clients(
     home: &Path,
     overrides: &AntigravityClientPaths,
 ) -> Vec<AntigravityClientStatus> {
-    let (desktop_pids, ide_pids, cli_pids) = collect_running_client_pids();
+    let (desktop_pids, ide_pids, cli_pids) = collect_running_client_pids_for_home(home);
 
     // 1. Antigravity (Desktop 2.x)
     let default_desktop = PathBuf::from("/Applications/Antigravity.app/Contents/MacOS/Antigravity");
@@ -2496,6 +2517,7 @@ pub fn status_with_options(store: &StateStore, online_refresh: bool) -> Result<V
         .collect();
 
     Ok(json!({
+        "status": "ok",
         "schema": 2,
         "product": "antigravity",
         "current": effective_current_slot,
@@ -2695,12 +2717,20 @@ pub fn save_or_update(
 
     // 3. Token / JSON manual import via stdin (`raw_token_json` or `refresh_token` + `email`)
     if let Some(inp) = input {
-        if let Some(raw_payload) = inp
+        let direct_payload = inp
             .get("raw_token_json")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
+            .map(str::to_owned)
+            .or_else(|| {
+                inp.get("refresh_token")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|_| inp.to_string())
+            });
+        if let Some(raw_payload) = direct_payload {
             let preferred_slot = target_id
                 .map(str::trim)
                 .filter(|s| {
@@ -2714,7 +2744,7 @@ pub fn save_or_update(
                 .filter(|s| slot_letter_to_index(s).is_some());
             let imported_slots = import_pasted_token_payload(
                 &mut doc,
-                raw_payload,
+                &raw_payload,
                 inp,
                 preferred_slot.as_deref(),
                 now_secs,
@@ -2733,6 +2763,9 @@ pub fn save_or_update(
     // 4. Save current live logged-in Antigravity account on this Mac (explicit user action:
     // checks disk mirrors first, then falls back to Keychain `service="gemini"` if needed).
     let live = observe_live_antigravity_readonly(home, now_secs).or_else(|| {
+        if !crate::pf_enforcer::is_real_process_user_home(home) {
+            return None;
+        }
         read_keychain_secret_explicit(KEYCHAIN_UNIFIED_USER)
             .and_then(|s| parse_credential_json_str(&s, "keychain_unified", now_secs))
             .or_else(|| {
@@ -3131,7 +3164,7 @@ pub fn unbind_account(store: &StateStore, account_id: &str) -> Result<Value> {
 
 pub fn clear_unassigned_antigravity_live_login(store: &StateStore) -> Result<Value> {
     let _op = store.lock("operation", None)?;
-    let (d_pids, i_pids, c_pids) = collect_running_client_pids();
+    let (d_pids, i_pids, c_pids) = collect_running_client_pids_for_home(&store.paths.home);
     if !d_pids.is_empty() || !i_pids.is_empty() || !c_pids.is_empty() {
         return Err(agy_err(
             "antigravity_client_running",
@@ -3217,7 +3250,7 @@ pub fn unbind_account_with_options(
         }
     };
     if purge_live_login && live_matches_removed {
-        let (d_pids, i_pids, c_pids) = collect_running_client_pids();
+        let (d_pids, i_pids, c_pids) = collect_running_client_pids_for_home(&store.paths.home);
         if !d_pids.is_empty() || !i_pids.is_empty() || !c_pids.is_empty() {
             return Err(agy_err(
                 "antigravity_client_running",
@@ -4348,7 +4381,8 @@ pub fn switch_account_with_stage_driver(
                     }
                 }
             }
-            let (pre_desktop_pids, pre_ide_pids, pre_all_cli_pids) = collect_running_client_pids();
+            let (pre_desktop_pids, pre_ide_pids, pre_all_cli_pids) =
+                collect_running_client_pids_for_home(home);
             let iso_cli_pids = active_isolated_cli_pids(store);
             let pre_shared_cli_pids: Vec<u32> = pre_all_cli_pids
                 .into_iter()
@@ -4366,8 +4400,8 @@ pub fn switch_account_with_stage_driver(
             if !pre_shared_cli_pids.is_empty() {
                 terminate_shared_cli_pids(&pre_shared_cli_pids);
             }
-            let _ = stop_antigravity_hubs(None, Duration::from_millis(2000));
-            let remaining = collect_running_client_pids();
+            let _ = stop_antigravity_hubs_for_home(home, None, Duration::from_millis(2000));
+            let remaining = collect_running_client_pids_for_home(home);
             if !remaining.0.is_empty() || !remaining.1.is_empty()
                 || remaining.2.iter().any(|pid| !iso_cli_pids.contains(pid))
             {
@@ -4525,7 +4559,8 @@ pub fn switch_account_with_stage_driver(
         .map(|i| doc.accounts[i].clone())
         .ok_or_else(|| agy_err("account_not_found", "未找到目标 Antigravity 槽位账号"))?;
 
-    let (pre_desktop_pids, pre_ide_pids, pre_all_cli_pids) = collect_running_client_pids();
+    let (pre_desktop_pids, pre_ide_pids, pre_all_cli_pids) =
+        collect_running_client_pids_for_home(home);
     let iso_cli_pids = active_isolated_cli_pids(store);
     let pre_cli_pids: Vec<u32> = pre_all_cli_pids
         .into_iter()
@@ -4615,21 +4650,21 @@ pub fn switch_account_with_stage_driver(
             let _ = auto_write_back_if_needed(&mut doc, live_after_quit.as_ref(), now_secs);
         }
 
-        let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids();
+        let (live_desktop_pids, live_ide_pids, _) = collect_running_client_pids_for_home(home);
         hubs_cleaned_before = if live_desktop_pids.is_empty() && live_ide_pids.is_empty() {
-            stop_antigravity_hubs(None, Duration::from_millis(2000))
+            stop_antigravity_hubs_for_home(home, None, Duration::from_millis(2000))
         } else if opts.launch
             && matches!(
                 opts.client,
                 AntigravityClientKind::Desktop | AntigravityClientKind::Ide
             )
         {
-            stop_antigravity_hubs(Some(opts.client), Duration::from_millis(1500))
+            stop_antigravity_hubs_for_home(home, Some(opts.client), Duration::from_millis(1500))
         } else {
             0
         };
 
-        let (desktop, ide, cli) = collect_running_client_pids();
+        let (desktop, ide, cli) = collect_running_client_pids_for_home(home);
         let shared_processes_running = !desktop.is_empty()
             || !ide.is_empty()
             || cli.iter().any(|pid| !iso_cli_pids.contains(pid));
@@ -4712,13 +4747,13 @@ pub fn switch_account_with_stage_driver(
             && !client_status.running_pids.is_empty()
         {
             let filter = if opts.client == AntigravityClientKind::Desktop
-                && collect_running_client_pids().1.is_empty()
+                && collect_running_client_pids_for_home(home).1.is_empty()
             {
                 None
             } else {
                 Some(opts.client)
             };
-            stop_antigravity_hubs(filter, Duration::from_millis(500)) > 0
+            stop_antigravity_hubs_for_home(home, filter, Duration::from_millis(500)) > 0
         } else {
             false
         };

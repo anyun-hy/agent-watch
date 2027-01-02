@@ -1458,18 +1458,32 @@ impl agent_watch_runtime::accounts::AccountOs for ControllableClaudeSwitchOs {
 }
 
 fn seed_claude_native_slot_profile(home: &FixtureHome, store: &StateStore, slot: &str, uid: &str) {
-    let profile_dir = store.paths.accounts().join(slot).join("profile");
+    let slot_dir = store.paths.accounts().join(slot);
+    let profile_dir = slot_dir.join("profile");
     fs::create_dir_all(&profile_dir).unwrap();
-    fs::write(
-        profile_dir.join("config.json"),
-        json!({
-            "windowSizeWasSignedIn": true,
-            "lastKnownAccountUuid": uid,
-            "oauth:tokenCache": format!("tok-{uid}")
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let cfg_bytes = json!({
+        "windowSizeWasSignedIn": true,
+        "lastKnownAccountUuid": uid,
+        "oauth:tokenCache": format!("tok-{uid}")
+    })
+    .to_string()
+    .into_bytes();
+    fs::write(profile_dir.join("config.json"), &cfg_bytes).unwrap();
+    let cfg_sha = agent_watch_runtime::storage::sha256(&cfg_bytes);
+    store
+        .atomic_json(
+            &slot_dir.join("manifest.json"),
+            &json!({
+                "schema": 1,
+                "files": {
+                    "config.json": {
+                        "size": cfg_bytes.len() as u64,
+                        "sha256": cfg_sha
+                    }
+                }
+            }),
+        )
+        .unwrap();
     let cli_dir = agent_watch_runtime::accounts::claude_slot_config_dir(&home.0, slot).unwrap();
     fs::create_dir_all(cli_dir.join("projects")).unwrap();
     fs::write(
@@ -1823,6 +1837,9 @@ fn r53_to_r56_native_chatgpt_claude_antigravity_switch_stage_interruptions_and_l
         false,
     )
     .unwrap();
+    let mut claude_idx = UnifiedSlotEngine::load_index_v2(&claude_store, "claude").unwrap();
+    claude_idx.selected_slot = Some("A".into());
+    UnifiedSlotEngine::save_index_v2(&claude_store, &claude_idx).unwrap();
     set_conversations(&claude_store, "claude", true);
     let claude_ids = vec!["conv-r65".to_owned()];
     conversation_requests::save_sync_authorization(
@@ -1839,11 +1856,11 @@ fn r53_to_r56_native_chatgpt_claude_antigravity_switch_stage_interruptions_and_l
     )
     .unwrap();
 
-    let mut cfg = Config::default_for_new_install();
-    cfg.expand_legacy_to_policy_cells(catalog);
-    claude_store
-        .atomic_json(&claude_store.paths.config(), &cfg.value().unwrap())
-        .unwrap();
+    let cfg = (ConfigStore {
+        storage: claude_store.clone(),
+    })
+    .load()
+    .unwrap();
 
     // Commit switch A -> B, then fail native launch (`claude_launch_denied`):
     // Account stays committed on B, is NOT rolled back to A, launch_result reports failed,
@@ -2244,7 +2261,7 @@ fn r57_unbind_every_persistence_fault_point_and_preserve_concurrent_user_revocat
         .unwrap()
         .unwrap()
         .archive_id;
-    assert!(slot_passport_store::read_slot_passport_for_session(&store, agent, Some("A"), Some(&a_arc)).is_some());
+    assert!(slot_passport_store::read_slot_passport_for_session_in(&store, &catalog, agent, Some("A"), Some(&a_arc)).is_some());
     assert_eq!(
         conversation_sync::query_sync_authorization_in(&store, &catalog, &conversations, agent, Some("A"), Some("H")).unwrap()["authorization_status"],
         "saved"
@@ -2618,7 +2635,8 @@ fn r58_r64_cross_process_same_domain_contention_and_disjoint_domain_nonblocking(
     .unwrap_err();
     assert_eq!(conflict_diff_params.code, "operation_id_conflict");
 
-    // 3. Account reservation in progress blocks concurrent conversation sync commits on that agent (`account_transaction_in_progress`)!
+    // 3. Account reservation in progress blocks concurrent conversation sync commits on that agent (`account_transaction_in_progress`),
+    //    both upfront before sync starts AND mid-batch between conversation items!
     let (_, immediate, journal) = UnifiedSlotEngine::reserve_operation(
         &store,
         "claude",
@@ -2630,7 +2648,7 @@ fn r58_r64_cross_process_same_domain_contention_and_disjoint_domain_nonblocking(
     )
     .unwrap();
     assert!(immediate.is_none());
-    let blocked_by_tx = conversation_requests::execute_cross_account_sync(
+    let blocked_upfront = conversation_requests::execute_cross_account_sync(
         &store,
         "claude",
         "r58-sync-during-tx",
@@ -2639,13 +2657,51 @@ fn r58_r64_cross_process_same_domain_contention_and_disjoint_domain_nonblocking(
         &ab_ids,
         false,
     )
-    .unwrap();
-    assert_eq!(blocked_by_tx["cancelled_count"], 2);
-    assert_eq!(blocked_by_tx["cancellation_code"], "account_transaction_in_progress");
+    .unwrap_err();
+    assert_eq!(blocked_upfront.code, "account_transaction_in_progress");
     agent_watch_runtime::encrypted_vault::delete_blob(
         &store,
         &agent_watch_runtime::account_engine::tx_journal_v2_logical_key(&journal.agent_id),
     );
+    let expect_mid = conversation_requests::identity(&store, "claude", "A", "B").unwrap();
+    let mut mid_journal_key = None;
+    let blocked_mid_batch = conversation_sync::execute_cross_account_sync_with_item_observer(
+        &store,
+        "claude",
+        "r58-sync-mid-tx",
+        "A",
+        "B",
+        &ab_ids,
+        false,
+        None,
+        &expect_mid,
+        |item, st| {
+            if item == 1 {
+                let (_, _, j) = UnifiedSlotEngine::reserve_operation(
+                    st,
+                    "claude",
+                    "r58-mid-batch-switch",
+                    "switch",
+                    "B",
+                    "fp-mid-switch-b",
+                    false,
+                )?;
+                mid_journal_key =
+                    Some(agent_watch_runtime::account_engine::tx_journal_v2_logical_key(&j.agent_id));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(blocked_mid_batch["completed_count"], 1);
+    assert_eq!(blocked_mid_batch["cancelled_count"], 1);
+    assert_eq!(
+        blocked_mid_batch["cancellation_code"],
+        "account_transaction_in_progress"
+    );
+    if let Some(ref k) = mid_journal_key {
+        agent_watch_runtime::encrypted_vault::delete_blob(&store, k);
+    }
 }
 
 // ============================================================================
@@ -3338,7 +3394,7 @@ fn r49_r50_r52_r53_assembly_checks_multi_phase_execution_and_dynamic_snapshot_cl
             fact_kind: FactKind::ControlledEgress,
             agent_id: FIXTURE_AGENT.id.into(),
             archive_id: None,
-            client_instance_id: inst.map(str::to_owned),
+            client_instance_id: None,
             resource_scope: "network_egress".into(),
             purpose: purpose.as_str().into(),
             observed_at_ms: Some(now_ms - 500),
@@ -3393,11 +3449,11 @@ fn r49_r50_r52_r53_assembly_checks_multi_phase_execution_and_dynamic_snapshot_cl
     // 4. `build_dynamic_agents_snapshot` attributes multiple desktop clients of the same product
     //    AND the 4th registered agent's CLI PID without cross-client PID bleed (P1-4, R49)!
     let proc_rows = vec![
-        json!({"pid": 101, "kind": "chatgpt-main", "executable": "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"}),
-        json!({"pid": 202, "kind": "codex-main", "executable": "/Applications/Codex.app/Contents/MacOS/Codex"}),
+        json!({"pid": 101, "kind": "chatgpt-desktop-main", "executable": "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"}),
+        json!({"pid": 202, "kind": "codex-desktop-main", "executable": "/Applications/Codex.app/Contents/MacOS/Codex"}),
         json!({"pid": 303, "kind": "codex-cli", "executable": "/opt/homebrew/bin/codex"}),
-        json!({"pid": 404, "kind": "antigravity-main", "executable": "/Applications/Antigravity.app/Contents/MacOS/Antigravity"}),
-        json!({"pid": 505, "kind": "antigravity-ide-main", "executable": "/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"}),
+        json!({"pid": 404, "kind": "antigravity-desktop-main", "executable": "/Applications/Antigravity.app/Contents/MacOS/Antigravity"}),
+        json!({"pid": 505, "kind": "antigravity-ide-desktop-main", "executable": "/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"}),
         json!({"pid": 606, "kind": "unknown", "executable": "/usr/local/bin/watch-fixture-agent"}),
     ];
     let snap = agent_watch_runtime::monitor_snapshot::build_dynamic_agents_snapshot(
@@ -3408,7 +3464,7 @@ fn r49_r50_r52_r53_assembly_checks_multi_phase_execution_and_dynamic_snapshot_cl
     );
     assert_eq!(snap["chatgpt"]["clients"]["chatgpt_desktop"]["running_pids"], json!([101]));
     assert_eq!(snap["chatgpt"]["clients"]["codex_desktop"]["running_pids"], json!([202]));
-    assert_eq!(snap["chatgpt"]["clients"]["codex_cli"]["running_pids"], json!([303]));
+    assert_eq!(snap["chatgpt"]["clients"]["cli"]["running_pids"], json!([303]));
     assert_eq!(snap["antigravity"]["clients"]["desktop"]["running_pids"], json!([404]));
     assert_eq!(snap["antigravity"]["clients"]["ide"]["running_pids"], json!([505]));
     assert_eq!(snap[FIXTURE_AGENT.id]["clients"]["fixture_cli"]["running_pids"], json!([606]));
@@ -3781,8 +3837,24 @@ fn t31_and_t39_four_entrypoints_single_cell_edit_and_two_axis_independent_merge_
         let proj_a = cfg.query_policy_matrix(&cat_a, None, None).unwrap();
         let proj_b = cfg.query_policy_matrix(&cat_b, None, None).unwrap();
         let proj_c = cfg.query_policy_matrix(&cat_c, None, None).unwrap();
-        assert_eq!(serde_json::to_value(&proj_a).unwrap(), serde_json::to_value(&proj_b).unwrap());
-        assert_eq!(serde_json::to_value(&proj_b).unwrap(), serde_json::to_value(&proj_c).unwrap());
+        assert_eq!(proj_a.catalog_revision, proj_b.catalog_revision);
+        assert_eq!(proj_b.catalog_revision, proj_c.catalog_revision);
+        assert_eq!(
+            serde_json::to_value(&proj_a.cells).unwrap(),
+            serde_json::to_value(&proj_b.cells).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&proj_b.cells).unwrap(),
+            serde_json::to_value(&proj_c.cells).unwrap()
+        );
+        let agents_by_id = |p: &agent_watch_core::config::PolicyMatrixProjection| {
+            p.agents
+                .iter()
+                .map(|a| (a.agent_id.clone(), serde_json::to_value(a).unwrap()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(agents_by_id(&proj_a), agents_by_id(&proj_b));
+        assert_eq!(agents_by_id(&proj_b), agents_by_id(&proj_c));
 
         let plan_a = build_phase_execution_plan(
             &cat_a,

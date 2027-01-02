@@ -865,7 +865,7 @@ fn apply_inner<S: OnboardingSystem>(
         system.network_and_local(&desired)?
     };
     require_transport(&final_local)?;
-    let current = setup_config(store, system)?;
+    let current = apply_requested_onboarding_mode(setup_config(store, system)?, text(&c, "mode"));
     if text(&local, "context") != text(&final_local, "context")
         || network != final_network
         || text(&c, "policy") != policy_digest(&current.value()?)?
